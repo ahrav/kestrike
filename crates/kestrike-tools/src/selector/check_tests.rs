@@ -11438,7 +11438,7 @@ fn second_mounts(written: &[(&str, &str)]) -> Vec<String> {
     let scratch = crate_of(&[&files, written].concat());
     let net = super::net_library(&scratch.loaded()).expect("the rule reads its inputs");
     let net = net.unwrap_or_else(|problem| panic!("{problem}"));
-    let others: [super::Rule; 2] = [super::outside_keepers, super::macro_modules];
+    let others: [super::Rule; 2] = [super::outside_keepers, super::unread_modules];
     let others = others.map(|judge| rule(&scratch, judge)).concat();
     [shown(&net.problems), others].concat()
 }
@@ -11563,6 +11563,150 @@ fn a_file_under_a_path_that_declares_no_keeper_is_no_second_mount() {
         ("net/ownership.rs", &*aside),
         ("net/aside.rs", "mod other;\n"),
         ("net/other.rs", ""),
+    ];
+    assert_eq!(second_mounts(&written), [""; 0]);
+}
+
+/// The first two rows bring another macro under the wrapping macro's name into a file of `net`. The third does
+/// so in a crate's root, ahead of the sources that define the wrapping macro, where a call in its one form
+/// expands by the other macro and no macro there holds a `mod`. The fourth calls the wrapping macro itself in
+/// another layout, below a keeper, so the check does not follow the file that mounts the second keeper.
+#[test]
+fn a_use_of_the_wrapping_macro_s_name_that_the_check_does_not_read_is_a_problem() {
+    let first = "macro_rules! again { ($($item:tt)*) => { $($item)* }; }\nuse again as test_module;\nself::test_module! { #[path = \"path_x.rs\"] mod x_again; }\n";
+    let second = "macro_rules! attributed_item { ($a:meta; $($item:tt)*) => { #[$a] $($item)* }; }\npub(crate) use attributed_item as test_module;\nself::test_module!(path = \"path_x.rs\"; mod second;);\n";
+    let root = "macro_rules! attributed { ($a:meta; $($item:tt)*) => { #[$a] $($item)* }; }\nmacro_rules! again { ($($item:tt)*) => { attributed! { path = \"net/path_x.rs\"; $($item)* } }; }\nuse again as test_module;\n#[cfg(test)]\ntest_module! { mod x_again; }\n::core::include!(\"mod.rs\");\n";
+    let layout = format!("{KEEPER}#[cfg(test)]\ntest_module! {{mod aside;}}\n");
+    let aside = (
+        "net/history/replay/aside.rs",
+        "#[path = \"../../path_x.rs\"]\nmod x_again;\n",
+    );
+    let rows = [
+        ("net/ownership.rs", first),
+        ("net/ownership.rs", second),
+        ("lib.rs", root),
+        ("net/history/replay.rs", &layout),
+    ];
+    let found = rows.map(|row| second_mounts(&[row, aside]));
+    let expected = rows.map(|(file, _)| {
+        [format!(
+            "crates/kestrike/src/{file} names test_module! other than to define it or to call it in the form this check reads"
+        )]
+    });
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_mod_item_in_a_body_or_a_block_is_a_problem() {
+    let rows = [
+        "fn again() {\n    #[path = \"path_x.rs\"]\n    mod x_again;\n}\n",
+        "const _: () = {\n    #[path = \"path_x.rs\"]\n    mod x_again;\n};\n",
+        "mod inner {\n    fn again() {\n        #[path = \"path_x.rs\"]\n        mod x_again;\n    }\n}\n",
+    ];
+    let found = rows.map(|text| second_mounts(&[("net/ownership.rs", text)]));
+    let refused =
+        in_net("ownership.rs holds a mod in a body or a block, a module this check does not read");
+    assert_eq!(found, rows.map(|_| refused.to_vec()));
+}
+
+/// A file that a `#[path]` loads into `src` itself reads `mod net { .. }` from `src/net`, and so does an inline
+/// module whose `#[path]` names `src`. The first row's file of `net` stands on no way from `net/mod.rs`, and the
+/// last row builds the tree that `lib.rs` names under `#[cfg(any())]` alone.
+#[test]
+fn a_path_into_net_from_outside_or_into_src_itself_is_a_problem() {
+    let reaches = "mod net {\n    mod path_x;\n}\n";
+    let loads = |file: &str| format!("#[path = \"{file}\"]\nmod aside;\n");
+    let inline = |directory: &str, inside: &str| {
+        format!("#[path = \"{directory}\"]\nmod again {{\n{inside}}}\n")
+    };
+    let rooted = |text: &str| format!("{WRAPPER}{text}");
+    let rows = [
+        (
+            "aside.rs",
+            loads("net/extra.rs"),
+            ("net/extra.rs", "#[path = \"path_x.rs\"]\nmod x_again;\n"),
+        ),
+        (
+            "net/ownership.rs",
+            loads("../aside.rs"),
+            ("aside.rs", reaches),
+        ),
+        ("beside/mod.rs", loads("../aside.rs"), ("aside.rs", reaches)),
+        (
+            "mod.rs",
+            rooted(&inline("net", "mod path_x;\n")),
+            ("aside.rs", ""),
+        ),
+        ("mod.rs", rooted(&inline(".", reaches)), ("aside.rs", "")),
+        (
+            "lib.rs",
+            "#[cfg(test)]\n#[path = \"mod.rs\"]\nmod tree;\n".to_owned(),
+            ("aside.rs", ""),
+        ),
+    ];
+    let found = rows
+        .clone()
+        .map(|(file, text, other)| second_mounts(&[(file, &text), other]));
+    let expected = rows.map(|(file, ..)| {
+        [format!(
+            "crates/kestrike/src/{file} holds a #[path] that leads into net from outside it or into src itself, a way to a keeper that this check does not walk: declare the module by its name, or put its file into a directory"
+        )]
+    });
+    assert_eq!(found, expected);
+    // An inline module of `net` whose value climbs out could hold a value that leads back. The check refuses
+    // each `..` on an inline module by another rule.
+    let back = inline(
+        "../beside",
+        "#[path = \"../net/path_x.rs\"]\nmod x_again;\n",
+    );
+    assert_eq!(
+        second_mounts(&[("net/ownership.rs", &back)]),
+        in_net(
+            "ownership.rs loads a source that is no .rs file below the crate's src, which can define test_module! a second time where this check does not read it"
+        )
+    );
+}
+
+/// The wrapping macro hands its `mod` to the `unit_test!` in scope, and that to a root macro. The first root's
+/// macro puts a `#[path]` on the module that the call in `net/ownership.rs` names, the second's hands it to a
+/// macro that does, and the third gives a macro that can the name of the root macro. The roots of the checkout
+/// draw no problem.
+#[test]
+fn a_root_macro_in_another_form_than_the_three_is_a_problem() {
+    let arms = "macro_rules! net_unit_test {\n    (@at $a:meta; $($item:tt)*) => { #[$a] $($item)* };\n    (#[cfg(any())] fn dropped() {} $v:vis $k:ident x_again;) => {\n        $crate::net_unit_test! { @at path = \"path_x.rs\"; $v $k x_again; }\n    };\n    ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };\n}\npub(crate) use net_unit_test;\n";
+    let through = "macro_rules! again {\n    (@at $a:meta; $($item:tt)*) => { #[$a] $($item)* };\n    (#[cfg(any())] fn dropped() {} $v:vis $k:ident x_again;) => {\n        again! { @at path = \"path_x.rs\"; $v $k x_again; }\n    };\n    ($($test:tt)*) => { $($test)* };\n}\nmacro_rules! net_unit_test { ($($test:tt)*) => { again! { $($test)* } }; }\npub(crate) use net_unit_test;\n";
+    let renamed = "macro_rules! again { ($($test:tt)*) => { $($test)* }; }\npub(crate) use again as net_unit_test;\n";
+    let held =
+        "macro_rules! net_unit_test { ($($test:tt)*) => {}; }\npub(crate) use net_unit_test;\n";
+    let call = "#[cfg(test)]\ntest_module! { mod x_again; }\n";
+    let found = [arms, through, renamed, held].map(|root| {
+        second_mounts(&[
+            ("lib.rs", root),
+            ("net/ownership.rs", call),
+            ("net/ownership/x_again.rs", ""),
+        ])
+    });
+    let refused = vec!["crates/kestrike/src/lib.rs defines a root macro in a form this check does not read, or gives one another name, so a module that test_module! hands on can stand under a #[path]".to_owned()];
+    assert_eq!(found, [refused.clone(), refused.clone(), refused, vec![]]);
+    assert_eq!(rule(&Top::new(), super::unread_modules), [""; 0]);
+}
+
+/// The declarations that the check reads, each in a file of `net` and in one outside.
+#[test]
+fn a_wrap_a_plain_module_an_inline_one_and_a_path_to_a_sibling_are_no_problem() {
+    let declared = "mod plain;\nmod inner {\n    mod filed;\n    fn body() {}\n}\n#[path = \"sibling.rs\"]\nmod loaded;\n#[cfg(test)]\ntest_module! { mod wrapped; }\n";
+    let written = [
+        ("net/ownership.rs", declared),
+        ("net/ownership/plain.rs", ""),
+        ("net/ownership/inner/filed.rs", ""),
+        ("net/sibling.rs", ""),
+        ("net/ownership/wrapped.rs", ""),
+        ("beside/mod.rs", declared),
+        ("beside/plain.rs", ""),
+        ("beside/inner/filed.rs", ""),
+        ("beside/sibling.rs", ""),
+        ("beside/wrapped.rs", ""),
+        ("lib.rs", "#[cfg(any())]\n#[path = \"mod.rs\"]\nmod tree;\n"),
     ];
     assert_eq!(second_mounts(&written), [""; 0]);
 }

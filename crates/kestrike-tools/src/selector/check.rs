@@ -92,7 +92,7 @@ pub(super) const RULES: &[Rule] = &[
     failover_unit_cited,
     host_cited,
     outside_keepers,
-    macro_modules,
+    unread_modules,
     storage_unit_cited,
     cell_unit_cited,
     laid_roots,
@@ -2070,28 +2070,66 @@ const UNCOUNTED: &str =
 
 const MACRO_MOD: &str =
     " holds a mod among a macro's tokens, a module whose #[path] this check does not read";
+const BODY_MOD: &str = " holds a mod in a body or a block, a module this check does not read";
+const OTHER_WRAPPER: &str =
+    " names test_module! other than to define it or to call it in the form this check reads";
+const BORDER: &str = " holds a #[path] that leads into net from outside it or into src itself, a way to a keeper that this check does not walk: declare the module by its name, or put its file into a directory";
+const ROOT_MACRO: &str = " defines a root macro in a form this check does not read, or gives one another name, so a module that test_module! hands on can stand under a #[path]";
 
-static MOD_WORD: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?-u:\bmod\b)"));
+static DECLARING: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?-u:\b(?:mod|test_module)\b|_unit_test\b)"));
 
-/// `writes_mod` is true where a `mod` token stands in the definition or in a call of a macro other than
-/// [`WRAPPER`], whose rules take no attribute and so no `path`. A macro defined by rules can make no keyword, so
-/// each module that one declares has its `mod` there. The caller holds the definition of [`WRAPPER`].
-fn writes_mod(tokens: &Tokens, text: &str) -> bool {
+/// `stray` gives the refusal of the first token of `text` that declares a module, or can, outside `lines`, the
+/// items that [`lines`] reads there with `wraps` true: a `mod` that is the keyword of none of them, or the name
+/// [`WRAPPER`] that heads none of its calls among them. The one held definition of [`WRAPPER`] stands with its
+/// tokens. A macro defined by rules can make no keyword, so each module that one declares has its `mod` in a
+/// source.
+fn stray(tokens: &Tokens, text: &str, lines: &[Line]) -> Option<&'static str> {
     let all = tokens.entries();
-    let is = |group: usize, back: usize, expected: &str| {
-        let before = group.checked_sub(back).map(|at| &all[at]);
-        before.is_some_and(|before| {
-            before.group() == all[group].group() && unraw(word(text, before)) == expected
+    let (mut items, mut heads) = (BTreeSet::new(), BTreeSet::new());
+    let mut pending: Vec<&Line> = lines.iter().collect();
+    while let Some(line) = pending.pop() {
+        let read = if line.wrapped { &mut heads } else { &mut items };
+        read.insert(line.start);
+        pending.extend(&line.inner);
+    }
+    let definitions = wrapper_definitions(tokens, text).into_iter();
+    heads.extend(definitions.filter(|(_, held)| *held).map(|(name, _)| name));
+    let headed = |group: usize| {
+        let before = all[group.saturating_sub(2)..group].iter();
+        let mut before = before.filter(|entry| entry.group() == all[group].group());
+        before.any(|entry| heads.contains(&entry.range().start))
+    };
+    (0..all.len()).find_map(|at| {
+        let start = all[at].range().start;
+        let mut above = std::iter::successors(all[at].group(), |group| all[*group].group());
+        match word(text, &all[at]) {
+            "mod" if items.contains(&start) || above.any(headed) => None,
+            "mod" if holder(all, at, text) == Holder::Open => Some(BODY_MOD),
+            "mod" => Some(MACRO_MOD),
+            name => (unraw(name) == WRAPPER && !heads.contains(&start)).then_some(OTHER_WRAPPER),
+        }
+    })
+}
+
+/// `crosses` is true where a `path` value in `file` of the crate's sources, whose items are `lines`, leads into
+/// `net` from outside it, or into the sources' own directory, where a `mod net` reads from `net`; the crate's
+/// `lib.rs` alone names `mod.rs` there, in no build. Where it is false for each source, each file of `net` that
+/// a `path` loads stands on a way from `net/mod.rs`: from every other directory a plain `mod` leads further
+/// down alone.
+fn crosses(file: &str, lines: &[Line]) -> bool {
+    let within = |file: &str| Path::new(file).starts_with("net");
+    let leads = |line: &Line, joins: &str| {
+        let values = line.paths.iter().flatten();
+        let mut targets = values.filter_map(|value| resolved(joins, value));
+        targets.any(|target| {
+            let top = if line.file { beside(&target) } else { &target }.is_empty();
+            let root = file == "lib.rs" && line.attributes == ["cfg(any())", "path=\"mod.rs\""];
+            within(&target) && !within(file) || top && !root
         })
     };
-    let defines = |group: usize| is(group, 2, "!") && is(group, 3, "macro_rules");
-    let above = |at: usize| std::iter::successors(all[at].group(), |group| all[*group].group());
-    (0..all.len())
-        .filter(|at| word(text, &all[*at]) == "mod")
-        .filter(|at| !above(*at).any(|group| defines(group) && is(group, 1, WRAPPER)))
-        .any(|at| {
-            above(at).any(|group| defines(group) || is(group, 1, "!") && !is(group, 2, WRAPPER))
-        })
+    let mut scopes = scopes_in(file, true, lines).into_iter();
+    scopes.any(|(_, lines, joins, _)| lines.iter().any(|line| leads(line, &joins)))
 }
 
 /// `unwalked` returns the refusal of the first source below `source` that takes the crate past the walk of
@@ -2126,23 +2164,65 @@ fn unwalked(source: &Path) -> Result<Option<Text>, Error> {
     }))
 }
 
-/// `macro_modules` returns a problem for each source of the cache crate for which [`writes_mod`] is true, since
-/// [`loads`] reads no module that a macro declares. As [`unwalked`] does, it judges a tree that holds
+/// The crate's roots, which alone define the root macros. A new root joins the list.
+const ROOTS: &str = "lib.rs worker.rs net_unit.rs failover_unit.rs storage_unit.rs cell_unit.rs";
+
+/// The rules of a root macro, as [`spelled`] joins their tokens: it drops what a `unit_test!` hands it, makes a
+/// test of it or passes it on.
+const ROOT_RULES: [&str; 3] = [
+    "($($test:tt)*)=>{};",
+    "($($test:tt)*)=>{#[::core::prelude::v1::test]$($test)*};",
+    "($($test:tt)*)=>{$($test)*};",
+];
+
+/// `other_root_macro` is true where a name of `text`, one of [`ROOTS`], ends in `_unit_test` and stands neither
+/// at a definition with one of [`ROOT_RULES`] nor alone in a `use`. The `mod` that [`WRAPPER`] hands on goes
+/// through such a macro, whose rules could put a `path` on it.
+fn other_root_macro(tokens: &Tokens, text: &str) -> bool {
+    let all = tokens.entries();
+    let is = |at: Option<usize>, expected: &str| {
+        let entry = at.and_then(|at| all.get(at));
+        entry.is_some_and(|entry| word(text, entry) == expected)
+    };
+    let names = (0..all.len()).filter(|at| matches!(all[*at].kind(), Token::Ident { .. }));
+    let mut names = names.filter(|at| word(text, &all[*at]).ends_with("_unit_test"));
+    names.any(|name| {
+        let head = name.checked_sub(2);
+        let head = head.filter(|head| is(Some(*head), "macro_rules"));
+        let rules = head.and_then(|head| definition(all, head, text));
+        let rules = rules.map(|(_, body)| spelled(tokens, text, body));
+        let held = rules.is_some_and(|rules| ROOT_RULES.contains(&&*rules));
+        !held && !(is(name.checked_sub(1), "use") && is(Some(name + 1), ";"))
+    })
+}
+
+/// `unread_modules` returns a problem for each source of the cache crate that declares a module where the check
+/// reads none: by a token that [`stray`] finds, by a `path` that [`crosses`] the border of `net`, or through a
+/// root macro of another form ([`other_root_macro`]). As [`unwalked`] does, it judges a tree that holds
 /// [`WRAPPER`]'s one definition.
-fn macro_modules(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+fn unread_modules(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let source = loaded.top.join(SOURCE);
     let mut found = BTreeSet::new();
-    let mut pending = Vec::from_iter(loaded.wraps()?.then_some(source));
+    let mut pending = Vec::from_iter(loaded.wraps()?.then_some(source.clone()));
     while let Some(directory) = pending.pop() {
         for (path, kind) in listed(&directory)? {
             if kind.is_dir() {
                 pending.push(path);
             } else if rust_file(&path) {
                 let text = rust_source(&path)?;
-                if MOD_WORD.is_match(&text) && writes_mod(&tokens_of(&path, &text)?, &text) {
-                    let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
-                    found.insert(text!(shown.display().to_string(), MACRO_MOD));
+                if !DECLARING.is_match(&text) {
+                    continue;
                 }
+                let tokens = tokens_of(&path, &text)?;
+                let lines = lines(&tokens, &text, None, true);
+                let file = path.strip_prefix(&source).unwrap_or(&path);
+                let file = file.to_string_lossy();
+                let border = crosses(&file, &lines).then_some(BORDER);
+                let root = ROOTS.split(' ').any(|root| root == file);
+                let root = (root && other_root_macro(&tokens, &text)).then_some(ROOT_MACRO);
+                let others = border.into_iter().chain(root);
+                let words = stray(&tokens, &text, &lines).into_iter().chain(others);
+                found.extend(words.map(|words| text!(SOURCE, "/", file.as_ref(), words)));
             }
         }
     }
@@ -3832,12 +3912,40 @@ impl Dropped {
     }
 }
 
+/// `scopes_in` gives each scope of `file` whose items are `lines`, the file's top and the body of each inline
+/// module: whether it is the top, its items, and the directories from which a `path` value and a file module
+/// load there. A file not named `mod.rs` loads from the directory of its stem where its name mounts it, and from
+/// its own where `own` is true: where a `#[path]` can mount it, or where it can be a crate's root. A `#[path]`
+/// on an inline module at the top of a file counts from the file's own directory in each case.
+fn scopes_in<'a>(
+    file: &str,
+    own: bool,
+    lines: &'a [Line],
+) -> Vec<(bool, &'a [Line], String, String)> {
+    let module = Path::new(file).file_name() == Some("mod.rs".as_ref());
+    let bases = [
+        (own || module).then(|| beside(file)),
+        (!module).then(|| stem(file)),
+    ];
+    let top = |base: &str| (true, lines, beside(file).to_owned(), base.to_owned());
+    let mut pending: Vec<_> = bases.into_iter().flatten().map(top).collect();
+    let mut found = Vec::new();
+    while let Some((top, lines, joins, base)) = pending.pop() {
+        for line in lines.iter().filter(|line| !line.file) {
+            let below = resolved(&base, unraw(&line.name)).unwrap_or_default();
+            let paths = line.paths.iter().flatten();
+            let moved = paths.filter_map(|path| resolved(&joins, path));
+            let bases = moved.chain((!line.moved).then_some(below));
+            pending.extend(bases.map(|base| (false, &line.inner[..], base.clone(), base)));
+        }
+        found.push((top, lines, joins, base));
+    }
+    found
+}
+
 /// `wraps_in` gives each declaration that a call of [`WRAPPER`] holds in `file` of `source`, in an inline
 /// module as at the top: its name, whether it stands at the top, and each file at which its module can stand
-/// with the module's path. A file not named `mod.rs` loads from the directory of its stem where its name
-/// mounts it, and from its own where `own` is true: where a `#[path]` can mount it, or where it can be a
-/// crate's root. A `#[path]` on an inline module at the top of a file counts from the file's own directory in
-/// each case.
+/// with the module's path, by the directories of [`scopes_in`].
 fn wraps_in(
     source: &Path,
     file: &str,
@@ -3845,37 +3953,14 @@ fn wraps_in(
     parents: &mut Parents,
 ) -> Result<Vec<(String, bool, Starts)>, Error> {
     let items = cached(source, Path::new(file), parents)?;
-    let module = Path::new(file).file_name() == Some("mod.rs".as_ref());
-    let bases = [
-        (own || module).then(|| beside(file)),
-        (!module).then(|| stem(file)),
-    ];
-    let scopes = bases.into_iter().flatten();
-    let mut scopes: Vec<_> = scopes
-        .map(|base| {
-            (
-                true,
-                &items.lines[..],
-                beside(file).to_owned(),
-                base.to_owned(),
-            )
-        })
-        .collect();
     let mut found: BTreeMap<(usize, String, bool), Starts> = BTreeMap::new();
-    while let Some((top, lines, joins, base)) = scopes.pop() {
-        for line in lines {
+    for (top, lines, _, base) in scopes_in(file, own, &items.lines) {
+        for line in lines.iter().filter(|line| line.wrapped) {
             let name = unraw(&line.name);
             let below = resolved(&base, name).unwrap_or_default();
-            if line.wrapped {
-                let files = default_files(&below).map(|file| (file, below.clone()));
-                let held = found.entry((line.start, name.to_owned(), top)).or_default();
-                held.extend(files);
-            } else if !line.file {
-                let paths = line.paths.iter().flatten();
-                let moved = paths.filter_map(|path| resolved(&joins, path));
-                let bases = moved.chain((!line.moved).then_some(below));
-                scopes.extend(bases.map(|base| (false, &line.inner[..], base.clone(), base)));
-            }
+            let files = default_files(&below).map(|file| (file, below.clone()));
+            let held = found.entry((line.start, name.to_owned(), top)).or_default();
+            held.extend(files);
         }
     }
     Ok(found
@@ -5041,12 +5126,11 @@ fn outside_keepers(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     }
     files.sort();
     let mut problems = Vec::new();
-    // The crate's roots define the root macros. A new root joins the list. `marked` gives the fault of a file that no reader opens.
-    let roots = "lib.rs worker.rs net_unit.rs failover_unit.rs storage_unit.rs cell_unit.rs";
+    // [`ROOTS`] define the root macros. `marked` gives the fault of a file that no reader opens.
     for path in files {
         let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
         let file = path.strip_prefix(&source).unwrap_or(&path);
-        let root = roots.split(' ').any(|root| file == Path::new(root));
+        let root = ROOTS.split(' ').any(|root| file == Path::new(root));
         if !root && let Some(words) = names_root(&path)? {
             problems.push(text!(shown.display().to_string(), words));
         }
