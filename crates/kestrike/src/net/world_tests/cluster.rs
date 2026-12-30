@@ -38,7 +38,8 @@
 //! whole sectors, so the upload that wrote it ends unpublished and the GET
 //! that read it ends with no complete object. The phase ends as its last
 //! operation is issued, or, when the profile sustains its faults, once the
-//! outcome of every operation it issued was also collected. The healthy
+//! outcome of every GET and upload it issued was also collected; an
+//! invalidate it issued through a driver can end behind the heal. The healthy
 //! phase that follows turns the faults off, drains every outstanding
 //! operation, then probes every owner: client 0 publishes a fresh version
 //! of a key the owner holds and the other client must read exactly that
@@ -116,9 +117,13 @@
 //! at each stopped boundary, while the checker carries the upload. An
 //! upload admitted
 //! before the INVALIDATE that publishes after it is such a binding. The
-//! driver sends each INVALIDATE once. When the links lose it or the
-//! owner's INVALIDATED, the invalidate ends unacknowledged, at its deadline
-//! or at its endpoint's next session, which
+//! driver sends each INVALIDATE once: in the turn right behind its submit
+//! where its session and the transport allow and no sent invalidate of its
+//! key and interval is pending, and else in a later turn. When the links
+//! lose it or the
+//! owner's INVALIDATED, the invalidate ends unacknowledged, at its
+//! deadline, at its endpoint's next session or where a withdrawn route
+//! withholds its endpoint's session, which
 //! raises no floor and covers nothing. A direct
 //! invalidation alone reports its removal, so the checks of that report
 //! against the owner's index, and the rule against reporting a removed
@@ -404,9 +409,12 @@ pub(crate) struct Shape {
     /// Each owner's device faults during a fault phase.
     pub(crate) device: DeviceFaults,
     /// Whether a fault phase keeps its faults on, once its budget is
-    /// spent, until the outcome of every operation it issued was
+    /// spent, until the outcome of every GET and upload it issued was
     /// collected; `false` heals the faults as the last operation is
-    /// issued.
+    /// issued. The faults are held for no tracked invalidate: the turn
+    /// right behind its submit sends its INVALIDATE under the phase's
+    /// faults unless the driver defers it, and the phase can heal ahead of
+    /// a deferred INVALIDATE and ahead of the invalidate's end.
     pub(crate) sustained: bool,
     /// Transmit references return after a drawn delay during a fault
     /// phase.
@@ -2267,10 +2275,14 @@ impl<'s, 'm> Part<'s, 'm> {
     /// named while the checker carries its upload; an index read that
     /// fails is the run's failure. Under the unremoved plant it also
     /// records each one for the plant's own judgment. An invalidate that
-    /// ended in any other way, at its deadline or at its endpoint's next
-    /// session, is dropped: it raises no floor and covers nothing. The key
+    /// ended in any other way, at its deadline, at its endpoint's next
+    /// session or where a withdrawn route withheld its endpoint's session,
+    /// is dropped: it raises no floor and covers nothing. The key
     /// and version reported are the ones the invalidate was submitted
-    /// with.
+    /// with. Invalidates that one event ended reach the checker in the
+    /// order of their submits to this partition, and the cluster calls its
+    /// partitions in cell order, whatever order the INVALIDATED frames
+    /// arrived in.
     fn take_acknowledgments(&mut self, checker: &mut Checker, plant: Plant) {
         let mut at = 0;
         while at < self.invalidating.len() {
@@ -2382,9 +2394,12 @@ impl<'s, 'm> Part<'s, 'm> {
     /// clears what it lent where the get fails, though no step took a
     /// fragment. The owner that served the GET is the endpoint whose reply
     /// decided it, as the terminal names it; with none, the endpoint whose
-    /// engine handed it bytes; and with neither, a GET that reached no
-    /// reply and exposed no byte, this partition's owner, which the
-    /// drivers' key function names for its key.
+    /// engine handed it bytes; and with neither, a GET that no reply
+    /// decided and that exposed no byte, this partition's owner, which the
+    /// drivers' key function names for its key. Such a terminal says that
+    /// the driver observed no deciding reply, never that the owner sent
+    /// none: a reply can have arrived and lost to what ended the GET, its
+    /// deadline among them.
     fn read(&mut self, client: usize, at: usize, checker: &mut Checker, plant: Plant) -> u64 {
         let id = self.gets[client][at].id;
         let Some(decided) = self.clients.borrow_mut().collect(client, id) else {
@@ -3171,10 +3186,11 @@ struct Cluster<'c> {
     /// Nothing but those
     /// sessions sets it: while an owner never answers, its clients' drivers
     /// go on opening under their session policy, no operation is issued
-    /// and no progress is made, so the controller's `no_progress` limit
-    /// ends the run `Inconclusive(NoProgress)`, or its turn limit ends it
-    /// `Inconclusive(Total)` where that limit is the lower; either counts
-    /// as no pass.
+    /// and no progress is made, so one of the controller's limits ends the
+    /// run: its `no_progress` limit, `Inconclusive(NoProgress)`, or, where
+    /// the run reaches that one first, its turn limit,
+    /// `Inconclusive(Total)`, or its limit on the turns of one instant,
+    /// `Inconclusive(SameTime)`; each counts as no pass.
     opened: bool,
     /// The time of the latest clock move or turn.
     now: u64,
@@ -3544,8 +3560,8 @@ impl Cluster<'_> {
     }
 
     /// Moves the phase on once its condition holds: a fault phase whose
-    /// budget is spent heals, a sustained one once its operations'
-    /// outcomes were also collected, a healthy phase whose operations all decided
+    /// budget is spent heals, a sustained one once the outcomes of its GETs
+    /// and uploads were also collected, a healthy phase whose operations all decided
     /// and whose links hold no device reference probes its first owner, a
     /// decided probe upload is read or retried, a decided probe read passes
     /// to the next owner once its owner's requests are retired and its

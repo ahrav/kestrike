@@ -151,7 +151,10 @@ impl<'m> Clients<'m> {
     /// there: the driver names a turn at once behind a submit, and its
     /// caller takes that turn as it returns from the call, so an engine
     /// admits the operation at the time of its submit, where its session
-    /// and its room allow, and a later turn sends its first frame.
+    /// and its room allow. That turn's offer sends an invalidate's
+    /// INVALIDATE itself, where the transport takes it and no sent
+    /// invalidate of its key and interval is pending; a later turn sends
+    /// the first frame of a get or a put.
     pub(super) fn submit(
         &mut self,
         client: usize,

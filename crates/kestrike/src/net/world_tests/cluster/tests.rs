@@ -283,9 +283,9 @@ fn each_stored_plant_applies_to_the_checkout_and_has_its_row() {
     /// `i7-router-next-slot.patch` plants a router in `Driver::submit` that
     /// takes the slot after the one the key function names for a key whose
     /// first byte is the key number's base, so the operations of key number
-    /// 0 leave for the next slot's owner. It restores no fixed defect: it
-    /// narrows the router's condition, a key's operations go to its slot's
-    /// endpoints alone. Under it root 3 of the broad profile, the case's
+    /// 0 leave for the next slot's owner: the plant narrows the router's
+    /// condition that a key's operations go to its slot's endpoints alone.
+    /// Under it root 3 of the broad profile, the case's
     /// first root, fails the case's premise under the routing rule, "a key
     /// was served from an owner its routing contract does not name": the
     /// next owner served a read of key 0. Runs of each live cluster profile
@@ -3277,7 +3277,7 @@ fn every_cluster_candidate_names_its_operation() {
 /// carries an earlier turn's result. The misses and refused GETs the
 /// coverage event counts equal the missing and refused results the turns
 /// record, and its hits and publications are among the complete reads and
-/// published uploads. At a full share, a GET waits or ends the GET occupying its wire slot. In `cluster-broad`, root 18 records failed GETs,
+/// published uploads. At a full share, a GET waits behind a draining GET record of its peer, ends the GET occupying its wire slot, or is refused with `RequestPressure`, as it is where its peer's draining records are no more than its waiting GETs. In `cluster-broad`, root 18 records failed GETs,
 /// and root 3 records failed uploads. In `cluster-pressure`, root 3 records
 /// owner refusals under pressure. Root 130 of `cluster-broad` records GETs
 /// refused under pressure and failed, and failed uploads, so those results
@@ -3291,7 +3291,7 @@ fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
     let failed_gets = cluster_observations("cluster-broad", 18);
     assert!(
         failed_gets[3] == 0 && failed_gets[4] > 0,
-        "a GET at a full share waits or ends the GET its wire slot held, so the run records failed GETs and no refused one: {failed_gets:?}"
+        "the owners of root 18 refuse no GET: at a full share each waits or ends the GET its wire slot held, so the run records failed GETs and no refused one: {failed_gets:?}"
     );
     let refused = cluster_observations("cluster-pressure", 3);
     assert!(
@@ -3672,8 +3672,13 @@ fn a_partial_device_read_serves_nothing_and_the_owners_heal() {
 /// The four witnesses are chosen. A device refuses a torn hit only where
 /// the draw meets a write of one qualified block, and which run's draw
 /// does moves with the code of the owner and of the simulated device.
-/// Roots 72, 124, 249 and 322 each refuse a torn hit, and the case rests
-/// on at least three roots of the set that do. To choose the witnesses
+/// The count that closes the case needs one root of the set that refuses
+/// a torn hit on a qualified range, and it asserts nothing of a witness.
+/// Roots 72, 124, 249 and 322 each refused a torn hit on every tree the
+/// search ran on. The rule of the choice is that at least three roots of
+/// the set refuse on every tree the case must pass on, so a change that
+/// moves two of those draws and breaks no rule leaves the count its root;
+/// the case holds no count of refusing roots. To choose the witnesses
 /// again, run each swarm root of 1 to 400 on every tree the case must
 /// pass on, read `torn_refused` of each run's applied faults, and take
 /// the roots outside 21 to 40 that count a refusal on every tree, so that
