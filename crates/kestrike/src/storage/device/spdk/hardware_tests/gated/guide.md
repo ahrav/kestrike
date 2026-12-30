@@ -339,7 +339,7 @@ provider detaches the former's volume ahead of the successor's start.
 
 | Word | Form |
 | --- | --- |
-| unset or empty | no takeover. The tenure runs as it would without the variable and leaves no record of it. |
+| unset or empty | no takeover. The tenure runs as it would without the variable and leaves no record of it. The `start` and its owner still read the tenure record of each earlier start that left an owner's record, and exit 2 where one does not read or is of another run or cycle. |
 | `self` | the former's own host starts again and preempts its own registration |
 | `foreign` | the second host of the pair preempts the former, which submits nothing behind its loss |
 | `refused` | as `foreign`, but the former then writes once more to each named extent |
