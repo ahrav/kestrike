@@ -8277,3 +8277,55 @@ fn an_admitted_restart_is_withheld_once_its_record_cannot_be_completed_on() {
     world.completable.clear();
     assert_eq!(gate.deliverable(id, &world.observation()), Ok(()));
 }
+
+/// Shard `at` leads a volume that two owners split.
+fn splits(world: &mut World, at: u32) {
+    let record = world.records.get_mut(&shard(at)).unwrap();
+    record.follow = Some(crate::failover::records::Follow {
+        leader: shard(at),
+        range: crate::failover::identity::Split::new(2, 0).unwrap(),
+        under: 0,
+    });
+}
+
+/// A split volume's transfer moves two shards: it takes two places beside another transfer, and holds two for the
+/// next one. With no transfer in flight a cap of 1 admits it.
+#[test]
+fn a_split_volume_s_transfer_takes_two_places_under_the_handoff_cap_beside_another() {
+    let admitted = |exits: Option<u32>, split: &[u32], handoffs: u32| {
+        let mut world = World::new();
+        split.iter().for_each(|&at| splits(&mut world, at));
+        if let Some(at) = exits {
+            world.entry(at).exit = exit(operation(9), ExitStatus::Received);
+        }
+        let mut gate = gate_with(4, handoffs);
+        let flight = gate.flight(&world.observation()).transfers;
+        let command = handoff(&world, 1, 7);
+        let outcome = tick(&mut gate, &mut world, vec![command]);
+        let taken = match outcome.decisions[..] {
+            [Decision::Admitted(_)] => Ok(()),
+            [Decision::Refused(reason)] => Err(reason),
+            ref other => panic!("{other:?}"),
+        };
+        (flight, taken)
+    };
+    let full = Err(Reason::HandoffCap);
+    assert_eq!(admitted(None, &[], 1), (0, Ok(())));
+    assert_eq!(admitted(None, &[1], 1), (0, Ok(())));
+    assert_eq!(admitted(Some(2), &[], 2), (1, Ok(())));
+    assert_eq!(admitted(Some(2), &[1], 2), (1, full));
+    assert_eq!(admitted(Some(2), &[1], 3), (1, Ok(())));
+    assert_eq!(admitted(Some(2), &[2], 2), (2, full));
+    assert_eq!(admitted(Some(2), &[2], 3), (2, Ok(())));
+}
+
+#[test]
+fn a_split_volume_s_transfer_in_flight_holds_two_places() {
+    let mut world = World::new();
+    splits(&mut world, 1);
+    let mut gate = gate_with(4, 3);
+    let command = handoff(&world, 1, 7);
+    let outcome = tick(&mut gate, &mut world, vec![command]);
+    assert!(matches!(outcome.decisions[..], [Decision::Admitted(_)]));
+    assert_eq!(gate.flight(&world.observation()).transfers, 2);
+}

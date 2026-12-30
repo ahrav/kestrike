@@ -1086,7 +1086,8 @@ struct Roll {
     read_us: u64,
 }
 
-/// `transfers` counts the gate's own transfers in flight and each exit in progress ([`in_progress`]) outside its rows.
+/// `transfers` counts the gate's own transfers in flight and each exit in progress ([`in_progress`]) outside its rows,
+/// weighted by its shard's range count ([`moved_ranges`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Flight {
     pub hosts: Vec<Host>,
@@ -5597,10 +5598,15 @@ impl Gate {
         hosts.extend(own);
         hosts.sort_unstable();
         hosts.dedup();
-        let own = others().filter(|action| target(action).is_some()).count();
+        let own = (others().filter(|action| target(action).is_some()))
+            .map(|action| moved_ranges(observation, action.shard.0));
+        let foreign = (foreign
+            .iter()
+            .filter_map(|&(_, shard, _)| Shard::new(shard)))
+        .map(|shard| moved_ranges(observation, shard));
         Flight {
             hosts,
-            transfers: own + foreign.len(),
+            transfers: own.chain(foreign).sum(),
             rolls,
         }
     }
@@ -5759,9 +5765,17 @@ impl Gate {
         };
         let others = (flight.rolls.iter()).filter(|rolling| **rolling != host && !past(**rolling));
         let others = u32::try_from(others.count()).unwrap_or(u32::MAX);
+        // Beside a transfer in flight, each range of the action's volume takes a place under the handoff cap. With none
+        // in flight, a split volume's transfer takes one place, so a cap of 1 admits it.
+        let transfers = match flight.transfers {
+            held if transfer && held > 0 => {
+                held.saturating_add(moved_ranges(observation, action.shard.0) - 1)
+            }
+            held => held,
+        };
         room(
             pairs,
-            (&flight.hosts, flight.transfers),
+            (&flight.hosts, transfers),
             host,
             transfer,
             (caps.0.saturating_add(others), caps.1),
@@ -6674,6 +6688,11 @@ pub fn cancel_identity(abandoned: ExitOperation) -> ExitOperation {
     hash.update(b"ebs-deploy-cnl01");
     hash.update(abandoned.bytes());
     nonzero(hash)
+}
+
+fn moved_ranges(observation: &Observation<'_>, shard: Shard) -> usize {
+    let record = observation.shard(shard).and_then(|fact| fact.record);
+    record.map_or(1, ShardRecord::ranges)
 }
 
 fn receipts_of(rows: &[Admitted]) -> usize {

@@ -1465,6 +1465,13 @@ impl ShardRecord {
         self.follow.filter(|follow| follow.range.index() > 0)
     }
 
+    /// A record at range index 0 counts all ranges in the volume. Whole-volume and follower records each count as one
+    /// range.
+    pub(crate) fn ranges(&self) -> usize {
+        (self.follow.filter(|follow| follow.range.index() == 0))
+            .map_or(1, |follow| usize::from(follow.range.count()))
+    }
+
     pub fn under(&self) -> Option<Under> {
         self.follows().map(|follow| Under {
             generation: self.generation,

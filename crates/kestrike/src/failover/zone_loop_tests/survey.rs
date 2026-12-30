@@ -14167,3 +14167,108 @@ fn a_refused_takeover_keeps_a_timed_out_standby_its_place_for_the_takeover_s_bou
     let late = plan(FRESH_US, START - takeover_us - 1);
     assert_eq!(reserves(&late).len(), 1, "past the bound: {:?}", late.steps);
 }
+
+/// `records` as the leading range of a volume that two owners split.
+fn leads(records: ShardRecords) -> ShardRecords {
+    let shard = records.record.shard;
+    let record = ShardRecord {
+        follow: Some(crate::failover::records::Follow {
+            leader: shard,
+            range: crate::failover::identity::Split::new(2, 0).unwrap(),
+            under: 0,
+        }),
+        ..records.record
+    };
+    ShardRecords { record, ..records }
+}
+
+/// A scene in which host 12 alone stands beside the owner, so it is the one candidate of each need.
+fn one_candidate(shards: Vec<ShardRecords>) -> Scene {
+    let mut scene = Scene::new(shards);
+    let hosts = &mut scene.listing.hosts;
+    hosts.retain(|entry| [OWNER, 12].contains(&entry.host.get()));
+    scene
+}
+
+/// A split volume takes two of a candidate's roles, whether its record says that it is split or its directory entry
+/// alone does, under the directory's bound of roles and under the bound of standby roles alike.
+#[test]
+fn a_split_volume_s_standby_takes_two_roles_of_its_host() {
+    let _split = crate::host::plan::SplitVolumes::admitted();
+    let whole = || records(1, OWNER, None, volume_record());
+    for (split, reserved, width) in [
+        (whole(), false, 1),
+        (leads(whole()), false, 2),
+        (whole(), true, 2),
+    ] {
+        let planned = |roles_max: u32, standbys_max: u32| {
+            let mut scene = one_candidate(vec![split.clone()]);
+            scene.listing.shards[0].follower = reserved.then(|| shard(9));
+            scene.listing.host_roles_max = roles_max;
+            let bounds = bounds_with(|config| config.standbys_per_host_max = standbys_max);
+            let plan = scene.plan_under(&bounds);
+            (reserves(&plan), state_of(&plan, 1))
+        };
+        let full = (vec![], (ShardState::NoCandidate, Some(Blocker::PerHostCap)));
+        for (roles_max, standbys_max) in [(width, 10), (10, width)] {
+            let fits = planned(roles_max, standbys_max);
+            assert_eq!(fits.0, [(1, 12)], "{width} of {roles_max}, {standbys_max}");
+        }
+        if width == 2 {
+            assert_eq!(planned(1, 10), full, "one role, reserved {reserved}");
+            assert_eq!(planned(10, 1), full, "one standby, reserved {reserved}");
+        }
+    }
+}
+
+/// The roles that a split volume holds already count two each: the owner's, the census entry's and those of a
+/// reservation that the same plan made for a lower shard.
+#[test]
+fn a_split_volume_s_roles_count_two_against_the_next_shard_s_standby() {
+    let _split = crate::host::plan::SplitVolumes::admitted();
+    let need = || records(3, OWNER, None, volume_record());
+    let planned = |other: ShardRecords, named: Option<u64>, roles_max: u32| {
+        let mut scene = one_candidate(vec![other, need()]);
+        let first = scene.shards[0].record;
+        scene.census = census_of(
+            &named
+                .map(|host| (first, host))
+                .into_iter()
+                .collect::<Vec<_>>(),
+        );
+        scene.listing.host_roles_max = roles_max;
+        let reserved = reserves(&scene.plan());
+        reserved.contains(&(3, 12))
+    };
+    let owned = || records(1, 12, None, volume_record());
+    assert!(planned(owned(), None, 2), "a whole volume's owner");
+    assert!(!planned(leads(owned()), None, 2), "a split volume's owner");
+    assert!(planned(leads(owned()), None, 3));
+    let stood = || records(1, OWNER, None, volume_record());
+    for named in [Some(12), None] {
+        assert!(planned(stood(), named, 2), "a whole volume, {named:?}");
+        assert!(!planned(leads(stood()), named, 2), "a split one, {named:?}");
+        assert!(planned(leads(stood()), named, 3), "{named:?}");
+    }
+}
+
+/// The host of a split volume's replacement needs two roles free.
+#[test]
+fn a_split_volume_s_replacement_takes_a_host_with_two_roles_free() {
+    let _split = crate::host::plan::SplitVolumes::admitted();
+    let chosen = |split: bool, roles_max: u32| {
+        let whole = records(1, OWNER, None, volume_record());
+        let mut scene = Scene::new(vec![if split { leads(whole) } else { whole }]);
+        scene.listing.host_roles_max = roles_max;
+        for entry in &mut scene.listing.hosts {
+            if entry.host.get() != 12 {
+                entry.state = DirectoryState::Draining;
+            }
+        }
+        created_receipt(&mut scene.shards[0]);
+        replace_host(&scene.plan(), 1)
+    };
+    assert_eq!(chosen(false, 1), Some(Some(host(12))));
+    assert_eq!(chosen(true, 1), Some(None));
+    assert_eq!(chosen(true, 2), Some(Some(host(12))));
+}

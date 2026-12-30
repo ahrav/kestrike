@@ -1362,11 +1362,14 @@ pub(super) struct Zone<'a> {
     probers: BTreeMap<u32, u32>,
     recorded: BTreeSet<Host>,
     roles: BTreeMap<Host, Roles>,
+    /// Each range counts as one role on the split volume's owner and on its standby, if present.
+    ranges: BTreeMap<Shard, usize>,
     /// The shards whose record names a standby that their census entry does not name, with that standby.
     designations: BTreeSet<(Shard, Host)>,
     /// The displaced designations among `designations`, which `Roles::displaced` counts by host.
     displaced: BTreeSet<(Shard, Host)>,
     unread: usize,
+    unread_roles: usize,
     peers: Vec<Peer>,
     stated: Stated,
     owing: BTreeMap<Host, u64>,
@@ -1416,36 +1419,50 @@ impl<'a> Zone<'a> {
         context: &Context<'a>,
     ) -> Self {
         let bounds = context.bounds;
+        let reserved = (view.directory.shards().iter()).map(|entry| (entry.shard, entry.ranges()));
+        let recorded = (view.shards.iter())
+            .filter_map(|shard| shard.records.as_ref().ok()?.as_ref())
+            .map(|held| (held.record.shard, held.record.ranges()));
+        let ranges: BTreeMap<Shard, usize> = reserved
+            .chain(recorded)
+            .filter(|&(_, ranges)| ranges > 1)
+            .collect();
+        let width = |shard: Shard| ranges.get(&shard).copied().unwrap_or(1);
         let mut roles: BTreeMap<Host, Roles> = BTreeMap::new();
-        for (_, entry) in census.entries() {
-            roles.entry(entry.host).or_default().named += 1;
+        for (shard, entry) in census.entries() {
+            roles.entry(entry.host).or_default().named += width(shard);
         }
         let mut designations = BTreeSet::new();
         let mut displaced = BTreeSet::new();
         let mut recorded = BTreeSet::new();
         let mut unread = 0;
+        let mut unread_roles = 0;
         for shard in &view.shards {
-            unread += usize::from(shard.unread(census));
+            let width = width(shard.shard);
+            if shard.unread(census) {
+                unread += 1;
+                unread_roles += width;
+            }
             let Ok(Some(records)) = &shard.records else {
                 continue;
             };
             let record = &records.record;
             recorded.extend([Some(record.owner), record.standby].into_iter().flatten());
-            roles.entry(record.owner).or_default().owned += 1;
+            roles.entry(record.owner).or_default().owned += width;
             let slot = census.slot(record.shard).map(|slot| slot.host);
             if let Some(standby) = record.standby.filter(|&standby| slot != Some(standby)) {
                 let roles = roles.entry(standby).or_default();
-                roles.designated += 1;
+                roles.designated += width;
                 designations.insert((record.shard, standby));
                 if slot.is_some() && records.active.live(standby).is_some() {
-                    roles.displaced += 1;
+                    roles.displaced += width;
                     displaced.insert((record.shard, standby));
                 }
             }
             let future = attacher(records).or_else(|| destined(view, records));
             let future = future.filter(|_| !retired(records));
             if let Some(host) = future.filter(|&host| host != record.owner) {
-                roles.entry(host).or_default().designated += 1;
+                roles.entry(host).or_default().designated += width;
             }
         }
         let hosts = (view.hosts.iter())
@@ -1467,9 +1484,11 @@ impl<'a> Zone<'a> {
             probers,
             recorded,
             roles,
+            ranges,
             designations,
             displaced,
             unread,
+            unread_roles,
             peers: view.directory.peers(),
             stated: Stated::of(&view.hosts),
             owing: (context.debts).by_host(context.now_us, context.bounds.config().debt_max_us),
@@ -1551,18 +1570,25 @@ impl<'a> Zone<'a> {
         self.bounds.config().population_cap
     }
 
+    fn width(&self, shard: Shard) -> usize {
+        self.ranges.get(&shard).copied().unwrap_or(1)
+    }
+
     fn roles(&self, host: Host, shard: Shard) -> Roles {
+        let width = self.width(shard);
         let mut roles = self.roles.get(&host).copied().unwrap_or_default();
         if self
             .census
             .slot(shard)
             .is_some_and(|slot| slot.host == host)
         {
-            roles.named -= 1;
+            roles.named -= width;
         }
         if self.designations.contains(&(shard, host)) {
-            roles.designated -= 1;
-            roles.displaced -= usize::from(self.displaced.contains(&(shard, host)));
+            roles.designated -= width;
+            if self.displaced.contains(&(shard, host)) {
+                roles.displaced -= width;
+            }
         }
         roles
     }
@@ -1583,10 +1609,12 @@ impl<'a> Zone<'a> {
         let kept = if own || self.reclaims(host, shard) {
             0
         } else {
-            roles.displaced.saturating_sub(tally.reclaimed(host)) + self.unread
+            roles.displaced.saturating_sub(tally.reclaimed(host)) + self.unread_roles
         };
         let held = (named + roles.owned + roles.designated).saturating_sub(tally.converted(host));
-        named + kept < config.standbys_per_host_max as usize && held + self.unread < roles_max
+        let width = self.width(shard);
+        named + kept + width <= config.standbys_per_host_max as usize
+            && held + self.unread_roles + width <= roles_max
     }
 
     /// Whether a reservation of `shard`'s census entry for `host` is a reclaim: the shard's record names `host` its
@@ -3476,6 +3504,11 @@ impl<'a> Zone<'a> {
         let held = holds.operator || holds.zone_host;
         let mut picked = Self::taken(steps);
         let mut owners: BTreeMap<Host, usize> = BTreeMap::new();
+        for step in steps {
+            if let Step::Reserve { shard, host, .. } = *step {
+                *owners.entry(host).or_default() += self.width(shard) - 1;
+            }
+        }
         for (shard, disk) in &self.picks {
             let disk = disk.as_ref().ok().filter(|disk| !self.recorded(disk));
             if let Some(disk) = disk.filter(|_| self.granted.contains(shard)) {
@@ -3551,7 +3584,9 @@ impl<'a> Zone<'a> {
             }
             let created = receipt.is_some_and(|receipt| matches!(receipt.phase, Phase::Created(_)));
             let host = match receipt.is_some_and(stopped) {
-                false if created && !parked => self.replacement_host(records, &mut picked, &owners),
+                false if created && !parked => {
+                    self.replacement_host(records, &mut picked, &mut owners)
+                }
                 _ => None,
             };
             replaces.push(Step::Replace {
@@ -3710,7 +3745,7 @@ impl<'a> Zone<'a> {
         &self,
         records: &ShardRecords,
         picked: &mut BTreeMap<Host, usize>,
-        owners: &BTreeMap<Host, usize>,
+        owners: &mut BTreeMap<Host, usize>,
     ) -> Option<Host> {
         let record = &records.record;
         if let Some(host) = attacher(records) {
@@ -3741,6 +3776,7 @@ impl<'a> Zone<'a> {
         })?;
         if !inert(records, chosen) {
             *picked.entry(chosen).or_default() += 1;
+            *owners.entry(chosen).or_default() += self.width(record.shard) - 1;
         }
         Some(chosen)
     }
@@ -3793,7 +3829,8 @@ impl<'a> Zone<'a> {
     fn fits_owner(&self, view: &HostView, shard: Shard, extra: usize) -> bool {
         let roles_max = self.view.directory.host_roles_max().get() as usize;
         let roles = self.roles(view.entry.host, shard);
-        roles.named + roles.owned + roles.designated + self.unread + extra < roles_max
+        let held = roles.named + roles.owned + roles.designated + self.unread_roles + extra;
+        held + self.width(shard) <= roles_max
     }
 
     /// Whether `view`'s report shows a recovery slot and an attachment slot beyond the census reservations awaiting
@@ -4050,11 +4087,12 @@ impl<'a> Zone<'a> {
     /// report lists that shard in the standby role on `record`'s active volume, the tally counts zero attachments
     /// owed; otherwise, it counts one.
     fn charge(&self, tally: &mut Tally, host: Host, record: &ShardRecord) {
-        *tally.named.entry(host).or_default() += 1;
+        let width = self.width(record.shard);
+        *tally.named.entry(host).or_default() += width;
         if self.designations.contains(&(record.shard, host)) {
-            *tally.converted.entry(host).or_default() += 1;
+            *tally.converted.entry(host).or_default() += width;
             if self.reclaims(host, record.shard) {
-                *tally.reclaimed.entry(host).or_default() += 1;
+                *tally.reclaimed.entry(host).or_default() += width;
             }
         }
         let report = (self.hosts.get(&host)).and_then(|view| view.report.as_ref());
