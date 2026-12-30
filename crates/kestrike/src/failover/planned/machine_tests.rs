@@ -3090,6 +3090,7 @@ fn every_order_of_inputs_behind_the_certify_withdraws_a_transfer_with_its_writes
 
 #[test]
 fn control_a_deadline_ignored_leaves_an_order_with_a_write_open_that_never_ends() {
+    let _memory = crate::host::plan::tests::holding_mib(500);
     for kind in kinds() {
         let seen = with_plant(Plant::DeadlineIgnored, || orders(kind));
         let open = |trace: &Trace| {

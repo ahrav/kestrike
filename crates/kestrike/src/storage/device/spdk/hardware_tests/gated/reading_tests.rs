@@ -8663,6 +8663,7 @@ fn fact_of(dir: &Path, report: &Report) -> Option<&'static str> {
 /// held to the report's facts.
 #[test]
 fn each_state_holds_its_write_behind_its_trip_record_and_reads_as_its_hold_requires() {
+    let _memory = crate::host::plan::tests::holding_mib(690);
     let sized = sizing::sized(&widened(&shape()), counted(&acts()), &BOUNDS).unwrap();
     let digests = |bytes: &[u8]| -> Vec<String> { bytes.chunks(PIECE).map(sha256_of).collect() };
     let [old, new, torn] = CLASSES;
@@ -9374,6 +9375,7 @@ fn a_cycle_at_activation_write_over_a_unit_of_other_bytes_reads_as_its_hold_requ
 
 #[test]
 fn a_start_past_its_activation_refuses_an_earlier_cycle_s_roots_and_formats_over_zeros() {
+    let _memory = crate::host::plan::tests::holding_mib(560);
     let stale = "MetadataOutcome::StaleSession";
     // The device as an earlier cycle left it: one held at its first payload write, and one held at a
     // suffix block that landed, with that cycle's trip record.
