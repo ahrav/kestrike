@@ -1320,10 +1320,12 @@ fn an_object_is_cut_by_the_first_fragment_the_owner_grants() {
 
 /// The carried open file is read as a regular file of a bounded length, opened without a wait. A file
 /// that holds an accepted line reads as that line, and a refused line that fills the bound to its last
-/// byte reads with its code. The same line one byte longer reads as no line, where a read with no bound
-/// would take it. A FIFO with no writer at the path reads as no line, at once: a plain open of it waits
-/// for a writer, which under `check` would be a wait with the case's port up. The case's files stand in
-/// a directory of its own making, which one exclusive `mkdir` gives it, and it removes that one alone.
+/// byte, 4,096 bytes and their line feed, reads with its code. The same line one byte longer, 4,098
+/// bytes, reads as no line, where a read with no bound or with a longer one would take it. The two
+/// lengths are written here as numbers: lengths taken from the reader's own bound would move with it.
+/// A FIFO with no writer at the path reads as no line, at once: a plain open of it waits for a writer,
+/// which under `check` would be a wait with the case's port up. The case's files stand in a directory
+/// of its own making, which one exclusive `mkdir` gives it, and it removes that one alone.
 #[test]
 fn the_open_file_is_read_as_a_bounded_regular_file_without_a_wait() {
     let base = crate::bind::fixture::temp_base();
@@ -1333,12 +1335,13 @@ fn the_open_file_is_read_as_a_bounded_regular_file_without_a_wait() {
     let warm = OpenLine::Accepted(Opened::Warm, (5, 4));
     assert_eq!(open_line_at(&file), Some(warm));
     let mut refused = b"open volume=vol-0a incarnation=3 refused restart::Check::Held ".to_vec();
-    refused.resize(OPEN_BYTES as usize - 1, b'x');
+    refused.resize(4_096, b'x');
     refused.push(b'\n');
     std::fs::write(&file, &refused).unwrap();
     let held = OpenLine::Refused("restart::Check::Held".to_owned());
     assert_eq!(open_line_at(&file), Some(held));
-    refused.insert(refused.len() - 1, b'x');
+    refused.insert(4_096, b'x');
+    assert_eq!(refused.len(), 4_098);
     std::fs::write(&file, &refused).unwrap();
     assert_eq!(open_line_at(&file), None, "one byte past the bound");
     let fifo = dir.join("fifo");
