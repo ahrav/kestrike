@@ -273,7 +273,11 @@ fn released<P: Platform>(arena: BufferArena<P>) -> u64 {
     match arena.release() {
         Ok(Released::Complete) => 0,
         Ok(Released::Retained(mapping)) => mapping.len as u64,
-        Err(blocked) => blocked.arena.backing().extent() as u64,
+        Err(blocked) => {
+            let extent = blocked.arena.backing().extent() as u64;
+            std::mem::forget(blocked.arena);
+            extent
+        }
     }
 }
 

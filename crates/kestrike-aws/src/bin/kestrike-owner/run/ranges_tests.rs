@@ -266,8 +266,15 @@ fn a_start_of_two_owners_holds_the_drive_on_a_processor_of_its_own_and_ends_with
     );
     let refused = "kestrike-owner: run: the start of the owners is refused: Inventory(";
     assert!(
-        status == 1 && told.len() == 3 && told[1] == seat && told[2].starts_with(refused),
+        status == 1 && told.len() == 5 && told[1] == seat && told[4].starts_with(refused),
         "{status}: {lines}"
+    );
+    assert_eq!(
+        told[2..4],
+        [
+            "kestrike-owner: run: store_call_us=0: each request of the file store takes at least that long",
+            "kestrike-owner: run: the clock source this start loaded: fixture",
+        ]
     );
     let own = CpuSet::from_cpus(&[standing as usize]);
     assert_eq!(

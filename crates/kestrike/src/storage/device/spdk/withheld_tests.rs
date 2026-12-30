@@ -3230,10 +3230,13 @@ fn the_owner_opens_its_client_ahead_of_its_bring_up_and_composes_a_single_reach_
         assert_eq!(text.matches(part).count(), 1, "{part}");
         text.find(part).unwrap()
     };
-    let client = once(&start, "match lab_client(lock, &nvme) {");
+    let client = once(
+        &start,
+        "match lab_client(lock, &nvme, config.store_call_us) {",
+    );
     let refused = once(
         &start,
-        "Err(refused) => return short(refused),\n            };\n            let holder",
+        "Err(refused) => return short(refused),\n                };\n            let holder",
     );
     let brought = once(&start, "let ended = bring_up(");
     assert!(client < refused && refused < brought);

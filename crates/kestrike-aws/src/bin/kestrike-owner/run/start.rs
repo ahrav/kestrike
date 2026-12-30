@@ -41,6 +41,21 @@
 //!   holds the mappings to the instance and the boot its reader gave (`Mappings::check_current`): a start
 //!   whose pair does not read, or whose mappings are another instance's or another boot's, ends there, on a
 //!   listed host and on an unlisted one.
+//! - CLOCKS-AHEAD-OF-THE-MARK: under the owner lock, behind the check of the mark at its current name
+//!   (`quiet_boot`), ahead of the full admission of the marks (`OwnerLock::admit_boot`) and ahead of the lay
+//!   of this start's own mark, the start says which clock source it loaded, by one line on standard error
+//!   that holds the word `segment` or `fixture`, and then builds the incarnation's two clock providers from
+//!   the configuration's key `clock` (`clock::clocks`), over the default paths of the bounded-clock daemon's
+//!   segment and of the hypervisor's marker device and under the plan's clock contract. A mark at a name
+//!   that a removal set it aside to is refused behind this step, by that admission. Under the word
+//!   `segment` the step can wait for a first trusted reading: it polls within that function's budget and
+//!   while the stop guard's flag reads unset. The step holds the owner lock, the plan's storage and, where
+//!   they opened, the descriptors of the segment and of the marker device that the reader it built first
+//!   took, each for reading alone, while the second reader opens and polls both. It holds no dataplane
+//!   device, no arena and no port, and it owns no mark of this start. A construction the reader refuses
+//!   ends the run with `End::Failed` and the refusal in its line. An untrusted reading and a stop request
+//!   that ended the wait end no start: the start goes on with the providers it has, and the fixture stands in
+//!   for neither.
 //! - ORDER: under the mark's rule the start reads the mappings and the verified assignment with the binding
 //!   its admission checks admit, ends short where that assignment gives no permission to format
 //!   (`permits_format`), builds the qualification and both lab gates from that assignment, opens the file
@@ -49,11 +64,13 @@
 //!   withheld. The incarnation is the bring-up's body.
 //! - DRAINED: the run's end offers its last line to the handoff in front of standard error and ends both
 //!   handoffs behind a bounded wait for their drain threads, standard output's first, so a line a handoff
-//!   took is written before the process ends, the open's line among them. The stop guard stands from ahead
-//!   of the bind until behind that drain, so a stop request inside the run's end sets its flag and ends no
-//!   process ahead of its lines. Behind the guard's drop, while the run's values drop and the process
-//!   returns, a SIGTERM meets the default action again and ends the process by the signal, with its lines
-//!   whole and its status lost. An end whose lines were not all written whole says so by one line on
+//!   took is written before the process ends, the open's line among them. The stop guard stands from behind
+//!   the bind of the run's thread to the owner's CPU until behind that drain, so a stop request inside the
+//!   run's end sets its flag and ends no process ahead of its lines. The guard's drop tries to put back the
+//!   action that its install replaced, which need not be the default one. Where the default action stands
+//!   again behind the drop, a SIGTERM that lands while the run's values drop and the process returns ends
+//!   the process by the signal, with its lines whole and its status lost. An end whose lines were not all
+//!   written whole says so by one line on
 //!   standard error that names standard output's last tally, which stands behind that handoff's end,
 //!   where standard error still takes a line, and by its status, but for the three ends that keep their
 //!   own (`lines::written`).
@@ -81,7 +98,7 @@ use kestrike::failover::poll::Holder;
 use kestrike::failover::reconcile::StandbyGate;
 use kestrike::failover::records::VolumeId;
 use kestrike::failover::report::Ended as Label;
-use kestrike::host::config::Config;
+use kestrike::host::config::{ClockSource, Config};
 use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
@@ -94,8 +111,10 @@ use kestrike::native::{DmaObserved, Ended, LEFT, MarkKeeper, bring_up, leave, sh
 use kestrike::net::OwnerConfig;
 use kestrike::soak::recorded_layout;
 use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
+use kestrike::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
+use super::clock::clocks;
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, quiet_panics, written};
@@ -962,6 +981,23 @@ impl Start<'_> {
         if let Some(stands) = lock.held_note(pool) {
             lines.say(stands);
         }
+        // CLOCKS-AHEAD-OF-THE-MARK: the line names the source this process loaded, ahead of the call's wait.
+        // A wait for the segment's first trusted reading owns no mark of this start and holds no dataplane
+        // device, no arena and no port; the first reader's descriptors of the segment and of the marker device
+        // stay open beside it.
+        lines.say(format_args!(
+            "store_call_us={}: each request of the file store takes at least that long",
+            config.store_call_us
+        ));
+        lines.say(match config.clock {
+            ClockSource::Segment => "the clock source this start loaded: segment",
+            ClockSource::Fixture => "the clock source this start loaded: fixture",
+        });
+        let paths = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER));
+        let clocks = match clocks(config.clock, paths, &plan::CLOCK, stop.flag()) {
+            Ok(clocks) => clocks,
+            Err(refused) => return failed(format!("the clock's reader is refused: {refused:?}")),
+        };
         let observed = (self.posture)();
         // The steps under the mark and the bring-up with its release, to the custody they left.
         let up = |lock: &mut OwnerLock, files: Option<Arc<HeldStart>>| {
@@ -1011,10 +1047,11 @@ impl Start<'_> {
                 let unnamed = "the assignment names a volume or an instance no record names";
                 return short(unnamed.to_owned());
             };
-            let (lock, client, (shard, serving, _)) = match lab_client(lock, &nvme) {
-                Ok(opened) => opened,
-                Err(refused) => return short(refused),
-            };
+            let (lock, client, (shard, serving, _)) =
+                match lab_client(lock, &nvme, config.store_call_us) {
+                    Ok(opened) => opened,
+                    Err(refused) => return short(refused),
+                };
             let holder = Holder {
                 volume,
                 host: serving,
@@ -1062,6 +1099,7 @@ impl Start<'_> {
                         client,
                         local,
                         storage,
+                        clocks,
                         cpus,
                         stop: stop.flag(),
                         out: &lines.out,

@@ -1453,6 +1453,11 @@
      "path": "crates/kestrike-aws/src/bin/kestrike-owner/run/lines.rs",
      "symbol": "pub(crate) const DRAIN",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "pub fn incarnate",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -4165,6 +4170,16 @@
     {
      "path": "crates/kestrike/src/host/recover.rs",
      "symbol": "pub(crate) fn single_exit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "pub fn incarnate",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/gate.rs",
+     "symbol": "pub struct HostGate",
      "sha256": null
     }
    ],

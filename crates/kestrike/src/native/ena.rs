@@ -88,6 +88,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use spdk_sys as sys;
 
+use super::arrivals::Arrivals;
 use super::burst::{Health, Port, PortCounts, Prepared, TxBurst, Unproven};
 use super::egress::EgressRead;
 use super::ena_reset::{DeviceRegisters, PortRegisters, kernel_reset_behind, reset_behind};
@@ -353,6 +354,7 @@ pub struct EnaPort<'e> {
     /// Whether a transmit burst or cleanup ran since the last counter read.
     transmitted: bool,
     cadence: Cadence,
+    arrivals: Arrivals,
     receive: Option<NonNull<sys::rte_mempool>>,
     report: PortReport,
     state: State,
@@ -777,6 +779,7 @@ impl<'e> EnaPort<'e> {
             allowance_ids: Cell::new([None; ALLOWANCES.len()]),
             transmitted: false,
             cadence: Cadence::START,
+            arrivals: Arrivals::UNKNOWN,
             receive: None,
             report: PortReport {
                 port: id,
@@ -964,6 +967,7 @@ impl<'e> EnaPort<'e> {
         // The first service after a start reads the reset-cause counters against this baseline; receives may reach the new ring at once.
         self.cadence = Cadence::START;
         self.transmitted = false;
+        self.arrivals = Arrivals::of(id, rx_ring);
         Ok(())
     }
 
@@ -1230,6 +1234,7 @@ unsafe impl Port for EnaPort<'_> {
         if written.uncommitted {
             self.cadence.fault();
         }
+        self.arrivals.took(written.count);
         written.count
     }
 
@@ -1319,6 +1324,7 @@ unsafe impl Port for EnaPort<'_> {
 
     #[inline(always)]
     fn service(&mut self) -> Health {
+        self.arrivals.hint();
         if self.cadence.check_due() {
             self.check()
         } else {
@@ -1562,6 +1568,7 @@ impl EnaPort<'_> {
             allowance_ids: Cell::new([None; ALLOWANCES.len()]),
             transmitted: false,
             cadence: Cadence::START,
+            arrivals: Arrivals::UNKNOWN,
             receive,
             report: PortReport {
                 port: u16::MAX,

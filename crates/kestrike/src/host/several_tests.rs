@@ -200,14 +200,14 @@ fn the_cost_of_one_two_four_and_eight_owners_on_a_local_drive_is_each_owner_s_fi
             one.pass,
             one.share
         ),
-        (35, 4_099, 30, kind),
+        (41, 4_099, 30, kind),
         "one owner of the cases' configuration on a drive of 5,625 GB: {one:?}"
     );
     for (owners, pages, journals, passes) in [
-        (1u8, 35, 4_099, 30),
-        (2, 70, 8_198, 60),
-        (4, 140, 16_396, 120),
-        (8, 280, 32_792, 240),
+        (1u8, 41, 4_099, 30),
+        (2, 82, 8_198, 60),
+        (4, 164, 16_396, 120),
+        (8, 328, 32_792, 240),
     ] {
         let cost = cost_of(owners);
         let count = u64::from(owners);

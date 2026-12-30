@@ -53,6 +53,9 @@ const CHECK_US: u64 = 10_000;
 
 pub type Opened<S, L> = (Client<S, L>, Shard, records::Host);
 
+/// The clock of the judgment of a planned restart's next start, then the clock of the volume's attachment.
+pub type Clocks = (Box<dyn PhysicalClock>, Box<dyn PhysicalClock>);
+
 pub struct Given<'p, P, C> {
     pub host: &'p Host,
     pub metadata: &'p dyn Metadata,
@@ -60,7 +63,7 @@ pub struct Given<'p, P, C> {
     pub gates: &'p (dyn Fn(&AuthenticatedAssignment) -> (HostGate, StandbyGate) + Sync),
     pub client: C,
     pub plane: &'p (dyn Fn(&Config, VolumeId) -> Plane + Sync),
-    pub clock: &'p (dyn Fn() -> Box<dyn PhysicalClock> + Sync),
+    pub clocks: &'p (dyn Fn(&AtomicBool) -> Result<Clocks, String> + Sync),
     pub platform: &'p (dyn Fn() -> P + Sync),
     pub cells: &'p [StatusCell],
     pub out: &'p Handoff,
@@ -96,6 +99,7 @@ struct Begun<S, L> {
     caps: OwnerConfig,
     binding: Binding,
     key: Key,
+    clocks: Clocks,
 }
 
 struct Unbegun {
@@ -212,8 +216,10 @@ where
         (plan, storage): (&Plan, &Storage<P>),
         lock: &OwnerLock,
         seat: &crate::storage::Seat<N>,
+        stop: &AtomicBool,
     ) -> Result<Begun<S, L>, Unbegun> {
         let given = &self.given;
+        let clocks = (given.clocks)(stop)?;
         let admitted = lock.admitted_binding(given.host, given.metadata);
         let (assignment, binding) =
             admitted.map_err(|error| format!("the assignment: {error:?}"))?;
@@ -257,6 +263,7 @@ where
             caps: plan.owner(storage)?,
             binding,
             key: Key::attachment(fields.incarnation),
+            clocks,
         })
     }
 
@@ -320,6 +327,7 @@ where
             caps,
             binding,
             key,
+            clocks: (restart, attachment),
             ..
         } = begun;
         let volume = inputs.holder().volume;
@@ -389,7 +397,7 @@ where
             turns.turn(reading(&mut boot), stop, given.pause)
         };
         let (hosted, reader) = Hosted::read_at_once(
-            (given.clock)(),
+            restart,
             (given.platform)(),
             Box::new(BootClock::default()),
             *dataplane.budget,
@@ -431,7 +439,7 @@ where
             recovery: &mut recovery,
             attachment: Attachment {
                 storage,
-                clock: (given.clock)(),
+                clock: attachment,
                 depth: plan.depth(),
                 grant: plan.grant(),
                 tick: plan.tick(),
@@ -719,7 +727,7 @@ where
         let given = &self.given;
         let mapped = seat.entry().clone();
         let say = |line: &dyn Display| (given.said)(format!("owner {owner}: {line}"));
-        let begun = match self.begun(owner, (plan, storage), lock, &seat) {
+        let begun = match self.begun(owner, (plan, storage), lock, &seat, stop) {
             Ok(begun) => begun,
             Err(Unbegun { why, cycle }) => {
                 let behind = cycle.map_or_else(String::new, |end| {

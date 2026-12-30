@@ -974,10 +974,14 @@ fn a_lab_owner_s_client_opens_over_a_single_reach_mapping_where_the_acceptance_s
         let refused = Err(format!(
             "the mappings record kind {kind} on reach {reach:?}, which this build's device acceptance does not serve: SingleReachCheck::Unsupplied"
         ));
-        assert_eq!(owner_client(&mut lock, &nvme).map(drop), refused, "{kind}");
+        assert_eq!(
+            owner_client(&mut lock, &nvme, 0).map(drop),
+            refused,
+            "{kind}"
+        );
         let beside = assume_supplies(other);
         assert_eq!(
-            owner_client(&mut lock, &nvme).map(drop),
+            owner_client(&mut lock, &nvme, 0).map(drop),
             refused,
             "{kind} beside {other}"
         );
@@ -988,7 +992,7 @@ fn a_lab_owner_s_client_opens_over_a_single_reach_mapping_where_the_acceptance_s
         );
         let _assumed = assume_supplies(kind);
         open(&mut lock, &nvme).expect("the soak's first run creates the record");
-        let (_, mut client, (shard, ..)) = owner_client(&mut lock, &nvme).unwrap();
+        let (_, mut client, (shard, ..)) = owner_client(&mut lock, &nvme, 0).unwrap();
         let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
         assert_eq!(read.value().reach, reach, "{kind}");
         drop(client);
@@ -6677,6 +6681,29 @@ fn a_range_whose_shard_record_was_lost_beside_its_mark_gets_none_from_a_later_st
         !left.iter().any(|name| name.starts_with("shard-")),
         "{left:?}"
     );
+}
+
+#[test]
+fn each_client_of_a_paced_store_gives_a_request_no_less_than_the_stated_time() {
+    let state = state("ranges-paced");
+    let held = lock(&state);
+    first_records(&held).unwrap();
+    let read = |call_us: u64| {
+        let store = RangesStore::open(&held, 2).unwrap().paced(call_us);
+        [0, 1].map(|owner| {
+            let (mut client, (shard, ..)) = store.client(owner).unwrap();
+            let began = Instant::now();
+            client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+            began.elapsed()
+        })
+    };
+    let paced = read(150_000);
+    let bare = read(0);
+    drop(held);
+    remove(&state);
+    let least = Duration::from_millis(150);
+    assert!(paced.iter().all(|took| *took >= least), "{paced:?}");
+    assert!(bare.iter().all(|took| *took < least), "control: {bare:?}");
 }
 
 #[test]

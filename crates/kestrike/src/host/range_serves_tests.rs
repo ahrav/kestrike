@@ -152,6 +152,7 @@ pub(crate) struct World {
     pub(crate) loses: Option<usize>,
     pub(crate) leaks: Option<usize>,
     pub(crate) shuts: Option<usize>,
+    clockless: AtomicBool,
     observed: DmaObserved,
 }
 
@@ -246,6 +247,7 @@ impl World {
             loses: None,
             leaks: None,
             shuts: None,
+            clockless: AtomicBool::new(false),
             observed: UNCONTAINED,
             setup,
         }
@@ -368,6 +370,7 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
     let several = &world.several;
     let host = world.setup.host();
     let lines: Mutex<Vec<String>> = Mutex::default();
+    let clockless = &world.clockless;
     let loses = world.loses;
     let shuts = world.shuts;
     let shuts = shuts.map(|owner| (format!("owner {owner}: serves range "), world.record(owner)));
@@ -410,6 +413,10 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
     let gates = |_: &AuthenticatedAssignment| (HostGate::serving(), StandbyGate::qualified());
     let plane = |_: &Config, _: VolumeId| Plane(Box::new(Listing(instance.clone())));
     let platform = || TestPlatform::heap(4096);
+    let clocks = |_: &AtomicBool| match clockless.swap(false, Ordering::AcqRel) {
+        true => Err("the clock's reader is refused".to_owned()),
+        false => Ok((ScriptedClock::trusted(), ScriptedClock::trusted())),
+    };
     let serves = Threaded {
         inner: RangeServes::new(Given {
             host,
@@ -421,7 +428,7 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
                 Ok((client, shard, host))
             },
             plane: &plane,
-            clock: &ScriptedClock::trusted,
+            clocks: &clocks,
             platform: &platform,
             cells: &cells,
             out: &out,
@@ -850,5 +857,31 @@ fn a_drive_whose_served_ranges_lost_their_shard_records_and_the_log_gets_no_firs
         );
         assert!(refused.starts_with(&named), "{refused}");
         assert!(!world.record(0).exists() && !world.record(1).exists());
+    });
+}
+
+#[test]
+fn an_owner_whose_clocks_are_refused_starts_again_behind_its_backoff_beside_a_serving_neighbour() {
+    let name = "an_owner_whose_clocks_are_refused_starts_again_behind_its_backoff_beside_a_serving_neighbour";
+    in_a_child(name, || {
+        let world = World::new(17);
+        world.clockless.store(true, Ordering::Release);
+        let seen = run(&world, |now| now.served(0) > 0 && now.served(1) > 0);
+        assert_eq!(
+            (seen.over, &seen.held[..], seen.proven()),
+            (Over::Requested, &[][..], Some(Way::Asked)),
+            "{:#?}",
+            seen.said
+        );
+        let refused = |line: &&String| {
+            line.ends_with(": its start is refused: the clock's reader is refused")
+        };
+        assert_eq!(
+            seen.said.iter().filter(refused).count(),
+            1,
+            "{:#?}",
+            seen.said
+        );
+        assert!(seen.served(0) && seen.served(1), "{:#?}", seen.said);
     });
 }

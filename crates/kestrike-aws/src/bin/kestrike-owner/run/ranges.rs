@@ -9,12 +9,13 @@ use kestrike::bind::supervise::POLICY;
 use kestrike::bind::{Host, Metadata, NodePages};
 use kestrike::failover::assignment::AuthenticatedAssignment;
 use kestrike::failover::records::VolumeId;
-use kestrike::host::config::Config;
+use kestrike::host::config::{ClockSource, Config};
 use kestrike::host::keys::PrincipalKeys;
-use kestrike::host::lab::{LabHeldDrive, LabRangesStore, lab_clock};
+use kestrike::host::lab::{LabHeldDrive, LabRangesStore};
 use kestrike::host::lane::Plane;
 use kestrike::host::link::StatusCell;
 use kestrike::host::owners::Owned;
+use kestrike::host::plan;
 use kestrike::host::range_process::{Finished, Pace, Process, Way, driven_on_linux};
 use kestrike::host::range_serves::{Given, RangeServes};
 use kestrike::host::several::Several;
@@ -22,8 +23,10 @@ use kestrike::host::several_start::Readied;
 use kestrike::host::time_namespace::Source;
 use kestrike::host::turns::reading;
 use kestrike::native::{Asked, OwnerPorts, PortOf, bring_up_several};
+use kestrike::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use kestrike::storage::{BootClock, EngineBudget, LinuxPlatform};
 
+use super::clock::clocks;
 use super::exits::End;
 use super::hold::{Parked, Unproven};
 use super::lines::{Lines, said};
@@ -67,8 +70,23 @@ impl Composed<'_> {
         let (planned, err) = (several.owners(), &lines.err);
         let first = planned.first().ok_or("the process plans no owner")?;
         let count = u8::try_from(planned.len()).map_err(|error| error.to_string())?;
-        let store = LabRangesStore::open(ready.lock(), count)?;
+        let (source, call_us) = (first.config.clock, first.config.store_call_us);
+        let store = LabRangesStore::open(ready.lock(), count)?.paced(call_us);
         store.first_records(&several.ranges(), &ready.drive().instance)?;
+        said(
+            err,
+            format_args!(
+                "store_call_us={call_us}: each request of the file store takes at least that long"
+            ),
+        );
+        let word = match source {
+            ClockSource::Segment => "segment",
+            ClockSource::Fixture => "fixture",
+        };
+        said(
+            err,
+            format_args!("the clock source this start loaded: {word}"),
+        );
         if self.status.is_some() {
             said(
                 err,
@@ -92,6 +110,13 @@ impl Composed<'_> {
             let (client, (shard, serving, _)) = store.client(owner)?;
             Ok((client, shard, serving))
         };
+        let made = |stop: &AtomicBool| {
+            let paths = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER));
+            let made = clocks(source, paths, &plan::CLOCK, stop);
+            let made =
+                made.map_err(|refused| format!("the clock's reader is refused: {refused:?}"))?;
+            Ok((made.restart, made.attachment))
+        };
         let (mut boot, mut last) = (BootClock::default(), 0_u64);
         let mut now_us = || {
             last = reading(&mut boot).map_or(last, |now| now.max(last));
@@ -108,7 +133,7 @@ impl Composed<'_> {
                 gates: &gates,
                 client,
                 plane: &plane,
-                clock: &lab_clock,
+                clocks: &made,
                 platform: &|| LinuxPlatform,
                 cells: &cells,
                 out: &lines.out,
