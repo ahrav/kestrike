@@ -1,3 +1,4 @@
+use super::datagram::PeerId;
 use super::frame::{Header, Kind};
 use super::owner_drain_tests::{fenced, invalidated, wire_invalidate_over};
 use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
@@ -213,6 +214,35 @@ fn every_request_slot_reads_an_answered_object_beside_its_open_page() {
     }
 }
 
+#[test]
+fn an_upload_s_client_and_the_count_of_writing_uploads_hold_its_page_until_the_page_ends_or_the_answer()
+ {
+    for page_first in [false, true] {
+        page_scene(|mut scene| {
+            let held = |scene: &Scene<'_, '_>| {
+                let commands = scene.owner.put_peer_commands(PeerId(1));
+                (commands, scene.owner.uploads_writing())
+            };
+            let own = upload(&mut scene, 1);
+            assert_eq!(held(&scene), (2, 1), "its unit and the page");
+            if page_first {
+                let page = hold_page(&mut scene);
+                scene.control.release(page);
+                scene.control.execute(page);
+                scene.control.post(page);
+                scene.polls(1);
+                assert_eq!(held(&scene), (1, 1), "its unit");
+                assert_eq!(results(&mut scene), 0);
+            }
+            scene.control.execute(own);
+            scene.control.post(own);
+            scene.polls(1);
+            assert_eq!(results(&mut scene), 1);
+            assert_eq!(held(&scene), (0, 0), "page first: {page_first}");
+        });
+    }
+}
+
 mod sealed {
     crate::storage::volume_fixture::sealed_too! {
         an_answered_upload_enters_the_suffix_and_a_capture_pass_only_behind_its_page,
@@ -221,5 +251,6 @@ mod sealed {
         an_invalidate_of_an_answered_upload_is_acknowledged_beside_the_open_page_and_drops_its_insert,
         a_failed_page_leaves_a_miss_and_no_record_for_an_answered_upload,
         every_request_slot_reads_an_answered_object_beside_its_open_page,
+        an_upload_s_client_and_the_count_of_writing_uploads_hold_its_page_until_the_page_ends_or_the_answer,
     }
 }

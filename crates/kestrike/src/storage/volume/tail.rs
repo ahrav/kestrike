@@ -183,7 +183,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 "a filling slot's count is nonzero or its word names another object"
             );
         }
-        record.progress.outstanding_commands += 1;
+        record.raise(&mut self.client_writes);
         record.progress.outstanding_units += 1;
         record.progress.submitted_units += 1;
         run.members.push(Member {
@@ -402,7 +402,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
             unreachable!("the set was read above")
         };
-        record.progress.outstanding_commands = 0;
+        record.lower(&mut self.client_writes, 1);
         record.progress.outstanding_units = 0;
         record.progress.submitted_units -= 1;
         record.progress.len_units -= 1;
