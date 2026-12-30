@@ -62,7 +62,8 @@ use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, panicked, quiet_panics, tell};
 use super::start::{
-    Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on, permits_format,
+    Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on, over,
+    permits_format, settled,
 };
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
@@ -3643,6 +3644,74 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
         let standing = lock.held_standing(&files).expect("the owner's files");
         assert_eq!(standing.held.files, 1, "{row}: {standing}");
         drop(lock);
+        removed([files, state]);
+    }
+}
+
+const HANDLER_CASE: &str = "run::tests::no_exit_handler_runs_behind_a_device_that_was_left_and_each_runs_behind_a_proven_end";
+const HANDLER_RAN: &str = "an exit handler ran";
+
+/// A run's end in a process whose exit handler says that it ran.
+fn handled() {
+    extern "C" fn says() {
+        let _ = writeln!(std::fs::File::from(stderr()), "{HANDLER_RAN}");
+    }
+    fn stderr() -> OwnedFd {
+        io::stderr()
+            .as_fd()
+            .try_clone_to_owned()
+            .expect("standard error")
+    }
+    one_case_child();
+    // SAFETY: `says` is a function of the process and unwinds nowhere on an open standard error.
+    assert_eq!(unsafe { libc::atexit(says) }, 0);
+    let path = |name| PathBuf::from(std::env::var_os(name).expect("the case's directory"));
+    let (state, pool) = (path("LEFT_STATE"), path("LEFT_POOL"));
+    let leaves = std::env::var("LEFT_ROW").expect("the case's row") == "left";
+    let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let lines = Lines::over(io::sink(), std::fs::File::from(stderr())).expect("the handoffs");
+    let ended = guarded(&mut lock, Some(BOOT), true, |lock| {
+        let files = lock.held_memory(&pool).expect("the start's directory");
+        std::fs::write(files.path().join("arena"), [7; 16]).expect("a file of the start");
+        match leaves {
+            true => left(true, || {
+                std::panic::resume_unwind(Box::new("a stage's panic"))
+            }),
+            false => Custody::Released(((End::Held, "a proven end".to_owned()), false)),
+        }
+    });
+    std::process::exit(over(settled(ended, lock), lines).into())
+}
+
+/// An exit handler of the native library's could close the device that the end left, or give its memory back.
+#[test]
+fn no_exit_handler_runs_behind_a_device_that_was_left_and_each_runs_behind_a_proven_end() {
+    if child::is_child(HANDLER_CASE) {
+        return handled();
+    }
+    for (row, status, words) in [("left", 13, LEFT_WORDS), ("proven", 4, "run: a proven end")] {
+        let (files, state, _) = lab_host(&format!("run-handler-{row}"), None);
+        let env = [
+            ("LEFT_ROW", std::ffi::OsStr::new(row)),
+            ("LEFT_STATE", state.as_os_str()),
+            ("LEFT_POOL", files.as_os_str()),
+        ];
+        let started = ExactChild::spawn_through(alone, HANDLER_CASE, &env).expect("the child");
+        let outcome = started.finish(Instant::now() + Duration::from_secs(60));
+        let child::Outcome::Failed {
+            status: ended,
+            stderr,
+            ..
+        } = &outcome
+        else {
+            panic!("{row}: {outcome:?}");
+        };
+        assert_eq!(ended.code(), Some(status), "{row}: {outcome:?}");
+        let said = stderr.iter().any(|line| line.ends_with(words));
+        assert!(said, "{row}: the run's line: {stderr:#?}");
+        let ran = stderr.iter().any(|line| line == HANDLER_RAN);
+        assert_eq!(ran, row == "proven", "{row}: {stderr:#?}");
+        assert_eq!(state.join(MARK).exists(), row == "left", "{row}");
         removed([files, state]);
     }
 }

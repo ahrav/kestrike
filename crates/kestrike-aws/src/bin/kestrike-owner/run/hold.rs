@@ -77,9 +77,15 @@ impl Unproven {
         if line.is_ok() {
             let _ = written.recv_timeout(DRAIN);
         }
-        // SAFETY: `_exit` takes any status and runs no handler and no destructor of the process.
-        unsafe { libc::_exit(End::Left.status().into()) }
+        leaves(End::Left.status())
     }
+}
+
+/// Ends the process with `status` and runs no exit handler and no destructor: one of the native library's could close
+/// a device, or give back the memory that it may still write.
+pub(crate) fn leaves(status: u8) -> ! {
+    // SAFETY: `_exit` takes any status and runs no handler and no destructor of the process.
+    unsafe { libc::_exit(status.into()) }
 }
 
 const KEPT: &str =
