@@ -16,8 +16,9 @@
 //! - `kill --config FILE`: it sends `SIGKILL` to the record's newest child alone, through a descriptor
 //!   held to the process ID, the start tick and the command line that the record states of it, and prints
 //!   the note of the kill, which stands in the state directory's kill file as well. One `kill` runs at a
-//!   time over a state directory. Behind a kill on a host with no IOMMU the mark of the boot and the
-//!   pool's files are left: the owner's next start under that mark proves its devices quiet, lifts the
+//!   time over a state directory. A kill leaves the mark of the boot and the pool's files where the
+//!   killed child had laid the mark, as a start does on a host that its configuration lists as one that
+//!   may run with no IOMMU: the owner's next start under that mark proves its devices quiet, lifts the
 //!   mark and ends with status 10, and the start behind it goes on; where that start is refused, the
 //!   hold-device runbook (`docs/runbooks/failover/RB-hold-device.md`) restores the host.
 //! - `supervised-restart --config FILE`: it starts nothing and reads the record as it stands. Behind a
@@ -214,8 +215,9 @@ form of the note it reads. The child that kill ends \
 held its devices' queues: the volume's controller and the host's card can go on writing into memory \
 that was the process's, and the card can send such memory to the other host. Run kill only on a host \
 that carries no other measured owner, no other job and no process whose memory matters, and take no \
-counted run on that host behind the kill until the mark of the boot is lifted. Behind a kill on a host \
-with no IOMMU the mark of the boot and the pool's files are left: the owner's next start under that \
+counted run on that host behind the kill until the mark of the boot is lifted. A kill leaves the mark \
+of the boot and the pool's files where the killed child had laid the mark, as a start does on a host \
+that its configuration lists as one that may run with no IOMMU: the owner's next start under that \
 mark proves its devices quiet, lifts the mark and ends with status 10, and the start behind it goes \
 on; where that start is refused, docs/runbooks/failover/RB-hold-device.md restores the host.
 supervised-restart starts nothing and reads the record as it stands, so a cycle's reset stands ahead of \
