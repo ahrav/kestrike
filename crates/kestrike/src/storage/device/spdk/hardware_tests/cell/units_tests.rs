@@ -4194,8 +4194,9 @@ fn unmanaged() -> Option<String> {
 }
 
 /// The stand-in of a case under the service manager, by its unit's name. `end` sends the unit one kill through
-/// `kill`, and the drop sends it where the case came to no `end`: a case that fails ahead of its own end leaves no
-/// unit that a stop cannot end.
+/// `kill`, and the stand-in counts as ended only behind a kill that succeeded. The drop sends the kill where no
+/// kill of the stand-in has succeeded: a case that fails ahead of its own end, and a case whose own end failed,
+/// leave no unit that a stop cannot end.
 struct StandIn<K: FnMut(&str) -> Result<(), String>> {
     unit: String,
     kill: K,
@@ -4212,8 +4213,9 @@ impl<K: FnMut(&str) -> Result<(), String>> StandIn<K> {
     }
 
     fn end(&mut self) -> Result<(), String> {
-        self.ended = true;
-        (self.kill)(&self.unit)
+        let killed = (self.kill)(&self.unit);
+        self.ended = killed.is_ok();
+        killed
     }
 }
 
@@ -4226,7 +4228,8 @@ impl<K: FnMut(&str) -> Result<(), String>> Drop for StandIn<K> {
 }
 
 /// A case that unwinds ahead of its own end sends its stand-in's unit one kill by its name, and a case that ended
-/// its stand-in itself sends no second one.
+/// its stand-in itself sends no second one. A kill that fails in the case's own end leaves the stand-in unended,
+/// so the drop sends the kill again.
 #[test]
 fn a_stand_in_takes_one_kill_by_its_unit_s_name_where_its_case_fails_early_or_ends_it_itself() {
     let kills = RefCell::new(Vec::new());
@@ -4244,6 +4247,21 @@ fn a_stand_in_takes_one_kill_by_its_unit_s_name_where_its_case_fails_early_or_en
     assert_eq!(stand_in.end(), Ok(()));
     drop(stand_in);
     assert_eq!(*kills.borrow(), ["cell-early-1", "cell-whole-1"]);
+    let refused = "systemctl kill cell-twice-1: exit status: 1".to_owned();
+    let answers = RefCell::new(vec![Ok(()), Err(refused.clone())]);
+    let failing_once = |unit: &str| {
+        kills.borrow_mut().push(unit.to_owned());
+        answers.borrow_mut().pop().expect("two kills at most")
+    };
+    let mut stand_in = StandIn::of("cell-twice-1", failing_once);
+    assert_eq!(stand_in.end(), Err(refused), "the case's own end");
+    drop(stand_in);
+    assert_eq!(
+        kills.borrow()[2..],
+        ["cell-twice-1", "cell-twice-1"],
+        "a second kill at the drop behind a first that failed"
+    );
+    assert!(answers.borrow().is_empty(), "both kills were answered");
 }
 
 /// Under the system's service manager, a stop of a unit that was launched under the launch's own words reaches

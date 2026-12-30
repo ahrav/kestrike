@@ -3793,8 +3793,9 @@ fn compared(state: &Path, held: Option<&str>) -> Result<(), String> {
 /// its path by that one read, and
 /// the release runs on the identified path alone. Where no identity record stands,
 /// `kill_run` holds the lock while waiting for each unit's end ([`ended`]). Like the
-/// standing stop, `kill_run` exits 2 on this path when no unit took the signal, the wait passed and the standing
-/// custody rule ([`commands::custody_exit`]) keeps 2; every other outcome of this path is a cut.
+/// standing stop, `kill_run` exits 2 on this path when the wait passed and found no unit to signal, and the
+/// standing custody rule ([`commands::custody_exit`]) keeps 2; every other outcome of this path is a cut, a unit
+/// whose signal failed and that then left the listing among them.
 /// On the identified path the release answers with its result beside the device and inode of the directory that
 /// its settle step admitted under the owner lock, `None` where the step admitted none, and `kill_run` hands that
 /// pair to [`commands::stopped_by`], which returns an error where it is another than `held`'s: the kill is a cut

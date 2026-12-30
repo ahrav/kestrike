@@ -910,8 +910,9 @@ held as a later segment. The two header states need a fill of more than one writ
 this tree refuses a workload that falls short of either: the refusal at `start` comes with the held start.
 
 At this tree no command waits for `cell-trip` or prints a line for a hold. A cycle armed under an instant
-holds its write, and its owner's unit then stays at the hold with nothing printed: a state that stands in
-the first `start` and a state of the fill both end at the cell's limit, or at the interruption. The held
+holds its write, and its owner's unit then stays at the hold with nothing printed: the `start` and the `fill`
+that wait on such a state end at the cell's limit, and the owner's unit stays at the hold until the
+interruption. The held
 start and the case that runs the fill beside the trip record come with the change on top of this one.
 
 With the named write in hand the wrapper reads the write's range through the driver into the write's own
@@ -990,8 +991,9 @@ the first slot's still to come. A write
 counts among the writes ahead of the hold's once the driver took its submit: a write the driver refused
 counts for nothing, and a first slot's write that the cache submits again at its start, behind a refusal or
 a failed completion, is not the second slot's. While the driver runs, the read at the hold waits on it under no
-bound of its own: with no completion the owner stays there, with no line of a hold, until the cell's limit ends
-its unit. The first look that finds the driver lost ahead of the read's completion ends the wait, as where the
+bound of its own: with no completion the owner stays there, with no line of a hold. The cell's limit ends the
+command that waits and not the owner's unit: the owner stays until a `kill` that an order sends or a boot of
+its host. The first look that finds the driver lost ahead of the read's completion ends the wait, as where the
 kernel asks for the device: the owner says so in a line, the held write's submit unwinds, the device takes no
 write, no trip record is published and the owner ends 1. Under `activation-write` the fencer's table keeps the
 command, so the driver ends contained with an unproven stop. Under the other states the tenure's end stops the

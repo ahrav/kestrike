@@ -1061,15 +1061,15 @@ fn the_hold_refuses_a_route_another_user_can_retarget_into_a_private_directory()
 /// the proof of a quiet controller, and cleared by no wipe. Each reason
 /// of a refused lay that names a wipe ends with all of it, and the guide states all of it for the step `wipe`
 /// and again where it sends an exit of 1 to that step. The words for a held owner lock name the holder, send the
-/// cell to the cell's `stop` for an owner, name no kill, and tell the cell to wipe nothing while the lock is
-/// held; the guide says the same.
+/// cell to ask an owner to end with the cell's `stop`, name no kill, and tell the cell to wipe nothing while the
+/// lock is held; the guide says the same.
 #[test]
 fn an_exit_of_1_names_a_wipe_only_with_what_the_wipe_waits_for_and_none_beside_a_held_lock() {
     let holder = unlocked(std::io::ErrorKind::WouldBlock);
     assert!(
         holder.starts_with("the owner lock: WouldBlock: ")
             && holder.contains("holds the state directory")
-            && holder.contains("end the owner with the cell's stop")
+            && holder.contains("ask the owner to end with the cell's stop")
             && !holder.contains("kill")
             && holder.ends_with("wipe nothing while it holds"),
         "{holder}"

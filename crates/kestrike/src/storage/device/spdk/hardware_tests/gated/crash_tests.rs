@@ -13577,6 +13577,24 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         (2, false, true),
         "no identity record and no live unit: the standing stop's exit 2, with no release and no line"
     );
+    let live = super::super::cell::units::unit_name(unmarked.base(), 1);
+    let failing = Unsignalled(Signalled(vec![live], true, launched.clone()));
+    let mut out = Vec::new();
+    let unsignalled = kill_run(
+        unmarked.base(),
+        &held,
+        failing,
+        &mut clock_us,
+        || Ok(release),
+        custody,
+        &mut out,
+    );
+    assert_eq!(
+        (unsignalled, asked.get(), out.is_empty()),
+        (1, false, true),
+        "no identity record and a unit whose signal failed and that then left the listing: the wait \
+         passed over a unit it found, so the kill is a cut, with no release and no line"
+    );
 }
 
 /// Units whose signal fails: `kill` returns the error of `systemctl kill`. The unit leaves the listing all the
