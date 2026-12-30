@@ -39,6 +39,11 @@
 //!   tally counted, hold no proof that the cycle named no end, and the run ends as behind an end of the
 //!   cycle. The client's alarm behind a failed watermark write follows a request whose own outcome the
 //!   client knows, and its run ends by its exit.
+//! - TABLE-STAYS: a serving owner's session, its watermark log and its volume's records are one table's. The
+//!   reader of the reread configuration refuses a file that names another table or Region than the one the
+//!   tenure serves over ([`reread`]), so no roll ends a tenure for a start that would find no record of the
+//!   volume in the file's table. The refusal is of the reread file alone: it holds nothing of what that
+//!   table's records state, and the judgment behind it is a start's with no record.
 //! - TURNS-GO-ON: the turn clock is boot time in microseconds and never stands still ([`Turns`]). A suspend
 //!   the boot clock detects is acknowledged at the reading that meets it, so the clock goes on with the
 //!   suspended time counted. A clock that gives no reading behind that is failed for the incarnation's
@@ -238,6 +243,27 @@ pub(crate) enum Parking {
     Standby,
     /// The composition's stop has run: a park behind it is an exit's.
     Stopped,
+}
+
+/// The reader's judgment of the configuration file at `path`, reread while an owner serves over the table
+/// and the Region of `serving` (TABLE-STAYS): the judgment of a start with no record (`plan::judged`),
+/// behind the refusal of a file that names another table or Region. The line names the serving pair and no
+/// value of the reread file.
+pub(crate) fn reread(
+    path: &Path,
+    cpus: CpuSet,
+    mapped: &NvmeBinding,
+    serving: &(String, String),
+) -> Result<(), String> {
+    let (table, region) = serving;
+    let file = Config::load(path).map_err(|refused| format!("{refused:?}"))?;
+    if (&file.table, &file.region) != (table, region) {
+        return Err(format!(
+            "the file names another table or Region than the serving owner's, {table} in {region}: a \
+             move to another table needs a stopped owner and a seed of that table"
+        ));
+    }
+    plan::judged(path, cpus, Some(mapped))
 }
 
 /// The step of a failed turn clock, in microseconds: each reading of one sleeps the step and counts it.
@@ -468,11 +494,14 @@ where
         *dataplane.budget,
     )
     .rereading();
-    let file = path.to_path_buf();
+    let (file, serving) = (
+        path.to_path_buf(),
+        (config.table.clone(), config.region.clone()),
+    );
     let reads = std::thread::Builder::new().spawn(move || {
         let placed = cpus.apply_current();
         reader.run(|| match &placed {
-            Ok(()) => plan::judged(&file, cpus, Some(&mapped)),
+            Ok(()) => reread(&file, cpus, &mapped, &serving),
             Err(error) => Err(format!(
                 "the reader of the configuration is not placed on the recovery CPUs: {error}"
             )),

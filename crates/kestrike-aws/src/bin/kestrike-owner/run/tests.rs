@@ -61,7 +61,7 @@ use super::start::{
     Custody, Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on,
     permits_format,
 };
-use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
+use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading, reread};
 use crate::lab_tests::{
     SHUT, identity_host, lab_host, locking, mapping, opened, record, seed_table, snapshot,
     spawning, tabled, verified,
@@ -2265,6 +2265,45 @@ impl WatermarkLog for Marks {
 
     fn record(&mut self, _: &Watermark) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// TABLE-STAYS. The control is the file the tenure serves under, which the reader judges as a start with no
+/// record does and admits. The same file with another `table`, and with another `region`, is refused with a
+/// line that names the serving pair and neither value of the reread file. A reader that judged the reread
+/// file as a start alone admits both, and its roll ends the tenure for a start that finds no record of the
+/// volume in that table. The tenure's reader is held to this judgment by the module's text, where it stands
+/// once, inside the reader's closure; what a refused judgment does to a roll is the kernel crate's cases'.
+#[test]
+fn the_reader_refuses_a_reread_file_that_names_another_table_or_region_than_the_serving_one_s() {
+    let _locks = locking();
+    let (files, state, path) = lab_host("run-reread", None);
+    let mapped = mapping(DeviceKind::Ebs, 0x8061);
+    let serving = ("kestrike-lab".to_owned(), "us-east-1".to_owned());
+    let judged = || reread(&path, CpuSet::empty(), &mapped, &serving);
+    assert_eq!(judged(), Ok(()), "the file the tenure serves under");
+    let text = std::fs::read_to_string(&path).expect("the configuration");
+    let moved = "the file names another table or Region than the serving owner's, kestrike-lab in \
+                 us-east-1: a move to another table needs a stopped owner and a seed of that table";
+    for (from, to) in [
+        ("table=kestrike-lab\n", "table=kestrike-cell-2\n"),
+        ("region=us-east-1\n", "region=eu-west-1\n"),
+    ] {
+        let other = text.replace(from, to);
+        assert_ne!(other, text, "{from}");
+        std::fs::write(&path, other).expect("the configuration");
+        assert_eq!(judged(), Err(moved.to_owned()), "{to}");
+    }
+    let module = include_str!("tenure.rs");
+    let call = "Ok(()) => reread(&file, cpus, &mapped, &serving),";
+    assert_eq!(module.matches(call).count(), 1, "the reader's judgment");
+    assert_eq!(
+        module.matches("plan::judged(").count(),
+        1,
+        "inside `reread`"
+    );
+    for directory in [files, state] {
+        std::fs::remove_dir_all(directory).expect("the case's directory");
     }
 }
 
