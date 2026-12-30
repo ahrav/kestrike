@@ -163,6 +163,32 @@ fn one_turn_joins_more_pages_than_the_eight_commands_its_puts_may_submit() {
 }
 
 #[test]
+fn a_fill_that_comes_in_the_turn_in_which_a_held_page_leaves_goes_with_that_page() {
+    let commands = |fifth: Option<u64>| {
+        let load = fills_from(None, &[1_000; 5], 64, 1_000, |next| match next {
+            0..4 => Some(200 + 8 * u64::from(next)),
+            4 => fifth,
+            _ => None,
+        });
+        let fills = 4 + u64::from(fifth.is_some());
+        assert_eq!((load.published, load.refused), (fills, 0), "{load:?}");
+        let sent = load.commands.iter().map(|command| (command.0, command.2));
+        sent.collect::<Vec<_>>()
+    };
+    let four = commands(None);
+    assert_eq!(four[..3], [(203, 1), (211, 1), (219, 1)]);
+    let [(left, 1)] = four[3..] else {
+        panic!("the fourth fill's page waits for one of the three commands: {four:?}");
+    };
+    assert!(left > 227, "{four:?}");
+    for early in 0..4 {
+        let sent = commands(Some(left - 3 - early));
+        assert_eq!(sent, [(203, 1), (211, 1), (219, 1), (left, 2)], "{early}");
+    }
+    assert_eq!(commands(Some(left - 2)).len(), 5);
+}
+
+#[test]
 fn an_owner_of_one_of_four_ranges_holds_a_lone_page_for_a_round_and_not_until_its_slow_command_ends()
  {
     let first_three = |range| {
