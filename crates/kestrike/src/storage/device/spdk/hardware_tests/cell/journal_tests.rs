@@ -1749,6 +1749,7 @@ struct Loaded {
     region: u64,
     /// Whether a unit write of a pass failed.
     faulted: bool,
+    pages: u64,
     /// The open of the restart, the counts behind the clean stop, and the hits among the loaded keys.
     restarted: Option<(super::owner::Opened, super::journal::Counts, u64)>,
 }
@@ -1762,12 +1763,18 @@ struct Load {
     held: bool,
     fails: bool,
     restart: bool,
+    shares: bool,
 }
 
 fn loaded_beside(load: Load) -> Loaded {
-    let Load { kind, keys, fills, held, fails, restart } = load;
+    let Load { kind, keys, fills, held, fails, restart, shares } = load;
     let mut shape = planned_shape(keys);
-    shape.record = Some(super::shape::Record::journaled(None, shape.concurrency, kind));
+    let mut record = super::shape::Record::journaled(None, shape.concurrency, kind);
+    if shares {
+        record = record.sharing_tails();
+        shape.classes = vec![Class { metadata: 0, body: 4_096 }];
+    }
+    shape.record = Some(record);
     let scratch = Scratch::new();
     let arena = shape.cell_arena(TestPlatform::heap(4096));
     let mut sim = Sim::shaped(&arena, &shape);
@@ -1844,6 +1851,8 @@ fn loaded_beside(load: Load) -> Loaded {
     drop(ops);
     let (counts, region) = (journal.counts(), journal.region());
     let blocks = journal.blocks(storage).expect("the log reads");
+    let mut pages = 0;
+    storage.pool().tail_units().for_each(|_, _| pages += 1);
     let mut restarted = None;
     if restart {
         clean_stop_journaled(&mut rig, tenure, &mut journal, &mut || Ok(())).unwrap();
@@ -1861,7 +1870,7 @@ fn loaded_beside(load: Load) -> Loaded {
         stop(&mut rig, tenure).unwrap();
     }
     let faulted = fails && failing.borrow().is_none();
-    Loaded { acked, ended, counts, blocks, region, faulted, restarted }
+    Loaded { acked, ended, counts, blocks, region, faulted, pages, restarted }
 }
 
 const LOAD: Load = Load {
@@ -1871,6 +1880,7 @@ const LOAD: Load = Load {
     held: false,
     fails: false,
     restart: false,
+    shares: false,
 };
 
 /// Rejects a journal whose pass runs at its opening and its stop alone, and one whose log turns on no kind of device: each ends this load inside its first region.
@@ -1916,6 +1926,16 @@ fn the_clean_stop_ends_a_pass_in_flight_publishes_its_last_and_the_restart_hits_
     assert_eq!((counts.passes, counts.publications), (2, 1), "premise: a pass is in flight");
     let (open, stopped, hits) = loaded.restarted.expect("the load restarted");
     assert_eq!((stopped.passes, stopped.publications, stopped.quarantined), (3, 3, 0));
+    assert_eq!((open, hits), (super::owner::Opened::Warm, LOAD.keys));
+}
+
+#[test]
+fn a_restart_behind_the_passes_of_a_load_with_shared_pages_opens_warm_and_hits_every_key() {
+    let loaded = loaded_beside(Load { restart: true, shares: true, ..LOAD });
+    assert_eq!(loaded.ended, None);
+    let (open, stopped, hits) = loaded.restarted.expect("the load restarted");
+    assert_eq!(stopped.quarantined, 0, "{stopped:?}");
+    assert!(loaded.pages > 0, "premise: a pass met members of a shared page");
     assert_eq!((open, hits), (super::owner::Opened::Warm, LOAD.keys));
 }
 

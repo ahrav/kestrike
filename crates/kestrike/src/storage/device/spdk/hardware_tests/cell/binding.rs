@@ -2413,6 +2413,13 @@ pub(crate) fn keeps(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {
     Ok(planned(kind, rated)?.kept_tails().is_some())
 }
 
+pub(crate) fn shares(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(false);
+    };
+    Ok(planned(kind, rated)?.shares_tails())
+}
+
 /// # Errors
 ///
 /// The refusal of [`planned`].

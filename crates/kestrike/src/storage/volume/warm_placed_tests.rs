@@ -130,9 +130,6 @@ fn walk(storage: &Storage<TestPlatform>, counter: u32) -> (Cut, Vec<CaptureEntry
     };
     while turn().unwrap() > 0 {}
     cut.save(storage.capture_saved(counter).unwrap());
-    if let Some(payload) = storage.tail_payload() {
-        cut.state_places(payload);
-    }
     (cut, walked)
 }
 

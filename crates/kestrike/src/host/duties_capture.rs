@@ -1961,9 +1961,6 @@ pub(super) fn walk_turn<P: Platform>(
                 if let Some(pair) = storage.capture_key_pair() {
                     cut.key(pair);
                 }
-                if let Some(payload_units) = storage.tail_payload() {
-                    cut.state_places(payload_units);
-                }
                 let input = cut.bytes();
                 Walked::Done(cut, input)
             }
