@@ -83,6 +83,9 @@ pub struct SeveralEnded<R, E> {
     pub unreturned: Option<io::Error>,
 }
 
+const SPENT: &str =
+    "a bring-up took this start already, so this one takes no device and gives nothing back";
+
 pub(crate) fn library(held: Option<&HeldRanges>) -> Option<Arc<HeldStart>> {
     held.map(|ranges| Arc::clone(ranges.start()))
 }
@@ -107,7 +110,16 @@ where
     C: DriveStage<'l, P, N>,
     B: FnOnce(LentDrive<'_, 'l, N>) -> (Ran<Drive<'l, N>>, R),
 {
-    let given = ready.given();
+    let Some(given) = ready.given() else {
+        // The earlier bring-up can have left a device that writes the start's files, so this end shows no stop.
+        return SeveralEnded {
+            body: Err(StartError::BootMark(SPENT.to_owned())),
+            release: Ok(ReleaseReport::default()),
+            stopped: false,
+            unlifted: None,
+            unreturned: None,
+        };
+    };
     if config.dma.allow_no_iommu && given.held.is_none() {
         let (lock, laid) = Laid::of(given);
         return unstarted(StartError::Unheld, (lock, laid));

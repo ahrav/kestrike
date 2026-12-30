@@ -683,6 +683,59 @@ fn the_native_library_s_files_stand_beside_the_ranges_and_go_back_with_them() {
     assert!(!start.exists());
 }
 
+/// The bit of the proof is a note for a later start. The proof is in hand, so what can go goes without it.
+#[test]
+fn a_directory_that_takes_no_record_of_the_proof_gives_its_files_back_all_the_same() {
+    let place = Place::new();
+    super::UNRECORDED.set(true);
+    let alone = place.lock.held_start(&place.pool).unwrap();
+    filled(alone.directory().unwrap(), "arena", 4096);
+    let gone = alone.clear_behind(true).unwrap().unwrap();
+    assert_eq!((gone.files, gone.bytes), (1, 4096));
+    let gone = ranges(&place, 2).clear_behind(true).unwrap().unwrap();
+    assert_eq!((gone.files, gone.bytes), (2, 8192));
+    assert_eq!(
+        names(&place.owner_dir()),
+        [""; 0],
+        "every directory is gone"
+    );
+
+    let stuck = ranges(&place, 2);
+    let first = stuck.range(0).unwrap().made().unwrap().path().to_owned();
+    fs::create_dir(first.join("no-file")).unwrap();
+    let stays = stuck.clear_behind(true).unwrap_err().to_string();
+    super::UNRECORDED.set(false);
+    assert_eq!(names(&first), ["no-file"], "each file goes");
+    let unnoted =
+        "no later start tries what stays again: its directory took no record of the proof";
+    assert!(
+        stays.contains("Is a directory") && stays.contains(unnoted),
+        "{stays}"
+    );
+}
+
+/// A right of the group on the new directory is one refusal of its open. Every range laid ahead of it goes as well.
+#[test]
+fn a_range_s_directory_that_was_made_and_does_not_open_goes_back_with_its_start() {
+    use crate::bind::replay_control::ahead_of;
+    let place = Place::new();
+    let start = place.owner_dir().join("0");
+    let count = NonZeroU32::new(2).unwrap();
+    let kept = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (slot, second) = (std::rc::Rc::clone(&kept), start.join("owner.1"));
+    let first = ahead_of("rangeOpen", move || {
+        slot.set(Some(ahead_of("rangeOpen", move || {
+            fs::set_permissions(&second, fs::Permissions::from_mode(0o750)).unwrap();
+        })));
+    });
+    let refused = place.lock.held_ranges(&place.pool, count).unwrap_err();
+    drop((first, kept.take()));
+    let refused = refused.to_string();
+    let named = format!("{}: the directory grants ", start.join("owner.1").display());
+    assert!(refused.starts_with(&named), "{refused}");
+    assert_eq!(names(&place.owner_dir()), [""; 0], "no directory is left");
+}
+
 #[test]
 fn each_range_has_a_directory_of_its_own_under_the_start_s_in_the_order_of_the_ranges() {
     let place = Place::new();

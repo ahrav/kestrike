@@ -176,7 +176,7 @@ fn read(
     shown: Option<(&str, &str)>,
     mark: Option<InstanceMark>,
 ) -> Read {
-    read_behind(place, double, shown, mark, &Ahead(Ok(false)))
+    read_behind(place, double, shown, mark, &Ahead::Read(Ok(false)))
 }
 
 fn second_refused(place: &Place, bdf: &str) -> bool {
@@ -552,7 +552,7 @@ fn the_host_s_own_route_refuses_a_function_whose_config_does_not_open_and_keeps_
     place.killed();
     let planted = place.standing();
     let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
-    let clear = Ahead(Ok(false));
+    let clear = Ahead::Read(Ok(false));
     stated(&place, Place::bound());
     let refused = quiet_boot(host, lock, place.shown(), &clear, &place.pool()).unwrap_err();
     let step = line("step 1 (the function's open by its config): ");
@@ -697,15 +697,23 @@ fn a_start_that_read_the_mark_before_its_memory_ends_where_the_mark_is_gone_unde
         assert_eq!(double.log(), [""; 0], "no mark stands: no controller call");
         left
     };
-    assert_eq!(looked(), Ahead(Ok(false)), "no entry at the mark's name");
+    assert_eq!(
+        looked(),
+        Ahead::Read(Ok(false)),
+        "no entry at the mark's name"
+    );
     fs::write(place.mark(), EARLIER).unwrap();
-    assert_eq!(looked(), Ahead(Ok(false)), "another boot's id");
+    assert_eq!(looked(), Ahead::Read(Ok(false)), "another boot's id");
     fs::remove_file(place.mark()).unwrap();
 
     place.killed();
-    assert_eq!(marked_ahead(state, None), Ahead(Ok(false)), "no boot shown");
+    assert_eq!(
+        marked_ahead(state, None),
+        Ahead::Read(Ok(false)),
+        "no boot shown"
+    );
     let second = looked();
-    assert_eq!(second, Ahead(Ok(true)), "the running boot's id");
+    assert_eq!(second, Ahead::Read(Ok(true)), "the running boot's id");
     let double = Double::over(Scene::killed());
     let first = read(&place, &double, place.shown(), Place::bound());
     assert_eq!(
@@ -890,6 +898,13 @@ fn a_range_with_no_free_lock_keeps_every_file_of_its_start() {
             "{range}: a lock is held"
         );
     }
+    living.killed_but(u32::MAX);
+    let lock = &place.rig.setup.lock;
+    let later = lock.admit_over(Some(&place.boot), &place.pool()).unwrap();
+    let back =
+        "2 files of 8192 bytes in length of this owner's earlier starts went back to the pool";
+    assert_eq!(later.as_deref(), Some(back), "the lift's proof outlasts it");
+    assert!(!start.exists());
 
     let place = Place::new("0000:c8:16.0");
     place.killed();
@@ -996,7 +1011,7 @@ fn left_unproven(place: &Place) -> PathBuf {
 fn start_over(place: &Place, function: port::Scene) -> Option<String> {
     let double = Double::over(Scene::killed());
     let device = port::Double::over(function);
-    let (wired, clear) = (Wired::over(&device), Ahead(Ok(false)));
+    let (wired, clear) = (Wired::over(&device), Ahead::Read(Ok(false)));
     read_wired(place, &double, Some(&wired), place.shown(), &clear).marked
 }
 
@@ -1068,6 +1083,33 @@ fn a_refused_proof_gives_back_no_file_of_an_earlier_start() {
 }
 
 #[test]
+fn a_lift_whose_proof_takes_no_record_on_the_directory_gives_the_files_back_all_the_same() {
+    let place = Place::new("0000:c8:13.0");
+    place.killed();
+    let dead = [place.held(2, 4096), place.held_by_range(2)];
+    crate::bind::UNRECORDED.set(true);
+    let line = lifted_line(&place);
+    crate::bind::UNRECORDED.set(false);
+    assert!(
+        line.ends_with("went back to the pool; the next start goes on"),
+        "{line}"
+    );
+    assert!(dead.iter().all(|start| !start.exists()), "{line}");
+}
+
+/// A start of several owners lifts ahead of the host's table and of every owner's memory.
+#[test]
+fn a_lift_by_a_start_that_took_no_memory_ahead_of_it_says_so() {
+    let place = Place::new("0000:c8:14.0");
+    place.killed();
+    let double = Double::over(Scene::killed());
+    let (shown, bound) = (place.shown(), Place::bound());
+    let ended = read_behind(&place, &double, shown, bound, &Ahead::Untaken);
+    let line = LIFTED.replace("took its memory ahead of", "took no memory ahead of");
+    assert_eq!(ended.marked, Some(lifted_bare(&line, &place)));
+}
+
+#[test]
 fn a_start_s_files_that_do_not_go_are_named_in_the_line_and_the_mark_is_lifted_all_the_same() {
     let place = Place::new("0000:c8:1e.0");
     place.killed();
@@ -1080,10 +1122,14 @@ fn a_start_s_files_that_do_not_go_are_named_in_the_line_and_the_mark_is_lifted_a
     let double = Double::over(Scene::killed());
     let left = read(&place, &double, place.shown(), Place::bound());
     let line = left.marked.expect("the start ends with the lift's line");
-    let gone = "; 3 files of 12288 bytes in length of this owner's earlier starts went back to the pool; files \
-                of this owner's earlier starts under ";
-    assert!(line.contains(gone) && line.contains(" stay: "), "{line}");
-    assert!(line.ends_with("; the next start goes on"), "{line}");
+    let gone = format!(
+        "; 3 files of 12288 bytes in length of this owner's earlier starts went back to the pool; files of this \
+         owner's earlier starts under {} stay: ",
+        starts.display()
+    );
+    let act = "; each later start tries again what holds the record of a proof, and a reboot of the host gives every page back; the next \
+               start goes on where the pool holds its pages beside them";
+    assert!(line.contains(&gone) && line.ends_with(act), "{line}");
     assert_eq!(place.standing(), None, "the mark is removed");
     let stand: Vec<&PathBuf> = dead.iter().filter(|start| start.exists()).collect();
     assert_eq!(stand, [&stuck], "the others go");
@@ -1116,7 +1162,7 @@ fn refused_pair(place: &Place, scene: Scene, function: port::Scene) -> Pair {
     let planted = place.standing();
     let (double, device) = (Double::over(scene), port::Double::over(function));
     let wired = Wired::over(&device);
-    let clear = Ahead(Ok(false));
+    let clear = Ahead::Read(Ok(false));
     let left = read_wired(place, &double, Some(&wired), place.shown(), &clear);
     assert_eq!(left.native_at_lift.unwrap_or(0), 0, "no native call");
     let refused = Refused {
@@ -1160,7 +1206,7 @@ impl NextOwner {
             function.ends = None;
         }
         let (double, device) = (Double::over(Scene::killed()), port::Double::over(function));
-        let (wired, clear) = (Wired::over(&device), Ahead(Ok(false)));
+        let (wired, clear) = (Wired::over(&device), Ahead::Read(Ok(false)));
         read_wired(&self.0, &double, Some(&wired), self.0.shown(), &clear).marked
     }
 }
@@ -1175,7 +1221,7 @@ fn a_start_under_a_mark_lifts_it_behind_a_certificate_of_each_recorded_function(
         port::Double::over(port::Scene::killed()),
     );
     let function = Wired::over(&device);
-    let clear = Ahead(Ok(false));
+    let clear = Ahead::Read(Ok(false));
     let first = read_wired(&place, &double, Some(&function), place.shown(), &clear);
     let lifted = Read {
         marked: Some(lifted_bare(LIFTED_EACH, &place)),
@@ -1456,7 +1502,7 @@ fn lifted_over_ranges(
     let _living = cards(&place);
     let (double, device) = (Double::over(Scene::killed()), port::Double::over(function));
     let wired = Wired::over(&device);
-    let clear = Ahead(Ok(false));
+    let clear = Ahead::Read(Ok(false));
     let read = read_wired(&place, &double, Some(&wired), place.shown(), &clear);
     Ranges {
         line: read.marked.expect("the start ends with a line"),
@@ -1625,7 +1671,7 @@ fn lifted_over_two_cards(
         let addressed = Addressed { card, at };
         quiet_port::admitted(&addressed, mark, |interval| card.paused(interval), lift)
     };
-    let (lock, clear) = (&place.rig.setup.lock, Ahead(Ok(false)));
+    let (lock, clear) = (&place.rig.setup.lock, Ahead::Read(Ok(false)));
     let ended = under_mark(
         host,
         lock,
@@ -1779,7 +1825,7 @@ fn a_lift_in_a_directory_that_was_renamed_under_its_lock_reads_the_owners_below_
     );
     let wired = Wired::over(&device);
     fs::rename(state, &aside).unwrap();
-    let clear = Ahead(Ok(false));
+    let clear = Ahead::Read(Ok(false));
     let read = read_wired(&place, &double, Some(&wired), place.shown(), &clear);
     fs::rename(&aside, state).unwrap();
     let line = read.marked.expect("the start ends with a line");
@@ -1836,7 +1882,7 @@ fn a_lift_in_a_root_that_was_bound_for_more_owners_than_it_serves_asks_each_reco
             let addressed = Addressed { card: &card, at };
             quiet_port::admitted(&addressed, mark, |interval| card.paused(interval), lift)
         };
-        let (lock, clear) = (&place.rig.setup.lock, Ahead(Ok(false)));
+        let (lock, clear) = (&place.rig.setup.lock, Ahead::Read(Ok(false)));
         let pool = place.pool();
         let ended = under_mark(host, lock, place.shown(), &clear, &pool, controller, port);
         let line = ended.expect_err("a start under the mark ends with a line");

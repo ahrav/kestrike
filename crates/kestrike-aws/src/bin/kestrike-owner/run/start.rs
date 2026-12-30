@@ -96,7 +96,7 @@ use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
-use super::hold::{Parked, Unproven, in_reach};
+use super::hold::{Parked, Unproven, in_reach, leaves};
 use super::lines::{Lines, kept_panic, quiet_panics, written};
 use super::stage::Stage;
 use super::tenure::{Cycle, Outcome, Parts, incarnation};
@@ -388,10 +388,7 @@ pub(crate) fn held(reading: Result<u64, String>, budgets: u64) -> Result<(), Unh
     }
 }
 
-pub(crate) fn left(
-    ends: bool,
-    up: impl FnOnce() -> Ended<Outcome, String>,
-) -> Custody<((End, String), bool)> {
+pub(crate) fn left(ends: bool, up: impl FnOnce() -> Ended<Outcome, String>) -> Laid {
     let ended = match catch_unwind(AssertUnwindSafe(up)) {
         Ok(ended) => ended,
         Err(unwound) => {
@@ -458,6 +455,7 @@ pub(crate) fn guarded<T>(
     })
 }
 
+/// The custody that a start's steps left, with its end, its line and whether its release was held.
 type Laid = Custody<((End, String), bool)>;
 
 pub(crate) fn held_under(
@@ -492,6 +490,43 @@ pub(crate) fn finished(end: End, line: impl Display, lines: Lines) -> u8 {
     }
     lines.say(line);
     written(end, lines.finish()).status()
+}
+
+/// What a start came to: its end, its line, and whether a device of it was not shown stopped.
+pub(crate) type Came = (End, String, bool);
+
+/// Reads what [`guarded`] gave back. The owner lock ends with the process where a release was held or a device was left.
+pub(crate) fn settled(
+    ended: Result<(Laid, Option<BootMarkRefusal>), (End, String)>,
+    lock: OwnerLock,
+) -> Came {
+    match ended {
+        Ok((Custody::Released(((end, mut line), held)), unlifted)) => {
+            if held {
+                std::mem::forget(lock);
+            }
+            if let Some(unlifted) = unlifted {
+                line.push_str(&format!("; {unlifted}"));
+            }
+            (end, line, false)
+        }
+        Ok((Custody::Left(((end, line), _)), _)) => {
+            std::mem::forget(lock);
+            (end, line, true)
+        }
+        Ok((Custody::Kept(why), _)) => Unproven::Parks.hold(&why),
+        Err((end, line)) => (end, line, false),
+    }
+}
+
+/// [`finished`], and behind it the end of the process where the start left a device: its files and its mark stand for
+/// the next start's proofs, and no destructor runs over them.
+pub(crate) fn over((end, line, left): Came, lines: Lines) -> u8 {
+    let status = finished(end, line, lines);
+    if left {
+        leaves(status);
+    }
+    status
 }
 
 /// What a start built ahead of its first lock, store, device or port.
@@ -619,11 +654,8 @@ impl Start<'_> {
             rings: (self.rings)(),
             gate: (self.gate)(&mapped),
         };
-        // The road of several owners takes no memory ahead of its lock, so no lift can have removed the mark behind
-        // such memory: the lift reads the mark under the lock alone.
-        let ahead = marked_ahead(state, None);
         let ready = readied(&several, site, |lock| {
-            quiet_boot(host, lock, shown, &ahead, pool)
+            quiet_boot(host, lock, shown, &MarkAhead::Untaken, pool)
         });
         let ready = match ready {
             Ok(ready) => ready,
@@ -631,6 +663,9 @@ impl Start<'_> {
             Err(Unreadied::Marked(line)) => return self.ended(End::Marked, line),
             Err(Unreadied::Failed(line)) => return self.ended(End::Failed, line),
         };
+        if let Some(earlier) = ready.earlier() {
+            let _ = writeln!(self.err, "kestrike-owner: run: {earlier}");
+        }
         let mut line = "the start of the owners took each step ahead of its first device; this build composes \
                         no owner of a range"
             .to_owned();
@@ -778,13 +813,12 @@ impl Start<'_> {
             status: status.as_ref(),
             ahead: &ahead,
         };
-        let (end, line) = self.started(&planned, &lines);
-        let status = finished(end, line, lines);
+        let status = over(self.started(&planned, &lines), lines);
         drop(stop);
         status
     }
 
-    fn started(&self, planned: &Planned<'_>, lines: &Lines) -> (End, String) {
+    fn started(&self, planned: &Planned<'_>, lines: &Lines) -> Came {
         let Planned {
             words,
             config,
@@ -798,7 +832,7 @@ impl Start<'_> {
             status,
             ahead,
         } = *planned;
-        let failed = |what: String| (End::Failed, what);
+        let failed = |what: String| (End::Failed, what, false);
         let dataplane = plan.dataplane();
         let mut lock = match OwnerLock::acquire(&config.state) {
             Ok(lock) => lock,
@@ -815,7 +849,11 @@ impl Start<'_> {
             .map(|(instance, boot)| (instance.as_str(), boot.as_str()));
         let pool = dataplane.hugepage_dir;
         if let Err(ended) = quiet_boot(host, &lock, shown, ahead, pool) {
-            return (End::Marked, ended);
+            return (End::Marked, ended, false);
+        }
+        match lock.admit_over(boot, pool) {
+            Err(refused) => return (End::Marked, refused.to_string(), false),
+            Ok(earlier) => earlier.into_iter().for_each(|line| lines.say(line)),
         }
         if let Some(stands) = lock.held_note(pool) {
             lines.say(stands);
@@ -991,24 +1029,8 @@ impl Start<'_> {
             }
         };
         let listed = observed.listed(dataplane.dma);
-        match held_under(&mut lock, boot, listed, pool, up) {
-            Ok((Custody::Released(((end, mut line), held)), unlifted)) => {
-                if held {
-                    // Behind a held release the owner lock is never given back: it ends with the process.
-                    std::mem::forget(lock);
-                }
-                if let Some(unlifted) = unlifted {
-                    line.push_str(&format!("; {unlifted}"));
-                }
-                (end, line)
-            }
-            Ok((Custody::Left((ended, _)), _)) => {
-                std::mem::forget(lock);
-                ended
-            }
-            Ok((Custody::Kept(why), _)) => Unproven::Parks.hold(&why),
-            Err(ended) => ended,
-        }
+        let ended = held_under(&mut lock, boot, listed, pool, up);
+        settled(ended, lock)
     }
 }
 

@@ -220,6 +220,10 @@ impl Several {
                 .unwrap_or(0),
             ..*seating
         };
+        for planned in &self.owners {
+            let (name, bytes) = (planned.config.state.as_path(), planned.plan.budgets());
+            OwnerBudgets::nameable(locks, name, bytes).map_err(Unfit::Host)?;
+        }
         OwnerBudgets::admits(host, locks, cost.owners, cost.budgets, &seating)
             .map_err(Unfit::Host)?;
         Ok(Admitted { cost })
