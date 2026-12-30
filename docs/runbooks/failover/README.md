@@ -1670,10 +1670,7 @@ value that `check` prints for it.
 
 Open an acting step's entry ahead of its act, with the object, its ids and the time,
 and write what followed behind it: each wait that a step counts from its act counts
-from that time. Read first whether another run holds an open entry on the same object: one
-fault can fire alarms of two routes whose pages lead two readers to one step. Where one
-stands, join that run, with its provider case and its approver, and send no act of your
-own beside it. A person who takes a step over reads the last entry first. Where no
+from that time. A person who takes a step over reads the last entry first. Where no
 entry stands, the state reads show the act neither made nor open, and nobody can say
 which it is, he treats the act as made and counts from his own first read, a time that
 is never too early. A step with a rule of its own for a missing time, as
