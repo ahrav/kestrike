@@ -2250,6 +2250,69 @@ fn nominate_holds_its_assignment_to_the_running_host_ahead_of_the_table_s_open()
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
 }
+
+/// A standard error that takes `self.0` writes whole and refuses each write behind them, and whose flush
+/// fails where `self.1` is set, as a closed pipe's and a full disk's do.
+struct Closing(usize, bool);
+
+impl Write for Closing {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = (self.0.checked_sub(1)).ok_or(ErrorKind::BrokenPipe)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.1 {
+            true => Err(ErrorKind::StorageFull.into()),
+            false => Ok(()),
+        }
+    }
+}
+
+/// PREMISE-AHEAD, LIMIT-AHEAD: where standard error refuses the write of the premise, the limit and what
+/// starts the takeover, and where it takes that write and fails its flush, `nominate` ends at status 1
+/// with no nomination started: no read and no write reaches the table it opened, and the state directory
+/// holds no watermark log of a nomination. The host is one a seed named owner, on which a nomination that
+/// starts reads the shard's record and ends with its refusal. A word that dropped the stream's error goes
+/// on to that read and records that log in both rows.
+#[test]
+fn nominate_starts_no_nomination_behind_a_standard_error_that_refused_its_three_lines() {
+    let _locks = locking();
+    let (files, state, path) = lab_host("nominate-unsaid", None);
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    for word in [
+        &["init", "--config", config][..],
+        &["reset", "--config", config, "fresh"],
+    ] {
+        let (status, ..) = invoked(word, Some(INSTANCE));
+        assert_eq!(status, Some(DONE), "{word:?}");
+    }
+    let words = ["nominate", "--config", config].map(OsString::from);
+    for (row, mut err) in [
+        ("the write", Closing(0, false)),
+        ("the flush", Closing(1, true)),
+    ] {
+        let (opens, calls, mut out) = (table.opens(), table.calls(), Vec::new());
+        let status = Nominate {
+            store: &opened,
+            identity: &|| Some((INSTANCE.to_owned(), BOOT.to_owned())),
+            running: &|_| false,
+            pause: &|_| panic!("a nomination that was not started waits for nothing"),
+            out: &mut out,
+            err: &mut err,
+        }
+        .invoked(&words);
+        assert_eq!((status, out.as_slice()), (Some(FAILED), &[][..]), "{row}");
+        assert_eq!((table.opens(), table.calls()), (opens + 1, calls), "{row}");
+        let log = state.join("nominate-watermark");
+        assert!(!log.exists(), "{row}: {}", log.display());
+    }
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
 const SERVED: &str = "vol-0123456789abcdef0";
 const MADE: &str = "vol-0a";
 const STRAY: &str = "vol-0b";

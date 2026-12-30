@@ -35,12 +35,15 @@
 //!   shows neither that a standby's owner waits there nor what the attachment is behind it.
 //! - NOTHING-OF-THE-OWNER: the word reads no status, record or report of the shard's owner and no evidence
 //!   that a host is gone. It reads the store's records and the standby's own record alone.
-//! - PREMISE-AHEAD: the word prints the premise of a lab takeover, what it is no evidence for and the two
-//!   limits of a lab pair's standby ([`PREMISE`]) on standard error on each run, ahead of the nomination's
-//!   first write, so the record of every run holds them. Its usage text holds the same words.
-//! - LIMIT-AHEAD: the word prints the limit of a lab nomination's fence ([`LIMIT`]) and what starts the
+//! - PREMISE-AHEAD: the word writes the premise of a lab takeover, what it is no evidence for and the two
+//!   limits of a lab pair's standby ([`PREMISE`]) to standard error on each run, ahead of the nomination's
+//!   first write. Its usage text holds the same words.
+//! - LIMIT-AHEAD: the word writes the limit of a lab nomination's fence ([`LIMIT`]) and what starts the
 //!   takeover ([`STARTED`]) beside the premise, on
-//!   each run, and its usage text holds the same words. The
+//!   each run, and its usage text holds the same words. The three lines go to standard error in one write
+//!   that the stream took whole and then flushed: where the stream refuses either, the word ends at status
+//!   1 with no nomination started and nothing written. That shows that the stream accepted the lines, and
+//!   not that a record or a reader holds them. The
 //!   nomination ends by name with nothing written where the shard's record holds another active volume
 //!   than this host's, where its owner is not the other owner host the configuration lists, or where the
 //!   volume's record holds a live attach entry of a third host.
@@ -154,6 +157,8 @@ The limit of the fence of every run, which the word prints beside the premise: "
 
 /// The statuses, behind the limit.
 const STATUSES: &str = ".
+The word writes the premise, the limit and what starts the takeover to standard error in one write and \
+flushes it, and ends at status 1 with no nomination started where that stream refuses either.
 statuses:
   0  the nomination ran, and the supervisor's record shows a child that serves
   1  the word ended short behind a configuration it accepted
@@ -298,19 +303,17 @@ impl<S: Store> Nominate<'_, S> {
         };
         let state = &config.state;
         let looks: (&mut dyn FnMut() -> _, &mut dyn FnMut() -> _) = (&mut wait, &mut serves);
-        // The premise, the limit and what starts the takeover stand ahead of the nomination's first write.
-        said(
-            self.err,
-            format_args!("nominate: the premise of this run: {PREMISE}"),
+        // PREMISE-AHEAD, LIMIT-AHEAD: the three lines stand ahead of the nomination's first write, in one
+        // write that the stream took whole and flushed.
+        let stated = format!(
+            "kestrike-owner: nominate: the premise of this run: {PREMISE}\nkestrike-owner: nominate: \
+             the limit of this run: {LIMIT}\nkestrike-owner: nominate: what starts the takeover of \
+             this run: {STARTED}\n"
         );
-        said(
-            self.err,
-            format_args!("nominate: the limit of this run: {LIMIT}"),
-        );
-        said(
-            self.err,
-            format_args!("nominate: what starts the takeover of this run: {STARTED}"),
-        );
+        let took = self.err.write_all(stated.as_bytes());
+        if took.and_then(|()| self.err.flush()).is_err() {
+            return FAILED;
+        }
         let mut plane = config.listing(volume);
         let pair = (&listed as &dyn Fn(_) -> _, &mut plane);
         let signed = (&holder, assignment.fields().incarnation);
