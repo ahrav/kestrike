@@ -215,11 +215,26 @@ pub(crate) struct ShapeHeld {
 /// Each kind's row states its own count ([`KindFacts::puts`]).
 pub const PUTS_MAX: u32 = 48;
 
+/// The most PUTs of both classes together that any kind's row admits.
+pub(crate) const PUTS_MOST: u32 = {
+    let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
+    let (mut most, mut at) = (0, 0);
+    while at < kinds.len() {
+        let facts = AttachShape::facts(kinds[at]);
+        let all = match facts.puts_all {
+            Some(all) if all > facts.puts => all,
+            _ => facts.puts,
+        };
+        if all > most {
+            most = all;
+        }
+        at += 1;
+    }
+    most
+};
+
 /// The free object slots a plan budgets for each PUT of either class.
 pub const SLOTS_A_PUT: u32 = 2;
-
-/// `PUTS_ALL` bounds the sum of a result's `puts` and `small_puts`.
-pub const PUTS_ALL: u32 = 256;
 
 /// `SMALL_EXTENT` is the maximum record length in bytes for [`PutClass::Small`].
 pub const SMALL_EXTENT: u32 = 16_384;
@@ -287,7 +302,8 @@ pub(crate) struct KindFacts {
     pub(crate) lends_large: bool,
     /// When `whole_unit` is true, a read of a one-unit extent covers the full unit.
     pub(crate) whole_unit: bool,
-    pub(crate) classes: bool,
+    /// `Some(limit)` caps the sum of `puts` and `small_puts` at `limit`; `None` yields `small_puts = 0`.
+    pub(crate) puts_all: Option<u32>,
     pub(crate) one_copy: bool,
     pub(crate) kept_bytes: KeptBytes,
     /// `bodies_out` sets the drive-wide limit, in bytes, on GET records read at once across all owners.
@@ -810,7 +826,7 @@ impl AttachShape {
                 page_wait_us: 0,
                 lends_large: true,
                 whole_unit: false,
-                classes: true,
+                puts_all: Some(256),
                 one_copy: false,
                 kept_bytes: KeptBytes::of(176),
                 bodies_out: None,
@@ -837,7 +853,7 @@ impl AttachShape {
                 page_wait_us: 250,
                 lends_large: false,
                 whole_unit: true,
-                classes: false,
+                puts_all: None,
                 one_copy: true,
                 kept_bytes: KeptBytes::of(128),
                 bodies_out: Some(7_300_000),
@@ -864,7 +880,7 @@ impl AttachShape {
                 page_wait_us: 0,
                 lends_large: false,
                 whole_unit: false,
-                classes: true,
+                puts_all: Some(384),
                 one_copy: true,
                 kept_bytes: KeptBytes::NONE,
                 bodies_out: None,
@@ -1491,9 +1507,9 @@ impl AttachShape {
                 today: 1,
             });
         }
-        let small_puts = match (facts, host.free_slots) {
-            (Some(facts), Some(free)) if facts.classes => {
-                let room = PUTS_ALL - shaped.puts.min(PUTS_ALL);
+        let small_puts = match (facts.and_then(|facts| facts.puts_all), host.free_slots) {
+            (Some(all), Some(free)) => {
+                let room = all.saturating_sub(shaped.puts);
                 // Large PUTs have priority. Small PUTs use the free slots above both the spare slots and the
                 // large PUTs' slots.
                 let large = HostGrant::SPARE_SLOTS.max(shaped.puts.saturating_mul(SLOTS_A_PUT));

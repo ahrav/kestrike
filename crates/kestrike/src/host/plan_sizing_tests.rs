@@ -1487,7 +1487,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         slow.shaped().puts
     ));
     // The small puts beside a rated plan's puts: none over the 96 free slots that its 48 puts take.
-    let all = crate::storage::PUTS_ALL;
+    let all = AttachShape::facts(DeviceKind::Ebs).puts_all.unwrap();
     let small = |operations: u64, slots: u64| at(operations, slots - 64).shaped().small_puts;
     let from = |operations: u64, places: u32| {
         largest(|slots| small(operations, slots) < places, 98_304, 1 << 20) + 1
@@ -2748,7 +2748,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         };
         Plan::of(&config, CpuSet::empty(), Some(&entry)).expect("the key count plans on hdd")
     };
-    let most = crate::storage::PUTS_ALL - shaped.puts;
+    let most = AttachShape::facts(DeviceKind::Hdd).puts_all.unwrap() - shaped.puts;
     let none = largest(|keys| keyed(keys).shaped().small_puts == 0, 1024, 1 << 20);
     let fewer = largest(|keys| keyed(keys).shaped().small_puts < most, 1024, 1 << 20);
     let full = keyed(fewer + 1);
@@ -2762,7 +2762,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "From {} keys on an owner on `hdd` also holds small puts, each of a record of at most {} bytes: one \
          for each two object slots that its maintenance keeps free past {}, and {} of them from {} keys on, \
          {} for each of two clients. Its arena then holds a small buffer of {} bytes for each small put and \
-         {} receive buffers in all, and its low-unit mark is {} units.",
+         {} receive buffers in all and takes {} bytes, {} pages of 2 MiB, and its low-unit mark is {} units.",
         grouped(none + 1),
         grouped(u64::from(crate::storage::SMALL_EXTENT)),
         super::super::SPARE,
@@ -2775,6 +2775,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(u64::from(
             pools.pool(crate::storage::PoolKind::PacketReceive).count
         )),
+        grouped(pools.backing_len() as u64),
+        pools.backing_len() as u64 / huge,
         grouped(marks.low_units)
     ));
     let shared = |keys_max: u64, volume_iops: Option<u64>| {
@@ -2786,7 +2788,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         Plan::of(&config, CpuSet::empty(), None).expect("the key count plans on ebs")
     };
     let few = shared(1024, None).shaped();
-    let most = crate::storage::PUTS_ALL - few.puts;
+    let most = AttachShape::facts(DeviceKind::Ebs).puts_all.unwrap() - few.puts;
     let fewer = largest(
         |keys| shared(keys, None).shaped().small_puts < most,
         1024,

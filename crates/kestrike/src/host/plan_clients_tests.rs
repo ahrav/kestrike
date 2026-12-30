@@ -5,20 +5,25 @@ use std::sync::atomic::Ordering;
 
 use super::{
     AskedTwice, CLASSED_KEYS, LIMITS, PUTS as PUTS_REPORT, Peer, QUEUE, ROUND_US, Round, SLOTS,
-    SOURCES, Upload, Volume, configured, get, lab, object_key, planned, planned_on, put, standing,
-    tenure, turning_key, uploads,
+    SOURCES, Upload, Volume, configured, get, hdd_puts, lab, object_key, planned, planned_on, put,
+    standing, tenure, turning_key, uploads,
 };
 use crate::bind::DeviceKind;
 use crate::host::Exit;
 use crate::host::config::Config;
-use crate::host::plan::{Plan, Refused, lowered};
+use crate::host::plan::{FULL_UPLOADS, Plan, Refused, lowered};
 use crate::host::recover::Role;
 use crate::net::link::LinkEnd;
 use crate::net::{
     Client, GetRefused, Outcome as Fetched, OwnerConfig, RequestId, Status, UploadOutcome,
 };
 use crate::storage::device::Operation;
-use crate::storage::{AttachShape, CacheVersion, DriverGrant, PoolKind, ReportShare};
+use crate::storage::{AttachShape, CacheVersion, DriverGrant, PUTS_MAX, PoolKind, ReportShare};
+
+const _: () = match AttachShape::facts(DeviceKind::Ebs).puts_all {
+    Some(all) => assert!(FULL_UPLOADS <= all - PUTS_MAX),
+    None => panic!(),
+};
 
 pub(super) fn crowded(config: Config, count: u8) -> Config {
     let client = |peer: u8| Peer {
@@ -82,6 +87,9 @@ fn plans() -> [(&'static str, Config, Option<DeviceKind>); 5] {
 
 #[test]
 fn one_client_holds_every_get_and_each_of_two_owns_half_of_its_even_share_on_every_kind() {
+    let all = hdd_puts();
+    let small = (all - 32) / 2;
+    let own = 16 + small;
     let rows: [[[u32; 16]; 2]; 5] = [
         [
             [10, 10, 12, 12, 10, 1, 1, 2, 4, 2, 0, 0, 4, 8, 8, 0],
@@ -109,10 +117,40 @@ fn one_client_holds_every_get_and_each_of_two_owns_half_of_its_even_share_on_eve
         ],
         [
             [
-                136, 136, 264, 264, 136, 1, 1, 128, 256, 128, 224, 112, 256, 8, 8, 0,
+                8 + own,
+                8 + own,
+                8 + all,
+                8 + all,
+                8 + own,
+                1,
+                1,
+                own,
+                all,
+                own,
+                all - 32,
+                small,
+                all,
+                8,
+                8,
+                0,
             ],
             [
-                134, 134, 264, 264, 130, 1, 1, 128, 256, 128, 224, 112, 256, 8, 6, 4,
+                6 + own,
+                6 + own,
+                8 + all,
+                8 + all,
+                2 + own,
+                1,
+                1,
+                own,
+                all,
+                own,
+                all - 32,
+                small,
+                all,
+                8,
+                6,
+                4,
             ],
         ],
     ];
@@ -167,6 +205,9 @@ fn an_owner_whose_driver_keeps_fewer_commands_states_the_uploads_of_its_lower_sh
 #[test]
 fn more_clients_own_half_of_an_even_share_each_and_every_other_get_is_common() {
     let [ebs, stated, nvme, hdd, classed] = plans();
+    let all = hdd_puts();
+    let small = (all - 32) / 5;
+    let own = 6 + small;
     let rows = [
         (
             &ebs,
@@ -210,9 +251,24 @@ fn more_clients_own_half_of_an_even_share_each_and_every_other_get_is_common() {
             &classed,
             5,
             [
-                54, 54, 264, 264, 51, 1, 1, 50, 256, 50, 224, 44, 256, 8, 4, 3,
+                4 + own,
+                4 + own,
+                8 + all,
+                8 + all,
+                1 + own,
+                1,
+                1,
+                own,
+                all,
+                own,
+                all - 32,
+                small,
+                all,
+                8,
+                4,
+                3,
             ],
-            6,
+            all - 5 * own,
         ),
     ];
     for ((name, config, kind), clients, expected, over) in rows {
