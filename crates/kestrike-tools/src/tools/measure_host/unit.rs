@@ -18,7 +18,7 @@ use crate::verify_receipts::open_at;
 const RECORD: &str = "cell-record";
 const IDENTITY: &str = "cell-identity";
 const FORM: u64 = 1;
-const ALIKE: &str = "phases class seed tools_sha256 volume_rates shape clock compare pool_bytes concurrency fills_in_flight journal";
+const ALIKE: &str = "phases class seed tools_sha256 volume_rates shape clock compare pool_bytes concurrency fills_in_flight journal bodies bounds recovery_share";
 const QUEUED: [&str; 6] = [
     "compare",
     "clock",
