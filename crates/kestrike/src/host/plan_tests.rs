@@ -4892,6 +4892,9 @@ mod clients;
 #[path = "plan_joined_pages_tests.rs"]
 mod joined_pages;
 
+#[path = "plan_put_receipts_tests.rs"]
+mod put_receipts;
+
 #[path = "plan_get_window_tests.rs"]
 mod get_window;
 
