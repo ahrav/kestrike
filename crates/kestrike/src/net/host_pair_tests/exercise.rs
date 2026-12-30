@@ -186,12 +186,16 @@
 //!
 //! A takeover's check holds the rules above and five more, each over a carried file, ahead of its first
 //! read and in this order: `check:former-open-line` (the former owner's file does not read as an accepted
-//! open), `check:takeover-fresh` (the serving owner's line reads `opened fresh`), `check:takeover-tenure`
+//! open, or it and the serving owner's open file do not name one volume), `check:takeover-fresh` (the
+//! serving owner's line reads `opened fresh`), `check:takeover-tenure`
 //! (the line's tenure is not above the former owner's, by the generation and then by the activated
 //! epoch), `check:one-pair` (the two registrant files do not read as two registrant lines whose `local=`
-//! digests differ) and, where the former owner's record is given, `check:former-owner`: the record's
+//! digests differ, or one of them names another volume or incarnation than the open file of its own
+//! owner) and, where the former owner's record is given, `check:former-owner`: the record holds no start
+//! of the former open's volume and incarnation, or the record's
 //! reader (`bind::supervise::read`) shows no end, a newest end whose exit label is neither `deposed` nor
-//! `rerun`, or a start behind that end that reached `Serving`. So behind a takeover `ok` is true where
+//! `rerun`, or a start behind that end that reached `Serving`. So a pass of a takeover's check is of one
+//! run's files: a file of another volume or of another run fails the rule of its own file. Behind a takeover `ok` is true where
 //! the line reads `opened warm` or `opened cold` at a tenure above the former owner's last and every key
 //! read with exact bytes or as a miss. A file that does not read fails its rule: no value that the case
 //! did not read makes `ok` true. The files are carried copies, held to their text alone: the case reads
@@ -946,6 +950,9 @@ impl OpenLine {
 struct Former {
     /// The former owner's open line, `None` where its carried open file does not read as one.
     line: Option<OpenLine>,
+    /// The volume and the incarnation that the carried open file of the former owner and that of the
+    /// owner that serves name, `None` for a file that names none.
+    opens: [Option<(String, u64)>; 2],
     /// The carried registrant files of the former owner and of the owner that serves, each as its bytes,
     /// `None` for a file that did not read.
     registrants: [Option<Vec<u8>>; 2],
@@ -969,7 +976,9 @@ impl Former {
         let line = file("KESTRIKE_FORMER_OPEN_LINE")?;
         let registrant =
             |name| file(name).unwrap_or_else(|| panic!("set {name}; see the module docs"));
+        let serving = file("KESTRIKE_OPEN_LINE").flatten();
         Some(Self {
+            opens: [&line, &serving].map(|file| file.as_deref().and_then(opened_as)),
             line: line.as_deref().and_then(OpenLine::of),
             registrants: [
                 registrant("KESTRIKE_FORMER_REGISTRANT"),
@@ -987,20 +996,37 @@ impl Former {
         let Some(OpenLine::Accepted(_, former)) = self.line else {
             return Some("former-open-line");
         };
+        let [Some(was), Some(is)] = &self.opens else {
+            return Some("former-open-line");
+        };
+        if was.0 != is.0 {
+            return Some("former-open-line");
+        }
         if opened == Opened::Fresh {
             return Some("takeover-fresh");
         }
         if tenure <= former {
             return Some("takeover-tenure");
         }
-        fn pair(file: &Option<Vec<u8>>) -> Option<&str> {
-            local_pair(file.as_deref()?)
+        fn pair(file: &Option<Vec<u8>>) -> Option<(&str, u64, &str)> {
+            registered(file.as_deref()?)
         }
+        let of = |open: &(String, u64), (volume, incarnation, _): (&str, u64, &str)| {
+            (volume, incarnation) == (open.0.as_str(), open.1)
+        };
         match self.registrants.each_ref().map(pair) {
-            [Some(former), Some(serving)] if former != serving => {}
+            [Some(former), Some(serving)]
+                if former.2 != serving.2 && of(was, former) && of(is, serving) => {}
             _ => return Some("one-pair"),
         }
-        let reading = crate::bind::supervise::read(self.record.as_deref()?);
+        let record = self.record.as_deref()?;
+        let ran = |run: &crate::bind::supervise::Run| {
+            run.start.volume.as_str() == was.0 && run.start.incarnation.get() == was.1
+        };
+        if !crate::bind::supervise::runs(record).iter().any(ran) {
+            return Some("former-owner");
+        }
+        let reading = crate::bind::supervise::read(record);
         let label = reading.end.map(|end| end.label);
         let stood_down = matches!(
             label,
@@ -1019,6 +1045,29 @@ impl Former {
     }
 }
 
+/// The volume and the incarnation of a line of an owner's, from its first two words behind its tag:
+/// `volume=<id>`, a volume's name, and `incarnation=<n>`, decimal digits of a number that is not 0.
+fn identity<'t>(words: &mut impl Iterator<Item = &'t str>) -> Option<(&'t str, u64)> {
+    let volume = words.next()?.strip_prefix("volume=")?;
+    crate::failover::records::VolumeId::new(volume)?;
+    let incarnation = words.next()?.strip_prefix("incarnation=")?;
+    let decimal = !incarnation.is_empty() && incarnation.bytes().all(|byte| byte.is_ascii_digit());
+    let incarnation = incarnation
+        .parse::<u64>()
+        .ok()
+        .filter(|&n| decimal && n != 0)?;
+    Some((volume, incarnation))
+}
+
+/// The volume and the incarnation that `file`, the whole of a carried open file, names in its line's
+/// first two words. `None` for a file that is no text or that opens with another line. What the line
+/// holds behind them is [`OpenLine`]'s to read.
+fn opened_as(file: &[u8]) -> Option<(String, u64)> {
+    let text = std::str::from_utf8(file).ok()?;
+    let mut words = text.strip_prefix(OPEN)?.split(' ');
+    identity(&mut words).map(|(volume, incarnation)| (volume.to_owned(), incarnation))
+}
+
 /// The digest of the local record's pair in `file`, the whole of a carried registrant file: the `local=`
 /// word of one registrant line of the owner's form and its line feed, 64 lowercase hexadecimal digits.
 /// `None` for every other text.
@@ -1034,14 +1083,7 @@ fn local_pair(file: &[u8]) -> Option<&str> {
 fn registered(file: &[u8]) -> Option<(&str, u64, &str)> {
     let line = std::str::from_utf8(file).ok()?.strip_suffix('\n')?;
     let mut words = line.strip_prefix(REGISTRANT)?.split(' ');
-    let volume = words.next()?.strip_prefix("volume=")?;
-    crate::failover::records::VolumeId::new(volume)?;
-    let incarnation = words.next()?.strip_prefix("incarnation=")?;
-    let decimal = !incarnation.is_empty() && incarnation.bytes().all(|byte| byte.is_ascii_digit());
-    let incarnation = incarnation
-        .parse::<u64>()
-        .ok()
-        .filter(|&n| decimal && n != 0)?;
+    let (volume, incarnation) = identity(&mut words)?;
     let digest = words.next()?.strip_prefix("local=")?;
     let own = words.next()?.strip_prefix("own=")?;
     let holder = words.next()?.strip_prefix("holder=")?;
@@ -2603,19 +2645,33 @@ fn the_result_line_holds_the_six_members_alone_and_null_for_each_value_that_was_
 
 /// A registrant line of the owner's form whose local record's pair has the digest of 64 digits `digit`.
 fn registrant_of(digit: char) -> Option<Vec<u8>> {
+    registrant_in("vol-0a", digit, 2)
+}
+
+/// A registrant line of the owner's form for `volume` at `incarnation`, whose three digests are the 64
+/// digits `digit`.
+fn registrant_in(volume: &str, digit: char, incarnation: u64) -> Option<Vec<u8>> {
     let local: String = std::iter::repeat_n(digit, 64).collect();
     let line = format!(
-        "registrant volume=vol-0a incarnation=2 local={local} own={local} holder={local}\n"
+        "registrant volume={volume} incarnation={incarnation} local={local} own={local} holder={local}\n"
     );
     Some(line.into_bytes())
 }
 
-/// The former owner's files of a takeover's check that holds each rule: its last open at tenure 3.4, its
-/// registrant line and the serving owner's with two pairs, and no record.
+/// The volume and the incarnation of a carried open file, as [`Former`] holds them.
+fn opened_in(volume: &str, incarnation: u64) -> Option<(String, u64)> {
+    Some((volume.to_owned(), incarnation))
+}
+
+/// The former owner's files of a takeover's check that holds each rule: its last open at tenure 3.4, of
+/// the volume `vol-0a` at incarnation 7, and the serving owner's open of that volume at incarnation 2;
+/// its registrant line and the serving owner's, each of its own open's volume and incarnation, with two
+/// pairs; and no record.
 fn former() -> Former {
     Former {
         line: Some(OpenLine::Accepted(Opened::Warm, (3, 4))),
-        registrants: [registrant_of('a'), registrant_of('b')],
+        opens: [opened_in("vol-0a", 7), opened_in("vol-0a", 2)],
+        registrants: [registrant_in("vol-0a", 'a', 7), registrant_of('b')],
         record: None,
     }
 }
@@ -2647,6 +2703,11 @@ type Taken = (
 /// under another label or served again, fails its row; so does one that took an unread file for a pass.
 /// A tenure stands above another by its generation first: the row of a later generation at a lower epoch
 /// than the former owner's passes, and a check that compared the two members each by itself fails it.
+/// A pass is of one run's files: the two open files name one volume, each registrant file names the
+/// volume and the incarnation of its own owner's open file, and a carried record holds a start of the
+/// former open's volume and incarnation. Each row that carries a file of another volume or of another
+/// run fails the rule of that file, and a check that read no volume and no incarnation of its carried
+/// files passes all six.
 #[test]
 fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end() {
     let above = (Opened::Warm, (3, 6));
@@ -2660,7 +2721,7 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
         record: record_of(behind),
         ..former()
     };
-    let rows: [Taken; 16] = [
+    let rows: [Taken; 22] = [
         ("each rule holds", above, former(), None),
         ("a cold open", (Opened::Cold, (3, 6)), former(), None),
         (
@@ -2709,7 +2770,7 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
             "one pair on both hosts",
             above,
             Former {
-                registrants: [registrant_of('a'), registrant_of('a')],
+                registrants: [registrant_in("vol-0a", 'a', 7), registrant_of('a')],
                 ..former()
             },
             Some("check:one-pair"),
@@ -2718,10 +2779,75 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
             "a registrant file that did not read",
             above,
             Former {
-                registrants: [registrant_of('a'), None],
+                registrants: [registrant_in("vol-0a", 'a', 7), None],
                 ..former()
             },
             Some("check:one-pair"),
+        ),
+        (
+            "two opens that name two volumes",
+            above,
+            Former {
+                opens: [opened_in("vol-0a", 7), opened_in("vol-0b", 2)],
+                registrants: [
+                    registrant_in("vol-0a", 'a', 7),
+                    registrant_in("vol-0b", 'b', 2),
+                ],
+                ..former()
+            },
+            Some("check:former-open-line"),
+        ),
+        (
+            "a former open file that names no volume",
+            above,
+            Former {
+                opens: [None, opened_in("vol-0a", 2)],
+                ..former()
+            },
+            Some("check:former-open-line"),
+        ),
+        (
+            "a former registrant of another run than its open",
+            above,
+            Former {
+                registrants: [registrant_in("vol-0a", 'a', 6), registrant_of('b')],
+                ..former()
+            },
+            Some("check:one-pair"),
+        ),
+        (
+            "a serving registrant of another volume than its open",
+            above,
+            Former {
+                registrants: [
+                    registrant_in("vol-0a", 'a', 7),
+                    registrant_in("vol-0b", 'b', 2),
+                ],
+                ..former()
+            },
+            Some("check:one-pair"),
+        ),
+        (
+            "a record with no start of the former open's run",
+            above,
+            Former {
+                opens: [opened_in("vol-0a", 6), opened_in("vol-0a", 2)],
+                registrants: [registrant_in("vol-0a", 'a', 6), registrant_of('b')],
+                ..recorded(&end("deposed"))
+            },
+            Some("check:former-owner"),
+        ),
+        (
+            "a record of another volume",
+            above,
+            Former {
+                record: record_of(&end("deposed")).map(|record| {
+                    let text = String::from_utf8(record).expect("text");
+                    text.replace("volume=vol-0a", "volume=vol-0b").into_bytes()
+                }),
+                ..former()
+            },
+            Some("check:former-owner"),
         ),
         (
             "an end labeled deposed",
@@ -2801,13 +2927,30 @@ fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_r
     let registrant = registrant_of('a');
     let unset = |_: &str| None;
     assert_eq!(Former::read(&unset), None);
+    let serving = b"open volume=vol-0a incarnation=2 opened warm tenure=3.6\n".to_vec();
     let unread = |name: &str| match name {
         "KESTRIKE_FORMER_OPEN_LINE" => Some(None),
+        "KESTRIKE_OPEN_LINE" => Some(Some(serving.clone())),
         "KESTRIKE_FORMER_REGISTRANT" | "KESTRIKE_REGISTRANT" => Some(registrant.clone()),
         _ => None,
     };
     let former = Former::read(&unread).expect("a takeover's files");
     assert_eq!((&former.line, &former.record), (&None, &None));
+    assert_eq!(former.opens, [None, opened_in("vol-0a", 2)]);
+    for other in [
+        &b"registrant volume=vol-0a incarnation=2 local=0a\n"[..],
+        b"open volume=0a incarnation=2 opened warm tenure=3.6\n",
+        b"open volume=vol-0a incarnation=0 opened warm tenure=3.6\n",
+        b"open volume=vol-0a\n",
+        b"",
+    ] {
+        assert_eq!(
+            opened_as(other),
+            None,
+            "{:?}",
+            String::from_utf8_lossy(other)
+        );
+    }
     let above = (Opened::Warm, (3, 6));
     let found = judged(
         above,
