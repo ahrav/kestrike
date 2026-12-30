@@ -2037,7 +2037,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         let most = parts_of(kind, facts.boundary, &most).map_or(0, |(_, records)| records);
         let requests = qopts.io_queue_requests.max(limits.io_queue_requests);
         qopts.io_queue_requests = requests.max(most);
-        // A submit writes its queue entry; the next completion poll rings the
+        // A submit writes its queue entry; the next ordinary completion poll rings the
         // submission doorbell once for all entries written since the last ring.
         qopts.__bindgen_anon_1.delay_cmd_submit = true;
         let entries = limits.io_queue_size;
@@ -3358,29 +3358,6 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         self.outside_poll(|| unsafe { N::read(ns, qpair, payload, lba, count, done, arg) })
     }
 
-    #[inline(always)]
-    fn poll_pair(&mut self, pair: usize, limit: u32) -> (i32, bool) {
-        self.staging().poll(Some(pair as u32));
-        // SAFETY: the qpair is live and polled only on this thread; callbacks reach only the staging cell.
-        let rc = unsafe { N::process_completions(self.pairs[pair].as_ptr(), limit) };
-        // SAFETY: reads the controller's failure flag, which only a successful poll consults.
-        let failed = rc >= 0 && unsafe { N::is_failed(self.ctrlr.as_ptr()) };
-        let staging = self.staging();
-        staging.poll(None);
-        staging.took(pair, rc);
-        let healthy = certify::certifies(rc, failed) && staging.crossed == 0;
-        if healthy {
-            staging.certify();
-        }
-        if let Some(event) = staging.event {
-            self.failed(event, None);
-        }
-        if !healthy {
-            self.failed(ControllerEvent::Reset, (rc < 0).then_some(-rc));
-        }
-        (rc, healthy)
-    }
-
     /// Delivers certified staged terminals, at most the sink's remaining room.
     fn deliver(&mut self, sink: &mut CompletionSink<'_>) {
         let room = sink.remaining();
@@ -3513,6 +3490,187 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     }
 }
 
+/// The body of the driver's two polls of one queue pair, [`SpdkDisk::poll_pair`] and [`SpdkDisk::reap_pair`],
+/// which differ in their native completion poll of the pair, `$poll` of [`Native`], and in `$took`, their
+/// statement on the staging cell's queue of the pair, an expression over the cell, bound to `$staging`, and the
+/// native poll's result, bound to `$rc`.
+///
+/// The poll names `$pair` to the staging cell, makes the native poll once with `$limit`, reads the controller's
+/// failure flag behind a native poll that returned no error, and takes the name back. `$took` then records the
+/// poll in the cell's queue of the pair, which holds both of the pair's counts and its place in its completion
+/// ring: it keeps `out - rung` at the count of the entries written to the pair's submission queue and not yet
+/// rung, which [`Disk::ring`] and the picks read, and moves the place by the entries the native poll returned,
+/// so the place stays at the first entry the pair's next poll checks, which the picks read through
+/// [`Native::posted`]. A poll is healthy where `certify::certifies` holds for it and the cell has counted no
+/// crossed terminal, one staged while the cell's poll names no pair or another pair than its command's. A
+/// healthy poll certifies every staged terminal and any other poll certifies nothing. The poll then fails the
+/// driver with the controller event the cell keeps from a staged status, where it keeps one, and a poll that
+/// was not healthy fails the driver. The result is the native poll's result and whether the poll was healthy.
+///
+/// The body is a macro and no function generic over the native poll, so each of the two polls expands its own
+/// body, with no generic call between the poll and that body.
+macro_rules! poll_pair_through {
+    ($disk:ident, $pair:ident, $limit:ident, $poll:ident, |$staging:ident, $rc:ident| $took:expr) => {{
+        $disk.staging().poll(Some($pair as u32));
+        // SAFETY: the qpair is live: the driver that holds the controller frees it behind its proven stop
+        // alone, which under a holder on another thread follows this driver's last native call (`drive`,
+        // DISABLE-LAST). This thread alone polls it through the call: a running driver of such a holder
+        // serves a range that reads `Lent` or `Overdue`, where the holder polls none of the range's pairs
+        // (LEND-QUIET), and the driver that holds a drive's controller polls only inside `Drive::over`, for
+        // its read of the drive's head while no range is lent (HEAD-ONCE). The callbacks either poll runs
+        // are `staging::complete` and the controller's
+        // timeout callback, `staging::timed_out` or under such a holder `drive::timed_out`, which reports
+        // to the cell of the polled pair's range, this driver's cell. They write that cell alone, and none
+        // frees a queue pair or polls one, which the reaping poll requires.
+        let $rc = unsafe { N::$poll($disk.pairs[$pair].as_ptr(), $limit) };
+        // SAFETY: reads the controller's failure flag, which only a successful poll consults.
+        let failed = $rc >= 0 && unsafe { N::is_failed($disk.ctrlr.as_ptr()) };
+        let $staging = $disk.staging();
+        $staging.poll(None);
+        $took;
+        let healthy = certify::certifies($rc, failed) && $staging.crossed == 0;
+        if healthy {
+            $staging.certify();
+        }
+        if let Some(event) = $staging.event {
+            $disk.failed(event, None);
+        }
+        if !healthy {
+            $disk.failed(ControllerEvent::Reset, ($rc < 0).then_some(-$rc));
+        }
+        ($rc, healthy)
+    }};
+}
+
+impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
+    /// The ordinary poll of `pair` (`poll_pair_through`) over `spdk_nvme_qpair_process_completions`, which reaps
+    /// and then rings the submission doorbell for every entry written since the last ring, so each command still
+    /// out on the pair behind the poll is rung: [`Staging::took`] sets the cell's count of rung entries of the
+    /// pair to its count of commands out and moves the pair's place in its completion ring by the entries the
+    /// poll returned.
+    #[inline(always)]
+    fn poll_pair(&mut self, pair: usize, limit: u32) -> (i32, bool) {
+        poll_pair_through!(self, pair, limit, process_completions, |staging, rc| {
+            staging.took(pair, rc)
+        })
+    }
+
+    /// The reaping poll of `pair` (`poll_pair_through`) over `spdk_nvme_qpair_reap_completions`, which rings no
+    /// entry (I13). Each terminal it stages for the pair ends a command that was rung, since the device takes no
+    /// entry ahead of its doorbell, so the cell's count of rung entries of the pair falls by the terminals the
+    /// poll staged for the pair, and each entry the poll left unrung keeps its place in [`Disk::ring`]'s count.
+    /// The count saturates at 0, where `ring` polls the pair once more. The poll takes its entries from the
+    /// completion queue as the ordinary poll does, so the pair's place in its completion ring moves by the
+    /// entries the poll returned ([`Staging::reaped`]).
+    #[inline(always)]
+    fn reap_pair(&mut self, pair: usize, limit: u32) -> (i32, bool) {
+        // A poll's callbacks stage terminals and accept no command, so the pair's `out` does not rise inside the poll.
+        let out = self.staging().out(pair);
+        poll_pair_through!(self, pair, limit, reap_completions, |staging, rc| staging
+            .reaped(pair, rc, out))
+    }
+}
+
+/// The body of the driver's two picks, [`Disk::pick_completions`] and [`Disk::pick_arrived`], which differ in
+/// their poll of a queue pair, `$poll`, [`SpdkDisk::poll_pair`] for the first and [`SpdkDisk::reap_pair`] for
+/// the second, and in their result: nothing for the first, and for the second the sum of the counts its polls
+/// returned.
+///
+/// The pick first fails the driver where its holder saw the controller lost ([`Holder::loss_seen`]). With room
+/// in the sink, one pick in `PICKS_PER_REMOVAL_READ` then reads the device's removal flag, and each submits the
+/// reads the driver holds and delivers certified terminals. Where commands then await terminals, it goes once
+/// through the queue pairs, from the pair whose turn it is, and stops at the first pair with a command out that
+/// it reaches with no room left in the sink or on a driver that no longer runs. It passes over a pair with a
+/// command out, with no native poll, where the pick is not the one that read the removal flag, the pair holds
+/// no more commands out than the staging cell's count of its rung entries, and [`Native::posted`] reads no
+/// posted entry at the pair's place in its completion ring. It makes the poll `$poll` of each other pair with
+/// a command out once, with a limit no larger than the sink's room or the depth. Behind a healthy poll, which
+/// certified every staged terminal, the pick delivers again; any other poll certified nothing and failed the
+/// driver, and the pick polls no further pair. Each delivery requires a certified terminal
+/// (`certified() > 0`). Behind the pairs, a pick that passed over a pair reads the controller's failure flag
+/// while the driver runs and, where the flag is set, makes the poll `$poll` of the pair it passed over last
+/// once with limit 1, so a controller that failed and posts nothing still fails the driver through a poll.
+/// `$none` is the pick's result where it makes no poll, and `$answer` its result behind each poll, the late
+/// poll of a passed pair included, an expression over the result ahead of that poll, bound to `$taken`, and
+/// the native poll's own result, bound to `$rc`.
+///
+/// The body is a macro and no function generic over the poll, so each of the two picks expands its own body,
+/// with no generic call between the pick and that body.
+macro_rules! pick_through {
+    ($disk:ident, $sink:ident, $poll:ident, $none:expr, |$taken:ident, $rc:ident| $answer:expr) => {{
+        $disk.drained = false;
+        if let Some(event) = $disk.holder.loss_seen() {
+            $disk.failed(event, None);
+        }
+        if $sink.remaining() == 0 {
+            return $none;
+        }
+        let whole = $disk.picks_to_removal_read == 0;
+        if whole {
+            $disk.read_removal_flag();
+        } else {
+            $disk.picks_to_removal_read -= 1;
+        }
+        $disk.submit_held();
+        if $disk.staging().certified() > 0 {
+            $disk.deliver($sink);
+        }
+        if $disk.staging().accepted() == $disk.staging().staged() {
+            return $none;
+        }
+        let pairs = $disk.pairs.len();
+        let first = $disk.turn;
+        $disk.turn = if first + 1 == pairs { 0 } else { first + 1 };
+        let (mut polled, mut dry, mut passed) = (false, true, None);
+        let mut next = first;
+        let mut $taken = $none;
+        for _ in 0..pairs {
+            let pair = next;
+            next = if pair + 1 == pairs { 0 } else { pair + 1 };
+            let queue = *$disk.staging().queue(pair);
+            if queue.out == 0 {
+                continue;
+            }
+            if $sink.remaining() == 0 || $disk.state != State::Running {
+                dry = false;
+                break;
+            }
+            polled = true;
+            let ring = queue.ring;
+            if !whole
+                && queue.out <= queue.rung
+                // SAFETY: The driver keeps every completion ring allocated while it runs.
+                && !unsafe { N::posted(ring.next(), ring.phase()) }
+            {
+                passed = Some(pair);
+                continue;
+            }
+            let limit = $sink.remaining().min($disk.limits.depth as usize) as u32;
+            let ($rc, healthy) = $disk.$poll(pair, limit);
+            if $disk.staging().certified() > 0 {
+                $disk.deliver($sink);
+            }
+            dry &= healthy && $rc.cast_unsigned() < limit.min($disk.reaps);
+            $taken = $answer;
+        }
+        if let Some(pair) = passed
+            && $disk.state == State::Running
+            // SAFETY: A running driver's controller is attached.
+            && unsafe { N::is_failed($disk.ctrlr.as_ptr()) }
+        {
+            #[allow(
+                unused_variables,
+                reason = "the ordinary pick's answer reads no poll's result"
+            )]
+            let ($rc, _) = $disk.$poll(pair, 1);
+            $taken = $answer;
+        }
+        $disk.drained =
+            polled && dry && $disk.state == State::Running && $disk.staging().certified() == 0;
+        $taken
+    }};
+}
+
 // SAFETY: the driver upholds I1 to I10: a refusal returns before SPDK queues
 // anything; one terminal per accepted token comes from its record; SPDK
 // transfers within the given range; a terminal is delivered only after a
@@ -3527,6 +3685,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 // controller reads enabled and ready with CSTS.CFS and the failure flag
 // clear, and only for `own`, the pair `admit_medium` opens for.
 // I12: Each successful sink push counts as the token's sole report even if the pick later unwinds. On unwind, the driver retains the remaining queued terminals for a later pick.
+// I13: `pick_arrived` is the same pick over the library's reaping poll, which writes no submission doorbell of the driver's queue pairs, each made with delayed submission by the attach of the driver that holds the controller, so it reports under the rules above and leaves each entry a submit wrote unrung until the next ordinary poll of its pair: the next `pick_completions`, a `ring`, which polls each pair that holds an unrung entry, or under a holder on another thread the drain of its range (`drive::poll_out`). Each poll the pick makes is the reaping poll, the late poll of a pair it passed over included, so the pick makes no ordinary poll. The staging cell keeps, for each pair, the count of its commands out and the count of its rung entries. A reaping poll lowers its pair's count of rung entries by the terminals it staged for the pair, so `ring` counts the entries the poll left unrung and no pick passes over a pair that holds one. Either poll moves its pair's place in its completion ring by the entries it took, so a pick passes over a pair only where no entry is posted behind the last one a poll took. An entry the library wrote again for a completion it retried would stay unrung as well; the connect sets the transport's retry count to 0, so the library writes none.
 // When `H::DRIVER` is true, `quiesce` reports `Stopped` after observing `CC.EN = 0` and `CSTS.RDY = 0`.
 unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
     fn geometry(&self) -> DeviceGeometry {
@@ -3810,69 +3969,45 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         self.long_bytes()
     }
 
+    /// The driver's pick (`pick_through`) over the ordinary poll of a pair (`poll_pair`), whose native poll,
+    /// `spdk_nvme_qpair_process_completions`, reaps and then rings the submission doorbell for entries written
+    /// since the last ring. The pick polls no admin queue:
+    /// [`quiesce`](Disk::quiesce) and [`service`](Disk::service) of the driver that holds the controller
+    /// handle it.
+    #[expect(
+        clippy::unused_unit,
+        reason = "the shared body takes the unit as this pick's answer"
+    )]
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
-        self.drained = false;
-        if let Some(event) = self.holder.loss_seen() {
-            self.failed(event, None);
-        }
-        if sink.remaining() == 0 {
-            return;
-        }
-        let whole = self.picks_to_removal_read == 0;
-        if whole {
-            self.read_removal_flag();
-        } else {
-            self.picks_to_removal_read -= 1;
-        }
-        self.submit_held();
-        if self.staging().certified() > 0 {
-            self.deliver(sink);
-        }
-        if self.staging().accepted() == self.staging().staged() {
-            return;
-        }
-        let pairs = self.pairs.len();
-        let first = self.turn;
-        self.turn = if first + 1 == pairs { 0 } else { first + 1 };
-        let (mut polled, mut dry, mut passed) = (false, true, None);
-        let mut next = first;
-        for _ in 0..pairs {
-            let pair = next;
-            next = if pair + 1 == pairs { 0 } else { pair + 1 };
-            let queue = *self.staging().queue(pair);
-            if queue.out == 0 {
-                continue;
-            }
-            if sink.remaining() == 0 || self.state != State::Running {
-                dry = false;
-                break;
-            }
-            polled = true;
-            let ring = queue.ring;
-            if !whole
-                && queue.out <= queue.rung
-                // SAFETY: The driver keeps every completion ring allocated while it runs.
-                && !unsafe { N::posted(ring.next(), ring.phase()) }
-            {
-                passed = Some(pair);
-                continue;
-            }
-            let limit = sink.remaining().min(self.limits.depth as usize) as u32;
-            let (rc, healthy) = self.poll_pair(pair, limit);
-            if self.staging().certified() > 0 {
-                self.deliver(sink);
-            }
-            dry &= healthy && rc.cast_unsigned() < limit.min(self.reaps);
-        }
-        if let Some(pair) = passed
-            && self.state == State::Running
-            // SAFETY: A running driver's controller is attached.
-            && unsafe { N::is_failed(self.ctrlr.as_ptr()) }
-        {
-            self.poll_pair(pair, 1);
-        }
-        self.drained =
-            polled && dry && self.state == State::Running && self.staging().certified() == 0;
+        pick_through!(self, sink, poll_pair, (), |taken, rc| ())
+    }
+
+    /// The driver's pick (`pick_through`) over the reaping poll of a pair (`reap_pair`), whose native poll,
+    /// `spdk_nvme_qpair_reap_completions`, releases no submission
+    /// on the driver's I/O queue pairs. The attach of the driver that holds the controller made each of them
+    /// with delayed submission (`configure`, which alone makes a queue pair), and a driver whose holder is
+    /// another thread serves pairs of that attach. Each stays live until the holding driver's proven stop.
+    /// While this driver can call the native layer no other thread polls a pair this driver has a command on:
+    /// such a holder polls a lent pair only behind its driver's drop (`drive`, LEND-QUIET). The callbacks a
+    /// poll runs neither free a pair nor poll one. The poll writes the completion queue's head doorbell as any
+    /// poll does and no submission doorbell: an entry a submit wrote since the pair's last ordinary poll stays
+    /// unrung (I13), and so would one the library wrote again inside the poll for a completion it retried.
+    /// The connect of each controller a driver serves, its own or its holder's, sets the transport's retry
+    /// count to 0 (`connect_entry`), so the library writes no command again. Each poll lowers the staging cell's
+    /// count of its pair's rung entries by the terminals it staged for the pair, so a [`ring`](Disk::ring) behind
+    /// the pick polls each pair that holds an unrung entry and counts those entries. Each poll also moves its
+    /// pair's place in its completion ring by the entries it took, as the ordinary poll does. On a device of
+    /// kind `nvme` the pick sends the reads the driver held to their pair, as the ordinary pick does, and rings
+    /// none of them. The fail on a loss the holder saw, the pass over a pair with no entry posted, certification
+    /// with its bar on a crossed terminal, the failure flag, a staged controller event and `drained` are the
+    /// ordinary pick's. A pair that holds an unrung entry is not passed over: the pick reaps it and leaves the
+    /// entry unrung. The late poll of a pair the pick passed over is the reaping poll as well. The count is the
+    /// sum of the counts its polls returned, that late poll's included, the entries they took from the
+    /// completion queues: a pick that made no poll counts 0, a poll that returned an error adds 0, and a terminal
+    /// that an earlier pick took and this one delivers adds nothing.
+    fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize {
+        pick_through!(self, sink, reap_pair, 0, |taken, rc| taken
+            + usize::try_from(rc).unwrap_or(0))
     }
 
     fn drained(&self) -> bool {
