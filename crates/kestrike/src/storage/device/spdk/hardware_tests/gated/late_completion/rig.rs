@@ -3,8 +3,11 @@
 //!
 //! Invariants:
 //!
-//! - TIMEOUT-ALONE: [`Start`] hands the bind step the configuration the cell's `asked` gives for the rig's depth
-//!   and lock with the I/O timeout replaced. It copies no member of that configuration.
+//! - TIMEOUT-ALONE: the late rig registers the driver's timeout report, at the start's timeout for I/O commands
+//!   and at the standing 30 s for admin commands, where the standing rig registers none, and it changes nothing
+//!   else of the start. [`Start`] hands the bind step the configuration the cell's `asked` gives for the rig's
+//!   depth and lock, which asks no I/O timeout, with that timeout set. It copies no member of that
+//!   configuration.
 //! - STANDING-ORDER: `Start::started` makes the calls of the cell's own start under its gate medium in their
 //!   order, and stops a driver it cannot hand out through the cell's own stop. As that start it sends no medium
 //!   command: the driver refuses each read and write until the owner's fence passes the gate.
@@ -39,8 +42,8 @@ const TEARDOWN: Duration = Duration::from_secs(30);
 /// The adapter of a gated tenure whose driver takes its I/O timeout from [`super::count::TIMEOUT`]. The tenure
 /// runs over the cell's rig, as every gated tenure does, and takes its driver through its adapter's
 /// [`Inside::gated`]: this adapter holds the device rig's adapter and answers through it, with one exception.
-/// The driver's start is its own ([`Start::started`]), which gives the bind step the timeout in the place of
-/// the cell's.
+/// The driver's start is its own ([`Start::started`]), which gives the bind step the timeout where the cell's
+/// rig asks none.
 pub(crate) struct Start {
     inner: Direct,
     timeout_io_us: u64,
@@ -54,8 +57,8 @@ impl Start {
         }
     }
 
-    /// The configuration of the start's driver: the one the cell's rig asks for `depth` under `lock`, with the
-    /// I/O timeout of this start in the place of its own.
+    /// The configuration of the start's driver: the one the cell's rig asks for `depth` under `lock`, which
+    /// asks no I/O timeout, with the I/O timeout of this start set.
     pub(crate) fn config(&self, depth: u16, lock: &OwnerLock) -> SpdkConfig {
         SpdkConfig {
             timeout_io_us: Some(self.timeout_io_us),

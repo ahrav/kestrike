@@ -31,8 +31,8 @@ use super::instants::{
     self, ASKED, Armed, Given, Instant, Record, Turn, Watch, line, recorded, refilled, watching,
 };
 use super::late_completion::{
-    CEILING_US, Counts, Delayed, Form, Keeping, Kept, Late, Micros, Settled, Start, TIMEOUT, Timed,
-    Waiting, digest, instant_us, quieting, settling, timeout,
+    Counts, Delayed, Form, Keeping, Kept, Late, Micros, Settled, Start, TIMEOUT, Timed, Waiting,
+    digest, instant_us, quieting, settling, timeout,
 };
 use super::ops::{BACKSTOP_US, Counts as Counted, PLANT, Seen as Wired, refuted};
 use super::owner::{BOUNDS, Direct, Inside, SERVICING, Tenured};
@@ -334,12 +334,18 @@ fn delayed(dir: &Path, name: &str, (start_us, end_us): (u64, u64), latency_ms: u
 }
 
 #[test]
-fn the_late_rig_changes_the_i_o_timeout_alone_at_a_depth_above_ten_and_at_ten_or_below() {
+fn the_late_rig_sets_the_i_o_timeout_alone_where_the_cell_s_rig_sets_none_at_a_depth_above_ten_and_at_ten_or_below()
+ {
     let setup = owner_setup();
     let lock = copied(&setup);
     let arena = shape().arena(TestPlatform::heap(4096));
     let env = crate::native::Environment::detached();
     let own = gate_fixture::own();
+    assert_eq!(
+        super::super::CONFIG.timeout_io_us,
+        Some(30_000_000),
+        "premise: the standing configuration of the hardware tests asks an I/O timeout of 30 s"
+    );
     for depth in [8u16, 10, 11, 64] {
         let standing = asked(depth, &lock);
         assert_eq!(
@@ -348,8 +354,9 @@ fn the_late_rig_changes_the_i_o_timeout_alone_at_a_depth_above_ten_and_at_ten_or
                 standing.timeout_io_us,
                 standing.timeout_admin_us
             ),
-            (u32::from(depth).max(10), Some(30_000_000), 30_000_000),
-            "premise: the cell's rig takes two timeouts of 30 s and the larger of 10 and its depth"
+            (u32::from(depth).max(10), None, 30_000_000),
+            "premise: the cell's rig asks no I/O timeout, an admin timeout of 30 s and the larger of 10 and \
+             its depth"
         );
         let mut spdk = device(&lock, &env, &arena, own);
         spdk.depth = depth;
@@ -390,15 +397,6 @@ fn the_late_rig_changes_the_i_o_timeout_alone_at_a_depth_above_ten_and_at_ten_or
         );
         let left = &spdk;
         assert!(left.registration.is_none() && left.started.is_empty() && !left.unstopped);
-        let standing_timed = Start::over(
-            Direct::new(super::owner::limits().unwrap()),
-            standing.timeout_io_us.expect("the standing I/O timeout"),
-        );
-        assert_eq!(
-            standing_timed.config(depth, &lock),
-            standing,
-            "depth {depth}: with the standing timeout the start asks for the standing configuration"
-        );
     }
     let released = arena.release().map_err(|blocked| blocked.registrations);
     assert!(released.is_ok(), "{released:?}");
@@ -1456,13 +1454,15 @@ fn the_timeout_follows_the_fault_cases_variable_and_a_value_below_their_floor_is
     assert_eq!(read("200000"), Ok(Some(floor)));
     assert_eq!(
         (
-            CEILING_US,
+            super::super::IO_REPORT_US,
+            super::super::CONFIG.timeout_io_us,
             super::super::cell::device::asked_of(8, None).timeout_io_us,
         ),
-        (30_000_000, Some(30_000_000)),
-        "the ceiling is the cell's standing I/O timeout"
+        (30_000_000, Some(30_000_000), None),
+        "the ceiling is the report threshold of the hardware tests' standing configuration, 30 s, and the \
+         cell's rig asks no I/O timeout"
     );
-    assert_eq!(read("30000000"), Ok(Some(CEILING_US)));
+    assert_eq!(read("30000000"), Ok(Some(30_000_000)));
     for refused in [
         "199999",
         "0",

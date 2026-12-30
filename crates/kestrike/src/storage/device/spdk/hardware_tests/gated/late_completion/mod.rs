@@ -2,8 +2,8 @@
 //!
 //! - [`count`] holds the timeout's variable and the wrapper of the disk that counts the commands whose terminal
 //!   came later than that timeout, with what the owner's watch keeps and its record states of them.
-//! - [`rig`] holds the adapter that starts the driver with that I/O timeout over the cell's rig, and the adapter
-//!   that hands the cache a counting driver.
+//! - [`rig`] holds the adapter that starts the driver with that I/O timeout over the cell's rig, which asks
+//!   none, and the adapter that hands the cache a counting driver.
 //! - [`delay`] reads the cell's record of its delay on the volume.
 //! - [`form`] holds the form of a cycle, the record that states it and the rules that read a cycle by its
 //!   owner's record; the rule on the cycle's last `reuse` stands in `crash.rs` beside the reuse record, and
@@ -20,9 +20,7 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
 }
 
-pub(crate) use count::{
-    CEILING_US, Counts, Keeping, Late, Micros, TIMEOUT, Timed, Timeout, timeout,
-};
+pub(crate) use count::{Counts, Keeping, Late, Micros, TIMEOUT, Timed, Timeout, timeout};
 pub(crate) use delay::{Delayed, instant_us};
 pub(crate) use form::{Form, Settled, digest, unreached, unstated};
 pub(crate) use rig::{Kept, Start, boot_micros, kept};

@@ -19,7 +19,7 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 
 use super::super::super::cell::commands::Var;
-use super::super::super::{CONFIG, MIN_FIS_TIMEOUT_US};
+use super::super::super::{IO_REPORT_US, MIN_FIS_TIMEOUT_US};
 use crate::storage::{
     AttachFacts, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk,
     DmaRange, Fenced, LossWord, QuiesceStatus, ReportError, ReservationCommand, ReservationLimits,
@@ -29,22 +29,18 @@ use crate::storage::{
 /// The variable of the driver's I/O timeout, in microseconds: the one the driver's fault cases read.
 pub(crate) const TIMEOUT: &str = "KESTRIKE_FIS_TIMEOUT_US";
 
-/// The largest I/O timeout [`timeout`] admits, in microseconds: the report age of the hardware tests' standing
+/// `timeout` reads [`TIMEOUT`] for a `start` and its owner. An unset or empty variable gives no timeout: a
+/// gated owner that was not given `late` then starts its driver through the device rig's own adapter, which
+/// registers no timeout report, and one that was given `late` is refused by its launch.
+///
+/// The largest value it admits is `IO_REPORT_US`, the report threshold of the hardware tests' standing
 /// configuration. The driver takes any positive value and its tick conversion checks no range, so a larger
 /// value could start the driver with another timeout than the record states.
-pub(crate) const CEILING_US: u64 = match CONFIG.timeout_io_us {
-    Some(micros) => micros,
-    None => panic!("the hardware tests' standing configuration states an I/O timeout"),
-};
-
-/// `timeout` reads [`TIMEOUT`] for a `start` and its owner. An unset or empty variable gives no timeout: a
-/// gated owner that was not given `late` then starts its driver through the device rig's own adapter, and one
-/// that was given `late` is refused by its launch.
 ///
 /// # Errors
 ///
 /// `timeout` names the variable for text that is no whole number of microseconds, for a value below the floor
-/// of the driver's fault cases and for one above [`CEILING_US`].
+/// of the driver's fault cases and for one above that threshold.
 pub(crate) fn timeout(var: Var<'_>) -> Result<Option<u64>, String> {
     let Some(value) = var(TIMEOUT).filter(|value| !value.is_empty()) else {
         return Ok(None);
@@ -60,9 +56,10 @@ pub(crate) fn timeout(var: Var<'_>) -> Result<Option<u64>, String> {
             "{TIMEOUT}: {micros} lies below the floor of {MIN_FIS_TIMEOUT_US} microseconds"
         ));
     }
-    if micros > CEILING_US {
+    if micros > IO_REPORT_US {
         return Err(format!(
-            "{TIMEOUT}: {micros} lies above the cell's standing timeout of {CEILING_US} microseconds"
+            "{TIMEOUT}: {micros} lies above the report threshold of the hardware tests' standing \
+             configuration, {IO_REPORT_US} microseconds"
         ));
     }
     Ok(Some(micros))
