@@ -1,3 +1,5 @@
+//! [`SpdkDisk`], the driver over one attached controller: the attach, the submits, the picks and the stop.
+
 use std::collections::BTreeSet;
 use std::ffi::{CString, c_void};
 use std::marker::PhantomData;
