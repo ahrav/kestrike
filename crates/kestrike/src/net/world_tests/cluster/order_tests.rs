@@ -382,27 +382,25 @@ fn a_get_accepted_after_p_reads_version_0_unchanged() {
     let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
     let plant = Plant::Depth1;
     let mut judged = false;
-    super::nest(
-        0,
+    super::partitioned(
         (&setups[..1], &draws, true),
         (4096, crate::net::link::UNBOUNDED),
-        Vec::new(),
-        &mut |mut cells| {
+        crate::net::driver::key_number,
+        &mut |mut cells, mut clients| {
             let cell = &mut cells[0];
             let mut checker = checker(1, 1);
             checker.order = Order::new(plant, 0);
-            let start = cell.start();
             let now = driven(
-                cell,
+                (&mut *cell, &mut *clients),
                 &mut checker,
-                (plant, start),
+                (plant, 0),
                 |_| true,
                 |cell, _| cell.active(0),
             );
             assert_eq!(cell.put(0, 0, content(0, 0, 0, 2000), false, now), APPLIED);
             checker.invoked(0, 0, 2000);
             let now = driven(
-                cell,
+                (&mut *cell, &mut *clients),
                 &mut checker,
                 (plant, now),
                 |_| true,
@@ -411,7 +409,7 @@ fn a_get_accepted_after_p_reads_version_0_unchanged() {
             assert!(checker.keys[0].uploads[&0].published, "P happened");
             assert_eq!(cell.get(0, 0, (0, 0), false, now), APPLIED);
             driven(
-                cell,
+                (&mut *cell, &mut *clients),
                 &mut checker,
                 (plant, now),
                 |_| true,
@@ -428,18 +426,19 @@ fn a_get_accepted_after_p_reads_version_0_unchanged() {
 /// One step of a forced order at one partition.
 #[derive(Clone, Copy, Debug)]
 enum Step {
-    /// I(c): client c's session accepts a GET of key 0.
+    /// I(c): client c's driver takes a GET of key 0, which numbers it
+    /// whether or not an engine has admitted it yet.
     Issue(usize),
     /// R(c): client c's undecided GETs of key 0 are decided.
     Read(usize),
-    /// Client c's session cancels its undecided GET of key 0, which the
+    /// Client c's driver cancels its undecided GET of key 0, which the
     /// client's next read step decides.
     Cancel(usize),
-    /// Client 0's session accepts an upload of key 0 at this version.
+    /// Client 0's driver takes an upload of key 0 at this version.
     Upload(u32),
-    /// Client 0's session reports the outcome of its upload, published or
-    /// not. Client 1 polls nothing while the step runs, so a GET it issued
-    /// just before reaches the owner after the report.
+    /// Client 0's driver reports the outcome of its upload, published or
+    /// not. Client 1's driver takes no turn while the step runs, so a GET
+    /// it took just before reaches the owner after the report.
     Outcome,
     /// [`Step::Outcome`] that reports the upload of this version
     /// published: P for version 0.
@@ -461,13 +460,17 @@ fn collects(event: &Candidate, client: usize) -> bool {
     event.0[1] == READ && usize::from(event.0[3]) == client
 }
 
-/// Applies `step` to the partition under `plant` from time `now` and
+/// Applies `step` to the partition and the logical clients under `plant`
+/// from time `now` and
 /// returns the time reached. A read holds back the collection of the
 /// upload's outcome and of the other client's reads; an outcome holds
-/// back the collection of every read and client 1's polls; an advance
-/// holds back both collections.
+/// back the collection of every read and the turns of client 1's driver;
+/// an advance holds back both collections.
 fn stepped(
-    cell: &mut Box<dyn super::Cell + '_>,
+    (cell, clients): (
+        &mut Box<dyn super::Cell + '_>,
+        &mut (dyn super::Logical + '_),
+    ),
     checker: &mut Checker,
     (plant, mut now): (Plant, u64),
     step: Step,
@@ -476,7 +479,7 @@ fn stepped(
         Step::Issue(client) => {
             assert_eq!(cell.get(client, 0, (0, 0), false, now), APPLIED);
         }
-        Step::Cancel(client) => assert_eq!(cell.cancel(client, 0), APPLIED),
+        Step::Cancel(client) => assert_eq!(cell.cancel(client, 0, now), APPLIED),
         Step::Upload(version) => {
             let object = content(0, version, 0, 2000);
             assert_eq!(cell.put(0, version, object, false, now), APPLIED);
@@ -484,7 +487,7 @@ fn stepped(
         }
         Step::Read(client) => {
             now = driven(
-                cell,
+                (&mut *cell, clients),
                 checker,
                 (plant, now),
                 |event| event.0[1] != OUTCOME && !collects(event, 1 - client),
@@ -494,7 +497,7 @@ fn stepped(
         }
         Step::Outcome => {
             now = driven(
-                cell,
+                (&mut *cell, clients),
                 checker,
                 (plant, now),
                 |event| event.0[1] != READ && !(event.0[1] == CLIENT_POLL && event.0[3] == 1),
@@ -504,7 +507,7 @@ fn stepped(
         }
         Step::Report(version) => {
             let reported = checker.reached.published;
-            now = stepped(cell, checker, (plant, now), Step::Outcome);
+            now = stepped((cell, clients), checker, (plant, now), Step::Outcome);
             assert_eq!(
                 checker.reached.published,
                 reported + 1,
@@ -517,15 +520,25 @@ fn stepped(
                 if checker.reached.hits == 1 {
                     break;
                 }
-                now = stepped(cell, checker, (plant, now), Step::Issue(0));
-                now = stepped(cell, checker, (plant, now), Step::Read(0));
+                now = stepped(
+                    (&mut *cell, &mut *clients),
+                    checker,
+                    (plant, now),
+                    Step::Issue(0),
+                );
+                now = stepped(
+                    (&mut *cell, &mut *clients),
+                    checker,
+                    (plant, now),
+                    Step::Read(0),
+                );
             }
             assert_eq!(checker.reached.hits, 1, "{step:?}");
         }
         Step::Advance(steps) => {
             let taken = std::cell::Cell::new(0);
             now = driven(
-                cell,
+                (&mut *cell, clients),
                 checker,
                 (plant, now),
                 |event| !matches!(event.0[1], OUTCOME | READ),
@@ -549,25 +562,24 @@ fn stepped(
 fn partition(plant: Plant, steps: &[Step]) -> Checker {
     let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
     let mut ended = None;
-    super::nest(
-        0,
+    super::partitioned(
         (&setups[..1], &draws, true),
         (4096, crate::net::link::UNBOUNDED),
-        Vec::new(),
-        &mut |mut cells| {
+        crate::net::driver::key_number,
+        &mut |mut cells, mut clients| {
             let cell = &mut cells[0];
             let mut checker = checker(1, 1);
             checker.order = Order::new(plant, 0);
-            let subject = (plant, cell.start());
             let mut now = driven(
-                cell,
+                (&mut *cell, &mut *clients),
                 &mut checker,
-                subject,
+                (plant, 0),
                 |_| true,
                 |cell, _| cell.active(0),
             );
             for &step in steps {
-                now = stepped(cell, &mut checker, (plant, now), step);
+                let world = (&mut *cell, &mut *clients);
+                now = stepped(world, &mut checker, (plant, now), step);
             }
             ended = Some(checker);
         },
@@ -668,7 +680,7 @@ fn a_report_step_fails_when_it_collects_no_publication_report() {
 
 /// A report of the first upload that is no publication is no P. The
 /// links lose every datagram from some step of the upload until client
-/// 0's session reports its outcome, and client 1's session accepts a GET
+/// 0's driver reports its outcome, and client 1's driver takes a GET
 /// just before the loss. At the first such step where that report is no
 /// publication and the GET, sent once the links heal, is neither a miss
 /// nor a refusal, the owner bound version 0 and its reply was lost: the
@@ -725,10 +737,23 @@ fn ending(ran: &Ran) -> (Option<Failure>, bool, End, Terminal, [u64; 3]) {
 /// with the control's no-effect ending, which a sweep judges complete and
 /// unsuccessful. The forced selection is on the tape as a decision, so
 /// each run's tape replays to the same ending with no hook.
+///
+/// The roots the three cases name are witnesses drawn under `GENERATOR` 5:
+/// for each depth the first root from 1 upward, of roots 1 to 300, whose
+/// drawn run forms the premise before its owner's first probe, where the
+/// hook follows it, and whose diverted run leaves the plant idle. The
+/// premise is asserted first, by name.
 fn caught_as_drawn_and_idle_once_diverted(depth: u8, root: u64) {
     let (drawn, witness) = witnessed(depth, root, None);
-    assert!(drawn.acted, "root {root}");
-    assert_eq!(drawn.failure, Some(FOREIGN), "root {root}");
+    assert!(
+        drawn.acted,
+        "the premise: the depth {depth} plant acts on root {root}'s drawn run"
+    );
+    assert_eq!(
+        drawn.failure,
+        Some(FOREIGN),
+        "the premise: root {root}'s drawn run fails the foreign-bytes rule"
+    );
     assert!(
         matches!(
             drawn.judged(),
@@ -747,7 +772,9 @@ fn caught_as_drawn_and_idle_once_diverted(depth: u8, root: u64) {
         issue,
         read,
         complete,
-    } = witness.failed.expect("the failed read");
+    } = witness
+        .failed
+        .expect("the premise: the failed read falls before the owner's first probe");
     assert!(key == witness.key && complete, "root {root}");
     // I before P, and the read after P.
     let (report, published) = witness.reported.expect("the first upload's outcome");
@@ -795,15 +822,15 @@ fn caught_as_drawn_and_idle_once_diverted(depth: u8, root: u64) {
 
 #[test]
 fn the_depth_1_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
-    caught_as_drawn_and_idle_once_diverted(1, 18);
+    caught_as_drawn_and_idle_once_diverted(1, 25);
 }
 
 #[test]
 fn the_depth_2_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
-    caught_as_drawn_and_idle_once_diverted(2, 141);
+    caught_as_drawn_and_idle_once_diverted(2, 34);
 }
 
 #[test]
 fn the_depth_3_control_is_caught_as_drawn_and_idle_once_its_get_is_diverted() {
-    caught_as_drawn_and_idle_once_diverted(3, 7);
+    caught_as_drawn_and_idle_once_diverted(3, 34);
 }

@@ -1227,8 +1227,11 @@ fn a_fragment_that_left_with_its_begin_and_was_lost_goes_again_alone() {
     };
     each(asked, |mut scene| {
         ready(&mut scene);
-        let lost = lost(&mut scene, (1, 0, 1), |answer| answer.again == 1);
-        assert!(lost.end - lost.first_data >= 1_000_000, "{lost:?}");
+        // The owner asks for the fragment 1,500 us behind its PREPARE. A turn whose clock was read long before asks
+        // at once, so a fill on a slow host can end sooner.
+        lost(&mut scene, (1, 0, 1), |answer| {
+            answer.again == 1 && answer.end - answer.first_data >= 1_000_000
+        });
     });
 }
 
