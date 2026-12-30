@@ -62,8 +62,6 @@ const ZONE: Zone = Zone(1);
 const REPORTS: usize = 2;
 pub(crate) const FRESH_US: u64 = 900_000_000;
 const STORE_FILES: usize = 4096;
-/// Half of a record file: the listing's other half is the rest of the record that states it.
-const LISTED: usize = state::TEXT_LIMIT / 2;
 
 pub(crate) const PLAYED: &str = "the harness established the mark this takeover starts from: it played the \
                                  zone loop's record writes through the product's reconciler behind the \
@@ -261,8 +259,7 @@ pub(super) fn filed(last: &str, (name, sha256): (&str, &str)) -> Result<(), Stri
 
 /// `digests` lists each file of the store of the state directory `state`, by its name and the SHA-256 of its bytes, in
 /// the order of the names. It opens the store directory once, with no link followed, and reads each file through that
-/// one. Its rows take [`LISTED`] bytes of a record at the most, so the record that states them stays one that a reader
-/// takes.
+/// one.
 ///
 /// Limit: it reads the directory that stands at the store's name then. The store's client opens that name by itself, and
 /// nothing here holds the two to one directory.
@@ -282,7 +279,6 @@ pub(super) fn digests(state: &Path) -> Result<Digests, String> {
     };
     let dir = &pinned(&dir);
     let mut files = Digests::new();
-    let mut listed = 0;
     for entry in entries {
         let entry = entry.map_err(|error| format!("the store directory: {:?}", error.kind()))?;
         let name = entry.file_name().into_string();
@@ -299,13 +295,6 @@ pub(super) fn digests(state: &Path) -> Result<Digests, String> {
             Err(error) => return Err(format!("the store's {name}: {error}")),
         };
         files.push((name, sha256_of(&bytes)));
-        let (name, sha256) = &files[files.len() - 1];
-        listed += json!({"name": name, "sha256": sha256}).to_string().len() + 1;
-        if listed > LISTED {
-            return Err(format!(
-                "the store directory's listing passes {LISTED} bytes of a record"
-            ));
-        }
     }
     files.sort();
     Ok(files)

@@ -1928,26 +1928,16 @@ fn a_carried_store_with_a_link_a_file_past_a_record_s_size_or_too_many_files_is_
             std::fs::write(store(setup).join(format!("beside-{file}")), "").unwrap();
         }
     };
-    let listed = |setup: &Setup| {
-        for file in 0..2048 {
-            std::fs::write(store(setup).join(format!("{file:0>168}")), "").unwrap();
-        }
-    };
     let turned = |setup: &Setup| {
         std::fs::rename(store(setup), setup.state.join("beside")).unwrap();
         std::os::unix::fs::symlink("beside", store(setup)).unwrap();
     };
-    let spoils: [(&str, Spoil<'_>, &str); 5] = [
+    let spoils: [(&str, Spoil<'_>, &str); 4] = [
         ("link", &linked, "the store's beside: "),
         (
             "a link at the store's own name",
             &turned,
             "the store directory: ",
-        ),
-        (
-            "names that no record holds",
-            &listed,
-            "the store directory's listing passes 524288 bytes of a record",
         ),
         (
             "long",
@@ -1973,6 +1963,26 @@ fn a_carried_store_with_a_link_a_file_past_a_record_s_size_or_too_many_files_is_
             "{what}: a store that was not read whole states no digest: {value}"
         );
     }
+}
+
+/// The bound of a listing at half a record is the pending record's alone. A start with no form takes over a store whose
+/// rows pass it: its own record states each file, fits a record file and is read back.
+#[test]
+fn a_start_with_no_form_takes_over_a_store_whose_listing_passes_half_a_record() {
+    let limit = super::super::cell::state::TEXT_LIMIT;
+    let files = std::cell::Cell::new(0);
+    let (_former, _doubled, took, _) = taken_over_at(1, |setup| {
+        let store = setup.state.join(crate::soak::STORE_DIR);
+        for file in 0..2048 {
+            std::fs::write(store.join(format!("{file:0>168}")), "").unwrap();
+        }
+        files.set(std::fs::read_dir(store).unwrap().count());
+    });
+    let (value, record) = successor_record(&took.setup, 1);
+    let (listed, whole) = (value["carried"].to_string(), value.to_string());
+    assert!(listed.len() > limit / 2 && whole.len() < limit);
+    assert_eq!(record.carried, Some(files.get()));
+    assert_eq!(recorded(&took.setup.state, true, 0), 0);
 }
 
 #[test]
