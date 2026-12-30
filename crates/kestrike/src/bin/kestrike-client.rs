@@ -465,8 +465,10 @@
 //!   and bytes as a new write, while that leaves time ahead of the step's
 //!   deadline. It ends at the first `Published` or at that limit, with the
 //!   last attempt's ending as its answer, and its reply states the count
-//!   of its attempts as `attempts` and, where the last attempt ended
-//!   `Failed`, the owner's status of it as `refused`. An attempt is one
+//!   of its attempts as `attempts` and, for a put that did not publish,
+//!   the owner's status of its latest attempt that ended `Failed` as
+//!   `refused`, whatever the last attempt's ending: an attempt the limit
+//!   cut says nothing of the owner. An attempt is one
 //!   request the word waited out to its ending: a submit the table refused
 //!   for want of a free entry, and a request that ended with nothing sent,
 //!   are offered again after 1 ms inside the attempt and counted with it,

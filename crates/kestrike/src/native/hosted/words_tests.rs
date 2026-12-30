@@ -647,7 +647,7 @@ fn a_put_whose_attempt_began_with_no_session_states_the_session_it_published_und
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// THE WORDS HOLD NO REQUEST LOGIC: a put the owner refuses is submitted again inside the step's limit, and the reply of a word whose last attempt ended `Failed` names the owner's status as `refused`. The case fences the put's version first, by an acknowledged invalidate of versions 1 to 1 of the object's key, behind which the owner refuses each put of version 1 with status 30, the wire status of a version that an interval of the key holds. Under a limit of 200 ms the word reads `failed` with `check:put`, the put's fact `Failed`, two attempts or more, and `refused=30`. The case rejects a reply that states no status, and a word that ends at its first refusal.
+/// THE WORDS HOLD NO REQUEST LOGIC: a put the owner refuses is submitted again inside the step's limit, and the reply of a word that did not publish names as `refused` the owner's status of its latest attempt that ended `Failed`. The case fences the put's version first, by an acknowledged invalidate of versions 1 to 1 of the object's key, behind which the owner refuses each put of version 1 with status 30, the wire status of a version that an interval of the key holds. Under a limit of 200 ms the word reads `failed` with `check:put`, two attempts or more, and `refused=30`. The case holds the put fact to no ending: the limit can fall inside the last attempt, which then ends undecided and not `Failed`. The case rejects a reply that states no status, and a word that ends at its first refusal.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -671,12 +671,115 @@ fn a_put_the_owner_refuses_is_put_again_and_its_reply_names_the_last_status() {
         "put --seed 7 --cycle 3 --place 0 --limit-ms 200",
     );
     assert!(
-        put.starts_with("failed code=check:put put=100.10:Failed "),
+        put.starts_with("failed code=check:put put=100.10:"),
         "{put}"
     );
     let attempts: u32 = pairs(&put)["attempts"].parse().expect("a count");
     assert!(attempts >= 2, "{put}");
     assert_eq!(pairs(&put).get("refused"), Some(&"30"), "{put}");
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// THE WORDS HOLD NO REQUEST LOGIC: the reply of a put that did not publish names as `refused` the owner's status of the latest attempt that ended `Failed`, also where an attempt behind it ended undecided. The case fences the put's version as the case above does and holds the polling thread between two turns, so the link moves by the case's steps alone. It steps until the link has taken the word's first put, then submits the same put itself and steps until the owner has refused that one with status 30: the word's put went out first on the same road, so its refusal has come back. With the thread still held the case has the owner take no further turn, and opens the gate. No attempt behind the refused ones draws an answer, and the word ends at its limit of 1,500 ms with an ending the owner did not decide. Its reply reads `failed` with `check:put`, a put fact that is no `Failed`, two attempts or more, and `refused=30`.
+///
+/// The case rejects a word that names the last attempt's status alone: its reply holds no `refused` pair here.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_refused_and_then_left_unanswered_names_the_status_of_its_latest_refusal() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let (key, _) = derived(100, SEED + CYCLE, 30_000);
+    let deadline_us = handle.now_us() + 30_000_000;
+    let fence = || handle.invalidate(key, 1, 1, handle.now_us(), deadline_us);
+    let Taken::Done(fenced) = handle.wait(fence().expect("the table takes it").ticket) else {
+        panic!("the invalidate ends");
+    };
+    assert_eq!(fenced.outcome(), Outcome::Acknowledged);
+    drop(fenced);
+    let asked = gate.requests.load(Ordering::SeqCst);
+    let shut = gate.stall();
+    let put = thread::scope(|scope| {
+        let word = scope.spawn(|| {
+            let line = "put --seed 7 --cycle 3 --place 0 --limit-ms 1500";
+            step(&mut Service::default(), &handle, line)
+        });
+        let began = Instant::now();
+        // The link takes the word's first put: no other request is under way.
+        while gate.requests.load(Ordering::SeqCst) == asked {
+            assert!(began.elapsed() < PROMPT, "the link takes the word's put");
+            gate.step();
+        }
+        let object = Object::put(SEED, CYCLE, 0);
+        let own = lend_put(&handle, object, deadline_us).expect("the table takes it");
+        loop {
+            gate.step();
+            if let Taken::Done(own) = handle.take(own.ticket) {
+                assert_eq!((own.outcome(), own.status()), (Outcome::Failed, Some(30)));
+                break;
+            }
+            assert!(began.elapsed() < PROMPT, "the owner refuses the case's put");
+        }
+        gate.silent.store(true, Ordering::SeqCst);
+        drop(shut);
+        word.join().expect("the word returns")
+    });
+    assert!(
+        put.starts_with("failed code=check:put put=100.10:"),
+        "{put}"
+    );
+    assert!(!put.contains("put=100.10:Failed "), "{put}");
+    let attempts: u32 = pairs(&put)["attempts"].parse().expect("a count");
+    assert!(attempts >= 2, "{put}");
+    assert_eq!(pairs(&put).get("refused"), Some(&"30"), "{put}");
+    drop(runtime);
+}
+
+/// WHAT A STEP PASSES ON: the service takes a put published by another endpoint than the put before it as the first from an owner change on, whatever was read of the two sessions, as the check does. Over a loopback the owner holds the second of two objects alone, as a cold standby holds what was put behind its takeover. A service that kept the first under an owner read whole at endpoint 0 and then the second at endpoint 1 with no session read passes the `Missing` of the first object in its `get`, and its status states `first_hit_us`. At one endpoint a session that was not read shows no change: a service that kept the second at endpoint 0 with no session read fails the same `get` with `check:get` and states no first hit.
+///
+/// The case rejects a service that sees a change only between two owners read whole, whose `get` reads `check:get` behind a takeover whose session was not read; and one that takes any two owners that differ as a change.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_at_another_endpoint_is_kept_as_an_owner_change_whatever_was_read_of_its_session() {
+    let gate = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let (first, second) = (Object::put(SEED, CYCLE, 0), Object::put(SEED, CYCLE, 1));
+    let deadline_us = handle.now_us() + 30_000_000;
+    let published = settled(&handle, deadline_us, || {
+        lend_put(&handle, second, deadline_us)
+    });
+    assert!(is(&published, Outcome::Published), "the owner holds it");
+    drop(published);
+    let whole = Publisher {
+        endpoint: Some(0),
+        session: Some((0xa0, (1, 2))),
+    };
+    for (endpoint, passes) in [(1, true), (0, false)] {
+        let unread = Publisher {
+            endpoint: Some(endpoint),
+            session: None,
+        };
+        let mut service = Service::default();
+        service.kept(first, whole, handle.now_us());
+        service.kept(second, unread, handle.now_us());
+        let got = step(&mut service, &handle, "get --seed 7 --limit-ms 30000");
+        let told = step(&mut service, &handle, "status");
+        let code = if passes {
+            "ok "
+        } else {
+            "failed code=check:get "
+        };
+        assert!(got.starts_with(code), "endpoint {endpoint}: {got}");
+        let hit = pairs(&told).contains_key("first_hit_us");
+        assert_eq!(hit, passes, "endpoint {endpoint}: {told}");
+    }
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 

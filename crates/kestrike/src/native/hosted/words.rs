@@ -358,12 +358,16 @@ fn sessions(handle: &Handle) -> Vec<Seen> {
     handle.peers_with(|rows| rows.iter().map(seen).collect())
 }
 
-/// The word `put`: puts `object` through [`settled`], and behind each attempt whose ending [`again`] names rests [`REST`] and puts it again, the same key, version and bytes under the step's one deadline, while that leaves time ahead of `deadline_us`. Returns the last attempt's ending, the first `Published` where one came, with the owner that published it, and the count of attempts, each one call of [`settled`]. A submit the table refused for another cause than `Busy` ends the word, as it ends a step.
+/// The word `put`: puts `object` through [`settled`], and behind each attempt whose ending [`again`] names rests [`REST`] and puts it again, the same key, version and bytes under the step's one deadline, while that leaves time ahead of `deadline_us`. Returns the last attempt's ending, the first `Published` where one came, with the owner that published it, the count of attempts, each one call of [`settled`], and for a put that did not publish the owner's status of the latest attempt that ended `Failed`: an attempt behind it can end undecided at the step's limit. A submit the table refused for another cause than `Busy` ends the word, as it ends a step.
 ///
 /// The session is read ahead of the submit of the request that published and behind its completion: the rows are read ahead of each submit of an attempt, of which the last reading is kept, and again behind a `Published` completion. [`settled`] offers a put again while the table refuses it `Busy` or it ends `OwnerUnavailable`, so the request that publishes can be a later submit than the attempt's first, and a session can be activated between two of them: the reading ahead is the one of the submit that was sent. [`Publisher::of`] states a session only where both readings hold the same one: a row read behind the reply alone can be of a later session than the one that published.
-fn put_again(handle: &Handle, object: Object, deadline_us: u64) -> (Ended, Option<Publisher>, u32) {
+fn put_again(
+    handle: &Handle,
+    object: Object,
+    deadline_us: u64,
+) -> (Ended, Option<Publisher>, u32, Option<u16>) {
     let rest_us = u64::try_from(REST.as_micros()).unwrap_or(u64::MAX);
-    let mut attempts = 0_u32;
+    let (mut attempts, mut refused) = (0_u32, None);
     loop {
         attempts = attempts.saturating_add(1);
         let mut ahead = Vec::new();
@@ -379,16 +383,21 @@ fn put_again(handle: &Handle, object: Object, deadline_us: u64) -> (Ended, Optio
                 act();
             }
             let publisher = Publisher::of(published, &ahead, &sessions(handle));
-            return (ended, Some(publisher), attempts);
+            return (ended, Some(publisher), attempts, None);
+        }
+        if let Some(Ok(failed)) = &ended
+            && failed.outcome() == Outcome::Failed
+        {
+            refused = failed.status().or(refused);
         }
         let more = matches!(&ended, Some(Ok(completion)) if again(completion.outcome()));
         if !more || handle.now_us().saturating_add(rest_us) >= deadline_us {
-            return (ended, None, attempts);
+            return (ended, None, attempts, refused);
         }
         std::thread::sleep(REST);
         // A sleep that ran late gives no leave to submit at or behind the deadline.
         if handle.now_us() >= deadline_us {
-            return (ended, None, attempts);
+            return (ended, None, attempts, refused);
         }
     }
 }
@@ -518,6 +527,13 @@ impl Publisher {
         Some((self.endpoint?, nonce, tenure))
     }
 
+    /// Whether `later`, the owner of the put behind this one's, shows an owner change: two endpoints that were both read and differ, whatever was read of their sessions, or two owners read whole that differ in owner boot nonce or tenure. A session that was not read shows no change at one endpoint.
+    fn changed(self, later: Self) -> bool {
+        let moved = self.endpoint.zip(later.endpoint);
+        let whole = self.whole().zip(later.whole());
+        moved.is_some_and(|(was, now)| was != now) || whole.is_some_and(|(was, now)| was != now)
+    }
+
     /// `<endpoint>:<nonce>:<generation>.<epoch>`, the nonce as 32 lowercase hexadecimal digits, with `-` for the endpoint, and for the nonce and the tenure, where they were not read.
     fn text(self) -> String {
         let endpoint = (self.endpoint).map_or("-".to_owned(), |endpoint| endpoint.to_string());
@@ -592,13 +608,10 @@ impl Service {
         (passed, Record::default().with(fact, text).with("us", us))
     }
 
-    /// Keeps `object`, which a put of this service published at `publisher`, the put's word taken at `took_us`: the object joins the published ones and the last two puts the status states, and where `publisher` is another endpoint, another owner boot nonce or another tenure than the one that published the put before it, this object is the first put from an owner change on and the time to the first hit counts from `took_us`. A put whose owner was not read whole, or that follows such a put, shows no change.
+    /// Keeps `object`, which a put of this service published at `publisher`, the put's word taken at `took_us`: the object joins the published ones and the last two puts the status states, and where `publisher` shows an owner change against the one that published the put before it ([`Publisher::changed`]), this object is the first put from an owner change on and the time to the first hit counts from `took_us`. A restart whose session was not read stays unseen: its endpoint does not differ, and the put behind such a put shows no change at that endpoint either.
     fn kept(&mut self, object: Object, publisher: Publisher, took_us: u64) {
-        let before = self.last.last().and_then(|(_, before)| before.whole());
-        if before
-            .zip(publisher.whole())
-            .is_some_and(|(before, now)| before != now)
-        {
+        let before = self.last.last().map(|(_, before)| *before);
+        if before.is_some_and(|before| before.changed(publisher)) {
             self.changed = Some(self.published.len());
             self.met_us = Some(took_us);
         }
@@ -654,17 +667,13 @@ impl Service {
                 // A first hit is of the `get` behind the put that met a change, and this put is a later one.
                 self.facts.remove("first_hit_us");
                 self.met_us = None;
-                let (ended, publisher, attempts) = put_again(handle, object, deadline_us);
+                let (ended, publisher, attempts, refused) = put_again(handle, object, deadline_us);
                 if let Some(publisher) = publisher {
                     self.kept(object, publisher, took_us);
                 }
-                // The owner's status of a last attempt that ended `Failed`, which the put fact does not hold.
-                let refused = match &ended {
-                    Some(Ok(last)) if last.outcome() == Outcome::Failed => last.status(),
-                    _ => None,
-                };
                 let (passed, pairs) = self.wrote("put", &[(object, ended)]);
                 let pairs = pairs.with("attempts", attempts);
+                // The owner's status of the latest attempt that ended `Failed`: the put fact names the last attempt's ending alone, and no status.
                 let pairs = match refused {
                     Some(status) => pairs.with("refused", status),
                     None => pairs,
@@ -1306,10 +1315,9 @@ fn owners(session: Option<&str>, puts: &[Object], arm: Arm) -> (bool, bool) {
         Some([before, later]) => (before, later),
         _ => return (false, true),
     };
+    let unchanged = !before.1.changed(later.1);
     let Some((was, now)) = before.1.whole().zip(later.1.whole()) else {
-        let endpoints = before.1.endpoint.zip(later.1.endpoint);
-        let moved = endpoints.is_some_and(|(was, now)| was != now);
-        return (arm == Arm::Control && !moved, true);
+        return (arm == Arm::Control && unchanged, true);
     };
     let named = puts.len() >= 2 && {
         let last = puts[puts.len() - 2..].iter().map(|put| put.name());
@@ -1317,7 +1325,7 @@ fn owners(session: Option<&str>, puts: &[Object], arm: Arm) -> (bool, bool) {
     };
     let ((was_endpoint, was_nonce, was_tenure), (endpoint, nonce, tenure)) = (was, now);
     match arm {
-        Arm::Control => (was == now, true),
+        Arm::Control => (unchanged, true),
         Arm::Restart => (
             named && endpoint == was_endpoint && nonce != was_nonce,
             tenure > was_tenure,
