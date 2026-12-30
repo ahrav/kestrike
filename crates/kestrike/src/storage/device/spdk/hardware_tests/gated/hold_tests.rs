@@ -2370,8 +2370,8 @@ fn an_arming_that_ends_with_no_hold_leaves_its_line_and_no_trip_record() {
 /// latch withholds them and they have no line. A second payload write submitted while the landed write's
 /// completion is outstanding passes on and takes no hold: the trip record states the first. The record of
 /// the landed hold states the completions of the two earlier writes behind the held write's line, and it
-/// replays with its hold: those writes are of other ranges, and a write over another range refuses
-/// nothing, whenever it completes.
+/// replays with its hold: those writes share no byte with the held range, and such a write cannot cause
+/// the refusal of an earlier write over the held range, whenever it completes.
 #[test]
 fn the_completions_picked_ahead_of_the_read_at_the_hold_reach_the_caller_in_the_driver_s_order() {
     #[derive(Clone, Copy, PartialEq, Debug)]

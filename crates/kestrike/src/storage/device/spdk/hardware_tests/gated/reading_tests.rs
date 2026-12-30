@@ -10418,8 +10418,8 @@ fn the_replay_holds_a_hold_to_the_first_write_its_state_names_under_the_record_s
 /// The bytes of a record of the start 1 under `instant`: its header, the line of the regions its hold was
 /// armed by, with the member of a point's hold where `pointed`, the attach's line, the lines `ahead`, and as
 /// its last line a hold of one unit at the unit `at`, as the state gives it: a kept hold under a `-write`
-/// state, and under a `-landed` state a landed hold with the status of the withheld completion. A landed
-/// hold is bound to the held write's line, which `ahead` states.
+/// state, and under a `-landed` state a landed hold with the status of the withheld completion. For a
+/// bound hold, `ahead` states the held write's line.
 fn held_behind(
     instant: Instant,
     (regions, pointed): ((u64, u64), bool),
@@ -10855,22 +10855,24 @@ fn a_pointed_kept_hold_behind_an_earlier_write_with_no_terminal_over_its_range_d
 /// write's line, it ends its arming with an `unheld` line where a write that a driver may still hold
 /// shares a byte with the write's range. So in a record the wrapper wrote, each earlier write over a byte
 /// of a landed hold's range has its `refused` line, or its `completed` line ahead of the held write's
-/// line. The replay refuses a record that states otherwise by a rule of its own, whose words name the
-/// earlier write by its number. The rows state the regions their holds were armed by, the delta region
-/// from unit 21 and the payload from unit 32.
+/// line. Behind the earlier checks, the replay refuses a record that states otherwise by a rule of its
+/// own, whose words name the earlier write by its number. The rows state the regions their holds were
+/// armed by, the delta region from unit 21 and the payload from unit 32.
 ///
 /// Under each of the four `-landed` states of an instant's word the earlier write is one the state does
 /// not name: two units from the root area's second unit, ahead of the first slot's completed write; two
 /// units across the payload's first byte; a payload write ahead of every completed one; and a unit of the
 /// delta region ahead of the fill. With no terminal each refuses the record. So does each whose
-/// `completed` line stands behind the held write's line and ahead of the hold's line: that write was
-/// still with a driver at the read at the hold. Each record replays where that write completed whole,
-/// completed as a failure or was refused, directly behind its own line. Under `segment-landed` that line
-/// stands directly ahead of the held write's line, the last place that is in time.
+/// `completed` line stands behind the held write's line and ahead of the hold's line: the record states
+/// no terminal of that write in time, and the wrapper's arming would have ended. Each record replays
+/// where that write completed whole, completed as a failure or was refused, directly behind its own
+/// line. Under `segment-landed` that line stands directly ahead of the held write's line, the last place
+/// that is in time.
 ///
 /// Under `header-landed` a write with no terminal on each side of the held unit shares an edge with it
 /// and no byte, and the record replays. So does a record whose write below the held unit completes behind
-/// the held write's line: a write over another range refuses nothing, whenever it completes.
+/// the held write's line: a write that shares no byte with the held range cannot cause this refusal,
+/// whenever it completes.
 ///
 /// The rule is asked behind the rules that stand, and each of them keeps its words over a record that
 /// meets this rule as well. A landed hold's line behind a second write of the held unit that completed is
@@ -11517,8 +11519,8 @@ fn a_shorter_completed_write_lost_ahead_of_a_landed_hold_reads_check_completed_w
 /// `check:completed-write`, though the unit reads whole as the held write's; where the medium held them,
 /// the check passes. A record's replay keeps the image as well under a rewrite that was still unanswered
 /// when the payload write was submitted and that failed ahead of the held write, and keeps none under a
-/// rewrite that states other bytes. A record whose rewrite has no terminal ahead of the held write's line
-/// does not replay.
+/// failed rewrite that states other bytes. A record whose rewrite has no terminal ahead of the held
+/// write's line does not replay.
 #[test]
 fn a_failed_qualified_rewrite_of_the_settled_image_leaves_the_read_at_a_landed_hold_held_to_it() {
     // The replay alone, over a landed hold of the delta region's unit at `FILL` behind a completed write
@@ -11843,9 +11845,9 @@ fn a_token_reused_over_a_write_whose_submit_unwound_latches_the_record_and_passe
 /// write of 512 bytes under a failed qualified write that states other bytes is no piece of the second
 /// kind: such a write is unresolved, and the record states no one image of a piece under it, whatever
 /// stands under that. With no terminal that write does not replay: the wrapper states no landed hold
-/// behind one. The hold is a header's: a completed payload write one unit above stands ahead of it, and
-/// completed writes under its unit do not contradict it. The record states the regions its hold was
-/// armed by.
+/// behind one. In the two admitted rows the hold is a header's: a completed payload write one unit above
+/// stands ahead of it, and completed writes under its unit do not contradict it. The record states the
+/// regions its hold was armed by.
 #[test]
 fn the_replay_states_what_the_writes_ahead_left_under_each_piece_of_a_landed_hold() {
     let (landed, at, short) = (Instant::HeaderLanded, FILL, [5; 512]);

@@ -598,8 +598,8 @@ A reader takes the record by these rules.
   line of a landed write, in a record with a point or with none, refuses the record where a `write` line
   ahead of the held write's line shares a byte with the held range and has neither a `refused` line nor
   a `completed` line ahead of the held write's line: the wrapper asks at the held write's submit, ahead
-  of that write's line, so each earlier write over the range ended ahead of it, and a write over another
-  range refuses nothing, whenever it completes.
+  of that write's line, so each earlier write over the range ended ahead of it, and a write that shares
+  no byte with the held range cannot cause this refusal, whenever it completes.
 - A tenure has one arming. An `unheld` line states that it ended and that the tenure ran on with no hold,
   or, where its `why` is the reuse of the held write's token, that the record latched behind it;
   a reader judges nothing by it. Every other line behind it replays as it does elsewhere, and a torn last

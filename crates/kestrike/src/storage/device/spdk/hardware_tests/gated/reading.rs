@@ -1408,13 +1408,14 @@ pub(crate) enum Beneath {
 /// ([`Report::verdict`]). Every other piece is one the record states no one image of.
 ///
 /// The profile gives a qualified write as whole or absent, so a failed rewrite of the settled image
-/// leaves that image either way. No unanswered write over a held piece reaches this function from a
-/// replay, which refuses such a record ([`outstanding`]). The piece held the completed write's bytes at
-/// the hold over that write's length, and the trip record's digest of the read at the hold at that
-/// length is held to it: the piece's old image for a write of the held piece's length, and for a shorter
-/// one the digest of the piece's first bytes at that length ([`Trip::prefixes`]). No one image is stated
-/// of a piece under an unresolved write that is not qualified, which may leave any bytes, or that states
-/// another image, and of a piece whose remaining bytes lie under no digest ([`Stood::unheld`]).
+/// leaves that image either way. No write of `ahead` over a held piece is unanswered where a replay
+/// calls this function: it refuses such a record first ([`outstanding`]). The piece held the completed
+/// write's bytes at the hold over that write's length, and the trip record's digest of the read at the
+/// hold at that length is held to it: the piece's old image for a write of the held piece's length, and
+/// for a shorter one the digest of the piece's first bytes at that length ([`Trip::prefixes`]). No one
+/// image is stated of a piece under an unresolved write that is not qualified, which may leave any
+/// bytes, or that states another image, and of a piece whose remaining bytes lie under no digest
+/// ([`Stood::unheld`]).
 ///
 /// Each piece is read from the fold of the writes ahead ([`folded`]), and from no plan of them: those
 /// writes are a part of a record, which [`settled`] holds whole, and what they left at another piece
@@ -1484,8 +1485,8 @@ fn preempted(of: &Header, regions: (u64, u64), hold: &Parked, ahead: &[Stated]) 
 /// record, and such a write has neither a `completed` nor a `refused` line. For a landed hold `ahead` is
 /// the writes ahead of the held write's line, and such a write has no `refused` line and no `completed`
 /// line ahead of that line: a `completed` line that counts more `write` lines ahead of it than `ahead`
-/// holds stands behind the held write's line and ends the write too late. A write over another range
-/// refuses nothing, whenever it completes.
+/// holds stands behind the held write's line and ends the write too late. A write that shares no byte
+/// with the held range cannot cause this refusal, whenever it completes.
 ///
 /// Where its hold would take a write, the wrapper asks whether a write that a driver may still hold
 /// shares a byte with that write's range, and ends its arming with an `unheld` line where one does: such
@@ -1493,7 +1494,8 @@ fn preempted(of: &Header, regions: (u64, u64), hold: &Parked, ahead: &[Stated]) 
 /// It asks so at every hold, kept or landed, with a point or without, at the held write's submit, which
 /// stands ahead of a landed write's own line. A write leaves the wrapper's list at its refusal
 /// and once its completion is handed on, each of which the record states; where its token is submitted
-/// again, which latches the record; and at its driver's proven stop, of which the record states nothing.
+/// again, which latches the record; and at its driver's proven stop, where the record holds no terminal
+/// of its own for the writes that the stop forgot.
 /// A tenure of the gated owner runs one driver, and a stopped driver refuses the read at a later hold, so
 /// the rule makes no exception for a stop: a record the wrapper wrote states no such write ahead of a
 /// kept hold's line or of a landed hold's write, and a reader that took one could read as the held unit
