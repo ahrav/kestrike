@@ -196,11 +196,12 @@
 //!   between two.
 //! - `KESTRIKE_OWNER_STATE` is the owner's state directory, where the bind writes its mappings file. Each
 //!   case requires that file absent ahead of its `start` and present behind it, so a directory that the
-//!   bind never wrote gives no witness of a release. The cases load no configuration, so they do not
-//!   hold this word to the state directory that the configuration names, which the owner program's
-//!   words and the serving child use: whoever sets the three words holds them to one directory. A run
-//!   whose bind writes into one directory beside a configuration over another is not these cases', and
-//!   no reading of a case tells it apart. No plain case holds the two readings: they are of the bound
+//!   bind never wrote gives no witness of a release. Ahead of its first act on the host each case loads
+//!   the file of `KESTRIKE_OWNER_CONFIG` with the owner's loader and requires its state directory, which
+//!   the owner program's words and the serving child use, to be this word: a configuration that does
+//!   not load and one over another directory fail the case by the words' names, with nothing run. The
+//!   bind's directory is held to the same word by the two readings of the mappings file, so the three
+//!   words name one directory. No plain case holds the two readings: they are of the bound
 //!   host alone.
 //! - `KESTRIKE_OWNER_DEFAULT_BINARY`, for the first case alone, is a default build of the owner program.
 //! - `KESTRIKE_SERVE_SECONDS` is the time from the readiness line to the stop, 600 where unset; a value
@@ -2368,6 +2369,29 @@ fn serve_seconds() -> u64 {
         .unwrap_or_else(|refused| panic!("{refused}; see the module docs"))
 }
 
+/// Holds the state word of an owner-side case to its configuration: the file at `config` loads under the
+/// owner's loader, and the state directory it names, which the owner program's words and the serving
+/// child use, is `state`.
+///
+/// # Errors
+///
+/// The refusal's line, by the word's name: `KESTRIKE_OWNER_CONFIG` with the loader's refusal for a file
+/// that does not load, and `KESTRIKE_OWNER_STATE` with both directories for a configuration over
+/// another one.
+fn one_directory(config: &std::path::Path, state: &std::path::Path) -> Result<(), String> {
+    let loaded = crate::host::config::Config::load(config).map_err(|refused| {
+        let config = config.display();
+        format!("KESTRIKE_OWNER_CONFIG={config} does not load: {refused:?}")
+    })?;
+    if loaded.state != state {
+        let (state, named) = (state.display(), loaded.state.display());
+        return Err(format!(
+            "KESTRIKE_OWNER_STATE={state} is not the state directory of KESTRIKE_OWNER_CONFIG, {named}"
+        ));
+    }
+    Ok(())
+}
+
 /// The owner side of an exercise on the owner host, as the module's text states it for the two cases:
 /// the lab build's `start`, the serve time, the unit's stop and the release of the binding, with the act
 /// that `beside` names.
@@ -2382,6 +2406,9 @@ fn supervised(beside: Beside) {
     };
     let (binary, config) = (word("KESTRIKE_OWNER_BINARY"), word("KESTRIKE_OWNER_CONFIG"));
     let (bind, state) = (word("KESTRIKE_OWNER_BIND"), word("KESTRIKE_OWNER_STATE"));
+    // Ahead of every act on the host: the configuration loads, and its state directory is the stated one.
+    one_directory(std::path::Path::new(&config), std::path::Path::new(&state))
+        .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
     let serve = Duration::from_secs(seconds);
     let bind: Vec<&str> = bind.split(' ').collect();
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
@@ -2529,4 +2556,27 @@ fn the_release_s_witness_is_the_bind_tool_s_verdict_released() {
     ] {
         assert!(!released(out), "{out:?}");
     }
+}
+
+/// The owner-side cases hold their state word to the configuration ([`one_directory`]). A configuration
+/// of the loader's own fixture, over `/var/lib/kestrike/owner-1`, passes with that directory as the word
+/// and is refused by the state word's name with another one; a path that holds no file is refused by
+/// the configuration's word, with the loader's refusal. A check that compared nothing would pass the
+/// configuration over the other directory.
+#[test]
+fn the_state_word_is_held_to_the_directory_the_configuration_names() {
+    use crate::host::config::tests::{Scratch, VALID};
+
+    let scratch = Scratch::new("exercise-config");
+    let config = scratch.file("owner.conf", VALID.as_bytes(), 0o600);
+    let own = std::path::Path::new("/var/lib/kestrike/owner-1");
+    assert_eq!(one_directory(&config, own), Ok(()));
+    let other = one_directory(&config, std::path::Path::new("/var/lib/kestrike/owner-2"));
+    let refused = "KESTRIKE_OWNER_STATE=/var/lib/kestrike/owner-2 is not the state directory of \
+                   KESTRIKE_OWNER_CONFIG, /var/lib/kestrike/owner-1";
+    assert_eq!(other, Err(refused.to_owned()));
+    let absent = one_directory(&scratch.path("absent.conf"), own);
+    let absent = absent.expect_err("a path with no file does not load");
+    assert!(absent.starts_with("KESTRIKE_OWNER_CONFIG="), "{absent}");
+    assert!(absent.ends_with(" does not load: File(Open)"), "{absent}");
 }
