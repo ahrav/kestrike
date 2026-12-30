@@ -285,7 +285,7 @@ fn an_owner_of_a_local_kind_gets_its_drive_s_serial_and_a_cache_name_of_its_own(
         self::ran(&asked).expect("the owners run");
         [0, 1].map(|at| said(&asked, at).trim_end().to_owned())
     };
-    let disks = ["AWS1443058ED4B66BB25", "AWS2255A9A263E95AE4E"];
+    let disks = ["AWS1443058ED4B66BB25", "SERIAL23"];
     for kind in ["nvme", "hdd"] {
         let names = given(Some(kind), disks);
         let names = names
@@ -295,11 +295,9 @@ fn an_owner_of_a_local_kind_gets_its_drive_s_serial_and_a_cache_name_of_its_own(
         for (name, _) in names {
             let digits = name.strip_prefix("vol-").expect("a cache name");
             let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-            assert!(
-                (1..=17).contains(&digits.len()) && digits.bytes().all(hex),
-                "{name}"
-            );
+            assert!(digits.len() == 14 && digits.bytes().all(hex), "{name}");
         }
+        assert_eq!(names[1].0, "vol-8717f4c9b17736", "{kind}");
         assert_ne!(names[0].0, names[1].0, "{kind}");
     }
     let volumes = ["vol0a1b2c3d4e5f60718", "vol0a1b2c3d4e5f60719"];

@@ -20,7 +20,7 @@ fn recorded_cases_keep_all_fields_input_digests_and_argv() {
     control(DOCUMENT, FAMILY_NAME, 72);
 }
 
-const MODEL_BLOB: &str = "357dd8fbdf12144ec37c371a614e2a9457f9c901";
+const MODEL_BLOB: &str = "50b49d7e83a6a84a584f2f35e109f902b66e0cc5";
 const MODULE_PATH: &str = "quint/keyops_check.py";
 const RUNNER_BLOB: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
 

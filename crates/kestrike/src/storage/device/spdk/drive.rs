@@ -20,7 +20,7 @@ use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use spdk_sys as sys;
@@ -59,6 +59,7 @@ type Kept = Mutex<Vec<(u64, DeviceLease)>>;
 pub struct Shared {
     lost: Arc<AtomicBool>,
     disabled: AtomicBool,
+    failed: OnceLock<usize>,
     /// One word a range: its [`SeatPhase`] in the low three bits and the count of its lends above them.
     phases: Box<[AtomicU64]>,
     leases: Box<[Kept]>,
@@ -67,6 +68,10 @@ pub struct Shared {
 }
 
 impl Shared {
+    fn unwritten(&self, range: usize) {
+        let _ = self.failed.set(range);
+    }
+
     fn phase(&self, range: usize) -> SeatPhase {
         const PHASES: [SeatPhase; 8] = [
             SeatPhase::Free,
@@ -168,6 +173,10 @@ impl Holder for Lent {
 
     fn disabled(&self) -> bool {
         self.shared.disabled.load(Ordering::Acquire)
+    }
+
+    fn unwritten(&self) {
+        self.shared.unwritten(self.range);
     }
 
     fn quiet(&self) -> bool {
@@ -470,6 +479,7 @@ pub struct Drive<'l, N: Native = Spdk> {
     /// The reading of the drive's first two root slots that [`Drive::over`] took.
     head: HeadSlots,
     closing: Option<u64>,
+    undrained: Option<usize>,
     disabling: Option<u64>,
     mark: Option<BootMark>,
     _end: LossAtDrop,
@@ -591,6 +601,7 @@ impl<'l, N: Native> Drive<'l, N> {
         let shared = Arc::new(Shared {
             lost: Arc::default(),
             disabled: AtomicBool::new(false),
+            failed: OnceLock::new(),
             phases: phases.collect(),
             leases: ranges.iter().map(|_| Mutex::default()).collect(),
             formatted: Mutex::default(),
@@ -605,6 +616,7 @@ impl<'l, N: Native> Drive<'l, N> {
             entry: entry.clone(),
             head,
             closing: None,
+            undrained: None,
             disabling: None,
             mark: None,
         })
@@ -684,6 +696,15 @@ impl<'l, N: Native> Drive<'l, N> {
         self.closing.get_or_insert(now);
     }
 
+    pub fn undrained(&self) -> Option<usize> {
+        self.undrained
+    }
+
+    pub fn failed(&self) -> Option<usize> {
+        let failed = self.shared.failed.get().copied();
+        failed.filter(|_| self.closing.is_some())
+    }
+
     pub fn waits(&self, range: usize) -> bool {
         let own = self.ranges.get(range).is_some_and(|held| held.own);
         range > 0 && !own && !matches!(self.head(), HeadSlots::Roots(..))
@@ -698,7 +719,8 @@ impl<'l, N: Native> Drive<'l, N> {
     pub fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
         let kept = self.shared.leases.get(range)?;
         let word = self.shared.phases[range].load(Ordering::Acquire);
-        let ended = self.disk.state == State::Stopped || word & 7 == SeatPhase::Free as u64;
+        let ended =
+            self.shared.disabled.load(Ordering::Acquire) || word & 7 == SeatPhase::Free as u64;
         let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
         let proven = |(tenure, _): &(u64, DeviceLease)| ended || *tenure < word >> 3;
         let at = kept.iter().position(proven)?;
@@ -714,6 +736,14 @@ impl<'l, N: Native> Drive<'l, N> {
     /// passes [`DRAIN_BOUND_US`] undrained, gave up undrained, or the controller is lost. A closing drive
     /// starts the controller's disable once no range's driver can call the native layer (DISABLE-LAST).
     pub fn turn(&mut self, now: u64) -> Turn {
+        self.turned(now, true)
+    }
+
+    pub fn turn_beside(&mut self, now: u64) -> Turn {
+        self.turned(now, false)
+    }
+
+    fn turned(&mut self, now: u64, frees: bool) -> Turn {
         if self.disk.state == State::Stopped {
             return Turn::Stopped;
         }
@@ -744,6 +774,9 @@ impl<'l, N: Native> Drive<'l, N> {
             }
             let waited = now.saturating_sub(*self.ranges[range].since.get_or_insert(now));
             if waited >= DRAIN_BOUND_US {
+                if self.closing.is_none() {
+                    self.undrained = Some(range);
+                }
                 self.closing.get_or_insert(now);
                 (self.shared).turn(
                     range,
@@ -761,11 +794,13 @@ impl<'l, N: Native> Drive<'l, N> {
             return if stuck { Turn::Kept } else { Turn::Closing };
         }
         let began = *self.disabling.get_or_insert(now);
-        match self.disk.quiesce() {
-            QuiesceStatus::Stopped => {
-                self.shared.disabled.store(true, Ordering::Release);
-                Turn::Stopped
-            }
+        let stopped = self.disk.quiesced(frees);
+        if self.disk.disable_shown() {
+            self.shared.disabled.store(true, Ordering::Release);
+        }
+        match stopped {
+            QuiesceStatus::Stopped => Turn::Stopped,
+            _ if self.disk.disable_shown() => Turn::Closing,
             _ if now.saturating_sub(began) >= DRAIN_BOUND_US => Turn::Kept,
             _ => Turn::Closing,
         }
@@ -797,7 +832,14 @@ impl<'l, N: Native> Drive<'l, N> {
         if lost {
             self.shared.lost.store(true, Ordering::Release);
         }
-        if lost || (open && late) || (!open && staging.failed_write) {
+        let failed = !open && staging.failed_write;
+        if !lost && open && late {
+            self.undrained = Some(range);
+        }
+        if failed {
+            self.shared.unwritten(range);
+        }
+        if lost || (open && late) || failed {
             self.shared
                 .turn(range, None, &[SeatPhase::Ended], SeatPhase::Quiet);
             self.closing.get_or_insert(now);
@@ -890,8 +932,6 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
             slots: Some(seat.slots),
             limits: seat.limits,
             part: seat.limits.transfer,
-            pace: super::super::super::parts::Pace::at(None),
-            attached: Instant::now(),
             slice: seat.slice,
             reservation_limits: None,
             own: None,

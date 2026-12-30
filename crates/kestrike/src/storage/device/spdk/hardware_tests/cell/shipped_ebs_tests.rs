@@ -15,10 +15,12 @@ use super::super::super::statistics::{
 use super::super::super::statistics_tests;
 use super::super::super::withheld_tests;
 use super::cap::Capped;
+use super::counted::sealed;
 use super::counted::{ahead, asked, late_ns, logged, played, said, unattended};
 use super::loads::{Ask, Beside, Load, Pace, Stated, Tenure};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
+use super::peer::uploads;
 use super::shipped::{
     Behind, Card, Control, Device, Drive, HeldBack, Marks, Parts, Plan, Report, STORE_MS, Seats,
     Sizes, life, states_seconds,
@@ -266,16 +268,21 @@ fn facts(capacity: u64) -> Option<AttachFacts> {
 }
 
 pub(super) struct Ground {
+    volume_bytes: u64,
     setup: Setup,
-    plan: Plan,
-    store: Behind,
-    marks: Marks,
+    pub(super) plan: Plan,
+    pub(super) store: Behind,
+    pub(super) marks: Marks,
     registry: gate_fixture::Control,
     media: Option<Media>,
     lives: u64,
 }
 
 pub(super) fn ground() -> Ground {
+    ground_of(&SIZES)
+}
+
+fn ground_of(sizes: &Sizes) -> Ground {
     let mapped = entry(KIND);
     let setup = bound(&mapped);
     let instance = owner_records(&setup).binding.instance.clone();
@@ -285,9 +292,10 @@ pub(super) fn ground() -> Ground {
         recovery: recovery.0,
         ..Seats::unplaced()
     };
-    let plan = Plan::of(&SIZES, &mapped, (&setup.state, instance), seats, STORE_MS);
+    let plan = Plan::of(sizes, &mapped, (&setup.state, instance), seats, STORE_MS);
     let marks = Marks::laid(&setup.state).expect("the watermark file");
     Ground {
+        volume_bytes: sizes.volume_bytes,
         setup,
         plan: plan.expect("the product plans the volume at its two rates"),
         store: Behind::new(STORE_MS),
@@ -325,6 +333,29 @@ pub(super) fn lived_beside(
     loaded: (&mut Load, &[Ask<'_>], Beside<'_>),
     met: Option<(u32, Meets)>,
 ) -> Lived {
+    let ahead = ground.registry.borrow().reports();
+    let (lived, installed) = lived_keeping(ground, loaded, met, false);
+    let Tenure {
+        report,
+        phases,
+        cut,
+    } = lived.tenure;
+    Lived {
+        report: report.expect("the owner's report"),
+        phases,
+        cut,
+        installed,
+        reports: (ground.registry.borrow().reports() - ahead) as u64,
+    }
+}
+
+pub(super) fn lived_keeping(
+    ground: &mut Ground,
+    loaded: (&mut Load, &[Ask<'_>], Beside<'_>),
+    met: Option<(u32, Meets)>,
+    keeps: bool,
+) -> (sealed::Lived, Vec<Option<Role>>) {
+    let ahead = super::loads::clock().expect("a reading");
     ground.lives += 1;
     let plan = &ground.plan;
     let storage = plan.storage(TestPlatform::heap(4096)).expect("storage");
@@ -332,7 +363,7 @@ pub(super) fn lived_beside(
     let arena = plan.arena(TestPlatform::heap(4096), &mut budget);
     let arena = arena.expect("arena");
     let view = plan.view(&arena).expect("the receive view");
-    let mut sim = Sim::new(&arena, SIZES.volume_bytes);
+    let mut sim = Sim::new(&arena, ground.volume_bytes);
     sim.facts = Some(facts);
     sim.depth = plan.product().depth();
     if let Some(media) = &ground.media {
@@ -340,7 +371,7 @@ pub(super) fn lived_beside(
     }
     ground.media = Some(Rc::clone(&sim.media));
     let control = Control::default();
-    let ahead = ground.registry.borrow().reports();
+    sealed::readied(&mut *loaded.0, &control, loaded.1).expect("the load plans the life");
     ground.registry.borrow_mut().admin = None;
     let address = format!("scripted:seconds-{}", ATTACHED.fetch_add(1, Ordering::Relaxed));
     let admin = ScriptedAdmin::attached(&address, Some(bytes(counters(1))));
@@ -390,23 +421,18 @@ pub(super) fn lived_beside(
         Card::close(lived.transport)?;
         Ok(lived.report)
     };
-    let ran = played(&control, (far, wires), loaded, plan.seats(), owner, false);
-    let (tenure, _) = ran.expect("the load's thread returns");
-    let Tenure {
-        report,
-        mut phases,
-        cut,
-    } = tenure;
-    let report = report.expect("the owner's report");
-    logged(&report, &mut phases);
-    let reports = ground.registry.borrow().reports() - ahead;
-    Lived {
-        report,
-        phases,
-        cut,
-        installed: std::mem::take(&mut device.borrow_mut().installed),
-        reports: reports as u64,
+    let ran = played(&control, (far, wires), loaded, plan.seats(), owner, keeps);
+    let (mut tenure, rounds) = ran.expect("the load's thread returns");
+    if let Ok(report) = &tenure.report {
+        logged(report, &mut tenure.phases);
     }
+    let lived = sealed::Lived {
+        tenure,
+        rounds,
+        ahead,
+        command: super::loads::Flags::command(&control),
+    };
+    (lived, device.into_inner().installed)
 }
 
 pub(super) const KEYS: u64 = 64;
@@ -416,16 +442,20 @@ fn load() -> Load {
 }
 
 pub(super) fn load_drawn(seed: u64) -> Load {
+    load_of(seed, KEYS, |key| (key % 2) as usize)
+}
+
+fn load_of(seed: u64, keys: u64, class: fn(u64) -> usize) -> Load {
     let row = |op, key| Row {
         offset_us: None,
         request: Request {
             op,
             key,
             version: 1,
-            class: (key % 2) as usize,
+            class: class(key),
         },
     };
-    let rows = |op| (0..KEYS).map(|key| row(op, key)).collect::<Vec<_>>();
+    let rows = |op| (0..keys).map(|key| row(op, key)).collect::<Vec<_>>();
     let classes = [16_000, 253_824].map(|body| Class { metadata: 64, body });
     let pool = Pool::drawn(seed, 253_888, 4 * BLOCKS * BLOCK).expect("a pool");
     let (laid, asked) = (rows(Op::Fill), rows(Op::Get));
@@ -503,6 +533,36 @@ fn a_life_at_two_rates_stores_serves_stops_clean_and_serves_warm_under_the_reser
         .map(|entry| entry.holder)
         .collect();
     assert_eq!(holders, [true], "the owner holds the volume alone");
+}
+
+/// A table of 600,000 keys keeps the free slots that back 208 small PUTs beside the 48 large ones, so the owner holds
+/// 128 PUT places for each of two clients. The plan gives the session of each 32 uploads, and READY states that a
+/// PREPARE of two fragments leaves with its BEGIN.
+#[test]
+fn the_peers_hold_the_plan_s_uploads_and_send_each_prepare_as_ready_states() {
+    let sizes = Sizes {
+        volume_bytes: 1 << 32,
+        keys_max: 600_000,
+        ..SIZES
+    };
+    let (mut ground, mut load) = (ground_of(&sizes), load_of(17, 400, |_| 0));
+    let storage = ground.plan.storage(TestPlatform::heap(4096));
+    let wire = ground.plan.wire(&storage.expect("storage"));
+    let config = wire.expect("the wire").config;
+    let put = config.put;
+    assert_eq!((put.peer_puts, put.peer_small_puts), (128, 104));
+    assert_eq!(uploads(&config), 32);
+    let fills = Ask::Fills {
+        pace: Pace::Closed,
+        sends: 600,
+        passes: 0,
+    };
+    let lived = lived(&mut ground, &mut load, &[Ask::Standing, fills], None);
+    assert_eq!(lived.cut, None, "{:?}", lived.report);
+    let most = lived.phases.iter().map(|phase| phase.most);
+    assert_eq!(most.collect::<Vec<_>>(), [(0, 0, 64); 2]);
+    let early = lived.phases.iter().map(|phase| phase.with_prepare);
+    assert_eq!(early.collect::<Vec<_>>(), [400, 600]);
 }
 
 /// A fresh start takes one Report of its own to its fencing boundary. Every other Report that reached the volume is

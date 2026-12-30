@@ -16,7 +16,8 @@
 //!   the key are that directory's lab store's, so two state directories on one host give two writer boots
 //!   of one host number, each under its own directory's key and with its own volume's statuses, and
 //!   neither report is the whole host's.
-//! - LOCAL-ALONE: the agent is given what the shell took from the volume's cell (COUNT-ONCE), the shell's
+//! - LOCAL-ALONE: the agent receives the value the shell took from the volume's cell (COUNT-ONCE), the cell's
+//!   answer to `StatusCell::unstarted`, the shell's
 //!   notice of a child whose statuses it does not read (LATEST-INSTALLED) and the volume's count of recovery
 //!   attempts (ATTEMPTS-SINCE-BOOT), and no more: no
 //!   sync, no heartbeat and no probe message, an untrusted detector clock and the unavailable host sample.
@@ -53,8 +54,8 @@
 //!   status's sake: an entry stands in it only where a seal was due while the agent held the entry's status
 //!   fresh and unreplaced, held it latched, kept it as the final status of an incarnation that ended held
 //!   ahead of a tenure (`Agent::held_short` of `host::agent`), or
-//!   kept it as a tenure's last status one of whose counts of refused capture starts, failed reads and
-//!   failed writes stands above what a sealed report carried for that tenure. The agent keeps such a final
+//!   kept it as a tenure's last status when any count from `Agent::kept_counts` exceeds the corresponding count
+//!   of that tenure's sealed report. The agent keeps such a final
 //!   status apart from its volume's row, through a successor's `Starting` status that names no tenure,
 //!   until a sealed report carried its entry, whether or not that report was installed, until a later
 //!   final status of that kind or a tenure's kept last status of the volume replaces it, until a later
@@ -358,6 +359,7 @@ impl Sealer {
             statuses: &taken,
             wall_us: wall_us(),
             other_version_statuses: cell.take_other_version(),
+            unstarted_owners: Some(cell.unstarted().into()),
             unread: self.unread.take(),
             attempts: self.attempts.total(),
             ..Inputs::NONE
