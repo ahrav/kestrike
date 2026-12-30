@@ -2242,6 +2242,45 @@ fn a_name_of_the_budget_table_is_refused_for_a_configuration_s_files_in_the_devi
     assert_eq!(refused(&conf, &loaded), line("the configuration"));
 }
 
+/// PLACES-BEFORE-LOCK: the directory the admission judged for the key file is the directory the key file is
+/// staged, looked up, created, loaded and synced in. The configuration names its key file through a link
+/// to a directory; behind the admission the link names another directory. The provision's write puts the
+/// key file into the directory the admission judged and nothing into the other, a second run over the
+/// same admission keeps that file, and a reset holds it as the key file. A provision that kept the path
+/// and resolved it again at each look would write the key file into the directory the link names by then,
+/// which no check judged.
+#[test]
+fn the_key_file_is_written_and_kept_in_the_directory_the_admission_judged() {
+    let rig = Rig::new();
+    let (judged, other) = (rig.files.path("judged"), rig.files.path("other"));
+    for dir in [&judged, &other] {
+        fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+    let through = rig.files.path("through");
+    symlink(&judged, &through).unwrap();
+    let keys = through.join("principals.1");
+    let (path, config) = rig.configured("owner.conf", &keys, &[]);
+    let provision = Provision::admitted(&path, &config, &Host::system()).expect("the places");
+    fs::remove_file(&through).unwrap();
+    symlink(&other, &through).unwrap();
+    let lock = rig.lock();
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+    let names = |dir: &Path| -> Vec<OsString> {
+        (listed(dir).into_iter().map(|(name, ..)| name)).collect()
+    };
+    assert_eq!(names(&judged), ["principals.1"], "the judged directory");
+    assert_eq!(names(&other), [""; 0], "the directory the link names now");
+    assert_eq!(
+        provision.written(&lock, HOST, no_draw),
+        Ok([false; 3]),
+        "a second run keeps the three files"
+    );
+    let kept = provision.kept().expect("the files a reset keeps");
+    let numbers: Vec<_> = kept.iter().map(|(_, numbers, _)| *numbers).collect();
+    let written = identity(&judged.join("principals.1")).unwrap();
+    assert!(numbers.contains(&written), "{numbers:?} lack {written:?}");
+}
+
 /// PLACES-BEFORE-LOCK: the admission both commands take holds the key file's name to the staging name the
 /// record writer stages the file under, looked up through a descriptor of the key file's directory as the
 /// write creates it. A name of 252 to 255 bytes, which the directory holds and whose staging name it does
