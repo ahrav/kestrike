@@ -87,13 +87,7 @@ impl<'t> Order<'t> {
             patience_ns: self.refill_ns,
             ..phase(LOAD, Rows::Laid)
         };
-        let steady = phase(
-            STEADY,
-            Rows::Open {
-                rows: steady,
-                each: false,
-            },
-        );
+        let steady = phase(STEADY, Rows::Open(steady));
         let saturation = Sealed {
             span_ns: Some(self.saturation_ns),
             ..phase(SATURATION, Rows::Cycled(self.gets))
@@ -101,7 +95,7 @@ impl<'t> Order<'t> {
         let restart = Sealed {
             span_ns: Some(self.restart_ns),
             commanded: true,
-            ..phase(RESTART, Rows::Open { rows, each: true })
+            ..phase(RESTART, Rows::Open(rows))
         };
         let refill = Sealed {
             span_ns: Some(self.refill_ns),
@@ -204,7 +198,7 @@ fn lives(
         let command = lived.command.map(|command| (lived.ahead, command));
         let section = |sealed: &Sealed<'_>| Section {
             name: sealed.name,
-            due: matches!(sealed.rows, Rows::Open { .. }),
+            due: matches!(sealed.rows, Rows::Open(_)),
             command: command.filter(|_| sealed.commanded),
             until: (sealed.span_ns).filter(|_| matches!(sealed.rows, Rows::Cycled(_))),
         };
@@ -344,7 +338,7 @@ fn measures(
             (None, Some(_)) => "measure-judge printed no line for it".to_owned(),
         };
         let stated = match (taken, line) {
-            (Some((_, phase, from)), Some(line)) if failed.is_none() => json!({
+            (Some((_, phase, from)), Some(line)) => json!({
                 "value": line["value"],
                 "low": line["low"],
                 "high": line["high"],

@@ -170,7 +170,7 @@ impl Pace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Rows<'r> {
     Laid,
-    Open { rows: &'r [Row], each: bool },
+    Open(&'r [Row]),
     Cycled(u64),
 }
 
@@ -597,7 +597,7 @@ impl Load {
             }
             Ask::Sealed(Sealed { name, rows, .. }) => match rows {
                 Rows::Laid => (name, Pace::Closed, Some(0), laid),
-                Rows::Open { rows, .. } => {
+                Rows::Open(rows) => {
                     let pace = Pace::Given { flood: false };
                     (name, pace, Some(0), rows.len() as u64)
                 }
@@ -619,7 +619,7 @@ impl Load {
         let total = lead.and_then(|lead| lead.checked_add(counted));
         let asked = matches!(ask, Ask::Standing | Ask::Held | Ask::Kept | Ask::Sealed(_));
         let open = ask.sealed().map(|sealed| sealed.rows);
-        let open = open.is_some_and(|rows| matches!(rows, Rows::Open { .. }));
+        let open = open.is_some_and(|rows| matches!(rows, Rows::Open(_)));
         let behind = u64::from(self.full && !asked || open) + 1;
         let total = total.filter(|&total| {
             counted > 0
@@ -656,7 +656,7 @@ impl Load {
             let at = match ask {
                 Ask::Given { sends: rows, .. }
                 | Ask::Sealed(Sealed {
-                    rows: Rows::Open { rows, .. },
+                    rows: Rows::Open(rows),
                     ..
                 }) => {
                     let at = rows[index as usize].offset_us;
@@ -684,7 +684,7 @@ impl Load {
                 Ask::Mix { .. } => Some(self.get(at)),
                 Ask::Given { sends: rows, .. }
                 | Ask::Sealed(Sealed {
-                    rows: Rows::Open { rows, .. },
+                    rows: Rows::Open(rows),
                     ..
                 }) => self.given(at, rows[index as usize].request),
                 Ask::Held => Some(match self.standing.get(index as usize) {
@@ -723,9 +723,9 @@ impl Load {
             let answered = match ask {
                 Ask::Held | Ask::Kept => false,
                 Ask::Sealed(Sealed {
-                    rows: Rows::Open { each, .. },
+                    rows: Rows::Open(_),
                     ..
-                }) => each || !send.laid,
+                }) => true,
                 Ask::Sealed(_) => false,
                 _ => self.full,
             };
@@ -1084,7 +1084,7 @@ impl Stated {
             cuts: ask.sealed().and_then(|sealed| {
                 let cuts = match sealed.rows {
                     Rows::Laid => Cuts::Lay,
-                    Rows::Open { .. } => Cuts::Replay,
+                    Rows::Open(_) => Cuts::Replay,
                     Rows::Cycled(_) => Cuts::Cycle,
                 };
                 sealed.span_ns.map(|span| (cuts, span))

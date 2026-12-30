@@ -482,6 +482,10 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
             let name = Reader::name(TARGETS);
             return Err(format!("{name}: unset: {plays}=sealed:<gets> states each measure that this file names"));
         }
+        if var(&Reader::name(ABOVE)).is_none() {
+            let name = Reader::name(ABOVE);
+            return Err(format!("{name}: unset: {plays}=sealed:<gets> lays keys that an owner sized for them alone evicts, and shipped-guide.md states the count for each kind"));
+        }
     }
     let peer = reader.set(PEER)?;
     let ahead = match peer.as_deref() {

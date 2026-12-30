@@ -233,7 +233,7 @@ fn a_span_fails_a_sealed_phase_that_it_cuts_short_and_a_cycle_that_it_does_not_c
         },
     };
     let open = [row(0, 0), row(900_000, 9), row(950_000, 1)];
-    let replay = |each| Rows::Open { rows: &open, each };
+    let replay = Rows::Open(&open);
     let sealed = |rows, commanded| {
         Ask::Sealed(Sealed {
             name: "part",
@@ -253,8 +253,8 @@ fn a_span_fails_a_sealed_phase_that_it_cuts_short_and_a_cycle_that_it_does_not_c
         (sealed(Rows::Laid, false), 3, Some(short)),
         (sealed(Rows::Cycled(4), false), 4, Some(spent)),
         (sealed(Rows::Cycled(4), false), 3, None),
-        (sealed(replay(false), true), 3, None),
-        (sealed(replay(false), true), 1, Some(overdue)),
+        (sealed(replay, true), 3, None),
+        (sealed(replay, true), 1, Some(overdue)),
     ];
     for (ask, begun, failed) in cases {
         let flags = Flagged {
@@ -292,19 +292,12 @@ fn a_span_fails_a_sealed_phase_that_it_cuts_short_and_a_cycle_that_it_does_not_c
         assert_eq!(peer.bounds, [Bound::default(), bound]);
     }
 
-    let answered = |each| {
-        let mut load = load(4, Compare::Whole);
-        load.phase(Ask::Standing).expect("the lay");
-        let phase = load.phase(sealed(replay(each), true)).expect("the replay");
-        phase
-            .sends
-            .iter()
-            .map(|send| (send.op, send.behind))
-            .collect::<Vec<_>>()
-    };
+    let mut load = load(4, Compare::Whole);
+    load.phase(Ask::Standing).expect("the lay");
+    let phase = load.phase(sealed(replay, true)).expect("the replay");
+    let planned = phase.sends.iter().map(|send| (send.op, send.behind));
     let (get, fill) = ((Op::Get, false), (Op::Fill, true));
-    assert_eq!(answered(false), [get, get, fill, get]);
-    assert_eq!(answered(true), [get, fill, get, fill, get, fill]);
+    assert!(planned.eq([get, fill, get, fill, get, fill]));
 }
 
 fn counted_of(pace: Pace, sends: &[Planned], answers: &[Answer], late_ns: u64) -> Stated {

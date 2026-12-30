@@ -343,6 +343,8 @@ fn the_record_of_what_counts_quotes_the_value_rules_and_holds_each_digest() {
         read["value_rules_sha256"],
         super::super::tools::sha256_of(rules.as_bytes())
     );
+    let three = read["three_runs"].as_str().expect("the word on three runs");
+    assert!(three.starts_with("the value rules have no word for three runs; proposed: "));
     assert_eq!(
         (&read["void"], &read["reading"]),
         (&json!(VOID), &json!(READING))
@@ -362,8 +364,11 @@ fn named(more: &[(&'static str, &str)]) -> Result<Option<Turned>, String> {
     asked(&drive::words(&words))
 }
 
+const TARGETS: (&str, &str) = ("TARGETS", "/targets.json");
+const ABOVE: (&str, &str) = ("KEYS_ABOVE", "0");
+
 fn turned() -> Turned {
-    let turned = named(&[("TARGETS", "/targets.json")]).expect("the words read");
+    let turned = named(&[TARGETS, ABOVE]).expect("the words read");
     turned.expect("the product's owner is named")
 }
 
@@ -394,8 +399,9 @@ fn the_word_of_the_sealed_order_stands_with_a_targets_file_and_the_whole_compare
     assert_eq!(sealed.road, Some(Road::Sealed { gets: GETS }));
     assert_eq!(sealed.compare, Compare::Whole);
     let refused = |more: &[(&'static str, &str)]| named(more).err().expect("a refusal");
-    assert!(refused(&[]).starts_with("KESTRIKE_CELL_TARGETS: unset"));
-    let beside = |name, word| refused(&[("TARGETS", "/targets.json"), (name, word)]);
+    assert!(refused(&[ABOVE]).starts_with("KESTRIKE_CELL_TARGETS: unset"));
+    assert!(refused(&[TARGETS]).starts_with("KESTRIKE_CELL_KEYS_ABOVE: unset"));
+    let beside = |name, word| refused(&[TARGETS, ABOVE, (name, word)]);
     assert!(beside("COMPARE", "edges").starts_with("KESTRIKE_CELL_COMPARE: edges: whole"));
     for (name, word) in [
         ("YOUNG_KEYS", "9"),
@@ -590,6 +596,13 @@ fn plays_whole(kind: DeviceKind) {
         assert_eq!(
             (&life["start"], &life["loaded"]),
             (&json!(start), &json!([loaded, loaded]))
+        );
+    }
+    if matches!(kind, DeviceKind::Ebs) {
+        let journal = &lives[1]["journal"][0];
+        assert_eq!(
+            journal["begin"]["open"], false,
+            "the restart waits for no journal"
         );
     }
     let published = read.samples.expect("the samples");
