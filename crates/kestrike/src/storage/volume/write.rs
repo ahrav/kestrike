@@ -45,6 +45,11 @@ const HOLD_PAGES: u32 = 4;
 
 pub(crate) const ENDED_SETS: usize = 256;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ENDED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(ENDED_SETS) };
+}
+
 const UNTAGGED: u16 = u16::MAX;
 
 pub(super) struct EndedSets {
@@ -63,6 +68,11 @@ impl EndedSets {
     }
 
     fn push(&mut self, tag: u16) {
+        #[cfg(test)]
+        if usize::from(self.len) >= ENDED_AT.get() {
+            self.over = true;
+            return;
+        }
         match self.tags.get_mut(usize::from(self.len)) {
             Some(entry) => {
                 *entry = tag;
@@ -70,6 +80,30 @@ impl EndedSets {
             }
             None => self.over = true,
         }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ClientWrites {
+    of: Box<[u16]>,
+    held: Box<[u32]>,
+}
+
+impl ClientWrites {
+    pub(crate) const fn bytes(clients: u16, tags: u32) -> usize {
+        tags as usize * size_of::<u16>() + clients as usize * size_of::<u32>()
+    }
+
+    pub(crate) fn new(clients: u16, tags: u32) -> Self {
+        Self {
+            of: vec![0; tags as usize].into_boxed_slice(),
+            held: vec![0; usize::from(clients)].into_boxed_slice(),
+        }
+    }
+
+    fn held_by(&mut self, tag: u16) -> Option<&mut u32> {
+        let client = *self.of.get(usize::from(tag))?;
+        self.held.get_mut(usize::from(client))
     }
 }
 
@@ -221,6 +255,20 @@ pub(super) struct WriteRecord<'s> {
 impl WriteRecord<'_> {
     fn writes_one_extent_object(&self) -> bool {
         self.extent_units == self.progress.len_units
+    }
+
+    fn raise(&mut self, clients: &mut ClientWrites) {
+        self.progress.outstanding_commands += 1;
+        if let Some(held) = clients.held_by(self.tag) {
+            *held += 1;
+        }
+    }
+
+    fn lower(&mut self, clients: &mut ClientWrites, commands: u32) {
+        self.progress.outstanding_commands -= commands;
+        if let Some(held) = clients.held_by(self.tag) {
+            *held -= commands;
+        }
     }
 }
 
@@ -1068,7 +1116,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         debug_assert!(self.scratch.is_empty(), "terminals apply before submits");
         let units = len / IO_UNIT as u32;
         let span = span_of(record.start_unit + u64::from(offset_units), units);
-        record.progress.outstanding_commands += 1;
+        record.raise(&mut self.client_writes);
         record.progress.outstanding_units += units;
         self.unwound_writes += 1;
         self.write_held += 1;
@@ -1119,7 +1167,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             Err(Rejected { buffer, refusal }) => {
                 self.write_held -= 1;
-                record.progress.outstanding_commands -= 1;
+                record.lower(&mut self.client_writes, 1);
                 record.progress.outstanding_units -= units;
                 self.report.writes_refused += 1;
                 if installs {
@@ -1215,7 +1263,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             panic!("a filling slot's count is nonzero or its word names another object");
         }
         let units = len / IO_UNIT as u32;
-        record.progress.outstanding_commands += 1;
+        record.raise(&mut self.client_writes);
         record.progress.outstanding_units += units;
         record.progress.submitted_units += units;
         let mut member = Member {
@@ -1263,7 +1311,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 run.len = bound;
                 run.small &= small;
                 run.members.push(Member { units, ..member });
-                record.progress.outstanding_commands += 1;
+                record.raise(&mut self.client_writes);
                 member.units -= units;
                 member.start += u64::from(head);
             }
@@ -1492,7 +1540,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             if let Some(record) = self.writes.get_mut(member.set.slot, member.set.generation)
                 && record.id.incarnation() == member.incarnation
             {
-                record.progress.outstanding_commands += 1;
+                record.raise(&mut self.client_writes);
                 self.write_ends += 1;
             }
             at += 1;
@@ -1832,7 +1880,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             Ending::Refused => false,
         };
-        record.progress.outstanding_commands -= 1;
+        record.lower(&mut self.client_writes, 1);
         record.progress.outstanding_units -= units;
         self.write_ends += 1;
         if record.tag != UNTAGGED {
@@ -1958,11 +2006,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let Some((_, record)) = self.writes.slot_mut(slot) else {
                 continue;
             };
-            if record.progress.outstanding_commands > 0 {
-                self.write_held -= record.progress.outstanding_commands;
-                self.write_ends += u64::from(record.progress.outstanding_commands);
+            let held = record.progress.outstanding_commands;
+            if held > 0 {
+                self.write_held -= held;
+                self.write_ends += u64::from(held);
                 self.ended.over = true;
-                record.progress.outstanding_commands = 0;
+                record.lower(&mut self.client_writes, held);
                 record.progress.outstanding_units = 0;
                 record.progress.failed = true;
                 record.device_failed = true;
@@ -1974,10 +2023,43 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
+    pub(crate) fn count_clients(&mut self, clients: ClientWrites) {
+        self.client_writes = clients;
+    }
+
+    pub(crate) fn tag_client(&mut self, tag: u16, client: u16) {
+        self.client_writes.of[usize::from(tag)] = client;
+    }
+
+    pub(crate) fn writes_of(&self, client: u16) -> u32 {
+        let held = self.client_writes.held[usize::from(client)];
+        #[cfg(test)]
+        assert_eq!(held, self.walk_writes_of(client), "client {client}");
+        held
+    }
+
+    #[cfg(test)]
+    fn walk_writes_of(&self, client: u16) -> u32 {
+        (0..self.writes.len())
+            .filter_map(|slot| self.writes.slot(slot))
+            .filter(|record| self.client_writes.of.get(usize::from(record.tag)) == Some(&client))
+            .map(|record| record.progress.outstanding_commands)
+            .sum()
+    }
+
     pub(crate) fn tag_write(&mut self, set: WriteSet, tag: u16) -> bool {
         let record = self.writes.get_mut(set.slot, set.generation);
-        let record = record.filter(|_| tag != UNTAGGED);
-        record.map(|record| record.tag = tag).is_some()
+        let Some(record) = record.filter(|_| tag != UNTAGGED) else {
+            return false;
+        };
+        if record.tag == UNTAGGED {
+            record.tag = tag;
+            if let Some(held) = self.client_writes.held_by(tag) {
+                *held += record.progress.outstanding_commands;
+            }
+        }
+        debug_assert_eq!(record.tag, tag, "one upload owns a write set");
+        true
     }
 
     /// Whether the next [`take_ended`](Self::take_ended) names `tag` or tells that it lost some.
