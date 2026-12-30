@@ -922,10 +922,12 @@ unsafe fn mbind(
     }
 }
 
-// SAFETY: every method passes its arguments to the kernel unchanged and
-// reports the kernel's own result, but that `map_hugepages` and
-// `map_held_hugepages` refuse a `len` of no positive multiple of the hugepage
-// size named ahead of any call; `mmap` yields a fresh page-aligned mapping,
+// SAFETY: every method passes its arguments to the kernel unchanged.
+// `map_hugepages` and `map_held_hugepages` refuse a `len` of no positive
+// multiple of the hugepage size named ahead of any call, and
+// `advise_huge_pages` and `advise_normal_pages` report success for the
+// kernel's `EINVAL` where the control path of transparent hugepages is
+// absent. `mmap` yields a fresh page-aligned mapping,
 // private for `map_inaccessible` and `map_hugepages` and shared with its file
 // for `map_held_hugepages`, and `munmap` releases exactly its range.
 // The mapping is exactly `len` bytes long for the two private ones, and for a
