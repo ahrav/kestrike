@@ -628,7 +628,7 @@ names of the start, open, end,
 tenure, took, ready, endings, pending, fence, overwrite, readback, late, instant, successor, returned and gated
 records, of the gated owners' records of their last status and of the fixture owner's hold records, each tenure
 record, the open
-record of each ready, pending, fence, overwrite, readback and late record, and the last start's
+record of each ready, hold, pending, fence, overwrite, readback and late record, and the last start's
 start, open and end records. Over a state directory of another
 identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's
 end failed or it left a unit running, and 2 where it ended none and no custody mark holds it at 1.
