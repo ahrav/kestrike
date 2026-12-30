@@ -3065,6 +3065,18 @@ pub(crate) fn files_holding(
     Ok(holding)
 }
 
+/// Whether the running test executable holds `needle`, across the edge of two
+/// blocks of its file as well.
+pub(crate) fn executable_holds(needle: &[u8]) -> std::io::Result<bool> {
+    let (mut held, mut found) = (Vec::new(), false);
+    crate::exact_child::executable_blocks(|block| {
+        held.extend_from_slice(block);
+        found |= memchr::memmem::find(&held, needle).is_some();
+        held.drain(..held.len().saturating_sub(needle.len().saturating_sub(1)));
+    })?;
+    Ok(found)
+}
+
 /// The draws a mixed run makes before its scene: the index key pair, then
 /// the owner's and both clients' boot nonces, each actor launched first.
 pub(super) fn setup_draws(
