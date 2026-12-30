@@ -25,7 +25,7 @@ use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tools::children_awaited;
 use super::given::given;
-use super::given_tests::{Inputs, held_refusal, on_a_thread, pair};
+use super::given_tests::{EBS, EBS_SHA256, Inputs, held_refusal, on_a_thread, pair};
 use super::judged_tests::{self, opened};
 use super::measure::{Closing, REFUSAL, admitted, bound, measured, recorded, sealed};
 use super::record;
@@ -46,7 +46,7 @@ fn counted(made: &Cell<u32>) -> impl Fn(Binder) -> Result<Box<dyn Steps>, String
     }
 }
 
-/// A missing variable, an unknown row and a refused count exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. An input that is the entry at a kept name of a state directory that stands exits 2 the same way, with that directory's one entry as it stood. Each row holds the refusal the command returned with its exit 2, by the reason the command said its usage text under: the name of the row's own variable. A command that took the row's inputs would be refused further on, as one that is not root, in other words. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals. The parent sets the disposition of a child's end to the default ahead of the child, as the cell's cases with a child do, so a test executable that was started with that signal ignored still collects the child. The child runs the command through the cell's `on_low_cpus`, on a thread of the three lowest permitted CPUs below the driver's lcore bound, or of both where two qualify: the command reads its thread's CPUs ahead of its first variable, and returns a variable's refusal only behind a pair that the driver's lcore bound admits.
+/// A missing variable, an unknown row, a refused count and a shape path that is relative exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. An input that is the entry at a kept name of a state directory that stands exits 2 the same way, with that directory's one entry as it stood. Each row holds the refusal the command returned with its exit 2, by the reason the command said its usage text under: the name of the row's own variable. A command that took the row's inputs would be refused further on, as one that is not root, in other words. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals. The parent sets the disposition of a child's end to the default ahead of the child, as the cell's cases with a child do, so a test executable that was started with that signal ignored still collects the child. The child runs the command through the cell's `on_low_cpus`, on a thread of the three lowest permitted CPUs below the driver's lcore bound, or of both where two qualify: the command reads its thread's CPUs ahead of its first variable, and returns a variable's refusal only behind a pair that the driver's lcore bound admits.
 #[test]
 fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
     let id = concat!(
@@ -73,6 +73,10 @@ fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
             (
                 Inputs::new("ebs").with("FILLS", "0"),
                 Some("KESTRIKE_CELL_FILLS: 0: 1 to 16777216".to_owned()),
+            ),
+            (
+                Inputs::new("ebs").with("SHAPE", "shape.json"),
+                worded("SHAPE", "shape.json", "an absolute path"),
             ),
         ];
         for (inputs, refusal) in refused {
@@ -186,17 +190,74 @@ const LINES: [&str; 2] = [
     "WORK 0a1b2c3d",
 ];
 
-/// The record of a run that ran whole holds the row, the seed, the two counts, the concurrency, the word, the reason code and the format version of the open ahead of the counted work, the two lines as printed, the shipped tick, and the kind word and the SHA-256 of the workload file, and no other member.
+/// The record of a run that ran whole holds the row, the seed, the two counts, the concurrency, the word, the reason code and the format version of the open ahead of the counted work, the two lines as printed, the shipped tick, the kind word and the SHA-256 of the workload file, and the shape the run was given, and no other member. A run with no shape record states the six values of the harness's default at its concurrency of 8, and no digest; a run with the record of the `ebs` members states that record's values and the SHA-256 of its file. A run whose record states `best_fit` or `hold_full` true states that flag among the values: each flag has a row of its own, whose file states that one, so a line that drops one true flag fails at that flag's row.
 #[test]
 fn the_record_of_a_whole_run_holds_the_stated_members() {
+    /// The members of [`EBS`] and `best_fit` true as a shape file holds them, one line with no line feed, and the SHA-256 of those bytes as `sha256sum` gives it.
+    const BEST_FIT: (&str, &str) = (
+        r#"{"read_ops":8,"read_commands":8,"read_ahead":0,"buffer_bytes":262144,"table_depth":16,"metadata_commands":1,"best_fit":true}"#,
+        "73e20f1564ec513ee22d98a715e398792f8a448bba99978e78dd10a776a413c3",
+    );
+    /// The members of [`EBS`] and `hold_full` true, and the SHA-256 of those bytes, likewise.
+    const HOLD_FULL: (&str, &str) = (
+        r#"{"read_ops":8,"read_commands":8,"read_ahead":0,"buffer_bytes":262144,"table_depth":16,"metadata_commands":1,"hold_full":true}"#,
+        "8308e67d86075746cb573a09161d74a5f596c112cc7b348cf9a25d494e40a206",
+    );
     let state = std::path::Path::new("/var/lib/kestrike/batch");
-    for (row, open) in [(Row::Hit, Opened::Warm), (Row::Fill, Opened::Cold)] {
+    let default = serde_json::json!({
+        "read_ops": 8,
+        "read_commands": 4,
+        "read_ahead": 0,
+        "buffer_bytes": 16384,
+        "table_depth": 8,
+        "metadata_commands": 1,
+    });
+    let ebs = serde_json::json!({
+        "read_ops": 8,
+        "read_commands": 8,
+        "read_ahead": 0,
+        "buffer_bytes": 262144,
+        "table_depth": 16,
+        "metadata_commands": 1,
+        "sha256": EBS_SHA256,
+    });
+    let best_fit = serde_json::json!({
+        "read_ops": 8,
+        "read_commands": 8,
+        "read_ahead": 0,
+        "buffer_bytes": 262144,
+        "table_depth": 16,
+        "metadata_commands": 1,
+        "best_fit": true,
+        "sha256": BEST_FIT.1,
+    });
+    let hold_full = serde_json::json!({
+        "read_ops": 8,
+        "read_commands": 8,
+        "read_ahead": 0,
+        "buffer_bytes": 262144,
+        "table_depth": 16,
+        "metadata_commands": 1,
+        "hold_full": true,
+        "sha256": HOLD_FULL.1,
+    });
+    let parsed = |file: &str| super::super::cell::shape::Record::parse(file.as_bytes()).unwrap();
+    let (file, best, held) = (parsed(EBS), parsed(BEST_FIT.0), parsed(HOLD_FULL.0));
+    for (row, open, named, shape) in [
+        (Row::Hit, Opened::Warm, None, &default),
+        (Row::Hit, Opened::Warm, Some(&file), &ebs),
+        (Row::Fill, Opened::Cold, None, &default),
+        (Row::Fill, Opened::Cold, Some(&file), &ebs),
+        (Row::Hit, Opened::Warm, Some(&best), &best_fit),
+        (Row::Fill, Opened::Cold, Some(&held), &hold_full),
+    ] {
         let (batch, work) = judged_tests::lines(row);
         // The printed line is spelled as no rebuild from the batch's members spells it, so the record holds the line as printed.
         let printed = batch.replace(": ", ":").replace(", ", ",");
         assert_ne!(printed, batch, "premise: another spelling");
         let lines = [printed, work.to_owned()];
-        let given = judged_tests::given(row, state);
+        let mut given = judged_tests::given(row, state);
+        given.batch.shape.record = named.cloned();
         let open = opened(open);
         let closing = Closing {
             cut: None,
@@ -222,6 +283,7 @@ fn the_record_of_a_whole_run_holds_the_stated_members() {
                 "work": lines[1],
                 "shipped_tick": shipped_tick,
                 "workload": {"kind": "ebs", "sha256": "5".repeat(64)},
+                "shape": shape,
             });
             assert_eq!(record, expected, "{row:?}");
         }
