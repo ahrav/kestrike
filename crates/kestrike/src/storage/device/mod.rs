@@ -10,6 +10,7 @@
 //! - A [`BufferArena`] exists only after its hugepage mapping, labeled [`Region::Buffers`](super::Region::Buffers), passes the following checks:
 //!   The backing and the pool metadata were charged to a copy of the caller's engine budget before mapping.
 //!   The mapped base address is aligned to the hugepage size.
+//!   The platform accepted the fork advice over the mapping's base and full extent ahead of the bind; under the Linux binding that is `MADV_DONTFORK`, and a child forked behind it does not inherit the arena's own range.
 //!   The validated node mask was bound to the mapping before the first touch.
 //!   Every backing page was populated, found resident, and found on a node in the mask.
 //! - A failed initialization releases the mapping once at its full extent, or reports the mapping retained and charged.
