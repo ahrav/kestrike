@@ -238,13 +238,6 @@ fn a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_i
         let settled = staged.err()?.settled(&link, &store);
         Some((settled.cause.to_string(), settled.fallback))
     });
-    flip();
-    assert!(
-        *media.borrow() == whole,
-        "the refused start and its settlement left the media as it was"
-    );
-    let misses = [1, 9].map(|n| (n, Fetched::Missing, Vec::new())).to_vec();
-    assert_eq!(restarted(), (0, misses), "the cold open behind the clear");
     let (cause, fallback) = settled.expect("the load over the changed unit ends short of Live");
     assert_eq!(cause, "LoadRefusal::StaleWrite cause=Saved");
     assert!(
@@ -256,4 +249,11 @@ fn a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_i
         (cleared.checkpoint, cleared.cut, cleared.ancestry),
         (None, 0, Ancestry::default())
     );
+    flip();
+    assert!(
+        *media.borrow() == whole,
+        "the refused start and its settlement left the media as it was"
+    );
+    let misses = [1, 9].map(|n| (n, Fetched::Missing, Vec::new())).to_vec();
+    assert_eq!(restarted(), (0, misses), "the cold open behind the clear");
 }
