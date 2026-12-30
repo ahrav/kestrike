@@ -229,7 +229,12 @@ fn holds_twin(
     if wanted.depth.is_some() {
         wanted.depth = Some(Depth::from(crate::json::Integer::from(bound + 1)));
     }
-    if name == "join-pass-publication-safety" {
+    if [
+        "join-pass-publication-safety",
+        "join-coverage-replacement-safety",
+    ]
+    .contains(&name.as_str())
+    {
         wanted.deadline = Some(5400_u64.into());
     }
     if let Some((old, new)) = replaced {

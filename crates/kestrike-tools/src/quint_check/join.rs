@@ -24,7 +24,10 @@ const BOUND: &str = "12";
 const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND)];
 
 /// The searches that declare a deadline of their own, in seconds, in the place of the runner's.
-const LARGER: &[(&str, u64)] = &[("join-pass-publication-safety", 5400)];
+const LARGER: &[(&str, u64)] = &[
+    ("join-pass-publication-safety", 5400),
+    ("join-coverage-replacement-safety", 5400),
+];
 
 type Changes = &'static [(&'static str, &'static str)];
 
