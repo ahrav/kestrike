@@ -8,7 +8,7 @@ use crate::failover::records::{CodecError, Record, SuccessorRule, Suffix};
 use crate::failover::rollout::{Family, FormatSet};
 use crate::host::plan::SplitVolumes;
 use crate::storage::Fenced;
-use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
+use crate::storage::store::sim::{Arm, Asking, MemLog, Recorder, Request, Shared};
 use crate::storage::store::{
     Bumped, Client, Key, Leading, Outcome, Outgoing, Read, Refusal, StoreError,
 };
@@ -414,6 +414,18 @@ fn the_sequence_ends_after_ten_rounds_and_reports_an_unknown_write_as_unknown() 
         assert_eq!(recorder.take().len(), arms.len());
         assert_eq!(held(&world.store), created());
     }
+}
+
+#[test]
+fn each_round_behind_an_unknown_follow_waits_two_seconds() {
+    let world = world();
+    let store = Asking::over(&world.store).clocked();
+    store.every.set(Some(Arm::Timeout { commit: false }));
+    let clock = store.clock.clone();
+    let mut thread = Client::open(store, MemLog::default()).unwrap();
+    let ended = thread.follow_from_read(&Fenced::assumed(), second(), &world.later);
+    assert_eq!(ended.map(drop), Err(StoreError::Unknown));
+    assert_eq!(clock.get(), Some(9 * 2_000_000));
 }
 
 #[test]

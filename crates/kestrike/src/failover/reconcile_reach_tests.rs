@@ -507,6 +507,36 @@ fn create_shard_refuses_a_label_or_a_binding_and_compares_the_reach_it_finds() {
 }
 
 #[test]
+fn create_shard_compares_the_range_it_finds_with_the_one_it_creates() {
+    use crate::failover::identity::Split;
+    use crate::failover::records::Follow;
+    let led = |count| ShardRecord {
+        follow: Some(Follow {
+            leader: sid(),
+            range: Split::new(count, 0).unwrap(),
+            under: 0,
+        }),
+        ..empty()
+    };
+    let _split = crate::host::plan::SplitVolumes::admitted();
+    let records = [empty(), led(2), led(3)];
+    for (found, held) in records.iter().enumerate() {
+        let store = Shared::new();
+        provisioner(&store).create_shard_witnessed(*held).unwrap();
+        let before = all_commits(&store);
+        for (asked, record) in records.iter().enumerate() {
+            let answer = provisioner(&store).create_shard_witnessed(*record);
+            let expected = match found == asked {
+                true => Ok(held.follow),
+                false => Err(ReconcileError::Conflict),
+            };
+            assert_eq!(answer.map(|read| read.value().follow), expected);
+        }
+        assert_eq!(all_commits(&store), before);
+    }
+}
+
+#[test]
 fn create_shard_over_an_absent_record_writes_no_single_reach_record() {
     for reach in SINGLE {
         let store = Shared::new();

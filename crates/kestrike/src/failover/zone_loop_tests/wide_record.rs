@@ -481,3 +481,36 @@ fn a_wide_shard_whose_standby_lists_the_role_from_no_waiting_process_reads_prote
     }
     assert_eq!(fixture.commits(), before);
 }
+
+#[test]
+fn a_follower_s_row_takes_no_step_where_a_whole_volume_s_row_owes_one() {
+    use crate::failover::identity::Split;
+    use crate::failover::records::Follow;
+    use crate::host::plan::SplitVolumes;
+    let follow = Follow {
+        leader: id(2),
+        range: Split::new(2, 1).unwrap(),
+        under: 3,
+    };
+    for owed in [Owed::Designation, Owed::Enrollment, Owed::Replacement] {
+        for (split, member) in [(true, None), (true, Some(follow)), (false, Some(follow))] {
+            let case = format!("{owed:?}, switch {split}, {member:?}");
+            let _split = split.then(SplitVolumes::admitted);
+            let (mut cell, _) = cell_of(owed, 100);
+            rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
+                spare: None,
+                standby: record.standby.filter(|_| member.is_none()),
+                follow: member,
+                ..record
+            });
+            let before = commits(&cell);
+            let steps: Vec<String> = (0..TICKS)
+                .flat_map(|_| steps_for_shard_1(&cell.tick().0))
+                .collect();
+            assert_eq!(steps.is_empty(), member.is_some(), "{case}: {steps:?}");
+            if member.is_some() {
+                assert_eq!(written(&cell, &before), [], "{case}");
+            }
+        }
+    }
+}
