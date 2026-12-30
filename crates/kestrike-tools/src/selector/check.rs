@@ -5250,7 +5250,9 @@ const INNER: &str = " holds an inner cfg, macro_use or path attribute at its top
 /// the file's top level in the ordinary build, that hands its tests to `library_unit_test!`; no
 /// `mod` item of its top level stands under `macro_use`, which carries a module's macros out of
 /// it and over the modules declared below; no item macro call stands below the definition, since
-/// its expansion is not read; and no tree's `mod.rs` holds, at its top level, an inner attribute
+/// its expansion is not read, but a call of `test_module!` in its one form while the crate holds
+/// that macro, which declares the one module that [`lines`] gives; and no tree's `mod.rs`
+/// holds, at its top level, an inner attribute
 /// that [`inner_gate`] counts, a `macro_use` among them, which carries the tree's definition out
 /// the same way. [`unread_modules`] holds the same definition while the crate holds the wrap's
 /// macro, and this rule holds it for the admission, which reads this rule alone. The rule does
@@ -6675,11 +6677,7 @@ const LATER_ROOTS: [&str; 2] = ["cell_unit_test", "command_unit_test"];
 /// the root macros that tree defines, and a file of [`LIBRARY_BESIDE`] builds its tests in the library's
 /// target.
 fn laid_roots(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    later_roots(loaded.top)
-}
-
-fn later_roots(top: &Path) -> Result<Vec<Text>, Error> {
-    let source = top.join(SOURCE);
+    let source = loaded.top.join("crates/kestrike/src");
     let mut files = Vec::new();
     let mut pending: Vec<(PathBuf, &str)> = LAID_TREES
         .iter()
@@ -6702,7 +6700,7 @@ fn later_roots(top: &Path) -> Result<Vec<Text>, Error> {
             continue;
         }
         let tokens = tokens_of(&path, &text)?;
-        let shown = path.strip_prefix(top).unwrap_or(&path);
+        let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
         for name in LATER_ROOTS {
             let named = tokens.entries().iter().any(|entry| {
                 matches!(entry.kind(), Token::Ident { .. }) && unraw(word(&text, entry)) == name
@@ -6746,8 +6744,8 @@ pub(crate) enum Kept {
 /// `mod.rs`, which decides for each test outside the trees, and [`outside_keepers`] for a
 /// definition in any other file outside the trees, which can stand above a test of any module;
 /// [`net_library`] for `net`; and for each tree of a dedicated target [`Split::forms`] and
-/// [`Loaded::dropped_in`], with [`Split::mount`] for a tree of `cell_unit` and
-/// [`later_roots`] for `storage`. It calls them on a record whose documents are empty
+/// [`Loaded::dropped_in`], with [`Split::mount`] for a tree of `cell_unit`. It calls them on a
+/// record whose documents are empty
 /// ([`Loaded::of_sources`]): each reads the crate's sources alone, and a rule that read the
 /// inventory, the registry or the catalog would find nothing there and refuse nothing by it.
 /// For a test of a root of the package's `src` that brings in
@@ -6848,9 +6846,6 @@ impl Keepers {
                         problems.extend(dropped);
                         if tree.below(&STORAGE).is_some() {
                             problems.extend(tree.mount(&STORAGE, &loaded)?);
-                        }
-                        if tree.module == STORAGE.module {
-                            problems.extend(later_roots(top)?);
                         }
                         problems
                     }

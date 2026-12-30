@@ -5282,10 +5282,12 @@ trees, by its rules `root_keeper` and `outside_keepers`: the source root,
 `crates/kestrike/src/mod.rs`, holds exactly one, at its top level in the
 ordinary build, that hands its tests to `library_unit_test!`, no `mod` line of
 the root stands under `macro_use`, and no item macro call stands below the
-definition; the `mod.rs` of `failover`, of `host`, of `net` and of `storage`
-holds no inner `cfg`, `macro_use` or `path` attribute at its top level; and
-no other file outside the four trees defines one. Each refused form can put
-another `unit_test!` over a module than the one the check reads for it.
+definition but a call of `test_module!` in its one form, while the crate
+holds that macro; the `mod.rs` of `failover`, of `host`, of `net` and of
+`storage` holds no inner `cfg`, `macro_use` or `path` attribute at its top
+level; and no other file outside the four trees defines one. Each refused
+form can put another `unit_test!` over a module than the one the check reads
+for it.
 `bash scripts/tool.sh verify-receipts admit` takes from these rules and the
 trees' lists the target that keeps a cited unit test of the kernel crate, and
 admits the citation only where the inventory places the test in that target.

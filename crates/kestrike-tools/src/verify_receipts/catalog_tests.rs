@@ -5436,8 +5436,8 @@ fn copied(from: &Path, to: &Path) {
 /// trees, which a tree can mount by a path, and a keeper that hands its tests elsewhere
 /// than the tree's list says, each leave no test of `storage` with a proved target. So does
 /// a file beside the trees of `cell_unit` that names one of that target's root macros: the
-/// check's reader of a root macro's name in a file of the tree speaks first for that plant,
-/// inside the forms of `storage`, ahead of the rule on the roots laid later. And
+/// check's reader of a root macro's name, inside the forms of `storage`, refuses that plant,
+/// and `select-tests check` holds the rule on the roots laid later by itself. And
 /// a tree of `cell_unit` whose `mod` line stands under an attribute the check does not
 /// read leaves no test of that tree with one.
 #[test]
