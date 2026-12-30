@@ -951,6 +951,14 @@ fn a_first_life_of_both_ranges_passes_the_assignments_that_one_init_of_the_drive
                 owner + 1
             );
             assert!(seen.said.contains(&serves), "{:#?}", seen.said);
+            let short = format!(
+                "owner {owner}: the network function {function} grants a receive ring of 512 frames where the plan asks for 1024"
+            );
+            assert!(
+                seen.said.iter().any(|line| line.starts_with(&short)),
+                "{:#?}",
+                seen.said
+            );
             assert!(seen.served(owner), "owner {owner}: {:#?}", seen.said);
         }
     });
