@@ -24,9 +24,10 @@ use super::owner_fixture::{
 use super::place::{PlaceLists, REFUSED};
 use super::portable::PortableExpiry;
 use super::publish_tests::{RETRIES, TRIES, index_config, storage_config};
+use super::recovery::{LSN_SHIFT, NO_RECORD};
 use super::reserve::{ReserveError, Restored};
 use super::seeded::SplitMix64;
-use super::tables::{SlotIndex, release_extent};
+use super::tables::{SlotIndex, SlotState, release_extent};
 use super::test_platform::TestPlatform;
 use super::window::{PASS, REST_CALLS, ROUND, Stepped, rotor_span, span_around};
 use super::word;
@@ -2249,6 +2250,70 @@ fn two_runs_wanted_over_a_window_that_rests_cost_the_low_mark_s_lack_once() {
          the hand frees count once they are back"
     );
     drop(leases);
+}
+
+/// Two uploads wait for runs of four units, each round the journal takes one block and certifies it, and a reader in
+/// grace holds the slots of each eviction. The runs named for the uploads stay on their way until the reader leaves.
+#[test]
+fn runs_named_for_two_uploads_stand_as_out_while_a_reader_in_grace_holds_their_slots() {
+    let storage = storage_capped(
+        UNITS,
+        Some(watermarks(8, 1)),
+        KEPT as usize * IO_UNIT - 2048,
+    );
+    for n in 1..=31u8 {
+        publish(&storage, key(n), u64::MAX, &[n; 100]);
+    }
+    free(&storage, &[2, 10, 18, 26]);
+    refuse_four(&storage);
+    let pool = storage.live_pool().unwrap();
+    let mut pinned = storage.register().unwrap();
+    let protected = pinned.enter().unwrap();
+    storage.await_runs(2, 0, 0);
+    let round = |block: u64| {
+        let position = block << LSN_SHIFT;
+        pool.suffix_tail.store(position + 1, Ordering::Release);
+        let evicted = evicted_by(&storage, 60);
+        let mut access = pool.lock().unwrap();
+        let mut tables = access.tables();
+        for slot in 0..pool.records().len() {
+            if pool.gate_state(slot).0 == SlotState::Retired
+                && tables.journal().position(slot) == NO_RECORD
+            {
+                tables.journal().retire(slot, Some(position), None);
+                tables.order(slot);
+            }
+        }
+        access.release();
+        pool.journal_words()
+            .prefix
+            .store(block + 1, Ordering::Release);
+        storage.returns.certain.store(block + 1, Ordering::Release);
+        let _ = storage.certify(&mut generous()).unwrap();
+        storage.service(&mut generous()).unwrap();
+        evicted
+    };
+    let named = round(1);
+    let later: Vec<_> = (2..=6).map(&round).collect();
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (named, later, domain.in_flight),
+        (6, vec![0; 5], 6),
+        "two runs of four units, each with a unit that is free, are named once and wait on the reader. A run that lands \
+         at the certified end of its block is named again in the next two rounds, 14 residents more: {domain:?}"
+    );
+    drop(protected);
+    let behind = round(7);
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(
+        (behind, domain.in_flight, storage.returns.held_from()),
+        (0, 0, None),
+        "the slots are back: {domain:?}"
+    );
+    assert!(
+        domain.placeable_units >= 8 || domain.longest_run >= KEPT,
+        "{domain:?}"
+    );
 }
 
 #[test]

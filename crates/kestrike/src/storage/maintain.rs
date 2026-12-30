@@ -1814,7 +1814,9 @@ impl<P: Platform> Storage<P> {
         let first = first.map(|slot| tables.journal().position(slot) >> LSN_SHIFT);
         Reading {
             tail: self.pool.suffix_tail.load(Ordering::Acquire),
-            under: first.map_or(certified, |block| block.min(certified)),
+            under: (first.into_iter())
+                .chain(self.returns.held_from())
+                .fold(certified, u64::min),
             kept: kept_run,
             taken: self.maintain.runs.taken.load(Ordering::Relaxed),
             free,
