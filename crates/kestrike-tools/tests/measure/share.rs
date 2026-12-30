@@ -1492,6 +1492,22 @@ fn an_untrusted_clock_exempts_a_side_from_the_comparison_of_clocks_alone() {
     };
     let reasons = ["the settings differ in clock: "];
     refused("unlike", &reasons, &edited("hit", "half", clocks));
+    let opening: Edit = |name, text| match name {
+        "cache-0" => {
+            let text = swapped(text, "\"segment\"", "\"segment-untrusted\"");
+            swapped(text, "\"read_ops\": 64", "\"read_ops\": 32")
+        }
+        _ => text,
+    };
+    let reasons = ["the settings differ in shape: ", "pair 1 ", "pair 2 "];
+    refused("unlike", &reasons, &edited("hit", "half", opening));
+    let between: Edit = |name, text| match name {
+        "cache-0" => text,
+        "cache-1" => swapped(text, "\"segment\"", "\"segment-untrusted\""),
+        _ => text.replace("\"segment\"", "\"scripted\""),
+    };
+    let reasons = ["the settings differ in clock: ", "pair 1 ", "pair 3 "];
+    refused("unlike", &reasons, &edited("hit", "half", between));
 }
 
 fn cut_early(text: String) -> String {
