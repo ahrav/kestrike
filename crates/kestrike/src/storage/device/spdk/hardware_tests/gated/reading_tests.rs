@@ -8154,6 +8154,7 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
 /// in place would publish a report that is no cut one.
 #[test]
 fn a_report_cut_to_its_readers_bound_states_none_of_the_four_lists_it_held() {
+    let _memory = crate::host::plan::tests::holding_mib(560);
     let scratch = Scratch::new();
     let dir = scratch.path();
     tenured(dir, 1);
@@ -9343,6 +9344,7 @@ fn activated_again(other: bool) -> (Trip, reading::Unit, Option<&'static str>) {
 /// fails as `check:held-unit`: such a unit shows neither a kept write nor a landed one.
 #[test]
 fn a_cycle_at_activation_write_over_the_record_an_earlier_cycle_left_holds_one_image_and_fails() {
+    let _memory = crate::host::plan::tests::holding_mib(440);
     let (trip, unit, fact) = activated_again(false);
     assert_eq!((trip.start, trip.len), (8 * UNIT, PIECE as u32));
     assert_eq!(
@@ -9359,6 +9361,7 @@ fn a_cycle_at_activation_write_over_the_record_an_earlier_cycle_left_holds_one_i
 /// back.
 #[test]
 fn a_cycle_at_activation_write_over_a_unit_of_other_bytes_reads_as_its_hold_requires() {
+    let _memory = crate::host::plan::tests::holding_mib(440);
     let (trip, unit, fact) = activated_again(true);
     assert_eq!((trip.start, trip.len), (8 * UNIT, PIECE as u32));
     assert_ne!(
