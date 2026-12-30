@@ -36,7 +36,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::super::binder::Unruled;
 use super::super::descriptor;
 use super::super::fixture::{make_fifo, temp_base};
 use super::super::held_directory::PINNED;
@@ -44,6 +43,7 @@ use super::super::mappings::STAGING_SUFFIX;
 use super::super::tool_tests::refuse;
 use super::super::walk::leader_start_tick;
 use super::child::{Child, HELD, Launch, file_sha256, launch};
+use super::reader::Exposed;
 use super::record::{Record, label_form};
 use super::shell::{DRAIN, LEFT, OFFERS, PLANT, Plant, reading, taken};
 use super::{
@@ -3465,7 +3465,8 @@ fn a_candidate_that_is_no_regular_file_gives_no_digest_and_is_opened_for_no_data
 /// not that the record shows none. Two further kills are refused over the first child's own `start`
 /// line, which names a process that runs with its tick and its command line. Where the record is one
 /// that its group can write, the kill refuses the record by the state directory's rule, with the
-/// record's path, owner and mode, and an earlier kill's note stands as it stood: a kill that read such
+/// record's path, owner and mode, in a line that names the supervisor's record, and an earlier kill's
+/// note stands as it stood: a kill that read such
 /// a record would send its signal. Where the record passes that rule and a directory stands at the kill
 /// file's name, the kill is refused at its removal of the earlier kill file and the directory stands: a
 /// kill that sent its signal ahead of that removal would end the child. The child runs behind both.
@@ -3598,15 +3599,27 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 wrote(format!("{line}\n"), 0o660);
                 fs::write(other.join(KILL_NAME), earlier).unwrap();
                 let refused = super::kill(&other).expect_err("a record that its group can write");
-                let Unkilled::Record(unruled) = &refused else {
+                let Unkilled::Record(exposed) = &refused else {
                     panic!("{refused}");
                 };
-                let unruled = Unruled::of(unruled).expect("the rule's refusal");
+                let exposed = exposed.get_ref().and_then(|payload| payload.downcast_ref());
                 let record = other.join(RECORD_NAME);
                 let owner = fs::metadata(&other).unwrap().uid();
+                let written = Exposed {
+                    path: record.clone(),
+                    owner,
+                    mode: 0o660,
+                };
+                assert_eq!(exposed, Some(&written));
+                // The refusal's line names the supervisor's record, and no mappings record.
                 assert_eq!(
-                    (unruled.path.as_path(), unruled.owner, unruled.mode),
-                    (record.as_path(), owner, 0o660)
+                    refused.to_string(),
+                    format!(
+                        "the supervisor's record: \"{}\" is user {owner}'s, with mode 0660: a kill reads \
+                         a record that root or its state directory's owner owns and no other user can \
+                         write",
+                        record.display()
+                    )
                 );
                 assert_eq!(fs::read_to_string(other.join(KILL_NAME)).unwrap(), earlier);
                 still_runs("a record that its group can write");
