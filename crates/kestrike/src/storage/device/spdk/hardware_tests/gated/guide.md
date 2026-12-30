@@ -371,8 +371,8 @@ two listings that leave the former's instance out, in the place of the provider'
 zone loop's acts `end` and `mark` on them. The made words are a false word of the control plane. Four rules hold:
 
 - Made words go to a start armed `foreign` or `refused` and to no other. A start with no form gets the provider's
-  readings alone. One start of this guide gets made words with no form, the one of the cut's `takeover`
-  ([The two exercises](#the-two-exercises)), since a form gives a tenure another shape. So a record with no `detach`
+  readings, with one exception: the cut's `takeover` ([The two exercises](#the-two-exercises)) gives made words to a
+  start with no form, since a form gives a tenure another shape. So a record with no `detach`
   names a detach by its caller's word alone, and the cut's is no evidence of one.
 - An armed start never stands behind a detach of the former.
 - The mark is made by this test build alone, into the carried copy of the store alone, for the cell's dedicated volume
