@@ -721,6 +721,46 @@ fn a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_is_put_aga
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
+/// The word `put` ends with its last attempt that ended `Published`: an attempt that published stands ahead of each later one that did not. The first owner publishes the second put and is replaced behind its reply, as in the two cases above, and from the word's next read of the rows on the successor takes no turn. The word puts again, no attempt behind the first draws an answer, and the word ends at its limit of 3 s. The reply reads `ok` with the put `Published`, two attempts or more and no `refused` pair, and the status states the put's endpoint and no session.
+///
+/// The case rejects a word that ends with its last attempt's ending: its reply reads `failed` with `check:put` for a put that an owner published.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_that_published_unread_and_was_then_left_unanswered_replies_with_its_published_attempt() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let mut service = warmed(&handle);
+    let before = stated(&handle, "100.10");
+    let taken = handle.peer().map(|row| row.session.activations);
+    replaced_behind_the_reply(&gate, &handle, Duration::ZERO);
+    // Behind the first read of the rows that counts the successor's READY, the successor takes no turn.
+    let (owner, asking) = (Arc::clone(&gate), handle.clone());
+    READ.set(Some(Box::new(move || {
+        if asking.peer().map(|row| row.session.activations) != taken {
+            owner.silent.store(true, Ordering::SeqCst);
+        }
+    })));
+    let put = step(
+        &mut service,
+        &handle,
+        "put --seed 7 --cycle 3 --place 1 --limit-ms 3000",
+    );
+    drop(READ.take());
+    assert!(put.starts_with("ok put=101.10:Published "), "{put}");
+    let attempts: u32 = pairs(&put)["attempts"].parse().expect("a count");
+    // The premise: the word put again, to a successor that answers nothing.
+    assert!(attempts >= 2, "{put}");
+    assert!(gate.silent.load(Ordering::SeqCst), "{put}");
+    assert!(!pairs(&put).contains_key("refused"), "{put}");
+    let told = step(&mut service, &handle, "status");
+    assert_eq!(pairs(&told)["session"], format!("{before},101.10:0:-:-"));
+    drop(runtime);
+}
+
 /// The session is read ahead of the submit of the request that published and behind its completion, and that request can be a later submit than its attempt's first. The runtime starts beside an owner that takes no turn, so no session opens, and the case lends itself every entry of the table: the word's first submit is refused `Busy`, with no session standing. The owner then takes its turns, the client's session becomes active, and the case returns its entries once one more submit was refused behind that activation, so that each submit the table then takes read its rows with the session standing: a later submit of the same attempt is sent under that session and published. The status states the session the put was published under, endpoint 0 with the boot nonce and the tenure of its row.
 ///
 /// The case rejects a word that reads the rows once, ahead of the first submit alone: that reading holds no session, the reading behind the completion holds one, and the status then states `100.10:0:-:-` for a put whose owner the client can name. Behind a takeover an attempt begins so in the gap in which no endpoint of the slot admits a request.
