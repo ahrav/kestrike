@@ -4829,3 +4829,39 @@ mod first_send;
 mod packed;
 mod policy_items;
 mod request_numbers;
+
+#[test]
+fn a_restarted_owner_that_reuses_the_epoch_states_its_words_anew() {
+    const BOTH: (u16, u16) = (0, 1 << 8 | 1);
+    for (first, second) in [(BOTH, (0, 0)), ((0, 0), BOTH)] {
+        let (pool, releases) = (receive_pool(), releases());
+        let (client_end, mut owner_end, net) = network(64, 8400, 12, [Faults::default(); 2]);
+        let mut client = client(&pool, &releases, client_end);
+        let (mut turn, mut stated) = (0, Vec::new());
+        for (boot, words) in [(0x0A, first), (0x0B, second)] {
+            let mut owner = Owner::booted(vec![], [boot; 16]);
+            owner.ready_words = words;
+            client.session(turn * 100);
+            turn = drive(
+                &mut client,
+                &mut owner,
+                &mut owner_end,
+                &net,
+                turn,
+                1_000,
+                active,
+            );
+            assert_eq!(
+                client.session_epoch(),
+                Some(1),
+                "premise: each boot counts anew"
+            );
+            let id = client
+                .put([boot; 32], CacheVersion(0), turn * 100, 10_000_000)
+                .unwrap();
+            stated.push(client.prepare(id, 0, 20_000, 60_000).is_ok());
+            net.borrow_mut().clear(1);
+        }
+        assert_eq!(stated, [first == BOTH, second == BOTH]);
+    }
+}
