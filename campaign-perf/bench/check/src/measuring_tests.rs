@@ -1122,6 +1122,11 @@ if [ -e "$plan/linger" ]; then
   exec 3<&0
   ( n=0; while [ ! -e "$plan/release" ] && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done ) > /dev/null 2>&1 &
 fi
+if [ -e "$plan/lines" ]; then
+  trap '' PIPE
+  printf 'MEASURE {"target": "ebs.hit-throughput", "value": 1, "low": 1, "high": 1}\nRECORD {"exit":0}\n' || exit 1
+fi
+if [ -e "$plan/signal" ]; then kill -s "$(cat "$plan/signal")" $$; fi
 exit "$(cat "$plan/exit")"
 "#;
 
@@ -1344,6 +1349,85 @@ fn a_reader_that_ends_behind_the_first_line_leaves_a_verified_run_at_128_and_nev
     let reason = shown(err);
     let wanted = "check verify: standard output cannot be written: Broken pipe (os error 32)\n";
     assert_eq!(reason, wanted);
+}
+
+const UNREAD: &str = "CHECK_UNREAD_CASE";
+
+#[test]
+fn a_measure_that_its_refused_lines_end_with_exit_1_while_no_reader_is_left_leaves_verify_at_128_and_never_101()
+ {
+    if let Some(shared) = std::env::var_os(UNREAD) {
+        let shared = PathBuf::from(shared);
+        let cell = Cell::new("unread");
+        cell.plan(0, Some(CLEAN));
+        for name in ["hold", "lines"] {
+            fs::write(cell.top.join("plan").join(name), b"").expect("written");
+        }
+        std::os::unix::fs::symlink(shared.join("go"), cell.top.join("plan/go")).expect("linked");
+        let mut err = Vec::new();
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cell.status(&mut std::io::stdout().lock(), &mut err)
+        }));
+        let result = match ended {
+            Ok(status) => format!("{status}\n{}", shown(err)),
+            Err(refusal) => format!("an assertion: {:?}\n", refusal.downcast_ref::<String>()),
+        };
+        fs::write(shared.join("result"), result).expect("written");
+        return;
+    }
+    let scratch = Scratch::new("unread-shared");
+    let mut child = Command::new(std::env::current_exe().expect("the test executable"))
+        .args([
+            "measuring_tests::a_measure_that_its_refused_lines_end_with_exit_1_while_no_reader_is_left_leaves_verify_at_128_and_never_101",
+            "--exact",
+            "--test-threads=1",
+        ])
+        .env(UNREAD, &scratch.0)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the child starts");
+    let mut reader = BufReader::new(child.stdout.take().expect("a pipe"));
+    let mut line = String::new();
+    while !line.contains("verify: run check-") {
+        line.clear();
+        let read = reader
+            .read_line(&mut line)
+            .expect("the child's output reads");
+        assert!(read > 0, "the child ended ahead of the check's first line");
+    }
+    drop(reader);
+    fs::write(scratch.0.join("go"), b"").expect("written");
+    child.wait().expect("the child ends");
+    let wanted =
+        "128\ncheck verify: standard output cannot be written: Broken pipe (os error 32)\n";
+    assert_eq!(text(scratch.0.join("result")), wanted);
+}
+
+#[test]
+fn a_measure_that_a_signal_ends_leaves_verify_at_128_behind_a_line_that_states_the_end() {
+    let cell = Cell::new("signalled");
+    cell.plan(0, Some(CLEAN));
+    fs::write(cell.top.join("plan/signal"), b"TERM").expect("written");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(cell.status(&mut out, &mut err), 128);
+    let runs = cell.runs();
+    let [state] = runs.as_slice() else {
+        panic!("the state root holds {runs:?}, not one run directory");
+    };
+    let first = cell.first_line(state);
+    let ended = first.replace(
+        &format!("KESTRIKE_CELL_COMMIT {COMMIT} is the base commit {BASE} names"),
+        "the measure ended with signal: 15 (SIGTERM)",
+    );
+    assert_eq!(shown(out), format!("{first}{ended}"));
+    let reason = shown(err);
+    assert!(
+        reason.starts_with("check verify: the measure run check-"),
+        "{reason}"
+    );
+    let wanted = "ended with signal: 15 (SIGTERM), and its outcome is unknown";
+    assert!(reason.contains(wanted), "{reason}");
 }
 
 #[test]

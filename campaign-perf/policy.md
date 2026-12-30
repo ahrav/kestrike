@@ -294,7 +294,11 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
   bytes than the record states, or where it cannot write
   one of its two lines to standard output, as where the reader of that output has gone:
   it writes each line through a locked standard output and ends at 128 on the first line
-  before any measure starts, or on the last behind a verified run. Status 101 means a
+  before any measure starts, or on the last behind a verified run. It exits 128 as well
+  for a measure that a signal ended, and for a measure that exited with another status
+  than 0 while the reader of the check's standard output has gone: the check states each
+  such end in one line of its standard output ahead of its judgment, and a line that it
+  cannot write ends it at 128. Status 101 means a
   refused result alone, one of the four assertions above. The saturation asks only for
   keys that the load filled, so a get there that ends `refused` or `miss` is one whose
   time `hit_p99_us` leaves out. The steady and restart phases give this unit no figure,

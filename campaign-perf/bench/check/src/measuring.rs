@@ -222,10 +222,6 @@ impl Host {
     }
 }
 
-/// `verified` returns an error if preparation, command construction, or measurement startup fails,
-/// if [`judged`] returns one, or if a write of one of its two lines to `out` fails. It writes the
-/// first line before it starts the measure and the last after [`judged`] returns. It panics where
-/// [`judged`] panics.
 pub(crate) fn verified(
     top: &Path,
     options: &Options,
@@ -244,6 +240,15 @@ pub(crate) fn verified(
     )?;
     let status = (run.command(host)?.status())
         .map_err(|error| format!("{} cannot start: {error}", run.measure.display()))?;
+    if !status.success() {
+        said(
+            out,
+            format_args!(
+                "verify: run {}: the measure ended with {status}",
+                run.launched.run
+            ),
+        )?;
+    }
     let counted = judged(&run.launched, &run.state, status)?;
     said(
         out,
@@ -261,6 +266,12 @@ pub(crate) fn judged(
     status: ExitStatus,
 ) -> Result<Saturation, String> {
     let name = &launched.run;
+    if status.code().is_none() {
+        return Err(format!(
+            "the measure run {name} ended with {status}, and its outcome is unknown; its records stand in {}",
+            state.display()
+        ));
+    }
     assert!(
         status.success(),
         "the measure run {name} exited {status}; its records stand in {}",
