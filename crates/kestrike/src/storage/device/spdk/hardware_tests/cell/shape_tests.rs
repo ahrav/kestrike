@@ -685,26 +685,33 @@ fn a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_a
 #[test]
 fn a_record_s_best_fit_and_hold_full_reach_the_plan_and_the_ebs_kind_s_record_states_both() {
     let absent = plan().shape;
-    let plain = with(&absent, DEFAULT);
     let fit = member(DEFAULT, "best_fit", "true");
-    let stated = with(&absent, &member(&fit, "hold_full", "true"));
+    // A record's text, then its `best_fit` and its `hold_full`. The two differ in three rows, so a switch that took the other's value fails there.
+    let rows = [
+        (DEFAULT.to_owned(), false, false),
+        (member(&fit, "hold_full", "true"), true, true),
+        (fit.clone(), true, false),
+        (member(DEFAULT, "hold_full", "true"), false, true),
+        (member(&fit, "hold_full", "false"), true, false),
+    ];
     let json = |shape: &Shape| shape.record.as_ref().map(Record::json).unwrap();
-    for (shape, set) in [(&plain, false), (&stated, true)] {
+    let shown = |set: bool| set.then_some(&serde_json::Value::Bool(true));
+    for (text, best_fit, hold_full) in rows {
+        let shape = with(&absent, &text);
         let values = shape.values();
-        assert_eq!((values.best_fit, values.hold_full), (set, set));
+        assert_eq!(values.best_fit, best_fit, "{text}");
+        assert_eq!(values.hold_full, hold_full, "{text}");
         let planned = shape.plan(false);
         assert!(planned.is_ok(), "{:?}", planned.as_ref().err());
         super::binding::head_form! {
             let (_, validated, _) = planned.unwrap();
             let volume = validated.volume();
-            assert_eq!((volume.best_fit, volume.hold_full), (set, set));
+            assert_eq!(volume.best_fit, best_fit, "{text}");
+            assert_eq!(volume.hold_full, hold_full, "{text}");
         }
-        let record = json(shape);
-        let shown = set.then_some(&serde_json::Value::Bool(true));
-        assert_eq!(
-            (record.get("best_fit"), record.get("hold_full")),
-            (shown, shown)
-        );
+        let record = json(&shape);
+        assert_eq!(record.get("best_fit"), shown(best_fit), "{text}");
+        assert_eq!(record.get("hold_full"), shown(hold_full), "{text}");
     }
     let number = Record::parse(member(DEFAULT, "best_fit", "1").as_bytes()).err();
     let why = "best_fit: is not a boolean";

@@ -210,7 +210,7 @@ The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
 and the loss word, and `forward_write_list!` alone for its forwards of the longest write, a write list, the ring
 and the write lane. Their bodies stand in the binding file, as the next paragraph states, and the cases of the
-first four and of the write list stand in `cell/binding/forward_tests.rs`.
+first four, of the write list and of the ring behind a settle's submit stand in `cell/binding/forward_tests.rs`.
 
 The binding file also holds the macro `forward_single_reach!`, which `cell/cap.rs` expands inside the capped
 driver's `Disk` impl. In `cell/binding.rs` it expands to four methods, each of which returns the inner driver's
@@ -225,7 +225,8 @@ capped driver's impl expands it as well. In `cell/binding.rs` it gives four meth
 the inner driver's longest write of one command; `submit_write_list`, which
 forwards a write list that ends at or below the cap and refuses one past it; `ring`, which returns the count of
 the commands the inner driver's ring sent; and `write_lane`, which hands the lane of a write to the inner
-driver. The cases of the write list stand in `cell/binding/forward_tests.rs`. In `cell/binding_start.rs` it
+driver. The cases of the write list stand in `cell/binding/forward_tests.rs`, beside the case that holds
+`Local::settle` of `cell/ops.rs` to one ring of the inner driver behind the write it submits. In `cell/binding_start.rs` it
 gives nothing, since the start commit's trait holds none of the four. The timing driver of
 `bootstrap_deadline.rs` defines those four itself, so they stand in no macro that it expands.
 The macro `dry_ring!` serves the dry

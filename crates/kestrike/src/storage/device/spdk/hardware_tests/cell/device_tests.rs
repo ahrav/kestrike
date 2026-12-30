@@ -6195,15 +6195,19 @@ fn the_bind_step_is_asked_the_queue_pairs_of_the_recorded_entry_s_kind_and_one_w
         ("ebs", Some(sample.clone()), 1),
         ("hdd", sample.of_one_host(), 1),
     ];
-    let mut rows = vec![("no entry", None, 1)];
+    // The first row with no entry runs at a table of 8, under the config's floor of 10, and is handed that floor. Every other row runs at 12, above it, the second row with no entry among them: a depth of 12 there is the table's own, which a bind step asked the config as it stands would not be handed.
+    let mut rows = vec![
+        ("no entry", None, 1, (8, 10)),
+        ("no entry above the floor", None, 1, (12, 12)),
+    ];
     for (kind, record, pairs) in of_kind {
-        rows.extend(record.map(|record| (kind, Some(record), pairs)));
+        rows.extend(record.map(|record| (kind, Some(record), pairs, (12, 12))));
     }
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     if head_form {
-        assert_eq!(rows.len(), 4, "the head form writes a record of each kind");
+        assert_eq!(rows.len(), 5, "the head form writes a record of each kind");
     }
-    for (kind, record, pairs) in rows {
+    for (kind, record, pairs, (table, depth)) in rows {
         let (plan, scratch) = (plan(), BuildScratch::new());
         if let Some(record) = &record {
             record.write(&scratch.anchored());
@@ -6213,11 +6217,6 @@ fn the_bind_step_is_asked_the_queue_pairs_of_the_recorded_entry_s_kind_and_one_w
         let env = crate::native::Environment::detached();
         let own = crate::storage::gate_fixture::own();
         let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
-        // The row with no entry runs at a table of 8, under the config's floor of 10, and a row with a record at 12, above it.
-        let (table, depth) = match record.is_some() {
-            true => (12, 12),
-            false => (8, 10),
-        };
         rig.depth = table;
         let (handed, stated) = (Cell::new(None), Cell::new(None::<u32>));
         let refused = rig.start_by(
@@ -6293,9 +6292,10 @@ fn a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_a
     assert_eq!(QUEUE_SHORT, "queue-pairs");
 }
 
-/// A start under the no-IOMMU allowance reaches its environment only where the host shows that its kernel moves no huge page by itself, in both forms of the binding file. Each row is one state of a host rooted in a scratch directory and reached through that directory's held descriptor. Its expectation is the kernel's meaning of the two files: a contiguous area stands where `CmaTotal` reads above 0, soft offlining is on where `vm.enable_soft_offline` reads 1 or is absent beside `vm.memory_failure_recovery`, and a file or a value that does not read shows no closed road. A refusing row calls the environment's start zero times, in words that open `registration: Frames:` and name its roads alone; a safe row calls it once. A form that refuses no host fails each refusing row. The roads are left unread where the posture rules out a physical address, under a guest IOMMU or with VFIO's mode off, which an absent parameter is. Some rows the two forms answer apart, and such a row states both answers. Under a posture that did not read, the start form reads the roads, since the start commit's registration reads the posture again and holds no such rule, and the head form leaves the start to its registration. Both forms refuse a link at a file's name and at the name of `vm`.
+/// A start under the no-IOMMU allowance reaches its environment only where the host shows that its kernel moves no huge page by itself, in both forms of the binding file. Each row is one state of a host rooted in a scratch directory and reached through that directory's held descriptor. Its expectation is the kernel's meaning of the two files: a contiguous area stands where `CmaTotal` reads above 0, soft offlining is on where `vm.enable_soft_offline` reads 1 or is absent beside `vm.memory_failure_recovery`, and a file or a value that does not read shows no closed road. A refusing row calls the environment's start zero times, in words that open `registration: Frames:` and name its roads alone; a safe row calls it once. A form that refuses no host fails each refusing row. The roads are left unread where the posture rules out a physical address, under a guest IOMMU or with VFIO's mode off, which an absent parameter is. Some rows the two forms answer apart, and such a row states both answers. Under a posture that did not read, the start form reads the roads, since the start commit's registration reads the posture again and holds no such rule, and the head form leaves the start to its registration. Both forms refuse a link at a file's name and at the name of `vm`. A row whose setup cannot remove an entry fails ahead of its start.
 #[test]
 fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge_page() {
+    use std::io::ErrorKind::NotFound;
     use std::os::unix::fs::symlink;
     const AREA: &str = "CmaTotal";
     const SWITCH: &str = "vm.enable_soft_offline";
@@ -6494,10 +6494,14 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
             calls.get() - before,
         )
     };
-    // A removal's answer is dropped: the entry is absent already in most rows.
-    let removed = |_: &Path, removal: std::io::Result<()>| {
-        drop(removal);
-        std::io::Result::Ok(())
+    // A removal answers for success and for an absent entry alone, and the entry is then looked up once more.
+    let removed = |path: &Path, removal: std::io::Result<()>| match removal {
+        Err(error) if error.kind() != NotFound => Err(error),
+        _ => match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == NotFound => Ok(()),
+            Err(error) => Err(error),
+            Ok(_) => Err(std::io::Error::other("the entry stands behind its removal")),
+        },
     };
     let set = |path: &Path, stood: Stood<'_>| -> std::io::Result<()> {
         removed(path, std::fs::remove_file(path))?;
@@ -6566,6 +6570,14 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
             );
         }
     }
+    // A setup that is handed a directory as the file to remove reports the removal's error, and no start is made behind it.
+    let before = calls.get();
+    let refused = ran(&[(&*vm, Stood::Absent)], closed.class).map_err(|error| error.kind());
+    assert!(
+        matches!(refused, Err(kind) if kind != NotFound),
+        "a directory handed as a file to remove: {refused:?}"
+    );
+    assert_eq!(calls.get(), before, "a setup that failed starts nothing");
     // With no `vfio` under `module` the kernel holds no such module and its mode is off: both forms start over open roads.
     let open_roads = [
         (&*meminfo, open.meminfo),
