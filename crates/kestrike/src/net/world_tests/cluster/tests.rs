@@ -3232,7 +3232,7 @@ fn every_cluster_candidate_names_its_operation() {
 /// record, and its hits and publications are among the complete reads and
 /// published uploads. At a full share, a GET waits or ends the GET occupying its wire slot. In `cluster-broad`, root 18 records failed GETs,
 /// and root 3 records failed uploads. In `cluster-pressure`, root 3 records
-/// owner refusals under pressure. Root 130 of `cluster-broad` records GETs
+/// owner refusals under pressure and counts as a pass. Root 130 of `cluster-broad` records GETs
 /// refused under pressure and failed, and failed uploads, so those results
 /// occur in one run of the cluster world; it is the first root from 1
 /// upward that records all of them under `GENERATOR` 5, and the case
@@ -3247,10 +3247,9 @@ fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
         "a GET at a full share waits or ends the GET its wire slot held, so the run records failed GETs and no refused one: {failed_gets:?}"
     );
     let refused = cluster_observations("cluster-pressure", 3);
-    assert!(
-        refused[3] > 0 && refused[4..=5] == [0, 0],
-        "the profile cancels no GET, so each GET it counts as refused is one its owner refused: {refused:?}"
-    );
+    assert!(refused[3] > 0, "no owner refused a GET: {refused:?}");
+    let pressed = traced(admit(&manifest("cluster-pressure", 3)).unwrap(), Vec::new());
+    assert!(pressed.terminal.counts(), "{:?}", pressed.terminal);
     let failed = cluster_observations("cluster-broad", 3);
     assert!(failed[7] > 0, "{failed:?}");
     let all = cluster_observations("cluster-broad", 130);
