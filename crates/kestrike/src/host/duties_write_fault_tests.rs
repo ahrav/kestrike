@@ -47,7 +47,7 @@ use crate::storage::page_coverage::Interval;
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{layout, object_key, region};
+use crate::storage::warm_sim::{layout, object_key, on_case_threads, region};
 use crate::storage::{
     CacheVersion, EngineBudget, IO_UNIT, MetadataOutcome, Readiness, Storage, WorkBudget,
 };
@@ -1735,14 +1735,15 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
         rebase: true,
         ..Plan::of(1_000, false, 3_000)
     };
-    let (mut purges, mut hits, mut refused_fills, mut refused_removals) =
-        (0_usize, 0_u64, 0_u64, 0_u64);
-    let mut refused_holds = 0_usize;
-    let mut classes = BTreeSet::new();
-    let rows = [false, true]
+    let rows: Vec<(bool, u64)> = [false, true]
         .into_iter()
-        .flat_map(|rolling| (1..=4_u64).map(move |seed| (rolling, seed)));
-    for (rolling, seed) in rows {
+        .flat_map(|rolling| (1..=4).map(move |seed| (rolling, seed)))
+        .collect();
+    let ran = on_case_threads(rows.len(), |at| {
+        let (rolling, seed) = rows[at];
+        let (mut purges, mut hits, mut refused_fills, mut refused_removals) =
+            (0_usize, 0_u64, 0_u64, 0_u64);
+        let (mut refused_holds, mut classes) = (0_usize, BTreeSet::new());
         let mut world = World::seeded(seed);
         let media = world.volume.1.borrow().clone();
         let start = shard_record(&world.volume.0);
@@ -1847,7 +1848,18 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
             *world.volume.1.borrow() == media,
             "rolling {rolling}, seed {seed}: a write moved a byte of the medium"
         );
-    }
+        let counts = [
+            purges as u64,
+            hits,
+            refused_fills,
+            refused_removals,
+            refused_holds as u64,
+        ];
+        (counts, classes)
+    });
+    let [purges, hits, refused_fills, refused_removals, refused_holds] =
+        std::array::from_fn(|at| ran.iter().map(|(counts, _)| counts[at]).sum::<u64>());
+    let classes: BTreeSet<Class> = ran.into_iter().flat_map(|(_, classes)| classes).collect();
     assert_eq!(
         classes,
         BTreeSet::from([Class::Unit, Class::Journal, Class::Payload])
@@ -1877,10 +1889,18 @@ struct Heard {
 /// A turn gives the agent the newest status due, since a status cell holds one status. The loop runs one tenure
 /// more than it returns ends for, so a start follows each returned end.
 fn heard(tenures: usize, life_us: u64, period_us: u64) -> Heard {
-    heard_of(tenures, life_us, period_us, false, 0)
+    heard_of(tenures, life_us, period_us, Count::Writes, 0)
 }
 
-fn heard_of(tenures: usize, life_us: u64, period_us: u64, reads: bool, past: u32) -> Heard {
+#[derive(Clone, Copy)]
+enum Count {
+    Writes,
+    Reads,
+    Defects,
+    Pairs,
+}
+
+fn heard_of(tenures: usize, life_us: u64, period_us: u64, counted: Count, past: u32) -> Heard {
     use crate::failover::detect::tests::clock;
     use crate::failover::report::alarm_tests::controls::Step;
     use crate::failover::report::alarm_tests::{catalog, firing_times, row};
@@ -1954,9 +1974,20 @@ fn heard_of(tenures: usize, life_us: u64, period_us: u64, reads: bool, past: u32
         let wide = entry.write_failed.map(|count| count + past);
         entry.write_failed = wide;
         entry.write_errors = wide.map(|count| command_errors(count.into()));
-        if reads {
-            std::mem::swap(&mut entry.read_errors, &mut entry.write_errors);
-            std::mem::swap(&mut entry.read_failed, &mut entry.write_failed);
+        match counted {
+            Count::Writes => {}
+            Count::Reads => {
+                std::mem::swap(&mut entry.read_errors, &mut entry.write_errors);
+                std::mem::swap(&mut entry.read_failed, &mut entry.write_failed);
+            }
+            Count::Defects | Count::Pairs => {
+                let moved = wide.map(u64::from);
+                (entry.write_failed, entry.write_errors) = (wide.map(|_| 0), wide.map(|_| 0));
+                match counted {
+                    Count::Defects => entry.read_defects = moved,
+                    _ => entry.absent_pairs = moved,
+                }
+            }
         }
     }
     let volume = feed[0].1.volume;
@@ -1983,9 +2014,12 @@ fn heard_of(tenures: usize, life_us: u64, period_us: u64, reads: bool, past: u32
         };
         let report = reader.accept(&sealed, reader_key).expect("a sealed report");
         let entry = report.entries.iter().find(|entry| entry.volume == volume);
-        let count = |entry: &VolumeEntry| match reads {
-            true => entry.read_failed,
-            false => entry.write_failed,
+        let narrow = |count: Option<u64>| count.and_then(|count| u32::try_from(count).ok());
+        let count = |entry: &VolumeEntry| match counted {
+            Count::Writes => entry.write_failed,
+            Count::Reads => entry.read_failed,
+            Count::Defects => narrow(entry.read_defects),
+            Count::Pairs => narrow(entry.absent_pairs),
         };
         reports.push((now, entry.map(|entry| (entry.tenure, count(entry)))));
         steps.push(Step::Report {
@@ -1994,9 +2028,11 @@ fn heard_of(tenures: usize, life_us: u64, period_us: u64, reads: bool, past: u32
             entries: report.entries,
         });
     }
-    let id = match reads {
-        true => "read-failed",
-        false => "write-failed",
+    let id = match counted {
+        Count::Writes => "write-failed",
+        Count::Reads => "read-failed",
+        Count::Defects => "read-defect",
+        Count::Pairs => "absent-pair",
     };
     let (fired, _) = firing_times(&row(&catalog(), id), &steps);
     Heard {
@@ -2046,14 +2082,28 @@ fn each_tenure_of_165_s_that_ends_on_failed_writes_fires_write_failed_once_at_a_
 #[test]
 fn each_tenure_of_165_s_whose_last_status_counts_failed_reads_fires_read_failed_once() {
     const S: u64 = 1_000_000;
-    let heard = heard_of(12, 165 * S, 30 * S, true, 0);
+    let heard = heard_of(12, 165 * S, 30 * S, Count::Reads, 0);
+    assert_eq!(once_a_tenure(&heard), Ok(12));
+}
+
+#[test]
+fn each_tenure_of_165_s_whose_last_status_counts_read_defects_fires_read_defect_once() {
+    const S: u64 = 1_000_000;
+    let heard = heard_of(12, 165 * S, 30 * S, Count::Defects, 0);
+    assert_eq!(once_a_tenure(&heard), Ok(12));
+}
+
+#[test]
+fn each_tenure_of_165_s_whose_last_status_counts_absent_pairs_fires_absent_pair_once() {
+    const S: u64 = 1_000_000;
+    let heard = heard_of(12, 165 * S, 30 * S, Count::Pairs, 0);
     assert_eq!(once_a_tenure(&heard), Ok(12));
 }
 
 #[test]
 fn each_tenure_whose_failed_writes_rise_behind_a_report_that_read_300_stands_once_with_303() {
     const S: u64 = 1_000_000;
-    let heard = heard_of(12, 165 * S, 30 * S, false, 300);
+    let heard = heard_of(12, 165 * S, 30 * S, Count::Writes, 300);
     let running = |(_, entry): &&(u64, Carried)| matches!(entry, Some((_, Some(300))));
     assert!(
         heard.reports.iter().filter(running).count() >= heard.ends.len(),
@@ -2107,9 +2157,16 @@ fn the_control_that_keeps_a_last_status_for_refused_capture_starts_alone_seals_f
     let long = planted("refused-alone", || heard(12, 165 * S, 30 * S));
     let carrying = long.reports.iter().filter(counted).count();
     assert_eq!((carrying, long.fired), (0, 0), "{:?}", long.reports);
-    let reads = planted("refused-alone", || heard_of(12, 165 * S, 30 * S, true, 0));
+    let reads = planted("refused-alone", || {
+        heard_of(12, 165 * S, 30 * S, Count::Reads, 0)
+    });
     let carrying = reads.reports.iter().filter(counted).count();
     assert_eq!((carrying, reads.fired), (0, 0), "{:?}", reads.reports);
+    for moved in [Count::Defects, Count::Pairs] {
+        let heard = planted("refused-alone", || heard_of(12, 165 * S, 30 * S, moved, 0));
+        let carrying = heard.reports.iter().filter(counted).count();
+        assert_eq!((carrying, heard.fired), (0, 0), "{:?}", heard.reports);
+    }
 }
 
 fn stopped_behind(ran: &Ran) -> u64 {

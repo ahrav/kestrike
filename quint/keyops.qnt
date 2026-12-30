@@ -3,8 +3,11 @@
 /// slot for it, `receive` submits the record's one write and `writeDone` delivers that write's terminal. `publish`
 /// makes the slot resident under a deadline, returns the object's first lease and retires an incumbent; every refused
 /// publication consumes its fill. `lookup` answers Hit with a lease, Missing, or Expired at or past the deadline.
-/// `invalidate` ends the mapping and revokes the key's current attempt, `expire` and `evict` remove an unleased
-/// resident, `certify` and `service` release a retired slot's anchor and return it once no right names it,
+/// `invalidate` ends the mapping and revokes the key's current attempt. An attempt and its object carry a version:
+/// `invalidateSparing` is an INVALIDATE of the versions up to `high` that judges the resident and the attempt each by
+/// its own version and leaves one that lies above `high` where the coverage admits it, and `invalidateRefused` is one
+/// whose removal the journal refuses. `expire` and `evict` remove an unleased resident, `leave` removes a resident
+/// whatever rights name it, `certify` and `service` release a retired slot's anchor and return it once no right names it,
 /// `serviceFills` frees departed records, `close` shuts admission and `closeService` is the bounded cleanup after it.
 /// `st.pubs`, `st.ended` and `st.voided` are history sets no action reads.
 module keyops {
@@ -16,10 +19,14 @@ module keyops {
   pure val SERIALS = 4
   pure val RIGHTS = 2
   pure val MAXT = 2
+  pure val VERSIONS = Set(1, 2)
+  /// The highest version: an INVALIDATE up to it spares nothing.
+  pure val TOP = 2
   /// `write` is "none" before the submit, "out" while the command is outstanding, then "ok" or "failed".
-  type Slot = { state: str, inc: int, label: int, deadline: int, anchor: bool, cert: bool, write: str }
-  /// A fill record: its attempt's serial, the slot the attempt reserved or -1, and the record's two flags.
-  type Fill = { serial: int, slot: int, revoked: bool, departed: bool }
+  /// `version` is the version of the attempt that claimed the slot.
+  type Slot = { state: str, inc: int, label: int, deadline: int, anchor: bool, cert: bool, write: str, version: int }
+  /// A fill record: its attempt's serial and version, the slot the attempt reserved or -1, and the record's two flags.
+  type Fill = { serial: int, slot: int, revoked: bool, departed: bool, version: int }
   /// A lease or a write set's right on one incarnation of a slot.
   type Right = { slot: int, inc: int, kind: str, id: int }
   type Ledger = { free: int, reserved: int, resident: int, retired: int }
@@ -30,17 +37,18 @@ module keyops {
   /// The last action, its arguments and result, and what it read before it changed the state.
   type Ev = {
     act: str, res: str, n: int, s: int, d: int, ok: bool, label: int, deadline: int, write: str,
-    refs: int, held: bool, kept: bool, changed: bool, shut: bool, current: bool
+    refs: int, held: bool, kept: bool, changed: bool, shut: bool, current: bool, high: int
   }
   var st: State
   var ev: Ev
   var turn: int
 
-  pure val vacant: Slot = { state: "Free", inc: 0, label: 0, deadline: 0, anchor: false, cert: false, write: "none" }
-  pure val nofill: Fill = { serial: 0, slot: -1, revoked: false, departed: true }
+  pure val vacant: Slot = { state: "Free", inc: 0, label: 0, deadline: 0, anchor: false, cert: false, write: "none",
+    version: 0 }
+  pure val nofill: Fill = { serial: 0, slot: -1, revoked: false, departed: true, version: 0 }
   pure val quiet: Ev = {
     act: "init", res: "", n: 0, s: -1, d: 0, ok: false, label: 0, deadline: 0, write: "none",
-    refs: 0, held: false, kept: true, changed: false, shut: false, current: false
+    refs: 0, held: false, kept: true, changed: false, shut: false, current: false, high: 0
   }
   pure def lowest(xs: Set[int]): int = xs.fold(99, (low, x) => if (x < low) x else low)
   pure def named(s: State, slot: int): Set[Right] = s.rights.filter(r => r.slot == slot and r.inc == s.slots.get(slot).inc)
@@ -102,19 +110,23 @@ module keyops {
       kept: resident(after) == resident(st) and resident(st).forall(x => after.slots.get(x) == st.slots.get(x)) and after.pubs == st.pubs,
       changed: after.slots != st.slots or after.ledger != st.ledger or after.rights != st.rights },
   }
-  action begin = {
+  /// The grant of an attempt at version `v`, under the action's name `act`.
+  action granted(v: int, act: str): bool = {
     val res = if (st.closed) "Closed" else if (st.fills.exists(f => not(f.revoked))) "InProgress"
               else if (st.fills.size() >= FILLS) "FillSlotsFull" else "Granted"
-    val granted = { ...st, fills: st.fills.union(Set({ serial: st.issued, slot: -1, revoked: false, departed: false })), issued: st.issued + 1 }
-    all { st.issued <= SERIALS, apply({ ...quiet, act: "begin", res: res, n: st.issued }, if (res == "Granted") granted else st) }
+    val granted = { ...st, fills: st.fills.union(Set({ serial: st.issued, slot: -1, revoked: false, departed: false,
+      version: v })), issued: st.issued + 1 }
+    all { st.issued <= SERIALS, apply({ ...quiet, act: act, res: res, n: st.issued }, if (res == "Granted") granted else st) }
   }
+  action begin = granted(1, "begin")
+  action beginAt(v: int): bool = granted(v, "beginAt")
   action reserve(n: int): bool = {
     val f = fillOf(st, n)
     val free = SLOTS.filter(x => st.slots.get(x).state == "Free")
     val res = if (st.closed) "Closed" else if (free.size() == 0) "CleanReserve" else if (f.revoked) "Superseded" else "Reserved"
     val s = lowest(free)
     val claimed = { ...setFill(st, { ...f, slot: s }),
-      slots: st.slots.set(s, { ...vacant, state: "Filling", inc: st.slots.get(s).inc + 1, label: n }),
+      slots: st.slots.set(s, { ...vacant, state: "Filling", inc: st.slots.get(s).inc + 1, label: n, version: f.version }),
       ledger: move(st.ledger, "free", "reserved") }
     all { not(f.departed), f.slot < 0,
       apply({ ...quiet, act: "reserve", res: res, n: n, s: if (res == "Reserved") s else -1 },
@@ -180,18 +192,29 @@ module keyops {
       apply({ ...quiet, act: "release", res: "Released", s: s },
         { ...st, rights: st.rights.exclude(Set({ slot: s, inc: st.slots.get(s).inc, kind: "lease", id: id })) }) }
   }
-  action invalidate = {
-    val found = resident(st)
-    val current = st.fills.filter(f => not(f.revoked))
+  /// An INVALIDATE of the versions up to `high`, under the action's name `act`. It judges the resident and the key's
+  /// current attempt each by its own version: one whose version lies above `high` stays where `admits` holds, the
+  /// coverage's answer for that version with the new interval. Where `refused` holds and a resident is to leave, the
+  /// journal refuses the removal's record: the attempt is revoked, the resident stays mapped and nothing is
+  /// acknowledged.
+  action purged(high: int, admits: bool, refused: bool, act: str): bool = {
+    val found = resident(st).filter(x => not(st.slots.get(x).version > high and admits))
+    val current = st.fills.filter(f => not(f.revoked) and not(f.version > high and admits))
     val unmapped = found.fold(st, (acc, i) => unmap(acc, i))
-    val ended = { ...unmapped, fills: unmapped.fills.map(f => { ...f, revoked: true }),
-      voided: unmapped.voided.union(current.map(f => f.serial)) }
-    apply({ ...quiet, act: "invalidate", res: if (st.closed) "Closed" else "Invalidated",
-        n: if (st.closed or current.size() == 0) 0 else lowest(current.map(f => f.serial)),
-        s: if (st.closed or found.size() == 0) -1 else lowest(found),
-        label: if (st.closed or found.size() == 0) 0 else st.slots.get(lowest(found)).label },
-      if (st.closed) st else ended)
+    val voided = { fills: st.fills.map(f => if (current.contains(f)) { ...f, revoked: true } else f),
+      voided: st.voided.union(current.map(f => f.serial)) }
+    val ended = { ...unmapped, fills: voided.fills, voided: voided.voided }
+    val res = if (st.closed) "Closed" else if (refused) "History" else "Invalidated"
+    all { refused implies found.size() > 0,
+      apply({ ...quiet, act: act, res: res, high: high,
+          n: if (st.closed or current.size() == 0) 0 else lowest(current.map(f => f.serial)),
+          s: if (st.closed or found.size() == 0) -1 else lowest(found),
+          label: if (st.closed or found.size() == 0) 0 else st.slots.get(lowest(found)).label },
+        if (st.closed) st else if (refused) { ...st, fills: voided.fills, voided: voided.voided } else ended) }
   }
+  action invalidate = purged(TOP, false, false, "invalidate")
+  action invalidateSparing(high: int, admits: bool): bool = purged(high, admits, false, "invalidateSparing")
+  action invalidateRefused(high: int, admits: bool): bool = purged(high, admits, true, "invalidateRefused")
   action expire = {
     val due = resident(st).filter(x => refs(st, x) == 1 and st.clock >= st.slots.get(x).deadline)
     val v = lowest(due)
@@ -208,6 +231,17 @@ module keyops {
     apply({ ...quiet, act: "evict", res: res, s: if (idle.size() > 0) v else -1,
         label: if (idle.size() > 0) st.slots.get(v).label else 0, refs: if (idle.size() > 0) refs(st, v) else 0 },
       if (res == "Removed") unmap(st, v) else st)
+  }
+  /// A maintenance stage takes out a resident whose read failed twice, whatever rights name it, while no undeparted
+  /// attempt is current.
+  action leave = {
+    val found = resident(st)
+    val v = lowest(found)
+    val current = st.fills.exists(f => not(f.revoked) and not(f.departed))
+    val res = if (found.size() == 0) "None" else if (current) "Replacing" else "Removed"
+    apply({ ...quiet, act: "leave", res: res, s: if (found.size() > 0) v else -1,
+        label: if (found.size() > 0) st.slots.get(v).label else 0, refs: if (found.size() > 0) refs(st, v) else 0 },
+      if (res != "Removed") st else unmap(st, v))
   }
   action certify = apply({ ...quiet, act: "certify", res: "Certified" }, certified(st))
   action serviceOne(s: int): bool = {
@@ -253,11 +287,13 @@ module keyops {
   val ReuseAtZero = not(ev.held)
   /// EVICT-NO-REUSE: every lease and write right names a held slot at the incarnation it was taken on.
   val EvictNoReuse = st.rights.forall(r => st.slots.get(r.slot).inc == r.inc and st.slots.get(r.slot).state != "Free")
-  val refusals = Set("Closed", "InProgress", "FillSlotsFull", "CleanReserve", "Superseded", "Revoked", "Missing", "Expired", "RetainLimit")
+  val refusals = Set("Closed", "InProgress", "FillSlotsFull", "CleanReserve", "Superseded", "Revoked", "Missing", "Expired", "RetainLimit",
+    "History")
+  val invalidations = Set("invalidate", "invalidateSparing", "invalidateRefused")
   /// REJECT-OWNS-NOTHING: a refused grant, reservation, receive, lookup or invalidation leaves every slot, the ledger
   /// and every right as they were.
-  val RejectOwnsNothing = (Set("begin", "reserve", "receive", "lookup", "invalidate").contains(ev.act) and refusals.contains(ev.res))
-    implies not(ev.changed)
+  val RejectOwnsNothing = (Set("begin", "beginAt", "reserve", "receive", "lookup").union(invalidations).contains(ev.act)
+    and refusals.contains(ev.res)) implies not(ev.changed)
   /// A refused publication leaves the incumbent's mapping and record as they were.
   val RefusalKeepsIncumbent = (ev.act == "publish" and not(served.contains(ev.res))) implies ev.kept
   /// The key has at most one resident mapping.
@@ -276,9 +312,13 @@ module keyops {
   /// After close no grant, reservation, receive, publication, hit or invalidation is acknowledged.
   val ClosedAdmitsNothing = ev.shut implies
     not(Set("Granted", "Reserved", "Submitted", "Published", "Replaced", "Hit", "Invalidated").contains(ev.res))
+  /// Behind an acknowledged INVALIDATE no resident and no current attempt of the key has a version at or below its
+  /// high end.
+  val SparedLiesAbove = (invalidations.contains(ev.act) and ev.res == "Invalidated") implies
+    (resident(st).forall(x => st.slots.get(x).version > ev.high) and st.fills.forall(f => f.revoked or f.version > ev.high))
   val safety = HitIsLive and NoServeAtDeadline and ExpiredIsLapsed and PublishComplete and RevokedNeverPublishes and ReuseAtZero and EvictNoReuse
     and RejectOwnsNothing and RefusalKeepsIncumbent and OneMapping and OneAttempt and UnitsConserved and RemovalLegal
-    and ClosedAdmitsNothing
+    and ClosedAdmitsNothing and SparedLiesAbove
 
   val witnessHit = ev.res == "Hit"
   val witnessExpired = ev.act == "lookup" and ev.res == "Expired"
@@ -301,6 +341,16 @@ module keyops {
   val witnessClosedRefusal = ev.res == "Closed"
   val witnessDrained = st.closed and ev.act == "closeService" and st.ledger.free == SLOTS.size() and st.fills.size() == 0
     and st.pubs.size() > 0
+  /// An INVALIDATE leaves the resident and revokes an older attempt beside it.
+  val witnessSparedResident = ev.act == "invalidateSparing" and ev.res == "Invalidated" and ev.s == -1 and ev.n > 0
+    and resident(st).size() == 1
+  /// An INVALIDATE ends the resident and leaves a newer attempt beside it.
+  val witnessSparedAttempt = ev.act == "invalidateSparing" and ev.res == "Invalidated" and ev.s >= 0 and ev.n == 0
+    and st.fills.exists(f => not(f.revoked) and not(f.departed))
+  /// The journal refuses an INVALIDATE's removal: the attempt is revoked beside the resident that stays.
+  val witnessHistory = ev.res == "History" and ev.n > 0 and resident(st).size() == 1
+  /// A maintenance stage takes out a resident that a lease names.
+  val witnessLeftUnderLease = ev.act == "leave" and ev.res == "Removed" and ev.refs > 1
 
   action step = any {
     begin, lookup, invalidate, expire, evict, certify, service, serviceFills, close, closeService, tick,
@@ -314,5 +364,14 @@ module keyops {
     nondet s = SLOTS.oneOf()
     nondet ok = Set(true, false).oneOf()
     writeDone(s, ok),
+  }
+  /// The steps of a storage whose attempts carry two versions: those of `step`, an attempt at the higher version,
+  /// an INVALIDATE of the lower version that spares or not, one that the journal refuses, and the maintenance
+  /// stage that takes a resident out under rights.
+  action stepVersions = any {
+    step, beginAt(TOP), leave,
+    nondet high = VERSIONS.exclude(Set(TOP)).oneOf()
+    nondet admits = Set(true, false).oneOf()
+    any { invalidateSparing(high, admits), invalidateRefused(high, admits) },
   }
 }

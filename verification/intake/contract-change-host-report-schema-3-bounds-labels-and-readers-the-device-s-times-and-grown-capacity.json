@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-the-device-s-times-and-grown-capacity",
+  "kind": "contract-change",
+  "changed": "The invariant of host-report-schema-3-bounds-labels-and-readers read the four times over a limit and the grown capacity as members with no producer named. It now states that an owner's entry copies them from the latest page of its volume's device that was read whole and from the namespace's reading above the one at the attach, and where it states none.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "Three standing cases of a serving owner over the simulated device read the owner's entry as well: four times of a page whose fields each hold a value of their own, none ahead of a page, behind a failed one and on an instance's own drive, and the capacity of a namespace that grew. They fail where the entry keeps an earlier page's times behind a failed page and where two of the times change places."
+  }
+}

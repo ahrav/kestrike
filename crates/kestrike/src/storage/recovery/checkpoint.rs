@@ -173,7 +173,7 @@ impl Checkpoint {
 /// A sealed row: the first 88 bytes of the atomic row, whose last word `put_row` writes as zero.
 const SECTORED_ROW: usize = ROW_LEN - 8;
 
-const fn row_stride(write: BlockWrite) -> usize {
+pub(super) const fn row_stride(write: BlockWrite) -> usize {
     match write {
         BlockWrite::Atomic => ROW_LEN,
         BlockWrite::Sealed => SECTORED_ROW,
@@ -690,6 +690,7 @@ fn touch(words: &mut Vec<u64>) {
 pub struct SideList {
     words: Vec<u64>,
     counted: Counted,
+    places: Option<u64>,
 }
 
 impl SideList {
@@ -721,7 +722,11 @@ impl SideList {
 
     pub(super) fn clear(&mut self) {
         self.words.clear();
-        self.counted = Counted::default();
+        (self.counted, self.places) = (Counted::default(), None);
+    }
+
+    pub(crate) fn stating_places(self, places: Option<u64>) -> Self {
+        Self { places, ..self }
     }
 
     pub(crate) fn capacity(&self) -> usize {
@@ -781,7 +786,6 @@ pub struct Cut {
     chunked: usize,
     pair: Option<KeyPair>,
     marks: bool,
-    places: Option<u64>,
 }
 
 impl Cut {
@@ -898,7 +902,7 @@ impl Cut {
             chunk.clear();
         }
         (self.used, self.members, self.counted) = (0, 0, Counted::default());
-        (self.pair, self.marks, self.places) = (None, false, None);
+        (self.pair, self.marks) = (None, false);
         self.saved.clear();
     }
 
@@ -910,8 +914,9 @@ impl Cut {
         self.marks = true;
     }
 
+    #[cfg(test)]
     pub(crate) fn state_places(&mut self, payload_units: u64) {
-        self.places = Some(payload_units);
+        self.saved.places = Some(payload_units);
     }
 
     /// The most bytes one walk turn reserves when each member it copies takes fewer words than a chunk and the turn's
@@ -968,7 +973,7 @@ impl Members for Cut {
     }
 
     fn places(&self) -> Option<u64> {
-        self.places
+        self.saved.places
     }
 }
 

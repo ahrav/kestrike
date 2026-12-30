@@ -205,6 +205,8 @@ fn kinds_read() -> u8 {
     MOVE
 }
 
+const PLACE_LEN: usize = 8;
+
 /// The bytes of a REMOVE body.
 pub(super) const REMOVE_LEN: usize = 57;
 pub(super) const MOVE_LEN: usize = 72;
@@ -225,6 +227,7 @@ pub(super) const fn replace_len(extents: usize) -> usize {
 pub struct Change<'a> {
     pub removed: Option<(&'a Identity, Cause)>,
     pub inserted: Option<&'a CaptureEntry>,
+    pub place: Option<u64>,
 }
 
 /// The kind byte and body length of a [`Change`] whose entry, when it has one, passed [`shaped`]; only
@@ -245,14 +248,24 @@ impl Change<'_> {
     /// The change's [`Frame`], or `None` for a change with neither half or an entry that fails [`shaped`];
     /// `sorted` is the check's scratch space.
     pub fn frame(&self, sorted: &mut Vec<u64>) -> Option<Frame> {
-        let kind = match (self.removed, self.inserted) {
-            (None, Some(_)) => INSERT,
-            (Some(_), None) => REMOVE,
-            (Some(_), Some(_)) => REPLACE,
-            (None, None) => return None,
+        let kind = match (self.removed, self.inserted, self.place) {
+            (None, Some(_), None) => INSERT,
+            (None, Some(_), Some(_)) => INSERT_PLACED,
+            (Some(_), None, _) => REMOVE,
+            (Some(_), Some(_), None) => REPLACE,
+            (Some(_), Some(_), Some(_)) => REPLACE_PLACED,
+            (None, None, _) => return None,
         };
-        let mut wide =
-            |entry| shaped_in(entry, sorted).then_some(INSERT_FIXED + 8 * entry.extents.len());
+        let mut wide = |entry: &CaptureEntry| {
+            let (shaped, place) = match self.place {
+                Some(place) => (
+                    apart(entry) && names_apart(entry.extents[0], place),
+                    PLACE_LEN,
+                ),
+                None => (shaped_in(entry, sorted), 0),
+            };
+            shaped.then_some(INSERT_FIXED + 8 * entry.extents.len() + place)
+        };
         let len =
             self.removed.map_or(0, |_| REMOVE_LEN) + self.inserted.map_or(Some(0), &mut wide)?;
         Some(Frame { kind, len })
@@ -273,6 +286,9 @@ impl Change<'_> {
             for extent in &entry.extents {
                 out.extend_from_slice(&extent.to_le_bytes());
             }
+            if let Some(place) = self.place {
+                out.extend_from_slice(&place.to_le_bytes());
+            }
         }
     }
 }
@@ -286,18 +302,22 @@ impl Record {
             Self::Insert(entry) => Change {
                 removed: None,
                 inserted: Some(entry),
+                place: None,
             },
             Self::Remove { identity, cause } => Change {
                 removed: Some((identity, *cause)),
                 inserted: None,
+                place: None,
             },
             Self::Replace { old, cause, new } => Change {
                 removed: Some((old, *cause)),
                 inserted: Some(new),
+                place: None,
             },
             Self::Move(_) => Change {
                 removed: None,
                 inserted: None,
+                place: None,
             },
         }
     }
@@ -434,10 +454,14 @@ fn placed(bytes: &[u8]) -> Option<Inserted<'_>> {
         return None;
     };
     let place = u64::from_le_bytes(*place);
-    let (start, end) = span(extent);
-    let named = (1..LOCATOR_START_LIMIT).contains(&place) && !(start..end).contains(&place);
+    let named = set_apart(extent, new.tail) && names_apart(extent, place);
     let place = Some(place);
-    (named && set_apart(extent, new.tail)).then_some(Inserted { place, ..new })
+    named.then_some(Inserted { place, ..new })
+}
+
+fn names_apart(extent: u64, place: u64) -> bool {
+    let (start, end) = span(extent);
+    (1..LOCATOR_START_LIMIT).contains(&place) && !(start..end).contains(&place)
 }
 
 fn laid(bytes: &[u8]) -> Option<Inserted<'_>> {
@@ -465,7 +489,6 @@ pub fn moved(bytes: &[u8]) -> Option<Move> {
     })
 }
 
-#[cfg(any(test, fuzzing))]
 pub fn apart(entry: &CaptureEntry) -> bool {
     let [extent] = entry.extents[..] else {
         return false;

@@ -470,6 +470,20 @@ fn sync_brings_a_kept_row_s_sites_to_the_source_and_leaves_its_measurement() {
     let mut expected = register.clone();
     expected.rows[0].sites = vec![site("h", "path"), site("i", "eager")];
     assert_eq!(synced.register, expected);
+    assert_eq!(
+        synced.moved,
+        [
+            "storage::disk::DiskError::Full\n  - storage/disk.rs f path\n  + storage/disk.rs h path\n  + storage/disk.rs i eager\n"
+        ]
+    );
+
+    let renamed = BODY.replace("fn g()", "fn k()");
+    assert_eq!(
+        sync(&parsed(&files(&renamed)), "storage", &register).moved,
+        [
+            "storage::disk::DiskError::Gone, reason not-constructed:storage::disk::DiskError\n  - storage/disk.rs g call\n  + storage/disk.rs k call\n"
+        ]
+    );
 }
 
 #[test]
