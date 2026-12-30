@@ -710,8 +710,8 @@ under `plan`, a sixteenth of `KESTRIKE_CELL_LIMIT_S` for a tenure that arms its 
 names no trigger: a start whose store named a checkpoint states `time-ceiling`, also where its first pass was due
 at its open, and one whose store named none states `cold-open`. `recovery` is null ahead of the first Publish,
 beside a cold open or one refused ahead of its warm load, and on a start that is no restart of its own host's
-owner, a successor's takeover among them. Behind a restart's warm load it is an object of three counts, which an
-open that is refused behind that load can keep:
+owner, the start of a successor on another host among them. Behind a restart's warm load it is an object of three
+counts, which an open that is refused behind that load can keep:
 
 - `installed`, the entries that the warm load installed;
 - `omitted`, the entries that its conversion left out for want of a stored deadline or for the coverage that the
