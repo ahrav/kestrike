@@ -2126,18 +2126,18 @@ fn a_word_row_refuses_a_symlink_in_a_document_s_parent_path() {
 }
 
 #[test]
-fn a_word_row_refuses_a_document_one_byte_over_eight_mib() {
+fn a_word_row_refuses_a_document_one_byte_over_sixteen_mib() {
     let tree = Tree::new();
-    tree.write("long.txt", &vec![b'x'; (8 << 20) + 1]);
+    tree.write("long.txt", &vec![b'x'; (16 << 20) + 1]);
     failed_on(
         "long.txt",
         tree.row(&row_on("long.txt", "[]", &within("x"))),
-        &["it holds more than 8388608 bytes"],
+        &["it holds more than 16777216 bytes"],
     );
 }
 
 #[test]
-fn the_walk_refuses_a_table_one_byte_over_eight_mib_and_reads_one_at_the_limit() {
+fn the_walk_refuses_a_table_one_byte_over_sixteen_mib_and_reads_one_at_the_limit() {
     let (open, close) = HAND_ROW.split_at(HAND_ROW.len() - 1);
     let padded = |length: usize| {
         let mut table = open.as_bytes().to_vec();
@@ -2146,14 +2146,14 @@ fn the_walk_refuses_a_table_one_byte_over_eight_mib_and_reads_one_at_the_limit()
         table
     };
     let tree = Tree::new();
-    tree.write("tables/long.json", &padded((8 << 20) + 1));
+    tree.write("tables/long.json", &padded((16 << 20) + 1));
     alone(
         &tree,
         Kind::Forms,
-        "tables/long.json: it holds more than 8388608 bytes",
+        "tables/long.json: it holds more than 16777216 bytes",
     );
     let at_limit = Tree::new();
-    at_limit.write("tables/long.json", &padded(8 << 20));
+    at_limit.write("tables/long.json", &padded(16 << 20));
     assert_eq!(at_limit.walk(Kind::Forms), NONE);
 }
 
@@ -2168,7 +2168,7 @@ fn a_file_far_over_the_limit_is_refused_from_its_first_bytes() {
         .expect("the sparse file is made");
     assert_eq!(
         read_file(&tree.0, Path::new("long.txt")),
-        Err("it holds more than 8388608 bytes".to_owned())
+        Err("it holds more than 16777216 bytes".to_owned())
     );
 }
 
