@@ -186,8 +186,8 @@ compares the cell's maintenance count with the attach shape's inside the macro a
 outside it. The case
 `shape_tests::a_record_s_best_fit_and_hold_full_reach_the_plan_and_the_ebs_kind_s_record_states_both` reads the
 two switches of the plan's volume config and the records the plan selects for the three kinds inside the macro;
-outside it, it holds in both forms that a record stating the two switches parses, plans and writes both into
-its json as the record gave them. The case
+outside it, it holds in both forms that a record's two switches parse and plan, each by itself: a switch that
+the record states false or leaves out reads false, and the json leaves a false switch out and writes a true one. The case
 `device_tests::the_bind_step_is_asked_the_queue_pairs_of_the_recorded_entry_s_kind_and_one_with_no_entry` reads
 the queue pairs of the handed config inside the macro and holds the depth and the refusal in both forms. The
 case `device_tests::a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_asks` runs its
@@ -205,7 +205,7 @@ The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_
 `cell/holds_tests/gone.rs`, `cell/replace_tests/act.rs` and `cell/commands_tests/replaced.rs`, and none in any
 other `.rs` file of this directory beside the two binding files, `cell/binding.rs` and
 `cell/binding_start.rs`, which the case leaves out of its count and which hold one use each, in `shard_held`,
-and the files under `cell/binding/`, which the case does not read.
+and the files under `cell/binding/`, which the case's walk reads and leaves out of its count.
 The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
 and the loss word, and `forward_write_list!` alone for its forwards of the longest write, a write list, the ring
@@ -223,8 +223,8 @@ text. The timing driver of `hardware_tests/warm_cycle/bootstrap_deadline.rs`, a 
 hold, expands the macro in its own `Disk` impl too. The macro `forward_write_list!` stands beside it, and the
 capped driver's impl expands it as well. In `cell/binding.rs` it gives four methods: `long_write`, which returns
 the inner driver's longest write of one command; `submit_write_list`, which
-forwards a write list that ends at or below the cap and refuses one past it; `ring`, which returns the count of
-the commands the inner driver's ring sent; and `write_lane`, which hands the lane of a write to the inner
+forwards a write list that ends at or below the cap and refuses one past it; `ring`, which returns the inner
+driver's count unchanged, and so shows nothing of what that driver sent; and `write_lane`, which hands the lane of a write to the inner
 driver. The cases of the write list stand in `cell/binding/forward_tests.rs`, beside the case that holds
 `Local::settle` of `cell/ops.rs` to one ring of the inner driver behind the write it submits. In `cell/binding_start.rs` it
 gives nothing, since the start commit's trait holds none of the four. The timing driver of
@@ -333,10 +333,14 @@ volume's driver behind the settle's submits where the start form's does nothing,
 `joined`: the head form's `fitted` sets the two switches of joined writes, and where the plan keeps tails for
 the kind its `kept` sizes them, where the start form's two do nothing. `fit` runs where the measure command
 selects its shape, ahead of every open. This list is of the rows named here, and
-the table holds further rows whose two forms differ inside an open. The two forms are two builds of the crate's test
-executable, and the recipe does not hold their compiled code equal outside the closure listing: the compiler may
-inline a function in one form and call it in the other, on a timed path too. A comparison of the two forms is a
-comparison of their rows.
+the table holds further rows whose two forms differ inside an open. The start form is the start tree's library
+test executable, and the head form is the binary `kestrike-measure`, which the crate compiles outside tests with
+the feature `measure`. So the two differ outside the binding file as well: each value that the crate compiles
+under `cfg(test)` is the test build's in the start form and the shipped one in the head form. The warm load's
+publication run is one, `PUBLISH_RUN` of `storage/volume/warm.rs`: 4 pairs in a test build and 4096 in the
+binary, as the section "The install tick" states. The recipe does not hold their compiled code equal outside the
+closure listing: the compiler may inline a function in one form and call it in the other, on a timed path too. A
+comparison of the two forms is a comparison of their rows and of those values.
 
 The binding file also holds the functions `joined`, `checkpoint_run`, `stage_run` and `run_written`, which
 `cell/owner.rs` calls for a shape's write join at its plan and for each checkpoint-unit write of a clean stop. In

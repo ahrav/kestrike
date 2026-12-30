@@ -681,7 +681,7 @@ fn a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_a
     }
 }
 
-/// A record's `best_fit` and `hold_full` parse, stand in its values and its json as the record gave them, and plan, in both forms. The plan's volume config holds the two and the record of the kind `ebs` states both in the head form alone: the start commit's config holds neither switch and its crate no attach shape.
+/// A record's `best_fit` and `hold_full` parse and plan, each by itself, in both forms: a switch that the record states false or leaves out reads false in its values, and its json leaves a false switch out and writes a true one. The plan's volume config holds each switch as the record's values give it, and the record of the kind `ebs` states both, in the head form alone: the start commit's config holds neither switch and its crate no attach shape.
 #[test]
 fn a_record_s_best_fit_and_hold_full_reach_the_plan_and_the_ebs_kind_s_record_states_both() {
     let absent = plan().shape;
