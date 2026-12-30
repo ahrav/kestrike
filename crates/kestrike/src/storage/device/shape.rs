@@ -31,9 +31,11 @@
 
 use super::super::checkpoint::READ_DEPTH;
 use super::super::geometry::{EXTENT_CHARGE_LIMIT, LOCAL_HEADER_LIMIT};
+use super::super::kept::KEPT_MAX;
 use super::super::os::Platform;
 use super::super::owner::Storage;
 use super::super::record::first_window_end;
+use super::super::tail_page::MEMBER_UNITS;
 use super::super::volume::MAX_READ_AHEAD;
 use super::acceptance::serving_selected;
 use super::arena::BufferArena;
@@ -577,6 +579,9 @@ const _: () = {
         let form = AttachShape::run_form(kinds[at]);
         assert!(written.0 <= form && form <= written.1);
         assert!(AttachShape::suffix_run(kinds[at]) <= 256);
+        let facts = AttachShape::facts(kinds[at]);
+        let member = MEMBER_UNITS * super::super::IO_UNIT as u32 + KEPT_MAX as u32;
+        assert!(member <= facts.transfer / facts.read_parts);
         at += 1;
     }
 };
