@@ -118,20 +118,23 @@ names no other pair.
 Its conditions, in short. The three files hold the diff's base ahead of it. The commit that
 holds the lanes' test builds to today's form lands with it. The fifteen runs are made on one
 archive of one commit, with a `campaign` built with the key, behind the session's fence
-check and the five fences probed again. Each of the 34 replacements gives the verdict of the
-one it replaces, and one that differs stops the whole retirement. The suites of the storage,
-network, cell, AWS and C parts and of the library pass under the release profile with the
-key; a red case is excused only where it is red in the same way without the key. The scan of
-the memory barriers passes on release builds with the key on aarch64 and on x86-64, each
-beside its control without the key.
+check and the five fences probed again; the ordering control's pair has its own changed
+archive of that commit, as the guide asks. Each of the 34 replacements gives the verdict of
+the one it replaces, and one that differs stops the whole retirement. The suites of the
+storage, network, cell, AWS and C parts and of the library pass under the release profile
+with the key; a red case is excused only where the same case is red in the same way at the
+same commit without the key. The change lands behind the last counted measurement of the
+earlier build and ahead of the first of the final set, and no series joins the two builds.
+The scan of the memory barriers passes on release builds with the key on aarch64 and on
+x86-64, each beside its control without the key.
 
 ## The first make stopped, and the answer of 29 December on how the runs are made
 
 The first make stopped at its ninth run of fifteen, as the conditions above ask. The receipt
 `ks-required-events-reached` of `reach-live-1229` read `broken` where the one of 28 December
-reads `held`: no run of the profile `cluster-pressure` met the event `refused`. The other
-twenty receipts of the nine runs gave the verdict of the receipt they stand against. Two
-sweeps beside the harness showed that the change of this note has no part in it. Workers of
+reads `held`: no run of the profile `cluster-pressure` met the event `refused`. The other 21
+receipts of the nine runs gave the verdict of the receipt they stand against. Two sweeps
+beside the harness showed that the loss follows the workers and not this change. Workers of
 28 December meet the event under a `campaign` built with the key, and workers of 29 December
 miss it under one built without. The nine runs retired nothing and stand in no commit.
 
@@ -146,27 +149,33 @@ conditions anew and leaves the others as they stand:
   receipts with the key is held against its partner without the key and against the receipt
   of 28 December. A verdict that differs from either stops the whole retirement. Nobody
   makes a run again to reach agreement. Only receipts with the key replace others.
-- **The memory barriers are read again at the commit that lands.** On aarch64 the scan
+- **The memory barriers are read again at the candidate that lands.** On aarch64 the scan
   passes at its four sites with the key and in the control without it. The scan reads no
-  x86-64 file, so there the machine code of the four functions is compared between the two
-  builds, instruction by instruction, and the four cases that call them run on both kinds,
-  with the key and without.
+  x86-64 file, and the module that calls the four functions is built for aarch64 alone. So
+  on x86-64 the two attributes that say so are widened in a scratch copy, and the machine
+  code of the four functions is compared between the two builds, instruction by instruction.
+  Four test cases that call them run on both kinds, with the key and without.
 
 ## What came of it, 30 December 2026
 
-- **The runs.** The fifteen pairs were made from 23:20Z of 29 December to 00:56Z on one host
-  and one archive, at the change with its five fence receipts. Each of the 34 receipts with
-  the key gives the outcome of its partner without the key and of the receipt of 28
-  December: 28 `held`, five `broken` and one `invalid`, the six in the controls. The log's
-  entry of 00:55Z holds each row and each count, and the fifteen `-1228` pairs left in the
-  commit that adds their replacements.
-- **The suites under the release profile with the key.** 30,957 cases of the storage,
-  network, cell, failover, AWS and C suites and of the library passed, and three failed. The
-  three are those of `storage::remove_pool_gate_tests`: each plants an overflow, which a
-  release build does not raise, and each is red in the same way without the key.
-- **The memory barriers.** On aarch64 the scan passes at its four sites with the key and in
-  the control without it. On x86-64 the machine code of the four functions is the same in
-  the two builds, instruction by instruction, with each constant and offset compared. That
-  half is a comparison and no scan. It says nothing of the places where the product inlines
-  those functions, and neither does the scan. The four cases that call them pass on both
-  kinds, with the key and without.
+- **The runs.** The fifteen pairs were made from 23:20Z of 29 December to 00:56Z on one
+  host, at `1ea8420fa242`, the change with its five fence receipts. The two runs of a pair
+  read one archive: fourteen pairs the live archive, and the ordering control's pair the
+  archive with that control's change. Each of the 34 receipts with the key gives the outcome
+  of its partner without the key and of the receipt of 28 December: 28 `held`, five `broken`
+  and one `invalid`, the six in the controls. The log's entry of 00:55Z holds each row and
+  each count, and the fifteen `-1228` pairs left in the commit that adds their replacements.
+- **The suites under the release profile with the key,** at a form of the change that
+  differs from `ef8b7dc21107` in one recording of the tools crate, which none of these
+  suites reads. 30,957 cases of the storage, network, cell, failover, AWS and C suites and
+  of the library passed, and three failed. The three are those of
+  `storage::remove_pool_gate_tests`: each plants an overflow, which a release build does not
+  raise, and each is red in the same way without the key.
+- **The memory barriers,** at `ef8b7dc21107`, the change ahead of its fence receipts. On
+  aarch64 the scan passes at its four sites with the key and in the control without it. On
+  x86-64, in a copy whose two attributes let that kind build the callers' module, the
+  machine code of the four functions is the same in the two builds, instruction by
+  instruction, with each constant and offset compared. That half is a comparison and no
+  scan. It says nothing of the places where the product inlines those functions, and neither
+  does the scan. The four test cases that call them pass on both kinds, with the key and
+  without.
