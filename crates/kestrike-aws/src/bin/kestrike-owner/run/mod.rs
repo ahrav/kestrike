@@ -52,6 +52,12 @@
 //!   or writes a first one, itself: these stand ahead of the client and of its tally, on a start that
 //!   reaches no incarnation as well, and one that fails ends the start short, with status 1. Every record
 //!   the incarnation reads or writes goes through that one client.
+//! - The incarnation starts from the recovery status the state directory holds. Under the owner lock the
+//!   body reads the record of a cleared checkpoint, the file `checkpoint-drop`, into the status it lends the
+//!   incarnation; a record that stands and does not read costs one line on standard error and no start.
+//!   Ahead of a clear the incarnation's fallback keeps that record through the same lock, synced with its
+//!   directory, and sends no clear where the write fails (`tenure`). So the cold open of the next run
+//!   reports the refusal and the cause of the load whose checkpoint this run cleared.
 //! - The dataplane's values and the endpoint's caps come from the judged plan, each by one call, and the
 //!   serving values from the plan as well. Nothing of them is read from the configuration a second time.
 //! - The library writes each open's line, once, to the handoff in front of standard output; the binary formats

@@ -76,7 +76,10 @@
 //! - FALLBACK-PAIRED: a bring-up that ends short of `Live` reaches [`settle`], which calls [`fall_back`] exactly
 //!   once, inside an unwind boundary, ahead of its own hand-over of a final status the bring-up left
 //!   unpublished and of the custody's release. [`incarnate`] hands [`settle`] the checkpoint the tenure's warm
-//!   source names, read ahead of the bring-up, and the fallback clears that checkpoint alone. A bring-up hands
+//!   source names, read ahead of the bring-up, and the fallback clears that checkpoint alone. It hands it the
+//!   caller's writer of the record of a cleared checkpoint as well ([`Composition::keep_drop`]): the fallback
+//!   keeps the load's refusal, its cause and its tenure through it ahead of the clear, and sends no clear
+//!   where it fails. A bring-up hands
 //!   a final status over itself, ahead of [`settle`] and its fallback, for a held load whose checkpoint the
 //!   fallback's verdict does not drop, for a setup fault and for a hold over a root of an unsupported version
 //!   (HELD-LOAD and EARLY-END in `serve`), so a status in the cell does not show that the fallback ran. A
@@ -422,7 +425,8 @@ pub struct Unbegun<'a, D: Disk> {
 /// clock no further.
 ///
 /// `recovery` is the volume's recovery status as the caller gives it, which `begin` does not reset: a caller
-/// whose incarnation is one process gives `RecoveryStatus::NO_ATTEMPT` ([`Composition::recovery`]).
+/// whose incarnation is one process gives the status of no attempt, with the record of an earlier process's
+/// clear noted where its state directory holds one ([`Composition::recovery`]).
 ///
 /// For a single-reach record, `begin` requires `single` to contain a mapped entry of the record's reach and
 /// `C::TAKES_ADMITTED` to be `true`. A shared record requires `single == None` and `C::TAKES_ADMITTED == false`.
@@ -1039,7 +1043,9 @@ pub struct Settled<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// `now_us`: a drain ends on that bound only as the readings of `now_us` advance inside the call, so a clock that
 /// stands still never ends one. `refused` is the caller's value, which the fallback takes as [`fall_back`]
 /// states: the checkpoint the bring-up's load was given, from a source other than the read the fallback's drop
-/// conditions on, and `None` for a load that was given none. A fallback that unwinds ends [`Rerun::Unwound`]
+/// conditions on, and `None` for a load that was given none. `keep_drop` is the caller's writer of the record
+/// of a cleared checkpoint, which the fallback calls ahead of its clear and inside this function's unwind
+/// boundary, as [`fall_back`] states. A fallback that unwinds ends [`Rerun::Unwound`]
 /// and hands nothing over. A
 /// drain that an unwind ends inside a volume's wait for its terminals leaves the controller enabled, with no
 /// stop asked of its driver and every buffer held. The
@@ -1358,11 +1364,20 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// The tenure's serving clock.
     pub clock: Box<dyn ServingClock>,
     /// The volume's recovery status. An incarnation starts from the value its caller gives and does not reset
-    /// it: a caller whose incarnation is one process gives `RecoveryStatus::NO_ATTEMPT`, so the attempts a
-    /// status counts are this incarnation's own.
+    /// it. A caller whose incarnation is one process gives the status of no attempt, so the attempts a status
+    /// counts are this incarnation's own, with the refusal, the cause and the tenure of an earlier process's
+    /// clear noted on it where its state directory holds the record of one (`OwnerLock::kept_status`): the
+    /// cold open behind that clear then reports them, as it does under a status the clearing incarnation
+    /// left in memory. A caller that gives `RecoveryStatus::NO_ATTEMPT` alone reports no clear of an earlier
+    /// process.
     pub recovery: &'r mut RecoveryStatus,
-    /// Keeps the record of a cleared checkpoint for the fallback of a bring-up that ends short, ahead of the
-    /// fallback's clear ([`fall_back`]), on the owner's thread.
+    /// Keeps the record of a cleared checkpoint, for the fallback of a bring-up that ends short: the load's
+    /// refusal, its cause and the tenure that clears ([`DropRecord`]). The fallback calls it once, on the
+    /// owner's thread and inside [`settle`]'s unwind boundary, ahead of the write that clears the checkpoint,
+    /// and sends that write only behind an `Ok` ([`fall_back`]). So a caller whose incarnation is one process
+    /// answers `Ok` only once the record stands where its next process reads [`Composition::recovery`] from
+    /// (`OwnerLock::keep_drop`), and a caller that keeps no record answers `Ok` and reports no clear across
+    /// its process's end. The call may wait on its medium: no tenure serves at a fallback.
     pub keep_drop: &'r mut dyn FnMut(&DropRecord) -> std::io::Result<()>,
     pub attachment: Attachment<'s, P>,
     pub endpoint: Endpoint<'r, 'm, 'a, T>,

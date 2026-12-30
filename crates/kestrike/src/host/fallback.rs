@@ -1,6 +1,9 @@
 //! When a bring-up stops before `Live`, [`decide`] evaluates the load's [`Account`]. On [`Verdict::Drop`],
 //! [`fall_back`] calls [`Client::drop_checkpoint`] at most once, with the refused checkpoint its caller hands it,
-//! and calls no writer for a caller that hands none.
+//! and calls no writer for a caller that hands none. Ahead of that call it keeps the load's refusal, its cause
+//! and its own tenure through its caller's writer of the record of a cleared checkpoint ([`KeepDrop`]), and
+//! where that writer fails it sends no clear and holds ([`Held::Record`]): a clear whose record is not kept
+//! would lose its reason for the next owner process, and an earlier record could stand in for it.
 
 use super::exit::Exit;
 use super::gate::HostGate;
@@ -148,6 +151,14 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 /// and the owner's tenure in `recovery` with [`RecoveryStatus::fell_back`] when the owner reports a load's refusal and
 /// its cause. Both results follow a clear that the store acknowledged and the client adopted in memory, and
 /// `Err(StoreError::Log)` reports that the client's log write failed after that adoption.
+///
+/// `keep_drop` is the caller's writer of the record of a cleared checkpoint. A drop that would be issued for a
+/// caller's checkpoint calls it once, behind every guard of the drop and directly ahead of
+/// `Client::drop_checkpoint`, with the same refusal, cause and tenure ([`DropRecord`]). The clear is sent only
+/// behind its `Ok`, so a clear whose answer is unknown, or whose attempt unwinds behind the write, is one the
+/// record states, where the status in memory notes nothing. Where the writer answers an error the fallback
+/// makes no store request and returns [`Fallback::Held`] with [`Held::Record`]; the record keeps the
+/// checkpoint it names, and the held final status goes out as behind every hold.
 ///
 /// `refused` is the caller's value: the checkpoint the bring-up's load was given, from a source other than the
 /// stored read, and `None` for a load that was given none. The drop clears that checkpoint alone. Where `refused`

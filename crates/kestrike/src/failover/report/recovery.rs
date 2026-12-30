@@ -4,6 +4,15 @@
 //! [`stand_by`](crate::host::recover::stand_by) for each takeover, so an attempt's kind is the sequence that ran.
 //! [`begin`](crate::host::incarnation::begin) marks its own refusals over a single-reach record: the kind is the
 //! role's sequence, which `begin` refused before it ran.
+//!
+//! A cold-fallback record enters a status by one call, [`RecoveryStatus::fell_back`], from two places: the
+//! fallback notes its own clear behind the store's answer (`host::fallback`), and a caller whose incarnation
+//! is one process notes, on the status it starts from, the record that an earlier owner process kept in the
+//! state directory ahead of its clear (`OwnerLock::kept_status` of `bind`). [`RecoveryStatus::fallen_back_behind`]
+//! is the one rule of a stale record for both: it gives the record only for an attach of the record's
+//! generation and owner at a higher `E`, and the owner's entry reports it at a cold open alone. The
+//! acknowledgment that retires a record holds for one status in memory; a later process that reads the kept
+//! record notes it again.
 
 use super::{
     Carried, Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,

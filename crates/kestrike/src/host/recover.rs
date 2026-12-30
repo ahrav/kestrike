@@ -470,7 +470,8 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// read.
 ///
 /// `recovery` is the volume's recovery status, the caller's accumulator, which the call does not reset: a
-/// caller that runs one incarnation a process gives [`RecoveryStatus::NO_ATTEMPT`], and one that keeps the
+/// caller that runs one incarnation a process gives the status of no attempt, with the record of an earlier
+/// process's clear noted where its state directory holds one, and one that keeps the
 /// status across incarnations keeps it for its report writer's boot. `now_us` is
 /// the time of this incarnation's start on the owner's turn clock. A restart or fresh role starts one
 /// attempt of its kind at `now_us` before its sequence runs, and the call ends it as STATUS-FOLLOWS-SEQUENCE

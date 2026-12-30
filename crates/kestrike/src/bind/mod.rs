@@ -145,7 +145,8 @@
 //!   memory type.
 //! - Each owner is one state directory, named by `--state-dir`, holding its
 //!   [`OwnerLock`], its mappings file and, while one stands, the mark of the
-//!   boot ([`BOOT_MARK_NAME`]); one owner per volume and N owners
+//!   boot ([`BOOT_MARK_NAME`]) and the record of a cleared checkpoint
+//!   ([`DROP_RECORD_NAME`]); one owner per volume and N owners
 //!   per host use N directories. Binding, release and the owner's run
 //!   serialize on their directory's lock, which the owner holds for its whole
 //!   run, so a second owner binds and releases its own devices while the
