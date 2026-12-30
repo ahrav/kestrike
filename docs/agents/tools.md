@@ -2833,8 +2833,9 @@ so a new starting line needs an edit of the rule itself, which
 [the review policy](../../REVIEW.md) has a reviewer report. A change that adds a starting line
 together with its row passes the hooks and the build script, which read one tree. The hosted step
 fails it where the commit's first parent holds a port list: a row enters the port list of a commit
-of the range it reads only for a line that the tree of the commit's first parent, read by the same
-tool, already holds as a starting line at that path, once for each occurrence. Where the base
+of the range it reads only for a line that the file which the listing of the first parent's tree
+gives at that path, read by the same tool, already holds as a starting line, once for each
+occurrence. Where the base
 already reaches the commit, the range holds no commit and no row is compared, as the paragraph on
 the hosted step's range says below.
 
@@ -2869,10 +2870,11 @@ adds and a later one deletes fails the step, and an earlier commit of a range of
 judged with its own list, whatever the head's list holds. Each is also held to its first parent: a
 row of the commit's list that the parent's list lacks is the fault
 `the port list holds a row that the first parent's list lacks`, where each occurrence in the parent's
-list matches one in the commit's, unless the parent's tree holds the row's line as a starting line at
-the row's path, which admits one row for each such line that no row of the parent's list stands
+list matches one in the commit's, unless the file that the listing of the parent's tree gives at the
+row's path holds the row's line as a starting line, which admits one row for each such line that no
+row of the parent's list stands
 for: of one path and line the commit's list holds as many rows as the parent's list, or as many as
-the parent's tree holds such lines where that is more, and not the sum of the two. A line of the
+that file holds such lines where that is more, and not the sum of the two. A line of the
 parent's Rust source that names an interpreter as a program to start counts among such lines
 where one of the two forms stands on it as well, each line once: the parent's own tree fails for
 it whatever its list holds, and its row enters where the commit takes the cause of that fault
@@ -2880,19 +2882,22 @@ away, as by another value of a constant, and keeps the line. A line that only na
 start holds no form and counts as none, but for such a line of a shell text in a file whose name
 ends in `.rs` that the reading by lines takes as well, which counts once. To tell, the
 tool reads of the parent the
-file at the row's path, by the reading it was built with, and no other file, and reads that
+file that the listing gives at the row's path, by the reading it was built with, and no other file,
+and reads that
 file's bytes a second time where the first read finds in it a line that names a program to
 start: for a commit whose list gains no row it asks nothing more of the parent than its port list
 and the shell files below, so a file of the parent that the comparison does not read keeps no such
 commit from its verdict. So the list only
 loses rows along the chain, except
-that a row may enter for a line the first parent's tree already holds: a row for a line the parent
-lacks at that path is a fault, so is a second row for a line the parent holds once, and so is the
+that a row may enter for a line that the file at its path in the listing of the first parent's tree
+already holds: a row for a line which that file lacks is a fault, so is a second row for a line it
+holds once, and so is the
 row of a listed line that a commit rewrites together with its row, whose new bytes the parent neither
 lists nor holds. The condition lets a change that widens the rule's reading list the lines which the
 wider reading finds in the tree as it stood, and it stands unless a later change removes it. Each is
 held to its first parent's shell files
-as well: a shell file of the commit at a path where the parent's tree holds no shell file is the
+as well: a shell file of the commit at a path where the listing of the parent's tree gives no shell
+file is the
 fault `the commit adds a shell file`. A shell file is an entry whose path ends in `.sh`, or a regular
 file whose first line opens with `#!` and a word that does not open with `[` and holds a piece that
 ends in `sh`, the line behind `#!` cut at white space, `/`, `=` and quote marks. A commit whose first
@@ -2902,15 +2907,16 @@ a directory at the port list's path counts as a parent with no port list for the
 A link or a submodule's entry there gives no verdict, and every judged tree still needs a regular
 file of its own at that path. A first parent that the range does not hold is
 read for that comparison alone: its port list, and at each path that is a shell file in the commit
-whether the parent holds a shell file. Git is asked for the port list and for the files at those
+whether the listing of the parent's tree gives a shell file. Git is asked for the port list and for
+the files at those
 paths alone, and a path that ends in `.sh` tells a shell file with no byte of it read. No Rust
 source of such a parent is scanned, no line check runs on it and no file of it but the port list is
 held whole, so a file of such a parent that the comparison does not read keeps no commit of the
 range from its verdict. These sentences hold for a commit whose list gains no row. For a commit
 whose list holds a row that its first parent's list lacks, the tool reads more of that parent, in
-the range or outside it: the regular file at the path of each such row, where the parent's tree
-holds one there, as it reads a file of a tree it judges, and as the sentences above on a row that
-enters state. For that read the tool
+the range or outside it: the regular file that the listing of the parent's tree gives at the path
+of each such row, where it gives one, as it reads a file of a tree it judges, and as the sentences
+above on a row that enters state. For that read the tool
 lists the parent's tree once more, and holds that listing to 16,777,216 bytes: a parent whose
 listing takes more, or for whose listing the memory is refused, gives the range no verdict. The
 cap is on that one listing: the listing of a tree that the tool judges, and the listing of a first

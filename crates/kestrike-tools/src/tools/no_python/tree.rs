@@ -1059,9 +1059,10 @@ pub fn started(
     started_of(start, tree, paths, PARENT_LISTING, spare)
 }
 
-/// `started_of` returns the starting lines that `tree` holds in the files at `paths`, each with
-/// its path, in the listing's order. `paths` holds each path once, ascending. It lists the
-/// whole tree, asks Git for the regular files at those paths alone and reads each as [`read`]
+/// `started_of` returns the starting lines of the files that the listing of `tree` gives at
+/// `paths`, each with its path, in the listing's order. `paths` holds each path once, ascending.
+/// It lists the whole tree, looks no path up in it, asks Git for the regular files listed at
+/// those paths alone, each by its listed id, and reads each as [`read`]
 /// reads a file of a tree it judges, so a line counts where the rule takes it as a starting
 /// line in that file. A line that the class on a program's name takes counts as well where a
 /// form of a literal's text or of the code stands on it outside the rule's own two directories
