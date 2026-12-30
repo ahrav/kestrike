@@ -4,12 +4,15 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    Fetched, LAB, LIMITS, PUTS, ROUND_US, Role, Round, SLOTS, SOURCES, STORE_STOPPED, Status,
-    Stepping, Upload, UploadOutcome, Volume, get, lab, planned, put, tenure_under, turning_key,
+    DeviceKind, Fetched, LAB, LIMITS, PUTS, ROUND_US, Reach, Role, Round, SLOTS, SOURCES,
+    STORE_STOPPED, Status, Stepping, Upload, UploadOutcome, Volume, VolumeRecord, created,
+    first_generation, fresh_tests, get, lab, media, object_key, planned, planned_on, put,
+    shared_table, single, single_reach_tenure, six_keys, tenure_under, turning_key, volume_record,
 };
 use crate::host::Exit;
 use crate::host::config::Config;
 use crate::net::PutReport;
+use crate::storage::CacheVersion;
 
 const CALM_US: u64 = 20_000;
 /// A GET of one fragment takes three rounds: the owner takes the GET in the first and sends the bytes in the second,
@@ -171,4 +174,54 @@ fn a_share_that_waits_under_a_silent_store_gives_its_fragments_back_each_60_ms_a
         room.map(UploadOutcome::Failed).contains(ended)
     };
     assert!(seen.ended.iter().all(pressed), "{seen:?}");
+}
+
+#[test]
+fn a_larger_body_s_prepare_leaves_with_its_begin_toward_a_planned_owner_on_a_local_nvme_drive() {
+    let config = Config {
+        volume_bytes: 1 << 25,
+        object_bytes: 253_888,
+        ..six_keys()
+    };
+    let words = [DeviceKind::Nvme, DeviceKind::Ebs, DeviceKind::Hdd].map(|kind| {
+        let put = planned_on(&config, kind).expect("the kind plans").owner.put;
+        (put.ahead, put.ahead_large)
+    });
+    assert_eq!(words, [(1, 1), (1, 0), (0, 0)], "nvme, ebs and hdd");
+    let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    for len in [9_192, 241_011] {
+        let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+        let volume = Volume {
+            store: created(shard, |shared| fresh_tests::store(shared, record.clone())),
+            media: media(config.volume_bytes),
+            registry: shared_table(Vec::new()),
+        };
+        let object = vec![0x5A_u8; len];
+        let (mut upload, mut early, mut ended) = (None, None, None);
+        let script = &mut |round: &mut Round<'_, '_>| {
+            let client = &mut round.clients[0];
+            if upload.is_none() {
+                let begun = client.put(object_key(1), CacheVersion(0), round.now, 2_000_000);
+                upload = begun.ok().map(|id| {
+                    let taken = client.prepare(id, 0, len as u32, 60_000).is_ok();
+                    early = Some(taken);
+                    (id, taken, 0)
+                });
+                return;
+            }
+            ended = put(client, &mut upload, (object_key(1), 0), &object, round.now).0;
+            round.stop.store(ended.is_some(), Ordering::Relaxed);
+        };
+        let exit = single_reach_tenure(&plan, config.volume_bytes, &volume, script);
+        assert_eq!(exit, Exit::Stopped);
+        assert_eq!(
+            (early, ended),
+            (Some(true), Some(UploadOutcome::Published)),
+            "{len} bytes: the client takes the lengths ahead of PUT AUTHORITY"
+        );
+    }
 }

@@ -1334,7 +1334,8 @@ impl Plan {
             maintain_by_marks: AttachShape::facts(kind).maintain_by_marks,
             ..owner(config.endpoint, &requests, AttachShape::batch(kind))
         };
-        caps.put.ahead = AttachShape::facts(kind).put_ahead;
+        let facts = AttachShape::facts(kind);
+        (caps.put.ahead, caps.put.ahead_large) = (facts.put_ahead, facts.put_ahead_large);
         let spare = form.spare(config.keys_max);
         let layout =
             layout(config.keys_max, largest as u64, spare, most).map_err(refused(&ENTRIES))?;
