@@ -583,6 +583,134 @@ fn expiry_is_reported_ahead_of_the_limits() {
     assert_eq!((refs(&storage, id), reserved(&storage)), (1, 0));
 }
 
+/// The early window of the cases below, in ticks.
+const WINDOW: u64 = 1_000_000;
+
+/// For each of `count` samples spread over the `zone`-th early window ahead
+/// of [`DEADLINE`], nearest first, whether the lookup of `key` at that
+/// sample ended `Expired`; every other lookup is a hit.
+fn early_in_zone<'s>(
+    storage: &'s Storage<TestPlatform>,
+    reader: &mut Registration<'s, TestPlatform>,
+    key: &Key,
+    zone: u64,
+    count: u64,
+) -> Vec<bool> {
+    (0..count)
+        .map(|n| {
+            let left = (zone - 1) * WINDOW + 1 + n * (WINDOW / count);
+            ticks(storage, &[Some(DEADLINE - left)]);
+            match lookup(reader, key, RETRIES) {
+                Ok(lease) => {
+                    drop(lease);
+                    false
+                }
+                Err(LookupError::Expired) => true,
+                Err(other) => panic!("a lookup ahead of the deadline ends {other:?}"),
+            }
+        })
+        .collect()
+}
+
+/// With an early window, the lookups of one object at 4,096 samples spread
+/// over the first, the second and the third window ahead of its deadline end
+/// `Expired` at one sample in two, in four and in eight: each count stands
+/// within four standard deviations of its binomial mean, 2,048 with 32,
+/// 1,024 with 27.8 and 512 with 21.2.
+#[test]
+fn an_early_window_ends_one_lookup_in_two_to_the_k_k_windows_ahead_of_the_deadline() {
+    let mut storage = ready(8);
+    storage.set_early_window(WINDOW);
+    publish(&storage, key(0x57), DEADLINE, &body(0x57));
+    let mut reader = storage.register().unwrap();
+    for (zone, count) in [(1, 1_920..=2_176), (2, 913..=1_135), (3, 427..=597)] {
+        let early = early_in_zone(&storage, &mut reader, &key(0x57), zone, 4_096);
+        let ended = early.iter().filter(|&&early| early).count();
+        assert!(
+            count.contains(&ended),
+            "{ended} early lookups in window {zone}"
+        );
+    }
+    assert_eq!(reserved(&storage), 0);
+}
+
+/// No lookup ahead of the deadline is early in a storage with no window, in
+/// one whose window was set back to zero, or more than 64 windows ahead.
+#[test]
+fn no_lookup_is_early_with_no_window_or_more_than_64_windows_ahead() {
+    let mut storage = ready(8);
+    publish(&storage, key(0x58), DEADLINE, &body(0x58));
+    {
+        let mut reader = storage.register().unwrap();
+        let early = early_in_zone(&storage, &mut reader, &key(0x58), 1, 4_096);
+        assert!(!early.contains(&true));
+    }
+    storage.set_early_window(WINDOW);
+    {
+        let mut reader = storage.register().unwrap();
+        let far = early_in_zone(&storage, &mut reader, &key(0x58), 65, 4_096);
+        assert!(!far.contains(&true));
+    }
+    storage.set_early_window(0);
+    let mut reader = storage.register().unwrap();
+    let early = early_in_zone(&storage, &mut reader, &key(0x58), 1, 4_096);
+    assert!(!early.contains(&true));
+}
+
+/// An early lookup is an expired one to its caller and to the ledgers: it
+/// reads the clock once, allocates nothing, refunds its reservation and
+/// leaves the object's anchor, and the object stays mapped, so a lookup at a
+/// sample far ahead of the deadline hits it. The same sample draws the same
+/// verdict again.
+#[test]
+fn an_early_lookup_refunds_as_an_expired_one_and_leaves_the_object_mapped() {
+    let mut storage = ready(8);
+    storage.set_early_window(WINDOW);
+    let id = publish(&storage, key(0x59), DEADLINE, &body(0x59));
+    let mut reader = storage.register().unwrap();
+    let early = early_in_zone(&storage, &mut reader, &key(0x59), 1, 64);
+    let first = early.iter().position(|&early| early).unwrap() as u64;
+    let sample = DEADLINE - (1 + first * (WINDOW / 64));
+    for _ in 0..2 {
+        ticks(&storage, &[Some(sample)]);
+        let taken = samples(&storage);
+        let mut spent = budget();
+        let allocations = crate::instrument::allocations();
+        assert_eq!(
+            reader.lookup(&key(0x59), RETRIES, &mut spent).err(),
+            Some(LookupError::Expired)
+        );
+        assert_eq!(crate::instrument::allocations(), allocations);
+        assert_eq!(samples(&storage) - taken, 1);
+        assert_eq!((refs(&storage, id), reserved(&storage)), (1, 0));
+        assert_eq!(pinned(&storage, &reader), None);
+    }
+    ticks(&storage, &[Some(1)]);
+    let lease = lookup(&mut reader, &key(0x59), RETRIES).unwrap();
+    assert_eq!((lease.id(), hit_key(&lease)), (id, key(0x59)));
+}
+
+/// Two objects draw apart at one sample: over 256 samples of the first
+/// window ahead of their common deadline, the lookups of the two end
+/// differently at about half of the samples, between 96 and 160 by four
+/// standard deviations of 8 around 128.
+#[test]
+fn two_objects_draw_apart_at_one_sample() {
+    let mut storage = ready(8);
+    storage.set_early_window(WINDOW);
+    publish(&storage, key(0x5A), DEADLINE, &body(0x5A));
+    publish(&storage, key(0x5B), DEADLINE, &body(0x5B));
+    let mut reader = storage.register().unwrap();
+    let one = early_in_zone(&storage, &mut reader, &key(0x5A), 1, 256);
+    let other = early_in_zone(&storage, &mut reader, &key(0x5B), 1, 256);
+    let apart = one
+        .iter()
+        .zip(&other)
+        .filter(|(one, other)| one != other)
+        .count();
+    assert!((96..=160).contains(&apart), "{apart} samples draw apart");
+}
+
 /// A candidate observed at tick 9 and replaced before its deadline of 10
 /// cannot justify `Expired` at tick 10: the moved sequence refunds the
 /// reservation and the attempt is spent. With attempts left the replacement

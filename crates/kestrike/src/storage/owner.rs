@@ -330,6 +330,8 @@ pub struct Storage<P: Platform> {
     pub(super) rest: [AtomicU64; 2],
     /// The fills with a write set that ended without their volume, counted behind each one's departure, outside every mapping. [`Volume::return_ended_lent`](super::volume::Volume::return_ended_lent) looks over the lent pairs when the count moved.
     pub(super) unlent: AtomicU64,
+    /// The early window of this storage's lookups, in ticks; zero, which ends no lookup early, until [`Storage::set_early_window`] writes another value under its exclusive borrow.
+    pub(super) early_window: u64,
     /// The words of the return rule, read without the gate, outside every mapping.
     pub(super) returns: super::recovery::ReturnWords,
     pub(super) left: std::sync::Mutex<LeftOut>,

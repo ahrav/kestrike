@@ -231,6 +231,14 @@ pub(crate) const fn expired(now: u64, expires_at_s: u32) -> bool {
     now >= expires_at_s as u64 * NANOS
 }
 
+/// The ticks from a nanosecond sample `now` to the first sample that
+/// [`expired`] judges expired under `expires_at_s`: at least one for a
+/// sample ahead of that one, and zero for every other sample.
+#[inline(always)]
+pub(crate) const fn ticks_left(now: u64, expires_at_s: u32) -> u64 {
+    (expires_at_s as u64 * NANOS).saturating_sub(now)
+}
+
 #[cfg(test)]
 mod tests {
     use std::mem::{align_of, offset_of, size_of};

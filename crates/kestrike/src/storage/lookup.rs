@@ -110,6 +110,28 @@
 //! inside the pinned interval; the platform contract makes it one clock read
 //! and nothing else.
 //!
+//! The early window. A storage whose owner set a window of `W` ticks with
+//! [`Storage::set_early_window`] ends some lookups of an unexpired object
+//! `Expired` ahead of its deadline, so that one caller fetches the object
+//! anew while the others still hit it; with no window every caller of a
+//! read object misses together at its deadline. The final bracket draws on
+//! the sample it holds: `z` is the count of leading zero bits of the first
+//! SplitMix64 output for the seed `now ^ tag`, where `tag` is the
+//! allocation's record tag, and the lookup is early where the ticks from
+//! `now` to the deadline's second are at most `z * W`. A lookup in the
+//! `k`-th window ahead of the deadline is so early with odds of one in
+//! `2^k`; one more than 64 windows ahead is never early and draws nothing;
+//! equal samples of one object draw alike. An early lookup is an expired one
+//! in every other respect: it takes the bracket's one sample, refunds its
+//! reservation, leaves the visited bit set and returns `Expired`, and the
+//! mapping, the deadline and the bytes stand for the next lookup, which
+//! draws again. A refused limit ahead of the deadline stands, window or
+//! none. The draw rides the acquisition's deadline comparison and adds no
+//! charge. The odds are those of probabilistic early expiration (Vattani,
+//! Chierichetti and Lowenstein, *Optimal Probabilistic Cache Stampede
+//! Prevention*, VLDB 2015), whose exponential in the time left this rule
+//! takes at whole windows.
+//!
 //! Work. Every step is paid before it runs, and no charge is ever returned
 //! to the budget; the refunds below are of reservations, never of steps.
 //! The administrative cutoff read every public call makes after close and
@@ -200,7 +222,8 @@ use super::os::Platform;
 use super::owner::Storage;
 use super::probe::{self, Primitive};
 use super::register::{PinError, Protected, Registration};
-use super::slot::{Record, expired};
+use super::seeded::SplitMix64;
+use super::slot::{Record, expired, ticks_left};
 use super::snapshot::{Observation, SnapshotError, Stable};
 use super::tables::RetainCounters;
 use super::word;
@@ -216,7 +239,8 @@ pub enum LookupError {
     /// key's fingerprint.
     Missing,
     /// The key's object is at or past its deadline, witnessed under an
-    /// unchanged mapping with admission open.
+    /// unchanged mapping with admission open, or stands ahead of it inside
+    /// the storage's early window, where this lookup's draw ended it.
     Expired,
     /// No lease and no proof of absence: every attempt found the shard
     /// sequence moved or busy, the credit or right compare-exchange lost
@@ -643,7 +667,9 @@ impl<'s, P: Platform> Bracket<'_, 's, P> {
 
     /// The verdict on `now`, with `reserved` moved into the hit or refunded
     /// by its drop. `reserved` is `None` only for a sample at or past the
-    /// deadline, or no sample. The caller has paid the bracket's steps.
+    /// deadline, or no sample. A sample ahead of the deadline that the
+    /// storage's early window draws early refunds as one at the deadline
+    /// does. The caller has paid the bracket's steps.
     #[inline(always)]
     fn conclude(
         self,
@@ -662,10 +688,38 @@ impl<'s, P: Platform> Bracket<'_, 's, P> {
         };
         if !expired(now, self.deadline())
             && let Some(reserved) = reserved
+            && !early(now, self.deadline(), self.storage.early_window, self.id)
         {
             return Ok(Examined::Lease(reserved, self.id));
         }
         Err(LookupError::Expired)
+    }
+}
+
+/// Whether the lookup that sampled `now` ahead of the deadline second
+/// `expires_at_s` is early under a window of `window` ticks, as the module
+/// documentation states: the ticks left are at most `window` times the
+/// leading zero bits of the draw for `now` and `id`.
+#[inline(always)]
+fn early(now: u64, expires_at_s: u32, window: u64, id: AllocationId) -> bool {
+    let left = ticks_left(now, expires_at_s);
+    // A draw has at most 64 leading zero bits, so none makes a sample this
+    // far ahead early. With no window that is every sample ahead of the
+    // deadline, which has at least one tick left.
+    if left > window.saturating_mul(u64::from(u64::BITS)) {
+        return false;
+    }
+    let draw = SplitMix64::new(now ^ id.record_tag()).next_u64();
+    left <= window.saturating_mul(u64::from(draw.leading_zeros()))
+}
+
+impl<P: Platform> Storage<P> {
+    /// Sets the early window of this storage's lookups to `ticks` of the
+    /// engine's timeline, as the module documentation states it. Zero, the
+    /// value a storage starts with, ends no lookup early. The exclusive
+    /// borrow orders the write ahead of every lookup that reads the window.
+    pub fn set_early_window(&mut self, ticks: u64) {
+        self.early_window = ticks;
     }
 }
 
