@@ -89,8 +89,8 @@ pub enum ObserverError {
     /// Writing the event's line failed; the line may stand in part or not at all.
     Write(io::Error),
     /// The unlock or the close failed behind an append's write, which took every byte of the
-    /// event's line with its line feed. It says nothing of a sync, and the line stands alone only
-    /// behind a log that a line feed ended. It holds the failed step's error,
+    /// event's line with its line feed. It says nothing of a sync, or of what stood in the log
+    /// ahead of the line. It holds the failed step's error,
     /// [`ObserverError::Lock`] for the unlock and [`ObserverError::Write`] for the close, and is
     /// written by that error's words.
     Written(Box<ObserverError>),

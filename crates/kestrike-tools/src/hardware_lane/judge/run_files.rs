@@ -116,10 +116,13 @@
 //! the reads credit no role whose `end` event the lane appended with another status than 0, or
 //! not at all, where the role's run alone appends to the log from its first recorded exit event
 //! to its `end` event.
-//! The lane ends no role uncredited behind an `end` event of the status 0: it decides the
-//! role's code ahead of the receipt's last write and appends the event behind that write, with
-//! the code the write left; the custody status 4 and the status 1 of a failed write of the
-//! role's output can
+//! The lane's `finish` appends no `end` event of the status 0 for a role whose code it decided
+//! otherwise: it decides the
+//! role's code ahead of its write of the receipt and appends the event behind that write, with
+//! the code the write left. An append that fails with no line under the code 0 ends the role
+//! with the code 2 and no event, and behind the event
+//! the custody status 4 and the status 1 of a failed write of the
+//! role's output still change how the role's process exits, so the two can
 //! follow an `end` event of 0. An `end` event that holds no `last_exit`, as a lane that wrote
 //! no such member leaves it and as the event of a role that the lane refused ahead of its first
 //! start, names no exit event: the reads credit no `end` event by its place alone, so the
@@ -133,8 +136,9 @@
 //! event in the whole run,
 //! takes the whole run's credit; its `end` event behind the last exit event
 //! of a run that ended otherwise, or left no `end` event, names another exit event and credits
-//! no such run, where no two events of the log hold one `ordinal`: an observer numbers an event
-//! one past the log's nonblank lines under the log's lock, and the reads do not check that a
+//! no such run, where no two events of the log hold one `ordinal`: the observer numbers an
+//! event one past the log's nonblank lines under the log's lock unless the caller's fields
+//! name an `ordinal`, the lane's appends name none, and the reads do not check that a
 //! log's ordinals are unique. A receipt that is
 //! given every event of another run as its own is not told from that run's.
 //!
@@ -1193,7 +1197,8 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
         ));
     }
     // The lane writes the ordinal of the role's last exit event into its `end` event, so an
-    // `end` event that names another exit event, or none, is not credited as this run's.
+    // `end` event whose `last_exit` is another ordinal than that exit event's, or none, is not
+    // credited as this run's.
     let last = events.exits.iter().find(|(place, _)| *place == exit);
     let ordinal = last.map(|(_, event)| member(event, "ordinal"));
     let named = matches!(

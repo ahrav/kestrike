@@ -268,9 +268,10 @@ fn status(status: u64) -> Value {
     Value::Integer(status.into())
 }
 
-/// A signal that the lane records behind its check at the role's end leaves the role as that
-/// check found it. The case holds the log's lock while the lane finishes, so the lane's append
-/// of the `end` event waits, and records SIGTERM during that wait. The role ends credited: the
+/// A signal that the lane records behind its check at the role's end does not change the
+/// role's code. The case holds the log's lock while the lane finishes, so the lane's append
+/// of the `end` event cannot end, and records SIGTERM once the lane's own descriptor of the log
+/// stands open. The role ends credited: the
 /// `end` event holds the status 0 and names the case's exit event, the receipt reads credited
 /// with no failure, and the role exits 0. A lane that checks the signal again behind its append
 /// ends the role uncredited with the status 5 behind an `end` event of the status 0, which

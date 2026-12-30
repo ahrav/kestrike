@@ -45,8 +45,8 @@ const BUILD_ENVIRONMENT: [&str; 9] = [
 
 /// One role between its preparation and its end. `rows` maps each hardware-privileged registry row's
 /// `id` to the row the registry check returned. `directory` is the descriptor of the run directory
-/// that the execution holds from the first call of [`Execution::run_directory`], which
-/// [`Execution::execute`] makes behind the run's `open`.
+/// that the execution holds from the first call of [`Execution::run_directory`] whose open
+/// succeeds; [`Execution::execute`] makes the first call behind the run's `open`.
 pub(super) struct Execution<'a> {
     pub(super) args: &'a Options,
     pub(super) host: &'a RoleHost<'a>,
@@ -386,10 +386,11 @@ impl<'a> Execution<'a> {
 
     /// The run directory as a save names it, and none where the run has no directory:
     /// `/proc/self/fd/<descriptor>/.` of the descriptor this execution holds of that directory,
-    /// by [`within`]. The first call opens the directory, with no link followed at its last
-    /// name, and [`Execution::execute`] makes that call behind the run's `open`, which made the
+    /// by [`within`]. The first call whose open succeeds holds the directory, with no link
+    /// followed at its last name, and [`Execution::execute`] makes the first call behind the
+    /// run's `open`, which made the
     /// directory, ahead of the build and of every case: a name under that path resolves in the
-    /// directory that stood at the run's path at that call, whatever a case has put at the
+    /// directory that stood at the run's path at that open, whatever a case has put at the
     /// path since, and under whatever name that directory stands then.
     fn run_directory(&mut self) -> io::Result<Option<PathBuf>> {
         let Some(dir) = self.prepared.run.dir() else {
@@ -408,9 +409,10 @@ impl<'a> Execution<'a> {
     /// where the write took the whole text, closes it with the close checked and renames it
     /// over `receipt.json`. It syncs nothing. No step
     /// opens what stands at `receipt.json`: a link there is replaced and the file it names is
-    /// not written, a FIFO there is replaced and holds no save, and the receipt of an earlier
-    /// save stands whole until the rename. That holds where the lane alone changes the entry
-    /// `receipt.json.new` during a save: the rename moves whatever stands at that name then.
+    /// not written, a FIFO there is replaced and holds no save, and the save's own writes leave
+    /// the receipt of an earlier save whole until the rename. That holds where the lane alone
+    /// changes the entry `receipt.json.new` during a save: the rename moves whatever stands at
+    /// that name then.
     ///
     /// # Errors
     ///
@@ -461,23 +463,28 @@ impl<'a> Execution<'a> {
     }
 
     /// `finish` ends the role in three steps, whose order decides what a failure of each
-    /// leaves. It decides the role's code at its one check of a recorded signal. It writes the
+    /// leaves; a fatal end returns ahead of the three, with the status 1 and no event. It
+    /// decides the role's code at its one check of a recorded signal. It writes the
     /// receipt with `credited` as that code says, and a write that fails sets the code to 2. It
     /// then appends the role's `end` event with that code as `status` and, as `last_exit`, the
     /// `ordinal` of the exit event that the receipt's last case records, where it records one:
     /// the event names the run it ends. So no role for which `finish` decides another code
-    /// than 0 leaves an `end` event of the status 0. A signal recorded behind the check leaves
-    /// the role's code as the check left it. An append whose unlock or close failed behind its
+    /// than 0 leaves an `end` event of the status 0. A signal recorded behind the check changes
+    /// neither the code nor the receipt; the save, the append, the custody and the output's
+    /// write still decide how the role ends. An append whose unlock or close failed behind its
     /// whole line,
     /// [`ObserverError::Written`], leaves the role as that line says. Where the append fails
     /// otherwise under the code 0, no whole line stands: the role's failure is that it could
     /// not record its end, its code is 2, and the receipt is written again as uncredited.
     ///
-    /// A receipt reads credited from its write until the append's result is known. A credited
+    /// A receipt that the first write saved under the code 0 reads credited on disk until a
+    /// second write succeeds. So a credited
     /// receipt stands beside no `end` event where that second write fails too, where the lane
-    /// is killed between the receipt's write and the append, and where the role runs with no
+    /// is killed behind the first write and ahead of the event's line, or behind a failed
+    /// append and ahead of the second write's end, and where the role runs with no
     /// observer log, whose append writes nothing and fails nothing. The judge's reads
-    /// of a run's files refuse it, and a judgment that reads a receipt alone takes its word.
+    /// of a run's files refuse it, and a judgment that reads a receipt alone does not refuse
+    /// it for the missing event.
     /// The custody status 4, and the status 1 of an output line that cannot be written, can
     /// follow a credited receipt and an `end` event of the status 0: the role's process then
     /// exits with another status than the code `finish` decided.
