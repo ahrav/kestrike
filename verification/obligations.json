@@ -4926,6 +4926,7 @@
         "host::plan::tests::places::forty_eight_puts_of_one_unit_objects_on_a_full_volume_of_98_304_slots_are_refused_no_slot",
         "host::plan::tests::places::a_volume_laid_out_under_no_rate_starts_warm_under_48_puts_and_under_no_rate_again",
         "host::plan::tests::places::each_report_beside_48_open_writes_returns_inside_half_its_deadline_as_beside_32",
+        "host::plan::tests::full_table::each_report_behind_a_table_full_of_reads_and_writes_returns_inside_half_its_deadline_at_four_rates",
         "host::plan::tests::a_driver_that_keeps_48_of_192_commands_serves_with_the_counts_of_48_over_the_same_storage",
         "host::plan::tests::the_bring_up_holds_the_volume_s_write_room_to_the_open_writes_of_the_gate_s_shape",
         "host::plan::tests::each_kind_s_plan_holds_sixteen_maintenance_buffers_and_funds_two_read_windows",
