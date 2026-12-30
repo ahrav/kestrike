@@ -418,32 +418,35 @@ fn a_fill_behind_a_get_begins_behind_the_get_s_miss_and_is_left_out_behind_a_hit
 
 #[test]
 fn two_gets_that_miss_one_key_send_one_fill() {
-    let asked = || {
-        let fill = Planned {
-            behind: true,
-            ..send(Op::Fill, 9, 0)
-        };
-        [send(Op::Get, 9, 0), fill]
-    };
     for split in [false, true] {
         each(Asked { split, ..PLAIN }, |mut scene| {
             ready(&mut scene);
-            let sends = [asked(), asked()].concat();
-            scene.peer.offer(&sends).expect("the peer takes the phase");
-            let begun = Instant::now();
-            while split && scene.peer.most().0 < 2 {
-                assert!(begun.elapsed() < PATIENCE, "each thread holds its get");
-                std::thread::yield_now();
+            // Under load a get can reach the owner behind the other get's stored fill. It is then a hit, and the next key is asked.
+            for key in 9..=40 {
+                let fill = Planned {
+                    behind: true,
+                    ..send(Op::Fill, key, 0)
+                };
+                let sends = [send(Op::Get, key, 0), fill].repeat(2);
+                scene.peer.offer(&sends).expect("the peer takes the phase");
+                let begun = Instant::now();
+                while split && scene.peer.most().0 < 2 {
+                    assert!(begun.elapsed() < PATIENCE, "each thread holds its get");
+                    std::thread::yield_now();
+                }
+                let mut answers = Vec::new();
+                scene.turn_until(|scene| scene.peer.take(&mut answers).expect("the peer stands"));
+                let ends: Vec<End> = answers.iter().map(|answer| answer.end_kind).collect();
+                let fills = [ends[1], ends[3]];
+                assert!(
+                    fills == [End::Stored, End::Unsent] || fills == [End::Unsent, End::Stored],
+                    "{split} {ends:?}"
+                );
+                if [ends[0], ends[2]] == [End::Miss; 2] {
+                    return;
+                }
             }
-            let mut answers = Vec::new();
-            scene.turn_until(|scene| scene.peer.take(&mut answers).expect("the peer stands"));
-            let ends: Vec<End> = answers.iter().map(|answer| answer.end_kind).collect();
-            assert_eq!([ends[0], ends[2]], [End::Miss; 2]);
-            let fills = [ends[1], ends[3]];
-            assert!(
-                fills == [End::Stored, End::Unsent] || fills == [End::Unsent, End::Stored],
-                "{split} {fills:?}"
-            );
+            panic!("no key had two misses, split {split}");
         });
     }
 }
