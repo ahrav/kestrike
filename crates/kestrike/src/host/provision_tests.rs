@@ -2301,6 +2301,67 @@ fn the_key_file_is_written_and_kept_in_the_directory_the_admission_judged() {
     assert!(numbers.contains(&written), "{numbers:?} lack {written:?}");
 }
 
+/// A reset keeps the key file that the `keys` path names at the moment it holds its files, beside the one
+/// under the file's name in the directory the admission judged. The configuration names its key file
+/// through a link to a directory. In the first row the link names a second directory behind the admission,
+/// and that directory's key file has a second name among the entries of the store directory: the reset
+/// ends ahead of its first removal with the line of an entry that is the key file under another name, and
+/// the entry stands. In the second row a regular file stands in the link's place, so the `keys` path
+/// cannot be opened and does not read as a path that names nothing: the reset ends with the line of a key
+/// file that cannot be read, and the store's entry stands. A reset that held the file of the judged
+/// directory alone would remove the entry in both rows: in the first it is the file a later start reads
+/// as its key file.
+#[test]
+fn a_reset_keeps_the_key_file_the_keys_path_names_and_refuses_a_keys_path_it_cannot_open() {
+    let denied = io::Error::from_raw_os_error(libc::ENOTDIR).to_string();
+    let rows = [
+        (
+            "another directory",
+            "soak store: the entry \"watermark\" of the store directory is the principal key file \
+             under another name, which a reset keeps; nothing is removed"
+                .to_owned(),
+        ),
+        (
+            "a file in the link's place",
+            format!("the principal key file cannot be read, and nothing is removed: {denied}"),
+        ),
+    ];
+    let ended = rows.clone().map(|(row, _)| {
+        let rig = Rig::new();
+        let (judged, other) = (rig.files.path("judged"), rig.files.path("other"));
+        for dir in [&judged, &other] {
+            fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+            fs::write(dir.join("principals.1"), b"a key file").unwrap();
+        }
+        let through = rig.files.path("through");
+        symlink(&judged, &through).unwrap();
+        let keys = through.join("principals.1");
+        let (path, config) = rig.configured("owner.conf", &keys, &[]);
+        let provision = Provision::admitted(&path, &config, &Host::system()).expect("the places");
+        // The store directory is made behind the admission, as an owner's open makes it.
+        let store = rig.state.path("soak-store");
+        fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+        let entry = store.join("watermark");
+        fs::remove_file(&through).unwrap();
+        match row {
+            "another directory" => {
+                symlink(&other, &through).unwrap();
+                fs::hard_link(other.join("principals.1"), &entry).unwrap();
+            }
+            _ => {
+                fs::write(&through, b"a file").unwrap();
+                fs::write(&entry, b"a record").unwrap();
+            }
+        }
+        let stands = fs::read(&entry).unwrap();
+        let mut lock = rig.lock();
+        let reset = provision.reset(&mut lock);
+        (row, reset, fs::read(&entry).ok() == Some(stands))
+    });
+    // Each row's reset with whether the store's entry stands behind it as it stood.
+    assert_eq!(ended, rows.map(|(row, refused)| (row, Err(refused), true)));
+}
+
 /// PLACES-BEFORE-LOCK: the admission both commands take holds the key file's name to the staging name the
 /// record writer stages the file under, looked up through a descriptor of the key file's directory as the
 /// write creates it. A name of 252 to 255 bytes, which the directory holds and whose staging name it does
