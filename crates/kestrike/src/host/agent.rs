@@ -1243,8 +1243,10 @@ impl Agent {
     /// that is not the status's own, which a seal leaves out. It holds the entry against its status alone:
     /// it does not say whether the receipt takes the status, and it does not say whether the entry encodes
     /// under the status's phase and exit label, without which a seal leaves out an entry this function
-    /// returns. `Agent::takes`, which the supervisor's sealer calls, asks all three.
-    fn own_entry(status: &Status) -> Option<VolumeEntry> {
+    /// returns. `Agent::takes`, which the supervisor's sealer calls, asks all three. The supervisor's shell
+    /// asks this function alone, for the cause of a withdrawal that its record states: a cause is the
+    /// status's where its entry is.
+    pub(crate) fn own_entry(status: &Status) -> Option<VolumeEntry> {
         let entry = VolumeEntry {
             ended_exit: None,
             ..status.entry?

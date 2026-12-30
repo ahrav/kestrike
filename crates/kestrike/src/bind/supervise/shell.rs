@@ -47,7 +47,12 @@
 //!   publishes that status to the volume's cell, writes the record's `status` line for the child's first
 //!   status, for each change of its phase and for a `Withdrawn` status under another withdrawal label than
 //!   the child's last line, gives the core the status and keeps of it what the child's
-//!   end reads: its phase, and the status itself only where the cell refused it. A frame the reader
+//!   end reads: its phase, and the status itself only where the cell refused it. The withdrawal label of
+//!   a line is that of an entry that is the status's own, by the host agent's rule (`Agent::own_entry` of
+//!   `host::agent`): the link's decoder holds an entry's fields to their tables and not to its status, so a
+//!   status can carry an entry of another volume, shard or tenure, whose label reaches no line and is no
+//!   label of the child's. Such a status is published as it came, and the agent that takes it refuses
+//!   its entry and counts it. A frame the reader
 //!   refuses, and a status of another volume or incarnation, is dropped with a line on the error stream:
 //!   the pipe stays open, the next read takes the next frame, and the child is not ended for it. The first
 //!   frame of a child that is refused for its link version is told to the supervision's agent as well, by
@@ -167,7 +172,7 @@ use super::record::{Record, Waited};
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
-use crate::host::agent::RESTART_GRACE_US;
+use crate::host::agent::{Agent, RESTART_GRACE_US};
 use crate::host::incarnation::OPEN;
 use crate::host::link::{Incarnation, LinkError, Status, StatusCell};
 use crate::host::supervise::{
@@ -877,7 +882,9 @@ impl Shell<'_> {
             // The cell takes the status ahead of the record's line, so a reader that finds the line knows
             // the publication was tried.
             let taken = self.cell.publish(*status);
-            let withdrawal = status.entry.as_ref().and_then(|entry| entry.withdrawal);
+            // The record states a cause only where the entry is the status's own: the cell holds the
+            // status as it came, and the agent that takes it judges the entry by the same rule.
+            let withdrawal = Agent::own_entry(&status).and_then(|entry| entry.withdrawal);
             // A later retirement trigger replaces a withdrawn tenure's cause while its phase stays
             // `Withdrawn`, so a status of that phase under another label than the record's last line is a
             // line of its own.

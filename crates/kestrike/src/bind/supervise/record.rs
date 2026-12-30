@@ -26,7 +26,8 @@
 //!   build wrote holds no such field, and reads as a start whose digest is `unread`. A reader of the build
 //!   before the field stops at `pid=` and ignores the field.
 //! - `status`: `phase=`, the phase of a status the child wrote to its status pipe, and for the phase
-//!   `Withdrawn` `withdrawal=`, the withdrawal label of the status's volume entry where it holds one. Each
+//!   `Withdrawn` `withdrawal=`, the withdrawal label of the status's volume entry where that entry is the
+//!   status's own and holds one (`Agent::own_entry` of `host::agent`). Each
 //!   is the name of the label's variant in the report's label table, which holds no other text for it.
 //! - `end`: `exit=` with the exit code or `signal=` with the signal number, as the wait through the child's
 //!   descriptor returned it, and `label=`, the exit label by its word of [`LABELS`].
@@ -289,7 +290,7 @@ impl Record {
     }
 
     /// The `status` line of a status of the child of `incarnation` in `phase`, with the withdrawal label
-    /// `withdrawal` of its volume entry, which the line carries for the phase `Withdrawn` alone.
+    /// `withdrawal` of its own volume entry, which the line carries for the phase `Withdrawn` alone.
     ///
     /// # Errors
     ///
