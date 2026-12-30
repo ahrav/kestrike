@@ -1028,7 +1028,7 @@ fn launched() {
         let refused = (Some(2), String::new(), usage.to_owned());
         assert_eq!(answered_into_files(&files, form), refused, "{form:?}");
     }
-    let unloaded = "kestrike-owner: launch: the configuration is refused: File(Relative)\n";
+    let unloaded = "kestrike-owner: launch: the configuration is refused: File(Relative): the file's path is not absolute\n";
     assert_eq!(
         answered_into_files(&files, &["launch", "--config", "relative.conf"]),
         (Some(2), String::new(), unloaded.to_owned())

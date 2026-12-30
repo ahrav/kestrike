@@ -538,7 +538,7 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
     let (files, state, config) = lab_host("run-front", None);
     let dirs = [files.as_path(), state.as_path()];
     let absent = files.join("absent.conf");
-    let unloaded = "kestrike-owner: run: the configuration is refused: File(Open)\n";
+    let unloaded = "kestrike-owner: run: the configuration is refused: File(Open): the file cannot be opened: it does not exist, the caller's user may not read it, or a lease stands on it\n";
     let refused = kept(dirs, &line(&absent, "1", "none"));
     assert_eq!(refused, (2, unloaded.to_owned()));
     let unkeyed = "kestrike-owner: run: the key file is refused: File(Open)\n";
@@ -2832,7 +2832,7 @@ fn unanswered() {
         .chain(line(Path::new("relative.conf"), "1", "none"))
         .collect();
     let relayed: Vec<&str> = run.iter().copied().chain(["--status-fd", "0"]).collect();
-    let unloaded = "the configuration is refused: File(Relative)";
+    let unloaded = "the configuration is refused: File(Relative): the file's path is not absolute";
     let shard = ["--config", "relative.conf", "--shard", "1"];
     let act = |word, last: [&'static str; 2]| -> Vec<&str> {
         std::iter::once(word).chain(shard).chain(last).collect()
