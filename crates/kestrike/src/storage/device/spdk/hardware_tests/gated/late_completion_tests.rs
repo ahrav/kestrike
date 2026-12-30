@@ -365,11 +365,11 @@ fn the_late_rig_sets_the_i_o_timeout_alone_where_the_cell_s_rig_sets_none_at_a_d
             timeout_io_us: Some(TIMEOUT_US),
             ..standing
         };
-        assert_eq!(start.config(depth, &lock), timed, "depth {depth}");
+        assert_eq!(start.config(standing), timed, "depth {depth}");
         assert_eq!(
             (
-                start.config(depth, &lock).queue_depth,
-                start.config(depth, &lock).timeout_admin_us
+                start.config(standing).queue_depth,
+                start.config(standing).timeout_admin_us
             ),
             (standing.queue_depth, standing.timeout_admin_us),
             "depth {depth}: the queue depth and the admin timeout are the standing rig's"
@@ -406,68 +406,34 @@ fn the_late_rig_sets_the_i_o_timeout_alone_where_the_cell_s_rig_sets_none_at_a_d
 fn the_late_rig_s_start_is_the_standing_start_call_for_call_and_an_untimed_owner_runs_the_standing_rig()
  {
     use crate::oracle::guard_tests::tokens;
-    fn body(source: &str, named: &str) -> String {
-        let text = &source[source.find(named).unwrap()..];
-        let opened = ") -> Result<Capped<SpdkDisk<'l>>, Refused> {";
-        let text = &text[text.find(opened).unwrap() + opened.len() - 1..];
-        // A call that the formatter keeps on one line holds no comma behind its last word.
-        let tokens = tokens(&text[..text.find("\n    }\n").unwrap()]);
-        tokens.concat().replace(",)", ")")
-    }
-    let standing = body(
-        include_str!("../cell/device.rs"),
-        "\n    pub(super) fn start_by(",
-    );
-    let late = body(
-        include_str!("late_completion/rig.rs"),
-        "\n    pub(crate) fn started<'a, 'l>(",
-    );
-    // The gated tenure's driver starts under the gate medium, and the standing start's step behind the
-    // reservations returns at once under it: the canary's read, the start's one medium command, stands in
-    // that step alone. The late start holds no such step.
-    let step = ".and_then(|()|{ifmedium==Medium::Gate{returnOk(());}";
-    let (from, to) = (
-        standing.find(step).expect("the gate medium's step"),
-        standing
-            .find(";self.registration=")
-            .expect("the step's end"),
-    );
-    assert!(from < to, "{standing}");
-    assert_eq!(
-        (
-            standing.matches("canary").count(),
-            standing[from..to].matches("canary").count(),
-            late.matches("canary").count(),
-        ),
-        (3, 3, 0),
-        "the standing start names the canary in its gate medium's step alone, and the late start nowhere"
-    );
-    // The standing start under the gate medium as the late start spells it: the cell's rig is `rig`, the
-    // configuration is the late start's own, and a driver that cannot be handed out goes to `halted`.
-    let spelled = format!("{}{}", &standing[..from], &standing[to..])
-        .replace("self.", "rig.")
-        .replace("requested(rig.depth)", "config")
-        .replace("let_=rig.halt(disk);", "halted(rig,disk);");
-    for call in [
-        "register(rig.env,rig.arena,policy)",
-        "bind(&rig.host,rig.lock,&mutregistration,config,pair,limits)",
-        "registration.unregister(&watchdog)",
-        "registration.map()",
-        "registration.verify()",
-        "disk.enable_reservations(&registration)",
-        "Capped::new(disk,rig.bytes)",
-        "halted(rig,disk);",
-    ] {
-        assert_eq!(spelled.matches(call).count(), 1, "{call}: {spelled}");
-    }
-    let own = "{let(config,pair)=(self.config(rig.depth),rig.pair);";
-    assert_eq!(
-        late,
-        format!("{own}{}", &spelled[1..]),
-        "the late start differs from the standing one under the gate medium in its configuration and its \
-         stop alone"
-    );
+    // The late start is one call of the cell's own start of a gated tenure's driver, with its registration
+    // handed on and its bind step between. It holds no step of a start itself, so it makes each step that the
+    // standing start makes, in that start's order, and each one that the standing start gains.
     let driven = include_str!("late_completion/rig.rs");
+    let late = &driven[driven.find("\n    pub(crate) fn started<'a, 'l>(").unwrap()..];
+    let opened = ") -> Result<Capped<SpdkDisk<'l>>, Refused> {";
+    let late = &late[late.find(opened).unwrap() + opened.len()..];
+    // A call that the formatter breaks over lines holds a comma behind its last word.
+    let late = tokens(&late[..late.find("\n    }\n").unwrap()]).concat();
+    let late = late.replace(",)", ")");
+    assert_eq!(
+        late.matches("rig.start_gated_by(register,").count(),
+        1,
+        "the late start holds one call of the standing start, with the registration it was handed: {late}"
+    );
+    for own in ["register(", ".map(", ".verify(", ".enable_reservations("] {
+        assert_eq!(
+            late.matches(own).count(),
+            0,
+            "{own}: the late start makes no step of a start itself: {late}"
+        );
+    }
+    assert_eq!(
+        late.matches("bind(host,lock,registration,self.config(standing),pair,limits)")
+            .count(),
+        1,
+        "the bind step hands on what the standing start hands it, with the configuration timed: {late}"
+    );
     assert_eq!(
         driven
             .matches("self.started(rig, ArenaRegistration::register, attach)")
@@ -475,29 +441,20 @@ fn the_late_rig_s_start_is_the_standing_start_call_for_call_and_an_untimed_owner
         1,
         "the late start takes the standing registration and bind"
     );
-    let cell = include_str!("../cell/device.rs");
+    let cell = tokens(include_str!("../cell/device.rs")).concat();
     let gated = "self.start_by((self.pair,Medium::Gate),ArenaRegistration::register,attach,)";
     assert_eq!(
-        tokens(cell).concat().matches(gated).count(),
+        cell.matches(gated).count(),
         1,
         "the cell's rig starts the gated tenure's driver under the gate medium, with that registration \
          and bind"
     );
-    // The token comparison reads each string as an empty one, so the two bodies' words are held equal apart:
-    // the steps' names and the refusals' codes, in their order, without the canary's.
-    let words = |source: &str, named: &str| {
-        let text = &source[source.find(named).unwrap()..];
-        let text = &text[..text.find("\n    }\n").unwrap()];
-        let quoted = text.split('"').skip(1).step_by(2);
-        quoted
-            .filter(|word| *word != "canary")
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
+    let handed = "self.start_by((self.pair,Medium::Gate),register,bind)";
     assert_eq!(
-        words(driven, "\n    pub(crate) fn started<'a, 'l>("),
-        words(cell, "\n    pub(super) fn start_by("),
-        "the late start names each step and each refusal as the standing one does"
+        cell.matches(handed).count(),
+        1,
+        "the start that the late start calls is that same start under the gate medium, through its \
+         caller's registration and bind"
     );
     let command = tokens(include_str!("commands.rs")).concat();
     // The start and the owner both read what they are given through the launch's reader, ahead of any other
@@ -506,18 +463,22 @@ fn the_late_rig_s_start_is_the_standing_start_call_for_call_and_an_untimed_owner
     let entry = "letcrash=matchGiven::launching(&instant::crash_words(var)){\
                  Ok(crash)=>crash,Err(why)=>returnusage(&instant::beside(&why)),};";
     assert_eq!(command.matches(entry).count(), 2, "{entry}");
-    // A start with no timeout runs the standing call under the device rig's adapter; one with a timeout runs
-    // the same road, `hold::tenured` over the cell's rig, under the late start.
+    // A start with no timeout runs the standing call under its road's adapter, through the takeover's
+    // call, which with no form is `hold::tenured`; one with a timeout runs the same road, `hold::tenured` over
+    // the cell's rig, under the late start.
     for wired in [
         "ifletSome(timeout)=timeout{\
          (tenured,latched)=under_timeout(&mutrig,direct,timeout,arming,gated);}else{\
-         (tenured,latched)=super::hold::tenured(&mutrig,direct,arming,gated);}",
+         letdirect=road.adapter(direct,&rig,&gated.local);",
+        "(tenured,latched)=takeover::tenured(&mutrig,direct,arming,gated,taking);}\
+         letstop_requested=",
         "fnunder_timeout(rig:&mutSpdk<'_,'_>,direct:Direct,timeout:Timeout,arming:Arming,\
          gated:Gated<'_>,)->(Tenured,bool){",
         "letmutrig=Spdk{",
         "letstart=late_completion::Start::over(direct,timeout.micros());",
         "Timeout::Plain(_)=>hold::tenured(rig,start,arming,gated),",
-        "Timeout::Counted(counts)=>hold::tenured(rig,late_completion::kept(start,counts),arming,gated),",
+        "Timeout::Counted(counts)=>{\
+         hold::tenured(rig,late_completion::kept(start,counts),arming,gated)}",
         "lettimeout=match(crash.instant,crash.timeout_us){\
          (Some(instants::Instant::Late),Some(micros))=>{\
          Some(Timeout::Counted(Rc::new(Counts::against(micros))))}\
@@ -528,17 +489,11 @@ fn the_late_rig_s_start_is_the_standing_start_call_for_call_and_an_untimed_owner
     ] {
         assert_eq!(command.matches(wired).count(), 1, "{wired}");
     }
-    // The stop of a driver that cannot be handed out needs a device, so its two arms are held by their text,
-    // and so is the watchdog of the refused bind, which states the cell's own by value.
-    for stopped in [
-        "Ok(capped) => drop(rig.stop_driver(capped)),",
-        "rig.unstopped = true;",
-        "const TEARDOWN: Duration = Duration::from_secs(30);",
-    ] {
-        assert_eq!(driven.matches(stopped).count(), 1, "{stopped}");
+    // The late rig holds no stop and no watchdog of its own: the standing start, which it calls, stops a
+    // driver that it cannot hand out and undoes the registration behind a refused bind.
+    for own in ["stop_driver", "unstopped", "Watchdog", "TEARDOWN"] {
+        assert_eq!(driven.matches(own).count(), 0, "{own}");
     }
-    let cells = "const TEARDOWN: Duration = Duration::from_secs(30);";
-    assert_eq!(cell.matches(cells).count(), 1, "{cells}");
     // The counting adapter over the late start runs on a device alone: its reader of the driver's count and
     // its clock are held by its text, and so is the hand-off of the timeout to the tenure. Its clock is the
     // owner's own reading of the boot clock, in microseconds.
@@ -546,7 +501,7 @@ fn the_late_rig_s_start_is_the_standing_start_call_for_call_and_an_untimed_owner
     assert_eq!(driven.matches(adapter).count(), 1, "{adapter}");
     let clock = "Rc::new(|| boot_ticks().map(|ticks| ticks / 1_000))";
     assert_eq!(driven.matches(clock).count(), 1, "{clock}");
-    assert_eq!(command.matches("(records,timeout),").count(), 1);
+    assert_eq!(command.matches("letarmed=(armed,timeout);").count(), 1);
 }
 
 #[test]
@@ -1554,31 +1509,23 @@ fn late_is_an_instant_that_holds_nothing_and_sizes_one_round_of_reuse_behind_the
         };
         let carried = |given: &Given| super::commands::carried(&exercise, &digest, given, None);
         let fits = carried(&Given::default()).is_ok();
-        fits.then(|| carried(&given).err()).flatten()
+        (fits.then(|| carried(&given).err()).flatten()).map(|why| (keys, why))
     });
-    let past = past.expect("a key count whose pattern the pool holds and whose round passes it");
+    let (keys, past) =
+        past.expect("a key count whose pattern the pool holds and whose round passes it");
     assert!(
         past.starts_with("the sizing: ") && past.contains("pass the slot pool's"),
         "the told sum with the round passes the pool's bound: {past}"
     );
-    let source = include_str!("commands.rs");
-    let start = &source[source.find("\npub(crate) fn start_under<").unwrap()..];
-    let start = &start[..start.find("\n}\n").unwrap()];
-    let sized_first = "if let Err(why) = ahead_of_launch(exercise, workload_sha256, &crash) {\n                \
-                       return usage(&why);\n            }\n            \
-                       let exit = launch(";
+    // The start asks `ahead_of_launch` ahead of its launch, and the case of the gated commands holds that
+    // order on the start. For the key count whose round passes the pool, that refusal is the sizing's.
+    let exercise = Exercise {
+        keys,
+        ..cycle.exercise.clone()
+    };
     assert_eq!(
-        start.matches(sized_first).count(),
-        1,
-        "a sum the sizing refuses exits 2 ahead of the launch"
-    );
-    let ahead = &source[source.find("\npub(super) fn ahead_of_launch(").unwrap()..];
-    let ahead = &ahead[..ahead.find("\n}\n").unwrap()];
-    assert_eq!(
-        ahead
-            .matches("carried(exercise, workload_sha256, crash, None)?;")
-            .count(),
-        1,
+        super::commands::ahead_of_launch(&exercise, &digest, &given),
+        Err(past),
         "the start's refusal ahead of its launch is the sizing's"
     );
     cycle.started(1, &given);

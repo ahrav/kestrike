@@ -5,45 +5,39 @@
 //!
 //! - TIMEOUT-ALONE: the late rig registers the driver's timeout report, at the start's timeout for I/O commands
 //!   and at the standing 30 s for admin commands, where the standing rig registers none, and it changes nothing
-//!   else of the start. [`Start`] hands the bind step the configuration the cell's `asked` gives for the rig's
-//!   depth and lock, which asks no I/O timeout, with that timeout set. It copies no member of that
-//!   configuration.
-//! - STANDING-ORDER: `Start::started` makes the calls of the cell's own start under its gate medium in their
-//!   order, and stops a driver it cannot hand out through the cell's own stop. As that start it sends no medium
-//!   command: the driver refuses each read and write until the owner's fence passes the gate.
+//!   else of the start. [`Start`] hands the bind step the configuration that the standing start hands it, which
+//!   asks no I/O timeout, with that timeout set. It copies no member of that configuration.
+//! - STANDING-START: `Start::started` is one call of the cell's own start of a gated tenure's driver
+//!   (`Spdk::start_gated_by`) and holds no step of a start itself. So a late start makes each step that the
+//!   standing start makes, in its order: the reset of the kept halted event, the hold of a controller that a
+//!   refused bind left attached and the stop of a driver that it cannot hand out among them. As that start it
+//!   sends no medium command: the driver refuses each read and write until the owner's fence passes the gate.
 //! - SHARED-REACH-ALONE: the timeout reaches the cell's start of a device that both hosts reach. On a device that
 //!   one host reaches the cache's own connect starts the driver, with no I/O timeout, so [`Start`] refuses that
 //!   connect and no tenure that was given a timeout runs without it.
 
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::Duration;
 
-use super::super::super::super::connect::attach_or_hold;
 use super::super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
-use super::super::super::Unreachable;
 use super::super::super::cell::binding::{Host, OwnerLock, attach};
 use super::super::super::cell::cap::Capped;
-use super::super::super::cell::device::{Spdk, asked, limits, no_iommu_allowed, noted};
-use super::super::super::cell::owner::{CellRig, Refused, variant};
+use super::super::super::cell::device::Spdk;
+use super::super::super::cell::owner::{CellRig, Refused};
 use super::super::owner::{Admitting, Attacher, Direct, Inside, Restarting, Stored, boot_ticks};
 use super::count::{Counts, Micros, TIMEOUT, Timed};
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
 use crate::failover::records::Layout;
 use crate::host::incarnation::Single;
-use crate::native::{ArenaRegistration, DmaPolicy, Environment, RegistrationError, Watchdog};
+use crate::native::{ArenaRegistration, DmaPolicy, Environment, RegistrationError};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{BufferArena, Disk, IO_UNIT, ReservationLimits};
-
-/// The watchdog of a registration's undo behind a refused bind, as long as the cell's own.
-const TEARDOWN: Duration = Duration::from_secs(30);
+use crate::storage::{BufferArena, Disk, ReservationLimits};
 
 /// The adapter of a gated tenure whose driver takes its I/O timeout from [`super::count::TIMEOUT`]. The tenure
 /// runs over the cell's rig, as every gated tenure does, and takes its driver through its adapter's
 /// [`Inside::gated`]: this adapter holds the device rig's adapter and answers through it, with one exception.
-/// The driver's start is its own ([`Start::started`]), which gives the bind step the timeout where the cell's
-/// rig asks none.
+/// The driver's start goes through [`Start::started`], which gives the standing start's bind step the timeout
+/// where the cell's rig asks none.
 pub(crate) struct Start {
     inner: Direct,
     timeout_io_us: u64,
@@ -57,20 +51,20 @@ impl Start {
         }
     }
 
-    /// The configuration of the start's driver: the one the cell's rig asks for `depth` under `lock`, which
-    /// asks no I/O timeout, with the I/O timeout of this start set.
-    pub(crate) fn config(&self, depth: u16, lock: &OwnerLock) -> SpdkConfig {
+    /// The configuration of the start's driver: `standing`, the one that the standing start hands its bind
+    /// step, which asks no I/O timeout, with the I/O timeout of this start set.
+    pub(crate) fn config(&self, standing: SpdkConfig) -> SpdkConfig {
         SpdkConfig {
             timeout_io_us: Some(self.timeout_io_us),
-            ..asked(depth, lock)
+            ..standing
         }
     }
 
-    /// `started` starts a driver of `rig` as the cell's rig starts the gated tenure's, under its gate medium: it
-    /// registers the arena, binds under the rig's pair and limits with [`Start::config`], holding a controller
-    /// that a refused bind left attached as the cell's start does, maps and verifies the registration, enables
-    /// reservations and caps the driver at the rig's bytes. It reads no canary and sends no other medium command.
-    /// A driver it cannot hand out is stopped by [`halted`].
+    /// `started` starts a driver of `rig` through the cell's own start of a gated tenure's driver
+    /// ([`Spdk::start_gated_by`]), with `register` as that start's registration step. Its bind step hands
+    /// `bind` what the standing start hands it, with the configuration as [`Start::config`] times it. Every
+    /// other step is the standing start's, which reads no canary and sends no other medium command under the
+    /// gate medium.
     pub(crate) fn started<'a, 'l>(
         &self,
         rig: &mut Spdk<'a, 'l>,
@@ -88,70 +82,19 @@ impl Start {
             ReservationLimits,
         ) -> Result<SpdkDisk<'l>, SpdkAttachError>,
     ) -> Result<Capped<SpdkDisk<'l>>, Refused> {
-        let policy = DmaPolicy {
-            allow_no_iommu: no_iommu_allowed(),
-        };
-        let limits = rig.limits.map_or_else(limits, Ok)?;
-        let (config, pair) = (self.config(rig.depth, rig.lock), rig.pair);
-        let mut registration = register(rig.env, rig.arena, policy)
-            .inspect_err(|error| noted("register", error))
-            .inspect_err(|error| rig.unstopped |= error.retained)
-            .map_err(|_| Refused::new("registration"))?;
-        let attached = attach_or_hold(&mut registration, |registration| {
-            bind(&rig.host, rig.lock, registration, config, pair, limits)
-        });
-        let mut disk = match attached {
-            Ok(disk) => disk,
-            Err(error) => {
-                noted("attach", &error);
-                let undone = (Watchdog::arm(TEARDOWN, Arc::new(Unreachable)).ok())
-                    .and_then(|watchdog| registration.unregister(&watchdog).ok());
-                rig.unstopped |= undone.is_none();
-                return Err(Refused::new(variant(&error)));
-            }
-        };
-        let mapped = (registration.map())
-            .inspect_err(|error| noted("map", error))
-            .map_err(|_| "registration");
-        let ready = mapped
-            .and_then(|()| {
-                (registration.verify())
-                    .inspect_err(|error| noted("verify", error))
-                    .map_err(|_| "registration")
-            })
-            .and_then(|report| {
-                rig.started.push(report);
-                disk.enable_reservations(&registration)
-                    .inspect_err(|error| noted("reservations", error))
-                    .map_err(|_| "reservations")
-            });
-        rig.registration = Some(registration);
-        let refusal = match ready {
-            Ok(()) => match Capped::new(disk, rig.bytes) {
-                Ok(capped) => return Ok(capped),
-                Err((error, inner)) => {
-                    disk = inner;
-                    variant(&error)
-                }
+        rig.start_gated_by(
+            register,
+            |host, lock, registration, standing, pair, limits| {
+                bind(
+                    host,
+                    lock,
+                    registration,
+                    self.config(standing),
+                    pair,
+                    limits,
+                )
             },
-            Err(word) => word.to_owned(),
-        };
-        halted(rig, disk);
-        Err(Refused::new(refusal))
-    }
-}
-
-/// `halted` stops a started driver that [`Start::started`] cannot hand out. The cell's stop takes a capped
-/// driver, so the driver is capped at its device's whole units; the stop marks the rig where it fails. A device
-/// that reports no whole unit is held for the life of the process, and the rig reads unstopped.
-fn halted<'l>(rig: &mut Spdk<'_, 'l>, disk: SpdkDisk<'l>) {
-    let capacity = disk.geometry().capacity;
-    match Capped::new(disk, capacity - capacity % IO_UNIT as u64) {
-        Ok(capped) => drop(rig.stop_driver(capped)),
-        Err((_, disk)) => {
-            rig.unstopped = true;
-            rig.contain(disk);
-        }
+        )
     }
 }
 
