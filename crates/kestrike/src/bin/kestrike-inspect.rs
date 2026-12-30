@@ -10,7 +10,8 @@
 //! kestrike-inspect format-set
 //! kestrike-inspect format-compare --present <file> --target <file> [--command start|rollback]
 //! kestrike-inspect owners [--locks <dir>]
-//! kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n>
+//! kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
+//!     [--volume-iops <n> --volume-bytes-per-sec <n>]
 //! kestrike-inspect --version
 //! ```
 //!
@@ -18,7 +19,8 @@
 //! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
-//! `plan` prints the start plan's figures for three sizing values, and exits 1 with the plan's refusal.
+//! `plan` prints the start plan's figures for an owner's sizing values and its volume's rates, and exits 1 with
+//! the plan's refusal.
 //! `owners` prints each running owner of the host's table of owner budgets with its bytes and its processor,
 //! and each ended owner whose start's files stand.
 //! `formats` reads files of the sets `format-set` prints, as the `formats` module states its two words.
@@ -1262,22 +1264,23 @@ mod plan_word {
     use super::bind_words::{options, refused, text};
     use super::format_words::put;
 
-    const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
-  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes and engine_bytes; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key
+    const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--volume-iops <n> --volume-bytes-per-sec <n>]
+  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key
+  --volume-iops and --volume-bytes-per-sec are the two rates that an owner's configuration can state of an ebs volume, each a count above 0: with both, the layout holds the delta region that a start under them gives a new volume; one without the other is refused by both keys, as at a start
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
   every other key of an owner's configuration is held at the values of an owner of one client, and the plan is of a volume of kind ebs, with no mapped device: an owner's start plans on the kind its mappings record, so exit 0 judges these values for kind ebs alone
   for a sizing the plan admits, five lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another
-  for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
+  for values the plan refuses, one line follows: the plan's refusal, which names the keys
   exit 0: the plan's figures are printed
-  exit 1: the plan refuses the sizing
+  exit 1: the plan refuses the values
   exit 2: an argument, or an answer that cannot be written";
 
-    fn count(name: &str, value: &OsString) -> Result<u64, String> {
+    fn count(name: &str, value: &OsString, least: u64) -> Result<u64, String> {
         let given = text(name, value)?;
         let parsed = given.parse::<u64>().ok();
         parsed
-            .filter(|count| count.to_string() == given)
-            .ok_or_else(|| format!("{name} needs a decimal count from 0 to {}", u64::MAX))
+            .filter(|count| *count >= least && count.to_string() == given)
+            .ok_or_else(|| format!("{name} needs a decimal count from {least} to {}", u64::MAX))
     }
 
     fn figures(sizing: &Sizing) -> String {
@@ -1320,29 +1323,48 @@ mod plan_word {
             "--keys-max",
             "--object-bytes",
             "--engine-bytes",
+            "--volume-iops",
+            "--volume-bytes-per-sec",
         ];
         let values = match options(names, args) {
             Ok(values) => values,
             Err(message) => return refused(format!("{message}; {PLAN}")),
         };
-        let [Some(volume), Some(keys), Some(object), engine] = values else {
+        let [
+            Some(volume),
+            Some(keys),
+            Some(object),
+            engine,
+            operations,
+            bytes,
+        ] = values
+        else {
             return refused(format!(
                 "--volume-bytes, --keys-max and --object-bytes are required; {PLAN}"
             ));
         };
-        let counts = count(names[0], &volume).and_then(|volume| {
-            let (keys, object) = (count(names[1], &keys)?, count(names[2], &object)?);
-            let engine = engine.map_or(Ok(ENGINE_BYTES), |engine| count(names[3], &engine))?;
-            Ok((volume, keys, object, engine))
+        let counts = count(names[0], &volume, 0).and_then(|volume| {
+            let (keys, object) = (count(names[1], &keys, 0)?, count(names[2], &object, 0)?);
+            let engine = engine.map_or(Ok(ENGINE_BYTES), |engine| count(names[3], &engine, 0))?;
+            let rate = |name, value: Option<OsString>| {
+                value.map(|value| count(name, &value, 1)).transpose()
+            };
+            let rates = (rate(names[4], operations)?, rate(names[5], bytes)?);
+            Ok((volume, keys, object, engine, rates))
         });
-        let (volume, keys, object, engine) = match counts {
+        let (volume, keys, object, engine, rates) = match counts {
             Ok(counts) => counts,
             Err(message) => return refused(format!("{message}; {PLAN}")),
         };
+        let stated = |key: &str, rate: Option<u64>| {
+            rate.map_or_else(String::new, |rate| format!(" {key}={rate}"))
+        };
         let asked = format!(
-            "sizing volume_bytes={volume} keys_max={keys} object_bytes={object} engine_bytes={engine}\n"
+            "sizing volume_bytes={volume} keys_max={keys} object_bytes={object} engine_bytes={engine}{}{}\n",
+            stated("volume_iops", rates.0),
+            stated("volume_bytes_per_sec", rates.1)
         );
-        match Sizing::of(volume, keys, object, engine) {
+        match Sizing::stated(volume, keys, object, engine, rates) {
             Ok(sizing) => put("plan", &format!("{asked}{}", figures(&sizing)), 0),
             Err(refusal) => put("plan", &format!("{asked}{refusal}\n"), 1),
         }

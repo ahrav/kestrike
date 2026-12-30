@@ -3,11 +3,11 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 
-use super::{Form, Plan, Refused, carried, pass_ns, unit_ns};
+use super::{Form, Plan, Refused, STATED, carried, pass_ns, unit_ns};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::records::{Layout, delta_blocks};
-use crate::host::config::{Client, Config, RESERVATION_COMMANDS};
+use crate::host::config::{Client, Config, RESERVATION_COMMANDS, paired};
 use crate::host::duties::Periods;
 use crate::storage::{AttachShape, CpuSet, ReservationLimits, StorageCharges, ValidatedConfig};
 
@@ -37,9 +37,30 @@ impl Sizing {
         object_bytes: u64,
         engine_bytes: u64,
     ) -> Result<Self, Refused> {
+        let rates = (None, None);
+        Self::stated(volume_bytes, keys_max, object_bytes, engine_bytes, rates)
+    }
+
+    /// Plans a new volume using its configured IOPS and bytes per second.
+    pub fn stated(
+        volume_bytes: u64,
+        keys_max: u64,
+        object_bytes: u64,
+        engine_bytes: u64,
+        (volume_iops, volume_bytes_per_sec): (Option<u64>, Option<u64>),
+    ) -> Result<Self, Refused> {
         let unkeyed = |refusal: String| Refused { keys: &[], refusal };
+        paired(volume_iops, volume_bytes_per_sec).map_err(|refusal| Refused {
+            keys: &STATED,
+            refusal: format!("{refusal:?}"),
+        })?;
         let config =
             configured(volume_bytes, keys_max, object_bytes, engine_bytes).map_err(unkeyed)?;
+        let config = Config {
+            volume_iops,
+            volume_bytes_per_sec,
+            ..config
+        };
         Self::planned(&config, Plan::starting(&config, CpuSet::empty(), None)?)
     }
 
@@ -52,11 +73,12 @@ impl Sizing {
                 "the plan lacks an engine charge or watermarks".to_owned(),
             ));
         };
-        let journal = AttachShape::passes().map(|(kind, (paced, pressed))| {
+        let rates = (config.volume_iops, config.volume_bytes_per_sec);
+        let journal = AttachShape::passes(rates.1).map(|(kind, (paced, pressed))| {
             let interval = (unit_ns(paced), unit_ns(pressed));
             let pass_ns = pass_ns(config.keys_max, interval.1, AttachShape::pass_slot_ns(kind));
             let volume = config.volume_bytes;
-            let most = AttachShape::new_delta_region(kind, (None, None), pass_ns, volume);
+            let most = AttachShape::new_delta_region(kind, rates, pass_ns, volume);
             let layout = Plan::laid(
                 config,
                 Form {

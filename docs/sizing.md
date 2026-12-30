@@ -135,6 +135,15 @@ in place of 268,435,456, and prints the value on its first line. Its line
 `budgets` gives the start's allowance, the capture's headroom and their sum
 with the engine budget.
 
+For an `ebs` owner whose file states its volume's two rates, give both:
+`--volume-iops <n>` and `--volume-bytes-per-sec <n>`. The line `layout` then
+holds the delta region that the owner's start gives a new volume
+([The delta region of a volume](#the-delta-region-of-a-volume)), and the lines
+`budgets`, `rest` and `journal` follow the rates. On 64 GiB, 600,000 keys of
+1,024 bytes take 16,387 delta blocks with no rate stated and 262,147 at
+256,000 operations and 4,000,000,000 bytes a second. The command refuses one
+rate without the other by both keys, as a start does, and exits 1.
+
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
 `object_bytes`. One key more is refused at the engine budget. The counts
@@ -880,7 +889,8 @@ renews its window with each one in time, and no cell held such a volume.
 An owner's file may hold the two rates its volume is provisioned for,
 `volume_iops` and `volume_bytes_per_sec`, both or neither, and the loader
 reads them. An owner on an `ebs` volume starts from them, and
-`kestrike-inspect plan`, which takes no rate, plans through the same function
+`kestrike-inspect plan` takes them as `--volume-iops` and
+`--volume-bytes-per-sec` and plans through the same function
 (`Plan::starting`). An owner on `hdd` or on `nvme` whose file states either key
 is refused at its start, by both keys: the two keys move no count of a plan
 on those kinds, so the start refuses the statement. The rest of this section
@@ -1543,13 +1553,20 @@ time. A planned restart leaves at most half of the region behind the
 record's cut, 131,073 blocks in 2,049 commands, 1.0 s and 10.2 s. A region of
 1,048,576 blocks stands in no rule: at 10 ms a command a start would read it
 in 81.9 s, past the 60 seconds that the agent gives a restart.
-A restart asked again behind a request that ran out of time can leave more than
-half: the region less the blocks that a pass lets in.
 
-A simulated start behind a full region of 262,147 blocks and a checkpoint of
-4,000,000 objects opened warm with each of them: its 5,624 reads ended behind
-2.9 s at 1 ms a command and 28.2 s at 10 ms. It held 1,215,786,238 bytes at the
-most of its allowance of 4,725,653,552.
+A second restart can find more than half of the region, and at the worst all
+of it. A checkpoint pass is what shortens the blocks a start reads. An owner
+that ends by a fault ahead of its first pass leaves the blocks that its own
+start found and those it has written since. And a planned restart that ran out
+of time and is asked again within 60 seconds gives up the pass under way: it
+leaves up to the region less the blocks that a pass lets in. So allow a second
+restart the time of the whole region.
+
+In a simulation, a start behind a full region of 262,147 blocks and a
+checkpoint of 4,000,000 objects opened warm with each of them: its 5,624 reads
+ended behind 2.9 s at 1 ms a command and 28.2 s at 10 ms. Those are times of
+the reads alone, one run each, and no device ran. It held 1,215,786,238 bytes
+at the most of its allowance of 4,725,653,552.
 
 A first open of an `ebs` volume reads the whole region as well, one command at
 a time: 1,025 commands of 65,539 blocks and 4,097 of 262,147, as on `hdd`. At

@@ -442,6 +442,14 @@ fn rate((key, value): Field<'_>) -> Result<Option<u64>, ConfigError> {
     stated.map(Some).ok_or(ConfigError::Value(Key::Field(key)))
 }
 
+/// Returns [`ConfigError::Rates`] when only one of a volume's two rates is configured.
+pub(super) fn paired(operations: Option<u64>, bytes: Option<u64>) -> Result<(), ConfigError> {
+    if operations.is_some() != bytes.is_some() {
+        return Err(ConfigError::Rates(RATES));
+    }
+    Ok(())
+}
+
 /// Whether `path` holds a `..` component, behind which its text no longer names the directories it leads through.
 fn climbs(path: &Path) -> bool {
     path.components().any(|part| part == Component::ParentDir)
@@ -657,9 +665,7 @@ impl Config {
         let volume_bytes_per_sec = rate(volume_bytes_per_sec)?;
         // The bound on the command table takes the lesser of the two rates, so one without the other would
         // bind the table by half of what the volume guarantees.
-        if volume_iops.is_some() != volume_bytes_per_sec.is_some() {
-            return Err(ConfigError::Rates(RATES));
-        }
+        paired(volume_iops, volume_bytes_per_sec)?;
         let limits = ReservationLimits::new(
             registrant_max,
             RESERVATION_COMMANDS,
