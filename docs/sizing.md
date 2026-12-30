@@ -100,7 +100,7 @@ storage's memory against. A configuration that omits it plans under
 it costs the owner's host.
 
 ```sh
-kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1817612 --object-bytes 20000
+kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1817671 --object-bytes 20000
 ```
 
 The command builds the plan of the three values and opens no device. Its
@@ -163,7 +163,9 @@ The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
 `object_bytes`. One key more is refused at the engine budget. The counts
 are those of an owner on the device kind `ebs` with no stated rate, which
-holds 4 puts in all.
+holds 4 puts in all. Each row is of a new volume, whose delta region follows
+its keys: at these counts a volume of 16 GiB to 256 GiB lays out 65,539 delta
+blocks, and one of 4 GiB or of 1 TiB 16,387.
 
 `object_bytes` is the largest body an owner takes, and no mean of the
 bodies. Each count of objects is for objects that are all of that size. An
@@ -347,10 +349,10 @@ and again stays below nine tenths of its objects.
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
 | 4 GiB | 1,834,944 | 424,986 | 169,684 | 49,898 | 13,390 |
-| 16 GiB | 1,831,821 | 1,829,223 | 799,373 | 235,029 | 63,337 |
-| 20 GiB | 1,830,647 | 1,828,049 | 1,009,111 | 296,717 | 79,983 |
-| 64 GiB | 1,817,612 | 1,815,014 | 1,815,014 | 975,282 | 263,088 |
-| 256 GiB | 1,760,879 | 1,758,281 | 1,758,281 | 1,758,281 | 1,062,091 |
+| 16 GiB | 1,831,881 | 1,829,283 | 789,542 | 232,137 | 62,557 |
+| 20 GiB | 1,830,688 | 1,828,090 | 999,280 | 293,825 | 79,203 |
+| 64 GiB | 1,817,671 | 1,815,073 | 1,815,073 | 972,390 | 262,307 |
+| 256 GiB | 1,760,939 | 1,758,341 | 1,758,341 | 1,758,341 | 1,061,310 |
 | 1 TiB | 1,533,878 | 1,531,280 | 1,531,280 | 1,531,280 | 1,531,280 |
 
 - **Under the absent `engine_bytes` the plan admits a `keys_max` under two
@@ -408,7 +410,8 @@ and again stays below nine tenths of its objects.
   mapped device and keeps the room for removals that the device's kind asks,
   or the volume's stated bytes. At 1,831,821 keys on 16 GiB with objects of
   1,000 bytes 1,820,803 rest on `ebs` with no stated rate, 1,812,705 on
-  `nvme` and 1,820,773 on `hdd`, where the table's plan rests 1,829,223.
+  `nvme` and 1,820,773 on `hdd`, where the table's plan rests 1,829,223 at
+  those keys.
 - **A volume as large as a drive plans.** The warm load's guard holds one
   bit for each object slot and each unit of 4 KiB, and the start's
   allowance counts it in the recovery's input bytes and in the slot's
@@ -567,8 +570,8 @@ start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 1,000,000, and 1,184,820,318 at
-1,817,612, the most keys the absent `engine_bytes` admits there. An owner of
+1,073,741,824 bytes at 4,096 keys and at 1,000,000, and 1,760,778,353 at
+1,817,671, the most keys the absent `engine_bytes` admits there. An owner of
 1,000,000 keys or fewer that states no rate asks what it asked under the
 earlier charge.
 
@@ -591,13 +594,14 @@ The start's allowance on 64 GiB with objects of 1,024 bytes under an
 `engine_bytes` of 1,073,741,824, and the replay's part of it for the region
 of each length:
 
-| `keys_max` | `ebs` | `nvme` | `hdd` | 16,387 blocks | 65,539 blocks |
-| --- | --- | --- | --- | --- | --- |
-| 480,000 | 1,073,741,824 | 1,073,741,824 | 1,092,986,822 | 211,820,408 | 558,240,744 |
-| 1,834,944 | 1,200,381,006 | 1,809,599,735 | 1,830,303,902 | 223,913,700 | 784,141,608 |
+| `keys_max` | `ebs` | `nvme` | `hdd` | 16,387 blocks | 65,539 blocks | 262,147 blocks |
+| --- | --- | --- | --- | --- | --- | --- |
+| 480,000 | 1,073,741,824 | 1,110,893,447 | 1,092,986,822 | 211,820,408 | 558,240,744 | 595,989,480 |
+| 1,834,944 | 1,778,096,236 | 3,113,379,245 | 1,830,303,902 | 223,913,700 | 784,141,608 | 2,048,489,448 |
 
-The `ebs` column is of a volume of the first region, and the others are of
-volumes of the second.
+Each cell is of a new volume. The `ebs` column is of the first region at
+480,000 keys and of the second at 1,834,944, the `nvme` column is of the third
+and the `hdd` column of the second.
 
 An owner's process allocates a pass's memory and writes each page of it ahead
 of its read of its role, and a tenure keeps it from pass to pass: the copy in
@@ -606,7 +610,7 @@ list, and 88 bytes an entry for the side list. The headroom and the allowance
 charge these bytes already, so no budget and no largest `keys_max` moves with
 them. What moves is the memory in use, which stands at its most from the
 start, on a waiting standby as well: 232,848 bytes at 1,024 keys,
-177,391,280 at 1,000,000 and 320,184,128 at 1,817,612, of which the copy
+177,391,280 at 1,000,000 and 320,189,320 at 1,817,671, of which the copy
 takes 160,228,640. An owner of an earlier build allocated the copy as
 its residents grew, and the side list at each pass for the residents of that
 pass.
@@ -2226,7 +2230,7 @@ none from the third client on. The 352 of an owner on `hdd` and the 252 of one o
 `ebs` stand at every count of clients that those plans admit.
 The low-unit mark of a plan with small puts stands higher by their units
 and their retired allowance, so a volume that such a plan opens again rests
-a few objects fewer than it held, 21 of 20,000 bytes at the most keys on
+a few objects fewer than it held, 20 of 20,000 bytes at the most keys on
 16 GiB, and its maintenance evicts down to the mark.
 
 On `hdd` the low-unit mark is 22,169 units, so up to 289 fewer objects of
@@ -2334,7 +2338,10 @@ passes over `keys_max` objects fill it. It prints the line where the rule asks
 more than the kind's least, and where the owner can seal more blocks than that
 ([What a region carries](#what-a-region-carries)). Every other
 table and figure of this page for an EBS volume is of a volume of 16,387
-blocks. On 64 GiB of `ebs` with objects of 1,024 bytes and no rate stated the
+blocks, but for those of a new volume at the most keys of its size: the table
+of the objects that rest, the table of a start's allowance, and the figures of
+an owner of 1,817,671 keys on 64 GiB. On 64 GiB of `ebs` with objects of 1,024
+bytes and no rate stated the
 three regions compare so:
 
 | `keys_max` | A start's allowance over 16,387 blocks | 65,539 | 262,147 | Blocks a second of two passes, 16,387 | 65,539 | 262,147 |
@@ -3928,7 +3935,7 @@ tenure at 1,667 changes a second it refused 4,297 of 20,684.
 
 ## A worked example
 
-For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,815,014
+For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,815,073
 of them, so the workload takes 111 owners with every slot full and no room
 for skew. That is 111 volumes of 64 GiB and 222 processes with a standby for
 each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
@@ -3940,11 +3947,11 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   hosts in all, or 26 to keep a standby for each shard with one host lost.
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 25,269,975,980 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 31,029,556,330 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. Keep
   15 attachments free for it where its shards are handed off without a drain.
   Where the owners' files state 64,000 operations and 4,000,000,000 bytes a
-  second, the 10 roles take about 44,855 MB of memory
+  second, the 10 roles take about 44,856 MB of memory
   ([The delta region of a volume](#the-delta-region-of-a-volume)). The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.
@@ -3965,7 +3972,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   one tenure. Where each tenure takes each block once, as behind a write of
   its metadata area that ended without a success the device posted, and one
   client fills it behind the log's opening, an owner of
-  1,815,014 objects takes at least 111 tenures, and 119 where each rolls
+  1,815,073 objects takes at least 111 tenures, and 119 where each rolls
   1,024 blocks ahead of the last. On a full owner each PUT also brings an
   eviction. In runs on a simulated device the two records shared a block
   where no read fell between the PUTs, so a tenure took one PUT for each
