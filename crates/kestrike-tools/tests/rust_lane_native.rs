@@ -9,7 +9,7 @@
 //! or of the lane script takes the lane's environment through [`Lane::run`] or
 //! [`Lane::run_within`]. The cases need `cc`, `ar`, `readelf`, `nproc` and `find` on `PATH`, and each
 //! record's target line names the machine `uname -m` prints. The patch cases are the apply case,
-//! the listing case, the renamed-checkout case, the module case, the exchange case, the FIFO case
+//! the listing case, the renamed-checkout case, the module case, the lookup case, the exchange case, the FIFO case
 //! and the attribute case. They also need `git`, `cp` and `install` on `PATH`, the
 //! renamed-checkout case and the exchange case `mv`, and the FIFO case `mkfifo`: each starts the
 //! host's `git` on a scratch repository. The module case gives `build` a home of its own and
@@ -227,7 +227,8 @@ fn stand_in_install(lane: &Lane, install: &Path, archives: &[&str]) {
 /// `stand_in_pkg_config` writes `pkg-config` into the lane's `bin/`, answering for the install at
 /// `lane.path("install")` where `PKG_CONFIG_LIBDIR` names the directory [`asked_over`] wrote
 /// beside it, the lane's own `SPDK_PKG_CONFIG_PATH` until a case names another, and exiting 1
-/// elsewhere. It panics unless that path is a shell word that needs no quoting, since the stand-in
+/// elsewhere. Ahead of that it answers the query `--exists openssl` with exit 0: `build` asks it
+/// of the host ahead of its clone, under no search path. It panics unless that path is a shell word that needs no quoting, since the stand-in
 /// prints it bare.
 fn stand_in_pkg_config(lane: &Lane) {
     let install = lane.path("install");
@@ -237,6 +238,7 @@ fn stand_in_pkg_config(lane: &Lane) {
     let stub = format!(
         concat!(
             "#!/usr/bin/env bash\n",
+            "[ \"$*\" != '--exists openssl' ] || exit 0\n",
             "{guard}",
             "case \" $* \" in\n",
             "  *' --variable=includedir spdk_nvme '*) ;;\n",
@@ -2013,6 +2015,132 @@ fn the_controlled_build_refuses_a_host_without_its_python_module_ahead_of_its_cl
     assert!(listed, "the install script holds no line {roots}");
 }
 
+/// A stand-in `cc` for the lookup case: the host's compiler `cc`, which refuses a preprocessing
+/// of `#include <NAME>` for each NAME of `headers` and a link that names `-lnuma` where
+/// `library` is false, each at exit 1, and takes every other start.
+fn lacking_cc(cc: &Path, headers: &[&str], library: bool) -> String {
+    let patterns: Vec<String> = headers.iter().map(|name| format!("*'<{name}>'*")).collect();
+    let refused = match patterns.is_empty() {
+        true => String::new(),
+        false => format!("case $text in {}) exit 1 ;; esac; ", patterns.join("|")),
+    };
+    let linked = if library { "" } else { "exit 1" };
+    format!(
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "case \" $* \" in\n",
+            "  *' -E '*) text=$(cat); {refused}exec {cc} \"$@\" <<<\"$text\" ;;\n",
+            "  *' -lnuma '*) {linked} ;;\n",
+            "esac\n",
+            "exec {cc} \"$@\"\n",
+        ),
+        refused = refused,
+        linked = linked,
+        cc = shell_word(cc),
+    )
+}
+
+/// `build` tells ahead of its clone whether the host holds what DPDK's configuration looks up
+/// and the host of each install record holds: the headers `numaif.h`, `execinfo.h` and
+/// `linux/userfaultfd.h`, the library `numa` and the pkg-config metadata of `openssl`. For each
+/// one found the configuration writes a line into `rte_build_config.h`, which the records'
+/// digests cover, so a build without one would end at `record`, behind the whole build, on
+/// headers no record holds. Each row gives `build` a `cc` that refuses the row's headers or the
+/// link of `-lnuma` and takes every other start with the host's compiler, and a `pkg-config`
+/// that knows the package or does not. Where the host lacks one, `build` exits 1 with one line
+/// of its own that names each missing header, library and package, in that order, and no other:
+/// it makes no clone, the scratch directory holds no tree, no entry stands at the prefix and the
+/// record keeps its bytes. Where the host holds each, the build reaches its clone. The script's
+/// three lists are read as text.
+#[test]
+fn the_controlled_build_refuses_a_host_without_a_lookup_of_the_records_hosts_ahead_of_its_clone() {
+    let lane = Lane::new();
+    let marker = lane.path("cloned");
+    let cloned = format!(
+        ": > {} && [ -z \"${{STUB_CLONE_FAILS:-}}\" ]",
+        shell_word(&marker)
+    );
+    let patched = Patched::new(&lane, &cloned);
+    let machine = machine();
+    let head = record_head(&machine, HEADER_DIGEST);
+    let krate = scratch_crate(&lane);
+    let record = stub_record(&krate, &machine);
+    patch_set(
+        &krate,
+        &[("0001-top.patch", one_line_patch("top.c", "one", "two"))],
+    );
+    let cc = executable_on("cc", &own_path());
+    let numa = "numaif.h";
+    let (backtrace, postcopy) = ("execinfo.h", "linux/userfaultfd.h");
+    // The row's missing headers, whether it holds the library and the package, and the words
+    // of its refusal, or none where the build reaches its clone.
+    #[rustfmt::skip]
+    let rows: [(&[&str], bool, bool, Option<&str>); 7] = [
+        (&[numa], true, true, Some("the header numaif.h")),
+        (&[backtrace], true, true, Some("the header execinfo.h")),
+        (&[postcopy], true, true, Some("the header linux/userfaultfd.h")),
+        (&[], false, true, Some("the library numa")),
+        (&[], true, false, Some("the pkg-config metadata of openssl")),
+        (&[numa, postcopy], false, false, Some("the header numaif.h, the header linux/userfaultfd.h, the library numa, the pkg-config metadata of openssl")),
+        (&[], true, true, None),
+    ];
+    let none: Vec<OsString> = Vec::new();
+    for (headers, library, package, lacking) in rows {
+        executable(&lane.bin().join("cc"), &lacking_cc(&cc, headers, library));
+        stand_in_pkg_config(&lane);
+        if !package {
+            let unknown = "#!/bin/sh\n[ \"$*\" != '--exists openssl' ] || exit 1\nexit 2\n";
+            executable(&lane.bin().join("pkg-config"), unknown);
+        }
+        written(&record, &head);
+        let env: &[(&str, &OsStr)] = match lacking {
+            Some(_) => &[],
+            None => &[("STUB_CLONE_FAILS", OsStr::new("1"))],
+        };
+        let step = patched.build(lane.dir(), env);
+        let Some(lacking) = lacking else {
+            assert!(!absent(&marker), "no clone: {}", step.stderr);
+            assert_ne!(step.code, Some(0), "{}", step.stdout);
+            continue;
+        };
+        assert_eq!(step.code, Some(1), "{lacking}: {}", step.stderr);
+        let own_lines: Vec<&str> = step
+            .stderr
+            .lines()
+            .filter(|line| line.starts_with("install.sh: "))
+            .collect();
+        let opening = format!(
+            "install.sh: the build host lacks {lacking}, which the host of each install record \
+             holds: DPDK's configuration looks each up and writes what it finds into \
+             rte_build_config.h, a header the records' digests cover, so this build would end \
+             at its last step on other headers than a record holds; "
+        );
+        assert!(
+            matches!(own_lines.as_slice(), [line] if line.starts_with(&opening)),
+            "{lacking}: {}",
+            step.stderr
+        );
+        assert!(
+            absent(&marker),
+            "{lacking}: the refused build started its clone"
+        );
+        assert_eq!(entries(&patched.scratch), none, "{lacking}: a scratch tree");
+        assert!(
+            absent(&patched.install),
+            "{lacking}: an entry at the prefix"
+        );
+        assert_eq!(read(&record), head, "{lacking}: the record changed");
+    }
+    for list in [
+        "HOST_HEADERS=(numaif.h execinfo.h linux/userfaultfd.h)",
+        "HOST_LIBRARIES=(numa)",
+        "HOST_PACKAGES=(openssl)",
+    ] {
+        let listed = code_lines(INSTALL).iter().any(|line| line == list);
+        assert!(listed, "the install script holds no line {list}");
+    }
+}
+
 /// The files the generator digest hashes, by their paths from the crate, in the order of its
 /// listing.
 const GENERATOR_FILES: [&str; 6] = [
@@ -2396,7 +2524,8 @@ fn the_install_script_unsets_each_name_it_assigns_outside_a_function() {
 /// build wrote in its scratch tree ahead of its first read and again ahead of its write, and reads
 /// the lineage from the scratch tree's file. The stand-in `pkg-config`, which `record` starts
 /// between the two comparisons, appends an empty line to the install's `build.txt` on its first
-/// start: the file's lineage lines stay those the build measured, and its bytes are no longer the
+/// start behind the build's own query of the host, `--exists`, which stands ahead of the clone:
+/// the file's lineage lines stay those the build measured, and its bytes are no longer the
 /// ones the build wrote. `build` exits 1 at the second comparison and leaves the record as it
 /// stood.
 #[test]
@@ -2429,7 +2558,7 @@ fn the_controlled_build_refuses_a_build_txt_that_changed_between_record_s_two_co
         .unwrap_or_else(|error| panic!("{}: {error}", real.display()));
     let marker = lane.path("appended");
     let hook = format!(
-        "#!/usr/bin/env bash\n[ -e {marker} ] || {{ : > {marker}; echo >> {built}; }}\nexec {real} \"$@\"\n",
+        "#!/usr/bin/env bash\n[ \"$1\" = --exists ] || [ -e {marker} ] || {{ : > {marker}; echo >> {built}; }}\nexec {real} \"$@\"\n",
         marker = shell_word(&marker),
         built = shell_word(&used.join("share/spdk-sys/build.txt")),
         real = shell_word(&real),
@@ -3207,7 +3336,7 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     );
     let reason = format!(
         "records headers with digest {digest}, and this install's headers digest {HEADER_DIGEST}; \
-         run regenerate.sh against this install, then install.sh record"
+         read what DPDK's configuration found on the build host"
     );
     recorder.refused_keeping(&reason);
     let kept = read(record);
@@ -4884,6 +5013,63 @@ fn an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refuse
     refused(&step, &reason);
     let kept = read(&pair.record);
     assert_eq!(kept, pair.head, "the refusal changed the record");
+}
+
+/// Where `install.sh record` refuses an install by its header digest, its line names the record
+/// and both digests, sends the builder to what DPDK's configuration found on the build host and
+/// to the install's `rte_build_config.h`, names the host's library discovery as what can move a
+/// line of that header, and gives both routes on: a build on a host with the development files
+/// of the record's host, into a new, empty prefix, and a regeneration in a private checkout
+/// with `install.sh record` behind it. The third install holds the first's headers and the line
+/// DPDK's configuration writes where it finds jansson. Its flags name `-march=native`: on an
+/// x86-64 host, which a stand-in `uname` names, the line also names the build of the portable
+/// install, and on an AArch64 host it ends at the second route. The record keeps its bytes.
+#[test]
+fn record_s_refusal_by_the_header_digest_names_the_header_and_both_routes_and_on_x86_64_the_portable_build()
+ {
+    let lane = Lane::new();
+    let pair = relocated(&lane, digest_crate(&lane));
+    let third = lane.path("third");
+    let (first, prefix) = (shown(&pair.first), shown(&third));
+    let found = "#define RTE_CACHE_LINE_SIZE 64\n#define RTE_HAS_JANSSON 1\n";
+    relocatable_install(&lane, &pair.krate, &third, &build_config(&prefix, found));
+    let other = digest(&lane, &pair.krate, Some([&prefix, &first]), &third);
+    assert_ne!(other, pair.digest);
+    let host = executable_on("uname", &own_path());
+    let root = shown(&pair.first.join("include"));
+    let portable = ". On x86-64 a -march=native install of another CPU than the record's digests \
+                    otherwise as well: crates/spdk-sys/native/install.sh build PREFIX \
+                    --target-arch=x86-64-v2 into a new, empty PREFIX builds the portable install";
+    for (machine, native) in [("aarch64", ""), ("x86_64", portable)] {
+        let named = format!(
+            "#!/bin/sh\n[ \"$*\" != -m ] || {{ echo {machine}; exit; }}\nexec {} \"$@\"\n",
+            shell_word(&host)
+        );
+        executable(&lane.bin().join("uname"), &named);
+        let name = format!("src/generated/installs/{machine}-unknown-linux-gnu-native");
+        let record = pair.krate.join(&name);
+        let head = relocatable_head(machine, &root, &pair.digest);
+        written(&record, &head);
+        let step = recorded(&lane, &pair.krate, &third, None);
+        let line = format!(
+            "install.sh: {name} records headers with digest {}, and this install's headers \
+             digest {other}; read what DPDK's configuration found on the build host, the \
+             `found` and `Has header` lines of the build's output, against \
+             {prefix}/include/rte_build_config.h: a library that the host's discovery finds or \
+             misses changes a line of that header. Two routes go on: build again on a host that \
+             holds the development files of the record's host, into a new, empty prefix, or run \
+             regenerate.sh against this install in a private checkout on a host that \
+             regenerate.sh serves, then install.sh record {prefix}{native}\n",
+            pair.digest
+        );
+        refused(&step, &line);
+        assert_eq!(
+            read(&record),
+            head,
+            "{machine}: the refusal changed the record"
+        );
+        fs::remove_file(&record).unwrap_or_else(|error| panic!("{}: {error}", record.display()));
+    }
 }
 
 /// The replacement rewrites every quoted path under the install's prefix, a fixed one too, so an

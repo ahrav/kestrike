@@ -110,7 +110,17 @@
 # and stops at a nonzero exit with that exit code. regenerate.sh rewrites a
 # record without its lineage, so run it before `record` when the headers
 # change; `record` refuses a record whose header digest is other than the
-# install's. An install without build.txt carries no controlled build, and
+# install's. That refusal names the record and both digests, sends the
+# builder to what DPDK's configuration found on the build host and to the
+# install's rte_build_config.h, and gives the two routes on: a build on a
+# host with the development files of the record's host, into a new, empty
+# prefix, and a regeneration in a private checkout. Where no record names the
+# install's target and core, `record` names the regeneration, and on x86-64
+# the portable build as well (`--target-arch=x86-64-v2`), whose record every
+# x86-64 host's portable install selects; for a `-march=native` install the
+# refusal by the header digest names that build too, since such an install's
+# headers name the features of the CPU it was built on. An install without
+# build.txt carries no controlled build, and
 # `record` refuses it, as it refuses a build.txt that resolves, through a
 # link, outside the resolved PREFIX and one of more than 1 MiB, the bound
 # under which the crate's build reads that record.
@@ -223,6 +233,34 @@
 #   absent, and the line names where a host may hold it; a module that
 #   stands for another Python than the build starts is told as present, and
 #   the build then ends inside DPDK as it did.
+#
+# Of the build host, ahead of the clone as well: the development files that
+# the configuration of the pinned DPDK looks up (config/meson.build and
+# lib/vhost/meson.build at DPDK_COMMIT) and that the host of each install
+# record of this repository holds. For each one it finds, the configuration
+# writes a line into rte_build_config.h, a header the records' digests cover,
+# so a build on a host that lacks one would end at `record`, behind the whole
+# build, on other headers than a record holds.
+#
+#   H1  A header of HOST_HEADERS. The compiler preprocesses `#include <NAME>`,
+#       as Meson's `cc.has_header` does: numaif.h (RTE_HAS_LIBNUMA, with the
+#       library of H2), execinfo.h (RTE_BACKTRACE) and linux/userfaultfd.h
+#       (RTE_LIBRTE_VHOST_POSTCOPY).
+#   H2  A library of HOST_LIBRARIES. The compiler links a program of no
+#       statement with `-lNAME`, as `cc.find_library` does: numa
+#       (RTE_HAS_LIBNUMA, and through it RTE_EAL_NUMA_AWARE_HUGEPAGES and
+#       RTE_LIBRTE_VHOST_NUMA).
+#   H3  A package of HOST_PACKAGES. `pkg-config --exists NAME`: openssl
+#       (RTE_HAS_OPENSSL).
+#
+#   The probes run in one shell that starts as `configure` does, under the
+#   fixed list of variables, with the words of CC, CFLAGS and LDFLAGS. Where
+#   one fails, `build` exits 1 with one line that names each header, library
+#   and package the host lacks.
+#   The five libraries the configuration also looks up and no build needs
+#   (libfdt, libarchive, libbsd, jansson, libpcap) are held to "not found"
+#   on every host by a patch of native/patches, so `build` probes none of
+#   them.
 set -euo pipefail
 # Row S1. `plain` holds each name in a positional parameter, which carries no attribute: `unset -n` clears a
 # reference itself, and `unset -v` a variable with its value and its attributes.
@@ -234,8 +272,8 @@ plain() {
   done
 }
 plain variable line CRATE SPDK_COMMIT DPDK_COMMIT NEOVERSE_V3 NEOVERSE_V3_PLATFORM LISTED TREE_NAME RECORD_BYTES_MAX \
-  CONFIGURE MAKE_VARIABLES MIDR_EL1 HOST_PROGRAMS HOST_PROGRAMS_X86_64 MODULE MODULE_PACKAGE MODULE_ROOTS TOOL lock \
-  group stopped starting earlier tree work probes
+  CONFIGURE MAKE_VARIABLES MIDR_EL1 HOST_PROGRAMS HOST_PROGRAMS_X86_64 MODULE MODULE_PACKAGE MODULE_ROOTS \
+  HOST_HEADERS HOST_LIBRARIES HOST_PACKAGES TOOL lock group stopped starting earlier tree work probes
 # A shell that inherits BASHOPTS can start with `nocasematch` on, and each `[[ ]]` match below would then be blind
 # to case where select.rs compares bytes: `normalize` would take the `-include` of a target line for an include
 # root. With the option off, every match of this script reads the bytes it names.
@@ -290,6 +328,11 @@ HOST_PROGRAMS_X86_64=(nasm)
 MODULE=elftools
 MODULE_PACKAGE=python3-pyelftools
 MODULE_ROOTS=(/usr/lib /usr/lib64 /usr/local/lib /usr/local/lib64 /var/spdk/dependencies/pip/lib)
+# Rows H1 to H3. The lookups of the pinned DPDK's configuration that the host of each install record answers with
+# "found": the headers its compiler finds, the library it links and the package `pkg-config` knows.
+HOST_HEADERS=(numaif.h execinfo.h linux/userfaultfd.h)
+HOST_LIBRARIES=(numa)
+HOST_PACKAGES=(openssl)
 # Noninteractive Bash sources the file named by BASH_ENV before running scripts/tool.sh. Callers capture the
 # sourced file's stdout along with the tool's stdout.
 TOOL=(command env -u BASH_ENV bash "$CRATE/../../scripts/tool.sh" native-install)
@@ -378,7 +421,7 @@ normalize_include_root() {
 record() (
   local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots sanitizer install line
   local recorded scratch measured sources source headers patchset status=0 new= text answer configured
-  local root resolved snapshot
+  local root resolved snapshot portable native
   local digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
   # Row S6. `line` below joins the install's flags by the first byte of IFS.
@@ -435,7 +478,18 @@ record() (
   sanitizer=
   [[ $'\n'"$answer"$'\n' != *$'\n'-lasan$'\n'* ]] || sanitizer=address
   install=src/generated/installs/$target-$core${sanitizer:+-asan}
-  [ -f "$install" ] || die "no install record $install; run regenerate.sh against this install first"
+  # On x86-64 a second route stands beside the regeneration: the portable install, whose flags select a shipped
+  # record on every x86-64 host. The headers of a `-march=native` install name the features of the CPU it was
+  # built on, so such an install meets its record on that CPU alone, and the refusal by the header digest names
+  # the portable build for it as well.
+  portable= native=
+  if [[ $target == x86_64-* ]]; then
+    portable="crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 into a new, empty PREFIX"
+    [[ $core != native ]] \
+      || native=". On x86-64 a -march=native install of another CPU than the record's digests otherwise as well: $portable builds the portable install"
+    portable=", or build the portable install, whose record the portable install of every x86-64 host selects: $portable"
+  fi
+  [ -f "$install" ] || die "no install record $install; run regenerate.sh against this install first$portable"
   [ ! -L "$install" ] || die "the install record $install is a link; record rewrites a regular file of this checkout"
   "${TOOL[@]}" scratch || exit
   scratch=$(mktemp -d) || die "making a scratch directory"
@@ -470,8 +524,10 @@ record() (
   # end, so it compares other bytes than the build reads.
   recorded=$("${TOOL[@]}" header-digest "$scratch/read") \
     || die "$install holds no header digest that the crate's build reads, so it stays as it is"
+  # The two digests alone tell a builder nothing of what moved them, so the refusal names where to read it and
+  # both routes on.
   [ "$recorded" = "$headers" ] \
-    || die "$install records headers with digest $recorded, and this install's headers digest $headers; run regenerate.sh against this install, then install.sh record $prefix"
+    || die "$install records headers with digest $recorded, and this install's headers digest $headers; read what DPDK's configuration found on the build host, the \`found\` and \`Has header\` lines of the build's output, against $includedir/rte_build_config.h: a library that the host's discovery finds or misses changes a line of that header. Two routes go on: build again on a host that holds the development files of the record's host, into a new, empty prefix, or run regenerate.sh against this install in a private checkout on a host that regenerate.sh serves, then install.sh record $prefix$native"
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
   measured=$(cat "$scratch/measured" && echo .) || die "reading the measurement of $prefix"
   measured=${measured%.}
@@ -584,9 +640,34 @@ module_absent() {
   [ -n "$told" ]
 }
 
+# Rows H1 to H3. `host_lacks FILE` exits 0 where the build host holds each lookup the records' hosts answer with
+# "found", and where it lacks one it prints what it lacks, parted by `, `, and exits 1. The probes run in one
+# shell that the word `cleared` starts, so each starts under the fixed list of variables, as `configure` does,
+# with the words of CC, CFLAGS and LDFLAGS as that list hands them on, and neither the caller's start-up file nor
+# its IFS reaches one. A probe takes its text from a here-string, which the shell writes ahead of the probe's
+# start. The link probe writes its program to FILE, a name of the build's scratch tree.
+host_lacks() {
+  local probes='
+    out=$1 kind=header lacking=
+    shift
+    for name; do
+      case $name in --libraries) kind=library; continue ;; --packages) kind="pkg-config metadata of"; continue ;; esac
+      case $kind in
+        header) ${CC:-cc} ${CFLAGS:-} -E -x c - <<<"#include <$name>" ;;
+        library) ${CC:-cc} ${CFLAGS:-} ${LDFLAGS:-} -x c -o "$out" - "-l$name" <<<"int main(void) { return 0; }" ;;
+        *) pkg-config --exists "$name" ;;
+      esac > /dev/null 2>&1 || lacking+=", the $kind $name"
+    done
+    [ -n "$lacking" ] || exit 0
+    printf %s "${lacking#, }"
+    exit 1'
+  "${TOOL[@]}" cleared -- bash -c "$probes" bash "$1" "${HOST_HEADERS[@]}" --libraries "${HOST_LIBRARIES[@]}" \
+    --packages "${HOST_PACKAGES[@]}"
+}
+
 build() {
   local spelled=$1 answer resolved of judged prefix part stage spdk dpdk option variable variables=() name here
-  local applied entry new compiler shared held machine program programs version status=0 physical map
+  local applied entry new compiler shared held machine program programs version status=0 physical map lacking
   shift
   # `build` rejects every `--prefix=*` and `--libdir=*` option because it measures and records the installation
   # under PREFIX.
@@ -645,6 +726,14 @@ build() {
   map="-ffile-prefix-map=$tree=$TREE_NAME -fdebug-prefix-map=$tree=$TREE_NAME"
   [ "$physical" = "$tree" ] \
     || map+=" -ffile-prefix-map=$physical=$TREE_NAME -fdebug-prefix-map=$physical=$TREE_NAME"
+  # Rows H1 to H3, ahead of the clone: a host that lacks one of the lookups would build headers no record holds.
+  # The probes' shell exits 1 with the names of what the host lacks, and any other status means that it did not
+  # run, as where the launcher or the shell does not start.
+  lacking=$(host_lacks "$tree/probe") || status=$?
+  [ "$status" -eq 0 ] || [[ $status -eq 1 && -n $lacking ]] \
+    || die "the probes of what the build host holds of DPDK's lookups did not run (exit $status)"
+  [ "$status" -eq 0 ] \
+    || die "the build host lacks $lacking, which the host of each install record holds: DPDK's configuration looks each up and writes what it finds into rte_build_config.h, a header the records' digests cover, so this build would end at its last step on other headers than a record holds; install the development files that hold each, libnuma's and OpenSSL's with its pkg-config metadata among them, and run build again"
   git clone --quiet "${SPDK_URL:-https://github.com/spdk/spdk}" "$tree/spdk"
   git -C "$tree/spdk" checkout --quiet "$SPDK_COMMIT"
   git -C "$tree/spdk" submodule update --quiet --init dpdk isa-l isa-l-crypto

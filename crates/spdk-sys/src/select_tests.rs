@@ -2185,12 +2185,15 @@ const HOST_PROGRAMS: [&str; 4] = ["meson", "ninja", "autoreconf", "nasm"];
 
 /// `host_stubs` stubs the programs whose version `native/install.sh build` reads ahead of its clone, and
 /// a package query `rpm` that names every package installed, so `build` tells the module of its DPDK
-/// build present on a host that holds none.
+/// build present on a host that holds none. Its `pkg-config` knows each package `build` asks for
+/// ahead of its clone, by the query `--exists`, and answers no other query: the host's own may be
+/// a script that asks `rpm` for its platform, which the stub beside it does not name.
 fn host_stubs(stub: &Path) {
     for program in HOST_PROGRAMS {
         executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
     }
     executable(stub, "rpm", "exit 0\n");
+    executable(stub, "pkg-config", "[ \"$1\" = --exists ]\n");
 }
 
 fn pinned(name: &str) -> String {
@@ -5420,7 +5423,9 @@ fn record_checks_the_build_s_source_line_and_the_include_root_before_measuring()
 
 /// `native/install.sh record` names the install record by the host's target, the first `-mcpu` or
 /// `-march` value of the install's flags and `-asan` for an install that links `-lasan`. For a
-/// core with no install record it exits 1 and names the missing record and `regenerate.sh`.
+/// core with no install record it exits 1 and names the missing record and `regenerate.sh`, and
+/// on an x86-64 host, where a stand-in `uname` names the machine, the build of the portable
+/// install behind that; on an AArch64 host the line ends at the regeneration.
 /// A flags answer of no word, which `pkg-config` prints for package files whose `Cflags` name
 /// nothing, passes the reader, and `record` refuses it by its rule that the flags name a core.
 /// `-lasan` is one whole word of libdpdk's libraries: an install that links `-lasan2` is an
@@ -5449,20 +5454,32 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
     .unwrap();
     let installs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated/installs");
     let named = " -I${includedir} -mcpu=kestrike-stub -march=native";
-    for (flags, libs, core) in [
+    let portable = ", or build the portable install, whose record the portable install of every \
+                    x86-64 host selects: crates/spdk-sys/native/install.sh build PREFIX \
+                    --target-arch=x86-64-v2 into a new, empty PREFIX";
+    let rows = [
         (named, "", Some("kestrike-stub")),
         (named, " -lasan", Some("kestrike-stub-asan")),
         (named, " -lasan2", Some("kestrike-stub")),
         ("", "", None),
-    ] {
+    ];
+    let machines = [("aarch64", ""), ("x86_64", portable)];
+    for ((machine, route), (flags, libs, core)) in machines
+        .into_iter()
+        .flat_map(|machine| rows.map(|row| (machine, row)))
+    {
+        let answering = std::format!(
+            "[ \"$*\" != -m ] || {{ echo {machine}; exit; }}\nPATH=${{PATH#*:}} exec uname \"$@\"\n"
+        );
+        executable(&root.join("stub"), "uname", &answering);
         let line = core.map_or_else(
             || "install.sh: the install's flags name no -mcpu or -march core\n".to_string(),
             |core| {
-                let record = std::format!("{}-unknown-linux-gnu-{core}", std::env::consts::ARCH);
+                let record = std::format!("{machine}-unknown-linux-gnu-{core}");
                 assert!(!installs.join(&record).exists(), "{record}");
                 std::format!(
                     "install.sh: no install record src/generated/installs/{record}; run \
-                     regenerate.sh against this install first\n"
+                     regenerate.sh against this install first{route}\n"
                 )
             },
         );
@@ -5487,8 +5504,12 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&refused.stderr);
-        assert_eq!(refused.status.code(), Some(1), "{core:?}: {stderr}");
-        assert!(stderr.contains(&line), "{core:?}: {stderr}");
+        assert_eq!(
+            refused.status.code(),
+            Some(1),
+            "{machine} {core:?}: {stderr}"
+        );
+        assert!(stderr.contains(&line), "{machine} {core:?}: {stderr}");
     }
 }
 
