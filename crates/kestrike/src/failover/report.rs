@@ -351,7 +351,7 @@ pub struct WriterId {
     pub boot: [u8; 16],
 }
 
-/// One decoded report: its writer metadata, the host part and one entry per volume.
+/// One decoded report: its writer metadata, the host part, one entry per volume and the second owners' readings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostReport {
     pub schema: u16,
@@ -361,7 +361,22 @@ pub struct HostReport {
     /// when the wall clock fell below it, so stamps are nondecreasing within a boot.
     pub sealed_at_us: u64,
     pub host: HostState,
+    /// One entry per volume: of a volume of two owners, the reading of the owner of range 0.
     pub entries: Vec<VolumeEntry>,
+    pub second_owners: Vec<SecondOwner>,
+}
+
+/// The reading of a volume's other owner, beside the entry of the owner of range 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SecondOwner {
+    /// The position in [`HostReport::entries`] of the volume's entry.
+    pub entry: u8,
+    /// The count of the volume's ranges.
+    pub ranges: u8,
+    /// The range this owner serves.
+    pub index: u8,
+    /// The owner's reading, whose volume is the one the entry names.
+    pub reading: VolumeEntry,
 }
 
 /// The host part: the build the host runs, its headroom, its heartbeat health bit, its detector census, its
@@ -960,6 +975,8 @@ pub struct VolumeEntry {
     pub store_silent: Option<u32>,
     pub exceeded: Option<Exceeded>,
     pub grown_bytes: Option<u64>,
+    pub unanswered: Option<u32>,
+    pub get_refusals: GetRefusals,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -979,6 +996,16 @@ pub struct PutRefusals {
     pub retired: Option<u32>,
     pub client: Option<u32>,
     pub other: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GetRefusals {
+    pub busy: Option<u32>,
+    pub peer: Option<u32>,
+    pub table: Option<u32>,
+    pub reads: Option<u32>,
+    pub deadline: Option<u32>,
+    pub followers: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1204,6 +1231,17 @@ impl PutRefusals {
         retired: None,
         client: None,
         other: None,
+    };
+}
+
+impl GetRefusals {
+    pub const UNAVAILABLE: Self = Self {
+        busy: None,
+        peer: None,
+        table: None,
+        reads: None,
+        deadline: None,
+        followers: None,
     };
 }
 
@@ -1892,6 +1930,8 @@ impl VolumeEntry {
             store_silent: None,
             exceeded: None,
             grown_bytes: None,
+            unanswered: None,
+            get_refusals: GetRefusals::UNAVAILABLE,
         }
     }
 
@@ -2566,6 +2606,7 @@ fn take_host(
             unstarted_owners: None,
         },
         entries: Vec::new(),
+        second_owners: Vec::new(),
     })
 }
 
