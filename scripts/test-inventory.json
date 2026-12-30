@@ -4670,6 +4670,7 @@
             "host::duties::transfer_tests::drain_crash_tests::a_crash_at_each_step_of_a_transfer_s_drain_with_one_harmed_block_serves_one_membership_or_refuses",
             "host::duties::transfer_tests::drain_crash_tests::control_a_refusing_cell_whose_block_stays_whole_fails_by_the_refusal_it_states",
             "host::duties::transfer_tests::drain_crash_tests::control_a_replay_that_excludes_nothing_serves_the_object_that_the_drain_removed",
+            "host::duties::transfer_tests::drain_crash_tests::control_a_withdrawal_that_reopens_admission_fails_by_the_removal_it_takes",
             "host::duties::transfer_tests::writes_tests::a_payload_run_staged_behind_two_writes_leaves_in_no_turn_behind_the_count_of_a_transfer",
             "host::duties::transfer_tests::writes_tests::a_payload_write_that_fails_under_the_drain_of_a_transfer_resumes_the_tenure_there",
             "host::duties::transfer_tests::writes_tests::a_restart_and_a_roll_withdraw_beside_open_writes_on_the_turn_of_a_quiet_device",

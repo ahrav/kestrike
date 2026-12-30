@@ -33,8 +33,8 @@ use super::super::step_tests::{
     warm_objects,
 };
 use super::{
-    Answer, Answering, TestDuties, Volume, key, own_alone, record_of, restart_of, transfer_request,
-    warm, with_cell,
+    Answer, Answering, Plant, TestDuties, Volume, key, own_alone, record_of, restart_of,
+    transfer_request, warm, with_cell, with_plant,
 };
 use crate::failover::planned::State;
 use crate::failover::records::{NamedCheckpoint, ShardRecord, Suffix};
@@ -319,6 +319,8 @@ struct Log {
     durable: u64,
     last: u64,
     reach: u64,
+    /// The sequence number that the next appended record takes.
+    seq: u64,
 }
 
 /// The turns a tenure may take ahead of its end.
@@ -333,8 +335,20 @@ impl<'w> Outgoing<'w> {
             durable: log.durable(),
             last: log.last_block(),
             reach: log.exit_reach(),
+            seq: log.next_seq(),
         });
         log.map_err(|refusal| format!("premise: the log's reading refused {refusal:?}"))
+    }
+
+    /// Holds a mutation of object `n` whose call returned to one journal record behind the sequence number `before`,
+    /// so the block that the log's reading gives it is the block of its own record.
+    fn appended(&self, n: u8, before: u64) -> Result<(), String> {
+        match self.log()?.seq == before + 1 {
+            true => Ok(()),
+            false => Err(format!(
+                "the returned mutation of object {n} appended no single journal record"
+            )),
+        }
     }
 
     /// The stored record with the suffix of this tenure in it.
@@ -449,6 +463,9 @@ impl<'w> Outgoing<'w> {
         if state == Some(State::FillsStopped) {
             self.remove(owner)?;
         }
+        if matches!(state, Some(State::Sealed | State::Withdrawn)) {
+            self.bars(owner)?;
+        }
         // The storage's clock stands from the drain's removal on, so the block that holds the removal's record comes
         // of no age and stays open until the exit seals it.
         if self.removed.is_none() {
@@ -475,16 +492,20 @@ impl<'w> Outgoing<'w> {
     fn mutate(&mut self, owner: &mut TestOwner<'w>) -> Result<(), String> {
         let mut plan = Plan::of(NEVER, 0);
         plan.fill_to = 4;
+        let before = self.log()?.seq;
         let ledger = (&mut self.held, &mut self.choices);
         (self.mutations).step(owner, self.storage, ledger, self.turns, plan);
         let refused = self.mutations.refusals.keys();
-        if let Some(label) = refused.into_iter().find(|label| !label.contains("History")) {
+        let room =
+            |label: &&String| !matches!(label.as_str(), "fill History" | "invalidate History");
+        if let Some(label) = refused.into_iter().find(room) {
             return Err(format!("premise: the tenure refused a mutation: {label}"));
         }
         if let Some(&(n, lsn)) = self.mutations.placed.get(self.ledger.0.len()) {
             if lsn == u64::MAX {
                 return Err("premise: the log's reading placed no mutation".to_owned());
             }
+            self.appended(n, before)?;
             self.record_state(lsn, self.held.contains_key(&n));
         }
         Ok(())
@@ -562,9 +583,25 @@ impl<'w> Outgoing<'w> {
             }
         }
         self.held.remove(&n);
+        self.appended(n, log.seq)?;
         self.record_state(self.log()?.last, false);
         self.removed = Some(n);
         Ok(())
+    }
+
+    /// Behind the stop of mutations: tries one removal of the lowest object that the tenure holds, on each turn with
+    /// mutations stopped or the authority withdrawn. The owner refuses each, so the objects of the stop of mutations
+    /// are the objects at the withdrawal and at the transfer.
+    fn bars(&self, owner: &mut TestOwner<'w>) -> Result<(), String> {
+        let Some(&n) = self.held.keys().next() else {
+            return Ok(());
+        };
+        match owner.invalidate(&object_key(n), 4, &mut WorkBudget::new(1 << 20)) {
+            Err(_) => Ok(()),
+            Ok(_) => Err(format!(
+                "the owner took a removal of object {n} behind the stop of mutations"
+            )),
+        }
     }
 
     /// What the tenure did, read behind its end.
@@ -583,7 +620,14 @@ impl<'w> Outgoing<'w> {
         let dropped = self.dropped;
         let kind = match self.ran {
             Some(ran) if handed.is_some_and(|named| named.capture == ran) => Kind::UnderWay,
-            None if handed == first.record.checkpoint => Kind::Standing { dropped },
+            None if handed == first.record.checkpoint => match handed {
+                Some(named) if named.session == self.session => Kind::Standing { dropped },
+                _ => {
+                    return Err(format!(
+                        "the exit handed over {handed:?}, which no pass of the tenure published"
+                    ));
+                }
+            },
             None => Kind::Own { dropped },
             Some(ran) => {
                 return Err(format!(
@@ -820,8 +864,8 @@ fn restarted(crash: &Crash, harm: Harm, harmed: Option<u64>) -> Restarted {
 impl Restarted {
     /// Judges the restart against `ending`. Where it serves, its answers equal the objects `expected`, its tenure then
     /// stops with every command returned, and its load installed those objects alone. Where it refuses, the bring-up
-    /// ends held under the verdict of that refusal, and its load names the one block of `harm` at `block` and
-    /// installed nothing. The report and the pool each count what stands installed.
+    /// ends held under the verdict of that refusal, its report counts the damaged suffix or names the unread block,
+    /// and its load installed nothing. The report and the pool each count what stands installed.
     fn ends(
         &self,
         ending: Ending,
@@ -961,6 +1005,11 @@ impl History {
         restarted.leaves_the_other_deposed()?;
         let last = self.ledger.0.last().expect("the drain's removal").lsn;
         let lost = matches!(point, Point::K3 | Point::K4a);
+        let frontier = match point {
+            Point::K1 | Point::K2 | Point::K3 => crash.executed <= last,
+            Point::K4a => crash.executed == last,
+            _ => crash.executed == last + 1,
+        };
         let reads = match harm {
             Harm::Nothing => (None, 0),
             Harm::Unread(_) => (Some(1), 1),
@@ -969,15 +1018,16 @@ impl History {
         let premises = [
             ("the capture holds every command", !restarted.overflow),
             (
-                "the load read a block that failed its read once, and one that failed its check twice",
+                "the restart submitted one read of a block that failed its read and two of any other harmed block",
                 (restarted.reads, restarted.failed) == reads,
             ),
             (
-                "the device executed the block of the drain's removal behind the seal's write alone",
-                (last < crash.executed) == (point >= Point::K4b),
+                "the device executed blocks below the drain's removal alone through K3, each of them at K4a, and its \
+                 block as the last from K4b on",
+                frontier,
             ),
             (
-                "the drain's removal stands in the open block when mutations stop",
+                "the drain's REMOVE ends in the open block at K3",
                 point != Point::K3 || last == crash.head,
             ),
             (
@@ -1116,9 +1166,9 @@ fn a_crash_at_each_step_of_a_transfer_s_drain_with_one_harmed_block_serves_one_m
 }
 
 /// Seeds of four drains: the Publish of the pass under way, an own pass, a checkpoint that stands behind a dropped
-/// pass, and an own pass behind a dropped pass. A checkpoint that stands with no pass dropped runs in the sweep by
-/// hand alone. By a trace by hand, which no line asserts, the last comes where the log's head leaves the exit's reach
-/// above the standing cut between the turn of the drop and the turn behind it.
+/// pass, and an own pass behind a dropped pass. No pinned seed takes a checkpoint that stands with no pass dropped.
+/// By a trace by hand, which no line asserts, the last comes where the log's head leaves the exit's reach above the
+/// standing cut between the turn of the drop and the turn behind it.
 const PINNED_SEEDS: [u64; 4] = [4, 5, 10, 56];
 
 const PINNED: [&str; 4] = [
@@ -1151,6 +1201,25 @@ fn control_a_replay_that_excludes_nothing_serves_the_object_that_the_drain_remov
     assert_eq!(
         run(Some(DeltaReplayPlant::NoExclusion)),
         Err(format!("object {n}: served Some({bytes:?}), held None"))
+    );
+}
+
+/// Control of the stop of mutations: under the driver's plant that reopens admission at the withdrawal, the owner
+/// takes the removal that the tenure tries behind that stop, and the history fails by it.
+#[test]
+fn control_a_withdrawal_that_reopens_admission_fails_by_the_removal_it_takes() {
+    let handed = handed();
+    let n = *(handed.ledger.last().keys().next()).expect("an object at the stop of mutations");
+    let run = |plant: Option<Plant>| {
+        let tenure = || history(5, false).map(|history| history.kind);
+        inline(|| plant.map_or_else(tenure, |plant| with_plant(plant, tenure)))
+    };
+    assert_eq!(run(None), Ok(handed.kind));
+    assert_eq!(
+        run(Some(Plant::MutationsAfterSeal)),
+        Err(format!(
+            "the owner took a removal of object {n} behind the stop of mutations"
+        ))
     );
 }
 
