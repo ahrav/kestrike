@@ -6028,22 +6028,15 @@ type Cleanup = fn(
 /// worktree and its registration go, with no line.
 #[cfg(target_os = "linux")]
 fn held_to_its_device(cleanup: Cleanup) {
-    use crate::measurement_frame::tracked_tree::{environ, git};
+    use crate::measurement_frame::tracked_tree::{commit, environ, git};
     use std::os::unix::fs::MetadataExt;
     let _unsignalled = super::super::cancel::tests::serial();
     let scratch = crate::paths::tests::Scratch::new("pre-push-devices");
     let [top, tree] = ["top", "tree"].map(|name| scratch.0.join(name));
     std::fs::create_dir(&top).expect("the repository's directory is made");
     let place = tree.to_str().expect("a scratch path is UTF-8");
-    let author = [
-        "-c",
-        "user.name=push",
-        "-c",
-        "user.email=push@example.invalid",
-    ];
-    let commit = ["commit", "--quiet", "--allow-empty", "-m", "a tip"];
     git(&top, &["init", "--quiet"]);
-    git(&top, &[&author[..], &commit].concat());
+    commit(&top, "a tip");
     git(&top, &["worktree", "add", "--quiet", "--detach", place]);
     let planted = tree.join("planted");
     std::fs::write(&planted, "a file of a check").expect("the check's file is written");
@@ -6073,8 +6066,8 @@ fn held_to_its_device(cleanup: Cleanup) {
     };
     let mut made = super::Made::at(tree.clone()).expect("the worktree's status");
     let mounted = stays(&format!(
-        "{place} stands on another file system, whose files the removal would take; once that \
-         file system is unmounted"
+        "{place} stands on another file system, whose files the removal would take; once no \
+         other file system is mounted there"
     ));
     let own = std::mem::replace(&mut made.device, device("/proc".as_ref()));
     assert_eq!(ended(&made), (true, true, vec![mounted]));

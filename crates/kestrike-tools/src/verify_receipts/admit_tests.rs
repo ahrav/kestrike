@@ -933,9 +933,10 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
 /// which lists `receipt.json` alone; a workflow that holds the planted step alone has no
 /// upload step of the form the admission reads. The first four rows hold a name that only ends in
 /// the words, behind a `-` or a blank, folded and on the key's line: they refuse a pattern that
-/// takes the words anywhere in a name, or behind a blank, in either form. The last two hold the
+/// takes the words anywhere in a name, or behind a blank, in either form. The next two hold the
 /// words behind another key, and in a comment: they refuse a pattern that asks nothing of what
-/// stands ahead of the key.
+/// stands ahead of the key. The last folds the name behind another mark than `>-`, a form that
+/// the admission does not read.
 #[test]
 fn the_admission_answers_from_the_upload_step_whose_name_opens_with_the_quint_upload_s_words() {
     let scratch = Scratch::new("verify-receipts-admit");
@@ -952,6 +953,7 @@ fn the_admission_answers_from_the_upload_step_whose_name_opens_with_the_quint_up
         "name: backup evidence-quint-",
         "artifact-name: evidence-quint-",
         "# name: evidence-quint-",
+        "name: >\n            evidence-quint-",
     ] {
         let planted = AHEAD_OF_LIST.replace("name: >-\n            evidence-quint-", named);
         assert_ne!(planted, AHEAD_OF_LIST);

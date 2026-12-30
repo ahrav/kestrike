@@ -7,9 +7,11 @@
 //! or absolute path. A `run` names the judged commit, says whether the judged lane run was a
 //! stored one or the command's own from a clean tree, and holds the SHA-256 of the lane receipt
 //! that the judgment read: two receipts with one such digest rest on one saved lane receipt,
-//! or on two that are equal byte for byte. The three stand in `run` and not in the `key`, which
+//! or on two that are equal byte for byte. Two digests are no proof of two lane runs: a saved
+//! receipt that is written again in another form, which the judgment takes as the same receipt,
+//! has another digest. The three stand in `run` and not in the `key`, which
 //! stays equal across two runs of one row at one commit; whoever takes two receipts as two
-//! runs compares the digests. A receipt's place lies outside the checkout, its Git directories and the
+//! runs compares the digests, and takes the lane runs themselves from their evidence. A receipt's place lies outside the checkout, its Git directories and the
 //! lane's evidence, which the run tells by what they are beside the names that lead to them:
 //! no closed directory's resolved name opens the place's, and neither the place, its directory
 //! nor a directory above it up to the root has the device and

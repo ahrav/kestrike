@@ -1515,34 +1515,34 @@ pub(super) fn removals<'a>(
     impl FnOnce() -> io::Result<()>,
 ) {
     let tree = &made.path;
-    let whole = Rc::new(Cell::new(false));
-    let stays = Rc::clone(&whole);
+    let passed = Rc::new(Cell::new(false));
+    let asked = Rc::clone(&passed);
     let first = move || {
         let since = match strayed(&[made]) {
-            Ok(None) => return remove(environ, tree),
-            Ok(Some(Stray::Crossed(entry))) => format!(
-                "{} stands on another file system, whose files the removal would take; once that \
-                 file system is unmounted",
+            None => {
+                asked.set(true);
+                return remove(environ, tree);
+            }
+            Some(Stray::Crossed(entry)) => format!(
+                "{} stands on another file system, whose files the removal would take; once no \
+                 other file system is mounted there",
                 shown(&entry)
             ),
-            Ok(Some(Stray::Moved(_))) => {
-                "another entry stands at its name than the directory that \
+            Some(Stray::Moved(_)) => "another entry stands at its name than the directory that \
                  was made there, and the removal would take what that name leads to; once that \
                  entry is moved away"
-                    .to_owned()
-            }
-            Err(unread) => format!(
+                .to_owned(),
+            Some(Stray::Unread(unread)) => format!(
                 "the device of {} cannot be read: {}; once it can",
                 shown(unread.path()),
                 unread.error()
             ),
         };
-        stays.set(true);
         (true, Some(stays_line(tree, tip, &since)))
     };
-    let second = move || match whole.get() {
-        true => Ok(()),
-        false => fs::remove_dir_all(tree),
+    let second = move || match passed.get() {
+        true => fs::remove_dir_all(tree),
+        false => Ok(()),
     };
     (first, second)
 }

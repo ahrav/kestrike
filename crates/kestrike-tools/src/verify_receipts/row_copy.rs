@@ -44,8 +44,7 @@
 //! effective user id from its file keeps its caller's real user id and stays in reach.
 //! What the removal's question does not see stands at the module of [`strayed`]: the
 //! removal takes the files of a file system that is mounted behind that question, and of a bind
-//! mount of the copy's own one, goes by a name that a process named above moves behind it, and
-//! under a stacking file system it can keep every copy.
+//! mount of the copy's own one, and goes by a name that a process named above moves behind it.
 //!
 //! What a comparison does not show. A mutant's copy is held to the judged commit, but for the
 //! mutant's one line, ahead of the first rerun and behind each rerun: a rerun's child that
@@ -672,11 +671,13 @@ impl<'a> Scratch<'a> {
     }
 }
 
-/// How a copy that a run left behind is cleared, as the words of its refusal.
+/// How a copy that a run left behind is cleared, as the words of its refusal, with the
+/// worktree's path as one word of a POSIX shell.
 fn clearing(scratch: &Path) -> String {
-    let scratch = scratch.display();
+    let tree = Text::from_os(scratch.join("tree").as_os_str());
+    let tree = crate::shell::join([&tree]);
     format!(
-        "clear it with `git worktree remove --force --force {scratch}/tree` and the directory's removal"
+        "clear it with `git worktree remove --force --force {tree}` and the directory's removal"
     )
 }
 
@@ -693,9 +694,9 @@ fn clearing(scratch: &Path) -> String {
 ///
 /// # Errors
 ///
-/// An entry of another device stands in the directory, or another entry at the name of one of
-/// the two directories, which the refusal names with how the
-/// copy is cleared; the refusals of [`strayed`]; and behind the removals, the worktree stays
+/// [`strayed`] names an entry: one of another device in the directory, another one at the name of
+/// one of the two directories, or one whose status cannot be read. The refusal names it with how
+/// the copy is cleared. Or, behind the removals, the worktree stays
 /// listed or the directory stays.
 pub(super) fn removal(
     top: &Path,
@@ -703,15 +704,20 @@ pub(super) fn removal(
     scratch: &Made,
     worktree: &Made,
 ) -> Result<(), Fault> {
-    let stray = strayed(&[scratch, worktree])?.map(|stray| match stray {
+    let stray = strayed(&[scratch, worktree]).map(|stray| match stray {
+        Stray::Unread(unread) => (
+            unread.path().to_owned(),
+            format!("cannot be read: {}", unread.error()),
+            "it can",
+        ),
         Stray::Crossed(entry) => (
             entry,
-            "stands on another file system than the scratch copy, whose removal would take that file system's files",
-            "it is unmounted",
+            "stands on another file system than the scratch copy, whose removal would take that file system's files".to_owned(),
+            "no other file system is mounted there",
         ),
         Stray::Moved(entry) => (
             entry,
-            "is not the directory that the run made there, and the scratch copy's removal would take what that name leads to",
+            "is not the directory that the run made there, and the scratch copy's removal would take what that name leads to".to_owned(),
             "that entry is moved away",
         ),
     });

@@ -5639,12 +5639,12 @@ the name that the inventory lists the test under, which the mutant run
 reads from Cargo's metadata as well: a name that no tested target of the
 package bears, or more than one, is exit 2 ahead of the lane's judgment.
 A run removes its
-scratch copies, but for three kinds, which it leaves whole and names as it
+scratch copies, but for four kinds, which it leaves whole and names as it
 ends at exit 2: one in which a child of the run was not seen to stop,
-one that holds an entry of another file system than the copy's own
-directory, as each entry of a mount below it is, and one at whose name, or
-at whose worktree's, another entry stands than the directory that the run
-made, as where a child moved it and left a link. A run the
+one that holds a directory of another file system than its own, as a mount
+below it is, one at whose name, or at whose worktree's, another entry stands
+than the directory that the run made, as where a child moved it and left a
+link, and one that it cannot read to tell. A run the
 system kills leaves `verify-receipts-row-*` under `TMPDIR` as well.
 `git worktree remove --force --force <directory>/tree` and the directory's
 removal clear each of these copies, once no process writes there, no
@@ -7868,14 +7868,16 @@ the poll and the write can still hold a slice's write until the stream's
 reader drains it.
 A removal that Git refuses prints the same line, the worktree stays
 registered, and the checks' results decide the exit. A worktree that holds
-an entry of another file system than its own directory, as each entry of a
+a directory of another file system than its own, as a
 mount below it is, is not removed: it stays whole and registered, the tool
 prints
-`pre-push: TIP: the worktree PATH stays, since ENTRY stands on another file system, whose files the removal would take; once that file system is unmounted, remove it with git worktree remove --force --force -- PATH`,
+`pre-push: TIP: the worktree PATH stays, since ENTRY stands on another file system, whose files the removal would take; once no other file system is mounted there, remove it with git worktree remove --force --force -- PATH`,
 and the checks' results decide the exit here too. A worktree at whose name
 another entry stands than the directory that the tool made, as where a check
 moved it and left a link, stays in the same way, and the line's reason reads
 `since another entry stands at its name than the directory that was made there, and the removal would take what that name leads to; once that entry is moved away`.
+So does one that the tool cannot read to tell, with the entry and the error in
+that place.
 A check, or `git worktree add` and what it starts, that
 reads the terminal or changes its modes stops by SIGTTIN or SIGTTOU in its
 background group, and the tool waits for it. SIGKILL cannot be caught: a

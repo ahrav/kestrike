@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use super::row_copy::{closing, git_path, mutated, outside, removal, temporary};
 use super::row_receipt::refusal;
 use crate::environ::Environ;
-use crate::measurement_frame::tracked_tree::{environ, git, output};
+use crate::measurement_frame::tracked_tree::{commit, environ, git, output};
 use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch;
 use crate::temp_dir::make_temp_dir;
@@ -89,15 +89,8 @@ fn copied() -> (Temporary, PathBuf, [Made; 2]) {
     }
     let tree = copy.join("tree");
     let place = tree.to_str().expect("the worktree's path is UTF-8");
-    let author = [
-        "-c",
-        "user.name=row",
-        "-c",
-        "user.email=row@example.invalid",
-    ];
-    let commit = ["commit", "--quiet", "--allow-empty", "-m", "a commit"];
     git(&top, &["init", "--quiet"]);
-    git(&top, &[&author[..], &commit].concat());
+    commit(&top, "a commit");
     git(&top, &["worktree", "add", "--quiet", "--detach", place]);
     for directory in [&tree, &copy] {
         fs::write(directory.join("planted"), "a file of a child").expect("a child's file");

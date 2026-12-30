@@ -16,9 +16,7 @@
 //!
 //! Limits: a process that still runs then, one that left its group or one of a check's own group,
 //! can mount a file system or move a name between the question and the removals, which is not
-//! seen. A bind mount of the tree's own file system has the tree's device and passes. A stacking
-//! file system can give a file another device than the directory that holds it, and names an
-//! entry of every tree on it. A directory that was moved with nothing left at its name is gone
+//! seen. A bind mount of the tree's own file system has the tree's device and passes. A directory that was moved with nothing left at its name is gone
 //! by that name: it is no fault, and stays where it was moved. The directory that Git keeps for
 //! a worktree in the repository's own, which its removal takes as well, is not read.
 
@@ -53,28 +51,31 @@ impl Made {
     }
 }
 
-/// Why a removal would take what its caller did not make, with the entry that shows it.
+/// Why a removal is not to run, with the entry that shows it.
 pub(crate) enum Stray {
-    /// The entry stands on another device than the directory did at its making.
+    /// The directory stands on another device than the caller's did at its making.
     Crossed(PathBuf),
     /// Another entry than the directory that was made stands at its name, a link among them.
     Moved(PathBuf),
+    /// The entry's status, or the directory's listing, cannot be read, so the question has no
+    /// answer.
+    Unread(PathError),
 }
 
 /// `strayed` asks the question for `made`, the directory that a removal takes and behind it each
-/// one in it that the removal names to Git: the first entry of another device at or below the
-/// first, by [`crossed`], and else the first of them that [`moved`] names.
-///
-/// # Errors
-///
-/// The refusals of [`crossed`] and of [`moved`].
-pub(crate) fn strayed(made: &[&Made]) -> Result<Option<Stray>, PathError> {
-    if let Some(directory) = made.first()
-        && let Some(entry) = crossed(&directory.path, directory.device)?
-    {
-        return Ok(Some(Stray::Crossed(entry)));
-    }
-    Ok(moved(made)?.map(|path| Stray::Moved(path.to_owned())))
+/// one in it that the removal names to Git: the first directory of another device at or below the
+/// first, by [`crossed`], and else the first of them that [`moved`] names. `None` lets the
+/// removal run.
+pub(crate) fn strayed(made: &[&Made]) -> Option<Stray> {
+    let asked = || {
+        if let Some(directory) = made.first()
+            && let Some(entry) = crossed(&directory.path, directory.device)?
+        {
+            return Ok(Some(Stray::Crossed(entry)));
+        }
+        Ok(moved(made)?.map(|path| Stray::Moved(path.to_owned())))
+    };
+    asked().unwrap_or_else(|unread| Some(Stray::Unread(unread)))
 }
 
 /// `moved` is the path of the first of `made` at which another entry stands than the directory
@@ -95,9 +96,11 @@ pub(crate) fn moved<'a>(made: &[&'a Made]) -> Result<Option<&'a Path>, PathError
     Ok(None)
 }
 
-/// `crossed` is the first entry at or below `directory` that stands on another device than
+/// `crossed` is the first directory at or below `directory` that stands on another device than
 /// `device`, and `None` where none does. The entries of a directory are read ahead of a step
-/// into any of them, no link is followed, and no directory of another device is listed. An
+/// into any of them, no link is followed, and no directory of another device is listed. An entry
+/// that is no directory is passed over: no removal goes below it, and the system refuses to
+/// unlink a file on which another one is mounted. An
 /// entry that is gone, or one below `directory` that this process may not read or list, is
 /// passed over: a removal by
 /// this process lists a directory ahead of what it removes in it, so it reaches nothing below
@@ -123,12 +126,13 @@ fn crossed(directory: &Path, device: u64) -> Result<Option<PathBuf>, PathError> 
                 Err(error) if unreached(&error) => continue,
                 found => found.map_err(|error| PathError::new(&entry, error))?,
             };
+            if !found.is_dir() {
+                continue;
+            }
             if found.dev() != device {
                 return Ok(Some(entry));
             }
-            if found.is_dir() {
-                pending.push(entry);
-            }
+            pending.push(entry);
         }
         let Some(next) = pending.pop() else {
             return Ok(None);
