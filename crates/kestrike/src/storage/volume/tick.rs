@@ -35,6 +35,8 @@ use super::super::kept::{Kept, kept_len};
 use super::super::os::Platform;
 use super::super::prefetch::{LINE, hint_read};
 use super::super::record::{Crc32c, HeaderMismatch, ValidRecordConfig, check_header, feed_header};
+#[cfg(test)]
+use super::super::record::{ExpectedHeader, RecordIdentity, claim_header};
 use super::attach::{Owner, TickReport, Volume, VolumeReport};
 use super::hit_checks::{HitChecks, Lent, Settled};
 use super::read::{
@@ -1236,6 +1238,33 @@ enum Verdict {
     Mismatch { index: u32 },
 }
 
+/// A planted defect of the identity check: an extent index and an assignment from a stored record's identity to the
+/// expected one. [`verify`] runs the assignment ahead of `check_header` where the extent's index is at least the
+/// planted one and `claim_header` succeeds.
+#[cfg(test)]
+pub(crate) type Unread = (u32, fn(&mut RecordIdentity, &RecordIdentity));
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static UNREAD: std::cell::Cell<Option<Unread>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn unread(
+    mut expected: ExpectedHeader,
+    config: &ValidRecordConfig,
+    crc: Crc32c,
+    bytes: &[u8],
+) -> ExpectedHeader {
+    if let Some((from, assign)) = UNREAD.get()
+        && expected.position.index >= from
+        && let Ok(claimed) = claim_header(crc, config, bytes)
+    {
+        assign(&mut expected.identity, &claimed.identity);
+    }
+    expected
+}
+
 /// What [`verify`] leaves its caller to do.
 enum Checked {
     Passed,
@@ -1328,10 +1357,14 @@ fn verify<'a>(
                 let Some(computed) = fold(&mut *folds, span, None) else {
                     break 'verdict Verdict::Suspended;
                 };
+                #[cfg(test)]
+                let (expected, named) = (&unread(*expected, config, crc, bytes), &mut *expected);
                 let header = match check_header(crc, bytes, &claimed, expected, computed) {
                     Ok(header) => header,
                     Err(mismatch) => break 'verdict Verdict::Header(mismatch),
                 };
+                #[cfg(test)]
+                let expected = named;
                 expected.lengths = Some((claimed.metadata_len(), claimed.body_len()));
                 debug_assert!(claimed.chunk_count() as usize <= tables.crcs.len());
                 for (slot, index) in tables.crcs.iter_mut().zip(0..claimed.chunk_count()) {

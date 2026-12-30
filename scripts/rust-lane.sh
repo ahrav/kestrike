@@ -1934,8 +1934,8 @@ tsan() {
   pins
   target_dir tsan
   mkdir -p "$run_reports" "$control_reports"
-  export TSAN_OPTIONS="halt_on_error=0 allocator_may_return_null=1 log_path=$run_reports/report"
-  local control_options="halt_on_error=1 allocator_may_return_null=1 log_path=$control_reports/report"
+  export TSAN_OPTIONS="halt_on_error=0 allocator_may_return_null=1 report_thread_leaks=0 log_path=$run_reports/report"
+  local control_options="halt_on_error=1 allocator_may_return_null=1 report_thread_leaks=0 log_path=$control_reports/report"
   printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS; TSAN_OPTIONS=$TSAN_OPTIONS" \
     "- llvm-symbolizer $symbolizer; $(printf '%s' "$version" | tr -s '[:space:]' ' ' | sed 's/ $//')" > "$EVIDENCE/pins.txt"
   local sanitized=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$TSAN_TARGET" -p kestrike)

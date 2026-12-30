@@ -246,6 +246,9 @@ pub(super) struct Script {
     pub(super) medium: bool,
     /// The modeled medium's written sectors, by LBA, each one sector long; a sector it lacks reads as zeros.
     pub(super) media: BTreeMap<u64, Vec<u8>>,
+    /// The sectors that writes replaced in `media`, oldest first: the write's position in `submits`, the LBA, and the
+    /// bytes `media` held there before the write. `None` marks an LBA that was absent from `media`.
+    replaced: Vec<(usize, u64, Option<Vec<u8>>)>,
     pub(super) gathered: Vec<Vec<u8>>,
     /// The sector size of the namespace facts the last attach read.
     attached_sector: Option<usize>,
@@ -731,6 +734,31 @@ fn submit(
     answered(rc, Answer::Rc(rc))
 }
 
+fn land(script: &mut Script, lba: u64, bytes: Vec<u8>) {
+    let replaced = script.media.insert(lba, bytes);
+    let submission = script.submits.len();
+    script.replaced.push((submission, lba, replaced));
+}
+
+pub(super) fn cut_power(lands: impl Fn(u64) -> bool) -> Vec<(u64, u32)> {
+    SCRIPT.with_borrow_mut(|script| {
+        let waiting = script.queued.clone();
+        for (submission, lba, held) in std::mem::take(&mut script.replaced).into_iter().rev() {
+            if !waiting.contains(&submission) || lands(lba) {
+                continue;
+            }
+            match held {
+                Some(bytes) => script.media.insert(lba, bytes),
+                None => script.media.remove(&lba),
+            };
+        }
+        (waiting.iter().map(|&at| &script.submits[at]))
+            .filter(|sent| sent.write)
+            .map(|sent| (sent.lba, sent.count))
+            .collect()
+    })
+}
+
 /// The raw NVMe status word with generic status type, aborted by request, and do-not-retry set.
 pub(super) const ABORTED_BY_REQUEST: u16 = 0x8000 | (0x0007 << 1);
 
@@ -1146,7 +1174,7 @@ unsafe impl Native for Scripted {
                             sector,
                         )
                     };
-                    script.media.insert(lba + at, bytes);
+                    land(script, lba + at, bytes);
                 }
             }
         });
@@ -1192,7 +1220,7 @@ unsafe impl Native for Scripted {
         if let Some(sector) = sector {
             SCRIPT.with_borrow_mut(|script| {
                 for (at, bytes) in bytes.chunks(sector).enumerate() {
-                    script.media.insert(lba + at as u64, bytes.to_vec());
+                    land(script, lba + at as u64, bytes.to_vec());
                 }
             });
         }

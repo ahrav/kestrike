@@ -2389,8 +2389,9 @@ when the step's test selection or the nightly pin changes.
   case-seconds at eight workers, in a run of the family's 541 TLC cases
   four at a time that took 19,521, on a 32-vCPU Graviton4
   (Neoverse V2) host under those builds, beside builds and tests, and with
-  which the restart schedule's six searches stand at 9,827,428 distinct
-  states,
+  which the restart schedule's six searches stood at 9,827,428 distinct
+  states, where the step of a further ask of a throttled bump leaves them at
+  9,841,869,
   the two tenure cases that read the takeover fence from the attach entries,
   which took 389 case-seconds one case at a time at eight workers on that
   host under those builds, beside a build: 383 in the search and 6 in its
@@ -2954,8 +2955,12 @@ the cases that ThreadSanitizer's runtime ended, failed or reported on, under
   cases prints `not run` and starts no such thread, so its three cases of
   `cell::commands_tests` and one of `cell::channel_tests` read nothing
   there; the cases that run such a thread alone in a child keep it.
-- At a process's exit the runtime reports each thread that has ended and
-  is neither joined nor detached, as a thread leak, and exits 66. A
+- At a process's exit the runtime can report each thread that has ended and
+  is neither joined nor detached, as a thread leak, and exit 66. The run and
+  the control set `report_thread_leaks=0`, since a contained hosted client
+  gives up its polling thread's handle on purpose, `unjoined` of
+  `crates/kestrike/src/native/hosted/runtime.rs`; the option leaves every
+  report of a race. A
   one-case child started through `crate::exact_child::run` waits up to two
   seconds at the end of its case for the soak's output threads and joins
   the finished ones.
@@ -5330,7 +5335,10 @@ install: `bash scripts/rust-lane.sh toolchains` where the host lacks a
 pinned toolchain, `bash scripts/rust-lane.sh workspace` with
 `CARGO_BUILD_JOBS=2`, `bash scripts/rust-lane.sh summary workspace`, and
 `bash scripts/tool.sh verify-receipts credit --job workspace --evidence <that directory>`,
-which saves the receipt there. Make no edit,
+which saves the receipt there. The install stands under a prefix that no
+other program of the host writes to: the build watches that prefix whole, so
+a file rewritten there makes the lane's test listing compile again and pass
+its deadline. Make no edit,
 commit or checkout between the lane's start and the `credit` step. Each
 `workspace` row of a ledger is then judged with `EVIDENCE` naming that
 directory, so those rows cost one lane run.
