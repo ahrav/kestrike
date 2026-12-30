@@ -84,16 +84,19 @@ fn handed_back(doubled: Doubled, cause: Option<&'static str>) -> Left {
     let mut rig = roomy(&arena);
     let attached = Rc::new(RefCell::new(None::<SimControl>));
     let (drivers, behind) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
-    let (watched, counted, stood) = (
+    let stopped = Rc::new(RefCell::new(None::<SimControl>));
+    let (watched, counted, stood, last) = (
         Rc::clone(&attached),
         Rc::clone(&drivers),
         Rc::clone(&behind),
+        Rc::clone(&stopped),
     );
     rig.watch = Some(Box::new(move |control| {
         counted.set(counted.get() + u32::from(control.is_some()));
         if let (None, Some(ended)) = (control, watched.replace(control.cloned())) {
             stood.set(ended.scripted_unwind().0.is_none());
-            ended.drop_pending();
+            assert!(ended.pending() > 0, "the writes with no terminal");
+            last.replace(Some(ended));
         }
     }));
     let (barrier, _free) = Barrier::ahead_of(|_| false);
@@ -141,6 +144,7 @@ fn handed_back(doubled: Doubled, cause: Option<&'static str>) -> Left {
                 dir: dir.to_path_buf(),
                 base: base.clone(),
                 form: Form::Own,
+                former: true,
                 ordinal: 1,
                 ends: shape.bytes,
                 clock: reading,
@@ -158,6 +162,8 @@ fn handed_back(doubled: Doubled, cause: Option<&'static str>) -> Left {
     });
     unhooked();
     AT_READING.take();
+    let queued = stopped.borrow().as_ref().map(SimControl::pending);
+    assert_eq!(queued, Some(0), "a stopped driver's queue runs nothing");
     Left {
         tenured: tenured.expect("the unwind ends in the tenure's cause"),
         told,
@@ -212,7 +218,7 @@ fn a_pick_that_unwinds_at_the_hand_back_hands_the_rig_its_driver_and_ends_the_te
                     "{:?}",
                     left.told
                 );
-                let beside = "cell: takeover-pick: the tenure ended with \"another cause\", and its driver unwound in a pick or a submit of the hand-back\n";
+                let beside = "cell: takeover-pick: the tenure ended with \"another cause\", and its driver unwound in a call of the hand-back\n";
                 assert_eq!(
                     left.told.contains(beside),
                     cause.is_some(),

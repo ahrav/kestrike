@@ -353,10 +353,14 @@ impl<'a> CellRig<'a> for Sim<'a> {
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
         self.watched(None);
         drop(disk);
-        self.control = None;
+        let control = self.control.take();
         self.stops += 1;
         if self.stop_refuses || self.stop_refused_at == Some(self.stops) {
             return Err(Cut::new("stop-driver"));
+        }
+        // The answer proves the stop, so no copy of the control may still run a command of this driver's queue.
+        if let Some(control) = control {
+            control.drop_pending();
         }
         Ok(())
     }
