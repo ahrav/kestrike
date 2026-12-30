@@ -4850,7 +4850,11 @@ text of each `measure-` tool names the tool before it and the tool behind it on 
 | 11 | `measure-pair` | a workload file and the samples file of the measuring driver or of the hit gate | the `MEASURE` lines of a judged pair; `--record` writes its record |
 
 Steps 1 to 4, 6 and 7 give a judged run of one cell, step 5 the figure of a host over several such
-runs, step 8 the raw measure of a cell, and steps 9 to 11 a judged pair. [The raw measure tools](#the-raw-measure-tools) states how to read a `MEASURE` line.
+runs, step 8 the raw measure of a cell, and steps 9 to 11 a judged pair. On a measured run of a pair the
+samples file that `measure-pair` reads is written by the cache crate's program `kestrike-end-to-end`
+(`crates/kestrike/benches/end_to_end/`, which one bin table of `crates/kestrike/Cargo.toml` names), which
+runs the measuring driver over a hosted client; it is no tool of the launcher, so the table holds no row
+for it. [The raw measure tools](#the-raw-measure-tools) states how to read a `MEASURE` line.
 
 `measure-raw-pair` refuses, for `plan` and for `lines`, a workload file whose `sizes.volume_gib` is
 above 95 or whose `rates.requests_per_second` is above 13,900: it prints the member, its value and
