@@ -2026,7 +2026,11 @@ fn stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at
 /// would print a restart; so does one that the record shows with no end and a child started behind it, at
 /// the first look, since no line of the record can end that child any more and a word that waited for its
 /// end would wait for good; and so do a kill file that holds no note and a state directory with no
-/// record.
+/// record. A child behind the killed one whose `start` line names another volume, as a supervisor leaves
+/// it that ran over the same state directory under a configuration of another volume, is no successor and
+/// gives no time, whatever it reached: the word waits on over it and prints the next child of the note's
+/// volume with that child's own first status, where a word that took the first later child that served
+/// would print the other volume's child and its times under the note's volume.
 #[test]
 fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_child_without_one() {
     let (files, state, config) = lab_host("exercise-restart", None);
@@ -2157,6 +2161,26 @@ fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_c
         (unseen.status, unseen.out.as_str(), unseen.err.as_str()),
         (Some(0), printed, "")
     );
+    let foreign = concat!(
+        "end volume=vol-0a incarnation=7 at_us=200 signal=9 label=none\n",
+        "start volume=vol-0b incarnation=1 at_us=1300 pid=43 started=12 command=owner run\n",
+        "status volume=vol-0b incarnation=1 at_us=1310 phase=Serving\n",
+    );
+    std::fs::write(&record, format!("{killed}{foreign}")).expect("the record");
+    let own = run(&[concat!(
+        "start volume=vol-0a incarnation=8 at_us=2500 pid=44 started=15 command=owner run\n",
+        "status volume=vol-0a incarnation=8 at_us=2510 phase=Starting\n",
+        "status volume=vol-0a incarnation=8 at_us=2600 phase=Serving\n",
+    )]);
+    let printed = concat!(
+        "supervised-restart volume=vol-0a killed=7 successor=8 signal_sent_us=180..185 ",
+        "end_seen_us=200 started_us=2500 serving_us=2600 last_status_us=150 first_status_us=2510\n",
+    );
+    assert_eq!(
+        (own.status, own.out.as_str(), own.err.as_str()),
+        (Some(0), printed, "")
+    );
+    assert_eq!((own.ran.len(), own.waits), (0, 1));
     let behind =
         "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=12 command=owner run\n";
     std::fs::write(&record, format!("{killed}{behind}")).expect("the record");

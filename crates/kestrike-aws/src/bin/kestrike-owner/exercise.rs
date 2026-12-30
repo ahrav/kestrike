@@ -129,12 +129,18 @@
 //!   reading of 0 can stand ahead of a second one that was read. The record holds a `status` line for a child's first status and for each
 //!   change of its phase or of its withdrawal label, and none for a status of a period, so
 //!   `last_status_us` is the time of the killed child's last such change and no time of its last status
-//!   period. `successor`, `started_us` and `serving_us` are of the first child behind the killed one that
-//!   reached `Serving`, whether or not that child still runs; `first_status_us` is the first `status`
-//!   line, behind the killed child's end, of a child whose `start` line the record holds as a child's,
+//!   period. `successor`, `started_us` and `serving_us` are of the first child of the note's volume behind
+//!   the killed one that
+//!   reached `Serving`, whether or not that child still runs or has parked with its custody line since;
+//!   `first_status_us` is the first `status`
+//!   line, behind the killed child's end, of a child of that volume whose `start` line the record holds as
+//!   a child's,
 //!   whichever such child wrote it. Where a child ended short ahead of the successor, it is that child's
 //!   where that child wrote a `status` line, which a short child need not have done, and the successor's
-//!   own where none did. The times of a restart's line compare within one boot: the record
+//!   own where none did. A child behind the killed one whose `start` line names another volume, as a
+//!   supervisor leaves it that ran over the same state directory under a configuration of another volume,
+//!   is no successor and gives no time, so every child that the line reads is of the volume it states.
+//!   The times of a restart's line compare within one boot: the record
 //!   holds no mark of its boot, so a boot between the kill and the report voids the line.
 //!
 //! The statuses stand in one table ([`STATUSES`]), which the usage text prints.
@@ -241,12 +247,15 @@ it. It reads the kill file once, at its start, so it is run behind the kill's re
 prints `supervised-restart volume=V killed=N successor=M signal_sent_us=A..B \
 end_seen_us=T started_us=T serving_us=T last_status_us=T first_status_us=T`: A and B are the kill's two \
 readings; end_seen_us is the time of the killed child's end line; successor, started_us and serving_us \
-are of the first child behind it that reached the phase Serving, whether or not that child still runs; \
+are of the first child of the note's volume behind it that reached the phase Serving, whether or not \
+that child still runs or has parked since; \
 last_status_us is the time of the killed \
 child's last status line, its last change of phase or of withdrawal label and no time of its last status \
 period, or `none` for a child killed ahead of its first status; first_status_us is the time of the first \
-status line, behind the killed child's end, of a child whose start line the record holds, whichever \
-such child wrote it: a child that ended short ahead of the successor need not have written one. It \
+status line, behind the killed child's end, of a child of that volume whose start line the record holds, \
+whichever \
+such child wrote it: a child that ended short ahead of the successor need not have written one. A child \
+of another volume behind the killed one is passed over: it is no successor and gives no time. It \
 ends at status 1 where the \
 record shows the killed child's end otherwise than by signal 9, or no end of it and a child started \
 behind it. Where no kill file names a child of \
@@ -412,7 +421,9 @@ fn serving<'r>(
 
 /// What `runs`, the children of a record, show of the restart behind the kill that `note` holds, as the
 /// report of `supervised-restart` behind its first word (TIMES-OF-THE-RECORD); `None` where they do not
-/// show it yet. A note that names no child of the record is an earlier cycle's, whose record a reset
+/// show it yet. The successor and the first status are of children of the note's volume: a child behind
+/// the noted one whose `start` line names another volume is passed over for both. A note that names no
+/// child of the record is an earlier cycle's, whose record a reset
 /// emptied, and with it or with no note the report is the child that serves, as [`serving`] reads it.
 ///
 /// # Errors
@@ -448,8 +459,10 @@ fn restart(
             "the record shows the end of incarnation {killed} as {waited}, and no end by signal 9"
         )));
     }
-    let (successor, serving_us) = later.iter().find_map(|run| Some((run, run.serving_us?)))?;
-    let first_us = later.iter().find_map(|run| run.first_status_us)?;
+    // A child of another volume is no successor of the noted one and gives the line no time.
+    let own = || later.iter().filter(|run| run.start.volume == note.volume);
+    let (successor, serving_us) = own().find_map(|run| Some((run, run.serving_us?)))?;
+    let first_us = own().find_map(|run| run.first_status_us)?;
     let last_us = ended.last_status_us;
     let last_us = last_us.map_or_else(|| "none".to_owned(), |at_us| at_us.to_string());
     let (next, started_us) = (successor.start.incarnation.get(), successor.start.at_us);
