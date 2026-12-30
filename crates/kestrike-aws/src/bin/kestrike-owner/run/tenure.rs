@@ -128,6 +128,7 @@ use kestrike::native::{Burst, Dataplane, EnaPort, Handoff, Port, Returned};
 use kestrike::net::{Keys, Owner, OwnerConfig};
 use kestrike::storage::device::connect::ConnectError;
 use kestrike::storage::device::{Exclusion, exclusion};
+use kestrike::storage::portable::Absent;
 use kestrike::storage::store::{Client, Store, WatermarkLog};
 use kestrike::storage::{
     BootClock, CpuSet, DeviceNotes, LinuxPlatform, ServingClock, SpdkAttachError, SpdkDisk, Storage,
@@ -135,7 +136,7 @@ use kestrike::storage::{
 
 use super::clock::Clocks;
 use super::hold::Unproven;
-use super::lines::{Under, kept_panic, offered, said, tell};
+use super::lines::{Counted, Under, kept_panic, offered, said, tell};
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
@@ -653,6 +654,7 @@ where
     let mut told = None::<NamedVersion>;
     let mut noted = DeviceNotes::default();
     let mut shaped = false;
+    let mut counted = None::<Counted>;
     let grant = plan.grant();
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
@@ -735,6 +737,15 @@ where
                     shaped = offered(out, under);
                 }
                 tell(out, &mut told, duties.named_version(owner));
+                let volume = owner.volume_report();
+                let absent = volume.clock.absent;
+                counted.get_or_insert_default().take(Counted {
+                    views: duties.views(),
+                    view_age_us: owner.authority_report().freshness_age_us,
+                    following_reads: volume.following_sent,
+                    kept_reads: volume.reads_kept,
+                    undated_fills: absent.total() - absent.of(Absent::LiveDeadlinePassed),
+                });
                 let notes = owner.device_notes();
                 if notes != noted {
                     for line in notes.since(&noted) {
@@ -798,6 +809,9 @@ where
             |bound_us: u64| park(&parking, stop, &parked, bound_us, std::thread::sleep),
         )
     });
+    if let Some(counted) = counted {
+        said(err, counted);
+    }
     let (install, late) = (install.take(), late.take());
     // The relay has returned: each status the cell still holds and, behind them, the final status the
     // incarnation returned unpublished are the run's last frames (STATUSES-RELAYED).

@@ -1072,6 +1072,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .map(|record| record.cut)
     }
 
+    /// The views of the shard and volume records that these duties submitted, the outstanding one included.
+    pub const fn views(&self) -> u64 {
+        self.views
+    }
+
     /// The checkpoint that the duties' last read of the shard record names, with its slot's version.
     pub fn named_version<'a, D: Disk, T: Datagrams<'a>>(
         &self,
