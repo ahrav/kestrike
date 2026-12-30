@@ -3766,8 +3766,27 @@ fn a_volume_with_one_owner_starts_by_the_requests_the_commands_and_the_record_by
         )
     );
     let store = store.0.borrow();
-    let forms: Vec<_> = (store.versions(&shard_key).iter())
-        .map(|item| (item.value.len(), item.value[4..6].to_vec()))
-        .collect();
-    assert_eq!(forms, vec![(259, vec![0, 2]); 6]);
+    let volume_key = Key::Volume(fresh_tests::volume_record().volume);
+    let sums = |key: &Key| -> Vec<_> {
+        let sum = |bytes: &[u8]| {
+            (
+                bytes.len(),
+                crate::storage::record::fuzz_tests::crc32c(bytes),
+            )
+        };
+        (store.versions(key).iter())
+            .map(|item| sum(&item.value))
+            .collect()
+    };
+    let shard_sums = [
+        2_483_950_803,
+        1_913_264_521,
+        1_913_264_521,
+        1_913_264_521,
+        1_575_647_382,
+        1_575_647_382,
+    ];
+    assert_eq!(sums(&shard_key), shard_sums.map(|sum| (259, sum)));
+    let volume_sums = [(108, 1_462_013_003), (144, 4_014_659_768)];
+    assert_eq!(sums(&volume_key), volume_sums);
 }
