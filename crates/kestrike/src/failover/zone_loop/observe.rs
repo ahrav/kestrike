@@ -300,6 +300,7 @@ pub struct ZoneView {
     /// a delisted shard of the call did not read. The call reads only the directory's
     /// shards, so the active volume of a shard the directory omits counts here while it reads impaired or lost.
     pub unnamed: Option<u32>,
+    pub unjudged: u32,
     pub proved: BTreeMap<Shard, Decision>,
     pub disks: DiskRecords,
     pub dropped: BTreeSet<VolumeId>,
@@ -973,7 +974,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let viewed =
             (census.as_ref()).is_ok_and(|census| shards.iter().all(|shard| !shard.unread(census)));
         let countable = store && volumes.is_ok();
-        let (looked_up, unnamed) =
+        let (looked_up, unnamed, unjudged) =
             self.judge(&mut shards, (viewed, countable), tick, !advanced, sources);
         let unnamed = unnamed.filter(|_| store && volumes.is_ok());
         let counted = unnamed.is_some() || volumes.is_err();
@@ -994,6 +995,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             census,
             shards,
             unnamed,
+            unjudged,
             proved: BTreeMap::new(),
             disks: DiskRecords::new(),
             dropped: BTreeSet::new(),
@@ -1408,7 +1410,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: u64,
         repeat: bool,
         sources: &mut impl VolumeSource,
-    ) -> (bool, Option<u32>) {
+    ) -> (bool, Option<u32>, u32) {
         let mut runs: BTreeMap<Shard, ViewRun> = (shards.iter())
             .filter(|shard| !matches!(shard.records, Ok(Some(_))))
             .map(|shard| (shard.shard, ViewRun::unjudged(tick)))
@@ -1456,6 +1458,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             })
             .collect();
         let judged = self.volumes.judge_each(&subjects, &lookup.named, tick);
+        let actives: BTreeSet<VolumeId> = subjects.iter().map(|(active, _)| *active).collect();
+        let unjudged = (self.volumes.unjudged(&lookup.named, tick))
+            .filter(|volume| !actives.contains(volume))
+            .count();
+        let unjudged = u32::try_from(unjudged).unwrap_or(u32::MAX);
         let run_length = loss_run(self.bounds.config().loss_ticks);
         for (records, judged) in read.iter_mut().zip(judged) {
             let record = &records.record;
@@ -1473,7 +1480,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
         }
         self.runs = runs;
-        (answered, unnamed)
+        (answered, unnamed, unjudged)
     }
 
     /// Counts [`ZoneView::unnamed`] when the caller skips [`Self::look_up`]. It skips record reads for

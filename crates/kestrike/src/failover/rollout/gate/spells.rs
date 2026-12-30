@@ -1,9 +1,12 @@
 //! Each [`Spell`] measures how long one side of a listed pair reads short.
 //!
 //! - HEARD-TIME: a spell counts the time between consecutive ticks that hear the side's host. A tick with a stale
-//!   report of that host pauses the count and keeps the spell.
+//!   report of that host pauses the count and keeps the spell. A tick whose store reads are incomplete
+//!   ([`super::Inputs::store`]) and whose view holds no record of the spell's shard does the same.
 //! - ONE-HOST: a spell belongs to one host and one generation of the shard's record. A tick that reads the side
 //!   whole ends it.
+//! - CARRIED: a gate that takes another's record goes on with its spells. Each keeps the time it ran and pauses
+//!   until the successor hears its host, and its start moves onto the successor's clock.
 
 use std::collections::BTreeMap;
 
@@ -34,6 +37,18 @@ impl Spells {
         self.standbys = heard(&self.standbys, observation, |record, standby| {
             (standby, standby_waiting(record, observation).err())
         });
+    }
+
+    /// Carries every spell across to a successor's clock (CARRIED). A start that `moved` cannot place ends its spell.
+    pub(super) fn carry(&mut self, moved: &impl Fn(u64) -> Option<u64>) {
+        self.unheard();
+        for spells in [&mut self.owners, &mut self.standbys] {
+            spells.retain(|_, spell| {
+                let began_us = moved(spell.began_us);
+                spell.began_us = began_us.unwrap_or(spell.began_us);
+                began_us.is_some()
+            });
+        }
     }
 
     /// Pauses every spell.
@@ -104,5 +119,20 @@ fn heard(
         };
         Some((record.shard, spell))
     };
-    observation.records().filter_map(next).collect()
+    let unread = |shard: &Shard| {
+        !observation.inputs.store
+            && (observation.shard(*shard)).is_none_or(|fact| fact.record.is_none())
+    };
+    let paused = (before.iter())
+        .filter(|(shard, _)| unread(shard))
+        .map(|(shard, held)| {
+            let spell = Spell {
+                heard_us: None,
+                ..*held
+            };
+            (*shard, spell)
+        });
+    (observation.records().filter_map(next))
+        .chain(paused)
+        .collect()
 }

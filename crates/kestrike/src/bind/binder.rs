@@ -1385,7 +1385,8 @@ impl<K: Kernel> Binder<K> {
     fn unmarked(&self, lock: &OwnerLock) -> Result<(), BindError> {
         let boot = self.host.shown_instance_and_boot().map(|(_, boot)| boot);
         lock.unmarked_boot(boot.as_deref())
-            .map_err(BindError::Marked)
+            .map_err(BindError::Marked)?;
+        owners_root::unmarked(lock, boot.as_deref())
     }
 
     fn state(&self, bdf: &str) -> DeviceState {

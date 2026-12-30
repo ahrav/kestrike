@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::rows::START_FORM;
 use super::scan::{self, Start};
 use super::{CELL, cell, library, walk};
+use crate::row_support::on_threads;
 
 /// A row holds a source's path relative to the library's sources, a token, the count of
 /// uncredited starts of that token in the source, and the reason for them.
@@ -247,31 +247,12 @@ fn surveyed(directory: &Path) -> Result<(Vec<String>, Found), String> {
         Ok(())
     })?;
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    let next = AtomicUsize::new(0);
-    let scanned = || {
-        let mut read = Vec::new();
-        loop {
-            let at = next.fetch_add(1, Ordering::Relaxed);
-            match sources.get(at) {
-                Some((_, Some(text))) => read.push((at, scan::library(text))),
-                Some((_, None)) => {}
-                None => return read,
-            }
-        }
-    };
-    let mut read: Vec<(usize, Result<Vec<Start>, String>)> = std::thread::scope(|scope| {
-        let running: Vec<_> = (0..threads.min(sources.len()))
-            .map(|_| scope.spawn(scanned))
-            .collect();
-        let joined = running.into_iter().map(|part| part.join());
-        joined
-            .flat_map(|part| part.unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
-            .collect()
+    let scans = on_threads(threads, &sources, |(_, text)| {
+        text.as_deref().map(scan::library)
     });
-    read.sort_by_key(|(at, _)| *at);
     let mut found = Vec::new();
-    for (at, read) in read {
-        let named = &sources[at].0;
+    for ((named, _), scan) in sources.iter().zip(scans) {
+        let Some(read) = scan else { continue };
         let read = read.map_err(|error| format!("{named}:{error}"))?;
         found.extend(read.into_iter().map(|start| (named.clone(), start)));
     }

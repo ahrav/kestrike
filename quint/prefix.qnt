@@ -5,11 +5,16 @@
 /// never, and the host learns success, failure or nothing. The set shrinks to the slot a Publish committed over only
 /// on that Publish's acknowledged success when the version it committed is at least the newest the host knows and
 /// every other own Publish that has not succeeded was submitted before it, and every slot the shrink drops that a
-/// capture wrote enters the quarantine, which no later capture of the tenure places into. A Confirm is the other own exact-version
+/// capture wrote enters the quarantine. A capture places into a quarantined slot only while `reuses` stands: the host
+/// built the tenure's set to take such a slot again (`drain`), and no unit command of the tenure has ended in another
+/// way than a success that the device posted. A Confirm is the other own exact-version
 /// writer: the host reads the record, adopting its version, named slot and named capture, and compare-and-swaps the
 /// value it read, which keeps the named slot and capture; its success shrinks the set as a Publish's does. Under `FIELD` the store applies a write whose version is stale, the field-scoped condition a host
-/// write must not use. A stale unit attempt of an earlier capture may land on its slot whenever a later capture wrote
-/// that slot, and recovery reads the named slot and starts warm only when the slot holds the named capture's units.
+/// write must not use. A stale unit attempt is one of a command that ended in another way than a posted success: it
+/// may land on its slot whenever a later capture wrote that slot. A unit command whose success the device posted
+/// lands no later, which is COMPLETED-LANDS-NO-LATER, an assumption about the device. In a tenure whose flag is down
+/// a capture's unit is taken for one whose command may have ended so. Recovery reads the named slot and starts warm
+/// only when the slot holds the named capture's units.
 /// One `capture` step runs from placement to the Publish's submission, so the invariants hold for an implementation that processes no other placement and no success between a capture's placement and its Publish's submission.
 module prefix {
   const BOUND: int
@@ -33,9 +38,13 @@ module prefix {
   var recovered: str
   /// The slots the store may name as the tenure knows them.
   var possible: Set[int]
-  /// The slots a capture wrote that a shrink dropped from the set: an earlier capture's unit attempt may still land on
-  /// them.
+  /// The slots a capture wrote that a shrink dropped from the set.
   var quar: Set[int]
+  /// Whether a capture places into a quarantined slot: the host built the set to take one again, and no unit command
+  /// of the tenure has ended in another way than a posted success.
+  var reuses: bool
+  /// The units whose command ended in another way than a posted success: an attempt of each may still land.
+  var loose: Set[(int, int, int)]
   /// Publishes the host awaits a reply to, Publishes the store has yet to apply or refuse, the Publishes the store
   /// committed, and the Publishes the host learned succeeded.
   var pending: Set[Pub]
@@ -63,7 +72,7 @@ module prefix {
 
   action init = all {
     named' = 0, namedId' = 0, ver' = 0, known' = 0, knownNamed' = 0, knownId' = 0, recovered' = "none", possible' = Set(0),
-    quar' = Set(),
+    quar' = Set(), reuses' = false, loose' = Set(),
     pending' = Set(), inflight' = Set(),
     committed' = Set(), succeeded' = Set(), nextId' = 1,
     content' = 0.to(SLOTS - 1).mapBy(s => 0), written' = Set(), prior' = Set(), submits' = 0, priorSubmits' = 0,
@@ -78,27 +87,50 @@ module prefix {
     succeeded' = succeeded, nextId' = nextId, content' = content, written' = written, submits' = submits,
   }
 
-  /// A capture of `entries` entries: placement, then every unit into the slot and a Publish of it.
-  action capture(entries: int): bool = {
+  action sameUse = all { reuses' = reuses, loose' = loose }
+  /// The host builds the tenure's set to take a quarantined slot again, ahead of the tenure's first write.
+  action drain: bool = all {
+    nextId == 1, not(reuses), tick("drain"), unchangedStore, known' = known, unchangedHost,
+    reuses' = true, loose' = loose,
+  }
+  /// Every unit of a capture of `entries` entries into `slot`, and the Publish of it.
+  action staged(slot: int, entries: int): bool = {
+    val p = { id: nextId, slot: slot, capture: nextId, at: known }
+    all {
+      tick("capture"), knownNamed' = knownNamed, knownId' = knownId,
+      written' = written.union(Set((slot, entries, nextId))), submits' = submits + 1,
+      content' = content.set(slot, nextId),
+      possible' = possible.union(Set(slot)), quar' = quar,
+      pending' = pending.union(Set(p)), inflight' = inflight.union(Set(p)),
+      succeeded' = succeeded, nextId' = nextId + 1,
+    }
+  }
+  /// A capture of `entries` entries: placement, then every unit into the slot and a Publish of it. While `reuses`
+  /// stands the placement takes the lowest slot outside the set, a quarantined one included. Where `strays`, a unit
+  /// command of the capture ended in another way than a posted success ahead of the one that gave the unit: an
+  /// attempt of it may still land, and from here on the tenure places into no quarantined slot.
+  action placed(entries: int, strays: bool): bool = {
     val open = free(possible.union(quar))
     val bounded = entries <= NMAX
+    val again = if (reuses) free(possible) else Set()
+    val slot = if (again.size() > 0) lowest(again) else lowest(open)
+    val stages = bounded and slot < SLOTS
     all {
       nextId <= CAPTURES, unchangedStore, known' = known,
+      reuses' = if (stages and strays) false else reuses,
+      loose' = if (stages and strays) loose.union(Set((slot, entries, nextId))) else loose,
       if (not(bounded)) all { tick("refusedEntries"), unchangedHost }
+      else if (again.size() > 0) staged(slot, entries)
       else if (open.size() == 0) all { tick("refusedSlot"), unchangedHost }
-      else {
-        val slot = lowest(open)
-        val p = { id: nextId, slot: slot, capture: nextId, at: known }
-        all {
-          tick("capture"), knownNamed' = knownNamed, knownId' = knownId,
-          written' = written.union(Set((slot, entries, nextId))), submits' = submits + 1,
-          content' = content.set(slot, nextId),
-          possible' = possible.union(Set(slot)), quar' = quar,
-          pending' = pending.union(Set(p)), inflight' = inflight.union(Set(p)),
-          succeeded' = succeeded, nextId' = nextId + 1,
-        }
-      },
+      else staged(slot, entries),
     }
+  }
+  /// A capture. While `reuses` stands, its unit commands each end in a posted success or one of them ends in another
+  /// way, which clears the flag. With the flag down no placement reads how a unit command ended, and the capture's
+  /// unit is taken for one whose attempt may still land.
+  action capture(entries: int): bool = {
+    nondet strays = (if (reuses) Set(true, false) else Set(true)).oneOf()
+    placed(entries, strays)
   }
   /// The store applies an inflight write: it commits exactly when its version is the record's, or always under
   /// `FIELD`, and the record then names the write's slot and capture.
@@ -113,7 +145,7 @@ module prefix {
     committed' = if (commits) committed.union(Set(p.id)) else committed,
     known' = known, knownNamed' = knownNamed, knownId' = knownId, possible' = possible, quar' = quar, pending' = pending,
     succeeded' = succeeded,
-    nextId' = nextId, content' = content, written' = written, submits' = submits,
+    nextId' = nextId, content' = content, written' = written, submits' = submits, sameUse,
     }
   }
   /// The host learns the acknowledged success of a committed write, and the set shrinks to its slot when the write's
@@ -130,7 +162,7 @@ module prefix {
       known' = if (newest) p.at + 1 else known, knownNamed' = if (newest) p.slot else knownNamed,
       knownId' = if (newest) p.capture else knownId,
       pending' = pending.exclude(Set(p)), succeeded' = succeeded.union(Set(p.id)),
-      inflight' = inflight, nextId' = nextId, content' = content, written' = written, submits' = submits,
+      inflight' = inflight, nextId' = nextId, content' = content, written' = written, submits' = submits, sameUse,
     }
   }
   /// The host learns a refusal, or the reply is lost or times out: the slot stays possibly named.
@@ -139,14 +171,14 @@ module prefix {
     pending' = pending.exclude(Set(p)),
     known' = known, knownNamed' = knownNamed, knownId' = knownId, possible' = possible, quar' = quar, inflight' = inflight,
     succeeded' = succeeded,
-    nextId' = nextId, content' = content, written' = written, submits' = submits,
+    nextId' = nextId, content' = content, written' = written, submits' = submits, sameUse,
   }
   /// The host reads the record and adopts its version and named slot.
   action read: bool = all {
     tick("read"), unchangedStore, known' = ver, knownNamed' = named, knownId' = namedId, possible' = possible, quar' = quar,
     pending' = pending,
     inflight' = inflight, succeeded' = succeeded, nextId' = nextId, content' = content, written' = written,
-    submits' = submits,
+    submits' = submits, sameUse,
   }
   /// The host submits a Confirm of the value it last read.
   action confirm: bool = {
@@ -156,20 +188,22 @@ module prefix {
       possible' = possible.union(Set(knownNamed)), quar' = quar, pending' = pending.union(Set(p)),
       inflight' = inflight.union(Set(p)),
       succeeded' = succeeded, nextId' = nextId + 1, content' = content, written' = written, submits' = submits,
+      sameUse,
     }
   }
-  /// A unit attempt of an earlier capture lands on its slot after a later capture wrote the slot.
+  /// A unit attempt of an earlier capture, whose command ended in another way than a posted success, lands on its
+  /// slot after a later capture wrote the slot.
   action stale(w: (int, int, int)): bool = all {
-    written.contains(w), content.get(w._1) != w._3, tick("stale"), unchangedStore, known' = known,
+    loose.contains(w), content.get(w._1) != w._3, tick("stale"), unchangedStore, known' = known,
     knownNamed' = knownNamed, knownId' = knownId, possible' = possible, quar' = quar, pending' = pending, inflight' = inflight,
     succeeded' = succeeded,
-    nextId' = nextId, content' = content.set(w._1, w._3), written' = written, submits' = submits,
+    nextId' = nextId, content' = content.set(w._1, w._3), written' = written, submits' = submits, sameUse,
   }
   /// Recovery reads the named slot: warm when it holds the named capture's units, cold otherwise.
   action recover: bool = all {
     turn < BOUND, turn' = turn + 1, ev' = "recover", prior' = written, priorSubmits' = submits,
     recovered' = if (content.get(named) == namedId) "warm" else "cold",
-    unchangedStore, unchangedHost, known' = known,
+    unchangedStore, unchangedHost, known' = known, sameUse,
   }
   action applyId(i: int): bool = all {
     inflight.exists(p => p.id == i),
@@ -187,11 +221,12 @@ module prefix {
     unresolved(p),
   }
   action staleOf(slot: int, id: int): bool = all {
-    written.exists(w => w._1 == slot and w._3 == id),
-    nondet w = written.filter(w => w._1 == slot and w._3 == id).oneOf()
+    loose.exists(w => w._1 == slot and w._3 == id),
+    nondet w = loose.filter(w => w._1 == slot and w._3 == id).oneOf()
     stale(w),
   }
   action step = any {
+    drain,
     nondet entries = 0.to(NMAX + 1).oneOf()
     capture(entries),
     nondet p = inflight.union(Set({ id: 0, slot: 0, capture: 0, at: 0 })).oneOf()
@@ -200,7 +235,7 @@ module prefix {
     any { succeed(q), unresolved(q) },
     read,
     confirm,
-    nondet w = written.union(Set((0, 0, 0))).oneOf()
+    nondet w = loose.union(Set((0, 0, 0))).oneOf()
     stale(w),
   }
 
@@ -220,4 +255,8 @@ module prefix {
   val witnessEntriesRefused = ev == "refusedEntries"
   val witnessShrunk = ev == "succeed" and possible.size() == 1 and named != 0
   val witnessCaptured = written.size() >= 1
+  /// A capture places into a quarantined slot: each unit command that reached the slot ended in a posted success.
+  val witnessReused = ev == "capture" and written.exclude(prior).exists(w => quar.contains(w._1))
+  /// A capture stages its units though one of its unit commands ended in another way than a posted success.
+  val witnessStrayed = ev == "capture" and written.exclude(prior).exists(w => loose.contains(w))
 }

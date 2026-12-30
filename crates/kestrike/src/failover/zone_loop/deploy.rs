@@ -131,6 +131,7 @@ use crate::failover::planned::{Kind, PlannedRequest, Sequence, encode};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Host, Reach, VolumeId};
 use crate::failover::report::{HostReport, VolumeEntry};
+use crate::failover::restart;
 use crate::failover::rollout::grade::{
     admitted_entries, ended_exit, ended_in_progress, in_progress, target, transfer_entries,
 };
@@ -753,6 +754,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     true => records.and_then(owner_hold),
                     false => None,
                 };
+                let completable = records.map(|records| {
+                    restart::record_fits(&records.record, &records.active.layout).is_ok()
+                });
                 Some(ShardFact {
                     shard: seen.shard,
                     record: records.map(|records| &records.record),
@@ -766,6 +770,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     },
                     enrolled,
                     capped: row.state == ShardState::Protected && row.closed.is_some(),
+                    completable,
                 })
             })
             .collect();

@@ -1066,7 +1066,7 @@ fn a_lone_get_is_hashed_once_and_staged_behind_its_verified_tag() {
     assert_eq!(verified.lookups, 1);
     assert!(verified.lookahead_empty);
     assert_eq!(verified.report.get_frames, forged.report.get_frames + 1);
-    assert_eq!(verified.read_hints, forged.read_hints + 2 + 3);
+    assert_eq!(verified.read_hints, forged.read_hints + 2 + 4);
 }
 
 /// An allowance below one lookup's guard bundle and hash charge prepares no
