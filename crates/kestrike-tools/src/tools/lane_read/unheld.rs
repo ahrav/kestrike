@@ -12,9 +12,11 @@ use crate::tools::json_field::document::read_error;
 use crate::tools::json_field::document::{Stop, read};
 #[cfg(target_os = "linux")]
 pub(super) use crate::verify_receipts::{DESCRIPTORS, on_procfs};
+use crate::verify_receipts::{
+    MOUNT_CASE, case_lines, listed_cases, passed_once, repeated, stands_once,
+};
 #[cfg(target_os = "linux")]
 use crate::verify_receipts::{READ_LIMIT, Unreopened, bounded_read, open_at, reopened_within};
-use crate::verify_receipts::{case_lines, mount_cases, passed_once, repeated, stands_once};
 
 const CASES: usize = 54;
 
@@ -39,7 +41,7 @@ fn exact(name: &str) -> bool {
 /// - Every `output` line that [`case_lines`] recognizes as a case line or that starts with `body ran ` is one of
 ///   the two required lines of a listed name.
 pub fn gap(script: &str, output: &str) -> Option<String> {
-    let Some(cases) = mount_cases(script) else {
+    let Some(cases) = listed_cases(script, MOUNT_CASE) else {
         return Some("scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount".to_owned());
     };
     if cases.len() != CASES {

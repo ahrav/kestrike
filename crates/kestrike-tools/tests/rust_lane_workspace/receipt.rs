@@ -166,6 +166,7 @@ fn each_setting_that_credit_reads_is_read_only_behind_its_declaration_and_each_l
         ("LIBRARY_TREE_PEAK_MIB", "LIBRARY_TREE_PEAK_MIB\\\n=1"),
         ("UNIT_TEST_PROCESSES", "UNIT_TEST_PROCESSES[0]=x"),
         ("MOUNT_CASE", "read -r MOUNT_CASE <<< x"),
+        ("LAB_CASES", "LAB_CASES+=(x)"),
     ] {
         let declared = format!("\n{name}=");
         assert_eq!(script.matches(&declared).count(), 1, "{name}");
