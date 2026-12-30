@@ -1066,32 +1066,33 @@ fn check() {
     let (mappings, lock) = mappings();
     eprintln!("check: {load:?}");
     let owner = [(peer(), OWNER_PORT)];
-    let (mut kept, mut ended) = (Vec::new(), None);
+    let (mut kept, mut found, mut stopped) = (Vec::new(), None, None);
     // The handler stands across the runner as in `fill`; `check` reads no flag, so a `SIGTERM` ends
     // nothing and the one pass ends by its own bounds, behind the port's stop.
     let ran = under_the_handler(|| {
         served_alone(&mappings, lock, (CLIENT_PORT, &owner), |dataplane| {
             let carried = (who, line.as_ref());
-            let (port, found, stopped) =
-                check_the_keys(dataplane, &load, started, carried, &mut kept);
-            ended = Some((found, stopped));
+            let kept = (&mut kept, &mut found);
+            let (port, proven) = check_the_keys(dataplane, &load, started, carried, kept);
+            stopped = Some(proven);
             port
         });
     });
     // Behind the runner's return or its unwind no port of this case is up, and the signal's earlier
     // action is back: the close report and the
     // `RESULT` line are written now, whether or not the port's stop was proven, ahead of the case's
-    // failure for a stop that was not.
+    // failure for a stop that was not. What the body found stands here ahead of the port's stop, so
+    // the line is written behind a stop that unwound as well.
     for line in &kept {
         eprintln!("{line}");
     }
-    if let Some((found, _)) = &ended {
+    if let Some(found) = &found {
         printed(&mut std::io::stdout(), found).expect("standard output takes the RESULT line");
     }
     if let Err(unwound) = ran {
         std::panic::resume_unwind(unwound);
     }
-    let (_, stopped) = ended.expect("the body's result");
+    let stopped = stopped.expect("the body's result");
     stopped.expect("the port's DMA stop is proven");
 }
 
@@ -1127,15 +1128,16 @@ fn read_load(word: &dyn Fn(&str) -> Option<String>) -> Result<Load, String> {
 /// The body of `check` over the bound port. Its clock counts from `started`, the case's start, so the
 /// first hit's time holds the bring-up that ran ahead of the body. `carried` is what the case read ahead
 /// of its bring-up: the client's principal and key, and the open line. It writes nothing to a standard
-/// stream: the close report goes to `kept`, and it hands back the port behind its stop with the result
-/// and with what that stop gave, which the case reads behind its runner.
+/// stream: the close report goes to `kept` and the result to `result`, the case's own, ahead of the
+/// port's stop ([`kept_ahead`]). It hands back the port behind its stop with what that stop gave, which
+/// the case reads behind its runner.
 fn check_the_keys<'e>(
     dataplane: Dataplane<'_, 'e, TestPlatform>,
     load: &Load,
     started: Instant,
     (who, line): ((u32, [u8; crate::net::KEY_LEN]), Option<&OpenLine>),
-    kept: &mut Vec<String>,
-) -> (EnaPort<'e>, Checked, Result<(), String>) {
+    (kept, result): (&mut Vec<String>, &mut Option<Checked>),
+) -> (EnaPort<'e>, Result<(), String>) {
     let Dataplane {
         transport: burst,
         view,
@@ -1164,9 +1166,19 @@ fn check_the_keys<'e>(
             }
         },
     };
-    let mut port = burst.into_port();
-    let stopped = port.stop_once().map_err(|unproven| format!("{unproven:?}"));
-    (port, found, stopped)
+    kept_ahead(result, found, || {
+        let mut port = burst.into_port();
+        let stopped = port.stop_once().map_err(|unproven| format!("{unproven:?}"));
+        (port, stopped)
+    })
+}
+
+/// Keeps `found`, what `check` found, in `result` and then runs `stop`, the stop of the case's port. The
+/// result stands in its caller's place ahead of the stop, so a stop that unwinds leaves it there, and
+/// the case writes its `RESULT` line behind that unwind.
+fn kept_ahead<T>(result: &mut Option<Checked>, found: Checked, stop: impl FnOnce() -> T) -> T {
+    *result = Some(found);
+    stop()
 }
 
 /// Runs `body` over the module's simulated owner with the client at `peer` of its two peers, of which
@@ -2173,6 +2185,23 @@ fn the_result_line_holds_the_six_members_alone_and_null_for_each_value_that_was_
     let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
     let mut full = full.expect("the full device");
     assert!(printed(&mut full, &refused).is_err());
+}
+
+/// What `check` found stands in the case's own place ahead of the stop of its port ([`kept_ahead`]): a
+/// stop that unwinds leaves the result there, and the case writes its `RESULT` line behind the unwind.
+/// A body that handed the result back beside the stopped port would lose it to that unwind, and the
+/// case would end with no line.
+#[test]
+fn what_check_found_stands_ahead_of_a_stop_that_unwinds() {
+    let found = Checked::failed(Some("warm"), "miss", Some(7));
+    let mut result = None;
+    let unwinds = std::panic::AssertUnwindSafe(|| {
+        kept_ahead::<()>(&mut result, found.clone(), || {
+            std::panic::resume_unwind(Box::new("the stop"))
+        });
+    });
+    assert!(std::panic::catch_unwind(unwinds).is_err());
+    assert_eq!(result, Some(found));
 }
 
 /// The case whose child runs a load that no run ends.
