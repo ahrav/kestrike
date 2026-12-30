@@ -312,7 +312,7 @@ pub struct Put<'s, 'a, P: Platform> {
     consumed: u32,
     counted: u32,
     held: u32,
-    offset: usize,
+    offset: u32,
     granted: u32,
     window: u32,
     /// The first fragment's length that PUT READY names: [`FRAGMENT_LEN`] until the fill is ready, then the fill's lending length if it takes device references.
@@ -327,6 +327,7 @@ pub struct Put<'s, 'a, P: Platform> {
     /// clears this.
     staged: bool,
     recording: bool,
+    told: bool,
     /// Stores the `SuffixShort` reported at PREPARE or at the latest claim check. `None` means the check admitted the PUT, including when the capture mutex was busy.
     journal: Option<SuffixShort>,
     class: Option<PutClass>,
@@ -2162,6 +2163,7 @@ impl<'m> PutCore<'m> {
             quiet: 0,
             staged: false,
             recording: false,
+            told: true,
             journal: None,
             class: None,
             ahead: Ahead::Unasked,
@@ -2240,7 +2242,10 @@ impl<'m> PutCore<'m> {
                 Some(Stage::Ready(_)) if !again && put.base == 0 => {
                     put.reply(serve, None, Kind::PutReady, None, 0);
                 }
-                Some(Stage::Ready(_)) => self.owe_ack(table.slot()),
+                Some(Stage::Ready(_)) => {
+                    put.told = false;
+                    self.owe_ack(table.slot());
+                }
                 // Before PUT READY, PUT AUTHORITY confirms to the client that the owner still holds the PUT.
                 Some(Stage::Claiming(..) | Stage::Placing(_) | Stage::Priming(_)) => {
                     if put.journal.is_some() {
@@ -2948,6 +2953,7 @@ impl<'m> PutCore<'m> {
                 break;
             }
             put.base += 1;
+            put.told = false;
         }
         #[cfg(test)]
         self.record_validated(Validation {
@@ -3062,6 +3068,7 @@ impl<'m> PutCore<'m> {
         if conflict {
             self.fail(requests, serve, table, Status::ConflictingData, now_us);
         } else {
+            put.told = false;
             self.owe_ack(table.slot());
         }
         true
@@ -3088,7 +3095,6 @@ impl<'m> PutCore<'m> {
         let grant = (put.base + put.window.saturating_sub(put.held))
             .min(count)
             .max(put.granted);
-        put.granted = grant;
         let mut mask = 0u64;
         // Every entry in `consumed..base` is held, so only a count above that range leaves a bit to set.
         if put.held > put.base.saturating_sub(put.consumed) {
@@ -3100,6 +3106,12 @@ impl<'m> PutCore<'m> {
                 at = if at + 1 == lane.ring.len() { 0 } else { at + 1 };
             }
         }
+        let opens = grant > put.granted || mask != 0 || !put.told;
+        if !opens && lane.owed.iter().any(|places| *places != 0) {
+            return;
+        }
+        put.granted = grant;
+        put.told = true;
         put.reply(serve, None, Kind::PutAck, None, mask);
     }
 
@@ -4137,7 +4149,7 @@ impl<'m> PutCore<'m> {
             let charged = if lends && index > 0 {
                 0
             } else {
-                len - put.offset
+                len - put.offset as usize
             };
             let room = self.copy.bytes_remaining().min(charged);
             let short = if lends { room < charged } else { room == 0 };
@@ -4151,13 +4163,13 @@ impl<'m> PutCore<'m> {
                 let piece = piece.expect("a packet the lane holds takes a reference");
                 self.receive(put, volume, commands, Piece::Lent(piece, checksum))
             } else {
-                let rest = &held.bytes()[body_at + put.offset..][..room];
+                let rest = &held.bytes()[body_at + put.offset as usize..][..room];
                 // The ring holds only frames whose body passed its crc check, and a lease holds its buffer alone from that check to this copy, so the header's field is the checksum of the payload as it stands; it covers the whole payload, so it serves only a fragment the copy budget takes whole.
                 let checksum = (room == len).then(|| raw_body_crc(held.bytes()));
                 self.receive(put, volume, commands, Piece::Copied(rest, checksum))
             };
             match result {
-                Ok((taken, wait)) if put.offset + taken == len => {
+                Ok((taken, wait)) if put.offset as usize + taken == len => {
                     let copied = self
                         .copy
                         .debit_command(WorkKind::Update, 0, taken.min(charged));
@@ -4182,7 +4194,7 @@ impl<'m> PutCore<'m> {
                 Ok((taken, wait)) => {
                     let copied = self.copy.debit_command(WorkKind::Update, 0, taken);
                     debug_assert!(copied.is_ok());
-                    put.offset += taken;
+                    put.offset += taken as u32;
                     self.lanes[lane].ring[at] = Some(held);
                     if let Some(wait) = wait {
                         let peer = put.peer;

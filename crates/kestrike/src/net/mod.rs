@@ -375,6 +375,8 @@ mod poll_time_tests;
 mod prepare_ttl_tests;
 mod put;
 #[cfg(test)]
+mod put_ack_opens_tests;
+#[cfg(test)]
 mod put_ahead_tests;
 #[cfg(test)]
 mod put_at_get_row_tests;

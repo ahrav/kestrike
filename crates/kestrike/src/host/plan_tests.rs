@@ -5167,6 +5167,9 @@ mod clients;
 #[path = "plan_joined_pages_tests.rs"]
 mod joined_pages;
 
+#[path = "plan_put_receipts_tests.rs"]
+mod put_receipts;
+
 #[path = "plan_life_tests.rs"]
 mod life;
 
