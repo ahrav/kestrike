@@ -368,7 +368,8 @@ gets one SIGINT and 60 s. If it still runs, the command leaves the drives bound,
 as overstayed_fio and exits 1: reboot the host ahead of the next bind. It does the same where a
 signal ended fio, and fio_killed_by holds that signal. An fio that exits by itself can leave the
 drive's queues open too. Where its standard error says that a job failed to start, that the drive
-confirmed no shutdown or that a drive is still attached, or where it does not read, the drives stay
+confirmed no shutdown, that a drive is still attached or that a controller reads enabled or ready
+behind a failed initialization, or where it does not read, the drives stay
 bound in the same way and fio_unstopped holds that line. No such line is no proof that a drive stopped.
 FILE of --plugin is refused where it does not hold the version text of the SPDK that the repository
 pins, since those lines are that version's.

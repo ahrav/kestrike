@@ -3,7 +3,9 @@ use std::process::ExitStatus;
 use std::time::Duration;
 
 use super::super::super::drive::Drive;
-use super::super::super::spdk::{EBS_MODEL, IN_USE, MAPPINGS, NOTICES, REFUSALS, Started};
+use super::super::super::spdk::{
+    EBS_MODEL, IN_USE, MAPPINGS, NOTICES, REFUSALS, Started, UNSTOPPED,
+};
 use super::*;
 use crate::process::Interrupt;
 use crate::restart::{Start, case_id, started_again};
@@ -962,6 +964,7 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
         row("Failed to read the CC register", 0),
         row("Failed to read the CSTS register", 0),
         row("is still attached at shutdown", 1),
+        row("kept: CC.EN or CSTS.RDY reads set", 0),
         (
             filled.to_owned(),
             ended(0),
@@ -2170,6 +2173,10 @@ fn the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources
         &mappings,
         "write!(f, \"kept the staging entry {name:?} in {directory}: {cause}\")?;",
     );
+    let patch = source("spdk-sys/native/patches/0007-nvme-keep-what-a-controller-holds.patch");
+    let kept = UNSTOPPED[6];
+    assert_eq!(kept, "kept: CC.EN or CSTS.RDY reads set");
+    holds(&patch, &format!("NVME_CTRLR_ERRLOG(ctrlr, \"{kept} "));
     let [in_use, open_file] = IN_USE;
     assert_eq!(open_file, "Identity(OpenFile(");
     holds(

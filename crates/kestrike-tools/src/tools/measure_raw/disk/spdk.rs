@@ -41,13 +41,14 @@ const LOG_ROOM_BYTES: u64 = RECORD_MAX_BYTES + 1;
 const OUTPUT_MAX_BYTES: u64 = 1 << 26;
 const ENGINE: &str = "SPDK v25.05.1 git sha1 44b23be";
 /// A drive may still be writing when none of the `UNSTOPPED` lines appear.
-const UNSTOPPED: [&str; 6] = [
+pub(super) const UNSTOPPED: [&str; 7] = [
     "failed to start",
     "did not shutdown within",
     "Failed to write CC.SHN",
     "Failed to read the CC register",
     "Failed to read the CSTS register",
     "is still attached at shutdown",
+    "kept: CC.EN or CSTS.RDY reads set",
 ];
 const REBOOT: &str = "reboot the host ahead of the next bind";
 pub(super) const NOTICES: [&str; 2] = ["owner lock: ", "identity: asked again "];
