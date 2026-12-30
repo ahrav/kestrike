@@ -3772,7 +3772,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
          | | `nvme`, bodies of one size | 3,734 | 17.5 million | 7.4 million, by a pass at half of the drive's rate | | `nvme`, mixed bodies at nine tenths of the drive's rate | 4,800 | 13.6 million | 1.8 million | | `ebs`, no rate stated | 3,400 | 2.4 million | 1.5 million, \
          at some 3,000 blocks a second | | `hdd` | 340 | 32 million | not read | `kestrike-inspect plan` \
          prints the plan's count for the keys it is given, on its line `journal`: the blocks a second \
-         that each kind carries over a full table.",
+         that each kind carries over a full table. It counts a pass's units at the kind's pressed share, on `ebs` at \
+         an eighth of the stated bytes a second where that is more, and nothing beside them",
     );
     let large =
         Sizing::of(960 * GIB, 14_500_000, 1024, 1 << 34, None).expect("the larger owner plans");
@@ -4468,8 +4469,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states("at one full command of 256 blocks each 215 ms, 1,190 a second.");
     page.states(
-        "A pass is counted at the kind's pressed share and 840 nanoseconds an object beside its units, 4,250 on \
-         `nvme`.",
+        "A pass is counted at the kind's pressed share, on `ebs` at an eighth of the stated bytes a second where \
+         that is more, and at 840 nanoseconds an object beside its units, 4,250 on `nvme`.",
     );
     page.states("So 65,536 blocks ask 44,739,243 stated bytes a second.");
     page.states(

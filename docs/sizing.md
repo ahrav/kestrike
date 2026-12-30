@@ -1931,7 +1931,8 @@ blocks are those of an EBS volume.
 An `ebs` volume takes the lesser limit where that holds the journal's blocks
 of two capture passes over its `keys_max` objects, and the greater where it
 does not. A pass gives back the blocks written ahead of its begin alone, so
-the region holds two. A pass is counted at the kind's pressed share and 840
+the region holds two. A pass is counted at the kind's pressed share, on `ebs`
+at an eighth of the stated bytes a second where that is more, and at 840
 nanoseconds an object beside its units, 4,250 on `nvme`. The journal is
 counted so:
 
@@ -2796,7 +2797,8 @@ behind such a write:
 
   `kestrike-inspect plan` prints the plan's count for the keys it is given, on
   its line `journal`: the blocks a second that each kind carries over a full
-  table. It counts a pass's units at the kind's pressed share and nothing beside
+  table. It counts a pass's units at the kind's pressed share, on `ebs` at an
+  eighth of the stated bytes a second where that is more, and nothing beside
   them, so a device carries less. The walk of the slots and the wait for each
   unit command come on top: for 14,500,000 keys it gives 4,522 on `nvme`, where
   the passes above leave room for 1,929.
