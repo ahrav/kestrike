@@ -566,7 +566,7 @@
       "id": "a-gate-constructor-admits-only-verified-evidence",
       "property": "lab-only-qualification",
       "transition": "a change to LabQualification or AuthenticatedAssignment, to a constructor of either, or to the parameters of a lab constructor of a gate type",
-      "invariant": "AuthenticatedAssignment is declared with a field, no public field and no Default, and its one construction site is the module-level failover::assignment::verify; LabQualification is declared under #[cfg(kestrike_lab)] alone with a field, no public field and no Default, and its one construction site is LabQualification::new, whose one parameter is &AuthenticatedAssignment; the impl blocks of the two types hold their listed functions alone, new, instance and volume of the qualification and fields of the verified assignment, none with mut in its signature, so no method of either type changes a value behind its construction; the one parameter of HostGate::lab and of StandbyGate::lab is &LabQualification, so a lab build constructs a gate only from the instance and volume of a verified assignment; the assignment the owner binary's lab cases verify is the one this test build signs for the sample assignment with another owner than its instance",
+      "invariant": "AuthenticatedAssignment is declared with a field, no public field and no Default, and its one construction site is the module-level failover::assignment::verify; LabQualification is declared under #[cfg(kestrike_lab)] alone with a field, no public field and no Default, and its one construction site is LabQualification::new, whose two parameters are &AuthenticatedAssignment and BuiltHere, the evidence that the build named the host it runs on or that its holder opens no device; the impl blocks of the two types hold their listed functions alone, new, instance and volume of the qualification and fields of the verified assignment, none with mut in its signature, so no method of either type changes a value behind its construction; the one parameter of HostGate::lab and of StandbyGate::lab is &LabQualification, so a lab build constructs a gate only from the instance and volume of a verified assignment; the assignment the owner binary's lab cases verify is the one this test build signs for the sample assignment with another owner than its instance",
       "job": "workspace",
       "tests": [
         "gates_closed_tests::no_default_build_compiles_a_gate_constructor_and_nothing_sets_the_lab_cfg",
@@ -575,7 +575,7 @@
       "controls": [
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
-          "violation": "LabQualification::new takes (assignment : & Assignment), where the rule lists (assignment : & AuthenticatedAssignment)"
+          "violation": "LabQualification::new takes (assignment : & Assignment , _here : BuiltHere), where the rule lists (assignment : & AuthenticatedAssignment , _here : BuiltHere)"
         },
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",

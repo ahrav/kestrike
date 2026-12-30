@@ -54,7 +54,7 @@ use kestrike::host::link::Incarnation;
 use kestrike::host::panic_note;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
-use kestrike::host::{Exit, Refusal, Rerun};
+use kestrike::host::{BuiltHere, Exit, Refusal, Rerun};
 use kestrike::native::{
     Cause, DataplaneError, DmaObserved, DmaPolicy, Ended, EnvError, Held, OpenRoad, OpenRoads,
     PinError, PinStep, PortError, RegistrationError, RegistrationStep, ReleaseReport, ReleaseStage,
@@ -76,12 +76,13 @@ use super::lines::{
     Counted, Last, Lines, Under, kept_panic, offered, panicked, quiet_panics, tell, tell_passes,
 };
 use super::start::{
-    Seated, Start, Words, cleaned, closed, finished, guarded, held_under, left, mapped, on,
+    Built, Seated, Start, Words, cleaned, closed, finished, guarded, held_under, left, mapped, on,
     permits_format,
 };
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
-    identity_host, lab_host, locking, mapping, record, snapshot, spawning, state_dir, verified,
+    identity_host, lab_host, locking, mapping, record, simulated, snapshot, spawning, state_dir,
+    verified,
 };
 
 /// The usage text, whole.
@@ -98,7 +99,7 @@ const USAGE: &str = concat!(
     "  1  the start ended short behind an accepted configuration and key file: the run's line says where, ",
     "and says what the next start does where a device was left in reach of memory\n",
     "  2  the command line, the configuration, the key file or a value the start is planned from is ",
-    "refused\n",
+    "refused, or another host built this program\n",
     "  3  the incarnation ended, or left its park, for a cause the next one resolves from the records\n",
     "  4  the sequence holds at the shard record's last known tenure, or the bring-up ended short of ",
     "serving, as on a stop request\n",
@@ -372,6 +373,7 @@ fn ran_on(line: &[&str], boot: Option<&str>, observed: DmaObserved) -> Ran {
         let readings = Cell::new(0);
         let start = Start {
             host: &host,
+            built: &simulated,
             identity: &identity,
             metadata: &Unread,
             cpus: &plan::recovery_cpus,
@@ -573,6 +575,63 @@ fn placed_unstarted(lines: &str) -> bool {
     behind.is_some_and(|behind| behind.starts_with(UNSTARTED))
 }
 
+/// A program that another host built, or whose host shows no instance, ends with status 2 and one line that names both
+/// hosts and the act, behind an accepted configuration and key file. It takes no lock: the state directory stands as it
+/// stood. A start that asked behind its lock leaves the lock's file.
+#[test]
+fn a_run_on_a_host_that_did_not_build_it_ends_with_status_2_ahead_of_the_owner_lock() {
+    let (files, state, config) = keyed_host("run-elsewhere");
+    let before = snapshot([&files, &state]);
+    // The host's trees are no `sysfs` mount, so the binder's reader takes no instance from them.
+    let (host, trees) = identity_host(Some(("i-0123456789abcdef0", BOOT)));
+    let mut direct = Vec::new();
+    let handoffs = || patient(Kept::default(), Kept::default());
+    let line = words(&line(&config, "1", "none"));
+    let asked = (&host, &BuiltHere::ask as &Built);
+    let status = on(asked, &trees.join("locks"), &line, &mut direct, &handoffs);
+    let said = String::from_utf8(direct).expect("the lines are text");
+    assert_eq!(status, 2, "{said}");
+    assert!(
+        said.starts_with("kestrike-owner: run: this lab build names "),
+        "{said}"
+    );
+    let act = "and the running host shows no instance: build it on the host that runs it\n";
+    assert!(said.ends_with(act) && said.lines().count() == 1, "{said}");
+    assert_eq!(snapshot([&files, &state]), before);
+    std::fs::remove_dir_all(trees).expect("the host's trees");
+    removed([files, state]);
+}
+
+const WORD_CASE: &str = "run::tests::the_environment_of_the_running_host_names_no_builder";
+
+fn asked() -> String {
+    match BuiltHere::ask(&Host::system()) {
+        Ok(_) => "built here".to_owned(),
+        Err(refused) => refused.to_string(),
+    }
+}
+
+/// The builder's name stands in the binary: a process whose environment names its own host's instance in the build's
+/// variable gets the answer that a process without the variable gets. A program that read the variable as it runs
+/// answers the first one that it was built here. On a host with no instance the two answers agree under either
+/// program, so there the case shows nothing.
+#[test]
+fn the_environment_of_the_running_host_names_no_builder() {
+    if child::is_child(WORD_CASE) {
+        one_case_child();
+        child::report(&asked());
+        return;
+    }
+    let shown = Host::system().shown_instance().unwrap_or_default();
+    let env = [("KESTRIKE_LAB_INSTANCE", std::ffi::OsStr::new(&shown))];
+    let started = ExactChild::spawn_through(alone, WORD_CASE, &env).expect("the child");
+    let outcome = started.finish(Instant::now() + Duration::from_secs(60));
+    let child::Outcome::Completed { reports } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(reports.last(), Some(&asked()), "{reports:?}");
+}
+
 /// REFUSE-BEFORE-ACCESS: a configuration that does not load, a key file that does not load, a key file that
 /// holds a key for one of the configuration's two clients alone, a second configuration of the same host
 /// whose `put` line grants a principal that is no client of it, a configuration that stands under a record's
@@ -701,6 +760,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
         };
         let start = Start {
             host: &host,
+            built: &simulated,
             identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
             metadata: &Unread,
             cpus: &|| sample.clone(),
@@ -771,6 +831,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
             };
             let start = Start {
                 host: &host,
+                built: &simulated,
                 identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
                 metadata: &Unread,
                 cpus: &plan::recovery_cpus,
@@ -862,7 +923,13 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
             let mut direct = Vec::new();
             let handoffs = || patient(Kept::default(), Kept::default());
             let line = words(&line(&config, "1", "none"));
-            let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
+            let status = on(
+                (&host, &simulated),
+                &trees.join("locks"),
+                &line,
+                &mut direct,
+                &handoffs,
+            );
             (
                 status,
                 String::from_utf8(direct).expect("the lines are text"),
@@ -926,7 +993,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
             patient(Kept::default(), Kept::default())
         };
         let line = words(&line(&config, "1", "none"));
-        let _status = on(&host, &locks, &line, &mut direct, &handoffs);
+        let _status = on((&host, &simulated), &locks, &line, &mut direct, &handoffs);
         asked.take()
     };
     let during = {
@@ -968,6 +1035,7 @@ fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8,
         let handoffs = || patient(out.clone(), err.clone());
         let start = Start {
             host: &host,
+            built: &simulated,
             identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
             metadata: &Unread,
             cpus: &plan::recovery_cpus,
@@ -1015,6 +1083,7 @@ fn several_run_over(
         let handoffs = || patient(out.clone(), err.clone());
         let start = Start {
             host: &host,
+            built: &simulated,
             identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
             metadata: &Unread,
             cpus: &|| Ok(cpus),
@@ -1168,6 +1237,7 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
         let planned = {
             let mut start = Start {
                 host: &host,
+                built: &simulated,
                 identity: &|| None,
                 metadata: &Unread,
                 cpus: &plan::recovery_cpus,
@@ -1443,7 +1513,13 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
             patient(out.clone(), err.clone())
         };
         let line = words(&line(&config, "1", "none"));
-        let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
+        let status = on(
+            (&host, &simulated),
+            &trees.join("locks"),
+            &line,
+            &mut direct,
+            &handoffs,
+        );
         let direct = unpaged(direct);
         (status, direct, err.text(), held.get())
     };
@@ -3501,6 +3577,7 @@ fn termed() {
     let handoffs = || patient(io::sink(), Raising(err.clone(), false));
     let start = Start {
         host: &host,
+        built: &simulated,
         identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
         metadata: &Unread,
         cpus: &plan::recovery_cpus,

@@ -897,7 +897,10 @@ Pull requests and pushes to `main` run, in dependency order:
    setter in the variable, and an empty value fails as an unset one
    does. The step is the tree's one setter of the cfg and of the marker,
    and the marker stands in no flags variable, so a command that only
-   inherits the step's flags carries none. Behind the step's three
+   inherits the step's flags carries none. The step names no instance in
+   `KESTRIKE_LAB_INSTANCE`, the variable in which a lab build names the
+   host that builds it: its programs open no device on any host, and its
+   cases state that they open none. Behind the step's three
    commands the lane case of the guard runs in the step's directory.
    `lab-owner` builds the owner binary under the step's environment, as
    `build --locked -p kestrike-aws --bin kestrike-owner`, through `step`
