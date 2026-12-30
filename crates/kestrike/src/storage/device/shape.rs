@@ -23,9 +23,9 @@
 //! ([`KindFacts`]), and its body names no kind.
 //!
 //! SHARES-FIT: in every result the read, metadata, reservation and write shares sum to the table's depth, the
-//! depth is at most the driver's queue, the read buffers hold [`BUFFERS_PER_READ`] and one for each command read
-//! ahead for every GET, each PUT has a write command and a write buffer beside the commands' own, and the PUTs
-//! are at most [`PUTS_MAX`].
+//! depth is at most the driver's queue, the read buffers hold [`AttachShape::BUFFERS_PER_READ`] and one for each
+//! command read ahead for every GET, each PUT has a write command and a write buffer beside the commands' own, and
+//! the PUTs are at most [`PUTS_MAX`].
 //! A result that follows its grants holds at most one PUT of either class per [`SLOTS_A_PUT`] free slots in
 //! [`HostGrant::free_slots`].
 
@@ -45,7 +45,6 @@ use super::reservation::ReservationLimits;
 use super::table::{TableError, check_geometry};
 use crate::bind::DeviceKind;
 use crate::failover::records::UNIT_ENTRIES;
-use crate::net::BUFFERS_PER_READ;
 
 /// The most slots one walk turn of a capture pass visits, whatever the device kind.
 pub(crate) const WALK_SLOTS_MOST: u32 = 10 * UNIT_ENTRIES as u32;
@@ -606,6 +605,10 @@ const _: () = {
 };
 
 impl AttachShape {
+    /// The whole response buffers a network read reserves while it holds one command, and one more for each command it
+    /// holds ahead. No fragment lies in more than this many, which `net::geometry` shows.
+    pub const BUFFERS_PER_READ: u32 = 2;
+
     /// The `ebs` shape supports eight concurrent whole-object reads of single-extent objects.
     ///
     /// - `buffer_bytes` matches [`EXTENT_CHARGE_LIMIT`] (256 KiB), so one buffer holds a whole extent and one table
@@ -1327,7 +1330,7 @@ impl AttachShape {
     ///   where `host.operations` is `None`. A need under `today`'s table depth gives that depth.
     /// - A read holds ahead as many commands as the largest object the host admits has beyond its first, those of
     ///   one extent for each of its extents, at most [`MAX_READ_AHEAD`]. The read buffers back a GET for each
-    ///   [`BUFFERS_PER_READ`] of them and one for each command ahead.
+    ///   [`AttachShape::BUFFERS_PER_READ`] of them and one for each command ahead.
     /// - The metadata commands and the reservation commands keep their slots. Of the rest the table keeps a
     ///   quarter from the reads, rounded down, and no fewer than a slot for each client and than `today`'s write
     ///   share. The reads take what is left, at most the commands the backed GETs hold at once.
@@ -1410,7 +1413,7 @@ impl AttachShape {
             (EXTENT_CHARGE_LIMIT.div_ceil(buffer)).saturating_mul(u64::from(host.extents.max(1)));
         let commands = u32::try_from(commands).unwrap_or(u32::MAX);
         let ahead = (commands.saturating_sub(1)).min(u32::from(MAX_READ_AHEAD));
-        let backed = read_buffers / (BUFFERS_PER_READ + ahead);
+        let backed = read_buffers / (Self::BUFFERS_PER_READ + ahead);
         let reserved = driver.report.map_or(0, |report| report.commands);
         let left = table.saturating_sub(shape.metadata_commands.saturating_add(reserved));
         let kept = (left / 4)
