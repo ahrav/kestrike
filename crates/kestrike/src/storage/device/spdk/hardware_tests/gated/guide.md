@@ -700,7 +700,9 @@ The standing rules judge the keys. Behind them, in the arm `event`:
   does not clear an earlier finding. A failed command leaves an extent unequal too. Where no such record stands and no
   rule above withholds, the standing verdict is the result.
 
-In the arm `control` the cycle is one tenure with no successor, in any form. The check adds one of these rules there,
+In the arm `control` the cycle is one tenure with no successor, in any form. A check of the event `successor` in the forms
+`foreign` and `refused` is held to every rule of its section below in this arm too, and no verdict of it holds: the standing
+rules ask the former for nothing under that word. For each other cycle the check adds one of these rules there,
 that on an unequal extent: an overwrite record with one fails a verdict that holds as `check:overwrite`, and a readback
 record with one as `check:readback`. A failed command leaves an extent unequal there too, so a control cycle whose
 overwrite or readback command failed fails by this rule. The other rules stay with `event`: in `control` the check asks
@@ -762,10 +764,11 @@ one behind the boundary.
 given it, `KESTRIKE_CELL_FORMER` and `KESTRIKE_CELL_SUCCESSOR`. It exits 2 for one of the four words of a detach, for
 `self` and for another form than the start's; and with no takeover's word it exits 2 over an armed start. It waits for
 the former's end record inside `KESTRIKE_CELL_LIMIT_S`, and then looks whether an owner listens. Where no end comes it
-goes on and states what it finds. It exits 1 and leaves no record where one of these holds:
+goes on and states what it finds. It exits 1 and leaves no record where one of these holds, and nothing that it leaves
+refuses a later `mark`: one that ran ahead of the stream's end is asked again behind it.
 
 - the pending record does not stand, is no evidence of the start, states no whole listing of the store or no one reading
-  of the ledger, or states no four writes out together;
+  of the ledger, states no end of its stream, as ahead of the preempt, or states no four writes out together;
 - the stream ended with every write landed, or failed with a status that deposes nobody: no write was on its way at the
   preempt;
 - in the form `refused`, the late record does not stand, is no late attempt, or states a command that the device
@@ -798,9 +801,12 @@ limit of the other form is refused by that name.
 **`check`** is the crash exercise's, on the second host, under the takeover's word and the event `successor`, with
 `KESTRIKE_CELL_PEER_OPEN`, `KESTRIKE_CELL_PEER_LEDGER` and `KESTRIKE_CELL_BOUNDARY`, as
 [fill and check on the successor](#fill-and-check-on-the-successor) says. It reads the former's pending record too, as
-that stands once the stream's end is on file: the caller lays its copy beside the peer's open record under its own name,
-`cell-pending.<start>`. Another event gives no result. With no pattern record of the second host the check then meets the
-standing rule on that record first and exits 2 by it; with one it exits 1 and names the event. In the arm `event`:
+that stands once the stream's end is on file: the caller takes its copy behind `mark` and lays it beside the peer's open
+record under its own name, `cell-pending.<start>`. No `fill` runs on the second host ahead of this `check`. Each "no
+result" below is exit 1 with no `RESULT` and with the reason on the error stream. Another event gives no result. With no
+pattern record of the second host the check then meets the standing rule on that record first and exits 2 by it; with one
+it exits 1 and names the event. The arm is `event`: under `control` a finding below is told, and each other cycle gives no
+result with that arm named.
 
 | The records | `check` |
 | --- | --- |
@@ -812,8 +818,9 @@ standing rule on that record first and exits 2 by it; with one it exits 1 and na
 | the former gave fewer than two replies, and it had not ended, an owner listened at `mark`, or its end's cause is none of the two below | `check:6-silent` |
 | a key whose last row inside `pending` is a fill answers no hit | `check:missed-fill` |
 | an extent of an `overwrite` or `readback` record is unequal | `check:overwrite` or `check:readback`, as in the form `self` |
-| the pending record does not read, states no whole listing, states another reading of the ledger than `pending`, or states no end; or its stream ended with no write out and no status that deposes | no result: nothing shows that the preempt met the stream |
+| the pending record does not read, is one of another run or cycle, states no whole listing, states another reading of the ledger than `pending`, or states no end; or its stream ended with no write out and no status that deposes | no result: nothing shows that the preempt met the stream |
 | the pending record names other extents than the `overwrite` and `readback` records | no result |
+| the second host's ledger names a key that the former had filled, as behind a `fill` there ahead of this check | no result, and the reason names the key: the value of that `fill` stands in the place of the former's, so no fill of the former is shown |
 | no readback record of the judged start, an early one, or one with no overwrite of its own | no result, as in the form `self` |
 
 **The two causes of a deposed former.** Each stands alone or with `: ` and one kind of a controller event behind it. A
@@ -824,7 +831,8 @@ cause with a requested stop is none.
   asked for the volume to be retired. The numbers of another tenure make it none.
 - `Exit::Rerun(Withdrawn)`, where the pending record holds a write that ended with a conflict or a preempt's abort. A
   command of the former's cache met the device's refusal ahead of that Report. This exit is also the one of a withdrawn
-  store client, which would leave no refused write in the stream.
+  store client, which would leave no refused write in the stream. Beside a pending record that states no end of the
+  stream, or is of another run or cycle, this cause is undecided: it is no finding, and the cycle is no result.
 
 **Findings stand ahead of a refusal.** Behind a fence that shows the takeover, a failure of any row is told also where a
 later row would withhold a pass. The report then states that reason under `refused`. Otherwise an acknowledgment of the

@@ -60,36 +60,37 @@ pub(crate) struct Preempt {
 
 /// What [`read`](super::read) finds in the former's records that the caller carried with this one: the ordinal and the
 /// session that its open record states, and whether its pending record holds a write that ended with a status that deposes
-/// the owner. The rules judge the former by that session. A boundary that names another start than these two records is a
-/// finding of the check that knows the preempt, and exit 2 here would hide it.
+/// the owner. That last one is `None` where no pending record of the boundary's own cycle states its stream's end beside
+/// the open record. The rules judge the former by that session. A boundary that names another start than these two records
+/// is a finding of the check that knows the preempt, and exit 2 here would hide it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Beside {
     pub(crate) ordinal: Option<u64>,
     pub(crate) session: Option<u64>,
-    refused: bool,
+    refused: Option<bool>,
 }
 
 impl Beside {
-    /// `of` reads what stands beside the peer's open record at `open`.
-    pub(super) fn of(open: &Path) -> Self {
+    /// `of` reads what stands beside the peer's open record at `open`, for a boundary of the cycle `cycle` of `run`.
+    pub(super) fn of(open: &Path, (run, cycle): (&str, u64)) -> Self {
         let value = |path: &Path| serde_json::from_str::<Value>(&super::text_at(path)?).ok();
         let opened = value(open);
         let number = |member: &str| opened.as_ref()?.get(member)?.as_u64();
         let mut beside = Self {
             ordinal: number("ordinal"),
             session: number("session"),
-            refused: false,
+            refused: None,
         };
         let stream = beside.stream(open).and_then(|path| value(&path));
-        let terminals = stream
-            .as_ref()
-            .and_then(|stream| stream["ended"]["terminals"].as_array());
+        let own = |stream: &&Value| stream["run"] == run && stream["cycle"] == cycle;
+        let stream = stream.as_ref().filter(own);
+        let terminals = stream.and_then(|stream| stream["ended"]["terminals"].as_array());
         let deposes = |terminal: &Value| {
             let raw = terminal["status"]["nvme"].as_u64();
             let raw = raw.and_then(|raw| u16::try_from(raw).ok());
             raw.is_some_and(|raw| DeviceStatus::Nvme(raw).deposes())
         };
-        beside.refused = terminals.is_some_and(|all| all.iter().any(deposes));
+        beside.refused = terminals.map(|all| all.iter().any(deposes));
         beside
     }
 
@@ -166,7 +167,8 @@ const FIRST_HOST: &str = "1";
 /// `session`, alone or with the kind of the controller event that the driver held at its stop behind it. A cause with a
 /// requested stop is none. A Report that showed another holder gives [`DEPOSED`] with that owner's own tenure in it. A
 /// command of the cache that the device refused ahead of such a Report gives [`WITHDRAWN`], which counts only beside a
-/// write of the former's stream that was refused too.
+/// write of the former's stream that was refused too. Where no record of that stream's end was carried, [`WITHDRAWN`] is
+/// undecided and is no finding: the check that knows the preempt gives no result without that record.
 ///
 /// Limit: neither cause shows a preempt by itself. The owner gives the first for each request to retire its volume, a
 /// recorded modification of the volume among them, and the second for a store client that withdrew as well.
@@ -181,7 +183,7 @@ pub(super) fn deposed(cause: &str, session: u64, beside: &Beside) -> bool {
     let own = (DEPOSED.replace("{g}", &generation.to_string()))
         .replace("{h}", FIRST_HOST)
         .replace("{a}", &attempts.to_string());
-    let refused = beside.refused.then_some(WITHDRAWN);
+    let refused = beside.refused.unwrap_or(true).then_some(WITHDRAWN);
     let behind = (cause.strip_prefix(&own)).or_else(|| cause.strip_prefix(refused?));
     behind.is_some_and(|word| {
         word.is_empty() || events.iter().any(|event| word == format!(": {event:?}"))

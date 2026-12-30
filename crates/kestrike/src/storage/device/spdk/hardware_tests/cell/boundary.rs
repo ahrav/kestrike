@@ -772,7 +772,7 @@ pub(crate) fn read(exercise: &Exercise) -> Result<Option<Record>, String> {
                 "{name}: pending: the peer's ledger does not open with those bytes, or last_seq is not their last row"
             ));
         }
-        preempt.beside = preempt::Beside::of(open);
+        preempt.beside = preempt::Beside::of(open, (&base.run, base.cycle));
     }
     match (record.taken_over(), exercise.peer.is_some()) {
         (true, true) | (false, false) => Ok(Some(record)),

@@ -7,6 +7,7 @@ use super::super::super::cell::ledger::LEDGER;
 use super::super::super::cell::state;
 use super::super::super::cell::tools::sha256_of;
 use super::super::owner_tests::shape;
+use super::checks_tests::{lands, taken};
 use super::desk::Armed;
 use super::disk::{Kept, Recorder};
 use super::disk_tests::{CONFLICT, Handle, arms, asks, passed, served, turned};
@@ -76,6 +77,54 @@ fn the_answers_of_one_stream_share_one_reading_of_the_ledger() {
             drop(disk.returned());
         }
     }
+}
+
+/// A further answer that finds no ledger under its name states null, and so do the records of that stream behind it: the
+/// earlier reading stands ahead of no answer that found it. A further stream of the tenure takes a reading of its own at
+/// its first answer, since the second host starts behind that one: with the earlier stream's reading each row between the
+/// two would count as one behind the boundary.
+#[test]
+fn an_answer_with_no_ledger_ends_the_stream_s_reading_and_a_further_stream_takes_its_own() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let inner = Handle::default();
+    let desk = served(Armed {
+        form: Form::Foreign,
+        ..arms(&setup, 0)
+    });
+    let mut disk = Recorder::new(inner.clone(), own(), desk, &arena, Kept::default());
+    passed(&mut disk);
+    let (dir, ledger) = (setup.state.as_path(), setup.state.join(LEDGER));
+    let stated = || {
+        let text = state::read(dir, &record_name("pending", 1)).unwrap();
+        let record: Value = serde_json::from_str(&text.unwrap()).unwrap();
+        (record["first"].clone(), record["ledger"].clone())
+    };
+    let read = |text: &str| json!({"bytes": text.len(), "sha256": sha256_of(text.as_bytes())});
+    let texts = ["header\nrow 0\n", "header\nrow 0\nrow 1\n"];
+    let mut firsts = Vec::new();
+    for (stream, text) in (0..).zip(texts) {
+        std::fs::write(&ledger, text).unwrap();
+        let from = taken(&inner);
+        asks(dir, 3 * stream + 1, Act::Pending);
+        turned(&mut disk, 8);
+        let (first, reading) = stated();
+        assert_eq!(reading, read(text), "the first answer of stream {stream}");
+        firsts.push(first);
+        std::fs::remove_file(&ledger).unwrap();
+        asks(dir, 3 * stream + 2, Act::Pending);
+        turned(&mut disk, 8);
+        assert_eq!(stated().1, Value::Null, "an answer with no ledger");
+        // The overwrite ends the stream: its writes land, then the verified writes, then their reads.
+        std::fs::write(&ledger, text).unwrap();
+        asks(dir, 3 * stream + 3, Act::Overwrite);
+        let writes = lands(&mut disk, &inner, from);
+        let reads = lands(&mut disk, &inner, writes);
+        lands(&mut disk, &inner, reads);
+        assert_eq!(stated().1, Value::Null, "the stream's end");
+    }
+    assert_ne!(firsts[0], firsts[1], "two streams");
+    drop(disk.returned());
 }
 
 /// A stream whose first answer finds no ledger has none for good.

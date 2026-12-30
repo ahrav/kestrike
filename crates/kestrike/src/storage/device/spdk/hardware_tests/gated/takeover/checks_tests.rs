@@ -109,13 +109,13 @@ fn kinds(inner: &Handle, from: usize) -> Vec<(&'static str, u64)> {
     taken.map(|(_, kind, start, ..)| (*kind, *start)).collect()
 }
 
-fn taken(inner: &Handle) -> usize {
+pub(super) fn taken(inner: &Handle) -> usize {
     inner.0.borrow().taken.len()
 }
 
 /// `lands` ends each of the disk's commands since `from` with success and has the disk go on. It returns the count of
 /// the commands that were taken by then.
-fn lands(disk: &mut Recorder<'_, Handle>, inner: &Handle, from: usize) -> usize {
+pub(super) fn lands(disk: &mut Recorder<'_, Handle>, inner: &Handle, from: usize) -> usize {
     let until = taken(inner);
     for token in inner.own(from) {
         inner.ends(token, LANDED);

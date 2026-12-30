@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::super::ops::{Op, Outcome};
 use super::super::owner_tests::Scratch;
-use super::preempt::{Beside, Preempt, rows_of};
+use super::preempt::{Beside, Preempt, deposed, rows_of};
 use super::{Excluded, Last, Record, Silent};
 
 /// `MARKED` fixes the bytes of a record as `mark` leaves it behind the former's end.
@@ -158,6 +158,31 @@ fn a_member_of_a_preempt_s_record_outside_its_form_is_refused() {
     );
     let extra = changed(|record| record["former"]["pair"] = Value::Null);
     assert_eq!(extra, Err("the boundary record's former".to_owned()));
+}
+
+/// The first cause names the former's own tenure by the numbers of its session: the generation in the upper half and
+/// twice the attempts in the lower one. Another tenure's number in either place is none of its ends.
+#[test]
+fn a_deposed_former_s_cause_holds_the_generation_and_the_attempts_of_its_own_session() {
+    let beside = Beside::default();
+    let cause = |generation: u64, attempts: u64| {
+        format!(
+            "Exit::Retire(Target {{ generation: ShardGeneration({generation}), owner: Host(1), attempts: {attempts} }})"
+        )
+    };
+    for (session, own) in [
+        (4_294_967_298, (1, 1)),
+        (12_884_901_892, (3, 2)),
+        (8_589_934_602, (2, 5)),
+    ] {
+        for (generation, attempts) in [(1, 1), (3, 2), (2, 5), (3, 1), (1, 2), (3, 4)] {
+            assert_eq!(
+                deposed(&cause(generation, attempts), session, &beside),
+                (generation, attempts) == own,
+                "{session}: {generation} {attempts}"
+            );
+        }
+    }
 }
 
 /// The opening bytes are the reading's only by their length, their digest and an end at a row's end.

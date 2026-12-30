@@ -6,8 +6,8 @@
 //! answers that the second host's owner gave to one read of each key while it served, through a connection that gives
 //! them again.
 
-use std::cell::Cell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -31,14 +31,15 @@ use super::super::boundary::{
 };
 use super::super::commands::cause;
 use super::super::commands_tests::remote;
-use super::super::crash::{Timing, checking, filled};
+use super::super::crash::{Timing, checking, filled, filling};
 use super::super::crash_tests::{Cycle, tagged};
-use super::super::instants::line;
+use super::super::instants::{Given, line};
 use super::super::owner_tests::shape;
 use super::super::successor;
 use super::super::successor_tests::successor_record;
+use super::disk_tests::OWN;
 use super::fence::Fence;
-use super::fence_tests::{Run, ran, standing, without};
+use super::fence_tests::{Run, standing, without};
 use super::form::Form;
 use super::hosts_tests::{Plant, Step, stepped};
 use super::marked::mark;
@@ -66,15 +67,18 @@ impl Drop for Crossing {
     }
 }
 
-/// The carried records of one check and the second host's answers, which a case changes ahead of it.
+/// The carried records of one check and the second host's answers, which a case changes ahead of it. A null `pending` is a
+/// record that the caller did not carry. `filled` keeps the ledger that the second host's own fill left.
 struct Carried {
     boundary: Value,
     pending: Value,
     open: Value,
     ledger: Vec<u8>,
     answers: Vec<Reply>,
+    arm: Arm,
     event: Event,
     seed: u64,
+    filled: bool,
 }
 
 /// The exit of a check, the `RESULT` that it printed and the report that it published, null for none.
@@ -204,6 +208,17 @@ impl Crossing {
 
     /// `probes_as` has the former's owner answer the two asks with `replies`, or nobody listen, under the word `form`.
     fn probes_as(&self, form: Option<Form>, replies: Option<[Replied; 2]>) -> Run {
+        let listens = replies.is_some();
+        let owner = |session| Owner(session, replies.unwrap().to_vec());
+        self.probes_by(form, (&|_: &Path| Ok(listens), owner))
+    }
+
+    /// `probes_by` runs `probe` under the word `form` with a connection that `owner` makes for the former's session.
+    fn probes_by<C: Call>(
+        &self,
+        form: Option<Form>,
+        (listening, owner): (Listening<'_>, impl FnOnce(u64) -> C),
+    ) -> Run {
         INSTANCE.set(Some(instance_of(&self.step, "former")));
         let (_, record) = successor_record(&self.second().setup, 1);
         let session = record.session.unwrap().to_string();
@@ -212,16 +227,11 @@ impl Crossing {
             "TAKEOVER" => Some(form?.word().into()),
             _ => None,
         };
-        let listens = replies.is_some();
-        let listening = |_: &Path| Ok(listens);
-        let connect = |_: &Exercise, _: &Pattern, opening: &Opening| {
-            let session = opening.session.unwrap();
-            Ok(Owner(session, replies.unwrap().to_vec()))
-        };
+        let connect =
+            |_: &Exercise, _: &Pattern, opening: &Opening| Ok(owner(opening.session.unwrap()));
         let mut out = Vec::new();
         let exercise = &self.former().exercise;
-        let seams = (&listening as Listening<'_>, connect);
-        let exit = probing(&var, exercise, own_euid(), seams, &mut out);
+        let exit = probing(&var, exercise, own_euid(), (listening, connect), &mut out);
         (exit, String::from_utf8(out).unwrap())
     }
 }
@@ -238,6 +248,39 @@ impl Call for Owner {
     }
 }
 
+/// An owner of the former's session that acknowledges its first ask and ends ahead of the second. `stood` gets the record
+/// that stands on the former's host at the first.
+struct Falls<'a> {
+    session: u64,
+    crossing: &'a Crossing,
+    stood: &'a RefCell<Option<Value>>,
+}
+
+impl Call for Falls<'_> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        if request.op == Op::Get {
+            return Err("the channel ended".to_owned());
+        }
+        self.stood.replace(self.crossing.boundary());
+        Ok(Reply {
+            session: self.session,
+            replied: Replied::Acked,
+        })
+    }
+}
+
+/// An owner of the second host's session that acknowledges each act.
+struct Acknowledges(u64);
+
+impl Call for Acknowledges {
+    fn call(&mut self, _: Request) -> Result<Reply, String> {
+        Ok(Reply {
+            session: self.0,
+            replied: Replied::Acked,
+        })
+    }
+}
+
 impl Crossing {
     /// The former's records as they stand on its host now, with the second host's answers.
     fn carried(&self) -> Carried {
@@ -249,8 +292,10 @@ impl Crossing {
             open: record("open"),
             ledger: std::fs::read(dir.join(LEDGER)).unwrap(),
             answers: self.answers.clone(),
+            arm: Arm::Event,
             event: Event::Successor,
             seed: self.second().exercise.seed,
+            filled: false,
         }
     }
 
@@ -267,15 +312,21 @@ impl Crossing {
         })
     }
 
-    fn checked(&self, carried: Carried) -> Judged {
+    /// `lays` writes the copies of `carried` and returns the exercise of a command on the second host that is given them.
+    fn lays(&self, carried: &Carried) -> Exercise {
         INSTANCE.set(Some(instance_of(&self.step, "successor")));
-        let pending: Pending = serde_json::from_value(carried.pending).unwrap();
         let laid = |name: &str, bytes: &[u8]| {
             let path = self.copies.join(name);
             std::fs::write(&path, bytes).unwrap();
             path
         };
-        laid("cell-pending.1", line(&pending).as_bytes());
+        let stream = laid("cell-pending.1", b"");
+        if carried.pending.is_null() {
+            std::fs::remove_file(stream).unwrap();
+        } else {
+            let pending: Pending = serde_json::from_value(carried.pending.clone()).unwrap();
+            std::fs::write(stream, line(&pending)).unwrap();
+        }
         let record = |record: &Value| format!("{record}\n");
         let peer = (
             laid("open", record(&carried.open).as_bytes()),
@@ -284,14 +335,18 @@ impl Crossing {
         let boundary = laid("boundary", record(&carried.boundary).as_bytes());
         // The command takes the three copies with the event `successor` alone.
         let paired = carried.event == Event::Successor;
-        let exercise = Exercise {
+        Exercise {
             event: carried.event,
-            arm: Arm::Event,
+            arm: carried.arm,
             peer: paired.then_some(peer),
             boundary: paired.then_some(boundary),
             seed: carried.seed,
             ..self.second().exercise.clone()
-        };
+        }
+    }
+
+    fn checked(&self, carried: Carried) -> Judged {
+        let exercise = self.lays(&carried);
         let taking = Taking {
             form: self.form,
             bound: shape().bytes,
@@ -299,7 +354,8 @@ impl Crossing {
         };
         // A check leaves its report and an empty ledger under the seed that it was given.
         let dir = self.second().dir();
-        for name in [record_name("check", 1).as_str(), LEDGER] {
+        let ledger = (!carried.filled).then_some(LEDGER);
+        for name in ledger.into_iter().chain([record_name("check", 1).as_str()]) {
             let _ = std::fs::remove_file(dir.join(name));
         }
         let seen = Seen {
@@ -337,6 +393,85 @@ impl Crossing {
         let acts = pattern.acts();
         (pattern, acts)
     }
+
+    /// The former's whole pattern under `seed`, for a ledger of its first acts.
+    fn seeded(&self, seed: u64) -> Rows {
+        let exercise = Exercise {
+            seed,
+            ..self.former().exercise.clone()
+        };
+        let (pattern, _) = exercise.loaded().unwrap();
+        Rows {
+            seed,
+            header: serde_json::to_string(&exercise.header()).unwrap(),
+            acts: pattern.acts(),
+            pattern,
+            session: self.rows().lines[0].session,
+        }
+    }
+}
+
+/// The acts of a former's pattern, of which a case lays the first ones as its ledger.
+struct Rows {
+    seed: u64,
+    header: String,
+    pattern: Pattern,
+    acts: Vec<Act>,
+    session: u64,
+}
+
+impl Rows {
+    /// `ledger` is the former's ledger behind the first `count` acts.
+    fn ledger(&self, count: usize) -> Vec<u8> {
+        let row = |(seq, act): (u64, &Act)| {
+            let line = Line {
+                seq,
+                op: act.op,
+                key: act.key,
+                version: act.version,
+                session: self.session,
+            };
+            serde_json::to_string(&line).unwrap() + "\n"
+        };
+        let rows: String = (0..).zip(&self.acts[..count]).map(row).collect();
+        format!("{}\n{rows}", self.header).into_bytes()
+    }
+
+    /// The act that `key` holds behind the first `count` ones, where that is a fill.
+    fn filled(&self, count: usize, key: u64) -> Option<Act> {
+        let last = self.acts[..count].iter().rfind(|act| act.key == key);
+        last.filter(|act| act.op == Op::Fill).copied()
+    }
+
+    /// `lays` puts a former into `all` whose ledger holds the first `whole` acts and whose stream was answered behind the
+    /// first `inside`. The second host answers each key as those inside leave it, but for the `missed` ones.
+    fn lays(&self, all: &mut Carried, (inside, whole): (usize, usize), missed: &[u64]) {
+        let reading = |count: usize| {
+            let bytes = self.ledger(count);
+            json!({"bytes": bytes.len(), "sha256": sha256_of(&bytes)})
+        };
+        let (opening, last) = (reading(inside), self.acts[inside - 1]);
+        all.boundary["pending"] = opening.clone();
+        all.boundary["ledger"] = reading(whole);
+        all.pending["ledger"] = opening;
+        all.boundary["last_seq"] = json!(inside - 1);
+        all.boundary["last_acknowledged"]["seq"] = json!(inside - 1);
+        all.boundary["last_acknowledged"]["key"] = last.key.into();
+        let gone = (self.acts[..inside].iter()).filter(|act| act.op == Op::Invalidate);
+        all.boundary["invalidated"] = gone.map(|act| json!([act.key, act.version])).collect();
+        for (key, answer) in (0..).zip(&mut all.answers) {
+            let act = self.filled(inside, key);
+            let hit = |act: Act| Replied::Hit {
+                version: 0,
+                bytes: self.pattern.content(key, act.version),
+                at_us: None,
+                judged_error: false,
+            };
+            let act = act.filter(|_| !missed.contains(&key));
+            answer.replied = act.map_or(Replied::Miss, hit);
+        }
+        (all.ledger, all.seed) = (self.ledger(whole), self.seed);
+    }
 }
 
 /// The rule that a verdict fails by, `pass` for one that holds, and the reason of no result behind `none: `.
@@ -371,19 +506,27 @@ fn changing(text: &str, change: impl FnOnce(&mut Value)) -> Option<String> {
     Some(format!("{record}\n"))
 }
 
-/// `mark` decides each of its rules ahead of the record. A stream that ended with every write landed met no preempt, a
-/// record with no one reading of the ledger bounds nothing, and in the form `refused` a late record that is missing, is
-/// no late attempt or holds a command that the device took gives no boundary; the last stays the finding of `late`. A
-/// ledger that lost a row of the reading gives none either. So does another word than the start's, a word of a detach, and
-/// no word over an armed start, whose mark would name a detach. Each leaves no entry, so the whole records
-/// give one behind all of them. A second `mark` and a second `probe` are refused, and so is a `probe` under another word.
+/// `mark` decides each of its rules ahead of the record. A stream that ended with every write landed met no preempt, one
+/// that still runs has met none yet, a record with no one reading of the ledger bounds nothing, and in the form `refused`
+/// a late record that is missing, is no late attempt or holds a command that the device took gives no boundary; the last
+/// stays the finding of `late`. A ledger that lost a row of the reading gives none either. So does another word than the
+/// start's, a word of a detach, and no word over an armed start, whose mark would name a detach. Each leaves the state
+/// directory's names as they stood, and no lock: a later `mark` over the whole records gives one behind all of them. A
+/// second `mark` and a second `probe` are refused, and so is a `probe` under another word.
 #[test]
 fn mark_refuses_each_record_of_the_former_that_bounds_no_takeover_and_leaves_no_entry() {
     let crossing = Crossing::unmarked(Form::Refused, Plant::Aborts);
     let dir = crossing.former().dir();
+    let names = || {
+        let entries = std::fs::read_dir(dir).unwrap();
+        entries
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<BTreeSet<_>>()
+    };
+    let stood = names();
     let refused = |exit: i32, ran: Run, what: &str| {
         assert_eq!(ran, (exit, String::new()), "{what}");
-        assert_eq!(crossing.boundary(), None, "{what}");
+        assert_eq!(names(), stood, "{what}");
     };
     let pending = |text: &str, change: &dyn Fn(&mut Value)| {
         let changed = changing(text, change)?;
@@ -395,8 +538,14 @@ fn mark_refuses_each_record_of_the_former_that_bounds_no_takeover_and_leaves_no_
         let count = record["ended"]["submitted"].clone();
         record["ended"]["terminals"] = json!([{"status": {"nvme": 0}, "count": count}]);
     };
-    let rows: [(&str, Change); 6] = [
+    let rows: [(&str, Change); 8] = [
         ("every write landed", landed),
+        ("the stream still runs, as ahead of the preempt", |record| {
+            record["ended"] = Value::Null;
+        }),
+        ("no whole listing of the store", |record| {
+            record["store_files"] = Value::Null;
+        }),
         ("no one reading", |record| record["ledger"] = Value::Null),
         ("no member ledger", |record| {
             record.as_object_mut().unwrap().remove("ledger");
@@ -533,6 +682,38 @@ fn mark_waits_for_the_former_s_end_ahead_of_its_look_and_states_none_at_its_limi
     assert_eq!(told(&silent), "check:6-silent", "an owner listened at mark");
 }
 
+/// A start that began while `mark` waited is another former than the one whose end it waited for. `mark` exits 2 and
+/// leaves no record: one of the earlier start's stream under the later start's session would name no start at all.
+#[test]
+fn mark_takes_no_start_that_began_behind_its_wait() {
+    let crossing = Crossing::unmarked(Form::Foreign, Plant::Aborts);
+    let dir = crossing.former().dir();
+    let (end, cause) = (dir.join(record_name("end", 1)), crossing.cause());
+    std::fs::remove_file(&end).unwrap();
+    let mut clock = || Some(1_000_u64);
+    let mut pause = |_| {
+        crossing.ends(&cause);
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            let Some(kind) = name
+                .strip_prefix("cell-")
+                .and_then(|name| name.strip_suffix(".1"))
+            else {
+                continue;
+            };
+            let text = state::read(dir, &name).unwrap().unwrap();
+            let later = text.replace("\"ordinal\":1", "\"ordinal\":2");
+            state::publish(dir, &record_name(kind, 2), later.as_bytes()).unwrap();
+        }
+    };
+    let seen = (&|_: &Path| Ok(false), (&mut clock as _, &mut pause as _));
+    let (exit, out) = crossing.marks_by((Some(crossing.form), &[]), (seen.0, seen.1));
+    assert_eq!((exit, out), (2, String::new()));
+    for start in [1, 2] {
+        assert_eq!(standing(dir, "boundary", start), None, "{start}");
+    }
+}
+
 /// A row behind the reading that `pending` stated counts as behind the boundary, also where it stands ahead of `mark`,
 /// and `probe` closes the ledger with it: a copy taken ahead of `probe` does not fit the record. The row fails the cycle as `check:6` also where the second host
 /// left no readback: that reason withholds a pass and hides no acknowledgment of the former.
@@ -647,25 +828,27 @@ fn the_former_is_judged_by_its_replies_or_by_an_end_that_the_loss_of_its_registr
         assert_eq!(ended(cause.clone()), "check:6-silent", "{cause}");
     }
     let withdrawn = "Exit::Rerun(Withdrawn)";
-    for (word, conflicts, expected) in [
-        (withdrawn, true, "pass"),
-        ("Exit::Rerun(Withdrawn): Reset", true, "pass"),
+    // The stream holds a conflict, no refused write, or a write that failed with a status that deposes nobody.
+    let (conflict, landed, failed) = (0x83, 0, 0x80);
+    for (word, status, expected) in [
+        (withdrawn, conflict, "pass"),
+        ("Exit::Rerun(Withdrawn): Reset", conflict, "pass"),
         (
             "Exit::Rerun(Withdrawn); a stop was requested",
-            true,
+            conflict,
             "check:6-silent",
         ),
-        (withdrawn, false, "check:6-silent"),
-        (DEPOSED, false, "pass"),
+        (withdrawn, landed, "check:6-silent"),
+        (withdrawn, failed, "check:6-silent"),
+        (DEPOSED, landed, "pass"),
     ] {
         let judged = crossing.checks(|carried| {
             carried.boundary["former_end"]["cause"] = word.into();
-            if !conflicts {
-                let ended = json!({"submitted": 9, "terminals": [{"status": {"nvme": 0}, "count": 8}], "outstanding": 1});
-                carried.pending["ended"] = ended;
-            }
+            let terminals = json!([{"status": {"nvme": status << 1}, "count": 8}]);
+            let ended = json!({"submitted": 9, "terminals": terminals, "outstanding": 1});
+            carried.pending["ended"] = ended;
         });
-        assert_eq!(told(&judged), expected, "{word}, refused: {conflicts}");
+        assert_eq!(told(&judged), expected, "{word}, {status:#x}");
     }
     type Change = fn(&mut Value);
     let silences: [Change; 4] = [
@@ -678,6 +861,94 @@ fn the_former_is_judged_by_its_replies_or_by_an_end_that_the_loss_of_its_registr
         let judged = crossing.checks(|carried| change(&mut carried.boundary));
         assert_eq!(told(&judged), "check:6-silent", "{row}");
     }
+}
+
+/// The cause of a withdrawn former counts by its stream, so a cycle that lacks the record of that stream's end is no
+/// finding against it: the caller did not carry the record, carried it ahead of the end, or left another cycle's under its
+/// name. Each is no result and names the record. An acknowledgment of the former stays a finding beside each.
+#[test]
+fn a_withdrawn_former_with_no_record_of_its_stream_s_end_is_no_result_and_no_finding() {
+    let crossing = Crossing::new(Form::Foreign, Plant::Aborts);
+    type Change = fn(&mut Value);
+    let landed = |record: &mut Value| {
+        let landed = json!([{"status": {"nvme": 0}, "count": 9}]);
+        record["ended"] = json!({"submitted": 9, "terminals": landed, "outstanding": 0});
+    };
+    let rows: [(&str, Change); 4] = [
+        ("does not read", |record| *record = Value::Null),
+        ("states no end of its stream", |record| {
+            record["ended"] = Value::Null;
+        }),
+        ("is of another run or cycle", |record| {
+            record["cycle"] = 999.into();
+        }),
+        ("is of another run or cycle", |record| {
+            record["run"] = "an-older-run".into();
+        }),
+    ];
+    for (why, change) in rows {
+        for cause in ["Exit::Rerun(Withdrawn)", DEPOSED] {
+            let carries = |all: &mut Carried| {
+                all.boundary["former_end"]["cause"] = cause.into();
+                landed(&mut all.pending);
+                change(&mut all.pending);
+            };
+            withheld(&crossing.checks(carries), why);
+            let late = crossing.checks(|all| {
+                carries(all);
+                all.boundary["replies"] = json!([["fill", "acked"]]);
+            });
+            assert_eq!(told(&late), "check:6", "{why}: {cause}");
+        }
+    }
+}
+
+/// A former that acknowledges the fill of `probe` and then falls silent is late by that one reply, also where it ends
+/// behind it with a cause that would pass. The record that stands while `probe` asks says that the owner left an ask
+/// unanswered, so a `probe` that ends there leaves a cycle that does not pass.
+#[test]
+fn a_former_that_acknowledges_and_falls_silent_is_late_and_a_probe_cut_short_passes_nobody() {
+    let crossing = Crossing::unmarked(Form::Foreign, Plant::Aborts);
+    assert_eq!(crossing.marks().0, 0);
+    let stood = RefCell::new(None);
+    let looks = Cell::new(0);
+    let listening = |_: &Path| Ok(looks.replace(looks.get() + 1) == 0);
+    let owner = |session| Falls {
+        session,
+        crossing: &crossing,
+        stood: &stood,
+    };
+    let (exit, _) = crossing.probes_by(Some(crossing.form), (&listening, owner));
+    assert_eq!(exit, 0);
+    let record = crossing.boundary().unwrap();
+    let stated = (&record["replies"], &record["silent"]);
+    assert_eq!(stated, (&json!([["fill", "acked"]]), &json!("ended")));
+    assert_eq!(record["former_end"]["cause"], json!(DEPOSED));
+    assert_eq!(told(&crossing.checks(|_| {})), "check:6");
+
+    let stood = stood.take().expect("a record ahead of the first ask");
+    let stated = (&stood["replies"], &stood["silent"], &stood["ledger"]);
+    assert_eq!(
+        stated,
+        (&json!([]), &json!("unanswered"), &record["ledger"])
+    );
+    let cut = crossing.checks(|all| all.boundary = stood);
+    assert_eq!(told(&cut), "check:6-silent");
+}
+
+/// One row behind the reading of `pending` is one acknowledgment behind the boundary, a fill and an invalidation alike,
+/// and wherever in the former's pattern the reading ends.
+#[test]
+fn one_row_behind_the_pending_answer_is_late_whatever_it_acknowledged() {
+    let crossing = Crossing::new(Form::Foreign, Plant::Aborts);
+    let rows = crossing.seeded(crossing.former().exercise.seed);
+    let mut late = Vec::new();
+    for inside in 1..rows.acts.len() {
+        let judged = crossing.checks(|all| rows.lays(all, (inside, inside + 1), &[]));
+        assert_eq!(told(&judged), "check:6", "{inside}");
+        late.push(rows.acts[inside].op);
+    }
+    assert!(late.contains(&Op::Fill) && late.contains(&Op::Invalidate));
 }
 
 /// A command of the former's cache is out at the preempt and gets the device's refusal ahead of any Report. The status
@@ -769,6 +1040,13 @@ fn a_boundary_of_another_start_or_form_or_of_other_bytes_judges_no_former() {
         crossing.checks(|all| all.boundary["former"]["ordinal"] = 2.into())
     });
     assert_eq!(told(&unread), "check:former", "with no readback");
+    let unnamed = |text: &str| changing(text, |record| record["former"]["instance"] = Value::Null);
+    let unnamed = crossing.changed("successor", &unnamed);
+    assert_eq!(
+        told(&unnamed),
+        "check:former",
+        "a successor's record that names no host"
+    );
 
     let ledger = crossing.rows();
     let ahead = ledger.lines[ledger.lines.len() - 2];
@@ -787,7 +1065,15 @@ fn a_boundary_of_another_start_or_form_or_of_other_bytes_judges_no_former() {
         "exit 2",
         "a last_seq ahead of the reading's last row"
     );
-    let inputs: [(&str, Change); 5] = [
+    let inputs: [(&str, Change); 7] = [
+        ("another key at last_seq", |all| {
+            let key = all.boundary["last_acknowledged"]["key"].as_u64().unwrap();
+            all.boundary["last_acknowledged"]["key"] = (key ^ 1).into();
+        }),
+        ("another list of invalidations", |all| {
+            let gone = all.boundary["invalidated"].as_array_mut().unwrap();
+            assert!(gone.pop().is_some());
+        }),
         ("other bytes", |all| {
             all.boundary["pending"]["sha256"] = digits("0").into();
         }),
@@ -837,6 +1123,8 @@ fn a_boundary_of_another_start_or_form_or_of_other_bytes_judges_no_former() {
     }
     let other = |all: &mut Carried| all.pending["ledger"]["sha256"] = digits("0").into();
     withheld(&crossing.checks(other), "another reading of its ledger");
+    let unlisted = |all: &mut Carried| all.pending["store_files"] = Value::Null;
+    withheld(&crossing.checks(unlisted), "no whole listing of the store");
 }
 
 /// Another event than `successor` judges no takeover of these forms, and its command takes no peer. With no pattern record
@@ -857,7 +1145,7 @@ fn another_event_than_successor_gives_no_result_whatever_the_standing_rules_say(
 
 /// The two hosts' records name the same four extents, or the second host read blocks that the former never wrote: no
 /// result. The second host's checks are held as behind a restart: no verdict that holds without its readback record, and
-/// an unequal extent fails one.
+/// an unequal extent fails one, also where the former's records would withhold a pass.
 #[test]
 fn the_two_hosts_name_one_set_of_extents_and_the_second_reads_them_again() {
     let crossing = Crossing::new(Form::Refused, Plant::Aborts);
@@ -880,6 +1168,10 @@ fn the_two_hosts_name_one_set_of_extents_and_the_second_reads_them_again() {
     for kind in ["overwrite", "readback"] {
         let judged = crossing.changed(kind, &unequal);
         assert_eq!(told(&judged), format!("check:{kind}"));
+        let running = without(crossing.second().dir(), (kind, 1), &unequal, || {
+            crossing.checks(|all| all.pending["ended"] = Value::Null)
+        });
+        assert_eq!(told(&running), format!("check:{kind}"), "no end");
     }
 }
 
@@ -903,88 +1195,153 @@ fn a_filled_key_of_the_former_that_misses_fails_the_cycle_and_no_key_of_the_boun
             crossing.checks(|all| misses(all, key))
         });
         assert_eq!(told(&unread), "check:missed-fill", "{key}");
+        let uncarried = crossing.checks(|all| {
+            misses(all, key);
+            all.pending = Value::Null;
+        });
+        assert_eq!(
+            told(&uncarried),
+            "check:missed-fill",
+            "{key}, no pending record"
+        );
     }
 
-    let seeded = |seed: u64| {
-        let exercise = Exercise {
-            seed,
-            ..crossing.former().exercise.clone()
+    // Under the first seed the pattern's second pass begins with the first key. Under the other it begins with the last
+    // key, whose fill is then the last row ahead of its invalidation, and `probe` asks for the first one.
+    let mut told_of = Vec::new();
+    for goes in [0, keys - 1] {
+        let begins = |seed: &u64| {
+            let former = &crossing.former().exercise;
+            let exercise = Exercise {
+                seed: *seed,
+                ..former.clone()
+            };
+            let (pattern, _) = exercise.loaded().unwrap();
+            let first = (0..keys).find(|key| pattern.fate(*key) != Fate::Once);
+            first == Some(goes)
         };
-        (exercise.header(), exercise.loaded().unwrap().0)
-    };
-    let first_goes = |seed: &u64| seeded(*seed).1.fate(0) != Fate::Once;
-    let seed = (1..).find(first_goes).unwrap();
-    let (header, pattern) = seeded(seed);
-    let acts = pattern.acts();
-    let session = crossing.rows().lines[0].session;
-    let row = |(seq, act): (u64, &Act)| {
-        let (op, key, version) = (act.op, act.key, act.version);
-        let line = Line {
-            seq,
-            op,
-            key,
-            version,
-            session,
-        };
-        serde_json::to_string(&line).unwrap()
-    };
-    let mut told_of = [Vec::new(), Vec::new()];
-    for at in (keys as usize)..acts.len() {
-        let (lacks, rows) = (acts[at], &acts[..at]);
-        if lacks.op != Op::Invalidate {
-            continue;
-        }
-        let mut ledger = serde_json::to_string(&header).unwrap() + "\n";
-        for text in (0..).zip(rows).map(row) {
-            ledger = ledger + &text + "\n";
-        }
-        let ledger = ledger.into_bytes();
-        let held = |key: u64| rows.iter().rfind(|act| act.key == key).copied();
-        let filled = |key: &u64| held(*key).filter(|act| act.op == Op::Fill).is_some();
-        let asked = (0..keys)
-            .filter(filled)
-            .min_by_key(|key| rows.iter().rposition(|act| act.key == *key));
-        let rests = asked == Some(lacks.key) || rows[at - 1].key == lacks.key;
-        let judged = crossing.checks(|all| {
-            let reading = json!({"bytes": ledger.len(), "sha256": sha256_of(&ledger)});
-            let last = json!(at - 1);
-            for member in ["pending", "ledger"] {
-                all.boundary[member] = reading.clone();
+        let rows = crossing.seeded((1..).find(begins).unwrap());
+        for at in (keys as usize)..rows.acts.len() {
+            let (lacks, last) = (rows.acts[at], rows.acts[at - 1]);
+            if lacks.op != Op::Invalidate {
+                continue;
             }
-            all.pending["ledger"] = reading;
-            all.boundary["last_seq"] = last.clone();
-            all.boundary["last_acknowledged"]["seq"] = last;
-            all.boundary["last_acknowledged"]["key"] = rows[at - 1].key.into();
-            let gone = rows.iter().filter(|act| act.op == Op::Invalidate);
-            all.boundary["invalidated"] = gone.map(|act| json!([act.key, act.version])).collect();
-            for key in 0..keys {
-                let version = held(key).filter(|act| act.op == Op::Fill && key != lacks.key);
-                let hit = |act: Act| Replied::Hit {
-                    version: 0,
-                    bytes: pattern.content(key, act.version),
-                    at_us: None,
-                    judged_error: false,
-                };
-                all.answers[key as usize].replied = version.map_or(Replied::Miss, hit);
-            }
-            all.ledger = ledger;
-            all.seed = seed;
-        });
-        let expected = if rests { "check:missed-fill" } else { "pass" };
-        assert_eq!(told(&judged), expected, "{at}: {}", judged.2);
-        let inherited = &judged.1.unwrap()["inherited"];
-        assert_eq!(inherited["excused"], json!([lacks.key]), "{at}");
-        assert_eq!(inherited["missed"], json!([]), "{at}");
-        told_of[usize::from(rests)].push(at);
+            let filled = |key: &u64| rows.filled(at, *key).is_some();
+            let held = |key: &u64| rows.acts[..at].iter().rposition(|act| act.key == *key);
+            let asked = (0..keys).filter(filled).min_by_key(held);
+            let rests = [asked == Some(lacks.key), last.key == lacks.key];
+            let judged = crossing.checks(|all| rows.lays(all, (at, at), &[lacks.key]));
+            let expected = match rests {
+                [false, false] => "pass",
+                _ => "check:missed-fill",
+            };
+            assert_eq!(told(&judged), expected, "{goes} {at}: {}", judged.2);
+            let inherited = &judged.1.unwrap()["inherited"];
+            assert_eq!(inherited["excused"], json!([lacks.key]), "{goes} {at}");
+            assert_eq!(inherited["missed"], json!([]), "{goes} {at}");
+            told_of.push(rests);
+
+            let other = (0..keys).filter(filled).find(|key| *key != lacks.key);
+            let missed = [lacks.key, other.expect("another filled key")];
+            let judged = crossing.checks(|all| rows.lays(all, (at, at), &missed));
+            assert_eq!(told(&judged), "check:missed-fill", "{goes} {at}: two");
+            let inherited = &judged.1.unwrap()["inherited"];
+            assert_eq!(inherited["excused"], json!([lacks.key]), "{goes} {at}");
+            assert_eq!(inherited["missed"], json!([missed[1]]), "{goes} {at}");
+        }
     }
-    assert!(told_of.iter().all(|cuts| !cuts.is_empty()), "{told_of:?}");
+    for rests in [[false, false], [true, false], [false, true]] {
+        assert!(told_of.contains(&rests), "{rests:?}: {told_of:?}");
+    }
+}
+
+/// A fill of the second host ahead of the check puts that host's own values in the place of the former's. The standing
+/// rules then owe the former's keys nothing and would pass with each of its fills lost, so the cycle is no result.
+#[test]
+fn a_fill_on_the_second_host_ahead_of_the_check_leaves_no_fill_of_the_former_to_judge() {
+    let crossing = Crossing::new(Form::Foreign, Plant::Aborts);
+    let exercise = crossing.lays(&crossing.carried());
+    let given = Given {
+        takeover: Some(crossing.form),
+        ..OWN
+    };
+    let connect =
+        |_: &Exercise, _: &Pattern, opening: &Opening| Ok(Acknowledges(opening.session.unwrap()));
+    // No owner lives here to count its acknowledgments, so the fill ends 1 at its limit, behind its last row.
+    let mut now_us = 0;
+    let mut clock = || {
+        now_us += 60_000_000;
+        Some(now_us)
+    };
+    let timing: Timing<'_> = (&mut clock, &mut |_| ());
+    let mut out = Vec::new();
+    let exit = filling(&exercise, own_euid(), &given, connect, timing, &mut out);
+    assert_eq!(exit, 1);
+    let (ledger, book) = Book::open(crossing.second().dir(), &exercise.header())
+        .unwrap()
+        .unwrap();
+    drop(book);
+    let (pattern, _) = exercise.loaded().unwrap();
+    assert_eq!(ledger.lines.len(), pattern.acts().len());
+    let versions: HashMap<u64, u64> = filled(&ledger).into_iter().collect();
+    let judged = crossing.checks(|all| {
+        for (key, answer) in (0..).zip(&mut all.answers) {
+            let hit = |version: &u64| Replied::Hit {
+                version: 0,
+                bytes: pattern.content(key, *version),
+                at_us: None,
+                judged_error: false,
+            };
+            answer.replied = versions.get(&key).map_or(Replied::Miss, hit);
+        }
+        all.filled = true;
+    });
+    let first = crossing.rows();
+    let first = filled(&first).first().expect("a filled key").0;
+    withheld(&judged, &format!("the second host wrote key {first} ahead"));
+}
+
+/// The arm `control` judges one tenure with no successor: it asks for no fence and lets the former's rule 6 pass over. A
+/// check of the event `successor` that is given that word gives no pass, with the fence on record and with none. A hit of a
+/// key that the former invalidated is a finding there as in the arm `event`.
+#[test]
+fn the_arm_control_gives_no_pass_to_a_takeover_of_the_second_host() {
+    let crossing = Crossing::new(Form::Foreign, Plant::Aborts);
+    let controls = |all: &mut Carried| all.arm = Arm::Control;
+    withheld(&crossing.checks(controls), "KESTRIKE_CELL_ARM is control");
+    let dir = crossing.second().dir();
+    let unfenced = without(dir, ("fence", 1), &|_| None, || crossing.checks(controls));
+    withheld(&unfenced, "cell-fence.1 does not stand");
+    let late = crossing.checks(|all| {
+        controls(all);
+        all.boundary.as_object_mut().unwrap().remove("silent");
+        all.boundary["replies"] = json!([["fill", "acked"], ["get", "miss"]]);
+    });
+    withheld(&late, "KESTRIKE_CELL_ARM is control");
+    let (pattern, _) = crossing.acts();
+    let mut keys = 0..crossing.former().exercise.keys;
+    let gone = keys.find(|key| pattern.fate(*key) == Fate::Invalidated);
+    let gone = gone.expect("an invalidated key");
+    for arm in [Arm::Control, Arm::Event] {
+        let stale = crossing.checks(|all| {
+            all.arm = arm;
+            all.answers[gone as usize].replied = Replied::Hit {
+                version: 0,
+                bytes: pattern.content(gone, 1),
+                at_us: None,
+                judged_error: false,
+            };
+        });
+        assert_eq!(told(&stale), "check:2", "{arm:?}");
+    }
 }
 
 /// The whole step passes in both forms, and the record states each member as the former's own files give it. The word of
 /// the stream is told and judges nothing: a write that the preempt aborted, four writes with no other end than one that
 /// the device refused or never gave, and a stream of conflicts alone each pass, the last as `not-shown`. A stream that
-/// states no end, and one whose every write landed, are no result: nothing there shows that the preempt met it. A check
-/// that took any conflict for a write on its way would call the last pass `outstanding`.
+/// states no end, one that states no four writes together and one whose every write landed are no result: nothing there
+/// shows that the preempt met it, and the report calls the first two `not-shown` as well. A check that took any conflict
+/// for a write on its way would call the last pass `outstanding`.
 #[test]
 fn a_takeover_passes_by_its_fence_and_its_boundary_and_tells_what_the_preempt_met() {
     for (form, plant, word) in [
@@ -1060,6 +1417,8 @@ fn a_takeover_passes_by_its_fence_and_its_boundary_and_tells_what_the_preempt_me
         };
         let of = |raw: u16, count: u64| json!({"status": {"nvme": raw << 1}, "count": count});
         let (landed, conflict, aborted) = (0, 0x83, 0x1b);
+        // The code of the abort under the type of a command's own statuses is another status.
+        let specific = (1 << 8) | aborted;
         for (word, submitted, terminals, outstanding) in [
             ("outstanding", 4, json!([]), 4),
             ("outstanding", 7, json!([of(landed, 3), of(conflict, 4)]), 0),
@@ -1075,6 +1434,12 @@ fn a_takeover_passes_by_its_fence_and_its_boundary_and_tells_what_the_preempt_me
                 "not-shown",
                 8,
                 json!([of(landed, 3), of(0x80, 1), of(conflict, 4)]),
+                0,
+            ),
+            (
+                "not-shown",
+                9,
+                json!([of(landed, 5), of(specific, 1), of(conflict, 3)]),
                 0,
             ),
             (
@@ -1095,5 +1460,8 @@ fn a_takeover_passes_by_its_fence_and_its_boundary_and_tells_what_the_preempt_me
         withheld(&running, "states no end of its stream");
         let apart = crossing.checks(|carried| carried.pending["together"] = false.into());
         withheld(&apart, unmet);
+        for judged in [running, apart] {
+            assert_eq!(judged.2["takeover"]["at_preempt"], json!("not-shown"));
+        }
     }
 }

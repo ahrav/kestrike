@@ -104,10 +104,10 @@ fn awaited(base: &Base, (clock, pause): Timing<'_>) -> Result<u64, String> {
 /// # Errors
 ///
 /// 2 for a start behind `last`, another form and a ledger that another writer holds. 1 for a refused open; for a pending
-/// record that is no evidence of the start, that states no one reading of the ledger or no four writes out together, or
-/// whose stream ended with no write on its way ([`Pending::in_flight`]); in the form `refused` for a late record that is
-/// absent or no late attempt, or in which the device accepted a command, which `late` tells; and for a ledger that does
-/// not open with the reading.
+/// record that is no evidence of the start, that states no one reading of the ledger, no end of its stream or no four
+/// writes out together, or whose stream ended with no write on its way ([`Pending::in_flight`]); in the form `refused` for
+/// a late record that is absent or no late attempt, or in which the device accepted a command, which `late` tells; and
+/// for a ledger that does not open with the reading.
 fn marked<'e>(
     exercise: &'e Exercise,
     last: u64,
@@ -132,6 +132,12 @@ fn marked<'e>(
     let pending = taken::<Pending>(base, last, bound).map_err(unmet)?;
     let pending = pending.ok_or_else(|| absent(Pending::KIND))?;
     pending.listed(form).map_err(unmet)?;
+    if pending.ended.is_none() {
+        return Err(unmet(format!(
+            "{} states no end of its stream: nothing shows yet that a preempt met it",
+            record_name(Pending::KIND, last)
+        )));
+    }
     if !pending.together || !pending.in_flight() {
         return Err(unmet(format!(
             "{} shows no write on its way at the stream's end, so no preempt met one",

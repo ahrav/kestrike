@@ -11,6 +11,7 @@
 //! - TOLD-NOT-JUDGED: whether a write of the former was on its way at the preempt is a word of the result
 //!   ([`Pending::at_preempt`]). No rule fails or withholds by it.
 
+use std::io::BufReader;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -20,8 +21,9 @@ use super::super::super::cell::boundary::{self, Excluded, Record};
 use super::super::super::cell::commands::{peer, told};
 use super::super::super::cell::exercise::{Exercise, opening, record_name};
 use super::super::super::cell::inputs::{Base, Reader};
-use super::super::super::cell::ledger::Ledger;
-use super::super::super::cell::rules::Event;
+use super::super::super::cell::ledger::{BOUNDS, LEDGER, Ledger, streamed};
+use super::super::super::cell::rules::{Arm, Event};
+use super::super::super::cell::state;
 use super::super::check::failed_as;
 use super::super::crash::filled;
 use super::super::instants::line;
@@ -43,12 +45,15 @@ struct Carried {
     ledger: Ledger,
 }
 
-/// What the check of the start `ordinal` holds of its former. `event` is the word that the check was given. `overtaken` is
-/// the former's pair with the whole record of that start's takeover.
+/// What the check of the start `ordinal` holds of its former. `arm` and `event` are the words that the check was given.
+/// `overtaken` is the former's pair with the whole record of that start's takeover, and `own` the ledger of that start's
+/// cycle, where it reads.
 pub(super) struct Pairing {
     form: Form,
+    arm: Arm,
     event: Event,
     overtaken: Result<(Issuer, overtaking::Record), String>,
+    own: Option<Ledger>,
     carried: Result<Carried, String>,
 }
 
@@ -65,6 +70,14 @@ fn stream_of(path: &Path, base: &Base) -> Result<Pending, String> {
         true => Ok(record),
         false => Err(named("is of another run or cycle")),
     }
+}
+
+/// `own_ledger` reads the ledger of the judged cycle beside the check that holds its lock.
+fn own_ledger(exercise: &Exercise) -> Option<Ledger> {
+    let file = state::unfollowed(&exercise.base.state, LEDGER).ok()??;
+    let header = exercise.header();
+    let read = streamed(BufReader::new(file), Some(&header), BOUNDS, &mut Vec::new());
+    Some(read.ok()?.ledger)
 }
 
 impl Carried {
@@ -86,13 +99,19 @@ impl Carried {
         })
     }
 
+    /// `inside` is the former's ledger up to the boundary's last row.
+    fn inside(&self) -> Ledger {
+        let last = self.boundary.last_acknowledged.as_ref();
+        let mut inside = self.ledger.clone();
+        (inside.lines).retain(|line| last.is_some_and(|last| line.seq <= last.seq));
+        inside
+    }
+
     /// `rests` is whether the boundary rests on `key`: it is the key of the last row inside it, or the one that `probe`
     /// asks the former for, the first key whose last row inside it is a fill.
     fn rests(&self, key: u64) -> bool {
         let last = self.boundary.last_acknowledged.as_ref();
-        let mut inside = self.ledger.clone();
-        (inside.lines).retain(|line| last.is_some_and(|last| line.seq <= last.seq));
-        let asked = filled(&inside).first().map(|(key, _)| *key);
+        let asked = filled(&self.inside()).first().map(|(key, _)| *key);
         last.map(|last| last.key) == Some(key) || asked == Some(key)
     }
 }
@@ -108,8 +127,10 @@ impl Pairing {
         });
         Self {
             form,
+            arm: exercise.arm,
             event: exercise.event,
             overtaken,
+            own: own_ledger(exercise),
             carried: Carried::read(exercise),
         }
     }
@@ -209,8 +230,16 @@ impl Pairing {
     /// `unmet` is why the former's records give no pass, where they do not: they do not read, the pending record states no
     /// one reading of the ledger or another one than the boundary, its stream has no end on record or ended with no sign
     /// that the preempt met it ([`Pending::in_flight`]), or it names other extents than `reads`, the rows of the judged
-    /// host's records with [`EXTENTS`] for each.
+    /// host's records with [`EXTENTS`] for each. The arm `control` gives none either: the standing rules ask the former
+    /// for nothing there. Nor does a ledger of the second host that names a key which the former had filled: a fill there
+    /// put its own value in the place of the former's, and the standing rules owe the former's nothing for that key.
     pub(super) fn unmet<'r>(&self, reads: impl Iterator<Item = &'r Reread>) -> Option<String> {
+        if self.arm == Arm::Control {
+            let (name, form) = (Reader::name("ARM"), self.form.word());
+            return Some(format!(
+                "{name} is control: that arm judges no former of the form {form}"
+            ));
+        }
         let read = self.carried.as_ref().map_err(String::clone);
         let read = read.and_then(|carried| match &carried.pending {
             Ok(stream) => Ok((carried, stream)),
@@ -242,8 +271,19 @@ impl Pairing {
         let same = reads
             .enumerate()
             .all(|(at, read)| named(at) == Some(&read.range));
-        (!same || stream.extents.len() != EXTENTS)
-            .then(|| "the two hosts' records name other extents than one another".to_owned())
+        if !same || stream.extents.len() != EXTENTS {
+            return Some("the two hosts' records name other extents than one another".to_owned());
+        }
+        let Some(own) = &self.own else {
+            return Some("the second host's ledger does not read".to_owned());
+        };
+        let wrote = |key: &u64| own.lines.iter().any(|line| line.key == *key);
+        let mut keys = filled(&carried.inside()).into_iter().map(|(key, _)| key);
+        keys.find(wrote).map(|key| {
+            format!(
+                "the second host wrote key {key} ahead of this check, a key that the former had filled: no fill of the former is shown there"
+            )
+        })
     }
 
     /// `stated` puts the former's records into `takeover`, the member of the report: the boundary record and the pending

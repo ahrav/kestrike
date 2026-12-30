@@ -32,7 +32,9 @@
 //! second host's own Preempt-and-Abort of the former that the start's record names. The former is on the other host, so
 //! its pending record and its boundary come from the caller, and [`Pairing`] holds the rules on them. Behind the fence a
 //! failing verdict, the standing rules' or one of these, stands ahead of each reason that withholds a pass: an
-//! acknowledgment of the former behind the boundary would else go untold in a cycle whose readback began early.
+//! acknowledgment of the former behind the boundary would else go untold in a cycle whose readback began early. A check
+//! of the event `successor` in the arm `control` is held to all of this too, and no verdict of it holds: with that word
+//! the standing rules ask the former for nothing, so a pass would show no preempt.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -41,7 +43,7 @@ use super::super::super::cell::commands::told;
 use super::super::super::cell::exercise::{Exercise, opening, ordinals, record_name};
 use super::super::super::cell::inputs::Base;
 use super::super::super::cell::owner::Opened;
-use super::super::super::cell::rules::Arm;
+use super::super::super::cell::rules::{Arm, Event};
 use super::super::check::failed_as;
 use super::super::crash::{Verdict, stood};
 use super::super::instants::{self, recorded};
@@ -70,8 +72,8 @@ pub(crate) struct Taking {
 }
 
 /// The records of one cycle's takeover as the check of the start `ordinal` reads them. `fence` is that start's own, and
-/// `former` the start that it took over on its own host. `pairing` holds the former of the other host, in the arm `event`
-/// of the forms that have one.
+/// `former` the start that it took over on its own host. `pairing` holds the former of the other host, in the forms that
+/// have one, and is `None` for the arm `control` of another event than `successor`: that is the check of one tenure.
 pub(crate) struct Taken {
     taking: Taking,
     arm: Arm,
@@ -151,7 +153,8 @@ fn absent(kind: &str, ordinal: u64, step: &str) -> String {
 impl Taken {
     pub(crate) fn of(exercise: &Exercise, ordinal: u64, taking: Taking) -> Self {
         let (base, bound) = (&exercise.base, taking.bound);
-        let paired = taking.form.made() && exercise.arm == Arm::Event;
+        let alone = exercise.arm == Arm::Control && exercise.event != Event::Successor;
+        let paired = taking.form.made() && !alone;
         Self {
             taking,
             arm: exercise.arm,
@@ -198,13 +201,14 @@ impl Taken {
     /// report whose verdict is withheld here loses the member `missed_carried`, which counts for a verdict alone, and keeps
     /// a `refused` of the crash's. A pairing judges the former's side ahead of the rule on the extents
     /// ([`Pairing::judged`]), and beside one every failing verdict stands ahead of a refusal. Under another event than
-    /// `successor` it gives no verdict at all ([`Pairing::other_event`]).
+    /// `successor` it gives no verdict at all ([`Pairing::other_event`]), and in the arm `control` none that holds
+    /// ([`Pairing::unmet`]).
     pub(crate) fn ruled(&self, mut report: Value, verdict: Verdict) -> (Value, Verdict) {
         self.stated(&mut report);
         let Ok((mut result, clock)) = verdict else {
             return (report, verdict);
         };
-        let event = self.arm == Arm::Event;
+        let event = self.arm == Arm::Event || self.pairing.is_some();
         if let Some(why) = self.pairing.as_ref().and_then(Pairing::other_event) {
             (report["result"], report["no_result"]) = (Value::Null, why.as_str().into());
             return (report, Err(why));
