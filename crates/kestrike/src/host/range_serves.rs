@@ -53,8 +53,10 @@ const CHECK_US: u64 = 10_000;
 
 pub type Opened<S, L> = (Client<S, L>, Shard, records::Host);
 
-/// The clock of the judgment of a planned restart's next start, then the clock of the volume's attachment.
-pub type Clocks = (Box<dyn PhysicalClock>, Box<dyn PhysicalClock>);
+pub struct Clocks {
+    pub restart: Box<dyn PhysicalClock>,
+    pub attachment: Box<dyn PhysicalClock>,
+}
 
 pub struct Given<'p, P, C> {
     pub host: &'p Host,
@@ -196,6 +198,7 @@ fn unserved<C>(label: Option<Ended>, done: bool) -> Tenure<C, ()> {
         returned: None,
         proof: None,
         stuck: Vec::new(),
+        cause: None,
     }
 }
 
@@ -327,7 +330,10 @@ where
             caps,
             binding,
             key,
-            clocks: (restart, attachment),
+            clocks: Clocks {
+                restart,
+                attachment,
+            },
             ..
         } = begun;
         let volume = inputs.holder().volume;
@@ -587,10 +593,12 @@ where
                 Some(Role::Unnamed) => "in no role",
                 _ => "standby, and this build runs no standby's wait",
             };
-            say(&format_args!(
-                "the records name this host {named}; no recovery ran"
-            ));
-            return ended;
+            let why = format!("the records name this host {named}; no recovery ran");
+            say(&why);
+            return Tenure {
+                cause: Some(why),
+                ..ended
+            };
         }
         let tallied = ended
             .client
@@ -635,6 +643,7 @@ where
             }),
             planned: planned && whole,
             done: !whole,
+            cause: Some(line),
             ..ended
         }
     }
@@ -736,15 +745,19 @@ where
                         "; {end}; the owner starts no more in this process, and its next start follows a reset"
                     )
                 });
-                say(&format_args!("its start is refused: {why}{behind}"));
-                return unserved(ended, cycle.is_some());
+                let why = format!("its start is refused: {why}{behind}");
+                say(&why);
+                return Tenure {
+                    cause: Some(why),
+                    ..unserved(ended, cycle.is_some())
+                };
             }
         };
-        say(&format_args!(
+        let serves = format!(
             "serves range {} as shard {}",
             mapped.volume,
             begun.shard.get()
-        ));
+        );
         let head = seat.head_word();
         let leased = Leased::new(seat, lock, registration);
         let (clock, turns, word) = (
@@ -784,16 +797,22 @@ where
         };
         let places = (arena, &*registration);
         let lived = ports.lend(port, places, budget, &mut beside, |dataplane, beside| {
+            let function = &dataplane.startup.bdf;
+            say(&format_args!(
+                "{serves} through the network function {function}"
+            ));
             self.lived(&lease, begun, dataplane, beside, &lending)
         });
         match lived {
             Ok(lived) => self.closed(lived, lease.panics, &say),
             Err(refused) => {
-                say(&format_args!("its port lends no dataplane: {refused:?}"));
+                let why = format!("its port lends no dataplane: {refused:?}");
+                say(&why);
                 let (proof, stuck) = lending.given_up();
                 Tenure {
                     proof,
                     stuck,
+                    cause: Some(why),
                     ..unserved(Some(Ended::Fault), false)
                 }
             }

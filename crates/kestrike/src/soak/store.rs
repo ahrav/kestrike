@@ -2491,7 +2491,6 @@ impl<'l> RangesStore<'l> {
         })
     }
 
-    /// The store whose clients give each request at least `call_us` (STORE-PACED).
     pub fn paced(self, call_us: u64) -> Self {
         Self { call_us, ..self }
     }

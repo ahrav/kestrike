@@ -118,7 +118,7 @@ use super::clock::clocks;
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, quiet_panics, written};
-use super::ranges::{Composed, given_back};
+use super::ranges::{Composed, given_back, undone};
 use super::stage::Stage;
 use super::tenure::{Cycle, Outcome, Parts, incarnation};
 
@@ -726,11 +726,9 @@ impl Start<'_> {
             let _ = writeln!(self.err, "kestrike-owner: run: {earlier}");
         }
         if stop.flag().load(Ordering::Acquire) {
-            let (_, line) = given_back(
-                ready,
-                "a stop was asked ahead of the first device".to_owned(),
-            );
-            return self.ended(End::Stopped, line);
+            let why = "a stop was asked ahead of the first device".to_owned();
+            let (end, line) = undone(End::Stopped, why, &ready.undone());
+            return self.ended(end, line);
         }
         let _seat = match self.drive_seat(&words.config, standing, &permitted) {
             Ok(seat) => seat,

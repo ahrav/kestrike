@@ -100,6 +100,7 @@ struct Slot {
     port_out: bool,
     told: Option<Told>,
     holds: Option<String>,
+    cause: Option<String>,
 }
 
 struct Told {
@@ -192,6 +193,12 @@ impl<'a, F, N, Q, S> Ranged<'a, F, N, Q, S> {
         planned.map_or("unplanned", |planned| planned.range.as_str())
     }
 
+    fn caused(&self, owner: usize, cause: Option<String>) {
+        if let Ok(mut slot) = self.slot(owner) {
+            slot.cause = cause;
+        }
+    }
+
     fn tell(&self, owner: usize, told: Told) {
         if let Ok(mut slot) = self.slot(owner) {
             slot.told = Some(told);
@@ -215,8 +222,9 @@ where
             .slot(owner)
             .map(|mut slot| (slot.plan.clone(), slot.budget.take()));
         let (Some(planned), Ok((Some(plan), Some(mut budget)))) = (planned, taken) else {
-            say("its tenure found no plan or no budget of its frame".to_owned());
-            return unserved(Ended::Fault);
+            let why = "its tenure found no plan or no budget of its frame".to_owned();
+            say(why.clone());
+            return unserved(Ended::Fault, why);
         };
         let Held {
             incarnation,
@@ -233,11 +241,12 @@ where
             ..
         } = held;
         if let Err(unlent) = lock.lend_entry(seat.entry().clone()) {
-            say(format!(
+            let why = format!(
                 "its lock takes no entry of the drive, since an owner of a range records an interface \
                  alone: {unlent:?}"
-            ));
-            return unserved(Ended::Fault);
+            );
+            say(why.clone());
+            return unserved(Ended::Fault, why);
         }
         let serial = &self.serial;
         let ports = self.parts.ports;
@@ -282,10 +291,13 @@ where
         self.port_out(owner, out);
         match ported {
             Err(refused) => {
-                say(format!("its port is refused: {refused:?}"));
-                unserved(Ended::Fault)
+                let why = format!("its port is refused: {refused:?}");
+                say(why.clone());
+                unserved(Ended::Fault, why)
             }
-            Ok(Ported { served: None, .. }) => unserved(Ended::Rerun),
+            Ok(Ported { served: None, .. }) => {
+                unserved(Ended::Rerun, "its tenure unwound".to_owned())
+            }
             Ok(Ported {
                 served: Some(tenure),
                 proven,
@@ -299,7 +311,7 @@ where
     }
 }
 
-fn unserved<C, R>(label: Ended) -> Tenure<C, R> {
+fn unserved<C, R>(label: Ended, cause: String) -> Tenure<C, R> {
     Tenure {
         label: Some(label),
         planned: false,
@@ -309,6 +321,7 @@ fn unserved<C, R>(label: Ended) -> Tenure<C, R> {
         returned: None,
         proof: None,
         stuck: Vec::new(),
+        cause: Some(cause),
     }
 }
 
@@ -446,7 +459,8 @@ where
             "owner {owner}: incarnation {number} starts on range {range}{behind}"
         ));
         self.tell(owner, Told { ..told });
-        let tenure = self.served(held);
+        let mut tenure = self.served(held);
+        self.caused(owner, tenure.cause.take());
         (told.label, told.planned, told.done) = (tenure.label, tenure.planned, tenure.done);
         self.tell(owner, told);
         tenure
@@ -483,9 +497,13 @@ where
     }
 
     fn refused(&self, owner: usize, step: Step, refusal: String) {
-        (self.parts.said)(format!(
-            "owner {owner}: its start is refused at {step:?}: {refusal}"
-        ));
+        let why = format!("its start is refused at {step:?}: {refusal}");
+        (self.parts.said)(format!("owner {owner}: {why}"));
+        self.caused(owner, Some(why));
+    }
+
+    fn cause(&self, owner: usize) -> Option<String> {
+        self.slot(owner).ok()?.cause.clone()
     }
 
     fn ended(&self, owner: usize, end: End) {

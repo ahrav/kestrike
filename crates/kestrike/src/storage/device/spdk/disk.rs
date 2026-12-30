@@ -3966,11 +3966,12 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         if let Some(stall) = self.stall.take() {
             stall();
         }
-        // SAFETY: advances the disable state machine and reads the registers
-        // of the attached controller; the masks come from the native layout.
-        let report = unsafe { Self::disable_step(self.ctrlr) };
-        self.stop = Some(report);
-        if !report.proven || !frees {
+        if !self.disable_shown() {
+            // SAFETY: advances the disable state machine and reads the registers
+            // of the attached controller; the masks come from the native layout.
+            self.stop = Some(unsafe { Self::disable_step(self.ctrlr) });
+        }
+        if !self.disable_shown() || !frees {
             return QuiesceStatus::Pending;
         }
         // SAFETY: the controller is disabled, so it no longer reads the queues or the arena; freeing aborts every record, which the discard below supersedes.

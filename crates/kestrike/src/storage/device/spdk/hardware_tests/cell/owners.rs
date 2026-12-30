@@ -370,6 +370,7 @@ impl<R: Ranges> owner_body::Owner for Process<'_, R> {
             returned: None,
             proof,
             stuck: Vec::new(),
+            cause: None,
         }
     }
 

@@ -820,6 +820,7 @@ fn tenure<'s>(
         returned: Some(seat),
         proof: lease.map(|lease| lease.drained(at)).or(proof),
         stuck,
+        cause: None,
     }
 }
 
@@ -850,7 +851,7 @@ fn policy() -> Policy {
 
 fn ran<'s>(sim: &'s Sim, script: &mut dyn FnMut()) -> (Over, Vec<usize>) {
     let rig = Rig(sim);
-    let body = |start: owners::Start<'_, Seat<'s>, Entry>| owner_body::body(&rig, start);
+    let body = |start: owners::Start<'_, Seat<'s>, Entry>| owner_body::body(&rig, start, &|| false);
     let ran = looped(sim, script, |owners| {
         owners::run(owners, &body).expect("a time namespace the cores admit")
     });

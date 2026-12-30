@@ -17,7 +17,7 @@ use kestrike::host::link::StatusCell;
 use kestrike::host::owners::Owned;
 use kestrike::host::plan;
 use kestrike::host::range_process::{Finished, Pace, Process, Way, driven_on_linux};
-use kestrike::host::range_serves::{Given, RangeServes};
+use kestrike::host::range_serves::{Clocks, Given, RangeServes};
 use kestrike::host::several::Several;
 use kestrike::host::several_start::Readied;
 use kestrike::host::time_namespace::Source;
@@ -115,7 +115,10 @@ impl Composed<'_> {
             let made = clocks(source, paths, &plan::CLOCK, stop);
             let made =
                 made.map_err(|refused| format!("the clock's reader is refused: {refused:?}"))?;
-            Ok((made.restart, made.attachment))
+            Ok(Clocks {
+                restart: made.restart,
+                attachment: made.attachment,
+            })
         };
         let (mut boot, mut last) = (BootClock::default(), 0_u64);
         let mut now_us = || {
@@ -165,8 +168,8 @@ impl Composed<'_> {
                                     mappings,
                                 });
                         let ports = OwnerPorts::new(
-                            lent.registrations,
-                            lent.probe,
+                            lent.registrations(),
+                            lent.probe(),
                             ports.collect(),
                             Arc::clone(&asked),
                             Some(err),
@@ -221,12 +224,13 @@ pub(crate) fn contained<T>(unproven: &Unproven, up: impl FnOnce() -> T) -> T {
 }
 
 pub(crate) fn given_back(ready: Readied, why: String) -> (End, String) {
-    let mut line = why;
-    for refused in ready.undone() {
-        line.push_str("; ");
-        line.push_str(&refused);
-    }
-    (End::Failed, line)
+    undone(End::Failed, why, &ready.undone())
+}
+
+pub(crate) fn undone(whole: End, why: String, stays: &[String]) -> (End, String) {
+    let end = if stays.is_empty() { whole } else { End::Failed };
+    let stays: String = stays.iter().map(|stays| format!("; {stays}")).collect();
+    (end, why + &stays)
 }
 
 pub(crate) fn closed(finished: Finished, unproven: &Unproven) -> (End, String) {

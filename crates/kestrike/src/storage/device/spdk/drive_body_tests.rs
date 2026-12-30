@@ -174,7 +174,7 @@ impl Rig {
             pulse: &pulse,
             proof,
         };
-        let ending = owner_body::body(self, start);
+        let ending = owner_body::body(self, start, &|| false);
         if how == How::FailedFill {
             return ending;
         }
@@ -305,6 +305,7 @@ impl Rig {
             returned: Some(disk),
             proof: proof.flatten(),
             stuck: Vec::new(),
+            cause: None,
         }
     }
 
@@ -367,6 +368,7 @@ impl Rig {
             proof: disk.stop_proof(),
             returned: Some(disk),
             stuck: Vec::new(),
+            cause: None,
         }
     }
 
@@ -754,6 +756,7 @@ impl owner_body::Owner for Quiet {
             returned: None,
             proof: None,
             stuck: Vec::new(),
+            cause: None,
         }
     }
 
@@ -1012,8 +1015,15 @@ fn a_drive_that_closes_while_an_owner_holds_the_lock_is_disabled_and_frees_its_q
     use crate::storage::Turn;
 
     let (mut drive, registration) = leased_drive("several-heap");
-    let seat = drive.lend(0).expect("the first range is lent");
-    drop(seat);
+    let mut ended = super::owner(&mut drive, 0);
+    stall();
+    assert_eq!(ended.submit(true, 0, 0), Ok(()));
+    let Owner {
+        disk,
+        pages: _pages,
+        registration: own,
+    } = ended;
+    drop(disk);
     let serial = Serial::default();
     let mut holder = guarded(drive, &serial, &|_| {});
     let held = serial.hold(Some(1));
@@ -1023,16 +1033,25 @@ fn a_drive_that_closes_while_an_owner_holds_the_lock_is_disabled_and_frees_its_q
         .map(|at| holder.turn(PASSED_US + at * 100_000))
         .collect();
     assert_eq!(count(Call::Disconnect), 1, "the disable began: {turns:?}");
-    assert!(
-        holder.ended_proof(0).is_none() || count(Call::Free) == 0,
-        "a proof of the disable frees nothing"
-    );
+    let proof = holder.ended_proof(0);
+    let proof = proof.expect("the shown disable proves the ended owner's stop at once");
+    own.device_stopped(proof).unwrap();
+    assert_eq!(own.devices(), 0, "the ended owner's memory can be undone");
     assert_eq!(
         count(Call::Free),
         0,
         "the freed pairs would change the libraries' heap beside the owner that holds the lock: {turns:?}"
     );
     assert_eq!(turns.last(), Some(&Turn::Closing), "{turns:?}");
+    SCRIPT.with_borrow_mut(|script| {
+        script.registers.clear();
+        script.registers.extend([(u32::MAX, u32::MAX); 8]);
+    });
+    assert_eq!(
+        holder.turn(PASSED_US + 19_950_000),
+        Turn::Closing,
+        "a disable that was shown stays shown behind a reading of a removed controller"
+    );
     drop(held);
     assert_eq!(holder.turn(PASSED_US + 20_000_000), Turn::Stopped);
     assert_eq!(
@@ -1438,6 +1457,7 @@ impl Waits {
             returned: None,
             proof,
             stuck,
+            cause: None,
         }
     }
 }
@@ -1492,6 +1512,7 @@ impl crate::host::several::Serves<TestPlatform, Scripted, Leased> for Waits {
             returned: None,
             proof: None,
             stuck: Vec::new(),
+            cause: None,
         }
     }
 }

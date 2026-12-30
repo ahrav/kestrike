@@ -781,7 +781,7 @@ impl Framed {
             pulse: &pulse,
             proof,
         };
-        let ending = body(self, start);
+        let ending = body(self, start, &|| false);
         let end = self
             .ends
             .lock()
@@ -897,6 +897,7 @@ impl Owner for Framed {
             returned: None,
             proof: None,
             stuck: Vec::new(),
+            cause: None,
         }
     }
 
@@ -1204,6 +1205,7 @@ impl Owner for Crowd {
             returned: None,
             proof: None,
             stuck: Vec::new(),
+            cause: None,
         }
     }
 
@@ -1539,6 +1541,7 @@ fn a_drive_that_closes_for_one_owner_is_said_once_with_that_owner_s_index_and_it
             closing: &closing,
             said: &said,
             behind: &behind,
+            cause: &|_| None,
         };
         silent.into_iter().for_each(|range| watched.silent(range));
         watched.turn(1);

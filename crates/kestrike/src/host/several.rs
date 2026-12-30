@@ -190,7 +190,6 @@ impl Cost {
 }
 
 impl Several {
-    /// Each range's name and layout, in the order of the owners.
     pub fn ranges(&self) -> Vec<(&str, Layout)> {
         let owners = self.owners.iter();
         owners
@@ -401,6 +400,14 @@ pub fn unstarted(owner: usize, by: usize) -> String {
     )
 }
 
+pub fn awaits(owner: usize, cause: Option<&str>) -> String {
+    format!(
+        "owner {owner} waits to start: the drive's first range has no format yet, and owner 0, whose start gives \
+         it one, ended ahead of it: {}",
+        cause.unwrap_or("no cause is stated")
+    )
+}
+
 pub fn unformatted(owner: usize) -> String {
     format!(
         "owner {owner} starts no more in this process: owner 0 ended for good ahead of the format of the \
@@ -472,6 +479,7 @@ struct Watched<'w, H> {
     closing: &'w Cell<bool>,
     said: &'w dyn Fn(String),
     behind: &'w Behind,
+    cause: &'w dyn Fn(usize) -> Option<String>,
 }
 
 struct Behind {
@@ -549,6 +557,10 @@ impl<H: Holding> Holding for Watched<'_, H> {
         (self.said)(unformatted(range));
     }
 
+    fn awaits(&mut self, range: usize) {
+        (self.said)(awaits(range, (self.cause)(0).as_deref()));
+    }
+
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
         self.holder.ended_proof(range)
     }
@@ -597,12 +609,14 @@ where
             }
         }
     };
+    let cause = |at: usize| owner.cause(at);
     let watched = Owners {
         holder: Watched {
             holder,
             closing: &closing,
             said,
             behind: &behind,
+            cause: &cause,
         },
         ranges,
         policy,
@@ -614,7 +628,7 @@ where
     let ran = owners::run(watched, &|start| {
         let at = start.owner;
         running[at].store(true, Ordering::Release);
-        let ending = contain(|| body(owner, start));
+        let ending = contain(|| body(owner, start, &|| behind.lost.get().is_some()));
         running[at].store(false, Ordering::Release);
         let (ending, line) = match ending {
             Ok(ending) => {

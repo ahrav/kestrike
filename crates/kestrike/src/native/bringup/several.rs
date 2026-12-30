@@ -62,10 +62,20 @@ pub trait DriveStage<'l, P: Platform, N: Driver> {
 }
 
 pub struct LentDrive<'b, 'l, N: Driver> {
-    pub drive: Drive<'l, N>,
-    pub registrations: &'b Registrations,
-    pub probe: &'b str,
+    pub(crate) drive: Drive<'l, N>,
+    pub(crate) registrations: &'b Registrations,
+    pub(crate) probe: &'b str,
     pub report: DmaReport,
+}
+
+impl<'b, N: Driver> LentDrive<'b, '_, N> {
+    pub fn registrations(&self) -> &'b Registrations {
+        self.registrations
+    }
+
+    pub fn probe(&self) -> &'b str {
+        self.probe
+    }
 }
 
 #[derive(Debug)]
