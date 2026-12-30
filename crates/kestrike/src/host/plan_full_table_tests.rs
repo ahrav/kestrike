@@ -262,7 +262,7 @@ fn each_report_behind_a_table_full_of_reads_and_writes_returns_inside_half_its_d
             IO2,
             IO2,
             192,
-            load(2, (128, 0), (48, 0), (128, 62), (3, 1)),
+            load(2, (128, 0), (48, 0), (128, 62), (7, 1)),
             30,
         ),
         (
