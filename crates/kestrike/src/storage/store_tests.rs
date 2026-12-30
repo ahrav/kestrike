@@ -2924,12 +2924,14 @@ fn a_page_that_names_format_1_is_refused_before_any_request() {
 /// offers a page of format 2 over it, alone and in a batch beside a write of page 1 that the rule takes. The
 /// page's successor rule refuses the offer both times, no request names page 0, the page stands as planted, and
 /// page 1's write commits. The key `0, 1, ..., 31` lies on page 0 of 2 under format 1 and on page 1 under format
-/// 2: a client that took the first three offers would leave versions of that key, which the stored page blocks,
-/// admitted by the next tenure's fence. The last row is the offer of a writer outside a tenure that names format
-/// 2 of its own, a seal over an empty page. A rule that compared the fence, the saturation and the entries alone
-/// took all four. A replacement that keeps the format it read passes the rule and is refused by the encoder, as
-/// `Version`, with no request either. The fence's own write converts a page that the table of the formats takes,
-/// which `storage::cache::coverage::format_tests` holds.
+/// 2. The two rows under a tenure's fence, an activated session, are the pages a next tenure's fence takes: a
+/// client that took their offers would leave versions of that key, which the stored page blocks, admitted behind
+/// that fence. The three rows under fence 3 hold the rule alone: 3 is no activated session, so a tenure's fence
+/// refuses such a page as malformed whatever its format. The last row is the offer of a writer outside a tenure
+/// that names format 2 of its own, a seal over an empty page. A rule that compared the fence, the saturation and
+/// the entries alone took all six. A replacement that keeps the format it read passes the rule and is refused by
+/// the encoder, as `Version`, with no request either. The fence's own write converts a page that the table of the
+/// formats takes, which `storage::cache::coverage::format_tests` holds.
 #[test]
 fn a_replacement_that_names_another_format_than_its_basis_is_refused_before_any_request() {
     // One entry in the page's layout: the key, then the interval's two bounds as little-endian words.
@@ -2937,7 +2939,21 @@ fn a_replacement_that_names_another_format_than_its_basis_is_refused_before_any_
     entry.extend(3u64.to_le_bytes());
     entry.extend(5u64.to_le_bytes());
     let seal: u64 = 3 << 32;
+    let tenure: u64 = seal + 2;
+    assert!(
+        crate::storage::Session::is_activated(tenure) && !crate::storage::Session::is_activated(3)
+    );
     let rows = [
+        (
+            "an entry under a tenure's fence by its twin",
+            (tenure, false, entry.clone()),
+            (tenure, false, entry.clone()),
+        ),
+        (
+            "a saturated page under a tenure's fence by its twin",
+            (tenure, true, vec![]),
+            (tenure, true, vec![]),
+        ),
         (
             "a saturated page by its twin",
             (3, true, vec![]),
@@ -2986,7 +3002,7 @@ fn a_replacement_that_names_another_format_than_its_basis_is_refused_before_any_
             "{row}"
         );
         let kept = CoveragePage {
-            fence: seal,
+            fence: seal.max(read.value().fence),
             ..read.value().clone()
         };
         let version = StoreError::Codec(CodecError::Version);
