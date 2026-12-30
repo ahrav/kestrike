@@ -5147,6 +5147,33 @@ fn the_sizing_page_states_the_plan_s_figures() {
          past the {} of the reach.",
         grouped(2 * half - half / 2)
     ));
+    let (read, write) = (
+        AttachShape::read_part_bytes(DeviceKind::Hdd).unwrap(),
+        AttachShape::write_part_bytes(DeviceKind::Hdd).unwrap(),
+    );
+    let of = |part: u32| 262_144 / part;
+    let least = read / 8 * 7;
+    let reads = AttachShape::reads_out(DeviceKind::Hdd) * of(read);
+    let commands = AttachShape::queue_commands(DeviceKind::Hdd).unwrap();
+    let writes = commands - reads - 4;
+    page.states(&format!(
+        "A queue pair of 256 entries or more takes a read above {} bytes in up to {} equal parts of {} bytes or \
+         more, and a write above {} bytes in up to {}.",
+        grouped(u64::from(2 * least - 4096)),
+        of(read),
+        grouped(u64::from(least)),
+        grouped(u64::from(write)),
+        of(write)
+    ));
+    page.states(&format!(
+        "It holds {commands} commands or more: {reads} for the reads of 8 gets and of a checkpoint pass, 4 for the \
+         journal's longest command, and {writes} for {0} writes. So at most {0} writes stand open there.",
+        writes / of(write)
+    ));
+    page.states(
+        "On one `st1` volume of 12,800 GiB, 90 of 100 raw reads of 241,011 bytes ended within 7.24 ms in 8 pieces \
+         and within 9.66 ms in 4, at half of its rate and at nine tenths.",
+    );
     let shares = AttachShape::shares(DeviceKind::Hdd, 48).expect("a queue of 64 entries");
     page.states(&format!(
         "A queue pair of 64 entries holds 48 commands: {} for reads, {} for the writes of fills, and {} for the \

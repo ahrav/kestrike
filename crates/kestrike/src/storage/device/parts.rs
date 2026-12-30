@@ -58,6 +58,34 @@ pub(crate) fn share(len: u32, most: u32) -> u32 {
         .next_multiple_of(IO_UNIT as u32)
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Cut {
+    pub(crate) parts: u32,
+    one: Option<u32>,
+}
+
+impl Cut {
+    pub(crate) fn at_most(len: u32, most: u32) -> Self {
+        Self {
+            parts: count(len, most),
+            one: Some(share(len, most)),
+        }
+    }
+
+    pub(crate) fn fine(len: u32, part: u32) -> Self {
+        let least = part - part / 8;
+        Self {
+            parts: count(len, part).min(len / least).max(1),
+            one: None,
+        }
+    }
+
+    pub(crate) fn next(self, rest: u32, left: u32) -> u32 {
+        let even = || rest.div_ceil(left).next_multiple_of(IO_UNIT as u32);
+        self.one.unwrap_or_else(even).min(rest)
+    }
+}
+
 pub(crate) fn of_table(commands: u32, each: u32, long: u32) -> Option<u32> {
     let rest = commands.checked_sub(1)?;
     rest.checked_mul(each)?.checked_add(long.max(each))
