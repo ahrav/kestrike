@@ -6129,7 +6129,8 @@ capture passes, certification and block damage stay with the suffix model's own
 cases. No trace ties the module to the code. Of a joined write: a fill is one
 command, so a fill with commands in two runs is absent. The second fill takes
 the id behind the first and ends behind it, since the suffix gives an entry its
-next id, and either fill can sit on either unit. A run holds two members. A
+next id, and either fill can sit on either unit. A run holds two members:
+there is no run of three, since `suffix.qnt` has two payload units. A
 command that goes alone has a good terminal only. A member that a flush cuts
 from an open run for a saved refusal, and a member whose write set another
 fill took, are absent. The unit of a run's member stays taken through the
