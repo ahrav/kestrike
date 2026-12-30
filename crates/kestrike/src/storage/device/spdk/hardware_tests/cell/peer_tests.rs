@@ -362,6 +362,22 @@ fn a_session_of_fewer_slots_than_its_client_s_puts_still_asks_the_64_gets_the_ow
     );
 }
 
+/// The owner holds 168 gets: 42 for each of its two peers alone, and 84 that either takes.
+#[test]
+fn two_peers_ask_between_them_every_get_that_their_owner_holds() {
+    let mut config = OWNER;
+    (config.peer_requests, config.peer_put_reserve) = (42 + 30, 30);
+    (config.common_gets, config.caps.slots) = (84, 42 + 84 + 30);
+    let wire = Wire {
+        endpoint: OWNER.endpoint,
+        peers: PRINCIPALS.map(|principal| (principal, [0; 32])),
+        epoch: 1,
+        config,
+    };
+    let (session, bounds) = wire.bounds();
+    assert_eq!((session, bounds[GETS]), (84 + 30, 168 / 2));
+}
+
 #[test]
 fn an_invalidate_the_owner_drops_is_unanswered_at_its_bound() {
     let asked = Asked {
