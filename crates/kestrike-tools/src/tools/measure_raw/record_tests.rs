@@ -288,6 +288,14 @@ fn a_receipt_is_held_to_form_1_and_to_the_admitted_values() {
         refused(&receipt(&digits("d"))),
         "the receipt is of another output than the samples read"
     );
+    let padded = good.replace("/proc/self/fd/0/9", "/proc/self/fd/0/09");
+    assert_eq!(padded.matches("/proc/self/fd/0/09").count(), 2);
+    assert_eq!(
+        refused(&padded),
+        "the receipt's device.word \"/proc/self/fd/0/09\" is no /proc/self/fd/0/N of a descriptor \
+         number N",
+        "a receipt whose command names its word is held to the word's one spelling"
+    );
     let golden = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/measure/workload.json"),
     )

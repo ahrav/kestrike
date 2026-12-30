@@ -285,7 +285,8 @@ that opens with a decimal major and minor number; reads the status text of the p
 /proc/self/status, and refuses the run by the rules stated for it below; refuses a
 --device, --fio, --job, --output or --receipt whose resolution passes through a mount of type proc
 in that list, where a --fio such as
-/proc/self/exe names one file in fio-run and another in fio and a name through /proc/PID/cwd or
+/proc/self/exe names one executable in fio-run and another when /usr/bin/env resolves it for exec
+and a name through /proc/PID/cwd or
 /proc/self/fd can name one file at one step of fio-run and another at a later step, and one whose
 resolution meets an
 existing directory or file on a device that no row of that list names; opens --device once with no create, a
@@ -345,8 +346,8 @@ bytes alone and takes a file that the kernel refuses with ENOEXEC for a cause ou
 a script whose #! line names an interpreter that is itself a text file with no #! line, or a text
 file that opens with the ELF magic, which some shells run. The
 mount list is read twice, ahead of
-the creates: a procfs mounted behind those reads is not seen, nor a --fio that names another file in
-fio through a file system of another type. On kernels before 5.8 a mount removed during one read
+the creates: a procfs mounted behind those reads is not seen, nor a --fio that resolves to another
+executable at exec through a file system of another type. On kernels before 5.8 a mount removed during one read
 can hide the next row, and two equal reads narrow that and do not close it, so fio-run refuses
 those kernels. fio-run refuses a name where a component of its resolution, the working directory
 of a relative name among them, reports a device number that no row of the list names: the list
@@ -402,7 +403,8 @@ whatever their names name behind fio-run's opens, and the operator's rule covers
 by name. For the whole run it covers --fio, which fio-run reads once and starts later by name
 through /usr/bin/env: every directory that its resolution passes through, and the file it resolves
 to. Up to fio-run's opens it covers --workload, --shape, --devices, --device, --job, --output and
---receipt: every directory that their resolution passes through, the workload, shape and devices
+--receipt: every directory traversed in resolving those paths or any device path read from
+--devices, the workload, shape and devices
 files, which fio-run reads once by name ahead of those opens, and --device itself or each name of
 the devices file, which names a disposable device at its open.
 In those spans each directory, one reached through a symbolic link included, those three files and the
@@ -483,7 +485,8 @@ descriptor open until its last read below; opens its own descriptor directory, /
 writes --job with the fio-shape-job text in which /proc/self/fd/0/N stands as each job's filename
 in the place of the device's name, N the number of the descriptor fio-run holds of that device;
 reads each name's identity again directly ahead of fio's start and refuses the run there, ahead of
-any write of fio's and with both identities, where a name names another file than the one it holds; and
+any write of fio's, where a read fails or an identity differs: a failed read reports its error, and
+a difference reports both identities; and
 starts
   fio --size=BYTES --output-format=json --output='FILE' 'JOBFILE'
 with that directory as fio's standard input, and FILE and JOBFILE the names of fio-run's
@@ -496,7 +499,7 @@ with fio 3.32: it keeps standard input as inherited, by processes and by threads
 filename with open(2), and the job file and its output by calls that follow a name's last link as
 open(2) does. A name that is pointed at another file behind
 fio-run's open so leaves fio's writes on the device fio-run admitted. Behind fio's exit fio-run reads each name's identity once more and publishes no
-receipt, again with both identities, where a name then names another file. --job and --output are
+receipt where a read fails or an identity differs, with the same reports. --job and --output are
 made and read as stated for --device. The receipt is one JSON object of form 2
 with the members form (2), job_sha256 (the SHA-256 of the job text fio read), devices and
 output_sha256 (the output's SHA-256). devices holds one object for each name, in the devices
