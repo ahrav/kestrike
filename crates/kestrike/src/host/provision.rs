@@ -1068,9 +1068,9 @@ impl Provision {
     }
 
     /// The files a reset keeps, each held by a descriptor with its device and inode numbers as that
-    /// descriptor reads them and the words a refusal names it by: the configuration, opened by its path
-    /// with links followed, as a path the loader reads, and the key file where it stands, pinned under its
-    /// name in the directory the admission judged, with no link followed, as the loader names it. The descriptor
+    /// descriptor reads them and the words a refusal names it by: the configuration, opened by its path,
+    /// and the key file where it stands, opened under its name in the directory the admission judged,
+    /// each with links followed, so a file that a last link names is held as the file. The descriptor
     /// names the file and reads none of it. It is held, and not only read, because a file system may give an
     /// inode number for the life of the in-core inode alone: while a descriptor holds the file the number is
     /// the same at every read, so an entry that is this file reads these numbers for as long as the caller
@@ -1093,7 +1093,7 @@ impl Provision {
         let files = [
             (config, &self.config, "the configuration", false),
             (
-                self.above.pinned(&self.name),
+                self.above.entry(&self.name, libc::O_PATH, 0),
                 &self.keys,
                 "the principal key file",
                 true,
