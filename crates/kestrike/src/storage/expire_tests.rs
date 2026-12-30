@@ -984,6 +984,13 @@ fn behind_a_living_oldest_member_the_expired_leave_in_queue_order_from_the_hand(
     }
 }
 
+fn expire_part(storage: &Storage<TestPlatform>) -> ExpiryReport {
+    let allowance = SELECT_MIN + storage.commit_bundle() + 159 * SELECT_PER_VISIT;
+    storage
+        .expire_step(&mut WorkBudget::new(allowance))
+        .unwrap()
+}
+
 #[test]
 fn a_scan_from_the_hand_reads_128_members_and_leaves_the_rest_to_a_walk_of_16_slots_a_step() {
     let storage = joining(205);
@@ -991,7 +998,7 @@ fn a_scan_from_the_hand_reads_128_members_and_leaves_the_rest_to_a_walk_of_16_sl
     ticks(&storage, &[Some(10)]);
     let (mut left, mut most) = (Vec::new(), 0);
     for step in 0.. {
-        let report = expire(&storage);
+        let report = expire_part(&storage);
         most = most.max(report.visited);
         if let Some(slot) = removed(&report) {
             left.push(slot);
@@ -1025,7 +1032,7 @@ fn two_lifetimes(storage: &Storage<TestPlatform>) {
 fn two_end_in_each_second(before_a_step: impl Fn(&Storage<TestPlatform>)) {
     let expire = |storage: &Storage<TestPlatform>| {
         before_a_step(storage);
-        expire(storage)
+        expire_part(storage)
     };
     let storage = joining(173);
     two_lifetimes(&storage);
@@ -1067,24 +1074,56 @@ fn negative_control_a_sweep_that_keeps_one_hand_walks_to_the_second_lifetime() {
 }
 
 #[test]
+fn a_step_walks_every_slot_where_its_allowance_covers_them_and_16_where_it_is_one_short() {
+    for (slots, walk, steps) in [(16, 16, 1), (17, 16, 2), (17, 17, 1)] {
+        let storage = joining(slots);
+        for n in 1..slots as u8 {
+            publish(&storage, n, 1_000);
+        }
+        let last = publish(&storage, 0, 10);
+        assert_eq!(
+            last,
+            slots - 1,
+            "premise: the walk ends at the ended member"
+        );
+        ticks(&storage, &[Some(10)]);
+        let oldest_and_walk = 1 + walk;
+        let allowance =
+            SELECT_MIN + storage.commit_bundle() + (oldest_and_walk - 1) * SELECT_PER_VISIT;
+        let taken = (1..=2).find(|_| {
+            let step = storage
+                .expire_step(&mut WorkBudget::new(allowance))
+                .unwrap();
+            assert!(step.visited <= oldest_and_walk, "{step:?}");
+            removed(&step) == Some(last)
+        });
+        assert_eq!(
+            taken,
+            Some(steps),
+            "{slots} slots and {walk} visits for the walk: the step that takes the ended member"
+        );
+    }
+}
+
+#[test]
 fn a_clock_that_jumps_a_day_ends_every_member_that_a_hand_waits_for_and_no_living_one() {
     let storage = joining(173);
     two_lifetimes(&storage);
     ticks(&storage, &[Some(12)]);
     let mut left = 0;
     for _ in 0..64 {
-        left += usize::from(removed(&expire(&storage)).is_some());
+        left += usize::from(removed(&expire_part(&storage)).is_some());
     }
     assert_eq!(
         left, 6,
         "premise: three of each lifetime ended by second 12"
     );
     ticks(&storage, &[None]);
-    let blind = expire(&storage);
+    let blind = expire_part(&storage);
     assert_eq!((blind.visited, removed(&blind)), (0, None), "{blind:?}");
     ticks(&storage, &[Some(900)]);
     for _ in 0..64 {
-        left += usize::from(removed(&expire(&storage)).is_some());
+        left += usize::from(removed(&expire_part(&storage)).is_some());
     }
     assert_eq!((left, storage.expired_in_place()), (42, Some(0)));
     let mut reader = storage.register().unwrap();
@@ -1100,7 +1139,7 @@ fn a_sweep_with_nothing_left_to_take_walks_two_rounds_at_most_and_rests_until_th
     ticks(&storage, &[Some(500)]);
     let mut left = 0;
     while left < 42 {
-        let report = expire(&storage);
+        let report = expire_part(&storage);
         assert!(
             removed(&report).is_some() || report.budget_exhausted,
             "{report:?}"
@@ -1109,7 +1148,7 @@ fn a_sweep_with_nothing_left_to_take_walks_two_rounds_at_most_and_rests_until_th
     }
     let mut walked = 0;
     let rests = (0..64).position(|_| {
-        let report = expire(&storage);
+        let report = expire_part(&storage);
         walked += report.visited;
         assert_eq!(
             report.budget_exhausted,
@@ -1123,11 +1162,11 @@ fn a_sweep_with_nothing_left_to_take_walks_two_rounds_at_most_and_rests_until_th
         "two rounds of 173 slots, and the oldest member once a step: {walked} read, rests at {rests:?}"
     );
     ticks(&storage, &[Some(999)]);
-    let resting = expire(&storage);
+    let resting = expire_part(&storage);
     assert_eq!((resting.visited, resting.budget_exhausted), (0, false));
     ticks(&storage, &[Some(1_000)]);
     assert_eq!(
-        removed(&expire(&storage)),
+        removed(&expire_part(&storage)),
         Some(0),
         "the least deadline it saw ends the rest"
     );
