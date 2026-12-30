@@ -1491,9 +1491,20 @@ fn a_fill_from_a_first_key_above_the_filled_keys_leaves_every_filled_key_as_the_
 /// object carries a head of its key's number and its generation, and at the least length, the head's
 /// own, two generations and two keys still differ: a check at generation 165 over key 0 as a fill at
 /// generation 164 left it reads other bytes, where an object with no generation in its head would read
-/// as exact and the check would pass.
+/// as exact and the check would pass. The nine bytes of the head are held as written: the key's number
+/// and then the eight bytes of the generation, the most significant first, so two generations of one
+/// key that differ in their second byte alone give two heads that differ in that byte alone. A head
+/// that held one byte of the generation would give the two the same nine bytes.
 #[test]
 fn two_passes_end_at_the_second_generation() {
+    assert_eq!(
+        object(3, 0x0102_0304_0506_0708, 9),
+        [3, 1, 2, 3, 4, 5, 6, 7, 8]
+    );
+    assert_eq!(
+        object(3, 0x0112_0304_0506_0708, 9),
+        [3, 1, 0x12, 3, 4, 5, 6, 7, 8]
+    );
     let of = |n, generation| object(n, generation, 64);
     assert_ne!(of(0, 7), of(1, 7), "an object holds its key's number");
     assert_ne!(of(0, 7), of(0, 8), "an object holds its generation");
