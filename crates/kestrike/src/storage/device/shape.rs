@@ -44,7 +44,9 @@ use super::config::PoolKind;
 use super::disk::Disk;
 use super::geometry::{DeviceGeometry, ValidDeviceGeometry};
 use super::identify::{AttachFacts, ReadShare};
+use super::parts::{self, Shares};
 use super::reservation::ReservationLimits;
+use super::spdk::{LONG_PARTS, completion_cap};
 use super::table::{TableError, check_geometry};
 use crate::bind::DeviceKind;
 use crate::failover::records::UNIT_ENTRIES;
@@ -942,6 +944,24 @@ impl AttachShape {
         }
     }
 
+    pub(crate) fn shares(kind: DeviceKind, commands: u32) -> Option<Shares> {
+        let facts = Self::facts(kind);
+        let (part, gets) = Self::part_bytes(kind).zip(facts.reads)?;
+        let each = parts::count(facts.transfer, part);
+        let whole = parts::of_table(Self::asked(kind), each, LONG_PARTS)?;
+        match commands < whole {
+            true => Shares::of(commands, (gets, each), LONG_PARTS),
+            false => None,
+        }
+    }
+
+    pub(crate) fn short_open_writes(kind: DeviceKind) -> Option<u32> {
+        let commands = Self::SHORT_ENTRIES - completion_cap(Self::SHORT_ENTRIES);
+        Self::shares(kind, commands).map(|shares| shares.writes)
+    }
+
+    pub const SHORT_ENTRIES: u32 = 64;
+
     pub(crate) const fn grant_bytes(kind: DeviceKind) -> (u64, u64) {
         match kind {
             DeviceKind::Nvme => (36 << 20, 8 << 20),
@@ -1632,7 +1652,14 @@ impl AttachShape {
         let held = ShapeHeld::of(storage, arena);
         let kind = disk.attach_facts().map(|facts| facts.kind);
         let granted = (disk.geometry(), disk.reservation_limits());
-        Self::admit_derived(&held, granted, kind, depth, host)
+        let shaped = Self::admit_derived(&held, granted, kind, depth, host)?;
+        let most = disk
+            .attach_facts()
+            .map_or(u32::MAX, AttachFacts::open_writes);
+        Ok(Shaped {
+            open_writes: shaped.open_writes.min(most),
+            ..shaped
+        })
     }
 
     /// The comparison of `held` and `depth` with the shape a start asks, member for member, and the shape it

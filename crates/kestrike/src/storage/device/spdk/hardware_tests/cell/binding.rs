@@ -2639,7 +2639,8 @@ pub(crate) fn product<D: crate::storage::Disk>(
     use crate::storage::{AttachShape, DriverGrant, ReadShape};
     let reads = volume.read_shape();
     let table = volume.table_mut();
-    let kind = table.attach_facts()?.kind;
+    let facts = table.attach_facts()?;
+    let (kind, most) = (facts.kind, facts.open_writes());
     let limits = table.reservation_limits();
     let plan = planned(kind, rated).ok()?;
     let driver = DriverGrant::of(table.geometry(), limits);
@@ -2667,7 +2668,7 @@ pub(crate) fn product<D: crate::storage::Disk>(
         read_ahead: shape.read_ahead,
         metadata_commands: shape.metadata_commands,
         write_commands: shaped.write_commands,
-        open_writes: shaped.open_writes,
+        open_writes: shaped.open_writes.min(most),
         write_join: shape.write_join,
         buffer_bytes: shape.buffer_bytes,
         read_buffers: shaped.read_buffers,

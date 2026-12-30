@@ -37,6 +37,7 @@ use super::super::identify::{
     AttachFacts, AttachedIdentity, BlockWrite, IdentifyRaw, IdentifySnapshot, QueueGrant,
     ReadShare, TransferLimits,
 };
+use super::super::parts::Shares;
 #[cfg(any(test, feature = "measure"))]
 use super::super::pool::Buffer;
 use super::super::profile::PersistenceProfile;
@@ -1656,10 +1657,16 @@ fn parts_of(kind: DeviceKind, boundary: u32, limits: &Limits) -> Option<(u32, u3
     Some((part, records))
 }
 
-fn parted(kind: DeviceKind, boundary: u32, limits: &Limits) -> (u32, u32) {
-    parts_of(kind, boundary, limits)
-        .filter(|&(_, records)| records <= limits.commands)
-        .unwrap_or((limits.transfer, limits.depth))
+fn parted(kind: DeviceKind, boundary: u32, limits: &Limits) -> (u32, u32, Option<Shares>) {
+    let whole = (limits.transfer, limits.depth, None);
+    let Some((part, records)) = parts_of(kind, boundary, limits) else {
+        return whole;
+    };
+    if records <= limits.commands {
+        return (part, records, None);
+    }
+    AttachShape::shares(kind, limits.commands)
+        .map_or(whole, |shares| (part, limits.commands, Some(shares)))
 }
 
 fn pace_of(kind: DeviceKind, capacity: u64) -> super::super::parts::Pace {
@@ -2067,7 +2074,8 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         }
         let taken = pairs.len() as u32;
         let limits = limits.over(config.queue_depth, taken);
-        let (part, records) = parted(kind, facts.boundary, &limits);
+        let (part, records, shares) = parted(kind, facts.boundary, &limits);
+        attach_facts.identify.share(shares);
         attach_facts.identify.grant(QueueGrant {
             entries: limits.io_queue_size,
             commands: limits.commands,
@@ -2192,7 +2200,8 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             TransferLimits { boundary, ..kept },
         );
         disk.facts.kind = DeviceKind::Hdd;
-        let (part, records) = parted(DeviceKind::Hdd, boundary, &limits);
+        let (part, records, shares) = parted(DeviceKind::Hdd, boundary, &limits);
+        disk.facts.identify.share(shares);
         if records != limits.depth {
             let rings = disk.staging().rings();
             let slots = Slots::over(records, &rings, limits.commands);
@@ -3187,9 +3196,17 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         if !within(registered, memory) {
             return Err(refusal(RefusalReason::InvalidRange, None));
         }
+        let shares = self.facts.identify.shares();
         let most = match data {
             _ if device.byte_len() > limits.transfer => limits.transfer,
-            Data::Read => self.part,
+            Data::Read => match shares {
+                Some(shares) => {
+                    let standing = self.staging().reading();
+                    shares.most(device.byte_len(), self.part, standing)
+                }
+                None => self.part,
+            },
+            Data::Write if shares.is_some() => limits.transfer,
             Data::Write => {
                 let now = self.attached.elapsed().as_nanos() as u64;
                 self.pace.most(now, self.part).min(limits.transfer)

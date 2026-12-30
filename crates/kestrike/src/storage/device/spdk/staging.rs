@@ -282,6 +282,11 @@ impl Staging {
         self.ranges[index as usize] = range;
     }
 
+    pub(crate) fn reading(&self) -> (u32, u32) {
+        let out = self.ranges.iter().filter(|&&range| range != NO_READ);
+        (out.count() as u32, self.free.len() as u32)
+    }
+
     pub(crate) fn list(&mut self, index: u32, pieces: impl Iterator<Item = (*mut c_void, u32)>) {
         let first = index as usize * LIST_PIECES;
         let mut count = 0;

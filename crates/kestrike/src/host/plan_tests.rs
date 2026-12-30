@@ -7006,6 +7006,34 @@ fn a_turn_of_an_ebs_owner_writes_the_bodies_of_a_whole_receive_batch_where_they_
 }
 
 #[test]
+fn an_hdd_start_on_a_queue_of_64_entries_holds_16_writes_open_and_on_one_of_256_its_whole_plan() {
+    let (_, config, plan, _) = classed_hdd();
+    let (asked, bytes) = (plan.run_bounds(), config.volume_bytes);
+    assert_eq!(
+        (asked.open_writes, plan.short_open_writes()),
+        (32, Some(16))
+    );
+    for (commands, open_writes) in [(48, 16), (192, 32), (896, 32)] {
+        let mut facts = hdd_facts(bytes);
+        let shares = AttachShape::shares(DeviceKind::Hdd, commands);
+        facts.identify.share(shares);
+        let mut read = None;
+        let script = &mut |round: &mut Round<'_, '_>| {
+            read = Some((round.bounds, round.write_room));
+            round.stop.store(true, Ordering::Relaxed);
+        };
+        let (device, volume) = ((DeviceKind::Hdd, facts), rotating(&plan, bytes));
+        let exit = single_reach_serving(device, &plan, (bytes, &volume), (2, None), script);
+        assert_eq!(exit, Exit::Stopped, "{commands} commands");
+        let bounds = crate::storage::RunBounds {
+            open_writes,
+            ..asked
+        };
+        assert_eq!(read, Some((bounds, open_writes as usize)), "{commands}");
+    }
+}
+
+#[test]
 fn an_hdd_plan_of_524_224_keys_holds_32_large_and_224_small_puts_and_a_plan_of_1_024_keys_no_small_one()
  {
     let (_, _, plan, _) = classed_hdd();

@@ -471,14 +471,24 @@ fn connected<'l, D, T>(
              keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}"
         ),
     );
-    if let Some((part, commands)) = pending.part_grant() {
-        said(
+    match pending.part_grant() {
+        Some(((read, write), commands)) if read < write => said(
+            err,
+            format_args!(
+                "part_bytes={read} write_part_bytes={write}: the queue is short, so a read above {read} bytes leaves as \
+                 up to {} equal parts while the reads' share of the queue holds them, a write of at most {write} bytes \
+                 leaves as one command, and one queue pair holds {commands} commands",
+                write / read
+            ),
+        ),
+        Some(((part, _), commands)) => said(
             err,
             format_args!(
                 "part_bytes={part}: a read or a write above {part} bytes leaves as equal parts of at most {part} \
                  bytes, a write near the volume's full rate of at most twice that, and one queue pair holds {commands} commands"
             ),
-        );
+        ),
+        None => {}
     }
     let connected = installed(pending);
     // The run's last line names either refusal of an install. The fencer keeps an install's attach error

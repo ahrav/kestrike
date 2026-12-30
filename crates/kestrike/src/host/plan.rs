@@ -1161,6 +1161,7 @@ pub struct Plan {
     tick: TickConfig,
     reach: Reach,
     queue_pairs: u32,
+    short_open_writes: Option<u32>,
     /// A whole-drive `DeviceKind::Nvme` plan rejects volume names that identify a `Split`.
     local: bool,
     range: Option<(Split, Slice)>,
@@ -1682,6 +1683,8 @@ impl Plan {
             .ok_or_else(|| typed(&BUDGETED, "the owner's budgets pass their type"))?;
         let planned = Self {
             shaped,
+            short_open_writes: AttachShape::short_open_writes(kind)
+                .map(|most| most.min(shaped.open_writes)),
             grant,
             tick: tick_of(&shaped, AttachShape::expected(kind, CHUNK)),
             reach,
@@ -1889,6 +1892,10 @@ impl Plan {
             validate_bytes: self.tick.validate_bytes,
             events: 2 * shape.read_ops as usize + 2,
         }
+    }
+
+    pub fn short_open_writes(&self) -> Option<u32> {
+        self.short_open_writes
     }
 
     /// The work of one storage poll of this plan's owner: as many submits and terminals as its table holds, and

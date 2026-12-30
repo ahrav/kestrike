@@ -3215,7 +3215,7 @@ fn the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_
     assert_eq!(tenure.matches(".queues()").count(), 1);
     let line = "the controller granted {granted} of the {pairs} queue pairs the plan asked, and its driver \\\n             keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}";
     assert_eq!(tenure.matches(line).count(), 1, "the one line of the grant");
-    let part = "    if let Some((part, commands)) = pending.part_grant() {\n        said(\n            err,\n";
+    let part = "    match pending.part_grant() {\n        Some(((read, write), commands)) if read < write => said(\n            err,\n";
     assert!(
         at(said) < at(part) && at(part) < at(installed),
         "the connect says the part length of a kind that sends parts once, ahead of the install"
