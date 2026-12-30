@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     File, Place, Places, Provision, Signs, Unplaced, Unprovisioned, identity, lab_assignment,
-    lab_key, line, placed, standing, user,
+    lab_key, line, placed, removed_entry, standing, user,
 };
 use crate::bind::mappings_tests::sample;
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
@@ -2126,6 +2126,60 @@ fn a_key_path_whose_last_component_is_a_link_is_refused_ahead_of_the_lock() {
     assert_eq!(admitted(), Ok(()), "a regular file under the name");
     fs::remove_file(&exposed).unwrap();
     fs::remove_dir(&open).unwrap();
+}
+
+/// PLACES-BEFORE-LOCK: a component that is not found ends the walk of a path only as the last one left to
+/// resolve. The walk answers nothing for a path whose last name links nothing, which is the file to write.
+/// For a path through a reserved name of the state directory whose entry is gone, with a component behind
+/// it, it returns that entry, as it does while the entry stands. For a path through a plain name that
+/// links nothing, with a component behind it, it ends with the look's error. The admission reaches the
+/// same walk through a key file's last link: a link whose text runs through the gone entry is refused as
+/// running through it, one whose text runs through the missing plain name is refused at the key file's
+/// path, and one whose text names a file that does not stand is refused as a last link, as before. A walk
+/// that ended at the first name it did not find answers nothing for the first two paths, and the admission
+/// then refuses both links as a last link alone, where its order says that the first path runs through a
+/// name a record write removes.
+#[test]
+fn a_component_that_is_not_found_ends_the_walk_only_as_the_last_one_left() {
+    let rig = Rig::new();
+    let host = Host::system();
+    let state = fs::canonicalize(rig.state.path("")).unwrap();
+    let files = fs::canonicalize(rig.files.path("")).unwrap();
+    let own = rig.files.path("principals.1");
+    let (path, config) = rig.configured("owner.conf", &own, &[]);
+    let places = Places {
+        state: identity(&state).unwrap(),
+        store: None,
+        staged: None,
+    };
+    let gone = state.join("authority.tmp");
+    let walked = |path: &Path| removed_entry(path, &places).map_err(|error| error.kind());
+    assert_eq!(walked(&files.join("principals.2")), Ok(None));
+    assert_eq!(walked(&gone.join("keys")), Ok(Some(gone.clone())));
+    assert_eq!(
+        walked(&files.join("absent/keys")),
+        Err(io::ErrorKind::NotFound)
+    );
+    let admitted = || Provision::admitted(&path, &config, &host).map(drop);
+    let rows = [
+        (
+            gone.join("keys"),
+            Unplaced::Through(Place::Keys, gone.clone()),
+        ),
+        (
+            files.join("absent/keys"),
+            Unplaced::Above(Place::Keys, own.clone()),
+        ),
+        (
+            files.join("nothing"),
+            Unplaced::Link(Place::Keys, files.join("principals.1")),
+        ),
+    ];
+    for (target, refused) in rows {
+        symlink(&target, &own).unwrap();
+        assert_eq!(admitted(), Err(refused), "{target:?}");
+        fs::remove_file(&own).unwrap();
+    }
 }
 
 /// PLACES-BEFORE-LOCK: the admission both commands take holds the key file's name to the staging name the
