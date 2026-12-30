@@ -502,26 +502,46 @@ fn a_pair_that_was_out_ahead_asks_for_the_restarted_host_s_wait_entry_once_its_o
 }
 
 #[test]
-fn behind_a_successor_that_holds_for_a_pair_out_ahead_a_rollback_of_another_release_id_goes_on() {
-    let mut run = beside(8, 1, 3, Shape::Starting);
-    run.until(BOUND_TICKS + WINDOW_TICKS);
-    run.world.inputs.operator = true;
-    run.tick(Vec::new());
-    assert_eq!((run.admitted.len(), run.gate.unreleased().count()), (1, 0));
-    run.world.inputs.operator = false;
-    run.succeed_by(false, run.world.now_us + TICK_US);
-    let first = run.ticks + 1;
-    run.tick(vec![rollback(A, release(2, OLD))]);
-    run.until(first + 2 * BOUND_TICKS);
-    assert_eq!((run.admitted.len(), run.last), (1, OWNERLESS));
-    let renewed = run.ticks + 1;
-    run.tick(vec![rollback(A, release(3, OLD))]);
-    assert_eq!(run.admitted[1..], [(renewed, 2)]);
-    run.until(renewed + 8 * WINDOW_TICKS);
-    assert_eq!((run.last, run.on_the_build()), (OWNERLESS, 0));
-    Shape::Starting.returns(&mut run.world, shard(5));
-    run.until(renewed + 12 * WINDOW_TICKS);
-    assert_eq!(run.last, (State::Done, None));
+fn a_gate_over_the_log_alone_goes_on_by_its_own_count_and_beside_an_unreleased_restart_by_another_release_id()
+ {
+    let lost = |unreleased: bool| {
+        let mut run = beside(8, 1, 3, Shape::Starting);
+        run.until(BOUND_TICKS + WINDOW_TICKS);
+        run.world.inputs.operator = !unreleased;
+        run.tick(Vec::new());
+        run.world.inputs.operator = false;
+        assert_eq!(run.gate.unreleased().count(), usize::from(unreleased));
+        run.succeed_by(false, run.world.now_us + TICK_US);
+        run.tick(vec![rollback(A, release(2, OLD))]);
+        run
+    };
+    let ends = |mut run: Return| {
+        run.until(run.ticks + 8 * WINDOW_TICKS);
+        assert_eq!((run.last, run.on_the_build()), (OWNERLESS, 0));
+        for number in 5..=7 {
+            Shape::Starting.returns(&mut run.world, shard(number));
+        }
+        run.until(run.ticks + 12 * WINDOW_TICKS);
+        assert_eq!(run.last, (State::Done, None));
+    };
+    let mut clear = lost(false);
+    let counted = clear.ticks + BOUND_TICKS;
+    clear.until(counted - 1);
+    assert_eq!((clear.admitted.len(), clear.last), (1, OWNERLESS));
+    clear.until(counted);
+    assert_eq!(clear.admitted[1..], [(counted, 2)]);
+    ends(clear);
+    let mut held = lost(true);
+    held.until(held.ticks + 2 * BOUND_TICKS);
+    let halted = (State::Halted, Some(Reason::ProgressUnverified));
+    assert_eq!((held.admitted.len(), held.last), (2, halted));
+    let another = || vec![rollback(A, release(3, OLD))];
+    let early = tick(&mut held.gate.clone(), &mut held.world, another());
+    assert_eq!(early.decisions, [Decision::Refused(Reason::Busy)]);
+    let id = held.gate.unreleased().next().unwrap().id;
+    held.tick(vec![Command::Abandon { id }]);
+    held.tick(another());
+    ends(held);
 }
 
 #[test]
