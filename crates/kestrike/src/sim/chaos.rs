@@ -295,7 +295,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 63] = [
+pub(crate) const DECLINED: [Candidate; 62] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
