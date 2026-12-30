@@ -13,9 +13,10 @@ use super::row_copy::{closing, git_path, mutated, outside, removal, temporary};
 use super::row_receipt::refusal;
 use crate::environ::Environ;
 use crate::measurement_frame::tracked_tree::{environ, git, output};
+use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch;
 use crate::temp_dir::make_temp_dir;
-use crate::tools::pre_push_checks::crossed;
+use crate::tools::pre_push_checks::{Made, unread};
 
 /// A directory that a case of the row command made with `make_temp_dir` at a place of its own
 /// choosing, the directory beside the test executable among them, as the temporary directory
@@ -74,15 +75,10 @@ fn a_run_ends_as_its_own_only_behind_a_removed_copy() {
     );
 }
 
-/// A run removes its scratch copy on the copy's own file system alone. A mount needs a
-/// privilege that the suite does not ask for, so the case states another device than the copy's
-/// in the place of a mounted entry's: that of `/proc`. The removal then refuses by the name of
-/// an entry and removes nothing: the file that stands in the worktree, the one beside it and
-/// both worktrees of the repository are left, so no removal ran ahead of the comparison. With
-/// the device of the copy's directory it removes the copy and its entry of the worktree list,
-/// also where the worktree holds an empty directory that nobody may list.
-#[test]
-fn a_copy_with_an_entry_of_another_device_is_refused_with_nothing_removed() {
+/// `copied` makes, in a directory beside the test executable, a repository `top` of one commit
+/// and a scratch directory `copy` that holds a worktree of it as `tree`, both as they were
+/// made, with a child's file `planted` in the worktree and one beside it.
+fn copied() -> (Temporary, PathBuf, [Made; 2]) {
     let beside = std::env::current_exe().expect("the test executable's path");
     let beside = beside.parent().expect("the executable's directory");
     let base = make_temp_dir("row-removal-", beside).expect("a directory beside it");
@@ -103,51 +99,157 @@ fn a_copy_with_an_entry_of_another_device_is_refused_with_nothing_removed() {
     git(&top, &["init", "--quiet"]);
     git(&top, &[&author[..], &commit].concat());
     git(&top, &["worktree", "add", "--quiet", "--detach", place]);
-    let planted = [tree.join("planted"), copy.join("planted")];
-    for file in &planted {
-        fs::write(file, "a file of a child").expect("a child's file is written");
+    for directory in [&tree, &copy] {
+        fs::write(directory.join("planted"), "a file of a child").expect("a child's file");
     }
-    let closed = tree.join("closed");
-    fs::create_dir(&closed).expect("a child's directory is made");
-    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("its mode is set");
-    let device = |path: &Path| fs::metadata(path).expect("the directory's status").dev();
-    let worktrees = || {
-        let listed = git(&top, &["worktree", "list", "--porcelain"]).stdout;
-        String::from_utf8_lossy(&listed)
-            .matches("worktree ")
-            .count()
-    };
-    let environ = environ();
-    let refused = removal(&top, &environ, &copy, device(Path::new("/proc")));
-    let left = planted.each_ref().map(|file| file.is_file());
-    assert_eq!(
-        (left, worktrees()),
-        ([true, true], 2),
-        "the removal removed a file"
-    );
-    let reason = refused.expect_err("an entry of another device is refused");
-    let reason = reason.reason().to_string();
-    let named = format!("{} stands on another file system", copy.display());
-    assert!(reason.contains(&named), "{reason}");
-    removal(&top, &environ, &copy, device(&copy)).expect("the copy is removed");
-    assert_eq!((copy.exists(), worktrees()), (false, 1));
+    let made = [copy, tree].map(|made| Made::at(made).expect("the directory's status"));
+    (base, top, made)
 }
 
-/// The reading ahead of a removal goes below the copy's directory: a file system mounted there
-/// is found though the directory itself stands on the stated device. `/dev` holds such mounts
-/// on a Linux host, its `pts` among them, and is read and not removed. The entry that the
-/// reading names stands below `/dev` on another device. The case refuses a reading of the
-/// directory's own device alone, which the case above passes.
+/// `stands` says whether each of the two files that [`copied`] planted in `copy` is left, and
+/// counts the worktrees that the repository at `top` lists.
+fn stands(top: &Path, copy: &Made) -> ([bool; 2], usize) {
+    let listed = git(top, &["worktree", "list", "--porcelain"]).stdout;
+    let listed = String::from_utf8_lossy(&listed);
+    let left = ["tree/planted", "planted"].map(|file| copy.path.join(file).is_file());
+    (left, listed.matches("worktree ").count())
+}
+
+/// The device of what `path` leads to.
+fn device(path: &Path) -> u64 {
+    fs::metadata(path).expect("the entry's status").dev()
+}
+
+/// A run removes its scratch copy on the copy's own file system alone. A mount needs a
+/// privilege that the suite does not ask for, so the case states another device than the copy's
+/// in the place of a mounted entry's: that of `/proc`. The removal then refuses by the name of
+/// an entry and removes nothing: the file that stands in the worktree, the one beside it and
+/// both worktrees of the repository are left, so no removal ran ahead of the comparison. It
+/// refuses in the same way a copy that holds an entry whose device cannot be read, also where a
+/// directory that nobody may list stands ahead of that entry. With
+/// the device of the copy's directory it removes the copy and its entry of the worktree list,
+/// also where the worktree holds empty directories that nobody may list and a link to another
+/// file system, which stands on the copy's own. A copy that is gone already is no fault.
 #[test]
-fn the_reading_ahead_of_a_removal_finds_a_file_system_mounted_below_the_directory() {
-    let device = |path: &Path| fs::symlink_metadata(path).expect("an entry's status").dev();
-    let directory = Path::new("/dev");
-    let own = device(directory);
-    assert_ne!(device(&directory.join("pts")), own, "/dev/pts is a mount");
-    let found = crossed(directory, own).map_err(|unread| unread.to_string());
-    let found = found.expect("the reading ends").expect("it finds a mount");
-    assert!(found.starts_with(directory), "{}", found.display());
-    assert_ne!(device(&found), own, "{}", found.display());
+fn a_copy_with_an_entry_of_another_device_is_refused_with_nothing_removed() {
+    let (_base, top, [mut copy, tree]) = copied();
+    let closed = |name: &str| {
+        let closed = tree.path.join(name);
+        fs::create_dir(&closed).expect("a child's directory is made");
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).expect("its mode is set");
+    };
+    std::os::unix::fs::symlink("/proc", tree.path.join("link")).expect("a child's link is made");
+    let environ = environ();
+    let refused = |copy: &Made| {
+        let refused = removal(&top, &environ, copy, &tree);
+        assert_eq!(
+            stands(&top, copy),
+            ([true, true], 2),
+            "the removal removed a file"
+        );
+        let reason = refused.expect_err("the copy is refused");
+        reason.reason().to_string()
+    };
+    let own = std::mem::replace(&mut copy.device, device(Path::new("/proc")));
+    let reason = refused(&copy);
+    let named = format!("{} stands on another file system", copy.path.display());
+    assert!(reason.contains(&named), "{reason}");
+    copy.device = own;
+    // A directory lists its entries in the order of their making or against it, so one of the
+    // two closed directories stands ahead of the entry that cannot be read.
+    closed("closed");
+    let unread = unread(&tree.path);
+    closed("closed-behind");
+    let reason = refused(&copy);
+    assert!(reason.contains("File name too long"), "{reason}");
+    fs::remove_dir_all(unread).expect("the entry that cannot be read is taken away");
+    removal(&top, &environ, &copy, &tree).expect("the copy is removed");
+    assert_eq!((copy.path.exists(), stands(&top, &copy).1), (false, 1));
+    removal(&top, &environ, &copy, &tree).expect("a copy that is gone is no fault");
+}
+
+/// A run removes nothing by a name that leads to another entry than the directory it made
+/// there. A child can move the copy's worktree, or the copy's own directory, and leave a link to
+/// it or another directory at its name. Git's removal goes through a link at either name and
+/// empties the directory that it leads to, which stands on the copy's device, and the recursive
+/// one takes a directory that was put there. The removal refuses by that name, and the moved
+/// directory with both files, what was put at its name and both worktrees are left.
+#[test]
+fn a_copy_that_was_moved_is_refused_with_nothing_removed() {
+    for (moved, linked) in [
+        ("copy/tree", true),
+        ("copy/tree", false),
+        ("copy", true),
+        ("copy", false),
+    ] {
+        let (base, top, [copy, tree]) = copied();
+        let [name, aside, put] = [moved, "aside", "put"].map(|name| base.0.join(name));
+        fs::rename(&name, &aside).expect("the directory moves");
+        match linked {
+            true => std::os::unix::fs::symlink(&aside, &name),
+            false => fs::create_dir(&name).and_then(|()| fs::write(name.join("theirs"), "")),
+        }
+        .expect("another entry is put at its name");
+        let refused = removal(&top, &environ(), &copy, &tree);
+        fs::rename(&name, &put).expect("that entry is moved away");
+        let left = linked || put.join("theirs").is_file();
+        fs::rename(&aside, &name).expect("the directory moves back");
+        assert_eq!(
+            (stands(&top, &copy), left),
+            (([true, true], 2), true),
+            "{moved}, {linked}: the removal removed a file"
+        );
+        let reason = refused.expect_err("the copy is refused");
+        let reason = reason.reason().to_string();
+        let named = format!("{} is not the directory that the run made", name.display());
+        assert!(reason.contains(&named), "{reason}");
+    }
+}
+
+/// A run whose copy's name leads to another file system behind its work ends refused, and that
+/// file system keeps its files. A mount over the copy's directory needs a privilege that the
+/// suite does not ask for, so the work itself moves the temporary directory aside and leaves at
+/// its name a link to a directory below `/dev/shm`, which holds a directory of the copy's name
+/// with one file. The removal goes by the device that the copy's making read: the case refuses
+/// one that reads the device at the removal, where it is the other file system's, and a run that
+/// passes over the refusal. Where the build's directory is one another user can write, no copy
+/// is made there, and the case ends.
+#[test]
+fn a_run_whose_copy_leads_to_another_file_system_ends_refused_and_takes_no_file_there() {
+    let (base, top, _) = copied();
+    let [tmp, aside] = ["tmp", "aside"].map(|name| base.0.join(name));
+    fs::create_dir(&tmp).expect("the temporary directory is made");
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700)).expect("its mode is set");
+    let shared = foreign_toolchain_paths(&tmp).expect("the directory's owners read");
+    if !shared.is_empty() {
+        return;
+    }
+    let other = make_temp_dir("row-removal-", Path::new("/dev/shm"));
+    let other = Temporary(other.expect("a directory of another file system"));
+    assert_ne!(device(&other.0), device(&tmp), "/dev/shm is a mount");
+    let mut environ = environ();
+    crate::environ::set(&mut environ, "TMPDIR", tmp.clone().into());
+    let head = git(&top, &["rev-parse", "HEAD"]).stdout;
+    let head = String::from_utf8(head).expect("a commit's id is text");
+    let ended = super::row_copy::Scratch::within(&top, &environ, head.trim(), |copy| {
+        let tree = copy.tree();
+        let scratch = tree.parent().and_then(Path::file_name);
+        let kept = other.0.join(scratch.expect("the copy's name"));
+        fs::create_dir(&kept).expect("a directory of the copy's name");
+        fs::write(kept.join("kept"), "a file of another file system").expect("its file");
+        fs::rename(&tmp, &aside).expect("the temporary directory moves");
+        std::os::unix::fs::symlink(&other.0, &tmp).expect("a link is left at its name");
+        Ok(kept.join("kept"))
+    });
+    let reason = ended.map_err(|refused| refused.reason().to_string());
+    let left = fs::read_dir(&other.0).expect("the other directory lists");
+    let left = left.filter(|entry| {
+        let entry = entry.as_ref().expect("an entry reads");
+        entry.path().join("kept").is_file()
+    });
+    assert_eq!(left.count(), 1, "the removal took a file: {reason:?}");
+    let reason = reason.expect_err("the run is refused");
+    assert!(reason.contains("stands on another file system"), "{reason}");
 }
 
 /// A mutant's old text is replaced where it starts at exactly one place of the file's text. An

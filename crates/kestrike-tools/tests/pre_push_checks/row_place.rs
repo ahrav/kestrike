@@ -397,6 +397,34 @@ fn the_mixed_tip_shares_its_lock_with_cargo_and_uses_private_base_worktrees() {
     assert!(fx.left().is_empty(), "{:?}", fx.left());
 }
 
+/// The worktree of a tip and the one of its base stay whole where a link stands at their names by
+/// their removal, through which Git would empty the directory that it leads to. The stand-in Git
+/// moves each worktree behind its add and leaves such a link. The contract check runs in both, the
+/// push passes as its checks do, one line names each worktree, and both moved directories keep
+/// their files. The case refuses either caller that runs the two removals without the question
+/// that comes ahead of them.
+#[test]
+fn a_worktree_moved_behind_a_link_stays_whole_and_the_checks_decide_the_exit() {
+    let fx = Fixture::checking();
+    let head = fx.commit(&[("chaos/notes.md", "n\n")]);
+    fx.wrap_git_around(
+        "if [ \"$1 $2\" = 'worktree add' ]; then\n\
+         \"${0%/*}/../delegate/git\" \"$@\" && mv \"$5\" \"$5-aside\" && ln -s \"$5-aside\" \"$5\"\n\
+         exit\nfi",
+    );
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK; 2]);
+    let mut moved = entries(&own(&fx));
+    moved.retain(|name| name.ends_with("-aside"));
+    let whole = |name: &String| own(&fx).join(name).join(VALIDATOR).is_file();
+    assert_eq!(moved.iter().filter(|name| whole(name)).count(), 2);
+    let stay = run
+        .stderr
+        .matches(" stays, since another entry stands at its name ");
+    assert_eq!((stay.count(), fx.worktrees()), (2, 3), "{}", run.stderr);
+}
+
 #[test]
 fn an_entry_in_the_place_of_the_tool_s_directory_is_refused_with_its_line() {
     let fx = Fixture::new();

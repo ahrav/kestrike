@@ -497,7 +497,8 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// sent nor recorded; with `ROW_STANDIN=link-tmp` it writes the evidence and puts a link to
 /// another directory in the place of its temporary directory, and the lane's next step then
 /// leaves a file in the receipts' directory, and so with `ROW_STANDIN=link-home` for its home
-/// directory; with `ROW_STANDIN=trace` it leaves a file in the
+/// directory; with `ROW_STANDIN=move-copy` it writes the evidence, moves the worktree it runs in
+/// out of the scratch copy and leaves a link to it at its name; with `ROW_STANDIN=trace` it leaves a file in the
 /// receipts' directory, so a case that holds that directory to its one receipt shows that the
 /// lane did not run, and so it does under `second-member`, and under `home-lock`, `ancestor-lock` and `unread-config`,
 /// and under `home-env-lock`, `ancestor-env-lock`, `committed-env-lock` and `formless-env`,
@@ -617,6 +618,10 @@ case "${1-}:${ROW_STANDIN-}" in
     fi
     if [ "${ROW_STANDIN-}" = link-home ]; then
       rmdir "$HOME" && ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/work" "$HOME" || exit 1
+    fi
+    if [ "${ROW_STANDIN-}" = move-copy ]; then
+      moved="${PWD%/tmp/verify-receipts-row-*/tree}/moved"
+      mv "$PWD" "$moved" && ln -s "$moved" "$PWD" || exit 1
     fi ;;
 esac
 "#;
@@ -696,7 +701,12 @@ exec "$git" "$@"
 /// package builds its own under no feature. Under `spoil-target` the listing that the command
 /// asks with no dependencies adds a line to the target of the fixture's mutant, in the copy
 /// it runs in; the reproducer's own listing adds none. Under `link-target` that same listing
-/// makes the target a second name of the checkout's own file.
+/// makes the target a second name of the checkout's own file. Under four values that listing
+/// leaves an entry beside the copy's worktree, at a name that the command gives a later child:
+/// under `link-output` a link to the checkout's lane script at the standard output of the
+/// lane's first build, under `second-output` a second name of that script at the standard error
+/// of the first rerun, under `link-run` a link to the evidence at that rerun's directory, and
+/// under `link-build` a link to the caller's home directory at the build directory.
 /// A build is asked over the workspace's packages, with `--workspace` and no `-p`, and fails
 /// otherwise. It names two test executables of the target's kind and name, each by the
 /// identity of its package as the metadata states it: first that of a sibling package
@@ -808,6 +818,15 @@ case "$1" in
       spoil-target:*" --no-deps "*) echo '// A line of the listing.' >> crates/replay/src/lib.rs ;;
       link-target:*" --no-deps "*)
         ln -f "${PWD%/tmp/verify-receipts-row-*/tree}/checkout/crates/replay/src/lib.rs" crates/replay/src/lib.rs || exit 9 ;;
+      link-output:*" --no-deps "*)
+        ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/checkout/scripts/rust-lane.sh" ../build-library.stdout || exit 9 ;;
+      second-output:*" --no-deps "*)
+        ln "${PWD%/tmp/verify-receipts-row-*/tree}/checkout/scripts/rust-lane.sh" ../reproduce-0.stderr || exit 9 ;;
+      link-run:*" --no-deps "*)
+        ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/work/e" ../reproduce-0 || exit 9 ;;
+      link-build:*" --no-deps "*)
+        rmdir ../target 2> /dev/null
+        ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/home" ../target || exit 9 ;;
     esac
     library='{"kind": ["lib"], "name": "replay", "doctest": false}'
     guest='{"kind": ["lib"], "name": "replay_guest", "test": false, "doctest": false}'
@@ -1952,6 +1971,20 @@ fn row_over(case: &Case, laid: &Laid) -> Ran {
         "{}: the run changed the checkout, its index, the evidence or the home directory",
         case.name
     );
+    // The lane of `move-copy` moved the copy's worktree out of the copy and left a link at its
+    // name. The run leaves both as they stand, with the files of the moved worktree, and the case
+    // clears the copy as the run's refusal says.
+    if case.standin == "move-copy" {
+        let target = scratch.join("moved").join(TARGET);
+        assert!(target.is_file(), "{}: the run took {target:?}", case.name);
+        let copy = fs::read_dir(&tmp).expect("the temporary directory lists");
+        let copy = copy.last().expect("the copy stays").expect("it reads");
+        let tree = copy.path().join("tree");
+        fs::remove_file(&tree).expect("the link is taken away");
+        let remove = ["worktree", "remove", "--force", "--force", &path(&tree)];
+        git(&top, &remove).expect("the copy leaves the list");
+        fs::remove_dir_all(copy.path()).expect("the copy's directory is removed");
+    }
     let listed = git(&top, &["worktree", "list", "--porcelain"]).expect("the worktrees list");
     let worktrees = String::from_utf8_lossy(&listed)
         .matches("worktree ")
@@ -2844,6 +2877,9 @@ const SCRATCH: &[Case] = &[
     Case { name: "a lane step that leaves a link in the place of the copy's home directory",
         shows: "the receipt is the one write: a child given an entry that is not the copy's own: the lane's first step leaves a link to another directory at the home's name, under which its next step would run and write outside the copy; each step of the recipe takes the home only where it reads, with no link followed, as a directory of the caller's alone; exit 2 ahead of the lane's next step",
         stored: false, standin: "link-home", said: "the entry home of the scratch copy is no directory of the caller's alone", ..REFUSED },
+    Case { name: "a lane step that moves the copy's worktree and leaves a link at its name",
+        shows: "the receipt is the one write: a directory outside the copy emptied by the copy's removal, which goes through a link at the worktree's name: the removal asks whether the directory at each of the copy's two names is the one that the run made, and removes nothing where it is not; the lane's run would be credited, and a copy that was moved under a run is not the one that was judged; exit 2 behind the judgment, and no receipt",
+        stored: false, standin: "move-copy", said: "/tree is not the directory that the run made there", ..REFUSED },
     Case { name: "a home directory that stands in the copy ahead of the lane's recipe",
         shows: "the receipt is the one write: a lane run under a home it did not make: the recipe makes the copy's home itself and takes no entry that stands there; exit 2 ahead of the lane's first step",
         stored: false, standin: "standing-home", said: "File exists: ", ..REFUSED },
@@ -2857,6 +2893,18 @@ const SCRATCH: &[Case] = &[
     Case { name: "a mutant whose target a child of the copy made a second name of the checkout's own file",
         shows: "the receipt is the one write: a file of the checkout changed through a hard link that a child of the run left in the copy: the stand-in Cargo, started in the mutant's own copy to list the packages, makes the target there a second name of the checkout's file, which holds the commit's bytes, so no comparison of the copy tells the two apart; the mutant's text is a new file that takes the target's name, so the checkout's file keeps its bytes and the row's own check rejects the mutant in the copy; the judged commit gives the target its execute bit, which the comparison of the copy asks of the new file as well; exit 1",
         standin: "link-target", said: REJECTION, ..REJECTED },
+    Case { name: "a child of the copy that leaves a link at the name of a later child's output",
+        shows: "the receipt is the one write: a file of the checkout emptied through a link: the command itself opens the files that take a child's two streams, and an open that follows what an earlier child left at such a name truncates what it leads to; each stream is a new file, and the run ends at exit 2 ahead of the later child",
+        standin: "link-output", said: "/build-library.stdout'", ..UNJUDGED },
+    Case { name: "a child of the copy that leaves a second name of the checkout's file at the name of a later child's output",
+        shows: "the receipt is the one write: a file of the checkout emptied under a second name, which an open that refuses links alone truncates: each stream is a new file, the standard error's as the standard output's; exit 2 ahead of the later child",
+        standin: "second-output", said: "/reproduce-0.stderr'", ..UNJUDGED },
+    Case { name: "a child of the copy that leaves a link at the name of a rerun's directory",
+        shows: "the receipt is the one write: the reproducer's files written into the evidence through a link: the command makes the directory that it names to the reproducer itself and takes no entry that stands there; exit 2 ahead of the rerun",
+        standin: "link-run", said: "/reproduce-0'", ..UNJUDGED },
+    Case { name: "a child of the copy that leaves a link at the name of the build directory",
+        shows: "the receipt is the one write: a build written into the caller's home directory through a link: the command holds the build directory beside the copy, as it holds the home directory there, to a directory of the caller's alone; exit 2 ahead of the next build",
+        standin: "link-build", said: "the entry target of the scratch copy is no directory of the caller's alone", ..UNJUDGED },
     Case { name: "a record's test under an integration test of the package's name, beside a library of another name",
         shows: "the rejection is the row's own check's: a surviving mutant from another target's test: the inventory lists the record's test under the executable replay, which is the package's integration test, its library being replay_core; the library holds a test of that id which passes under the mutant, and a rerun that took the package's name for its library would report a surviving mutant at exit 0; the target is read of Cargo's metadata of the judged commit, the rerun is built from the integration test, and the record's own target rejects the mutant; exit 1",
         standin: "library-renamed", said: REJECTION, ..REJECTED },

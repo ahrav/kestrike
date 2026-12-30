@@ -6010,20 +6010,21 @@ fn a_truncated_malformed_or_repeated_record_refuses_the_listing() {
 }
 
 /// How a caller of [`removals`] ends a row over a worktree with one failed check: the
-/// environment of Git, the worktree, the device it is held to and the writer of its lines.
+/// environment of Git, the worktree as it was made and the writer of its lines.
 #[cfg(target_os = "linux")]
 type Cleanup = fn(
     &crate::environ::Environ,
-    &std::path::Path,
-    u64,
+    &super::Made,
     &dyn Fn(&str) -> Result<(), u8>,
 ) -> Result<Vec<String>, u8>;
 
 /// `held_to_its_device` lays a repository with a worktree in which a check left a file, and runs
-/// `cleanup` on it twice. A mount needs a privilege that the suite does not ask for, so the first
+/// `cleanup` on it four times. A mount needs a privilege that the suite does not ask for, so the first
 /// run states the device of `/proc` in the place of a mounted entry's: the worktree stays whole
 /// and registered, one line names it and the entry, and the check's failure is still the one
-/// result, so the exit is the checks'. The second states the directory's own device: the
+/// result, so the exit is the checks'. The others state the directory as it was made. The worktree
+/// stays in the same way where it holds an entry whose device cannot be read, and where it was
+/// moved and a link left at its name, through which Git's removal would empty it. Behind both the
 /// worktree and its registration go, with no line.
 #[cfg(target_os = "linux")]
 fn held_to_its_device(cleanup: Cleanup) {
@@ -6054,24 +6055,53 @@ fn held_to_its_device(cleanup: Cleanup) {
         let listed = String::from_utf8_lossy(&listed);
         listed.matches("worktree ").count() == 2
     };
-    let ended = |device| {
+    let ended = |made: &super::Made| {
         let lines = std::cell::RefCell::new(Vec::new());
         let say = |line: &str| {
             lines.borrow_mut().push(line.to_owned());
             Ok(())
         };
-        let result = cleanup(&environ, &tree, device, &say);
+        let result = cleanup(&environ, made, &say);
         assert_eq!(result, Ok(vec!["a failed check".to_owned()]));
         (planted.is_file(), registered(), lines.into_inner())
     };
-    let stays = format!(
-        "pre-push: 0123456789ab: the worktree {place} stays, since {place} stands on another file \
-         system, whose files the removal would take; once that file system is unmounted, remove it \
-         with git worktree remove --force --force -- {place}"
+    let stays = |since: &str| {
+        format!(
+            "pre-push: 0123456789ab: the worktree {place} stays, since {since}, remove it with git \
+             worktree remove --force --force -- {place}"
+        )
+    };
+    let mut made = super::Made::at(tree.clone()).expect("the worktree's status");
+    let mounted = stays(&format!(
+        "{place} stands on another file system, whose files the removal would take; once that \
+         file system is unmounted"
+    ));
+    let own = std::mem::replace(&mut made.device, device("/proc".as_ref()));
+    assert_eq!(ended(&made), (true, true, vec![mounted]));
+    made.device = own;
+    let deep = super::super::devices::tests::unread(&tree);
+    let (left, listed, lines) = ended(&made);
+    assert_eq!((left, listed, lines.len()), (true, true, 1), "{lines:?}");
+    let cut = |line: &str| {
+        let (ahead, behind) = line.split_once(&format!("{}/", deep.display()))?;
+        let (_, behind) = behind.split_once(" cannot")?;
+        Some(format!("{ahead}ENTRY cannot{behind}"))
+    };
+    let unread =
+        "the device of ENTRY cannot be read: File name too long (os error 36); once it can";
+    assert_eq!(cut(&lines[0]), Some(stays(unread)), "{lines:?}");
+    std::fs::remove_dir_all(deep).expect("the entry that cannot be read is taken away");
+    let aside = scratch.0.join("aside");
+    std::fs::rename(&tree, &aside).expect("the worktree moves");
+    std::os::unix::fs::symlink(&aside, &tree).expect("a link is left at its name");
+    let linked = stays(
+        "another entry stands at its name than the directory that was made there, and the removal \
+         would take what that name leads to; once that entry is moved away",
     );
-    let own = device(&tree);
-    assert_eq!(ended(device("/proc".as_ref())), (true, true, vec![stays]));
-    assert_eq!(ended(own), (false, false, vec![]));
+    assert_eq!(ended(&made), (true, true, vec![linked]));
+    std::fs::remove_file(&tree).expect("the link is taken away");
+    std::fs::rename(&aside, &tree).expect("the worktree moves back");
+    assert_eq!(ended(&made), (false, false, vec![]));
     assert!(!tree.exists(), "the worktree's directory is removed");
 }
 
@@ -6081,11 +6111,11 @@ fn held_to_its_device(cleanup: Cleanup) {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_tip_s_worktree_with_an_entry_of_another_device_stays_and_the_checks_decide_the_exit() {
-    held_to_its_device(|environ, tree, device, say| {
+    held_to_its_device(|environ, made, say| {
         let tip = crate::text::Text::from("0123456789abcdef");
-        let (remove, clear) = removals(environ, tree, &tip, device);
+        let (remove, clear) = removals(environ, made, &tip);
         let ran = Ok((vec!["a failed check".to_owned()], None));
-        swept(ran, tree, &tip, say, remove, clear, &|| ())
+        swept(ran, &made.path, &tip, say, remove, clear, &|| ())
     });
 }
 
@@ -6094,11 +6124,11 @@ fn a_tip_s_worktree_with_an_entry_of_another_device_stays_and_the_checks_decide_
 #[cfg(target_os = "linux")]
 #[test]
 fn a_base_s_worktree_with_an_entry_of_another_device_stays_and_the_checks_decide_the_exit() {
-    held_to_its_device(|environ, tree, device, say| {
+    held_to_its_device(|environ, made, say| {
         let base = crate::text::Text::from("0123456789abcdef");
-        let (remove, clear) = removals(environ, tree, &base, device);
+        let (remove, clear) = removals(environ, made, &base);
         let ran = Ok(vec!["a failed check".to_owned()]);
-        cleared(ran, tree, &base, say, remove, clear, || ())
+        cleared(ran, &made.path, &base, say, remove, clear, || ())
     });
 }
 

@@ -9,7 +9,9 @@
 //! whose SIGKILL or the wait behind it failed, or whose `cargo` or compared command had not
 //! ended [`cancel::kept`]'s bound after its SIGKILL: a process of the check may still run in the worktree,
 //! so [`cleared`] runs neither removal and prints the worktree's path. A worktree that holds an entry
-//! of another device than its directory's stays as well, by [`removals`]. An add that ends
+//! of another device than its directory's, or at whose name another entry stands by then than the
+//! directory that was made there, stays as well, by
+//! [`removals`]. An add that ends
 //! after registering a locked worktree whose directory lacks its `.git` file leaves that registration: the
 //! removal reads the directory as no working tree and fails, and the tool names the worktree it could not
 //! remove.
@@ -97,7 +99,7 @@ use crate::text::{Text, strip_str};
 
 use super::cancel::{self, Lingering, Unwaited};
 use super::clock::{Monotonic, took};
-use super::devices::crossed;
+use super::devices::{Made, Stray, strayed};
 use super::lock::{self, Held, Unheld};
 use super::piped::Piped;
 use super::place::{self, Place};
@@ -245,9 +247,9 @@ pub(super) fn run_checks(
         Err(code) => code,
     };
     let linux = cfg!(target_os = "linux");
-    let cleanup = |tree: &Path, device, ran: Result<Ran, Ended>, end: &dyn Fn()| {
-        let (remove, clear) = removals(environ, tree, tip, device);
-        swept(ran, tree, tip, say, remove, clear, end)
+    let cleanup = |tree: &Made, ran: Result<Ran, Ended>, end: &dyn Fn()| {
+        let (remove, clear) = removals(environ, tree, tip);
+        swept(ran, &tree.path, tip, say, remove, clear, end)
     };
     if !checks.iter().any(|check| placed(*check, linux)) {
         let parent = checks
@@ -255,9 +257,9 @@ pub(super) fn run_checks(
             .then(|| own(top))
             .transpose()
             .map_err(refused)?;
-        let (tree, device) = make_tree(parent.as_deref()).map_err(refused)?;
-        let ran = checks_in(plan, top, &tree, tip, checks, None);
-        return cleanup(&tree, device, ran, &|| ());
+        let tree = make_tree(parent.as_deref()).map_err(refused)?;
+        let ran = checks_in(plan, top, &tree.path, tip, checks, None);
+        return cleanup(&tree, ran, &|| ());
     }
     let parent = own(top).map_err(refused)?;
     let target = top.join(TOOLS_TARGET);
@@ -267,18 +269,16 @@ pub(super) fn run_checks(
         lock: lock.as_ref().map_err(String::as_str),
         groups: Vec::new(),
     };
-    let made = make_tree(Some(&parent))
-        .map_err(refused)
-        .map(|(tree, device)| {
-            let ran = checks_in(plan, top, &tree, tip, checks, Some(&mut unit));
-            (tree, device, ran)
-        });
+    let made = make_tree(Some(&parent)).map_err(refused).map(|tree| {
+        let ran = checks_in(plan, top, &tree.path, tip, checks, Some(&mut unit));
+        (tree, ran)
+    });
     let Unit {
         target, mut groups, ..
     } = unit;
     let ended = |end: &dyn Fn()| {
-        let (tree, device, ran) = made?;
-        cleanup(&tree, device, ran, end)
+        let (tree, ran) = made?;
+        cleanup(&tree, ran, end)
     };
     finished(
         lock,
@@ -1014,10 +1014,10 @@ fn base_results(
         Ok(false) => return skipped("the tip's history ends short of this commit"),
         Err(reason) => return Ok(vec![reason]),
     }
-    let (tree, device) =
-        make_tree(tip_tree.parent()).map_err(|error| Ended::Stream(error.exit()))?;
+    let made = make_tree(tip_tree.parent()).map_err(|error| Ended::Stream(error.exit()))?;
+    let tree = &made.path;
     let run = || {
-        match add(environ, &tree, base) {
+        match add(environ, tree, base) {
             Err(Ended::Git(error)) => {
                 return Ok(vec![format!("checkout failed: {error}")]);
             }
@@ -1027,14 +1027,14 @@ fn base_results(
             .row()
             .held
             .expect("each compared row names its marker file");
-        let added = holds(tip_tree, marker).and_then(|tip| Ok(tip && !holds(&tree, marker)?));
+        let added = holds(tip_tree, marker).and_then(|tip| Ok(tip && !holds(tree, marker)?));
         match added {
             Ok(false) => (),
             Ok(true) => return skipped(&format!("the tip adds {marker} to this commit's tree")),
             Err(error) => return Ok(vec![format!("{marker}: {error}")]),
         }
         if check == Check::Contract {
-            match older_than_validator(environ, &tree, base, marker)? {
+            match older_than_validator(environ, tree, base, marker)? {
                 Ok(false) => (),
                 Ok(true) => {
                     return skipped(&format!(
@@ -1044,15 +1044,15 @@ fn base_results(
                 Err(reason) => return Ok(vec![reason]),
             }
         }
-        if let Err(reason) = private_build(top, &tree, base)? {
+        if let Err(reason) = private_build(top, tree, base)? {
             return Ok(vec![reason]);
         }
-        let file = comparison::capture(&tree)
-            .map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
+        let file =
+            comparison::capture(tree).map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
         let argv = check.row().argv;
         let started = git::spawned(environ, argv[0], |cmd| {
             cmd.args(&argv[1..])
-                .current_dir(&tree)
+                .current_dir(tree)
                 .process_group(0)
                 .stdout(file.try_clone()?);
             if check == Check::Judges {
@@ -1092,8 +1092,8 @@ fn base_results(
         };
         Ok(failures)
     };
-    let (remove, clear) = removals(environ, &tree, base, device);
-    cleared(run(), &tree, base, say, remove, clear, || ()).map_err(Ended::Stream)
+    let (remove, clear) = removals(environ, &made, base);
+    cleared(run(), tree, base, say, remove, clear, || ()).map_err(Ended::Stream)
 }
 
 fn configured(place: &Place, tree: &Path, tip: &Text) -> Result<(), Ended> {
@@ -1496,33 +1496,41 @@ fn remove(environ: &Environ, tree: &Path) -> (bool, Option<String>) {
     (started, Some(line))
 }
 
-/// `removals` returns the two removals of the worktree `tree` of `tip` that [`cleared`] runs: Git's,
-/// by [`remove`], and the recursive one of the directory behind it. Neither reads a device, so the
-/// first asks [`crossed`] ahead of both, with `device`, the device of the directory at its making.
+/// `removals` returns the two removals of the worktree `made` of `tip` that [`cleared`] runs: Git's,
+/// by [`remove`], and the recursive one of the directory behind it. Neither asks what it takes, so the
+/// first asks [`strayed`] ahead of both.
 /// Where an entry stands on another device, as each entry of a file system that a check mounted
-/// there does, and where a device cannot be read, neither removal runs. The worktree stays whole
+/// there does, where another entry stands at the worktree's name than the directory that was made
+/// there, as where a check moved it and left a link through which Git's removal would go, and where
+/// a status cannot be read, neither removal runs. The worktree stays whole
 /// and registered, and the first returns [`stays_line`] with that entry as the line that
 /// `cleared` writes. A worktree that stays leaves the exit of the hook as it is: the results of
 /// the checks decide it.
 pub(super) fn removals<'a>(
     environ: &'a Environ,
-    tree: &'a Path,
+    made: &'a Made,
     tip: &'a Text,
-    device: u64,
 ) -> (
     impl FnOnce() -> (bool, Option<String>),
     impl FnOnce() -> io::Result<()>,
 ) {
+    let tree = &made.path;
     let whole = Rc::new(Cell::new(false));
     let stays = Rc::clone(&whole);
     let first = move || {
-        let since = match crossed(tree, device) {
+        let since = match strayed(made, &[]) {
             Ok(None) => return remove(environ, tree),
-            Ok(Some(entry)) => format!(
+            Ok(Some(Stray::Crossed(entry))) => format!(
                 "{} stands on another file system, whose files the removal would take; once that \
                  file system is unmounted",
                 shown(&entry)
             ),
+            Ok(Some(Stray::Moved(_))) => {
+                "another entry stands at its name than the directory that \
+                 was made there, and the removal would take what that name leads to; once that \
+                 entry is moved away"
+                    .to_owned()
+            }
             Err(unread) => format!(
                 "the device of {} cannot be read: {}; once it can",
                 shown(unread.path()),
@@ -3439,7 +3447,7 @@ pub(crate) fn scratch_refusal(tmpdir: Option<OsString>, act: &str) -> Option<Str
     })
 }
 
-/// `make_tree` makes the worktree's directory and returns it with the device it was made on.
+/// `make_tree` makes the worktree's directory and returns it as it was made.
 ///
 /// # Errors
 ///
@@ -3447,7 +3455,7 @@ pub(crate) fn scratch_refusal(tmpdir: Option<OsString>, act: &str) -> Option<Str
 /// read, a `mkdir` fails with another error than a taken name, the status of the new directory
 /// cannot be read, or every name drawn is taken; the text
 /// names the path where a `mkdir` or that status failed.
-fn make_tree(own: Option<&Path>) -> Result<(PathBuf, u64), Unusable> {
+fn make_tree(own: Option<&Path>) -> Result<Made, Unusable> {
     let parent = match own {
         Some(own) => own.to_path_buf(),
         None => parent()?,
@@ -3459,8 +3467,8 @@ fn make_tree(own: Option<&Path>) -> Result<(PathBuf, u64), Unusable> {
         name.extend(letters(&mut source).map_err(random)?);
         let path = parent.join(OsStr::from_bytes(&name));
         let made = DirBuilder::new().mode(0o700).create(&path);
-        match made.and_then(|()| fs::symlink_metadata(&path)) {
-            Ok(made) => return Ok((path, made.dev())),
+        match made.and_then(|()| Made::at(path.clone())) {
+            Ok(made) => return Ok(made),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(Unusable::Fault(format!("{}: {error}", shown(&path)))),
         }

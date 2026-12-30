@@ -12,7 +12,8 @@
 //! for a copy in which a child of the run was not seen to stop: that copy stays, named by the
 //! run's refusal, since a process may still write there. So does a copy that holds an entry of
 //! another device than its directory's, as each entry of a file system that was mounted there
-//! is: the removal reads the device of every entry ahead of its first step and removes nothing
+//! is, and one at whose name or at whose worktree's another entry stands than the directory
+//! that was made there: the removal asks both ahead of its first step and removes nothing
 //! there, by [`removal`]. The
 //! command installs the signal handlers ahead of its first copy, so SIGINT, SIGTERM and SIGHUP
 //! are recorded and the run ends through the removal.
@@ -41,9 +42,10 @@
 //! user id or saved set-user-ID is the sender's real or effective user id: a member is out
 //! of reach once both of those ids are another user's, and a program that takes only an
 //! effective user id from its file keeps its caller's real user id and stays in reach.
-//! What the removal's reading of devices does not see stands at [`crossed`]'s module: the
-//! removal takes the files of a file system that is mounted behind that reading, and of a bind
-//! mount of the copy's own one, and under a stacking file system it can keep every copy.
+//! What the removal's question does not see stands at the module of [`strayed`]: the
+//! removal takes the files of a file system that is mounted behind that question, and of a bind
+//! mount of the copy's own one, goes by a name that a process named above moves behind it, and
+//! under a stacking file system it can keep every copy.
 //!
 //! What a comparison does not show. A mutant's copy is held to the judged commit, but for the
 //! mutant's one line, ahead of the first rerun and behind each rerun: a rerun's child that
@@ -91,7 +93,7 @@ use crate::red_green::tree::{
 };
 use crate::temp_dir::make_temp_dir;
 use crate::text::Text;
-use crate::tools::pre_push_checks::{crossed, scratch_refusal};
+use crate::tools::pre_push_checks::{Made, Stray, scratch_refusal, strayed};
 
 /// `git` is the standard output of `git -C <top> <words>` in `environ` as text, less the white
 /// space at its end, and a refusal that names the words where Git exits other than 0. Git is
@@ -374,9 +376,9 @@ pub(super) fn temporary(
 pub(super) struct Scratch<'a> {
     top: &'a Path,
     environ: &'a Environ,
-    scratch: PathBuf,
-    /// The device of the directory `scratch` at its making.
-    device: u64,
+    /// The scratch directory and the worktree's directory in it, each as it was made.
+    scratch: Made,
+    worktree: Made,
     commit: String,
     entries: Entries,
     open: bool,
@@ -405,7 +407,7 @@ impl<'a> Scratch<'a> {
     }
 
     /// `new` makes a directory under the temporary directory `environ` names, by
-    /// [`named_root`], and adds `commit` there as a detached worktree of the repository at `top`,
+    /// [`named_root`], with the worktree's directory in it, and adds `commit` there as a detached worktree of the repository at `top`,
     /// with hooks off. The command names there the directory that [`temporary`] returned, so a
     /// copy stands under the root that the run checked ahead of its first file: a directory
     /// that is not its own resolution is refused, and no other is taken in its place. The temporary directory is one that the caller alone controls, by the
@@ -449,16 +451,19 @@ impl<'a> Scratch<'a> {
             return Err(unmade(&stray));
         }
         let scratch = make_temp_dir("verify-receipts-row-", &root).map_err(|e| unmade(&e))?;
-        let device = fs::symlink_metadata(&scratch).map(|made| made.dev());
-        let device = device.map_err(|error| {
-            let _ = fs::remove_dir(&scratch);
-            unmade(&error)
-        })?;
+        let tree = scratch.join("tree");
+        let made = fs::create_dir(&tree)
+            .and_then(|()| Ok((Made::at(scratch.clone())?, Made::at(tree)?)))
+            .map_err(|error| {
+                let _ = fs::remove_dir_all(&scratch);
+                unmade(&error)
+            });
+        let (scratch, worktree) = made?;
         let copy = Self {
             top,
             environ,
             scratch,
-            device,
+            worktree,
             commit: commit.to_owned(),
             entries,
             open: true,
@@ -500,12 +505,12 @@ impl<'a> Scratch<'a> {
 
     /// The copy's worktree.
     pub(super) fn tree(&self) -> PathBuf {
-        self.scratch.join("tree")
+        self.worktree.path.clone()
     }
 
     /// The path of `name` in the scratch directory, beside the worktree.
     pub(super) fn beside(&self, name: &str) -> PathBuf {
-        self.scratch.join(name)
+        self.scratch.path.join(name)
     }
 
     /// `fresh` makes the directory `name` beside the worktree, with
@@ -527,7 +532,7 @@ impl<'a> Scratch<'a> {
     /// entry stands there. An entry that stands is taken only where it reads, with no link
     /// followed, as a directory that the caller owns with no access for another user: a child
     /// of the copy can leave a link or another entry at the name, which the next child would
-    /// take as its temporary directory, or the next rerun of a mutant run as its home
+    /// take as its temporary directory, or the next child of a mutant run as its home or build
     /// directory, and write below it outside the copy.
     ///
     /// # Errors
@@ -596,7 +601,8 @@ impl<'a> Scratch<'a> {
     /// from a live writer. The refusal names the directory and how to clear it.
     pub(super) fn kept(&self, child: &str, why: &dyn std::fmt::Display) -> Fault {
         self.keep.set(true);
-        let (scratch, cleared) = (self.scratch.display(), clearing(&self.scratch));
+        let scratch = &self.scratch.path;
+        let (scratch, cleared) = (scratch.display(), clearing(scratch));
         refusal(format!(
             "{child} was not seen to stop: {why}; the scratch copy {scratch} is kept, since a process may still write there: once none is left, {cleared}"
         ))
@@ -632,7 +638,7 @@ impl<'a> Scratch<'a> {
     /// # Errors
     ///
     /// The worktree stays listed or the directory stays, or [`removal`] refuses the copy for an
-    /// entry of another device, with nothing removed.
+    /// entry that it did not make there, with nothing removed.
     fn close(mut self) -> Result<(), Fault> {
         self.open = false;
         if self.keep.get() {
@@ -641,9 +647,9 @@ impl<'a> Scratch<'a> {
         self.removed()
     }
 
-    /// The removal of the copy, by [`removal`] with the device that the copy's making read.
+    /// The removal of the copy, by [`removal`] with its two directories as they were made.
     fn removed(&self) -> Result<(), Fault> {
-        removal(self.top, self.environ, &self.scratch, self.device)
+        removal(self.top, self.environ, &self.scratch, &self.worktree)
     }
 }
 
@@ -655,33 +661,48 @@ fn clearing(scratch: &Path) -> String {
     )
 }
 
-/// `removal` removes the scratch directory `scratch`, made on `device`, with the worktree
-/// `tree` in it that the repository at `top` lists. Both removals go through every directory
-/// below `scratch` and neither reads a device, so [`crossed`] reads the whole directory ahead of
+/// `removal` removes the scratch directory `scratch` with the worktree
+/// `worktree` in it that the repository at `top` lists. Both removals go through every directory
+/// below `scratch` and neither asks what it takes, so [`strayed`] asks ahead of
 /// them: where an entry stands on another device, as each of a file system that was mounted
-/// there does, nothing is removed. The second `--force` removes a locked worktree. Git drops a registration
+/// there does, and where another entry stands at either directory's name than the one made
+/// there, as where a child of the copy moved the directory and left a link through which Git's
+/// removal would go, nothing is removed. The second `--force` removes a locked worktree. Git drops a registration
 /// whose directory is gone, so a removal that failed while the directory stood runs once
 /// more behind it. The listing ends each record with a NUL, so a path with a line feed
 /// reads as one record.
 ///
 /// # Errors
 ///
-/// An entry of another device stands in the directory, which the refusal names with how the
-/// copy is cleared; the refusals of [`crossed`]; and behind the removals, the worktree stays
+/// An entry of another device stands in the directory, or another entry at the name of one of
+/// the two directories, which the refusal names with how the
+/// copy is cleared; the refusals of [`strayed`]; and behind the removals, the worktree stays
 /// listed or the directory stays.
 pub(super) fn removal(
     top: &Path,
     environ: &Environ,
-    scratch: &Path,
-    device: u64,
+    scratch: &Made,
+    worktree: &Made,
 ) -> Result<(), Fault> {
-    if let Some(entry) = crossed(scratch, device)? {
+    let stray = strayed(scratch, &[worktree])?.map(|stray| match stray {
+        Stray::Crossed(entry) => (
+            entry,
+            "stands on another file system than the scratch copy, whose removal would take that file system's files",
+            "it is unmounted",
+        ),
+        Stray::Moved(entry) => (
+            entry,
+            "is not the directory that the run made there, and the scratch copy's removal would take what that name leads to",
+            "that entry is moved away",
+        ),
+    });
+    let (scratch, tree) = (&scratch.path, &worktree.path);
+    if let Some((entry, stands, once)) = stray {
         let (entry, shown, cleared) = (entry.display(), scratch.display(), clearing(scratch));
         return Err(refusal(format!(
-            "{entry} stands on another file system than the scratch copy {shown}: the copy is kept with nothing removed, since its removal would take that file system's files: once it is unmounted, {cleared}"
+            "{entry} {stands}: the copy {shown} is kept with nothing removed: once {once}, {cleared}"
         )));
     }
-    let tree = scratch.join("tree");
     let place = tree.to_string_lossy();
     let remove = ["worktree", "remove", "--force", "--force", &place];
     let first = git(top, environ, &remove);
