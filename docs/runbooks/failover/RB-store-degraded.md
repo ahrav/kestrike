@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 88 |
+| Revision | 89 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -104,7 +104,9 @@
   whose key and interval match no pair still held, is answered when the owner takes its frame, with no page write
   and no held pair (`Owner::hold_invalidation` in `net/owner.rs`). The owner reads that from the page value of
   its last acknowledged write, so it answers such a frame in a store outage as well, while a later write of the
-  page has no outcome. A full ring refuses
+  page has no outcome. Where the key is cached and the tenure's journal has not opened yet, the owner holds such
+  a frame instead: it removes the object once the journal opens, then writes the page and answers. A full ring
+  refuses
   the INVALIDATED and counts no drop (`queue_invalidated` in `net/serve.rs`), and the owner keeps the answer of an
   asker whose session is still its peer's active one: it offers the answer again on every turn, until the ring
   takes it or the asker's session ends (`Owner::cover_answers` and `offer_kept` in `net/owner.rs`). The kept answers
@@ -473,8 +475,8 @@
   answered when the owner takes its frame, with no page write, while the page value that the tenure's
   acknowledged write committed still blocks its entry: its coverage write, or the fence write by which it took
   the page over, so a successor answers the resend of a pair that its predecessor committed; behind a re-read
-  of that page the resend is held as a new pair, under the same limit, which
-  a page write acknowledges. The resend's bound is this
+  of that page, or where the key is cached and the tenure's journal has not opened yet, the resend is held as a
+  new pair, under the same limit, which a page write acknowledges. The resend's bound is this
   step's `{store_wait}`: counted from the Precondition (the store answering again), on the operator's clock at
   each report read, and not restarted by a resend; behind it, the Deviation's escalation stands. An INVALIDATE
   succeeds only on an acknowledged page write, the tenure's coverage write or its fence write. Read `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` across reports
