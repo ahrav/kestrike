@@ -6,8 +6,9 @@
 //!   serves over its in-memory link alone.
 //! - ONE-ARMING: [`arming`] installs one [`Armed`] on a thread, and the guard it returns removes that value on
 //!   drop.
-//! - HELD-BEFORE-PREEMPT: [`Hold::park`] sends `held` only after it created `cell-cut-went.<ordinal>`, and
-//!   waits for the former owner's word only after the send succeeds.
+//! - HELD-BEFORE-REGISTER: the driver's wrapper calls [`Hold::park`] ahead of the submit of the successor's Register,
+//!   so the volume lists no registration of the successor while the hold stands. `park` sends `held` only after it
+//!   created `cell-cut-went.<ordinal>`, and waits for the former owner's word only after the send succeeds.
 //! - OWN-RUN-WORD: a datagram releases a hold or starts a client's burst only where its bytes are [`word`] for
 //!   the receiver's own run and cycle.
 //! - ONE-READ: a thread that holds an arming takes the shape, the PUT cap and the fills from it, so one start
@@ -76,7 +77,7 @@ struct Counted {
 #[serde(deny_unknown_fields)]
 struct Told {
     to: SocketAddr,
-    fulls: u64,
+    stretch_us: u64,
 }
 
 #[derive(Deserialize)]
@@ -240,13 +241,13 @@ fn ring_of(
             let (to, full) = (told.to, word("full", named));
             let hook: ring::Hook = Box::new(move || drop(socket.send_to(&full, to)));
             Some(ring::At {
-                fulls: told.fulls,
+                due: told.stretch_us.saturating_mul(1_000),
                 hook,
             })
         }
     };
-    let end = counted.end_fulls.map(|fulls| ring::At {
-        fulls,
+    let end = counted.end_fulls.map(|due| ring::At {
+        due,
         hook: Box::new(ended),
     });
     let ring = ring::Ring::mapped(&file, (full, named), (tell, end))?;
@@ -266,7 +267,7 @@ fn hold_of(
     Ok(Some(Rc::new(Hold {
         socket,
         tell: parked.tell,
-        wait: Duration::from_millis(parked.wait_ms.clamp(1, 900)),
+        wait: Duration::from_millis(parked.wait_ms.clamp(1, 2_000)),
         dir: dir.to_owned(),
         ordinal,
         named: named.clone(),
@@ -322,7 +323,10 @@ pub(crate) fn shaped(dir: &Path, shape: Shape) -> Result<(Shape, Option<(u32, u6
             None => return Ok((shape, None)),
         },
     };
-    let record = Record::parse(members_of(&members).to_string().as_bytes())?;
+    let (row, mut written) = (AttachShape::facts(DeviceKind::Ebs), members_of(&members));
+    written["best_fit"] = row.best_fit.into();
+    written["hold_full"] = row.hold_full.into();
+    let record = Record::parse(written.to_string().as_bytes())?;
     let shape = Shape {
         record: Some(record),
         ..shape

@@ -201,10 +201,6 @@ pub enum GetRefused {
     /// The receive buffers the GET's window needs are reserved by other requests or held leases.
     ReceivePressure,
     /// Every request slot, this peer's share of them, or every wire slot below the session's slot cap is live, or the release board issued its last wire generation.
-    ///
-    /// GETs and uploads share this client's request slots and session slot cap, so the client's live uploads can fill its request slots, causing its GET to fail locally until an upload retires.
-    ///
-    /// [`OwnerConfig::get_reserve`](super::owner::OwnerConfig::get_reserve) reserves slots in the owner's request table for GETs. This client's uploads and GETs both admit into every slot below the session's slot cap, so the application bounds its concurrent uploads to keep slots free for its GETs.
     RequestPressure,
     /// The active session's tenure is not the shard route's Bound tenure: the route is a Candidate, Conflict
     /// or Dark, is Bound to another tenure, or the shard routes hold no route for the shard.
@@ -310,6 +306,7 @@ pub struct Client<'m, D> {
     refused_retry_us: Option<u64>,
     /// Whether the upload core takes the next contested lone send: a poll with one send left after any bootstrap frame while both the fetch and upload cores may have a frame due. Each contested poll flips it, so the two cores take those sends in turn.
     lone_send_to_upload: bool,
+    get_waits: bool,
     /// The last request field that an invalidate call took, 0 before the first.
     invalidate_request: u64,
     /// The client retains up to [`INVALIDATED_INBOX`] INVALIDATED acknowledgments until [`Client::take_invalidated`] consumes them.
@@ -475,6 +472,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             refused_retry_us: None,
             refused: AdmissionRefusals::default(),
             lone_send_to_upload: true,
+            get_waits: false,
             invalidate_request: 0,
             invalidated: VecDeque::with_capacity(INVALIDATED_INBOX),
         })
@@ -714,12 +712,15 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         if !self.routable() {
             return Err(GetRefused::Unrouted);
         }
-        self.fetch
+        let admitted = self
+            .fetch
             .fetch(&mut self.requests, session, key, limits, now_us)
             .map_err(|pressure| match pressure {
                 FetchPressure::Receive => GetRefused::ReceivePressure,
                 FetchPressure::Identity(_) => GetRefused::RequestPressure,
-            })
+            });
+        self.get_waits = admitted == Err(GetRefused::RequestPressure);
+        admitted
     }
 
     /// Starts an upload of `key` at cache `version` under the active session, ending by `now_us + wait_us`; its BEGIN names `version`. Uploads and GETs share this client's request table.
@@ -730,7 +731,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     ///
     /// # Errors
     ///
-    /// `NoSession` without an active owner session, `Unrouted` as for [`get`](Self::get), and `RequestPressure` when the session's slot cap, the request table or the wire generations refuse the request.
+    /// `NoSession` without an active owner session, `Unrouted` as for [`get`](Self::get), and `RequestPressure` when live uploads fill the session's upload share, or when the session's slot cap, the request table or the wire generations refuse the request.
     pub fn put(
         &mut self,
         key: [u8; 32],
@@ -742,9 +743,23 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         if !self.routable() {
             return Err(PutRefused::Unrouted);
         }
+        if self.uploads_hold_their_share() {
+            return Err(PutRefused::RequestPressure);
+        }
         self.upload
             .put(&mut self.requests, session, key, version, now_us, wait_us)
             .map_err(|_| PutRefused::RequestPressure)
+    }
+
+    pub(super) fn has_upload_share(&self) -> bool {
+        (self.sessions.active(OWNER)).is_some_and(|session| self.upload.share(session.epoch) > 0)
+    }
+
+    fn uploads_hold_their_share(&self) -> bool {
+        self.sessions.active(OWNER).is_some_and(|session| {
+            self.upload
+                .holds_share(&self.requests, session, self.get_waits)
+        })
     }
 
     /// The client sends an INVALIDATE for `key`'s versions `low..=high` under the active owner session and returns the request field when the transport takes the frame. The client sends the frame once; retrying is the caller's. The INVALIDATE or its INVALIDATED can be lost on the link or dropped at this client's full inbox, and an owner that retires this client's session, whose authority ends or whose device is lost drops each INVALIDATED it has not sent, so the caller resends with a new `invalidate` call, which returns a new request field, until [`Client::take_invalidated`] returns an [`Invalidated`] carrying that request. An owner's full reply ring loses no INVALIDATED of a session that is still this client's active one at the owner: the owner keeps the answer and offers it to the ring again once the ring has room.
@@ -873,7 +888,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
 
     /// Upload `id`'s fill serial, cumulative receipt base and grant.
     #[cfg(test)]
-    pub(super) fn put_receipt(&self, id: RequestId) -> Option<(u64, u32, u32)> {
+    pub(crate) fn put_receipt(&self, id: RequestId) -> Option<(u64, u32, u32)> {
         self.upload.receipt(&self.requests, id)
     }
 
@@ -1554,6 +1569,10 @@ impl<D> Client<'_, D> {
     pub(super) fn sessions_mut(&mut self) -> &mut Sessions {
         &mut self.sessions
     }
+
+    pub(super) fn reread(&mut self, read: fn(u16) -> u16) {
+        self.upload.reread(read);
+    }
 }
 
 impl<D> Client<'_, D> {
@@ -1861,8 +1880,7 @@ impl<'m> Inbox<'_, 'm> {
                 match self.sessions.on_ready(frame) {
                     Ok((_, None, _)) if had_active => Taken::Accepted,
                     Ok((session, replaced, ready)) => {
-                        self.upload
-                            .owner_takes(session.epoch, frame.header().put_ahead);
+                        self.upload.owner_takes(session, &frame.header());
                         *self.state = SessionState::Active;
                         *self.bootstrap = None;
                         self.routes.ready(ready.shard, ready.tenure, self.binder());

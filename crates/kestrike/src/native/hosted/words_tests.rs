@@ -10,7 +10,9 @@ use std::thread;
 use std::time::Instant;
 
 use super::super::Runtime;
-use super::super::runtime_tests::{Custody, Gate, link_config, link_up_over, stop_returned};
+use super::super::runtime_tests::{
+    Custody, Gate, Order, link_config, link_start, link_up_over, ordered, stop_returned,
+};
 use super::*;
 use crate::bind::fixture::Live;
 use crate::host::config::tests::Scratch;
@@ -196,8 +198,9 @@ fn each_word_s_line_reads_as_its_request_and_a_line_outside_the_words_is_refused
 #[test]
 fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
     let whole = status(4, 100);
-    let checked =
-        |status: &BTreeMap<&'static str, String>| check(Some(&line(status)), SEED, CYCLE, (4, 100));
+    let checked = |status: &BTreeMap<&'static str, String>| {
+        check(Some(&line(status)), SEED, CYCLE, (4, 100), Arm::Control)
+    };
     assert_eq!(checked(&whole), None);
     let changed = |fact: &'static str, change: &dyn Fn(&str) -> String| {
         let mut status = whole.clone();
@@ -268,7 +271,10 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
     // A reply that is no `ok` line, and none, is a status that was not read.
     let failed = "failed code=check:words";
     for unread in [Some(failed), Some(""), None] {
-        assert_eq!(check(unread, SEED, CYCLE, (4, 100)), Some("check:status"));
+        assert_eq!(
+            check(unread, SEED, CYCLE, (4, 100), Arm::Control),
+            Some("check:status")
+        );
     }
     // So is a line whose first word only begins with `ok`, one that holds a word that is no pair, one that holds a pair with no key, and one that gives a key twice, a wrong value first and the right one last. Each is written here as a line, since a map holds a key once.
     let good = line(&whole);
@@ -278,27 +284,30 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
     let twice = good.replacen(" miss=", " miss=255.7:Expired miss=", 1);
     for unread in [&tagged, &stray, &keyless, &twice] {
         assert_ne!(unread, &good);
-        let read = check(Some(unread), SEED, CYCLE, (4, 100));
+        let read = check(Some(unread), SEED, CYCLE, (4, 100), Arm::Control);
         assert_eq!(read, Some("check:status"), "{unread}");
     }
     // A bare `ok` is a status that was read: it holds no fact, and the first fact fails.
-    assert_eq!(check(Some("ok"), SEED, CYCLE, (4, 100)), Some("check:fill"));
+    assert_eq!(
+        check(Some("ok"), SEED, CYCLE, (4, 100), Arm::Control),
+        Some("check:fill")
+    );
     // The words of another seed, another cycle and another count each fail a whole status.
     let whole = line(&whole);
     assert_eq!(
-        check(Some(&whole), SEED + 1, CYCLE, (4, 100)),
+        check(Some(&whole), SEED + 1, CYCLE, (4, 100), Arm::Control),
         Some("check:fill")
     );
     assert_eq!(
-        check(Some(&whole), SEED, CYCLE + 1, (4, 100)),
+        check(Some(&whole), SEED, CYCLE + 1, (4, 100), Arm::Control),
         Some("check:put")
     );
     assert_eq!(
-        check(Some(&whole), SEED, CYCLE, (4, 99)),
+        check(Some(&whole), SEED, CYCLE, (4, 99), Arm::Control),
         Some("check:concurrent")
     );
     assert_eq!(
-        check(Some(&whole), SEED, CYCLE, (2, 100)),
+        check(Some(&whole), SEED, CYCLE, (2, 100), Arm::Control),
         Some("check:concurrent")
     );
 }
@@ -361,7 +370,22 @@ fn pairs(reply: &str) -> BTreeMap<&str, &str> {
     pairs.filter_map(|pair| pair.split_once('=')).collect()
 }
 
-/// The sequence over a loopback, through the service's steps and the public handle beside an owner on the simulated link: the fill set and one further object are published, a get returns each object's exact bytes, the absent key is missing, and 100 gets from 4 threads each complete; every step's reply reads `ok` with the fact this file derives, and the check holds the service's status. The threaded step runs with real threads over clones of the handle.
+/// The entry of the pair `session` for a put of the object `name` that endpoint 0 published under the session its row holds at this call, formed here from the row: the name, the endpoint, the owner boot nonce as 32 hexadecimal digits, and the tenure's generation and epoch.
+fn stated(handle: &Handle, name: &str) -> String {
+    let active = handle.peer().and_then(|row| row.session.active);
+    let active = active.expect("endpoint 0 holds a session");
+    let nonce: String = (active.owner_nonce.iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let tenure = active.tenure;
+    format!(
+        "{name}:0:{nonce}:{}.{}",
+        tenure.generation.get(),
+        tenure.epoch.get()
+    )
+}
+
+/// The sequence over a loopback, through the service's steps and the public handle beside an owner on the simulated link: the fill set and one further object are published, a get returns each object's exact bytes, the absent key is missing, and 100 gets from 4 threads each complete; every step's reply reads `ok` with the fact this file derives, and the check holds the service's status, which states the put's owner beside the five facts: endpoint 0 under the boot nonce and the tenure of the link's owner, as that endpoint's row holds them. The threaded step runs with real threads over clones of the handle.
 ///
 /// Then a wrong read is planted: other bytes are put under the second object's key, the next `get` fails with `check:get`, and the check of the status gives the same code.
 #[cfg_attr(
@@ -373,7 +397,7 @@ fn the_steps_pass_over_a_loopback_and_a_planted_wrong_read_fails_the_get_and_the
     let gate = Arc::default();
     let runtime = roomy(&gate);
     let (handle, mut service) = (runtime.handle(), Service::default());
-    let expected = status(4, 100);
+    let mut expected = status(4, 100);
     let steps = [
         ("fill --seed 7 --limit-ms 30000", "fill"),
         ("put --seed 7 --cycle 3 --place 0 --limit-ms 30000", "put"),
@@ -390,9 +414,13 @@ fn the_steps_pass_over_a_loopback_and_a_planted_wrong_read_fails_the_get_and_the
         assert_eq!(pairs(&reply)[fact], expected[fact], "{line}");
         assert!(pairs(&reply).contains_key("us"), "{line}: {reply}");
     }
+    expected.insert("session", stated(&handle, "100.10"));
     let told = step(&mut service, &handle, "status");
     assert_eq!(told, self::line(&expected));
-    assert_eq!(check(Some(&told), SEED, CYCLE, (4, 100)), None);
+    assert_eq!(
+        check(Some(&told), SEED, CYCLE, (4, 100), Arm::Control),
+        None
+    );
 
     // The plant: the third object's bytes under the second object's key, at a later version.
     let (key, _) = derived(2, SEED, BODIES[1]);
@@ -409,11 +437,371 @@ fn the_steps_pass_over_a_loopback_and_a_planted_wrong_read_fails_the_get_and_the
     let reply = step(&mut service, &handle, "get --seed 7 --limit-ms 30000");
     assert!(reply.starts_with("failed code=check:get "), "{reply}");
     let told = step(&mut service, &handle, "status");
-    assert_eq!(check(Some(&told), SEED, CYCLE, (4, 100)), Some("check:get"));
+    assert_eq!(
+        check(Some(&told), SEED, CYCLE, (4, 100), Arm::Control),
+        Some("check:get")
+    );
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// WHAT A STEP PASSES ON: an ending the owner did not decide passes no step. Over a runtime whose owner goes silent, a `miss` ends by the engine's wait or at its limit as `failed` with `check:miss` and a fact that is no `Missing`, a `put` as `failed` with `check:put` and no `Published`, and the check of that status fails at its first fact.
+/// THE WORDS HOLD NO REQUEST LOGIC and WHAT A STEP PASSES ON, behind an owner change: the word `put` puts again until an owner publishes, the `get` behind it passes over what a cold owner misses, and the check's arm `restart` holds the status. A service runs every step beside the link's owner; that owner is then relaunched at its address, from another boot nonce, at shard generation 2 and over an empty store; and the same service over the same runtime runs a second `put` and a `get`.
+///
+/// No owner holds the session that the second put's first attempt goes out on, so that attempt publishes nothing: the reply reads `ok` with two attempts or more, where a word that ends at its first ending reads `failed`. The `get` reads `ok` though the relaunched owner misses the fill set and the first put's object, where a `get` that asks every object exact fails, and its last reading is the second put's object, whole. The status states both puts' owners, each formed here from endpoint 0's row, as it read ahead of the relaunch and as it reads behind the second put, and a first hit no shorter than the one rest that stands between its two attempts and no longer than the case's own clock reads around the two steps. The check holds that status under `restart` alone: `takeover` asks another endpoint, and a control refuses two owners that differ. A third `put` clears the first hit, and the status then states none.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_behind_a_relaunched_owner_is_put_again_until_it_publishes_and_the_restart_arm_holds_the_status()
+ {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let (handle, mut service) = (runtime.handle(), Service::default());
+    let steps = [
+        "fill --seed 7 --limit-ms 30000",
+        "put --seed 7 --cycle 3 --place 0 --limit-ms 30000",
+        "get --seed 7 --limit-ms 30000",
+        "miss --seed 7 --limit-ms 30000",
+        "concurrent-gets --seed 7 --threads 4 --gets 100 --limit-ms 30000",
+    ];
+    for line in steps {
+        let reply = step(&mut service, &handle, line);
+        assert!(reply.starts_with("ok "), "{line}: {reply}");
+    }
+    let before = stated(&handle, "100.10");
+    let active = handle.peer().and_then(|row| row.session.active);
+    let shard = active.expect("endpoint 0 holds a session").shard;
+    ordered(&gate, Order::Relaunch(shard.get(), 2));
+
+    let began_us = handle.now_us();
+    let put = step(
+        &mut service,
+        &handle,
+        "put --seed 7 --cycle 3 --place 1 --limit-ms 30000",
+    );
+    assert!(put.starts_with("ok put=101.10:Published "), "{put}");
+    let attempts: u32 = pairs(&put)["attempts"].parse().expect("a count");
+    assert!(attempts >= 2, "the first attempt found no owner: {put}");
+    let get = step(&mut service, &handle, "get --seed 7 --limit-ms 30000");
+    let ended_us = handle.now_us();
+    assert!(get.starts_with("ok "), "{get}");
+    let last = pairs(&get)["get"].rsplit(',').next();
+    assert_eq!(last, Some(reading(101, SEED + CYCLE, 30_000).as_str()));
+
+    let told = step(&mut service, &handle, "status");
+    let both = format!("{before},{}", stated(&handle, "101.10"));
+    assert_eq!(pairs(&told)["session"], both);
+    let first_hit_us: u64 = pairs(&told)["first_hit_us"].parse().expect("a time");
+    // Two attempts stand in the first hit, and one rest between them.
+    assert!(
+        (5_000..=ended_us - began_us).contains(&first_hit_us),
+        "{first_hit_us} against {began_us} to {ended_us}"
+    );
+    let checked = |arm| check(Some(&told), SEED, CYCLE, (4, 100), arm);
+    assert_eq!(checked(Arm::Restart), None, "{told}");
+    assert_eq!(checked(Arm::Takeover), Some("check:session"));
+    assert_eq!(checked(Arm::Control), Some("check:session"));
+    // A further put clears the first hit: the status then holds none.
+    let further = step(
+        &mut service,
+        &handle,
+        "put --seed 7 --cycle 3 --place 2 --limit-ms 30000",
+    );
+    assert!(further.starts_with("ok put=102.10:Published "), "{further}");
+    let told = step(&mut service, &handle, "status");
+    assert!(!pairs(&told).contains_key("first_hit_us"), "{told}");
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// THE WORDS HOLD NO REQUEST LOGIC: which endings the word `put` submits again behind, each of the thirteen outcomes written out, in the order of their numbers. It ends on `Published`, which is its pass, and on `Stopped` and `Contained`, behind which the runtime takes no request, and it submits again behind every other one. The case rejects a word that submits behind a stop or a containment.
+#[test]
+fn the_put_word_submits_again_behind_each_ending_but_published_stopped_and_contained() {
+    let endings = [
+        (Outcome::Complete, true),
+        (Outcome::Missing, true),
+        (Outcome::Published, false),
+        (Outcome::Acknowledged, true),
+        (Outcome::NotStarted, true),
+        (Outcome::Failed, true),
+        (Outcome::Pressure, true),
+        (Outcome::Unknown, true),
+        (Outcome::OwnerUnavailable, true),
+        (Outcome::Expired, true),
+        (Outcome::Cancelled, true),
+        (Outcome::Stopped, false),
+        (Outcome::Contained, false),
+    ];
+    for (number, (outcome, submitted_again)) in (1_u8..).zip(endings) {
+        assert_eq!(outcome as u8, number, "each outcome once, by its number");
+        assert_eq!(again(outcome), submitted_again, "{outcome:?}");
+    }
+}
+
+/// The session is read ahead of the submit of the request that published and behind its completion. The link's first owner publishes a second put, and behind its reply, ahead of the word's second read of the rows, that owner is relaunched and a get of the case draws the READY of its successor: the row then holds the session of an owner that published nothing of the put. The status states the put's endpoint and no session, so the start saw no change and no arm takes the run for a restart: the check reads `check:session` under `restart`.
+///
+/// The case rejects a word that states a put's owner from the row behind the reply alone: its status names the successor for a put the first owner published, and its check under `restart` passes the session and the tenure.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_states_no_session() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let (handle, mut service) = (runtime.handle(), Service::default());
+    let steps = [
+        "fill --seed 7 --limit-ms 30000",
+        "put --seed 7 --cycle 3 --place 0 --limit-ms 30000",
+        "get --seed 7 --limit-ms 30000",
+        "miss --seed 7 --limit-ms 30000",
+        "concurrent-gets --seed 7 --threads 4 --gets 100 --limit-ms 30000",
+    ];
+    for line in steps {
+        let reply = step(&mut service, &handle, line);
+        assert!(reply.starts_with("ok "), "{line}: {reply}");
+    }
+    let before = stated(&handle, "100.10");
+    let row = handle.peer().expect("a turn has finished");
+    let (taken, shard) = (row.session.activations, row.session.active.unwrap().shard);
+    // Behind the second put's reply: the relaunch, and gets of a key nothing holds until the client took the successor's READY.
+    let (relaunched, asking) = (Arc::clone(&gate), handle.clone());
+    PUBLISHED.set(Some(Box::new(move || {
+        ordered(&relaunched, Order::Relaunch(shard.get(), 2));
+        let began = Instant::now();
+        while asking.peer().map(|row| row.session.activations) == Some(taken) {
+            assert!(began.elapsed() < PROMPT, "the successor's READY comes");
+            let deadline_us = asking.now_us() + 1_000_000;
+            if let Ok(get) = asking.get([0xEE; 32], asking.now_us(), deadline_us) {
+                drop(asking.wait(get.ticket));
+            }
+        }
+    })));
+    let put = step(
+        &mut service,
+        &handle,
+        "put --seed 7 --cycle 3 --place 1 --limit-ms 30000",
+    );
+    assert!(put.starts_with("ok put=101.10:Published "), "{put}");
+    // The premise: the row holds another session than the one that published.
+    let behind = stated(&handle, "101.10");
+    assert_ne!(behind, before.replacen("100.10", "101.10", 1));
+    let told = step(&mut service, &handle, "status");
+    let unread = format!("{before},101.10:0:-:-");
+    assert_eq!(pairs(&told)["session"], unread, "the row reads {behind}");
+    assert_eq!(
+        check(Some(&told), SEED, CYCLE, (4, 100), Arm::Restart),
+        Some("check:session")
+    );
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// The session is read ahead of the submit of the request that published and behind its completion, and that request can be a later submit than its attempt's first. The runtime starts beside an owner that takes no turn, so no session opens, and the case lends itself every entry of the table: the word's first submit is refused `Busy`, with no session standing. The owner then takes its turns, the client's session becomes active, and the case returns its entries once one more submit was refused behind that activation, so that each submit the table then takes read its rows with the session standing: a later submit of the same attempt is sent under that session and published. The status states the session the put was published under, endpoint 0 with the boot nonce and the tenure of its row.
+///
+/// The case rejects a word that reads the rows once, ahead of the first submit alone: that reading holds no session, the reading behind the completion holds one, and the status then states `100.10:0:-:-` for a put whose owner the client can name. Behind a takeover an attempt begins so in the gap in which no endpoint of the slot admits a request.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_whose_attempt_began_with_no_session_states_the_session_it_published_under() {
+    let gate: Arc<Gate> = Arc::default();
+    let mut config = link_config();
+    (config.metadata_cap, config.body_cap) = (METADATA, BODY_CAP);
+    let entries = config.entries;
+    // The owner takes no turn, so the client's opening draws no answer.
+    gate.silent.store(true, Ordering::SeqCst);
+    let runtime = link_start(config, None, &gate, Custody::Lent).expect("the link starts");
+    let handle = runtime.handle();
+    let lent: Vec<_> = (0..entries).map(|_| handle.lend()).collect();
+    assert!(lent.iter().all(Result::is_ok), "every entry is lent");
+    let refused = handle.counters().busy;
+    let (put, told) = thread::scope(|scope| {
+        let word = scope.spawn(|| {
+            let mut service = Service::default();
+            let line = "put --seed 7 --cycle 3 --place 0 --limit-ms 30000";
+            let put = step(&mut service, &handle, line);
+            (put, step(&mut service, &handle, "status"))
+        });
+        let began = Instant::now();
+        // The word's first submit was refused with no session standing.
+        while handle.counters().busy == refused {
+            assert!(began.elapsed() < PROMPT, "the word's submit is refused");
+            thread::yield_now();
+        }
+        assert_eq!(handle.peer().and_then(|row| row.session.active), None);
+        gate.silent.store(false, Ordering::SeqCst);
+        while handle.peer().and_then(|row| row.session.active).is_none() {
+            assert!(began.elapsed() < PROMPT, "the session becomes active");
+            thread::yield_now();
+        }
+        let refused = handle.counters().busy;
+        while handle.counters().busy == refused {
+            assert!(began.elapsed() < PROMPT, "a submit is refused again");
+            thread::yield_now();
+        }
+        drop(lent);
+        word.join().expect("the word returns")
+    });
+    assert!(put.starts_with("ok put=100.10:Published "), "{put}");
+    assert_eq!(pairs(&told)["session"], stated(&handle, "100.10"), "{told}");
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// THE WORDS HOLD NO REQUEST LOGIC: a put the owner refuses is submitted again inside the step's limit, and the reply of a word that did not publish names as `refused` the owner's status of its latest attempt that ended `Failed`. The case fences the put's version first, by an acknowledged invalidate of versions 1 to 1 of the object's key, behind which the owner refuses each put of version 1 with status 30, the wire status of a version that an interval of the key holds. Under a limit of 200 ms the word reads `failed` with `check:put`, two attempts or more, and `refused=30`. The case holds the put fact to no ending: the limit can fall inside the last attempt, which then ends undecided and not `Failed`. The case rejects a reply that states no status, and a word that ends at its first refusal.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_the_owner_refuses_is_put_again_and_its_reply_names_the_last_status() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let (handle, mut service) = (runtime.handle(), Service::default());
+    let (key, _) = derived(100, SEED + CYCLE, 30_000);
+    let deadline_us = handle.now_us() + 30_000_000;
+    let fenced = handle.invalidate(key, 1, 1, handle.now_us(), deadline_us);
+    let Taken::Done(fenced) = handle.wait(fenced.expect("the table takes it").ticket) else {
+        panic!("the invalidate ends");
+    };
+    assert_eq!(fenced.outcome(), Outcome::Acknowledged);
+    drop(fenced);
+    let put = step(
+        &mut service,
+        &handle,
+        "put --seed 7 --cycle 3 --place 0 --limit-ms 200",
+    );
+    assert!(
+        put.starts_with("failed code=check:put put=100.10:"),
+        "{put}"
+    );
+    let attempts: u32 = pairs(&put)["attempts"].parse().expect("a count");
+    assert!(attempts >= 2, "{put}");
+    assert_eq!(pairs(&put).get("refused"), Some(&"30"), "{put}");
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// THE WORDS HOLD NO REQUEST LOGIC: the reply of a put that did not publish names as `refused` the owner's status of the latest attempt that ended `Failed`, also where an attempt behind it ended undecided. The case fences the put's version as the case above does and holds the polling thread between two turns, so the link moves by the case's steps alone. It steps until the link has taken the word's first put, then submits the same put itself and steps until the owner has refused that one with status 30: the word's put went out first on the same road, so its refusal has come back. With the thread still held the case has the owner take no further turn, and opens the gate. No attempt behind the refused ones draws an answer, and the word ends at its limit of 1,500 ms with an ending the owner did not decide. Its reply reads `failed` with `check:put`, a put fact that is no `Failed`, two attempts or more, and `refused=30`.
+///
+/// The case rejects a word that names the last attempt's status alone: its reply holds no `refused` pair here.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_refused_and_then_left_unanswered_names_the_status_of_its_latest_refusal() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let (key, _) = derived(100, SEED + CYCLE, 30_000);
+    let deadline_us = handle.now_us() + 30_000_000;
+    let fence = || handle.invalidate(key, 1, 1, handle.now_us(), deadline_us);
+    let Taken::Done(fenced) = handle.wait(fence().expect("the table takes it").ticket) else {
+        panic!("the invalidate ends");
+    };
+    assert_eq!(fenced.outcome(), Outcome::Acknowledged);
+    drop(fenced);
+    let asked = gate.requests.load(Ordering::SeqCst);
+    let shut = gate.stall();
+    let put = thread::scope(|scope| {
+        let word = scope.spawn(|| {
+            let line = "put --seed 7 --cycle 3 --place 0 --limit-ms 1500";
+            step(&mut Service::default(), &handle, line)
+        });
+        let began = Instant::now();
+        // The link takes the word's first put: no other request is under way.
+        while gate.requests.load(Ordering::SeqCst) == asked {
+            assert!(began.elapsed() < PROMPT, "the link takes the word's put");
+            gate.step();
+        }
+        let object = Object::put(SEED, CYCLE, 0);
+        let own = lend_put(&handle, object, deadline_us).expect("the table takes it");
+        loop {
+            gate.step();
+            if let Taken::Done(own) = handle.take(own.ticket) {
+                assert_eq!((own.outcome(), own.status()), (Outcome::Failed, Some(30)));
+                break;
+            }
+            assert!(began.elapsed() < PROMPT, "the owner refuses the case's put");
+        }
+        gate.silent.store(true, Ordering::SeqCst);
+        drop(shut);
+        word.join().expect("the word returns")
+    });
+    assert!(
+        put.starts_with("failed code=check:put put=100.10:"),
+        "{put}"
+    );
+    assert!(!put.contains("put=100.10:Failed "), "{put}");
+    let attempts: u32 = pairs(&put)["attempts"].parse().expect("a count");
+    assert!(attempts >= 2, "{put}");
+    assert_eq!(pairs(&put).get("refused"), Some(&"30"), "{put}");
+    drop(runtime);
+}
+
+/// WHAT A STEP PASSES ON: the service takes a put published by another endpoint than the put before it as the first from an owner change on, whatever was read of the two sessions, as the check does. Over a loopback the owner holds the second of two objects alone, as a cold standby holds what was put behind its takeover. A service that kept the first under an owner read whole at endpoint 0 and then the second at endpoint 1 with no session read passes the `Missing` of the first object in its `get`, and its status states `first_hit_us`. At one endpoint a session that was not read shows no change: a service that kept the second at endpoint 0 with no session read fails the same `get` with `check:get` and states no first hit.
+///
+/// The case rejects a service that sees a change only between two owners read whole, whose `get` reads `check:get` behind a takeover whose session was not read; and one that takes any two owners that differ as a change.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_at_another_endpoint_is_kept_as_an_owner_change_whatever_was_read_of_its_session() {
+    let gate = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let (first, second) = (Object::put(SEED, CYCLE, 0), Object::put(SEED, CYCLE, 1));
+    let deadline_us = handle.now_us() + 30_000_000;
+    let published = settled(&handle, deadline_us, || {
+        lend_put(&handle, second, deadline_us)
+    });
+    assert!(is(&published, Outcome::Published), "the owner holds it");
+    drop(published);
+    let whole = Publisher {
+        endpoint: Some(0),
+        session: Some((0xa0, (1, 2))),
+    };
+    for (endpoint, passes) in [(1, true), (0, false)] {
+        let unread = Publisher {
+            endpoint: Some(endpoint),
+            session: None,
+        };
+        let mut service = Service::default();
+        service.kept(first, whole, handle.now_us());
+        service.kept(second, unread, handle.now_us());
+        let got = step(&mut service, &handle, "get --seed 7 --limit-ms 30000");
+        let told = step(&mut service, &handle, "status");
+        let code = if passes {
+            "ok "
+        } else {
+            "failed code=check:get "
+        };
+        assert!(got.starts_with(code), "endpoint {endpoint}: {got}");
+        let hit = pairs(&told).contains_key("first_hit_us");
+        assert_eq!(hit, passes, "endpoint {endpoint}: {told}");
+    }
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// WHAT A STEP PASSES ON: which gets of the puts a `get` walks may end `Missing` behind an owner change. A put ahead of the change may, where its object stands at no place from the change on. An object that was put ahead of the change and again behind it stands twice in the walk and may miss at neither place: the owner behind the change holds it. The case rejects a rule by place alone, under which `Missing` at the first place and `Complete` at the second pass for one key.
+#[test]
+fn an_object_put_again_behind_an_owner_change_may_miss_at_no_place_of_the_walk() {
+    let (first, second) = (Object::put(SEED, CYCLE, 0), Object::put(SEED, CYCLE, 1));
+    // Two objects and the change at the second: the first may miss.
+    assert!(spared(&[first, second], 1, 0));
+    assert!(!spared(&[first, second], 1, 1));
+    // One object ahead of the change and behind it.
+    assert!(!spared(&[first, first], 1, 0));
+    assert!(!spared(&[first, first], 1, 1));
+    // The first object again behind a change at the third place: the second alone may miss.
+    assert!(!spared(&[first, second, first], 2, 0));
+    assert!(spared(&[first, second, first], 2, 1));
+    assert!(!spared(&[first, second, first], 2, 2));
+}
+
+/// WHAT A STEP PASSES ON: an ending the owner did not decide passes no step. Over a runtime whose owner goes silent, a `put` ends as `failed` with `check:put` and no `Published`, a `miss` ends by the engine's wait or at its limit as `failed` with `check:miss` and a fact that is no `Missing`, a second `put` behind the miss ends as the first, and the check of that status fails at its first fact.
+///
+/// THE WORDS HOLD NO REQUEST LOGIC: the first `put` goes ahead of the miss, while the client still holds the session its owner went silent on, so its first attempt is sent and ends within the upload's resends, far ahead of the limit of 1,500 ms. The word then puts again until the limit leaves no time for a further attempt: its reply counts two attempts or more, and on the runtime's clock it ends no sooner than its limit less one rest of 5 ms. The case rejects a word that ends at its first ending. The second `put` stands behind the miss, where the owner has been silent for a whole step: it ends as `failed` with `check:put` and no `Published`, whatever its attempts ended as.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -426,6 +814,24 @@ fn a_request_no_owner_answered_passes_as_no_miss_and_no_put() {
     gate.silent.store(true, Ordering::SeqCst);
     let (handle, mut service) = (runtime.handle(), Service::default());
     let began = Instant::now();
+    let began_us = handle.now_us();
+    let put = step(
+        &mut service,
+        &handle,
+        "put --seed 7 --cycle 3 --place 0 --limit-ms 1500",
+    );
+    let took_us = handle.now_us() - began_us;
+    assert!(
+        put.starts_with("failed code=check:put put=100.10:"),
+        "{put}"
+    );
+    assert!(!put.contains("Published"), "{put}");
+    let attempts: u32 = pairs(&put)["attempts"].parse().expect("a count");
+    assert!(attempts >= 2, "{put}");
+    assert!(
+        took_us >= 1_500_000 - 5_000,
+        "the word ended {took_us} microseconds in: {put}"
+    );
     let missed = step(&mut service, &handle, "miss --seed 7 --limit-ms 1500");
     assert!(
         missed.starts_with("failed code=check:miss miss="),
@@ -449,7 +855,7 @@ fn a_request_no_owner_answered_passes_as_no_miss_and_no_put() {
     assert!(began.elapsed() < PROMPT, "each step ends at its limit");
     let status = step(&mut service, &handle, "status");
     assert_eq!(
-        check(Some(&status), SEED, CYCLE, (4, 100)),
+        check(Some(&status), SEED, CYCLE, (4, 100), Arm::Control),
         Some("check:fill")
     );
     drop(runtime);

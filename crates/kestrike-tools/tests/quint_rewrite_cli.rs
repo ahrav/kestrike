@@ -12,16 +12,19 @@ fn the_tool_starts_each_kind_of_the_family_s_cases_on_its_instance_property_and_
     let invariant = "expected 'Error: Invariant q_inv is violated.' (exit 0)";
     let temporal = "expected 'Error: Temporal property q_temporalProps was violated.' (exit 0)";
     let completed = "expected a completed check without violation (exit 0)";
-    let default = r#"TENURES = 2, FILLS = 0, READ = Set(1), HITS = 2, LIMIT = 1, CLOSES = "decision", DRIVE = "whole", DISABLE = true"#;
+    let default = r#"TENURES = 2, FILLS = 0, READ = Set(1), HITS = 2, LIMIT = 1, COMMANDS = 1, FOLLOWS = false, CLOSES = "decision", DRIVE = "whole", DISABLE = true"#;
     let filled = default.replace("FILLS = 0", "FILLS = 1");
     let broad = filled
         .replace("TENURES = 2", "TENURES = 3")
         .replace("HITS = 2", "HITS = 1");
+    let two = default.replace("COMMANDS = 1", "COMMANDS = 2");
+    let followed = two.replace("FOLLOWS = false", "FOLLOWS = true");
+    let alone = followed.replace("HITS = 2", "HITS = 1");
     let torn = default.replace("whole", "torn");
     let late = default.replace("decision", "submit");
     let outlive = filled.replace("DISABLE = true", "DISABLE = false");
     #[rustfmt::skip]
-    let rows: [(&str, &str, &str, usize, &str, usize); 10] = [
+    let rows: [(&str, &str, &str, usize, &str, usize); 13] = [
         ("rewrite-safety", completed, "safety", 0, default, 0),
         ("rewrite-torn-any-drive", completed, "anyDrive", 0, &torn, 0),
         ("rewrite-broad-third-tenure-safety", completed, "safety", 0, &broad, 0),
@@ -32,6 +35,9 @@ fn the_tool_starts_each_kind_of_the_family_s_cases_on_its_instance_property_and_
         ("rewrite-control-writes-outlive-the-next-connect", invariant, "ListedObjectLiesWhole", 9, &outlive, 0),
         ("rewrite-control-most-read-object-is-never-written-again", temporal, "progress", 0, &late, 0),
         ("rewrite-control-no-count-ends-the-hold", temporal, "holdEnds", 0, default, 1),
+        ("rewrite-two-commands-safety", completed, "safety", 0, &followed, 0),
+        ("rewrite-two-commands-hold-ends", completed, "holdEnds", 0, &alone, 0),
+        ("rewrite-control-second-submit-refused-behind-the-first", invariant, "NoCommandIsLeftBehind", 5, &two, 1),
     ];
     for (case, wanted, property, steps, instance, changes) in rows {
         let step: &[&str] = if steps > 0 {
@@ -61,7 +67,7 @@ fn the_tool_lists_the_family_s_cases_with_the_outcomes_the_registry_pins() {
     listed_as_registered("rewrite", &CASES, "payload-", Some("tail-typecheck"));
 }
 
-const CASES: [(&str, &str); 74] = [
+const CASES: [(&str, &str); 114] = [
     ("rewrite-typecheck", "ok"),
     ("rewrite-safety", "ok safety"),
     ("rewrite-third-tenure-safety", "ok safety"),
@@ -72,8 +78,17 @@ const CASES: [(&str, &str); 74] = [
     ("rewrite-wide-any-drive", "ok anyDrive"),
     ("rewrite-broad-third-tenure-safety", "ok safety"),
     ("rewrite-broad-both-keys-safety", "ok safety"),
+    ("rewrite-asking-hit-safety", "ok safety"),
+    ("rewrite-asking-hit-third-tenure-safety", "ok safety"),
+    ("rewrite-two-commands-safety", "ok safety"),
+    ("rewrite-two-commands-third-tenure-safety", "ok safety"),
+    ("rewrite-two-commands-fill-safety", "ok safety"),
+    ("rewrite-two-commands-torn-any-drive", "ok anyDrive"),
+    ("rewrite-two-commands-wide-any-drive", "ok anyDrive"),
     ("rewrite-progress", "ok progress"),
     ("rewrite-hold-ends", "ok holdEnds"),
+    ("rewrite-two-commands-progress", "ok progress"),
+    ("rewrite-two-commands-hold-ends", "ok holdEnds"),
     ("rewrite-reach-ends-well", "violation unreached"),
     ("rewrite-reach-open-read-ends-first", "violation unreached"),
     (
@@ -147,6 +162,70 @@ const CASES: [(&str, &str); 74] = [
     ),
     (
         "rewrite-reach-unit-across-two-places-costs-the-neighbour",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-asking-hit-hands-out-behind-the-terminal",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-asking-hit-ends-with-no-byte-behind-an-INVALIDATE",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-asking-hit-cancelled-then-the-deadline-ends-the-hold",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-two-commands-end-in-the-other-order",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-one-command-ends-ahead-of-the-other-s-submit",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-first-command-fails-and-the-second-ends-well",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-second-command-fails-and-the-first-lands-later",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-first-command-fails-ahead-of-the-second-s-submit",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-INVALIDATE-between-the-submits-then-the-place-used-again",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-authority-lost-between-the-submits",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-one-command-over-its-deadline",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-reset-between-the-submits-then-warm",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-second-command-refused-and-the-record-stays",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-new-hit-waits-through-the-second-read",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-second-read-fails-its-check-and-the-rewrite-goes",
+        "violation unreached",
+    ),
+    (
+        "rewrite-reach-given-up-ahead-of-the-second-piece",
         "violation unreached",
     ),
     (
@@ -278,6 +357,14 @@ const CASES: [(&str, &str); 74] = [
         "violation AuthorityIsReadAgain",
     ),
     (
+        "rewrite-control-asking-hit-asks-no-revocation",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-control-asking-hit-asks-no-authority",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
         "rewrite-control-rewrites-past-their-limit",
         "violation RewritesAreFew",
     ),
@@ -306,11 +393,63 @@ const CASES: [(&str, &str); 74] = [
         "violation ListedObjectLiesWhole",
     ),
     (
+        "rewrite-control-buffers-back-at-the-first-end",
+        "violation RewriteChangesNoByte",
+    ),
+    (
+        "rewrite-control-place-back-at-the-first-end",
+        "violation OpenPlaceGoesToNobody",
+    ),
+    (
+        "rewrite-control-place-of-two-commands-lands-over-a-successor",
+        "violation ListedObjectLiesWhole",
+    ),
+    (
+        "rewrite-control-second-submit-refused-behind-the-first",
+        "violation NoCommandIsLeftBehind",
+    ),
+    (
+        "rewrite-control-first-command-s-error-forgotten",
+        "violation FailedRecordLeaves",
+    ),
+    (
+        "rewrite-control-unsent-second-command-costs-the-record",
+        "violation UnsentCostsNoRecord",
+    ),
+    (
+        "rewrite-control-first-buffer-back-ahead-of-the-second-read",
+        "violation RewriteChangesNoByte",
+    ),
+    (
+        "rewrite-control-second-piece-unchecked",
+        "violation RewriteChangesNoByte",
+    ),
+    (
+        "rewrite-control-new-hits-read-beside-the-second-read",
+        "violation NoReadStartsBehindTheDecision",
+    ),
+    (
+        "rewrite-control-second-submit-asks-no-authority",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
+        "rewrite-control-second-submit-asks-no-revocation",
+        "violation AuthorityIsReadAgain",
+    ),
+    (
         "rewrite-control-most-read-object-is-never-written-again",
         "violation progress",
     ),
     (
         "rewrite-control-no-count-ends-the-hold",
+        "violation holdEnds",
+    ),
+    (
+        "rewrite-control-rewrite-outlives-its-second-read",
+        "violation progress",
+    ),
+    (
+        "rewrite-control-deadline-goes-with-the-asking-hit",
         "violation holdEnds",
     ),
 ];

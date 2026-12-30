@@ -16,7 +16,7 @@
 //!
 //! # Sessions
 //!
-//! The driver opens a session at its first turn, and again on the engine's state `Failed`, on a `NoSession` refusal, on a get its session ended or a sent invalidate its withheld session ended while the session stood, on an `Unrouted` refusal, and when the owner stays silent, each inside the bounds of [`SessionPolicy`]; the policy's module states the rule and the condition under which the client serves again. A put its session ended shows no lost session: it ends `Unknown`, or `NotStarted` where no send call was offered a frame of it, and an `Unknown` one shows silence where the client's poll accepted no datagram since its admission and nothing else. The next request offered to the endpoint while no later session of it is active is then refused with nothing sent and, with no further endpoint of its slot to take it, ends `OwnerUnavailable`; its refusal opens where the policy's record reads up: at once behind `NoSession`, which a spent send sequence leaves, and one opening time later behind `Unrouted`, which a withdrawn route leaves. A refusal that finds an opening in flight or the record down starts none. A client that submits nothing more opens nothing where the put showed no silence, no get was in flight, no sent invalidate was pending at a session its poll withheld, no operation submitted earlier still waits for an offer and the policy's record reads up with no silence deadline that an earlier request set: an operation that still waits is offered again in a later turn and its refusal opens as the next request's does, an `Unknown` put that showed silence opens at its silence deadline, a deadline that an earlier request set opens when it comes due unless an accepted datagram clears it first, and a get in flight that its session ended opens at once, as does a sent invalidate that a withheld session ended.
+//! The driver opens a session at its first turn, behind a rekey's commit as at that turn, and again on the engine's state `Failed`, on a `NoSession` refusal, on a get its session ended or a sent invalidate its withheld session ended while the session stood, on an `Unrouted` refusal, and when the owner stays silent, each inside the bounds of [`SessionPolicy`]; the policy's module states the rule and the condition under which the client serves again. A put its session ended shows no lost session: it ends `Unknown`, or `NotStarted` where no send call was offered a frame of it, and an `Unknown` one shows silence where the client's poll accepted no datagram since its admission and nothing else. The next request offered to the endpoint while no later session of it is active is then refused with nothing sent and, with no further endpoint of its slot to take it, ends `OwnerUnavailable`; its refusal opens where the policy's record reads up: at once behind `NoSession`, which a spent send sequence leaves, and one opening time later behind `Unrouted`, which a withdrawn route leaves. A refusal that finds an opening in flight or the record down starts none. A client that submits nothing more opens nothing where the put showed no silence, no get was in flight, no sent invalidate was pending at a session its poll withheld, no operation submitted earlier still waits for an offer and the policy's record reads up with no silence deadline that an earlier request set: an operation that still waits is offered again in a later turn and its refusal opens as the next request's does, an `Unknown` put that showed silence opens at its silence deadline, a deadline that an earlier request set opens when it comes due unless an accepted datagram clears it first, and a get in flight that its session ended opens at once, as does a sent invalidate that a withheld session ended.
 //!
 //! The owner is heard only in a datagram the client's poll accepted. The driver reads the poll report's `accepted`, the third item of the engine's client the policy rests on beside `first_taken` and `abandon_opening`: it sums that field as its count of the peer's datagrams, which an admission keeps and a request's ending compares, and shows the policy a heard owner where a poll accepted one. A datagram the client dropped, whoever sent it, clears no silence deadline and keeps no request from showing silence. Three limits stand, which the policy's module states in full: a copy of the standing session's READY and an ownership frame of a kind other than HOLDER that the shard routes take count with no sequence check and still clear the deadline; a healthy owner all of whose datagrams since a request's admission the client dropped reads as silent and is opened again, once a floor, and at that opening's READY the gets in flight end `Failed`, one the caller cancelled `Cancelled`, and the puts `Unknown`, or `NotStarted` where no send call was offered a frame of one, and a request at or past its deadline in that turn `Expired`, or `NotStarted` where it is a put the engine never admitted; and a turn weighs one receive, so a silence deadline that comes due in a turn whose receive returned a full batch of dropped datagrams, or fewer on a transport whose receive refuses frames itself, opens a session though a datagram of the owner stands unread behind them.
 //!
@@ -60,7 +60,7 @@ pub(in crate::net) mod hub;
 mod invalidates;
 mod occupied;
 #[cfg(test)]
-mod occupied_tests;
+test_module! { mod occupied_tests; }
 mod operation;
 mod policy;
 mod rekey;
@@ -112,6 +112,95 @@ pub(crate) const INVALIDATED_INBOX: u32 = 64;
 thread_local! {
     /// The entries whose operations a turn's passes read on this thread, in the order read, once a case has asked for them.
     static READ: RefCell<Option<Vec<u32>>> = const { RefCell::new(None) };
+    /// What the engines handed each get whose step took a fragment on this thread, once a case has asked for it and until the case takes the get's record.
+    static EXPOSED: RefCell<Option<Vec<Exposed>>> = const { RefCell::new(None) };
+    /// The buffer's place of each get whose step took a fragment on this thread, once a case has asked for the marks and until the case takes the get's mark.
+    static HANDED: RefCell<Option<Vec<(usize, usize)>>> = const { RefCell::new(None) };
+}
+
+/// What an engine handed one get, as the get's steps took it: the bytes a terminal other than `Complete` never carries.
+#[cfg(test)]
+#[derive(Debug)]
+pub(super) struct Exposed {
+    /// The place of the get's buffer, its address and its length, which names the get while its operation or its terminal holds the buffer.
+    buffer: (usize, usize),
+    /// The endpoint whose engine handed the fragments out.
+    pub(super) endpoint: u32,
+    /// The fragments' bytes, in the order the steps took them.
+    pub(super) bytes: Vec<u8>,
+}
+
+/// Notes for a case that the step of the get whose buffer is `buffer` took a fragment of `bytes` from the engine of `endpoint`, where a case on this thread asked for the record. The note calls no engine and reads no state of one: it keeps what the step's own take returned, and its growth stays out of the thread's count of allocations.
+#[cfg(test)]
+fn note_exposed(buffer: &[u8], endpoint: u32, bytes: &[u8]) {
+    HANDED.with_borrow_mut(|marks| {
+        let place = operation::place_of(buffer);
+        if let Some(marks) = marks.as_mut().filter(|marks| !marks.contains(&place)) {
+            crate::instrument::unmeasured(|| marks.push(place));
+        }
+    });
+    EXPOSED.with_borrow_mut(|record| {
+        let Some(record) = record else {
+            return;
+        };
+        let buffer = operation::place_of(buffer);
+        crate::instrument::unmeasured(|| {
+            match record.iter_mut().find(|get| get.buffer == buffer) {
+                Some(get) => get.bytes.extend_from_slice(bytes),
+                None => record.push(Exposed {
+                    buffer,
+                    endpoint,
+                    bytes: bytes.to_vec(),
+                }),
+            }
+        });
+    });
+}
+
+/// A case's record of what the engines hand the gets on this thread, which ends, with what it holds, where this drops.
+#[cfg(test)]
+pub(super) struct Exposing;
+
+#[cfg(test)]
+impl Drop for Exposing {
+    fn drop(&mut self) {
+        EXPOSED.set(None);
+        HANDED.set(None);
+    }
+}
+
+/// Starts a case's record of the fragments the gets' steps take from their engines on this thread.
+#[cfg(test)]
+pub(super) fn expose() -> Exposing {
+    EXPOSED.set(Some(Vec::new()));
+    mark()
+}
+
+/// Starts a case's marks of the gets whose steps take a fragment from their engines on this thread, with no record of the fragments' bytes.
+#[cfg(test)]
+pub(super) fn mark() -> Exposing {
+    HANDED.set(Some(Vec::new()));
+    Exposing
+}
+
+/// Takes this thread's mark of the get whose buffer `terminal` holds: whether a step of the get took a fragment from its engine, `false` too where no case asked for the marks. A case takes it while the get's terminal still holds the buffer, as it takes the get's record.
+#[cfg(test)]
+pub(super) fn take_handed(terminal: &Terminal) -> bool {
+    HANDED.with_borrow_mut(|marks| {
+        let Some(marks) = marks else { return false };
+        let at = marks.iter().position(|place| terminal.stands_at(*place));
+        at.map(|at| marks.swap_remove(at)).is_some()
+    })
+}
+
+/// Takes from this thread's record what an engine handed the get whose buffer `terminal` holds: `None` where its steps took no fragment or no case asked for the record. A case takes it while the get's terminal still holds the buffer, so a later get whose buffer stands at the same place starts a record of its own.
+#[cfg(test)]
+pub(super) fn take_exposed(terminal: &Terminal) -> Option<Exposed> {
+    EXPOSED.with_borrow_mut(|record| {
+        let record = record.as_mut()?;
+        let at = (record.iter()).position(|get| terminal.stands_at(get.buffer))?;
+        Some(record.swap_remove(at))
+    })
 }
 
 /// Notes for a case that a pass read the operation of entry `at`, where a case on this thread asked for the record; the record's own growth stays out of the thread's count of allocations.

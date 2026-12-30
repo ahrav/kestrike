@@ -205,7 +205,8 @@ pub(crate) struct Place {
 }
 
 struct Lies {
-    at: NonNull<u8>,
+    packet: NonNull<u8>,
+    lead: usize,
     len: usize,
 }
 
@@ -213,7 +214,13 @@ struct Lies {
 unsafe impl Held for Lies {
     fn bytes(&self) -> &[u8] {
         // SAFETY: The range must lie within a buffer whose handle outlives the `Lies` instance.
-        unsafe { std::slice::from_raw_parts(self.at.as_ptr(), self.len) }
+        unsafe { std::slice::from_raw_parts(self.packet.as_ptr().add(self.lead), self.len) }
+    }
+
+    fn ahead(&self, lead: u32) -> Option<NonNull<u8>> {
+        let back = self.lead.checked_sub(lead as usize)?;
+        // SAFETY: `packet` starts `self.lead` bytes before the range in the same buffer, and `back` is at most `self.lead`.
+        Some(unsafe { self.packet.add(back) })
     }
 }
 
@@ -244,13 +251,15 @@ impl Buffers<'_> {
         place: Place,
     ) -> Option<(Lies, Job<Place>)> {
         let from = AT - BODY_AT;
-        let header = self.bytes(buffer, from, HEADER_LEN)?.first_chunk()?;
-        let bytes = self.bytes(buffer, at, len)?;
+        let lead = at.checked_sub(from)?;
+        let packet = self.bytes(buffer, from, lead.checked_add(len)?)?;
         let lies = Lies {
-            at: NonNull::from(bytes).cast(),
-            len: bytes.len(),
+            packet: NonNull::from(packet).cast(),
+            lead,
+            len,
         };
-        let job = Job::new(place, PEER, EPOCH, ENDPOINT, header, &lies);
+        let lead = u32::try_from(lead).ok()?;
+        let job = Job::new(place, PEER, EPOCH, ENDPOINT, lead, &lies)?;
         Some((lies, job))
     }
 

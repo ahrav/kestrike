@@ -1067,6 +1067,12 @@ fn a_case_closed_on_a_sigterm_is_the_defect() {
 
 #[test]
 fn a_killed_role_without_its_kill_is_the_defect() {
+    let head = object(RECORDED.get("recorded").expect("the document's head"));
+    let stated = object(head.get("in_source").expect("the head's in_source"));
+    assert!(
+        stated.get("a killed that holds ended").is_some(),
+        "the head states the rule on `ended`, which no recorded row decides"
+    );
     for (edits, exit) in [
         (r#"[[["section", "cases", 0, "exit"], -15]]"#, "-15"),
         (r#"[[["section", "cases", 0, "exit"]]]"#, "None"),
@@ -1079,6 +1085,10 @@ fn a_killed_role_without_its_kill_is_the_defect() {
             "-9",
         ),
         (r#"[[["section", "cases", 0, "killed"], ["killed"]]]"#, "-9"),
+        (
+            r#"[[["section", "cases", 0, "killed", "ended"], -9]]"#,
+            "-9",
+        ),
     ] {
         assert_eq!(
             alone("killed", edits),

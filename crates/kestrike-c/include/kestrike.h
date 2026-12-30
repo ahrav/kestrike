@@ -263,11 +263,12 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_SUPERVISOR 125
 /*
  * The polling thread: the operating system refused it, or refused it the
- * block of its three write signals, its core is unreadable, or it is
- * allowed a CPU at or above the native environment's limit on a core's
- * number and none below it. Also a host whose posture `no_iommu` does not
- * admit, as the start reads it ahead of its arena: a start admits a guest
- * IOMMU with VFIO out of no-IOMMU mode and, under
+ * block of its three write signals, its core is unreadable, it is allowed
+ * a CPU at or above the native environment's limit on a core's number and
+ * none below it, or the bring-up's own check refused a `descriptors` or a
+ * `batch` of zero ahead of its first stage. Also a host whose posture
+ * `no_iommu` does not admit, as the start reads it ahead of its arena: a
+ * start admits a guest IOMMU with VFIO out of no-IOMMU mode and, under
  * KESTRIKE_NO_IOMMU_ALLOWED, no guest IOMMU with VFIO in no-IOMMU mode where
  * the kernel moves no huge page by itself: CmaTotal of /proc/meminfo and
  * vm.enable_soft_offline read 0, or the kernel has neither. The number does
