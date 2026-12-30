@@ -737,6 +737,59 @@ fn the_hold_ends_at_run_wait_us_and_ready_then_leaves_without_the_flag() {
 }
 
 #[test]
+fn each_of_three_holds_ends_in_the_turn_that_its_own_wait_ends() {
+    const WAIT_US: u64 = 2_000;
+    let config = OwnerConfig {
+        put: PutConfig {
+            ahead: 1,
+            run_wait_us: WAIT_US,
+            ..THREE.put
+        },
+        ..THREE
+    };
+    let storage = lending_storage(6, 4, 6);
+    scene_roomy_over(storage, config, &PRINCIPALS, |mut scene| {
+        let buffers = scene.buffers.expect("the owner's buffer arena");
+        let all = buffers.report(PoolKind::ReceiveWrite).count;
+        let kept: Vec<_> = (0..all)
+            .map(|_| buffers.acquire(PoolKind::ReceiveWrite).expect("a buffer"))
+            .collect();
+        let sets = [(0, 1, 6), (1, 0, 7), (1, 1, 8)].map(|(peer, slot, name)| {
+            let object = payload(1000, u64::from(name));
+            let frames = set_of(&mut scene, (peer, name), request(slot, 1), &object);
+            scene.inject(peer, &frames.0);
+            (peer, frames)
+        });
+        scene.turns(2);
+        assert_eq!(scene.owner.put_report().begun, 3, "premise");
+        let mut ends = Vec::new();
+        for (held, uploads) in [(1, 2..3), (3, 0..2)] {
+            for (peer, (_, lengths, data, body)) in &sets[uploads] {
+                scene.inject(*peer, lengths);
+                scene.inject_edited(*peer, data, body, |_| {});
+            }
+            while scene.owner.put_report().ahead_held < held {
+                scene.turns(1);
+            }
+            ends.resize(held as usize, scene.turn + WAIT_US / 100);
+            scene.turns(3);
+        }
+        assert!(ends[0] < ends[1] && ends[1] == ends[2], "premise: {ends:?}");
+        while scene.turn < ends[2] + 2 {
+            scene.turns(1);
+            let ended = ends.iter().filter(|end| **end <= scene.turn).count() as u64;
+            assert_eq!(
+                scene.owner.put_report().ahead_returned,
+                ended,
+                "turn {} of {ends:?}",
+                scene.turn
+            );
+        }
+        drop(kept);
+    });
+}
+
+#[test]
 fn a_hold_behind_write_commands_no_device_answers_ends_at_run_wait_us_and_the_upload_publishes_behind_them()
  {
     const WAIT_US: u64 = 2_000;

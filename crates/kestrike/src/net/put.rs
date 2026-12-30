@@ -1032,7 +1032,7 @@ pub(super) struct PutCore<'m> {
     counted_whole: bool,
     /// The units of the uploads made ready since the owner's last maintenance call.
     taken_units: u64,
-    ahead_floor_us: u64,
+    ahead_deadlines: Deadlines,
     ahead_ready: Vec<Place>,
     /// Validated fragments in validation order.
     #[cfg(test)]
@@ -1127,7 +1127,7 @@ impl<'m> PutCore<'m> {
             .checked_add((slots as usize).checked_mul(size_of::<u32>())?)?
             .checked_add(ranks.checked_mul(size_of::<u32>())?)?
             .checked_add(4 * ranks.div_ceil(u64::BITS as usize) * size_of::<u64>())?
-            .checked_add(Deadlines::bytes(config.puts, slots))?
+            .checked_add(2 * Deadlines::bytes(config.puts, slots))?
             .checked_add(ClientWrites::bytes(peers, slots))?
             .checked_add(
                 (config.puts as usize)
@@ -1229,7 +1229,7 @@ impl<'m> PutCore<'m> {
             ends_seen: 0,
             counted_whole: false,
             taken_units: 0,
-            ahead_floor_us: u64::MAX,
+            ahead_deadlines: Deadlines::new(config.puts, slots),
             ahead_ready: Vec::with_capacity(config.puts as usize * usize::from(config.ahead != 0)),
             #[cfg(test)]
             validated: Vec::new(),
@@ -2463,7 +2463,7 @@ impl<'m> PutCore<'m> {
                     answer_us: now_us.saturating_add(hold_us),
                 },
             };
-            self.ahead_floor_us = self.ahead_floor_us.min(until_us);
+            self.ahead_deadlines.set(table.slot(), until_us);
         } else {
             put.ahead = Ahead::Unasked;
         }
@@ -2895,7 +2895,7 @@ impl<'m> PutCore<'m> {
                             put.ahead = Ahead::Due;
                             if now_us < answer_us {
                                 put.ahead = Ahead::Held { answer_us };
-                                self.ahead_floor_us = self.ahead_floor_us.min(answer_us);
+                                self.ahead_deadlines.set(table.slot(), answer_us);
                             }
                             if put.held > 0 {
                                 self.ahead_ready.push(Place {
@@ -3571,6 +3571,7 @@ impl<'m> PutCore<'m> {
             self.settle(table.slot());
             self.release_rank(table.slot());
             self.deadlines.remove(table.slot());
+            self.ahead_deadlines.remove(table.slot());
             self.live -= 1;
             self.peers[usize::from(peer.0)] -= 1;
             self.released = true;
@@ -3583,9 +3584,17 @@ impl<'m> PutCore<'m> {
         serve: &mut ServeCore,
         now_us: u64,
     ) {
-        if now_us >= self.ahead_floor_us {
-            self.ahead_due(requests, now_us);
+        while let Some(slot) = self.ahead_deadlines.pop_due(now_us) {
+            self.ahead_due(requests, slot, now_us);
         }
+        #[cfg(test)]
+        assert_eq!(
+            (
+                self.overdue_ahead(requests, now_us),
+                self.ahead_deadlines.len as u32 <= self.live
+            ),
+            (None, true)
+        );
         while let Some(slot) = self.deadlines.pop_due(now_us) {
             let Some((table, put)) = requests.live_put(u32::from(slot)) else {
                 continue;
@@ -3628,39 +3637,51 @@ impl<'m> PutCore<'m> {
         put.held = 0;
     }
 
+    #[cfg(test)]
+    fn overdue_ahead<C, P: Platform>(
+        &self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        now_us: u64,
+    ) -> Option<u32> {
+        let mut from = 0;
+        while let Some(slot) = next_set(&self.occupied, from) {
+            from = slot + 1;
+            let ahead = requests.live_put(slot).map(|(_, put)| put.ahead);
+            if let Some(Ahead::Open { until_us: at, .. } | Ahead::Held { answer_us: at }) = ahead
+                && at <= now_us
+            {
+                return Some(slot);
+            }
+        }
+        None
+    }
+
     fn ahead_due<C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
+        slot: u16,
         now_us: u64,
     ) {
-        let (mut from, mut floor) = (0, u64::MAX);
-        while let Some(slot) = next_set(&self.occupied, from) {
-            from = slot + 1;
-            let Some((_, put)) = requests.live_put(slot) else {
-                continue;
-            };
-            let (Ahead::Open {
-                until_us: bound_us, ..
-            }
-            | Ahead::Held {
-                answer_us: bound_us,
-            }) = put.ahead
-            else {
-                continue;
-            };
-            if now_us < bound_us {
-                floor = floor.min(bound_us);
-                continue;
-            }
-            if put.ahead.taken() {
-                put.ahead = Ahead::Due;
-                self.owe_ack(slot as u16);
-                continue;
-            }
-            self.report.ahead_returned += u64::from(put.held);
-            Self::shut(put, &mut self.lanes[usize::from(put.lane)]);
+        let Some((_, put)) = requests.live_put(u32::from(slot)) else {
+            return;
+        };
+        let (Ahead::Open {
+            until_us: bound_us, ..
         }
-        self.ahead_floor_us = floor;
+        | Ahead::Held {
+            answer_us: bound_us,
+        }) = put.ahead
+        else {
+            return;
+        };
+        debug_assert!(bound_us <= now_us, "an entry stands at its upload's bound");
+        if put.ahead.taken() {
+            put.ahead = Ahead::Due;
+            self.owe_ack(slot);
+            return;
+        }
+        self.report.ahead_returned += u64::from(put.held);
+        Self::shut(put, &mut self.lanes[usize::from(put.lane)]);
     }
 
     #[inline]
@@ -4999,6 +5020,11 @@ impl Deadlines {
         self.heap[at] = (deadline_us, slot);
         self.at[usize::from(slot)] = at as u16;
         self.up(at);
+    }
+
+    pub(super) fn set(&mut self, slot: u16, deadline_us: u64) {
+        self.remove(slot);
+        self.push(slot, deadline_us);
     }
 
     pub(super) fn lower(&mut self, slot: u16, deadline_us: u64) {

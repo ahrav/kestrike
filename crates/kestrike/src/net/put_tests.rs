@@ -8525,8 +8525,13 @@ fn the_deadline_heap_pops_like_a_model() {
             1 if !model.is_empty() => {
                 let at = next(model.len() as u64) as usize;
                 let deadline_us = next(1_000);
-                heap.lower(model[at].1, deadline_us);
-                model[at].0 = model[at].0.min(deadline_us);
+                if next(2) == 0 {
+                    heap.lower(model[at].1, deadline_us);
+                    model[at].0 = model[at].0.min(deadline_us);
+                } else {
+                    heap.set(model[at].1, deadline_us);
+                    model[at].0 = deadline_us;
+                }
             }
             2 if !model.is_empty() => {
                 let (_, slot) = model.swap_remove(next(model.len() as u64) as usize);
