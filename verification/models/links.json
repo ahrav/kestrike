@@ -1543,9 +1543,9 @@
     {
       "model": "quint/siblings.qnt", "kind": "action", "name": "start",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn lend(&mut self, range: usize) -> Result<Seat<N>, LendRefusal>", "digest": "176050bb37debdf795e19daa4a798bec63fb6d01b3e3f11b471fc822ad2036b8"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn lend(&mut self, range: usize) -> Result<Seat<N>, LendRefusal>", "digest": "20f5a800a0919ab5eb6c014e7a81334735dc00065038506cad40aa052d5c56d5"},
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn lend(&self, range: usize) -> Option<u64>", "digest": "15908022053defc7c0d568a98701f0eeb4a056ecd6bacb1a6c370c3fce723fae"},
-        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn leased(seat: Seat<N>, registration: &mut ArenaRegistration<'_>) -> Self", "digest": "6745561fae6b01242c631ee6836e68bc381807c3522df75cb3520697bfdd7876"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn leased(seat: Seat<N>, registration: &mut ArenaRegistration<'_>) -> Self", "digest": "ed8293043b39188e2b47b6267ed3e0988d8b2debd2fbb6fa3264066013b41b60"},
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn turn(&mut self, now: u64) -> Turn", "digest": "0d449e60ca46d73c8235e50a70618424c01a474520ec09651659048d47c66856"}
       ],
       "note": "`Drive::lend` refuses a drive that closes or whose controller is lost, and `Shared::lend` takes the range from `Free` to `Lent` and numbers its tenure. The holder's `Drive::turn` makes a range `Free` from `Drained` alone, or through `Drive::reap` for a dropped driver, which is the model's `drained`. `SpdkDisk::leased` makes the driver of the seat: `SpdkDisk::lent` installs its record at once, and `Leased` holds the driver of a start that attaches ahead of its records and gives it out for commands behind `Leased::installed` alone. The model has no such wait. The code is the stricter one: behind one undrained range the drive lends no range again, where the model starts a drained sibling. `Drive::waits` holds a later range back as well until the drive's first two root slots held roots at `Drive::over` or the first range's driver reported its format, unless the range held roots of its own. The model has no such wait."
@@ -1661,7 +1661,7 @@
     {
       "model": "quint/siblings.qnt", "kind": "action", "name": "connect",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn over(", "digest": "dface866f43b25b294ae0deb8b75f6338a9fe7f1c3e70c0bb6f7e03598c73c79"}
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn over(", "digest": "b1b35a2011e4ee2176fe9d763c770dd84f2d777e62423f9e0e85154aabe56fee"}
       ],
       "note": "`Drive::over` makes each range's word `Free` with no tenure and an empty cell, on a controller that the holder's driver attached. The tenures of the model count on across the connect, where the code's count starts again. Ahead of that it reads root slots of the drive through the holder's driver, with no range lent; a read is no step of the model, and one past its bound ends the holder's driver and makes no drive. The disable inside the connect is the library's."
     }
