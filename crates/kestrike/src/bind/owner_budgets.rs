@@ -734,11 +734,14 @@ impl OwnerBudgets {
     }
 
     pub fn counted(locks: &Path) -> Result<Vec<Counted>, BudgetsRefusal> {
-        match open_directory(locks) {
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            _ => {}
-        }
         let at = refused(locks);
+        // A reading makes no directory, and `table` makes one that it cannot open: a path that does not open
+        // as a directory ends here, as no owner where no entry stands and by the open's own error otherwise.
+        match open_directory(locks) {
+            Ok(_) => {}
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(unopened) => return Err(at((None, unopened))),
+        }
         let (table, _lock) = table(locks, TABLE_WAIT).map_err(|failed| at((None, failed)))?;
         let Standing {
             owners,

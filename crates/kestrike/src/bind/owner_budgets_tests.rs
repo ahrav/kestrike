@@ -910,6 +910,19 @@ fn a_locked_entry_that_names_no_processor_counts_its_bytes_and_the_start_says_it
     let absent = OwnerBudgets::counted(&locks.join("absent")).expect("no directory");
     assert_eq!(absent, []);
     assert!(!locks.join("absent").exists());
+    // The kernel opens a path that names a file as no directory, with ENOTDIR, and the reading ends on that
+    // error: one that went on to the table's open would try to make the directory and answer that the file
+    // exists.
+    let file = OwnerBudgets::counted(&locks.join(TABLE_LOCK)).expect_err("the lock is a file");
+    let unopened = match &file {
+        BudgetsRefusal::Table {
+            entry: None,
+            failed,
+            ..
+        } => failed.raw_os_error(),
+        _ => None,
+    };
+    assert_eq!(unopened, Some(libc::ENOTDIR), "{file}");
 }
 
 #[test]
