@@ -931,6 +931,113 @@ fn a_serving_entry_below_the_record_s_tenure_reads_stale() {
     );
 }
 
+/// What a tick reads of host 12: a fresh report with the stale claim, a fresh report without it, a report past the
+/// fresh window under the given verdict, or a directory that omits the host.
+#[derive(Clone, Copy)]
+enum Heard {
+    Claim,
+    Clear,
+    Silent(HostEvidence),
+    Omitted,
+}
+
+/// The stale count and the oldest dwell on each tick of `ticks`. A tick names what it reads of host 12, whether it
+/// reads shard 1, and the loop time in microseconds.
+fn stale_over(ticks: &[(Heard, bool, u64)]) -> Vec<(u32, Option<u64>)> {
+    let (_, claim) = owner_entry(1, |_| {});
+    let owner = host_view(11, HostEvidence::Live, Some(reported(11, vec![])));
+    let mut held = records(1, v3(), vec![]);
+    held.record.attempts = 2;
+    let read = [(row(1, ShardState::Protected, None), Some(held))];
+    let unread = ShardState::Unobserved(Source::Store(StoreError::Unavailable));
+    let gap = [(row(1, unread, None), None)];
+    let mut memory = Memory::default();
+    let tick = |&(heard, reads, now): &(Heard, bool, u64)| {
+        let (verdict, entries, silent) = match heard {
+            Heard::Claim => (HostEvidence::Live, vec![claim], false),
+            Heard::Clear | Heard::Omitted => (HostEvidence::Live, vec![], false),
+            Heard::Silent(verdict) => (verdict, vec![claim], true),
+        };
+        let other = host_view(12, verdict, Some(reported(12, entries)));
+        let mut fed = vec![(&owner, false)];
+        if !matches!(heard, Heard::Omitted) {
+            fed.push((&other, silent));
+        }
+        let shards = if reads { &read } else { &gap };
+        let part = build_fed(&fed, shards, &mut memory, &wide(), now);
+        (part.stale_serving, part.stale_oldest_us)
+    };
+    ticks.iter().map(tick).collect()
+}
+
+/// The first fresh report starts the dwell; the second counts the claim with a dwell of 1,500.
+const COUNTED: [(Heard, bool, u64); 2] = [(Heard::Claim, true, 1_000), (Heard::Claim, true, 2_500)];
+
+/// After [`COUNTED`], `stale_behind_counted` returns the stale count and oldest dwell for each tick of `later`.
+fn stale_behind_counted(later: &[(Heard, bool, u64)]) -> Vec<(u32, Option<u64>)> {
+    stale_over(&[&COUNTED[..], later].concat())[COUNTED.len()..].to_vec()
+}
+
+#[test]
+fn a_stale_claim_whose_reports_stop_inside_its_first_fresh_window_counts_nothing() {
+    let quiet = Heard::Silent(HostEvidence::Unknown);
+    let dwelling = [
+        (Heard::Claim, true, 1_000),
+        (quiet, true, 1_500),
+        (quiet, true, 2_500),
+        (quiet, true, 9_000),
+    ];
+    assert_eq!(stale_over(&dwelling), [(0, None); 4]);
+}
+
+#[test]
+fn a_counted_stale_claim_keeps_its_count_while_its_host_is_silent_and_short_of_lost() {
+    let stands = (1, Some(1_500));
+    for verdict in [HostEvidence::Unknown, HostEvidence::Conflict] {
+        let silent = Heard::Silent(verdict);
+        for reads in [true, false] {
+            assert_eq!(
+                stale_behind_counted(&[(silent, reads, 3_000), (silent, reads, 9_000)]),
+                [stands, stands],
+                "{verdict:?}, the shard read: {reads}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_counted_stale_claim_continues_its_dwell_when_the_report_returns_with_it() {
+    let quiet = Heard::Silent(HostEvidence::Unknown);
+    let returned = [
+        (quiet, true, 3_000),
+        (quiet, true, 4_000),
+        (Heard::Claim, true, 5_000),
+    ];
+    let stands = (1, Some(1_500));
+    assert_eq!(
+        stale_behind_counted(&returned),
+        [stands, stands, (1, Some(4_000))]
+    );
+}
+
+#[test]
+fn a_counted_stale_claim_falls_with_a_lost_verdict_a_clear_report_or_an_omitted_host() {
+    let quiet = Heard::Silent(HostEvidence::Unknown);
+    let lost = Heard::Silent(HostEvidence::Lost);
+    assert_eq!(stale_behind_counted(&[(lost, true, 3_000)]), [(0, None)]);
+    let stands = (1, Some(1_500));
+    for (ends, case) in [
+        (Heard::Clear, "a fresh report without the claim"),
+        (Heard::Omitted, "a directory that omits the host"),
+    ] {
+        assert_eq!(
+            stale_behind_counted(&[(quiet, true, 3_000), (ends, true, 3_500)]),
+            [stands, (0, None)],
+            "{case}"
+        );
+    }
+}
+
 /// A shard the tick could not read reads `silent` and keeps the class and first-observed time it held when last read,
 /// so its row's age resumes when a later tick reads it in that class. Its stale entry keeps its first-observed time.
 /// A tick fed the entry's host and its fresh claim extends the entry's dwell to that tick. A tick fed zero hosts

@@ -5065,16 +5065,18 @@ boot. That count is for nominations across the host's shards, not for stopped ta
 
 `stale-serving` (page, from the ownership guide) counts a host whose fresh report reads serving for a shard at a
 tenure below the shard record's `(g, 2E)` for longer than the fresh window (STALE-SERVING in
-`failover/report/status/build.rs`), so a predecessor's last report from before a takeover or a restart ages out
-first. A serving tenure withdraws when its own shard read shows another `(g, owner, E)` (`Cause::Flipped` in
+`failover/report/status/build.rs`), so a predecessor's last report from before a takeover or a restart ages out first.
+A serving tenure withdraws when its own shard read shows another `(g, owner, E)` (`Cause::Flipped` in
 `failover/serving.rs`; `entries.withdrawal` reads `flipped`); a host that keeps reporting serving has not read the
 record since. The row fires where the zone's count starts and again at each status whose count is above the last one
-read (`again` 0 of the row in `failover/report/alarms.json`), so a second pair pages beside the first. A host whose
-reports stop for longer than the fresh window leaves the count, and the same pair pages again once the loop has seen
-its reports read stale for a whole fresh window anew. A status whose `complete` reads all four sources false, of a
-tick whose directory file the loop refused or could not read, views no host: it carries `part.stale_serving` and
-`part.stale_oldest_us` as the last tick that viewed the hosts left them, so judge each pair from the hosts' reports,
-and a pair whose host withdrew meanwhile leaves the count on the first tick that admits a directory.
+read (`again` 0 of the row in `failover/report/alarms.json`), so a second pair pages beside the first. A counted pair
+stays in the count while its host's reports have stopped, and leaves it once the loop reads the host lost, a later
+report no longer holds the entry, or the directory leaves the host out. So a pair whose host stays silent on a running
+instance keeps this page standing until a person brings one of those three ends about. A pair not yet counted when the
+reports stop counts nothing. A status whose `complete` reads all four sources false, of a tick whose directory file
+the loop refused or could not read, views no host: it carries `part.stale_serving` and `part.stale_oldest_us` as the
+last tick that viewed the hosts left them, so judge each pair from the hosts' reports, and a pair whose host withdrew
+meanwhile leaves the count on the first tick that admits a directory.
 
 ### Step V1: Compare the host with the record
 
@@ -5090,12 +5092,14 @@ and a pair whose host withdrew meanwhile leaves the count on the first tick that
   and a lower `a`. `kestrike-record 'shard#<shard>'` prints `g` in its `generation:` line and `E` in its
   `attempts:` line. An entry whose shard record cannot be read or decoded stays unjudged, and the Deviation's
   escalation applies.
-- **Action:** take the hosts the directory lists for the zone, a retired host included (the command that lists
-  them under the read role: `TBD - BLOCKS EXECUTION`; the directory file is unreadable to it), and keep those
-  whose report advanced within the fresh window ([reading a host report](README.md#reading-a-host-report)). On
-  each, list the entries that read `entries.serving` `serving`; read the shard record of each and compare the
-  tenures. For each pair found, read the host's `entries.serving`, `entries.store` and `entries.withdrawal` over
-  several reports; read `part.stale_oldest_us` in `status.json`, as the target proof states.
+- **Action:** take the hosts the directory lists for the zone, a retired host included (the command that lists them
+  under the read role: `TBD - BLOCKS EXECUTION`; the directory file is unreadable to it), and keep those whose report
+  advanced within the fresh window ([reading a host report](README.md#reading-a-host-report)). On each, list the
+  entries that read `entries.serving` `serving`; read the shard record of each and compare the tenures. Where that
+  finds fewer pairs than the count, do the same with the last report of each host whose report no longer advances: the
+  count keeps a pair whose host fell silent. For each pair found, read the host's `entries.serving`, `entries.store`
+  and `entries.withdrawal` over several reports; read `part.stale_oldest_us` in `status.json`, as the target proof
+  states.
 - **Expected invariant:** at least `zones.stale_serving` pairs, since a pair counts only after the loop has seen
   it for longer than the fresh window; the count is `part.stale_serving` of the document the target proof
   read. For each pair the record names a later generation, another owner or a
@@ -5103,17 +5107,16 @@ and a pair whose host withdrew meanwhile leaves the count on the first tick that
   which can be the host that owned the earlier generation, so a pair at the earlier generation is stale under
   the same owner. The host's store reads fail or lag.
 - **Timeout:** `{stale_wait}`.
-- **Deviation:** the host withdraws on its next report: the condition ended; record it. The count falls while no fresh
-  report of a pair's host stands: that pair is unread and has not ended, and its process can serve on. `host-silent`
-  rings beside it and names no host, so keep this page open under the pair's host. It ends with a later report of that
-  host that reads the shard withdrawn or not at all, or with the host's instance listed terminated. Until then
-  escalate to `{escalation_owner}` with the last report that held the entry, the shard record and the instance's
-  listing. No pair is found while the
-  next status still counts one: escalate to `{escalation_owner}` with the status and the reports read. A
-  document of a format below 5 prints no `part`: read the next tick's document, and where none of format 5 or
+- **Deviation:** the host withdraws on its next report: the condition ended; record it. No fresh report of a pair's
+  host arrives: the count keeps the pair, which has not ended, and its process can serve on. `host-silent` rings
+  beside it and names no host, so keep this page open under the pair's host. It ends with a later report of that host
+  that reads the shard withdrawn or not at all, or with the host's instance listed terminated. Until then escalate to
+  `{escalation_owner}` with the last report that held the entry, the shard record and the instance's listing. No pair
+  is found while the next status still counts one: escalate to `{escalation_owner}` with the status and the reports
+  read. A document of a format below 5 prints no `part`: read the next tick's document, and where none of format 5 or
   above arrives inside the timeout, record the pairs found and that the count was not read, escalate to
-  `{escalation_owner}` with the page and the reports read, and stop; a pair found still
-  goes on to step V2 on its own record and entry, which that step reads again.
+  `{escalation_owner}` with the page and the reports read, and stop; a pair found still goes on to step V2 on its own
+  record and entry, which that step reads again.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the record and the entries.

@@ -327,7 +327,7 @@ fn a_dip_that_outlasts_its_flag_pages_again_for_the_alarms_that_stand() {
         (Alarm::Exhausted, Fault::DirectoryRead, 1, 2, 0, 0),
         (Alarm::Exhausted, Fault::StatusOfOneVolume, 1, 2, 0, 0),
         (Alarm::Exhausted, Fault::RowOfOneVolume, 1, 1, 1, 0),
-        (Alarm::Stale, Fault::ReportsOfOneHost, 6, 1, 1, 0),
+        (Alarm::Stale, Fault::ReportsOfOneHost, 6, 2, 0, 0),
     ] {
         let mut zone = Zone::of(alarm);
         zone.begin(1);
