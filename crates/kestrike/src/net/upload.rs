@@ -183,6 +183,35 @@ impl Shape {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct TakesAhead {
+    epoch: u64,
+    stated: u16,
+    larger: u32,
+    cut: u16,
+}
+
+impl TakesAhead {
+    fn of(session: Admitted, ready: &Header) -> Self {
+        let stated = formed_ahead(ready.put_ahead);
+        Self {
+            epoch: session.epoch,
+            stated,
+            larger: u32::from(stated >> 8).min(session.caps.window),
+            cut: ready.cut_ahead,
+        }
+    }
+
+    fn ahead(&self, shape: Shape) -> (u32, u32) {
+        let first = FragmentGeometry::ahead_first(self.cut, shape.total());
+        match (shape.count(FRAGMENT_LEN), first) {
+            (1, _) => (FRAGMENT_LEN, u32::from(sends_ahead(self.stated, 1).0)),
+            (2.., Some(first)) if self.larger > 1 => (first, self.larger.min(shape.count(first))),
+            _ => (FRAGMENT_LEN, 0),
+        }
+    }
+}
+
 #[cfg_attr(test, derive(Debug))]
 pub struct Upload {
     peer: PeerId,
@@ -195,7 +224,7 @@ pub struct Upload {
     shape: Option<Shape>,
     /// The first fragment's length. A PUT READY accepted in `Phase::Prepared` sets `cut` to [`FRAGMENT_LEN`] minus `header.offset`.
     cut: u32,
-    ahead: bool,
+    ahead: u32,
     lead: bool,
     base: u32,
     /// The count of fragments, from fragment 0 upward and without a gap, that count as sent: a send took each one's DATA frame, and that send or an earlier one stands. A PUT ACK is taken only at or below it and a canonical READY carries receipt index 0, so the receipt base stays at or below it. The count stands on the upload, since the slots below the receipt base free and hold other fragments, and it falls only where a first send is reported unsent.
@@ -250,7 +279,7 @@ impl Upload {
         shape.matches(header)
             && match header.kind {
                 Kind::PutReady => {
-                    (matches!(self.phase, Phase::Ahead | Phase::Prepared) && !self.ahead)
+                    (matches!(self.phase, Phase::Ahead | Phase::Prepared) && self.ahead == 0)
                         || named == self.cut
                 }
                 Kind::PutAck => header.count == shape.count(self.cut),
@@ -317,7 +346,7 @@ impl Upload {
     fn takes_data(&self) -> bool {
         let sends = match self.phase {
             Phase::Ready => true,
-            Phase::Ahead | Phase::Prepared => self.ahead,
+            Phase::Ahead | Phase::Prepared => self.ahead != 0,
             Phase::Begin | Phase::Authority | Phase::Received => false,
         };
         self.undecided() && !self.cancelled && sends
@@ -360,21 +389,31 @@ impl Upload {
         match (self.phase, self.shape) {
             (Phase::Begin, _) | (_, None) => self.begin(now_us),
             (Phase::Ahead, _) if self.lead => self.begin(now_us),
-            (_, Some(shape)) => Header {
-                flags: if self.phase == Phase::Ahead {
-                    PUT_AHEAD
-                } else {
-                    0
-                },
-                allocation: self.serial,
-                total: shape.total(),
-                metadata_len: shape.metadata_len,
-                body_len: shape.body_len,
-                count: FragmentGeometry::fragments(shape.total()) as u32,
-                grant: u32::from(self.ahead),
-                remaining_ms: shape.ttl_ms,
-                ..header(Kind::PutPrepare, self.wire, self.key)
+            (_, Some(shape)) => self.lengths(shape),
+        }
+    }
+
+    fn lengths(&self, shape: Shape) -> Header {
+        let cut = if self.ahead == 0 {
+            FRAGMENT_LEN
+        } else {
+            self.cut
+        };
+        Header {
+            flags: if self.phase == Phase::Ahead {
+                PUT_AHEAD
+            } else {
+                0
             },
+            allocation: self.serial,
+            total: shape.total(),
+            metadata_len: shape.metadata_len,
+            body_len: shape.body_len,
+            count: shape.count(cut),
+            grant: self.ahead,
+            offset: u64::from(FRAGMENT_LEN - cut),
+            remaining_ms: shape.ttl_ms,
+            ..header(Kind::PutPrepare, self.wire, self.key)
         }
     }
 
@@ -480,6 +519,16 @@ impl<'a> SourceSlot<'a> {
     }
 }
 
+pub(crate) fn formed_ahead(put_ahead: u16) -> u16 {
+    if put_ahead & 0xFF != 0 { put_ahead } else { 0 }
+}
+
+/// The first flag covers DATA of a one-fragment upload and the second covers PREPARE: each frame then leaves with BEGIN.
+pub(crate) fn sends_ahead(formed: u16, fragments: u32) -> (bool, bool) {
+    let single = formed & 0xFF != 0 && fragments == 1;
+    (single, single || formed >> 8 != 0 && fragments >= 2)
+}
+
 /// The client's uploads: their timers, due frames and source slots.
 ///
 /// - A slot on the free list holds no fragment and no device reference; every other slot is on the chain of the upload whose fragment it holds, ascending by index.
@@ -512,7 +561,7 @@ pub struct UploadCore<'a> {
     runnable: Box<[u16]>,
     /// The `PARKED` bit in `pending` signals that device references or staged frames may keep upload slots from being reclaimed. `tick` retries release until it reclaims those slots.
     pending: u8,
-    takes_ahead: (u64, u16),
+    takes_ahead: TakesAhead,
     /// `rested[slot]` is the tag filed for the upload in table slot `slot`, or [`UNRESTED`].
     rested: Box<[u32]>,
     /// `woken` queues moved tags until [`drain_rested`](UploadCore::drain_rested) returns them.
@@ -580,7 +629,7 @@ impl<'a> UploadCore<'a> {
             data_cursor: 0,
             runnable: vec![0; table as usize].into_boxed_slice(),
             pending: 0,
-            takes_ahead: (0, 0),
+            takes_ahead: TakesAhead::default(),
             rested: vec![UNRESTED; table as usize].into_boxed_slice(),
             woken: Vec::with_capacity(table as usize),
             #[cfg(test)]
@@ -596,10 +645,36 @@ impl<'a> UploadCore<'a> {
         );
     }
 
-    pub(super) fn owner_takes(&mut self, epoch: u64, put_ahead: u16) {
-        let (single, larger) = (put_ahead & 0xFF, put_ahead >> 8);
-        let formed = single <= 1 && larger <= single;
-        self.takes_ahead = (epoch, if formed { put_ahead } else { 0 });
+    pub(super) fn owner_takes(&mut self, session: Admitted, ready: &Header) {
+        self.takes_ahead = TakesAhead::of(session, ready);
+    }
+
+    #[cfg(test)]
+    pub(super) fn reread(&mut self, read: fn(u16) -> u16) {
+        let takes = &mut self.takes_ahead;
+        takes.stated = read(takes.stated);
+        takes.larger = u32::from(takes.stated >> 8);
+    }
+
+    pub(super) fn holds_share(
+        &self,
+        requests: &ClientRequests<'_>,
+        session: Admitted,
+        get_waits: bool,
+    ) -> bool {
+        let share = self.share(session.epoch);
+        let (table, uploads) = (requests.table(), self.live.len() as u32);
+        let slots = session.caps.slots.min(table.slots()).min(table.peer_cap());
+        let live = table.census().live();
+        let last = (get_waits || live > uploads) && live + 1 >= slots;
+        share > 0 && (uploads >= share || last && uploads >= slots.div_ceil(2))
+    }
+
+    pub(super) fn share(&self, epoch: u64) -> u32 {
+        match self.takes_ahead.epoch == epoch {
+            true => u32::from(self.takes_ahead.stated & 0xFF).saturating_sub(1),
+            false => 0,
+        }
     }
 
     fn uploads<'r>(&'r self, requests: &'r ClientRequests<'_>) -> impl Iterator<Item = &'r Upload> {
@@ -696,7 +771,7 @@ impl<'a> UploadCore<'a> {
                 serial: 0,
                 shape: None,
                 cut: FRAGMENT_LEN,
-                ahead: false,
+                ahead: 0,
                 lead: false,
                 base: 0,
                 sent_prefix: 0,
@@ -744,12 +819,15 @@ impl<'a> UploadCore<'a> {
             body_len,
             ttl_ms,
         };
-        let (epoch, stated) = self.takes_ahead;
+        let takes = Some(self.takes_ahead).filter(|takes| takes.epoch == upload.epoch);
+        let takes = takes.unwrap_or_default();
+        let (cut, ahead) = match self.slots.len() {
+            0..AHEAD_SLOTS => (FRAGMENT_LEN, 0),
+            _ => takes.ahead(shape),
+        };
         let fragments = shape.count(FRAGMENT_LEN);
-        let told = upload.epoch == epoch;
-        let taken = self.slots.len() >= AHEAD_SLOTS && told && stated & 0xFF != 0 && fragments == 1;
-        // A multi-fragment upload sends each fragment after PUT READY, in the cut that READY names.
-        let early = taken || (told && stated >> 8 != 0 && fragments >= 2);
+        let (_, lengths) = sends_ahead(takes.stated, fragments);
+        let early = ahead != 0 || (lengths && fragments >= 2);
         match (upload.phase, upload.shape) {
             (Phase::Begin, _) if !early => Err(PrepareRefused::Phase),
             (_, Some(prepared)) if prepared == shape => Ok(()),
@@ -757,8 +835,9 @@ impl<'a> UploadCore<'a> {
             _ if ttl_ms == 0 => Err(PrepareRefused::Ttl),
             _ => {
                 upload.shape = Some(shape);
-                upload.ahead = taken;
-                upload.grant = u32::from(taken);
+                upload.ahead = ahead;
+                upload.cut = cut;
+                upload.grant = ahead;
                 upload.lead = upload.phase == Phase::Begin && upload.due;
                 upload.phase = match upload.phase {
                     Phase::Begin => Phase::Ahead,
@@ -1314,7 +1393,7 @@ impl<'a> UploadCore<'a> {
                 upload.due = upload.cancelled;
                 upload.retry_us = now_us.saturating_add(retry_us);
                 upload.receipt(header.index, now_us, retry_us);
-                if upload.ahead && header.flags & PUT_AHEAD == 0 {
+                if upload.ahead != 0 && header.flags & PUT_AHEAD == 0 {
                     let mut at = upload.first;
                     while let Some(here) = at {
                         let held = &mut self.slots[here as usize];
@@ -1520,7 +1599,8 @@ impl<'a> UploadCore<'a> {
                     self.marked.set(slot as u16);
                     // A retry in `Ready` resends every held fragment the receipt has not passed, with the PREPARE it queued.
                     upload.lead = upload.phase == Phase::Ahead;
-                    if upload.phase == Phase::Ready && upload.takes_data() {
+                    let unanswered = upload.phase == Phase::Ahead && upload.ahead > 1;
+                    if (upload.phase == Phase::Ready || unanswered) && upload.takes_data() {
                         let mut at = upload.first;
                         while let Some(here) = at {
                             let held = &mut self.slots[here as usize];

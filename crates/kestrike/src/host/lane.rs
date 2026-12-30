@@ -748,12 +748,14 @@ fn placed<'scope, T: Send + 'scope>(
     body: impl FnOnce() -> Option<T> + Send + 'scope,
 ) -> std::io::Result<ScopedJoinHandle<'scope, Option<T>>> {
     let (placed, placement) = mpsc::sync_channel(1);
+    let owner = super::panic_note::owner();
     let builder = std::thread::Builder::new().name(name.to_owned());
     #[expect(
         clippy::disallowed_methods,
         reason = "the simulation worker sets INLINE_RECOVERY to run the lane's work on its own thread"
     )]
     let handle = builder.spawn_scoped(scope, move || {
+        super::panic_note::adopt(owner);
         let applied = cpus.apply_current();
         let stands = applied.is_ok();
         let _ = placed.send(applied);

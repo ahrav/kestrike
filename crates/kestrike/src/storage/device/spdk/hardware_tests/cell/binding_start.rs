@@ -2471,7 +2471,6 @@ pub(crate) fn rebounded<D: crate::storage::Disk>(
 
 pub(crate) fn compared<D: crate::storage::Disk>(
     _volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
-    _arena: &crate::storage::BufferArena<TestPlatform>,
     _rated: Option<&Rated>,
 ) -> Option<(serde_json::Value, serde_json::Value)> {
     None

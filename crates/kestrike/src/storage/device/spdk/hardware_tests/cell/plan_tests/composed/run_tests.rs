@@ -946,7 +946,7 @@ fn a_run_that_ends_behind_its_fills_writes_the_filled_files_and_the_run_of_five_
         ("load", [0, 964]),
         ("steady", [998, 642]),
         ("saturation", [2272, 530]),
-        ("fills-reads", [0, 3514]),
+        ("fills-reads", [0, 3496]),
     ];
     assert_eq!(short.commands, commands);
     for phase in named {

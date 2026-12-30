@@ -10,6 +10,7 @@
 //! - A [`BufferArena`] exists only after its hugepage mapping, labeled [`Region::Buffers`](super::Region::Buffers), passes the following checks:
 //!   The backing and the pool metadata were charged to a copy of the caller's engine budget before mapping.
 //!   The mapped base address is aligned to the hugepage size.
+//!   The platform accepted the fork advice over the mapping's base and full extent ahead of the bind; under the Linux binding that is `MADV_DONTFORK`, and a child forked behind it does not inherit the arena's own range.
 //!   The validated node mask was bound to the mapping before the first touch.
 //!   Every backing page was populated, found resident, and found on a node in the mask.
 //! - A failed initialization releases the mapping once at its full extent, or reports the mapping retained and charged.
@@ -199,13 +200,13 @@ pub use identify::{
 };
 pub(crate) use packet::{MEMPOOL_FLAGS, object_overhead};
 pub use packet::{PRIVATE, PacketLayout, RECEIVE_DATA, RECEIVE_PRIVATE};
-pub(crate) use pool::Pool;
 pub(crate) use pool::PoolAnchor;
 #[cfg(test)]
 pub(crate) use pool::Pools;
 pub use pool::{
     Buffer, BufferPoolReport, HoldError, NicHold, PoolExhausted, RxPosted, SourceRange, SpanError,
 };
+pub(crate) use pool::{Pool, Postings};
 pub use profile::{
     AtomicsRefusal, Boundary, DeriveRefusal, PersistenceProfile, ProfileKind, ProfileRefusal,
     UnitSource, completion_is_durable,
@@ -254,9 +255,9 @@ pub(crate) use spdk::{
 };
 pub use spdk::{
     DRAIN_BOUND_US, DeviceClaim, DeviceNotes, Drive, EbsCounters, EbsStatistics, Grown, HeadRead,
-    HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram, LendRefusal, Lent, LimitsError,
-    PROOF_BOUND_US, Reading, Seat, SeatPhase, Slice, SpdkAttachError, SpdkConfig, SpdkDisk,
-    StatisticsError, StatisticsFailure, StatisticsHandle, StatisticsReceipt, Turn,
+    HeadWord, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram, Leased, LendRefusal, Lent,
+    LimitsError, PROOF_BOUND_US, Reading, Seat, SeatPhase, Slice, SpdkAttachError, SpdkConfig,
+    SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle, StatisticsReceipt, Turn,
 };
 pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
 #[cfg(any(test, kestrike_lab))]

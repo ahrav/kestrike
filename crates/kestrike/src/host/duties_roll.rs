@@ -106,7 +106,7 @@ use crate::failover::planned::{
     AuthenticatedRequest, Binding, Certified, Deadline, ExitKind, Input, Ledger, Limits, Planned,
     Position, Published, RequestKey, State as PlannedState, Step, Then, Transferred, Writes,
 };
-use crate::failover::records::{ATTEMPTS_MAX, Host, Reach, ShardRecord, StatedLimits};
+use crate::failover::records::{ATTEMPTS_MAX, Host, MAX_CHAIN, Reach, ShardRecord, StatedLimits};
 use crate::failover::report::Resume;
 use crate::failover::restart;
 use crate::failover::serving::{Cause, Event, State};
@@ -1118,6 +1118,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     ///
     /// An exit that encounters a slow, unpublished pass also uses the wider reach.
     ///
+    /// A checkpoint from another tenure qualifies when `kept == Some(record.cut)`,
+    /// `record.ancestry.as_slice().len() < MAX_CHAIN`, and `self.reconciled(record)` holds.
+    ///
     /// # Errors
     ///
     /// `stands_apart` propagates errors from `with_suffix_counted`.
@@ -1127,12 +1130,13 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         record: &ShardRecord,
         (again, kept): (bool, Option<u64>),
     ) -> Result<bool, CaptureError> {
-        let session = owner.tenure().get();
-        let own = (record.checkpoint).is_some_and(|named| named.session == session);
-        if !own || !self.reconciled(record) {
+        let (session, cut) = (owner.tenure().get(), record.cut);
+        let kept = kept == Some(cut);
+        let loaded = kept && record.ancestry.as_slice().len() < MAX_CHAIN;
+        let stands = (record.checkpoint).is_some_and(|named| named.session == session || loaded);
+        if !stands || !self.reconciled(record) {
             return Ok(false);
         }
-        let cut = record.cut;
         // A newly initialized capture has `lets == 0` and uses the same reach as an absent capture.
         let (lets, met) = (self.capture.as_ref()).map_or((0, false), |capture| {
             let met = capture.apart || self.unpublished_pass();
@@ -1143,7 +1147,6 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         });
         (owner.storage()).with_suffix_counted(|log| {
             let half = log.exit_reach();
-            let kept = kept == Some(cut);
             let most = match kept {
                 true => half / 2,
                 false => half,
@@ -1186,7 +1189,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             // later builder call sets. STEP-READING: the deadline is judged on the clock at this step.
             let deadline_us = cap.of(Some(request.request().deadline_us));
             let restarts = ExitKind::from(request.request().kind) == ExitKind::Restart;
-            if clock() >= received_us.saturating_add(deadline_us) {
+            let waited_us = clock().saturating_sub(received_us);
+            if waited_us >= deadline_us {
                 (roll.accepted, roll.kept) = (None, None);
                 if restarts {
                     roll.again_until = Some(now.saturating_add(AGAIN_US));
@@ -1242,7 +1246,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             // A restart can stop fills when the open stands at `Opened`, the capture pass is idle and the duties'
             // read reconciles with `record`; until then the request stays accepted with its attempt count unchanged.
             if step == Step::StopFills && !transfers(&planned) && !self.drains_from(&record) {
-                if self.drop_for_exit(owner, &record, (again, roll.kept)) == Ok(true) {
+                let late = waited_us >= Deadline::waits(deadline_us);
+                let kept = late.then_some(record.cut).or(roll.kept);
+                if self.drop_for_exit(owner, &record, (again, kept)) == Ok(true) {
                     roll.kept = Some(record.cut);
                 }
                 return None;

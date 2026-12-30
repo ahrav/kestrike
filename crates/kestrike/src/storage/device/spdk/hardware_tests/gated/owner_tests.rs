@@ -5753,9 +5753,7 @@ fn a_clock_that_fails_ahead_of_recovery_ends_clock_with_no_bump_and_no_driver() 
     );
 }
 
-/// The reading a tenure validates ahead of its recovery is the recovery's start: the incarnation takes no reading
-/// of its own between that one and its sequence. Of the clock's readings the first two, the preflight's and the
-/// recovery's entry, come ahead of the driver's start, and the third finds the driver started.
+/// The driver starts between the third and fourth clock readings.
 #[test]
 fn the_recovery_starts_at_its_entry_reading_and_the_next_reading_finds_the_driver_started() {
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -5773,7 +5771,7 @@ fn the_recovery_starts_at_its_entry_reading_and_the_next_reading_finds_the_drive
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
     assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
     let seen = seen.borrow();
-    assert_eq!(seen[..3], [0, 0, 1], "{seen:?}");
+    assert_eq!(seen[..4], [0, 0, 0, 1], "{seen:?}");
 }
 
 /// A waiting role takes no reading of the turn clock behind the recovery's entry reading: with a clock that

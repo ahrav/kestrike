@@ -439,7 +439,14 @@ fn certification_lost_beside(paged: bool, held: u32, then: Then) -> (Seen, Vec<u
                 exit.or((read || turn > 4_000).then_some(Exit::Stopped))
             },
         );
-        assert_eq!(served.exit, Exit::Stopped);
+        let stopped = match then {
+            Then::Poisons => Exit::Fault(crate::host::serve::TAIL_UNREAD.to_owned()),
+            _ => Exit::Stopped,
+        };
+        assert_eq!(
+            served.exit, stopped,
+            "a poisoned capture mutex gives the stop no count of its pending records"
+        );
     });
     let certification = LostTries {
         certification: 1,

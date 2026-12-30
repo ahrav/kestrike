@@ -8,7 +8,10 @@
 //! A test keeps the `ClockScript` handle to queue readings, count reads and record, at each read, a value an observer returns, such as the number of monotonic samples a test platform handed out, which orders the reading against those samples.
 //!
 //! The lab clock (`lab_clock`) reads the fixture's fixed trusted interval on every read. It has no queue, no
-//! observer, no untrusted form and no runtime override. A process that reads it does not advance its portable
+//! observer, no untrusted form and no runtime override. A lab owner reads it where the key `clock` of its
+//! configuration reads `fixture` or is absent, and reads `SegmentV2` where the key reads `segment`: the owner
+//! binary's start builds its providers of the kind the word names, and this module holds no switch. A process
+//! that reads the lab clock does not advance its portable
 //! deadlines across a restart, a warm restart under it counts only with the filled keys covered by a published
 //! checkpoint, and a volume written under it is wiped before any use outside the lab: no run under it is
 //! evidence for a trusted clock or for expiry across a restart or a takeover. Every tenure that loads a
@@ -109,6 +112,18 @@ impl ScriptedClock {
     pub(crate) fn trusted() -> Box<dyn PhysicalClock> {
         let (clock, script) = Self::with_script();
         script.trusted(TEST_EARLIEST, TEST_EARLIEST + TEST_WIDTH);
+        clock
+    }
+
+    /// A boxed provider whose `count` readings, trusted, stand 1 ms apart from `from_ms` behind [`TEST_EARLIEST`] on.
+    /// Each read past the last returns the last.
+    #[cfg(test)]
+    pub(crate) fn running(from_ms: u64, count: u64) -> Box<dyn PhysicalClock> {
+        let (clock, script) = Self::with_script();
+        for at in from_ms..from_ms + count {
+            let earliest = TEST_EARLIEST + at * 1_000_000;
+            script.trusted(earliest, earliest + TEST_WIDTH);
+        }
         clock
     }
 }
