@@ -4904,7 +4904,8 @@ fn conservation_is_judged_after_every_turn_and_clock_move() {
 }
 
 /// With `drain = 0`, `mixed_run` reports the peer's swallowed lease after
-/// the final emission; with `drain = 400` a clock move's emission records
+/// the final emission, since the read of two fragments ends at one clock;
+/// with `drain = 400` a clock move's emission records
 /// the failure. Each `Plant::None` run finishes with `first = None`.
 #[test]
 fn a_lease_the_peers_multiplexer_swallows_fails_the_datagram_accounts() {
@@ -4917,6 +4918,7 @@ fn a_lease_the_peers_multiplexer_swallows_fails_the_datagram_accounts() {
             peer_owner: true,
             plant: Plant::UncountedPeer,
             drain,
+            object_len: 16_000,
             ..UPLOAD_PLAN
         };
         let chooser = profile.recorder(&sites_for(&plan));
