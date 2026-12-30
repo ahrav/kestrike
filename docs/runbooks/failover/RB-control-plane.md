@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 107 |
+| Revision | 108 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -2223,7 +2223,15 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   Leave the unit running.
 - The unit is active and its ticks printed overrun lines, with or without lines on a slow publish, and neither
   a gap line nor a line on no progress: the zone's ticks run long, and a `surveys-late` ticket names this
-  item. Record `part.surveys_late` of the last document with its `tick`. Record each
+  item. Record `part.surveys_late` of the last document with its `tick`. The member reads the run at that
+  document's tick alone: it reads 0 behind one survey in time, also where the run before it raised the ticket, so
+  take the run's length from the overrun lines of consecutive ticks. The ticket ends at the first status that
+  reads 2 or less and fires again at the third late survey behind it: a ticket that returns under the same
+  lines is the same condition, recorded once. The condition has ended where the zone's surveys came in time for
+  one hour: no overrun line in that hour, and `part.surveys_late` 0 in its documents. Where the overrun lines
+  hold `second sends: <r>` and the tick's line `tick <n>: store: ...` reads `TimedOut` at an `elapsed` of 1 s,
+  read the cause there: a store call that lost a read ran to the read's deadline, and its second sends can run
+  as long again, which the mean of `<s>` by `<c>` does not show. Record each
   line whole and, from the document whose `tick` equals that line's `<n>`, `ended_us - observed_us`,
   `overran`, `complete` and the count of shard rows. Record each line `tick <n>: store: ...` of those ticks as
   well: the absence of that line shows that every store read of the tick answered, and `complete.store` true

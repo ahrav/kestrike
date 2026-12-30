@@ -56,6 +56,13 @@
   },
   {
    "case": "the_reconciler_unit_restarts_on_every_exit_but_the_four_that_wait_for_an_operator",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"flat": true}],
+   "in": ["A start of it exits 2, and the unit is not started again (`RestartPreventExitStatus` lists 2)."],
+   "out": ["`RestartPreventExitStatus=2 3 4`"]
+  },
+  {
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_four_that_wait_for_an_operator",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"section": "## Store restore"}],
    "in": [
@@ -314,7 +321,7 @@
    "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"row": "Revision"}],
-   "equals": "107"
+   "equals": "108"
   },
   {
    "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
