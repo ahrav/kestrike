@@ -1415,6 +1415,24 @@ fn cpu_load(loadavg: &str, online: &str) -> Gauge {
     }
 }
 
+/// The SHA-256 of the bytes of the regular file at `path`, read in one pass: the digest a build's identity
+/// states for its executable, for a reader that names the file by a path, as the kernel's link of a process's
+/// executable or of a held descriptor is one. The open follows a link at `path` and does not wait for a
+/// pipe's writer. The file's type is read through the opened descriptor, so the bytes hashed are those of the
+/// file the open reached, whatever the path names by then. A regular file on a filesystem that stalls can
+/// still hold the read.
+///
+/// # Errors
+///
+/// The error of the open, `NotFound` where no entry stands at the path; `InvalidInput` where the file the
+/// open reached is no regular file; and the error of a read that failed.
+pub fn executable_sha256(path: &Path) -> std::io::Result<[u8; 32]> {
+    let mut hash = Sha256::new();
+    let file = crate::bind::Host::regular(path)?;
+    crate::bind::Host::drain(file, |chunk| hash.update(chunk))?;
+    Ok(hash.finalize().into())
+}
+
 impl BuildIdentity {
     /// The running build: [`records::ERA`] and the SHA-256 of `/proc/self/exe`. Each call reads the whole
     /// executable; callers should cache the result for the process lifetime.
@@ -1423,15 +1441,13 @@ impl BuildIdentity {
     }
 
     /// The build whose executable is the file at `executable`: [`records::ERA`] and the SHA-256 of that file's
-    /// bytes, with no digest where no regular file stands there or a read of it fails. The open does not wait
-    /// for a pipe's writer: a named pipe with no writer gives no digest at once. A regular file on a filesystem
-    /// that stalls can still hold the read.
+    /// bytes ([`executable_sha256`]), with no digest where no regular file stands there or a read of it fails.
+    /// The open does not wait for a pipe's writer: a named pipe with no writer gives no digest at once. A
+    /// regular file on a filesystem that stalls can still hold the read.
     fn of(executable: &Path) -> Self {
-        let mut hash = Sha256::new();
-        let read = crate::bind::Host::stream_regular(executable, |chunk| hash.update(chunk));
         Self {
             era: records::ERA,
-            digest: read.map(|()| hash.finalize().into()),
+            digest: executable_sha256(executable).ok(),
         }
     }
 }
