@@ -326,10 +326,19 @@ fn seated((recovery, processor): (CpuSet, u32)) -> Result<Seated, String> {
 
 const PAGES: &str = "kestrike-owner: run: bytes in 2 MiB pages: ";
 
-fn unpaged(direct: Vec<u8>) -> String {
+const TAILS: &str = "kestrike-owner: run: the engine budget holds the last bytes of a record for ";
+
+fn without(direct: Vec<u8>, starts: &[&str]) -> String {
     let text = String::from_utf8(direct).expect("the lines are text");
     let lines = text.split_inclusive('\n');
-    lines.filter(|line| !line.starts_with(PAGES)).collect()
+    let kept = |line: &&str| !starts.iter().any(|start| line.starts_with(start));
+    lines.filter(kept).collect()
+}
+
+fn tails(config: &Path) -> String {
+    let loaded = kestrike::host::lab::lab_provision(config, &Host::system());
+    let slots = loaded.expect("the lab configuration loads").1.keys_max + 64 + 68;
+    format!("{TAILS}{slots} of the storage's {slots} slots\n")
 }
 
 /// One run of `line` on a thread of its own, on a host whose boot reads as `boot`.
@@ -378,7 +387,7 @@ fn ran_on(line: &[&str], boot: Option<&str>, observed: DmaObserved) -> Ran {
         };
         let status = start.run(&words(line));
         let behind = CpuSet::current().expect("the thread's affinity mask");
-        let direct = unpaged(direct);
+        let direct = without(direct, &[PAGES, TAILS]);
         Ran {
             status,
             err: format!("{direct}{}", err.text()),
@@ -690,7 +699,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
         };
         let status = start.run(&words(&line(&config, "1", "none")));
         let behind = CpuSet::current().expect("the thread's affinity mask");
-        let direct = unpaged(direct);
+        let direct = without(direct, &[PAGES, TAILS]);
         (status, format!("{direct}{}", err.text()), cpus(&behind))
     };
     let threaded = |sample, made| {
@@ -807,7 +816,10 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
         "a start that asks one byte above the budgets ends this run short: {status}: {direct}{lines}"
     );
     let paged = |text: &str| {
-        let shares = text.strip_prefix(PAGES)?.strip_suffix(" bytes\n")?;
+        let shares = text
+            .strip_prefix(&tails(&config))?
+            .strip_prefix(PAGES)?
+            .strip_suffix(" bytes\n")?;
         let (control, index) = shares.split_once(" bytes, ")?;
         let control = control.strip_prefix("0 of the control mapping's ")?;
         let index = index.strip_prefix("0 of the index mapping's ")?;
@@ -959,7 +971,7 @@ fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8,
             gate: &|_| Ok(()),
         };
         let status = start.run(&words(&line(config, "1", "none")));
-        let direct = unpaged(direct);
+        let direct = without(direct, &[PAGES]);
         (status, format!("{direct}{}", err.text()), readings.get())
     };
     std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
@@ -1212,13 +1224,10 @@ fn a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_s
     record(&state, Some(&mapping(DeviceKind::Ebs, 0x8061)));
     let planned = mapping(DeviceKind::Nvme, 0xcd01);
     let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
-    let loaded = kestrike::host::lab::lab_provision(&config, &Host::system());
-    let slots = loaded.expect("the lab configuration loads").1.keys_max + 64 + 68;
     let other = format!(
-        "kestrike-owner: run: the engine budget holds the last bytes of a record for {slots} of the \
-         storage's {slots} slots\n\
-         kestrike-owner: run: the mappings record another device entry under the owner lock than the plan \
-         was made on: 0000:00:1f.0 of kind ebs against 0000:00:1f.0 of kind nvme\n"
+        "{}kestrike-owner: run: the mappings record another device entry under the owner lock than the plan \
+         was made on: 0000:00:1f.0 of kind ebs against 0000:00:1f.0 of kind nvme\n",
+        tails(&config)
     );
     assert_eq!(
         (status, lines.as_str()),
@@ -1259,15 +1268,16 @@ fn a_run_refuses_a_mappings_record_that_other_users_can_write_at_its_plan_and_un
         let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
         assert_eq!(
             (status, lines),
-            (1, refused),
+            (1, format!("{}{refused}", tails(&config))),
             "{row}: the read under the owner lock, behind a plan made on a stub of the record's entry"
         );
         assert_eq!(snapshot([&files, &state]), before, "{row}");
         drop(OwnerLock::acquire(&state).expect("the lock is free behind a refused run"));
         mode(&record, 0o600);
         let (status, lines, _) = planned_run(&config, None, BUDGETS);
+        let behind = lines.strip_prefix(&tails(&config));
         assert!(
-            status == 1 && lines.starts_with(UNSTARTED),
+            status == 1 && behind.is_some_and(|rest| rest.starts_with(UNSTARTED)),
             "{row}: a record of mode 0600 passes both reads, to the assignment's read: {status}: {lines}"
         );
         removed([files, state]);
@@ -1407,7 +1417,7 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
         };
         let line = words(&line(&config, "1", "none"));
         let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
-        let direct = unpaged(direct);
+        let direct = without(direct, &[PAGES, TAILS]);
         (status, direct, err.text(), held.get())
     };
     let ended = {
