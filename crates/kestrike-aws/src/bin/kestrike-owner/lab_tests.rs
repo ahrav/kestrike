@@ -2114,6 +2114,9 @@ fn nominate_on(words: &[&str], identity: Option<(&str, &str)>) -> (Option<u8>, S
 /// A command line of `nominate` in another form than `nominate --config FILE`, and a FILE the loader
 /// refuses, each end at status 2 with the usage text or the refusal's line and nothing else: no table is
 /// opened and no byte of either directory changes. A first word that is not `nominate` is not the word's.
+/// The usage text holds, as this case writes them out: the form's line at its start, the premise, the
+/// limit of the fence and what starts the takeover, and the three status lines at its end. A usage that
+/// lost one of them fails here, where a comparison with the word's own text would pass.
 #[test]
 fn nominate_refuses_another_command_line_and_a_refused_configuration_at_status_2_with_nothing_opened()
  {
@@ -2123,7 +2126,17 @@ fn nominate_refuses_another_command_line_and_a_refused_configuration_at_status_2
     let table = tabled(&state);
     let before = snapshot([&files, &state]);
     let usage = format!("{}\n", crate::nominate::usage());
-    assert!(usage.contains(PREMISE) && usage.contains(LIMIT), "{usage}");
+    let statuses = "\nstatuses:\n  0  the nomination ran, and the supervisor's record shows a child that \
+                    serves\n  1  the word ended short behind a configuration it accepted\n  2  the \
+                    command line or the configuration is refused, and nothing was read or opened\n";
+    assert!(
+        usage.starts_with("usage: kestrike-owner nominate --config FILE\n"),
+        "{usage}"
+    );
+    for part in [PREMISE, LIMIT, STARTED] {
+        assert!(usage.contains(part), "the usage lacks: {part}");
+    }
+    assert!(usage.ends_with(statuses), "{usage}");
     let lines: [&[&str]; 4] = [
         &["nominate"],
         &["nominate", "--config"],

@@ -137,9 +137,7 @@ over a listing that names both instances of the pair, and then the fence's mark,
 this host's configured instance, the first stated 300 s behind the end's return and the second 300 s \
 behind the first, on this host's boot clock. A nomination so takes 600 s at the least, and no option, \
 configuration member or environment value shortens it. It takes no owner lock and reads nothing of the \
-shard's owner. In the standby's wait the mark that this command wrote starts the takeover, and a run \
-cannot tell from its records whether that wait took the witness or the mark first: what the nomination \
-did is the designation, the witness and the fence. It prints \
+shard's owner. It prints \
 `nominate volume=V incarnation=N serving_us=T witness=G.H.E`, with `witness=none` where it wrote no \
 witness, once the supervisor's record shows a child that serves, as start reads one: G, H and E are the \
 generation, the owner's host number and the attempt counter of the target the last witness named. It \
@@ -157,7 +155,11 @@ The premise of every run, which the word prints on standard error ahead of its f
 const FENCE: &str = ".
 The limit of the fence of every run, which the word prints beside the premise: ";
 
-/// The statuses, behind the limit.
+/// The words between the limit and what starts the takeover.
+const START: &str = ".
+What starts the takeover of every run, which the word prints beside them: ";
+
+/// The statuses, behind what starts the takeover.
 const STATUSES: &str = ".
 The word writes the premise, the limit and what starts the takeover to standard error in one write and \
 flushes it, and ends at status 1 with no nomination started where that stream refuses either.
@@ -166,9 +168,10 @@ statuses:
   1  the word ended short behind a configuration it accepted
   2  the command line or the configuration is refused, and nothing was read or opened";
 
-/// The usage text: the form, what the word does, the premise, the limit and the statuses.
+/// The usage text: the form, what the word does, the premise, the limit, what starts the takeover and the
+/// statuses.
 pub(crate) fn usage() -> String {
-    format!("{FORMS}{PREMISE}{FENCE}{LIMIT}{STATUSES}")
+    format!("{FORMS}{PREMISE}{FENCE}{LIMIT}{START}{STARTED}{STATUSES}")
 }
 
 /// The wait between two looks at the store's records or at the supervisor's record.
