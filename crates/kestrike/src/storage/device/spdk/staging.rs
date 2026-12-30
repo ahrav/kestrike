@@ -35,6 +35,12 @@ const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
 
 const PINS: usize = 256;
 
+#[cfg(test)]
+thread_local! {
+    /// `LOOKED` counts the read ranges that placements of new reads compared on this thread.
+    pub(super) static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `out` counts the qpair's commands that await a terminal, and `rung` is `out` as the qpair's last completion poll
 /// left it. A completion poll rings the submission doorbell, so `out > rung` means unsent commands.
 #[derive(Clone, Copy)]
@@ -263,7 +269,14 @@ impl Staging {
     }
 
     pub(crate) fn accept_read(&mut self, token: u64, (start, end): (u64, u64)) -> Option<u32> {
-        let joins = |&(began, ended): &(u64, u64)| ended == start || began == end;
+        if self.queues.len() == 1 {
+            return self.accept_on(token, 0);
+        }
+        let joins = |&(began, ended): &(u64, u64)| {
+            #[cfg(test)]
+            LOOKED.set(LOOKED.get() + 1);
+            ended == start || began == end
+        };
         let beside = (self.ranges.iter().zip(&self.placed))
             .find(|&(range, &pair)| joins(range) && self.queues[pair as usize].out < self.commands);
         let pair = beside.map_or_else(|| self.open(end - start), |(_, &pair)| pair as usize);

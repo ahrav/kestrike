@@ -11,6 +11,7 @@ use super::disk::{SCRIPTED_QPAIR, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::disk_tests::{Call, Kind, SCRIPT, Scripted, calls, count, facts, live_rings, register};
 use super::limits::{Limits, NamespaceFacts, Slice};
 use super::native::Pointers;
+use super::staging::LOOKED;
 use crate::bind::DeviceKind;
 use crate::native::{Environment, registration_tests};
 use crate::storage::volume_fixture::facts_for;
@@ -509,6 +510,44 @@ fn a_read_that_has_ended_is_no_neighbour() {
         [0, 1, 0, 0, 1],
         "the last read begins where the ended read ended: it goes by the count, 2 beside 1"
     );
+}
+
+#[test]
+fn a_driver_of_one_pair_places_a_read_with_no_look_at_the_reads_that_are_out() {
+    for (kind, pairs) in [
+        (DeviceKind::Ebs, 1),
+        (DeviceKind::Nvme, 1),
+        (DeviceKind::Ebs, 2),
+        (DeviceKind::Nvme, 2),
+    ] {
+        let row = format!("{kind} with {pairs} pairs");
+        let mut pages = vec![0u8; 8 * PAGE];
+        let address = format!("scripted:pairs-looks-{kind}-{pairs}");
+        let disk = driver(&address, limits_of(8, 6, pairs), pairs, &mut pages);
+        let mut disk = of_kind(disk, kind);
+        let before = LOOKED.get();
+        for (token, unit) in [(0, 0), (1, 1), (2, 8), (3, 16), (4, 7), (5, 24)] {
+            let taken = submit_at(&mut disk, Kind::Read, (token, unit), &mut pages);
+            assert_eq!(taken, Ok(()), "{row}: read {token}");
+        }
+        assert_eq!(
+            LOOKED.get() == before,
+            pairs == 1,
+            "{row}: a read is compared with the reads that are out only where the driver has a choice of pair"
+        );
+        assert_eq!(
+            submit_at(&mut disk, Kind::Read, (6, 32), &mut pages),
+            Err(RefusalReason::QueueFull),
+            "{row}: the depth of 6 is taken"
+        );
+        let mut picked = pick(&mut disk, 8);
+        picked.sort_unstable();
+        assert_eq!(picked, [0, 1, 2, 3, 4, 5], "{row}");
+        let mut used = placed();
+        used.sort_unstable();
+        used.dedup();
+        assert_eq!(used.len(), pairs as usize, "{row}: the reads use each pair");
+    }
 }
 
 #[test]
