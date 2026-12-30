@@ -16,9 +16,12 @@
 //!   its layout, with no client, no watermark and no lock, for a plan ahead of the lock.
 //! - [`lab_nominate`]: the nomination of a standby on a lab pair's second owner host, beside that host's
 //!   waiting owner: the reconciler's three standby writes through the reconciler's own functions, under the
-//!   standby gate its caller passes, over the store its caller built and hands in, and the witness of the
-//!   nomination as a file of the standby's state directory. It takes no owner lock and works under a
-//!   watermark log of its own, which it records empty at its start.
+//!   standby gate its caller passes, over the store its caller built and hands in, the witness of the
+//!   nomination as a file of the standby's state directory, and, once that host's owner took the witness
+//!   or the witness expired, the takeover fence of the owner the shard's record names, through the
+//!   reconciler's own functions in the zone loop's order: the end of that owner's attach entry and,
+//!   behind two listings stated from the configured listing a settle time apart, its mark. It takes no
+//!   owner lock and works under a watermark log of its own, which it records empty at its start.
 //! - [`lab_unlocked_assignment`]: the verified assignment of a state directory, read under no owner lock
 //!   through the function the lock's own read calls, so the directory's check, the private reads of the host
 //!   key and of the assignment and the tag's verification are the lock's. It is the read of a nomination,
@@ -89,6 +92,13 @@
 //! filled keys covered by a published checkpoint; a volume written under the fixture is wiped before any use
 //! outside the lab. No such run is evidence for a trusted clock on aarch64, for expiry across a restart or a
 //! takeover, or for a control plane that reports the loss of an attachment.
+//!
+//! The limit of a nomination's fence, which every record of a lab takeover states in these words: the
+//! fence's mark is a lab command's; no detach was asked of a control plane; the former owner's instance
+//! kept its attachment; the listings behind the mark were stated and not read; what stood between the
+//! former owner and the volume was its end and the device's reservation, which was the former owner's own
+//! until the next start's preempt; no run under it is evidence for the fence, for a control plane's detach,
+//! or for FENCE-EXCLUSION or FENCE-RETENTION of docs/storage-assumptions.md.
 //!
 //! The wipe holds inside the lab as well, wherever the provider changes. A lab build still compiles
 //! `SegmentV2`, which the soak's bound run reads, and no record names the provider that wrote a deadline:
