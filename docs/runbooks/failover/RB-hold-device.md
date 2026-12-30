@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 126 |
+| Revision | 127 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1294,17 +1294,14 @@ Three things follow for a person.
   of the owner's removes another start's files: the start that lifts the mark of the boot removes those of the
   earlier starts of its own state directory, behind the certificates of each recorded function and ahead of the
   mark's removal, and its line counts them. It keeps the files of a start whose own lock on its directory is
-  held, and of a build that takes none, and the line then holds `no lock shows that its start ended`. A process of
-  [several owners](#one-owner-of-several-that-share-a-drive) has a second road: its later start that finds no mark
-  tries those again ahead of its own memory, and its line says what went back and what stays. It
-  goes by a bit that its lift sets on the start's directory (mode `5700`), so the files behind a mark that a person
-  removed stay, with `no lift and no clean end proved its devices stopped` in the line. The boot of the host empties the pool. The last unmount of that file system gives the pages back as well, inside the boot, and the mark of the boot then stands with nothing held behind it.
+  held, and of a build that takes none, and the line then holds `no lock shows that its start ended`. A start that
+  finds no mark of the boot removes no file of an earlier start, for one owner and for
+  [several](#one-owner-of-several-that-share-a-drive): what a lift left stays until the host boots
+  or a later start lifts another mark. The boot of the host empties the pool. The last unmount of that file system gives the pages back as well, inside the boot, and the mark of the boot then stands with nothing held behind it.
 - **Files that stay behind a lift can leave the host too short for the next start.** The line of the lift then holds
   `files of this owner's earlier starts under <directory> stay: <error>`. Each lift of several owners ends
-  `the next start goes on where the pool has room for it`, and a start that has no room names the same
-  directory: start once more where the error is a held lock, since the process that holds it can have ended. No later
-  start of one owner tries such files again. Where
-  the files stay and the next start is short of pages, reboot the host as [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) does: that
+  `the next start goes on where the pool has room for it`. A later start tries such files again only where
+  it lifts another mark, and one of several owners that has no room names the directory in which they stand. Where the next start is short of pages, reboot the host as [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) does: that
   ends every such file. Remove none by hand. Keep the configuration's `hugepages` until a start has lifted the mark:
   a lift reads its own pool alone, and what stands under another mount stays until that reboot.
 - **Each such end costs one owner's device memory until a start lifts the mark or the host boots.** A line on a
