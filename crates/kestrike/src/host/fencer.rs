@@ -336,9 +336,6 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         self
     }
 
-    /// `waited_us()` measures elapsed microseconds from `began` to the `steps.now_us()` reading taken
-    /// after a successful connect. It returns `None` before that connect, for an undated fencer, and when
-    /// that reading fails or is below `began`.
     pub(super) fn waited_us(&self) -> Option<u64> {
         self.waited
     }
