@@ -472,20 +472,6 @@ impl Armed {
     }
 }
 
-/// `armed` reads what a command that names `named` arms beside the writes record of `dir`, for the command's
-/// `(run, cycle)`: the first member of [`armed_with`].
-///
-/// # Errors
-///
-/// As [`armed_with`].
-pub(crate) fn armed(
-    named: Option<Instant>,
-    dir: &Path,
-    scope: (&str, u64),
-) -> Result<Armed, String> {
-    armed_with(named, dir, scope).map(|(armed, _)| armed)
-}
-
 /// `armed_with` reads what a command that names `named` arms beside the writes record of `dir`, for the command's
 /// `(run, cycle)`, and beside [`Armed::Later`] whether the hold that the record's arming line states waits for a
 /// publication, as a crash's point does: `None` where no arming line stands behind the header, and beside every

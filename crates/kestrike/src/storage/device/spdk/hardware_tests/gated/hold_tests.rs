@@ -3949,7 +3949,7 @@ fn a_trip_record_of_no_device_range_or_of_another_shape_than_its_state_s_is_none
         drop(Writes::begin(scratch.path(), &trip.of).unwrap());
         std::fs::write(scratch.path().join(TRIP), &line).unwrap();
         let (instant, tenure) = (Some(trip.of.instant), (trip.of.run.as_str(), trip.of.cycle));
-        let armed = super::hold::armed(instant, scratch.path(), tenure);
+        let armed = super::hold::armed_with(instant, scratch.path(), tenure);
         assert!(armed.is_err(), "{what}: {armed:?}");
     }
     // The control of the admission's rows: the hold's own record beside its tenure's writes record.
@@ -3957,7 +3957,8 @@ fn a_trip_record_of_no_device_range_or_of_another_shape_than_its_state_s_is_none
     drop(Writes::begin(scratch.path(), &whole.of).unwrap());
     std::fs::write(scratch.path().join(TRIP), whole.line()).unwrap();
     let tenure = (whole.of.run.as_str(), whole.of.cycle);
-    let later = super::hold::armed(Some(whole.of.instant), scratch.path(), tenure);
+    let later = super::hold::armed_with(Some(whole.of.instant), scratch.path(), tenure)
+        .map(|(armed, _)| armed);
     let first = super::hold::Armed::Later(whole.of.instant, whole.of.ordinal);
     assert_eq!(later, Ok(first));
 }

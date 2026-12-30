@@ -523,7 +523,9 @@ impl Drop for Ended<'_> {
 /// first read at or behind the end of the call that is outstanding. There `watched` takes the lock ahead of its
 /// read of the record and holds it through `word.set(Word::Taken)`: it checks each record against the `limit` in
 /// effect when it reads the record, and that end governs whether `watched` can take the record, even if the
-/// call's acknowledgment follows the read. A turn that finds no record frees the lock ahead of its sleep.
+/// call's acknowledgment follows the read. A turn that finds no record frees the lock ahead of its sleep. The
+/// fill's last wait takes the lock behind a turn that is in flight, so its limit counts from that turn's end, and
+/// a record that the turn read finds no limit and is relayed.
 ///
 /// Behind a record inside the limit and ahead of its take of the word it asks `ended` once, and relays no record
 /// beside an owner whose connection reads as ended: the line then says that the owner had not ended at that look,
@@ -1138,9 +1140,11 @@ fn plain(state: Option<State>, exercise: &Exercise, admitted: &Opening) -> Resul
 /// `FILLED` line that it could not write. That call need not be the held act's: a suffix state can hold behind
 /// the act's acknowledgment. While a
 /// call is outstanding it takes a hold only where it reads the confirmed record inside the end of that call, and
-/// behind a pattern it sent whole only inside one limit more. A record that it first reads at or behind that end
-/// gives no `INSTANT`, and the fill exits 1, whether the call then ends at its limit or is acknowledged behind the
-/// read. It exits 1 as well behind a whole pattern with no hold inside one limit more, whose
+/// behind a pattern it sent whole only inside one limit more. A record that it first reads at or behind a call's
+/// end gives no `INSTANT`, and the fill exits 1, whether the call then ends at its limit or is acknowledged behind
+/// the read. The one limit more behind a whole pattern counts from the last wait's take of the limit's lock, which
+/// stands behind a turn of the watcher that is in flight: a hold that such a turn reads gives its line. The fill
+/// exits 1 as well behind a whole pattern with no hold inside that limit, whose
 /// `FILLED` line it printed, and where the trip record is another start's or state's. It exits 2 where the
 /// standing fill does, and ahead of its connection for records that leave open what the last start armed. Where
 /// the second look of the connection it hands back finds such records, or the arming, that fill exits 1.
