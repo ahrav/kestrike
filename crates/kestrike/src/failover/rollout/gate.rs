@@ -971,6 +971,8 @@ pub struct HostFact<'a> {
 /// `capped` holds when the survey's row reads `ShardState::Protected` and carries a bound in `closed`.
 /// `completable` indicates whether the shard's record fits its active volume: the volume's layout holds the
 /// checkpoint the record names, and the record's page cap holds an empty coverage page.
+/// `fencing` holds when the owner's attach of the active volume has ended or the standby's report nominates the owner
+/// for the takeover fence.
 #[derive(Debug, Clone, Copy)]
 pub struct ShardFact<'a> {
     pub shard: Shard,
@@ -980,6 +982,7 @@ pub struct ShardFact<'a> {
     pub enrolled: bool,
     pub capped: bool,
     pub completable: Option<bool>,
+    pub fencing: bool,
 }
 
 /// The survey's zone-wide hold and halt inputs.
@@ -5788,10 +5791,12 @@ impl Gate {
         }
         let report = observation.report(host).ok_or(Reason::Stale)?;
         let own = fact.placement;
-        let record = observation
-            .shard(action.shard.0)
-            .and_then(|fact| fact.record);
+        let acted = observation.shard(action.shard.0);
+        let record = acted.and_then(|fact| fact.record);
         let entry = record.and_then(|record| owner_entry(report, record));
+        if acted.is_some_and(|fact| fact.fencing) {
+            return Err(Reason::OwnerNotServing);
+        }
         if !entry.is_some_and(usable) {
             return Err(Reason::OwnerNotServing);
         }

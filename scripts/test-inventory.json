@@ -598,6 +598,8 @@
             "failover::rollout::tests::wide::a_transfer_is_verified_only_beside_a_standby_whose_build_writes_the_record_s_stored_format",
             "host::agent::tests::a_status_whose_account_holds_an_unknown_count_seals_the_count_as_unknown",
             "failover::rollout::tests::debt::the_debt_of_a_displaced_transfer_halts_takeover_once_for_the_owner_change_it_stands_for",
+            "failover::zone_loop::tests::deploy::a_handoff_of_an_owner_that_its_standby_nominates_is_refused_owner_not_serving",
+            "failover::zone_loop::tests::deploy::an_admitted_action_sends_no_request_once_its_owner_s_standby_nominates_the_owner",
             "failover::zone_loop::tests::deploy::an_ended_exit_stops_the_resend_at_the_admitted_tenure_alone",
             "host::agent::tests::the_exit_of_an_ended_process_seals_in_each_entry_of_its_successor_and_in_none_of_its_own",
             "host::agent::tests::a_successor_that_never_publishes_leaves_no_entry_and_the_role_reads_with_no_producer",

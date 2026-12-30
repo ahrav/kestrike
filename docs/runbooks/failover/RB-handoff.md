@@ -1199,7 +1199,8 @@
   returns the shard to the former owner while that standby stays named, and the step rolls forward on the
   target's service. The gate refuses a handoff beside an unreleased action
   on the same host, target or shard, and one whose present owner's entry does not read serving with nothing
-  withheld and no refusal (`owner-not-serving`; `beside` and `usable` in `failover/rollout/gate.rs`). A second
+  withheld and no refusal, or whose standby is taking the shard over (`owner-not-serving`; `beside`, `usable` and
+  `ShardFact::fencing` in `failover/rollout/gate.rs`). A second
   handoff that the loop counts within 3,600 s of the first, with no served tenure of the target read between
   the two, is the shard's second counted change: the loop then names no standby for the shard's standby need
   and its row reads `MoveBound`, until a survey reads a served tenure or 3,600 s pass behind that handoff,
