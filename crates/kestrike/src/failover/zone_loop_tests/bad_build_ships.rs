@@ -26,6 +26,7 @@ enum Regain {
     Reopen,
     Record,
     Log,
+    Unreleased,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,6 +187,8 @@ fn sick_rows(day: &Day, number: u64) -> usize {
 
 fn lose_gate(day: &mut Day, how: Regain, log: &[Action], cap: u32) -> String {
     let handed = day.cell.zone.handover();
+    let unreleased = day.cell.zone.unreleased().unwrap_or_default();
+    let flying = unreleased.len();
     let held = handed.is_some();
     let bounds = Bounds::new(cap, 1, WINDOW_US, PROGRESS_US, 300 * S, 30 * S, 0, LIFE_US);
     let deadline = NonZeroU32::new(20_000_000).unwrap();
@@ -197,7 +200,7 @@ fn lose_gate(day: &mut Day, how: Regain, log: &[Action], cap: u32) -> String {
         let opened = (day.cell.zone).open_deploy(&gate, bounds.unwrap(), deadline, later, read);
         let rebuilt = (day.cell.zone).rebuild_deploy(log.to_vec(), Vec::new(), handed, now_us);
         return format!(
-            "reopened={opened:?} record_held={held} log_rows={} rebuilt={rebuilt:?}",
+            "reopened={opened:?} record_held={held} log_rows={} unreleased_at_loss={flying} rebuilt={rebuilt:?}",
             log.len()
         );
     }
@@ -207,10 +210,11 @@ fn lose_gate(day: &mut Day, how: Regain, log: &[Action], cap: u32) -> String {
     let opened = (day.cell.zone).open_deploy(&gate, bounds.unwrap(), deadline, later, unread);
     let rebuilt = match how {
         Regain::Log => (day.cell.zone).rebuild_deploy(log.to_vec(), Vec::new(), None, now_us),
+        Regain::Unreleased => (day.cell.zone).rebuild_deploy(unreleased, Vec::new(), None, now_us),
         _ => (day.cell.zone).rebuild_deploy(log.to_vec(), Vec::new(), handed, now_us),
     };
     format!(
-        "opened={opened:?} record_held={held} log_rows={} rebuilt={rebuilt:?}",
+        "opened={opened:?} record_held={held} log_rows={} unreleased_at_loss={flying} rebuilt={rebuilt:?}",
         log.len()
     )
 }
@@ -1809,6 +1813,44 @@ fn ships_f2_on_the_six_plays_the_controls_and_the_price() {
                     ..spec(case, play_b)
                 };
                 told(&format!("PF2-control-{}", case.name), row, None);
+            }
+        }
+    }
+}
+
+#[test]
+fn ships_f2_on_the_day_of_700_s_past_the_authorization_s_end() {
+    let (name, late, cap) = TWO_COLORS[2];
+    for play_b in [false, true] {
+        let row = Spec {
+            f: true,
+            f2: true,
+            person: Person::Ten,
+            ticks: 1_700,
+            ..spec(either(late, cap), play_b)
+        };
+        told(&format!("PF2L-{name}"), row, None);
+    }
+}
+
+#[test]
+fn ships_p3_a_log_of_the_unreleased_restarts_alone() {
+    let whens = [
+        When::Admitted,
+        When::Released(1),
+        When::Released(2),
+        When::Released(3),
+    ];
+    for (name, case) in [days()[0], days()[2]] {
+        for play_b in [false, true] {
+            for nth in [1, 3] {
+                for when in whens {
+                    let row = Spec {
+                        lose: Some((nth, when, Regain::Unreleased)),
+                        ..spec(case, play_b)
+                    };
+                    told(&format!("P3U-{name}"), row, None);
+                }
             }
         }
     }
