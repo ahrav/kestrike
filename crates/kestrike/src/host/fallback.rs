@@ -7,7 +7,7 @@ use super::gate::HostGate;
 use super::serve::{Custody, Unbrought, named_read, take_named};
 use crate::bind::DropRecord;
 use crate::failover::records::{Label, LabelState, NamedCheckpoint, Reach, ShardRecord};
-use crate::failover::report::RecoveryStatus;
+use crate::failover::report::{FellBack, RecoveryStatus};
 use crate::failover::retire::Stale;
 use crate::failover::serving::State;
 use crate::net::{Datagrams, Owner};
@@ -294,7 +294,7 @@ pub(crate) fn fall_back_owner<'a, P, D, T, S, L>(
     exit: &Exit,
     decided: Option<Decided>,
     refused: Option<NamedCheckpoint>,
-    (client, recovery, _keep_drop): (&mut Client<S, L>, &mut RecoveryStatus, KeepDrop<'_>),
+    (client, recovery, keep_drop): (&mut Client<S, L>, &mut RecoveryStatus, KeepDrop<'_>),
 ) -> Fallback
 where
     P: Platform,
@@ -340,9 +340,27 @@ where
         Some(Verdict::Drop) => {
             // The caller's checkpoint and none read from `read`: the drop's writer refuses, ahead of its write,
             // a read that names another one, and a load that was given none refused none.
-            let dropped = refused
-                .ok_or(StoreError::Stale(Stale::Target))
-                .and_then(|refused| client.drop_checkpoint(read, owner.tenure(), refused));
+            let Some(refused) = refused else {
+                return Fallback::Refused(StoreError::Stale(Stale::Target));
+            };
+            // A verdict of drop stands behind a refusal and a cause the fallback drops behind; a planted
+            // verdict alone (`Plant::ReadsVariant`) stands beside neither, and keeps nothing.
+            let refusal = owner.refused_load().and_then(|load| load.refusal);
+            let cause = owner.recovery_report().warm.cause;
+            let fell_back = (refusal.zip(cause))
+                .filter(|(_, cause)| cause.droppable())
+                .map(|(refusal, cause)| FellBack { refusal, cause });
+            // The record is kept ahead of the clear, so a clear whose answer is lost or whose attempt unwinds
+            // is one the next owner process reports. Where the record is not kept no clear is sent: it would
+            // lose its reason, and an earlier record could stand in for it.
+            let record = fell_back.map(|fell_back| DropRecord {
+                fell_back,
+                tenure: target,
+            });
+            if record.is_some_and(|record| keep_drop(&record).is_err()) {
+                return Fallback::Held(Held::Record);
+            }
+            let dropped = client.drop_checkpoint(read, owner.tenure(), refused);
             // `StoreError::Log` follows the store's acknowledged commit of the clear: the client's log write failed.
             if matches!(dropped, Ok(_) | Err(StoreError::Log)) {
                 let refusal = owner.refused_load().and_then(|load| load.refusal);
