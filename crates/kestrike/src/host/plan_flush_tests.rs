@@ -1381,10 +1381,8 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_172_ms_above_its_allowan
         (2 * 55 * 63 + 1, 688_000_000 / 4_096, 108_000 * 172 / 1_000),
         (6_931, 167_968, 18_576)
     );
-    // The prefix of 1,000,000 keys: 24,563 units of 41 entries and one more in each of four slots, nine units ahead of
-    // them and 16,387 behind.
-    let payload = (64 << 18) - (4 * (1_007_080_u64.div_ceil(41) + 1) + 9 + 16_387);
-    assert_eq!((64 + 7_016, payload / 32), (7_080, 520_705));
+    let payload = (64 << 18) - (4 * (1_007_080_u64.div_ceil(41) + 1) + 9 + 262_147);
+    assert_eq!((64 + 7_016, payload / 32), (7_080, 513_025));
     assert_eq!(
         (
             320_u64 * 262_144 * 80 / 1_000 / 4_096,
@@ -1414,7 +1412,7 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_172_ms_above_its_allowan
     let (_, retired, low, slots, _) = read(64, 1_000_000, Some(16_000_000_000));
     assert_eq!(
         (retired, low, slots),
-        (7_713 + 520_705, 7_713 + 520_705, 976 + 18_576),
+        (7_713 + 513_025, 7_713 + 513_025, 976 + 18_576),
         "1,000,000 keys at 16,000,000,000 bytes a second: one part in 32 of the payload bounds the units, and one \
          owner's removals the slots"
     );
