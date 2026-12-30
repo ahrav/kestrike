@@ -14,11 +14,12 @@
 //! # Transfer
 //!
 //! The transfer is an operation of the serving attempt, on a thread of its own: the lane's job over a client whose
-//! requests cross the attempt's proxy. The model's `planDrain` leaves the attempt serving. There the replay writes
-//! into the stored records what the job reads and the model has no part for: a checkpoint of the attempt's tenure, no
-//! spare, and one value of the stated limits for the owner and its standby. `transferStart` withdraws the attempt for
-//! `Cause::Planned` and starts the job, whose one read is answered and whose shard write is the model's request. The
-//! job must end at that write's reply, and its completion is the phase behind `transferReply` or `transferTimeout`.
+//! requests cross the attempt's proxy. The model's `planDrain` leaves the attempt serving. There the replay supplies a
+//! checkpoint, clears the fixture's spare to match the model root, and states the standby's limits in the volume
+//! record. The job compares those with the limits supplied by the outgoing storage. `transferStart` withdraws the
+//! attempt for `Cause::Planned` and starts the job, whose one read is answered and whose shard write is the model's
+//! request. The job must end at that write's reply, and its completion is the phase behind `transferReply` or
+//! `transferTimeout`.
 //!
 //! # Device
 //!
@@ -29,7 +30,8 @@
 //!
 //! # Comparison
 //!
-//! After every step the stored shard record's owner, `E` and standby equal the model's, the store's decisions so far
+//! After every step the stored shard record's owner and `E` equal the model's, and so does its standby on traces from
+//! `reclaimInit`, the store's decisions so far
 //! are the model's `decided`, each attempt stands at the
 //! request or device call its phase names or ended with the result its phase names, the device events of each
 //! attempt are the ones the steps so far name, the attempts whose fencer connected are the model's `deviceActs`,
@@ -360,6 +362,18 @@ fn entry_host(st: &Value, i: u64) -> Result<usize, String> {
     let entry = at(&var(st, "rc")["attaches"], i, "rc.attaches")?;
     let entry = entry.ok_or(format!("the model holds no attach entry {i}"))?;
     host_of(entry["host"].as_str().ok_or("an attach entry's host")?)
+}
+
+/// The host that the model's pending transfer of process `id` names as its recipient.
+fn recipient(st: &Value, id: u64) -> Result<usize, String> {
+    let pending = members(var(st, "pending"), "pending")?;
+    let own =
+        |request: &&Value| request["id"].as_u64() == Some(id) && request["kind"] == "transfer";
+    let request = pending.iter().find(own);
+    let request = request.ok_or(format!(
+        "the model holds no pending transfer of process {id}"
+    ))?;
+    host_of(request["to"].as_str().ok_or("a pending transfer's to")?)
 }
 
 /// The model's shard record: its owner, `E` and standby.
@@ -866,6 +880,10 @@ struct Attempt {
     /// What the sequence returned and its fencer's release, or what the transfer's job returned and `no release`.
     ended: Option<(String, &'static str)>,
     authority: Option<(ServingAuthority, Token)>,
+    /// The turn of the step at which the attempt's sequence returned its boundary value.
+    bounded: Option<u64>,
+    /// The attempt took the model's `planDrain` and has not been withdrawn.
+    drains: bool,
 }
 
 impl Attempt {
@@ -885,6 +903,8 @@ impl Attempt {
             reread: false,
             ended: None,
             authority: None,
+            bounded: None,
+            drains: false,
         }
     }
 
@@ -1114,10 +1134,8 @@ impl Replay {
             Fb::Activated(value) => ServingAuthority::activated(bounds, clock, *value).0,
         };
         let serving = self.serve(authority, None, own)?;
-        self.attempts
-            .get_mut(&id)
-            .ok_or("no such attempt")?
-            .authority = Some(serving);
+        let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+        (attempt.authority, attempt.bounded) = (Some(serving), Some(self.turn.get()));
         Ok(())
     }
 
@@ -1270,7 +1288,7 @@ impl Replay {
             }
             "transferStart" => {
                 self.observe(id, after)?;
-                self.hand_over(id)
+                self.hand_over(id, recipient(after, id)?)
             }
             "settle" => {
                 let next = procs(after)?.keys().max().copied();
@@ -1389,6 +1407,7 @@ impl Replay {
             other => return Err(format!("the replay maps no cause to {other}")),
         };
         let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+        attempt.drains = false;
         let (authority, _) = attempt.authority.as_mut().ok_or("no boundary value")?;
         if self.driver != Driver::KeepsServing {
             deliver(authority, Event::Withdraw(cause));
@@ -1397,10 +1416,11 @@ impl Replay {
     }
 
     /// Attempt `id` drains and goes on serving. The stored records take what the transfer's job reads: a checkpoint
-    /// of the attempt's session and no spare in the shard record, and one value of the limits, with the start
-    /// admitted, for the owner's pair and its standby's.
+    /// of the attempt's session and no spare in the shard record, and the outgoing storage's limits, with the start
+    /// admitted, for the standby's pair.
     fn drain(&mut self, id: u64) -> Result<(), String> {
-        let attempt = self.attempts.get(&id).ok_or("no such attempt")?;
+        let attempt = self.attempts.get_mut(&id).ok_or("no such attempt")?;
+        attempt.drains = true;
         let (authority, _) = attempt.authority.as_ref().ok_or("no boundary value")?;
         let checkpoint = Some(NamedCheckpoint {
             slot: 1,
@@ -1419,11 +1439,10 @@ impl Replay {
             admitted: true,
             ..own
         });
-        let record = self.stored()?;
-        let named = [Some(record.owner), record.standby];
+        let standby = self.stored()?.standby;
         takeover_tests::rewrite_volume(&self.store, |volume| {
             let pairs = volume.pairs.iter_mut();
-            for pair in pairs.filter(|pair| named.contains(&Some(pair.host))) {
+            for pair in pairs.filter(|pair| standby == Some(pair.host)) {
                 pair.limits = limits;
             }
         });
@@ -1431,8 +1450,9 @@ impl Replay {
     }
 
     /// Starts attempt `id`'s transfer to the standby the stored record names, answers the job's read of the active
-    /// volume's record, its one request ahead of the shard write, and takes that write as the model's request.
-    fn hand_over(&mut self, id: u64) -> Result<(), String> {
+    /// volume's record, its one request ahead of the shard write, and takes that write as the model's request. The
+    /// record that the write proposes names `to`, the recipient of the model's pending transfer, as its owner.
+    fn hand_over(&mut self, id: u64, to: usize) -> Result<(), String> {
         let read = client(&self.store)
             .read::<ShardRecord>(Key::Shard(shard()))
             .map_err(|error| format!("the transfer's shard read: {error:?}"))?;
@@ -1447,7 +1467,22 @@ impl Replay {
         op.read_of(&volume)?;
         op.answer(Reply::Read(self.store.clone().read(&volume)))?;
         attempt.op = Some(op);
-        self.submit(id)
+        self.submit(id)?;
+        let write = self.attempts.get(&id).and_then(|a| a.write.as_ref());
+        let Some((_, Write::Exact { value, .. })) = write else {
+            return Err("the transfer's job issues no conditional shard write".into());
+        };
+        let proposed = ShardRecord::decode(value)
+            .map_err(|error| format!("the transfer's proposed record: {error:?}"))?;
+        if proposed.owner != host(to) {
+            let owner = (0..3).find(|h| host(*h) == proposed.owner);
+            let owner = owner.map_or(format!("{:?}", proposed.owner), |h| format!("h{}", h + 1));
+            return Err(format!(
+                "the job's write hands the shard to {owner}, the model's pending transfer to h{}",
+                to + 1
+            ));
+        }
+        Ok(())
     }
 
     /// `fence` replays the model's `fenceEnd` and `fenceMark` of host `h`, the record-named owner or another host
@@ -1511,18 +1546,23 @@ impl Replay {
     }
 
     /// Where the model's phase puts an attempt: the stands it admits. A shard write is the transfer's in the phase
-    /// `transferring` alone, and a sequence's in each other phase that waits at one.
+    /// `transferring` alone, and a sequence's in each other phase that waits at one. An attempt is `draining` from its
+    /// `planDrain` to its withdrawal and in no other phase there.
     fn phase(q: &Proc, fb: bool, attempt: &Attempt) -> Result<&'static [&'static str], String> {
         let transfers = attempt.transfers();
         let runs = attempt.op.is_some() && !transfers;
         Ok(match (attempt.kind, q.phase.as_str()) {
+            (_, phase) if attempt.drains && phase != "draining" => {
+                return Err(format!("the attempt drains, the model has it {phase}"));
+            }
             (_, "reread") | (Kind::Takeover, "reported") => &["lineage"],
             (_, "sent" | "reported" | "reportedHolder") if runs => &["write"],
             (_, "transferring") if transfers => &["write"],
             (_, "ended") => &["stopped"],
             (_, "active") if fb && runs => &["write"],
             (_, "active") if fb => &["fb", "serving"],
-            (_, "withdrawn" | "draining") => &["fb", "serving"],
+            (_, "withdrawn") => &["fb", "serving"],
+            (_, "draining") if attempt.drains => &["fb", "serving"],
             (Kind::Fresh, "active") | (Kind::Takeover, "bumped") | (_, "records") => &["start"],
             (_, "ready" | "preempted") => &["report"],
             (Kind::Restart, "bumped") if attempt.arm && q.registered => &["read"],
@@ -1584,6 +1624,19 @@ impl Replay {
                 return Err(format!(
                     "attempt {id} stands at {stands}, the model's {phase} at {admitted:?}"
                 ));
+            }
+            // A restart's and a takeover's `fb` row holds the turn at which the sequence returned its boundary value,
+            // and no row ahead of it. A first acquisition is left out: `Fresh::run` returns its boundary value at the
+            // first `freshWrite`, one step behind the model's `freshReport`.
+            let (model, now) = (reached.and_then(Value::as_u64), self.turn.get());
+            if attempt.kind != Kind::Fresh && model != attempt.bounded {
+                let takeover = attempt.kind == Kind::Takeover;
+                let kind = if takeover { "takeover" } else { "restart" };
+                let own = match attempt.bounded {
+                    Some(at) => format!("took its fencing boundary at turn {at}"),
+                    None => format!("has no fencing boundary at turn {now}"),
+                };
+                return Err(format!("{kind} {id} {own}, fb holds {model:?}"));
             }
             if let (Some(op), "read") = (&attempt.op, stands.as_str()) {
                 let (volume, phase) = (Key::Volume(stored.active), &q.phase);
@@ -1647,6 +1700,16 @@ impl Replay {
                     ));
                 }
             }
+        }
+        let event = var(st, "ev");
+        let commanded = event["id"].as_u64().filter(|_| event["act"] == "command");
+        let phase = commanded
+            .and_then(|id| procs.get(&id))
+            .map(|q| q.phase.as_str());
+        if let (Some(id), Some(phase)) = (commanded, phase.filter(|phase| *phase != "active")) {
+            return Err(format!(
+                "the model commands attempt {id}, which it has {phase}"
+            ));
         }
         let decided = rows(var(st, "decided"), "decided")?;
         let model = decided.iter().map(|(id, commits)| (id, commits.as_bool()));
@@ -1944,7 +2007,7 @@ fn negative_control_a_trace_with_a_step_dropped_fails_the_tenure_replay() {
 #[test]
 fn negative_control_an_altered_tenure_trace_fails_at_the_altered_state() {
     type Edit = fn(&mut Value);
-    let cases: [(&str, Edit, &str); 27] = [
+    let cases: [(&str, Edit, &str); 28] = [
         (
             "the fence's end",
             |t| row(&mut state(t, 1, "rc")["attaches"], 1)["state"] = "live".into(),
@@ -2014,6 +2077,11 @@ fn negative_control_an_altered_tenure_trace_fails_at_the_altered_state() {
             "a phase at an admission",
             |t| row(state(t, 11, "procs"), 2)["phase"] = "withdrawn".into(),
             "command at 11: attempt 2 is admitted, the model has it withdrawn, fb true",
+        ),
+        (
+            "a drain where the trace has none",
+            |t| row(state(t, 14, "procs"), 2)["phase"] = "draining".into(),
+            "command at 14: the replay maps no stand to Takeover draining",
         ),
         (
             "the table a Report shows",
@@ -2120,7 +2188,10 @@ fn negative_control_an_altered_tenure_trace_fails_at_the_altered_state() {
 /// outcome, and with the reply dropped the next step finds the job at its write. The record's owner at the commit, the
 /// decision at its step and one step later, the phase and the withdrawal's cause at the transfer's start, the phase of
 /// the acknowledged transfer, and a row of `fb` cut to its key or written twice, each altered alone, fail at the
-/// altered state.
+/// altered state. So do a row of `fb` one step ahead of the restart's boundary value or with another turn at that
+/// step, the pending transfer's recipient, a command of the draining attempt, and the phase `active` at the drain.
+/// The last seven rows alter the model's outcome alone at the step that decides each handoff trace: the restart's
+/// result, the store's decision on the refused and on the late transfer, and the admission of a command.
 #[test]
 fn negative_control_a_handoff_trace_with_a_step_dropped_or_altered_fails_the_tenure_replay() {
     let name = "handoff_target_reaches_fb";
@@ -2189,6 +2260,95 @@ fn negative_control_a_handoff_trace_with_a_step_dropped_or_altered_fails_the_ten
     for (edit, expected) in cases {
         let error = altered(name, edit).unwrap_err();
         assert!(error.starts_with(expected), "{error}");
+    }
+    fn phase(t: &mut Value, index: usize, phase: &str) {
+        row(state(t, index, "procs"), 2)["phase"] = phase.into();
+    }
+    let others: [(&str, Edit, &str); 12] = [
+        (
+            name,
+            |t| {
+                let rows = state(t, 13, "fb")["#map"].as_array_mut().unwrap();
+                rows.push(vec![number(2), number(13)].into());
+            },
+            "restartLineagePreempt at 13: restart 2 has no fencing boundary at turn 13",
+        ),
+        (
+            name,
+            |t| *row(state(t, 14, "fb"), 2) = number(12),
+            "restartReport2 at 14: restart 2 took its fencing boundary at turn 14, fb holds Some(12)",
+        ),
+        (
+            "handoff_refused_then_restart",
+            |t| state(t, 2, "pending")["#set"][0]["to"] = "h3".into(),
+            "transferStart at 2: the job's write hands the shard to h2, the model's pending transfer to h3",
+        ),
+        (
+            name,
+            |t| {
+                let states = t["states"].as_array_mut().unwrap();
+                let mut commanded = states[1].clone();
+                commanded["coreCase::tenure::ev"]["act"] = "command".into();
+                states.insert(2, commanded);
+                let meta = &mut t["#meta"]["tenure"];
+                let recipe = meta["recipe"].as_array_mut().unwrap();
+                recipe.insert(1, "command(1)".into());
+                meta["steps"] = (meta["steps"].as_u64().unwrap() + 1).into();
+            },
+            "command at 2: the model commands attempt 1, which it has draining",
+        ),
+        (
+            name,
+            |t| row(state(t, 1, "procs"), 1)["phase"] = "active".into(),
+            "planDrain at 1: the attempt drains, the model has it active",
+        ),
+        (
+            name,
+            |t| phase(t, 14, "refused"),
+            "restartReport2 at 14: attempt 2 stands at fb, the model's refused at [\"refused\"]",
+        ),
+        (
+            "handoff_target_commands",
+            |t| phase(t, 15, "refused"),
+            "command at 15: attempt 2 stands at fb, the model's refused at [\"refused\"]",
+        ),
+        (
+            "handoff_unknown_then_restart",
+            |t| *row(state(t, 9, "decided"), 1) = true.into(),
+            "decide at 9: the store's write commits false, the model commits true",
+        ),
+        (
+            "handoff_refused_then_restart",
+            |t| *row(state(t, 4, "decided"), 1) = true.into(),
+            "decide at 4: the store's write commits false, the model commits true",
+        ),
+        (
+            "handoff_refused_restart_commands",
+            |t| phase(t, 14, "refused"),
+            "command at 14: attempt 2 stands at fb, the model's refused at [\"refused\"]",
+        ),
+        (
+            "handoff_target_reread_refused",
+            |t| {
+                phase(t, 14, "active");
+                let rows = state(t, 14, "fb")["#map"].as_array_mut().unwrap();
+                rows.push(vec![number(2), number(14)].into());
+            },
+            "restartReread at 14: attempt 2 stands at refused, the model's active at [",
+        ),
+        (
+            "handoff_target_report2_refused",
+            |t| {
+                phase(t, 16, "active");
+                let rows = state(t, 16, "fb")["#map"].as_array_mut().unwrap();
+                rows.push(vec![number(2), number(16)].into());
+            },
+            "restartReport2 at 16: attempt 2 stands at refused, the model's active at [",
+        ),
+    ];
+    for (trace, edit, expected) in others {
+        let error = altered(trace, edit).unwrap_err();
+        assert!(error.starts_with(expected), "{trace}: {error}");
     }
 }
 
