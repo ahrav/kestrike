@@ -415,9 +415,7 @@ impl Patch {
     /// The fate of the checkpoint entry of identity `entry` and extents `extents`: `Excluded` when a record excluded
     /// the identity, else `Superseded` when the entry shares a key, a slot or a payload unit with a suffix entry, else
     /// `Kept`: the fate ONE-OWNER gives a checkpoint entry that shares no key, slot or unit with another checkpoint
-    /// entry. A caller passes a run of entries with one `seek`, which makes the slot searches of entries in
-    /// ascending slot order one forward walk; the fate is the same under any `seek` that only this patch's searches
-    /// have moved.
+    /// entry. The fate is the same under any `seek` that only this patch's searches have moved.
     pub fn fate(&self, seek: &mut Seek, entry: &Identity, extents: &[u64]) -> Fate {
         let meets = |&bits: &u64| {
             let (start, end) = span(bits);

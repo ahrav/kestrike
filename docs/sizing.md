@@ -152,7 +152,7 @@ For an `ebs` owner whose file states its volume's two rates, give both:
 holds the delta region that the owner's start gives a new volume
 ([The delta region of a volume](#the-delta-region-of-a-volume)), and the lines
 `budgets`, `rest` and `journal` follow the rates. On 64 GiB, 600,000 keys of
-1,024 bytes take 16,387 delta blocks with no rate stated and 65,539 at
+1,024 bytes take 16,387 delta blocks with no rate stated and 262,147 at
 256,000 operations and 4,000,000,000 bytes a second. The command refuses one
 rate without the other and exits 2.
 
@@ -377,7 +377,7 @@ lifts the largest object.
 On local NVMe drives those two ways buy two zones of different size:
 200,000,000 objects of 1,000 bytes take 111 owners of 1,831,821 keys on 111
 drives, with 555 CPUs and 349 GB of memory for their starts, or 21 owners of
-10,004,096 keys on 21 drives, with 105 CPUs and 177 GB. The first owner lays
+10,004,096 keys on 21 drives, with 105 CPUs and 229 GB. The first owner lays
 out a volume of 16 GiB, and the second one of 64 GiB under an `engine_bytes`
 of 1,557,237,088. No device has run an owner of 10,004,096 keys. On a
 simulated drive one filled, served 20,000 gets a second and published 1,000
@@ -542,9 +542,9 @@ The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB, under an `engine_bytes` of
 4,294,967,296 and with 64,000 operations and 4,000,000,000 bytes a second
-stated, the engine charge is 3,110,333,792 bytes, the start's allowance about
-8,706 MB, the capture's headroom 3,881,394,861 bytes and the sum about
-16,882 MB. With no rate stated the allowance is about 8,608 MB and the sum
+stated, the engine charge is 3,110,305,120 bytes, the start's allowance about
+11,266 MB, the capture's headroom 3,881,394,861 bytes and the sum about
+19,443 MB. With no rate stated the allowance is about 8,608 MB and the sum
 about 16,785 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
@@ -1647,7 +1647,7 @@ tree take for each owner of one `nvme` drive:
 | Processors, one kept for the host | 11 | 21 | 41 |
 | Pages of 2 MiB for the arenas | 82 | 164 | 328 |
 | Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap | 85 | 168 | 333 |
-| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 6,113,337,034 | 12,406,834,044 | 24,993,823,464 |
+| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 6,113,337,034 | 16,030,572,108 | 33,796,588,608 |
 
 - **Interfaces and addresses.** Each owner takes one interface with one
   address, bound in a directory of its own
@@ -1710,15 +1710,15 @@ neither memory nor network traffic, and no run on such a host stands behind
 it.
 
 With no `engine_bytes` stated 2, 4 and 8 owners of a drive of 5,625 GB hold at
-most 1,062,518, 1,449,710 and 1,643,306 keys each, and that many objects of
+most 1,062,518, 1,449,930 and 1,643,512 keys each, and that many objects of
 1,000 bytes fill under 1 in 100 of the drive. So state the key for the share
 of the drive that small objects are to fill. Each owner more adds its fixed
 bytes, so the same share asks more memory in all of 8 owners than of 2:
 
 | Objects of 1,000 bytes on | `keys_max` of each of 8 | `engine_bytes` of each, at least | Three budgets of each | Of all 8 | Of 2 owners in all |
 | --- | --- | --- | --- | --- | --- |
-| 10 in 100 | 17,144,217 | 2,768,166,240 | 13,731,176,187 | 109,849,409,496 | 102,853,639,478 |
-| 50 in 100 | 85,721,088 | 13,168,557,408 | 62,974,142,562 | 503,793,140,496 | 497,233,500,064 |
+| 10 in 100 | 17,144,217 | 2,768,137,568 | 16,291,724,699 | 130,333,797,592 | 107,974,736,502 |
+| 50 in 100 | 85,721,088 | 13,168,528,736 | 65,534,691,074 | 524,277,528,592 | 502,354,597,088 |
 
 A file for the 8 owners states `owners` as 8, `volume_bytes` as 702,227,152,896,
 `object_bytes` as 1,000, the row's `keys_max`, which is one key for each 4,096
@@ -1924,15 +1924,15 @@ alternate key by key between the two kept 0.63. One run each; no device ran.
 
 ## The delta region of a volume
 
-A new volume lays out four delta blocks a key, at least 256, up to 16,384 or
-65,536 blocks: 16,387 or 65,539 with the three by which the root's unit rounds
-its prefix up. On the kinds `nvme` and `hdd` the limit is 65,536, and on `ebs`
-it is 16,384 at the least. The figures of this page that name 16,387 delta
-blocks are those of an EBS volume.
+A new volume lays out four delta blocks a key, at least 256, up to 16,384,
+65,536 or 262,144 blocks: 16,387, 65,539 or 262,147 with the three by which
+the root's unit rounds its prefix up. On the kinds `nvme` and `hdd` the limit
+is 65,536 at the least, and on `ebs` 16,384. The figures of this page that
+name 16,387 delta blocks are those of an EBS volume.
 
-An `ebs` volume takes the lesser limit where that holds the journal's blocks
-of two capture passes over its `keys_max` objects, and the greater where it
-does not. A pass gives back the blocks written ahead of its begin alone, so
+A volume takes the least of the three limits that holds the journal's blocks
+of two capture passes over its `keys_max` objects, and the greatest where
+none does. A pass gives back the blocks written ahead of its begin alone, so
 the region holds two. A pass is counted at the kind's pressed share, on `ebs`
 at an eighth of the stated bytes a second where that is more, and at 840
 nanoseconds an object beside its units, 4,250 on `nvme`. The journal is
@@ -1945,37 +1945,28 @@ counted so:
 - On `nvme`, at 4,800 blocks a second.
 - On `hdd`, at one full command of 256 blocks each 215 ms, 1,190 a second.
 
-No new volume takes more than 65,536 blocks, on any kind and at any rate. A
-start adopts the blocks behind its checkpoint, and that work grows as those
-blocks times the size of the table. So a longer region lengthens each warm
-start and each planned restart. On one `io2` volume an owner of 12,000,000
-objects was live again in 57.5 s behind 111,770 blocks, 56.1 s of them its
-adoption, and in 18.4 s over a region of 65,536: one run each. Small fills
-over many objects fill that region sooner, as the table of simulated owners
-below gives.
-A start opens a standing volume of 262,144 blocks, 262,147 with the three, on
-every kind.
+Two bounds hold a limit above the kind's least. It takes at most a 64th of
+the volume, so 65,536 blocks ask 16 GiB and 262,144 ask 64 GiB. And the volume
+carries the whole of it in 6 s, which is more than a planned restart leaves
+its next start to read: at the stated bytes, at 83,886,080 a second on `ebs`
+where none are stated, and at the pressed share on the other kinds. So 65,536
+blocks ask 44,739,243 stated bytes a second and 262,144 ask 178,956,971. On a
+volume of 64 GiB:
 
-Two bounds hold the greater limit on `ebs`. It takes at most a 64th of the
-volume, so 65,536 blocks ask 16 GiB. And the volume carries the whole of it in
-6 s, which is more than a planned restart leaves its next start to read: at the
-stated bytes, and at 83,886,080 a second on `ebs` where none are stated. So
-65,536 blocks ask 44,739,243 stated bytes a second. On a volume of 64 GiB:
-
-| A new volume | Blocks a second | 65,536 blocks from |
-| --- | --- | --- |
-| `ebs`, 16,000 operations and 1,000,000,000 bytes | 52,800 | 97,909 keys |
-| `ebs`, 3,000 operations and 125,000,000 bytes | 27,465 | 188,238 keys |
-| `ebs`, no rate stated | 3,300 | 1,566,915 keys |
-| `ebs`, 3,000 operations alone | 2,700 | 1,915,122 keys |
-| `nvme` | 4,800 | 16,384 keys |
-| `hdd` | 1,190 | 16,384 keys |
+| A new volume | Blocks a second | 65,536 blocks from | 262,144 blocks from |
+| --- | --- | --- | --- |
+| `ebs`, 16,000 operations and 1,000,000,000 bytes | 52,800 | 97,909 keys | 391,686 keys |
+| `ebs`, 3,000 operations and 125,000,000 bytes | 27,465 | 188,238 keys | none |
+| `ebs`, no rate stated | 3,300 | 1,566,915 keys | none |
+| `ebs`, 3,000 operations alone | 2,700 | 1,915,122 keys | none |
+| `nvme` | 4,800 | 16,384 keys | 1,437,356 keys |
+| `hdd` | 1,190 | 16,384 keys | none |
 
 The start prints a line with the region, its blocks a second and the region
 that the rule asks, where that is more than the kind's least. Every other
 table and figure of this page for an EBS volume is of a volume of 16,387
 blocks. On 64 GiB of `ebs` with objects of 1,024 bytes and no rate stated the
-two regions and that of a standing volume compare so:
+three regions compare so:
 
 | `keys_max` | A start's allowance over 16,387 blocks | 65,539 | 262,147 | Blocks a second of two passes, 16,387 | 65,539 | 262,147 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -1991,13 +1982,16 @@ leave more publications and removals standing
 full region. The blocks a second are a count from the pass's units and 840
 nanoseconds an object. One pass over 1.53 million objects on an EBS volume
 took 2.42 s and gave the 840: two such passes fill 16,387 blocks at 3,380
-blocks a second.
+blocks a second. On one `io2` volume of
+256,000 operations a second an owner of 12,000,000 keys was live again 7.7 s
+behind a clean stop over 262,147 blocks and 6.3 s over 65,539. It took 182,281
+and 78,329 evicting fills a second, the longest in 3.1 ms and in 5.5 s: one
+life over each.
 
 A simulated owner over 64 GiB that states 256,000 operations and 4,000,000,000
 bytes was offered 108,000 fills a second for a minute, what one owner's thread
 takes. One run each, with 0.5 ms a unit command and 20 ms a store call, over
-the region that a new volume took by one block a command and over one of
-262,147 blocks, which no new volume takes:
+the region that a new volume took by one block a command and over the rule's:
 
 | Objects | Region | Fills a second taken | Refused | Blocks free at the least | A pass |
 | --- | --- | --- | --- | --- | --- |
@@ -2107,7 +2101,7 @@ record, so a return to that build takes a new volume, which starts cold.
   of 16,387 blocks or fewer
   and with each local volume of 4,096 keys or fewer as they are, and with a
   larger local volume only over a new one, which starts cold. A
-  build that plans no 262,144 delta blocks refuses a volume that holds
+  build that lays out no 262,144 delta blocks refuses a volume that holds
   262,147 in the same way, on every kind, and a return to it takes a new
   volume.
 
@@ -2739,7 +2733,9 @@ behind such a write:
   Those are device readings of one run each and no bound.
 
   **What the journal's region of an `nvme` owner carries.** The region is 65,536
-  blocks, and two passes have to fit it here as well. On one drive that writes
+  blocks, or 262,144 on a new volume of 64 GiB or more from 1,437,356 keys on,
+  and two passes have to fit it here as well. The counts here are over
+  65,536. On one drive that writes
   6,500 MB a second an owner of 14.5 million objects took 15.5 to 18.5 s a pass,
   at 24,350 fills a second and at 43,830 alike. By 17 s a pass the millions of
   objects times the blocks a second stay under 28,000:
@@ -2802,8 +2798,8 @@ behind such a write:
   table. It counts a pass's units at the kind's pressed share, on `ebs` at an
   eighth of the stated bytes a second where that is more, and nothing beside
   them, so a device carries less. The walk of the slots and the wait for each
-  unit command come on top: for 14,500,000 keys it gives 4,522 on `nvme`, where
-  the passes above leave room for 1,929.
+  unit command come on top: for 14,500,000 keys it gives 18,087 on `nvme` over
+  262,147 blocks, where the passes above leave room for 1,929 over 65,539.
 
   **A volume that clients drive to its full rate for minutes holds single
   commands back, and longer under a deeper table.** An `ebs` owner that states
@@ -3484,7 +3480,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   interfaces, 11 CPUs, 10 volume attachments, 25,269,975,980 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. Where
   the owners' files state 64,000 operations and 4,000,000,000 bytes a second,
-  the 10 roles take about 32,004 MB of memory
+  the 10 roles take about 44,855 MB of memory
   ([The delta region of a volume](#the-delta-region-of-a-volume)). The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.
