@@ -14,8 +14,8 @@
 //!   prints the `Debug` form alone. The line opens with the refusal's `Debug` form, the short word the runbooks
 //!   list it by, and states behind a colon the rule the file broke, in one sentence under NAMED-NOT-QUOTED: the
 //!   sentence names the key or the line number the short word holds and no text of the file, and a file rule's
-//!   path stands in the short word alone. For a constructor's refusal the sentence names the keys and carries
-//!   the constructor's own word.
+//!   path stands in the short word alone. For a constructor's refusal the sentence names the constructor and
+//!   the keys, and the constructor's own word stands in the short word alone.
 //! - FORMAT-FIRST: the file's first line is cut from its bytes and judged alone, so a file of another format is
 //!   refused as its format whatever its other bytes hold. Every later line is judged by itself: a value that is
 //!   no text is refused by its key.
@@ -49,6 +49,7 @@ use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::bounds::{Bounds, BoundsError, PAIR_CAP_MIN};
 #[cfg(kestrike_lab)]
 use crate::failover::records::VolumeId;
+use crate::failover::single_reach::CLOCK_RATE_PPM;
 use crate::failover::zone_loop::config::{DETACH_SETTLE_FLOOR_US, window_reaches};
 use crate::storage::{ReservationLimits, ReservationLimitsError};
 
@@ -124,13 +125,14 @@ impl fmt::Display for FileError {
                 "the path's last component is a symbolic link, which the loader does not follow",
             ),
             Self::Open => f.write_str(
-                "the file cannot be opened: it does not exist, the caller's user may not read it, or a lease stands \
-                 on it",
+                "the file cannot be opened, as one that does not exist, one the caller's user may not read, or one \
+                 a lease stands on",
             ),
             Self::Kind => f.write_str("the path names no regular file"),
             Self::Owner => f.write_str(
-                "the file belongs to neither root nor the caller's user, or the caller's user cannot be told from \
-                 a user its namespace leaves unmapped",
+                "the file belongs to neither root nor the caller's user, or root or the caller's user cannot be \
+                 told from a user the caller's namespace leaves unmapped, or the caller's user or the kernel's \
+                 overflow user ID cannot be read from `/proc`",
             ),
             Self::Mode => f.write_str(
                 "the file's mode grants access to its group or to others, and the loader takes a file that grants \
@@ -322,7 +324,7 @@ pub enum ConfigError {
     Rates([Key; 2]),
 }
 
-/// The key as the file spells it: a field's name, or `client.<n>`.
+/// The key by its name in the format: a field's name, or `client.` and the client's number in decimal.
 impl fmt::Display for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -332,7 +334,7 @@ impl fmt::Display for Key {
     }
 }
 
-/// `keys` as the file spells them, joined by a comma and a space.
+/// `keys` by their names in the format, joined by a comma and a space.
 fn named(keys: &[Key]) -> String {
     let names: Vec<String> = keys.iter().map(Key::to_string).collect();
     names.join(", ")
@@ -342,6 +344,7 @@ fn named(keys: &[Key]) -> String {
 fn form(key: Key) -> &'static str {
     match key {
         Key::Client(_) => "<principal>@<IPv4 address>:<port>",
+        Key::Field("format") => "the format's number as text",
         Key::Field("state") => {
             "an absolute path with no `..` component, outside `/run` and `/var/run`"
         }
@@ -349,7 +352,9 @@ fn form(key: Key) -> &'static str {
         Key::Field("put") => "the principals granted PUT, joined by `;`, or nothing for none",
         Key::Field("no_iommu") => "`0` or `1`",
         Key::Field("attachment") => "an instance ID, `i-` and 8 or 17 lowercase hexadecimal digits",
-        Key::Field("volume_iops" | "volume_bytes_per_sec") => "a count above zero",
+        Key::Field("volume_iops" | "volume_bytes_per_sec") => {
+            "a whole number above zero within the width of its field"
+        }
         Key::Field(_) => "a whole number within the width of its field",
     }
 }
@@ -393,14 +398,14 @@ impl fmt::Display for ConfigError {
                  leftmost `=` of its line, a space among them",
                 form(*key)
             ),
-            Self::Limits(keys, refusal) => write!(
+            Self::Limits(keys, _) => write!(
                 f,
-                "the reservation limits refuse the values of {} together, by their rule {refusal:?}",
+                "the reservation limits refuse the values of {} together",
                 named(keys)
             ),
-            Self::Bounds(keys, refusal) => write!(
+            Self::Bounds(keys, _) => write!(
                 f,
-                "the bounds refuse the values of {} together, by their rule {refusal:?}",
+                "the bounds refuse the values of {} together",
                 named(keys)
             ),
             Self::PairCap(key) => write!(
@@ -409,17 +414,19 @@ impl fmt::Display for ConfigError {
             ),
             Self::WindowSettle(key) => write!(
                 f,
-                "the value of {key} reaches the floor of a detach's settle time, {DETACH_SETTLE_FLOOR_US} us, \
-                 inside the clock rate the rule allows"
+                "the value of {key} times {} is at or above {DETACH_SETTLE_FLOOR_US}, the floor of a detach's \
+                 settle time in microseconds, times {}",
+                1_000_000 + CLOCK_RATE_PPM,
+                1_000_000 - CLOCK_RATE_PPM
             ),
             Self::Disagree(keys) => write!(
                 f,
                 "the reservation limits and the bounds disagree on {}",
                 named(keys)
             ),
-            Self::Periods(keys, refusal) => write!(
+            Self::Periods(keys, _) => write!(
                 f,
-                "the periods refuse the values of {} together, by their rule {refusal:?}",
+                "the periods refuse the values of {} together",
                 named(keys)
             ),
             Self::Rates(keys) => write!(

@@ -514,19 +514,6 @@ fn refuses_each_row(load: impl Fn(&Path) -> Result<Config, ConfigError>) {
             row.name,
             row.planted
         );
-        // The line a program prints: the short word first, and no text of the file behind it either.
-        let told = row.error.to_string();
-        assert!(
-            told.starts_with(&format!("{:?}: ", row.error)),
-            "{}: the line {told:?} does not open with the refusal's short word",
-            row.name
-        );
-        assert!(
-            row.planted.is_empty() || !told.contains(row.planted),
-            "{}: the line {told:?} holds the file's text {:?}",
-            row.name,
-            row.planted
-        );
         assert_eq!(scratch.entries(), written, "{}", row.name);
         fs::remove_file(&path).unwrap();
     }
@@ -537,81 +524,206 @@ fn each_refusal_names_its_key_or_line_holds_no_file_text_and_writes_nothing() {
     refuses_each_row(Config::load);
 }
 
-/// WORD-THEN-RULE: the line of a refusal is its short word, a colon, and a sentence that names the key in the
-/// file's spelling, the line by its number, or the rule a file broke. Each expected line is written out by
-/// hand. A line that named another key or line than its short word holds, that spelled a client as the short
-/// word does, or that left the form of a value out fails its row.
+/// WORD-THEN-RULE: the line of a refusal is its short word, a colon, and a sentence that states the rule with
+/// the key by its name in the format, the line by its number, or the form a value takes. The table holds
+/// every arm of the three `Display` forms and of the value forms, and each expected line is written out by
+/// hand. A line that named another key, line or constant than its rule compares, that gave one constructor
+/// another's sentence, or that gave a key the form of another fails its row.
 #[test]
 fn a_refusal_s_line_opens_with_its_short_word_and_states_the_rule_with_its_key_or_line() {
     let field = Key::Field;
+    let file = ConfigError::File;
+    let value = |key| ConfigError::Value(field(key));
+    let behind = "a value is every byte behind the leftmost `=` of its line, a space among them";
+    let typed = |key: &str, form: &str| {
+        format!(
+            "Value(Field(\"{key}\")): the value of {key} is outside its type, which is {form}: {behind}"
+        )
+    };
+    let number = "a whole number within the width of its field";
     let lines = [
         (
             ConfigError::Line(26),
             "Line(26): line 26 holds no `=`: each line behind the `format=` line is `key=value`, and the \
-             format takes no other line, an empty one and one that opens with `#` among them",
+             format takes no other line, an empty one and one that opens with `#` among them"
+                .to_owned(),
         ),
         (
             ConfigError::Unknown(3),
             "Unknown(3): line 3 names a key outside the format: a key is every byte ahead of the leftmost `=` \
-             of its line, a space among them",
+             of its line, a space among them"
+                .to_owned(),
         ),
         (
             ConfigError::Format,
-            "Format: the file's `format=` line states another format than the one this build reads",
+            "Format: the file's `format=` line states another format than the one this build reads".to_owned(),
+        ),
+        (
+            ConfigError::Clients(Key::Client(862)),
+            "Clients(Client(862)): client.862 names a client at or past the 862 clients a configuration may \
+             name"
+                .to_owned(),
         ),
         (
             ConfigError::Missing(field("port")),
-            "Missing(Field(\"port\")): the key port has no line",
+            "Missing(Field(\"port\")): the key port has no line".to_owned(),
         ),
         (
             ConfigError::Missing(field("format")),
-            "Missing(Field(\"format\")): the file does not open with a `format=` line",
+            "Missing(Field(\"format\")): the file does not open with a `format=` line".to_owned(),
         ),
         (
             ConfigError::Missing(Key::Client(1)),
-            "Missing(Client(1)): client.1 has no line: the clients are numbered from client.0 with no gap",
+            "Missing(Client(1)): client.1 has no line: the clients are numbered from client.0 with no gap"
+                .to_owned(),
         ),
         (
             ConfigError::Repeated(Key::Client(4)),
-            "Repeated(Client(4)): the key client.4 has two lines",
-        ),
-        (
-            ConfigError::Value(field("no_iommu")),
-            "Value(Field(\"no_iommu\")): the value of no_iommu is outside its type, which is `0` or `1`: a \
-             value is every byte behind the leftmost `=` of its line, a space among them",
+            "Repeated(Client(4)): the key client.4 has two lines".to_owned(),
         ),
         (
             ConfigError::Value(Key::Client(0)),
-            "Value(Client(0)): the value of client.0 is outside its type, which is <principal>@<IPv4 \
-             address>:<port>: a value is every byte behind the leftmost `=` of its line, a space among them",
+            format!(
+                "Value(Client(0)): the value of client.0 is outside its type, which is <principal>@<IPv4 \
+                 address>:<port>: {behind}"
+            ),
+        ),
+        (value("format"), typed("format", "the format's number as text")),
+        (
+            value("state"),
+            typed(
+                "state",
+                "an absolute path with no `..` component, outside `/run` and `/var/run`",
+            ),
+        ),
+        (value("keys"), typed("keys", "an absolute path")),
+        (value("hugepages"), typed("hugepages", "an absolute path")),
+        (
+            value("put"),
+            typed(
+                "put",
+                "the principals granted PUT, joined by `;`, or nothing for none",
+            ),
+        ),
+        (value("no_iommu"), typed("no_iommu", "`0` or `1`")),
+        (
+            value("attachment"),
+            typed(
+                "attachment",
+                "an instance ID, `i-` and 8 or 17 lowercase hexadecimal digits",
+            ),
+        ),
+        (
+            value("volume_iops"),
+            typed(
+                "volume_iops",
+                "a whole number above zero within the width of its field",
+            ),
+        ),
+        (
+            value("volume_bytes_per_sec"),
+            typed(
+                "volume_bytes_per_sec",
+                "a whole number above zero within the width of its field",
+            ),
+        ),
+        (value("port"), typed("port", number)),
+        (value("engine_bytes"), typed("engine_bytes", number)),
+        (
+            ConfigError::Limits(&LIMITS, ReservationLimitsError::Registrants),
+            "Limits([Field(\"registrant_max\"), Field(\"report_deadline_us\"), \
+             Field(\"preempt_deadline_us\")], Registrants): the reservation limits refuse the values of \
+             registrant_max, report_deadline_us, preempt_deadline_us together"
+                .to_owned(),
+        ),
+        (
+            ConfigError::Bounds(&LIMITS, BoundsError::Overflow),
+            "Bounds([Field(\"registrant_max\"), Field(\"report_deadline_us\"), \
+             Field(\"preempt_deadline_us\")], Overflow): the bounds refuse the values of registrant_max, \
+             report_deadline_us, preempt_deadline_us together"
+                .to_owned(),
+        ),
+        (
+            ConfigError::Periods(&LIMITS, PeriodRefusal::View),
+            "Periods([Field(\"registrant_max\"), Field(\"report_deadline_us\"), \
+             Field(\"preempt_deadline_us\")], View): the periods refuse the values of registrant_max, \
+             report_deadline_us, preempt_deadline_us together"
+                .to_owned(),
+        ),
+        (
+            ConfigError::PairCap(field("registrant_max")),
+            "PairCap(Field(\"registrant_max\")): the value of registrant_max is below 3, the fewest recorded \
+             pairs an owner's bounds take"
+                .to_owned(),
+        ),
+        (
+            ConfigError::WindowSettle(field("window_us")),
+            "WindowSettle(Field(\"window_us\")): the value of window_us times 1226000 is at or above \
+             120000000, the floor of a detach's settle time in microseconds, times 774000"
+                .to_owned(),
+        ),
+        (
+            ConfigError::Disagree(AGREED),
+            "Disagree([Field(\"registrant_max\"), Field(\"report_deadline_us\")]): the reservation limits and \
+             the bounds disagree on registrant_max, report_deadline_us"
+                .to_owned(),
         ),
         (
             ConfigError::Rates(RATES),
             "Rates([Field(\"volume_iops\"), Field(\"volume_bytes_per_sec\")]): the file states one of \
              volume_iops, volume_bytes_per_sec without the other, and the two rates of the volume stand \
-             together or not at all",
+             together or not at all"
+                .to_owned(),
         ),
         (
-            ConfigError::Limits(&LIMITS, ReservationLimitsError::Registrants),
-            "Limits([Field(\"registrant_max\"), Field(\"report_deadline_us\"), \
-             Field(\"preempt_deadline_us\")], Registrants): the reservation limits refuse the values of \
-             registrant_max, report_deadline_us, preempt_deadline_us together, by their rule Registrants",
+            file(FileError::Relative),
+            "File(Relative): the file's path is not absolute".to_owned(),
         ),
         (
-            ConfigError::File(FileError::Mode),
-            "File(Mode): the file's mode grants access to its group or to others, and the loader takes a file \
-             that grants neither, as mode 0600 does",
-        ),
-        (
-            ConfigError::File(FileError::Above(PathBuf::from("/srv/owner"))),
+            file(FileError::Above(PathBuf::from("/srv/owner"))),
             "File(Above(\"/srv/owner\")): the file's directory, or a directory above it, is refused at that \
              path: the path cannot be read, as that of a directory that does not exist, or another user than \
              root and the caller's can write or retarget it, or it stands on a file system of a type the rule \
-             does not accept",
+             does not accept"
+                .to_owned(),
         ),
         (
-            ConfigError::File(FileError::Size),
-            "File(Size): the file holds more than 65536 bytes",
+            file(FileError::Link),
+            "File(Link): the path's last component is a symbolic link, which the loader does not follow"
+                .to_owned(),
+        ),
+        (
+            file(FileError::Open),
+            "File(Open): the file cannot be opened, as one that does not exist, one the caller's user may not \
+             read, or one a lease stands on"
+                .to_owned(),
+        ),
+        (
+            file(FileError::Kind),
+            "File(Kind): the path names no regular file".to_owned(),
+        ),
+        (
+            file(FileError::Owner),
+            "File(Owner): the file belongs to neither root nor the caller's user, or root or the caller's \
+             user cannot be told from a user the caller's namespace leaves unmapped, or the caller's user or \
+             the kernel's overflow user ID cannot be read from `/proc`"
+                .to_owned(),
+        ),
+        (
+            file(FileError::Mode),
+            "File(Mode): the file's mode grants access to its group or to others, and the loader takes a file \
+             that grants neither, as mode 0600 does"
+                .to_owned(),
+        ),
+        (
+            file(FileError::Size),
+            "File(Size): the file holds more than 65536 bytes".to_owned(),
+        ),
+        (
+            file(FileError::Read),
+            "File(Read): the read of the file failed, or returned another count of bytes than the opened file \
+             held"
+                .to_owned(),
         ),
     ];
     for (refusal, line) in lines {
