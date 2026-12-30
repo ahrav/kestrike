@@ -1626,7 +1626,15 @@ impl<P: Platform> Stages<P> for Native {
 /// claim that unwinds does so ahead of the start's reservation, with nothing
 /// acquired. A started port stops as
 /// its drop stops it, which asks the supervisor to contain where that stop
-/// stays unproven, and no port is closed. The caller's stage gets neither
+/// stays unproven, and no port is closed. A stop that itself panics ahead
+/// of that request, as the pause in its wait for the function's pending
+/// request can where the host's system call policy refuses the sleep, ends
+/// in the drop's catch, and the drop then asks the supervisor in the
+/// stop's place, once. Where the supervisor returns or panics there, the
+/// unwind goes on with its own payload: it then shows the clear of bus
+/// mastering read back and does not show a request of the function's own
+/// gone, and the port keeps its lease, so the arena stays registered and
+/// mapped while the process lives. The caller's stage gets neither
 /// its stop nor its detach. The pools, the registration and the arena stay
 /// as a held release leaves them, and an environment that had started
 /// stays started, so a later start in the process then returns
