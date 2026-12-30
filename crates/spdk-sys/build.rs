@@ -25,7 +25,7 @@
 //! and reruns when the metadata, a linked archive or an installed header
 //! changes.
 //!
-//! The build reads the symbols of the ENA driver's archive for the two marks
+//! The build reads the symbols of the ENA driver's archive for marks
 //! that patches of `native/patches` define: one beside the driver's two reads
 //! of extended statistics, one beside the reset of its failed probe. It hands
 //! the crate each mark's name and whether the linked archive defines it, which
@@ -156,7 +156,7 @@
 //! than the build host, the build does none of this: it emits that record's
 //! generated output, `cfg(spdk_sys_asan)` where the record states the
 //! sanitizer, the commit's patch set with no install's, the ENA driver's
-//! two marks as absent and a library that does not exist.
+//! marks as absent and a library that does not exist.
 //! A bindings-only build skips archive inspection and patch checks. A link of
 //! the crate fails there, since the named library is missing.
 
@@ -883,7 +883,7 @@ fn bindings_only(name: &str, target: &str) {
     println!("cargo::rustc-link-lib=static=spdk_sys_bindings_only");
 }
 
-/// Hands the crate the name of each of the ENA driver's two marks and whether the linked driver's
+/// Hands the crate the name of each of the ENA driver's marks and whether the linked driver's
 /// archive defines it: the name once more for an archive that does, and no bytes for one that
 /// does not. Where the archive defines the probe's mark the crate compiles with
 /// `cfg(spdk_sys_ena_probe_marked)`, under which its case on the driver's failed probe stands.

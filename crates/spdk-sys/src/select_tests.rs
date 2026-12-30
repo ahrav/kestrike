@@ -1392,9 +1392,9 @@ fn the_library_s_ena_marks_are_the_ones_the_build_handed_it() {
     );
 }
 
-/// The build reads the linked ENA driver's archive for the two marks of the patch set, of its
-/// statistics reads and of its failed probe, hands the library what it found of each and
-/// refuses no install for either. Over a copy of the host's install the build passes and its
+/// The build reads the linked ENA driver's archive for the marks of the patch set, of its
+/// statistics reads and of its failed probe, and hands the library what it found of each. Over
+/// a copy of the host's install the build passes and its
 /// script's lines hold each mark's name once and each mark's second variable once, whatever the
 /// host's driver holds. With the copy's driver archive replaced by a stand-in whose object holds
 /// the two queue release functions with their null test, which the build's check of the second

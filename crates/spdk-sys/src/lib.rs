@@ -62,7 +62,7 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! The build checks the install for seven of the eleven patches of
+//! The build checks the install for seven patches of
 //! `native/patches`, using `nm --format=posix` for archive symbols and
 //! `objdump --disassemble --no-show-raw-insn` for archive code:
 //!
@@ -86,23 +86,23 @@
 //! - `0007-nvme-keep-what-a-controller-holds.patch`: the symbols of
 //!   `libspdk_nvme.a`, with a definition of `spdk_nvme_kept_ctrlr_count`.
 //!
-//! It reads the symbols of `librte_net_ena.a` for the marks of the other
-//! two, `0008-ena-return-failed-statistics-command.patch` on the driver's
+//! It reads the symbols of `librte_net_ena.a` for the marks of
+//! `0008-ena-return-failed-statistics-command.patch` on the driver's
 //! statistics reads and `0009-ena-reset-before-freeing-admin-queues.patch`
-//! on its failed probe, and refuses no install for either:
+//! on its failed probe:
 //! [`ENA_STATISTICS_MARKED`] and [`ENA_PROBE_MARKED`] state what it found.
 //! The build checks the linked ENA driver archive for the mark of
 //! `0010-ena-keep-queues-of-a-failed-start.patch`. [`ENA_START_MARKED`]
 //! records whether the archive contains the mark.
 //!
-//! It reads nothing for `0011-eal-hold-each-page-ahead-of-its-frame-read.patch`
-//! and refuses no install for it. The shim reaches the setter that patch
+//! The shim reaches the setter that
+//! `0011-eal-hold-each-page-ahead-of-its-frame-read.patch`
 //! adds to the EAL through a weak reference, so an install without the
 //! patch links, and [`spdk_sys_page_hold_set`] answers `-ENOSYS` there. The
 //! main crate's start refuses on that answer on a host with no IOMMU.
 //!
 //! The build accepts a mismatch between `INSTALL_PATCHES` and
-//! `COMMIT_PATCHES` when all seven patch checks pass.
+//! `COMMIT_PATCHES`.
 //!
 //! The prefix is the installer's choice, apart from the ones the build
 //! refuses. One is a prefix whose include root `pkg-config` leaves out of
@@ -486,8 +486,8 @@ pub const ENA_STATISTICS_MARK: &str = env!("SPDK_SYS_ENA_STATISTICS_MARK");
 /// Whether the ENA driver this build linked defines [`ENA_STATISTICS_MARK`]:
 /// the build read the symbols of the linked `librte_net_ena.a` for it.
 /// `false` for an install built from a patch set that lacks the mark and for
-/// a bindings-only build, which reads no install. The build refuses no install
-/// for it. A driver without the mark that was built from a patch set of this
+/// a bindings-only build, which reads no install. A driver without the mark
+/// that was built from a patch set of this
 /// repository is one of an earlier set: behind a failed admin command its
 /// read of every statistic at once answers with values the device did not
 /// send, and its read by ID counts no metric, since the build refuses an
@@ -509,7 +509,7 @@ pub const ENA_PROBE_MARK: &str = env!("SPDK_SYS_ENA_PROBE_MARK");
 
 /// Whether the ENA driver this build linked defines [`ENA_PROBE_MARK`], read
 /// as [`ENA_STATISTICS_MARKED`] is and `false` in the same two cases. The
-/// build refuses no install for it. The driver's probe of an allowed device
+/// driver's probe of an allowed device
 /// runs inside the environment's initialization, ahead of every read of this
 /// constant by a port: over a driver without the mark, a probe that fails
 /// may free memory whose address the device still holds. A start that
