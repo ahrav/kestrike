@@ -5459,7 +5459,12 @@ has no coverage reading, so the driver feeds one that is clear and the
 machine's own tests hold rule W4. The separate tenure replay drives the
 transfer job and its reply; the suffix model has no such reply.
 `handoffCutExact` and `handoffCutDamageReported` certify ahead of
-`stopMutations`. The certify before `stopMutations` is elective. At the stop the
+`stopMutations`. The certify before `stopMutations` is elective, and the driver
+calls `checkpoint::certify` for it. The owner's own call, `suffix_step`, would
+raise the reserved end to 4 in the same write below its bounds check, which
+refuses first: the replay's margin of 1, and under any margin that it admits this
+region of four blocks. The replay keeps the model's 3, where the target of
+`handoffCutExact` then opens its suffix. At the stop the
 machine asks for its final certify. That write leaves the certified end at 3 and
 advances the record version; the transfer uses the acknowledged read. The model's
 shared `certify` action alone cannot enforce the final one's order without ruling
@@ -5578,8 +5583,10 @@ At the initial state and after each step the replay compares the head,
 the durable prefix, the capacity, the recorded suffix (its session, start,
 certified end and reserved end), whether the open block holds a record, the
 count of pending blocks and the front one's content, and each unit of the
-region: a landed block as `delta::open` reads it, and an empty one by the
-model's empty block and the bytes the image was made with. It compares the
+region: a landed block as `delta::open` reads it, with its command, and an empty
+one by the model's empty block and the bytes the image was made with. A landed
+block's damaged flag is false at every compared state of these runs, and a flag
+set there fails the read of its unit. It compares the
 payload units held for a removal as `reusable` answers for the removal's
 position, with no right outstanding and admission open. The driver pairs each
 such unit with the position its append returned; no slot is retired, so no
@@ -5828,7 +5835,7 @@ them 35 of the 40 traces reach their last state in one replay or another, and
 | `coldFallbackRemovedKey`, `coldFallback` | 15, 11 | the restarts of a chain | A warm load refuses the damaged history, `fall_back` drops the checkpoint by one write of the record, and the next restart attaches cold with nothing resident, its log closed. |
 | `handoffResumeAdmitsFill` | 3 | the manifest | The machine resumes at the request's deadline and the log takes the next INSERT, whose bytes are read behind the last state. A second run over the duties and their owner refuses a fill as closed while fills are stopped, resumes on the first duties turn at or past the deadline, and publishes a fill behind it. |
 | `handoffCutExact` | 15 | the manifest | Behind the transfer's write the target fences the record, loads Y alone and opens its suffix at LSN 3. |
-| `handoffCutDamageReported` | 16 | the manifest | The target's load counts damage at LSN 2 and does not install: X and Y are what it computes, the record stands as the fence left it, and the log stays closed. |
+| `handoffCutDamageReported` | 16 | the manifest | The target's load counts damage at LSN 2 and does not install: X and Y are what it computes, and the driver opens no log behind it. |
 
 Five differences stand between the model and the code on these traces, and the
 record gives both values of each. The model leaves the cut behind a drop at the
@@ -5838,23 +5845,36 @@ Publish. At `fallBack` the model's `damage` keeps the value it held, where the
 code's refused load counts damage. The machine has no single state for the model's
 `published`, and the model's one step `transfer` spans the write of the certify
 that the machine asked for at the stop, the machine's withdrawal, the store's
-write of the transfer and its acknowledgment. Behind a refused load the model
-gives a log its positions, a reservation and a capacity, and the code places no
-log. Beside them the code's session lies two above the model's from the target's
-fence on, since the transfer's write and that fence each raise the stored attempt.
+write of the transfer and its acknowledgment. Behind a refused load the model's
+start, head and reserved end read 3, an empty range, and no log is placed. Beside
+them the epoch in the code's session lies two above the model's session from the
+target's fence on, since the transfer's write and that fence each raise the stored
+attempt.
 
 The replays above run over the store double and four delta blocks. The run over
 the duties projects the three steps of `handoffResumeAdmitsFill` onto the warm
 fixture of their own cases, 22 delta blocks and four objects: it compares the
 admission of each fill and that the record and the tenure stand, and neither the
-initial membership nor the layout. Neither trace of the drop loads a suffix that
-the new cold tenure writes, which the code would start at LSN 0. At both targets
+initial membership nor the layout. From the first turn that starts with fills
+stopped to the turn of the resume the store double commits no write, so the
+comparison sees a write where it commits behind the first sample and ahead of
+those turns and leaves the shard record with another value, and shows nothing of
+one sent later. Neither trace of the drop loads a
+suffix that the new cold tenure writes, which the code would start at LSN 0, and
+none schedules a competing write at the drop. At both targets
 the recorded predecessor starts at 0 and the reader is given the cut 2. Behind a
 transfer no replay attaches a volume or serves, and none runs on a device.
 
-The steps behind `fallBack` of `coldAgain` and `coldThenWarm` have no replay: the
-model's cold tenure appends ahead of its first `publish`, where the code records
-nothing. The states of `fallBackUnnames` are the first eleven of `coldFallback`.
+No replay drives 30 of the 495 steps. `coldAgain` stops ahead of its `corrupt` at
+step 8 of 16 and `coldThenWarm` at 8 of 17. Their states up to 11 are those of
+`coldFallback`, and from 12 to 14 the model's cold tenure appends, seals and
+completes a block while the record names no checkpoint, where the code opens no
+log and records nothing; `coldAgain` then loses that tenure with no `publish`, and
+`coldThenWarm` publishes at 15.
+`fallBackUnnames` stops at 8 of 10, and its states are the first eleven of
+`coldFallback`. `publishAfterRecordedRemoval` stops ahead of its `lose` at 12 of
+13, and `handoffLostDuringDrain` ahead of its `stopFills` at 4 of 9, so no replay
+of a suffix trace loses a tenure inside a drain with a REMOVE pending.
 
 A drop that keeps the checkpoint fails `coldFallbackRemovedKey` at state 14 on
 the checkpoint's name, ahead of the next load. A machine that ignores its
