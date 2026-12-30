@@ -5297,7 +5297,7 @@
             "host::plan::tests::ring::a_tenure_of_single_reach_takes_200_changes_a_second_through_three_regions_of_256_keys",
             "host::plan::tests::ring::a_tenure_of_single_reach_takes_200_changes_a_second_past_one_region_of_1_024_keys",
             "host::plan::tests::ring::a_tenure_whose_store_answers_in_10_ms_starts_one_pass_for_each_cut_its_capacity_counts",
-            "host::plan::tests::ring::an_owner_of_single_reach_that_evicts_through_three_regions_keeps_the_keys_it_published_last",
+            "host::plan::tests::ring::an_owner_over_a_volume_record_of_16384_delta_blocks_evicts_through_four_of_its_regions_and_keeps_the_keys_it_published_last",
             "host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_at_e_one",
             "host::recover_reach_tests::a_confirming_write_whose_raise_of_the_watermark_is_refused_ends_its_park_with_a_rerun_request_in_the_first_period",
             "host::recover_reach_tests::a_driver_that_states_reservation_limits_beside_single_reach_reads_both_and_mints_nothing",
