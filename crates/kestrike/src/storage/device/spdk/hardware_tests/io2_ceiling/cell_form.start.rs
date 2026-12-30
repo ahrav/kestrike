@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::cell::inputs::Reader;
 use super::super::cell::measure::fits;
+use super::super::cell::units::digest_formed;
 use super::reserved::SERIAL_VARIABLE;
 
 /// A refusal of the variable `short` by its name, the value it holds and the rule it breaks. This cell has no writer of a shown value, so `value` stands whole, with its control characters as they are, where this tree's form escapes them and cuts a value above 200 bytes.
@@ -38,6 +39,22 @@ pub(super) fn fitted(bytes: u64, size: u64) -> Result<(), String> {
 /// Whether a program with the owner `owner` and the mode `mode` is supplied by root or by the command's user `caller` alone: one of the two owns it, and neither its group nor others can write it. This cell states no such rule, so it is stated here.
 pub(super) fn supplied(owner: u32, mode: u32, caller: u32) -> bool {
     (owner == 0 || owner == caller) && mode & 0o022 == 0
+}
+
+/// Whether `name` is the staged form of a record of the bind, which an acquisition of the owner lock in the compiled form's tree sweeps from the state directory. The match is by name alone, so an entry that the sweep would keep, as one with a second link, counts too. This cell's acquisition sweeps and moves nothing and the cell states no such rule, so it is stated here, and the comparison of the inputs is the same.
+pub(super) fn swept(name: &std::ffi::OsStr) -> bool {
+    use crate::bind::{
+        AUTHORITY_NAME, MAPPINGS_NAME, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
+    };
+    let record = |name: &str| {
+        let of_digest = [REFUSAL_PREFIX, UNCONFIRMED_PREFIX].map(|ahead| name.strip_prefix(ahead));
+        [MAPPINGS_NAME, AUTHORITY_NAME].contains(&name)
+            || of_digest.into_iter().flatten().any(digest_formed)
+    };
+    let staged = name
+        .to_str()
+        .and_then(|name| name.strip_suffix(STAGING_SUFFIX));
+    staged.is_some_and(record)
 }
 
 /// The serial that the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL`, by one read of the variable, or the refusal of a value of another form by that name. The `io2` that stands beside this form has no such read, so the kind's rule is stated here.

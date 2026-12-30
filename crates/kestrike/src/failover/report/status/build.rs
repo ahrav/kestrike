@@ -397,6 +397,7 @@ impl<'a> Builder<'a> {
         };
         part.hosts.verdicts = counts;
         part.unnamed_volumes = zone_status.unnamed.map(u64::from);
+        part.volumes[health_at(None)] = zone_status.unjudged;
         if let Some(gate) = &zone_status.gate {
             (part.gate_state, part.gate_reason) = (Some(gate.state), gate.reason);
             if gate.hold_alarm {

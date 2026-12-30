@@ -110,6 +110,8 @@ fn field<const N: usize>(headers: &[u8; FRAME_OVERHEAD], at: usize) -> [u8; N] {
 #[derive(Debug)]
 pub struct Wire<'c> {
     local: Station,
+    mac: u64,
+    to: u64,
     /// Indexed by [`PeerId`]; each peer's MAC is its next hop's.
     peers: &'c [Station],
     /// Every peer, placed by the [`spread`] of its address.
@@ -204,8 +206,12 @@ impl<'c> Wire<'c> {
             })
             .collect();
         *budget = staged;
+        let [m0, m1, m2, m3, m4, m5] = local.mac;
+        let port = u64::from(local.port.swap_bytes()) << 48;
         Ok(Self {
             local,
+            mac: u64::from_le_bytes([m0, m1, m2, m3, m4, m5, 0, 0]),
+            to: u64::from(u32::from_le_bytes(local.ip)) | port,
             peers,
             sources,
             templates,
@@ -310,13 +316,38 @@ impl Wire<'_> {
     /// # Errors
     ///
     /// `Segments`, `PacketType`, `IpChecksum`, `L4Checksum`, then `Length` for a frame shorter than its headers, in that order.
-    #[inline]
+    #[inline(always)]
     pub fn accept_descriptor(meta: &RxMeta, frame_len: usize) -> Result<(), Refused> {
+        let whole = frame_len == usize::from(meta.data_len) && frame_len >= FRAME_OVERHEAD;
+        if whole && Self::descriptor_differs(meta) == 0 {
+            Ok(())
+        } else {
+            Err(Self::refused_descriptor(meta, frame_len))
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn descriptor_differs(meta: &RxMeta) -> u64 {
+        const TYPE: u32 =
+            sys::RTE_PTYPE_L3_MASK | sys::RTE_PTYPE_L4_MASK | sys::RTE_PTYPE_TUNNEL_MASK;
+        const PLAIN: u32 = sys::RTE_PTYPE_L3_IPV4 | sys::RTE_PTYPE_L4_UDP;
+        const SUMS: u64 =
+            (sys::RTE_MBUF_F_RX_IP_CKSUM_MASK | sys::RTE_MBUF_F_RX_L4_CKSUM_MASK) as u64;
+        const GOOD: u64 =
+            (sys::RTE_MBUF_F_RX_IP_CKSUM_GOOD | sys::RTE_MBUF_F_RX_L4_CKSUM_GOOD) as u64;
+        let kind = (meta.packet_type & TYPE) ^ PLAIN;
+        let len = meta.pkt_len ^ u32::from(meta.data_len);
+        u64::from(kind | len | u32::from(meta.nb_segs ^ 1)) | ((meta.ol_flags & SUMS) ^ GOOD)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn refused_descriptor(meta: &RxMeta, frame_len: usize) -> Refused {
         if meta.nb_segs != 1
             || meta.pkt_len != u32::from(meta.data_len)
             || frame_len != usize::from(meta.data_len)
         {
-            return Err(Refused::Segments);
+            return Refused::Segments;
         }
         let l3 = meta.packet_type & sys::RTE_PTYPE_L3_MASK;
         let l4 = meta.packet_type & sys::RTE_PTYPE_L4_MASK;
@@ -324,22 +355,19 @@ impl Wire<'_> {
             || l4 != sys::RTE_PTYPE_L4_UDP
             || meta.packet_type & sys::RTE_PTYPE_TUNNEL_MASK != 0
         {
-            return Err(Refused::PacketType);
+            return Refused::PacketType;
         }
         if meta.ol_flags & u64::from(sys::RTE_MBUF_F_RX_IP_CKSUM_MASK)
             != u64::from(sys::RTE_MBUF_F_RX_IP_CKSUM_GOOD)
         {
-            return Err(Refused::IpChecksum);
+            return Refused::IpChecksum;
         }
         if meta.ol_flags & u64::from(sys::RTE_MBUF_F_RX_L4_CKSUM_MASK)
             != u64::from(sys::RTE_MBUF_F_RX_L4_CKSUM_GOOD)
         {
-            return Err(Refused::L4Checksum);
+            return Refused::L4Checksum;
         }
-        if frame_len < FRAME_OVERHEAD {
-            return Err(Refused::Length);
-        }
-        Ok(())
+        Refused::Length
     }
 
     /// The checks over a received frame's bytes, after [`accept_descriptor`](Self::accept_descriptor) passed for its length: the peer the frame came from and the range of its UDP payload.
@@ -349,40 +377,16 @@ impl Wire<'_> {
     /// `Length` for a frame shorter than its headers, then `Header`, `Length` for a length field that disagrees with the frame, `Fragment`, `Destination` and `Source`, in that order.
     #[inline(always)]
     pub fn accept_frame(&self, frame: &[u8]) -> Result<(PeerId, Range<usize>), Refused> {
-        let Some(headers) = frame.first_chunk::<FRAME_OVERHEAD>() else {
-            return Err(Refused::Length);
-        };
-        let be = |at: usize| u16::from_be_bytes(field(headers, at));
-        if headers[12..14] != ETHERTYPE_IPV4 || headers[14] != 0x45 || headers[23] != UDP {
-            return Err(Refused::Header);
+        self.gate().accept(frame)
+    }
+
+    #[inline(always)]
+    pub(super) fn gate(&self) -> Gate<'_> {
+        Gate {
+            mac: self.mac,
+            to: self.to,
+            sources: &self.sources,
         }
-        if be(16) as usize != frame.len() - 14 || be(38) as usize != frame.len() - 34 {
-            return Err(Refused::Length);
-        }
-        // More fragments, or a nonzero fragment offset; don't-fragment is allowed.
-        if be(20) & 0x3fff != 0 {
-            return Err(Refused::Fragment);
-        }
-        // The destination MAC and port compare as one word: the MAC in the low six bytes and, above it, the port, which is the low half of the big-endian word at byte 34.
-        let local = &self.local;
-        let [m0, m1, m2, m3, m4, m5] = local.mac;
-        let ours =
-            u64::from_le_bytes([m0, m1, m2, m3, m4, m5, 0, 0]) | (u64::from(local.port) << 48);
-        let dst_port = u32::from_be_bytes(field(headers, 34)) as u16;
-        let theirs = (u64::from_le_bytes(field(headers, 0)) & 0xffff_ffff_ffff)
-            | (u64::from(dst_port) << 48);
-        if theirs != ours || headers[30..34] != local.ip {
-            return Err(Refused::Destination);
-        }
-        let (src_ip, src_port) = (
-            u32::from_be_bytes([headers[26], headers[27], headers[28], headers[29]]),
-            be(34),
-        );
-        let slot = find(&self.sources, spread(src_ip), Source::vacant, |seen| {
-            seen.ip == src_ip && seen.owns(src_port)
-        })
-        .ok_or(Refused::Source)?;
-        Ok((PeerId(slot.peer()), FRAME_OVERHEAD..frame.len()))
     }
 
     /// Writes the headers of a datagram of `payload_len` UDP payload bytes to `peer` from source port `src_port` and to the peer's port `dst_port`; tests build inbound frames with it.
@@ -422,4 +426,60 @@ fn encode(
     out[36..38].copy_from_slice(&dst_port.to_be_bytes());
     out[38..40].copy_from_slice(&udp_len);
     out[40..42].copy_from_slice(&[0, 0]);
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Gate<'w> {
+    mac: u64,
+    to: u64,
+    sources: &'w [Source],
+}
+
+impl Gate<'_> {
+    #[inline(always)]
+    pub(super) fn accept(self, frame: &[u8]) -> Result<(PeerId, Range<usize>), Refused> {
+        let Some(headers) = frame.first_chunk::<FRAME_OVERHEAD>() else {
+            return Err(Refused::Length);
+        };
+        const KIND: u64 = {
+            let [e0, e1] = ETHERTYPE_IPV4;
+            u64::from_le_bytes([e0, e1, 0x45, 0, 0, 0, 0, 0])
+        };
+        let word = |at: usize| u64::from_le_bytes(field(headers, at));
+        let be = |value: usize| u64::from((value as u16).swap_bytes());
+        let ends = u64::from(u16::from_le_bytes(field(headers, 38)));
+        let differs = ((word(0) ^ self.mac) & 0xffff_ffff_ffff)
+            | ((word(12) ^ KIND ^ (be(frame.len() - 14) << 32)) & 0xffff_00ff_ffff)
+            | ((word(20) ^ (u64::from(UDP) << 24)) & 0xff00_ff3f)
+            | ((word(30) ^ self.to) & 0xffff_0000_ffff_ffff)
+            | (ends ^ be(frame.len() - 34))
+            | (frame.len() as u64 >> 16);
+        if differs != 0 {
+            return Err(refused_frame(headers, frame.len()));
+        }
+        let src_ip = u32::from_be_bytes(field(headers, 26));
+        let src_port = u16::from_be_bytes(field(headers, 34));
+        let slot = find(self.sources, spread(src_ip), Source::vacant, |seen| {
+            seen.ip == src_ip && seen.owns(src_port)
+        })
+        .ok_or(Refused::Source)?;
+        Ok((PeerId(slot.peer()), FRAME_OVERHEAD..frame.len()))
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn refused_frame(headers: &[u8; FRAME_OVERHEAD], frame_len: usize) -> Refused {
+    let be = |at: usize| u16::from_be_bytes(field(headers, at));
+    if headers[12..14] != ETHERTYPE_IPV4 || headers[14] != 0x45 || headers[23] != UDP {
+        return Refused::Header;
+    }
+    if be(16) as usize != frame_len - 14 || be(38) as usize != frame_len - 34 {
+        return Refused::Length;
+    }
+    // More fragments, or a nonzero fragment offset; don't-fragment is allowed.
+    if be(20) & 0x3fff != 0 {
+        return Refused::Fragment;
+    }
+    Refused::Destination
 }

@@ -64,7 +64,6 @@ use super::extent::{
 use super::free::{self, FreeSlots};
 use super::gate::{Gate, GateError, GateGuard};
 use super::held::Held;
-use super::kept::{Kept, PLACE_WORDS};
 use super::layout::IO_UNIT;
 use super::ledger::SlotPartition;
 use super::mapping::Mapping;
@@ -78,8 +77,10 @@ use super::volume::VolumeWatermarks;
 use super::word;
 
 mod lanes;
+mod readings;
 pub use super::word::SlotState;
-pub(crate) use lanes::{Folded, Lane, Ordered, Walk, lane_len};
+pub(crate) use lanes::{Folded, Lane, Links, Ordered, Walk, lane_len};
+pub(crate) use readings::{ByReading, PARTS};
 
 /// Panic message for a sequence block that refuses its slot's own
 /// incarnation, which only a corrupt record produces: the block's owner is
@@ -441,7 +442,7 @@ pub struct TableInventory {
     pub tail_places: (usize, usize),
     /// Offset and count of the `O` 8-byte insert steps.
     pub steps: (usize, usize),
-    /// Offset and word count of the kept-bytes table, with [`PLACE_WORDS`] words per place.
+    /// Offset and word count of the kept-bytes table, with [`KeptBytes::words`](super::kept::KeptBytes::words) words per place.
     pub kept: (usize, usize),
     /// Offset and count of the headroom watermark record.
     pub watermarks: (usize, usize),
@@ -1085,7 +1086,8 @@ impl TableImage {
             "the tail tables fill the bytes behind the generations and behind the versions"
         );
         let kept = layout.field::<AtomicU64>(
-            (volume.kept_tails.checked_mul(PLACE_WORDS)).ok_or(ControlLayoutOverflow)?,
+            (volume.kept_tails.checked_mul(volume.kept_bytes.words()))
+                .ok_or(ControlLayoutOverflow)?,
         )?;
         let watermarks = layout.field::<Option<VolumeWatermarks>>(1)?;
         debug_assert_eq!(
@@ -1457,9 +1459,9 @@ impl TableImage {
     ///
     /// As for [`try_lock`](Self::try_lock).
     #[inline(always)]
-    pub(crate) unsafe fn kept<'a>(&self, control: &'a Mapping) -> Kept<'a> {
+    pub(crate) unsafe fn kept<'a>(&self, control: &'a Mapping) -> &'a [AtomicU64] {
         // SAFETY: as for `try_lock`; the table holds only atomics.
-        Kept(unsafe { self.kept_field().as_slice(control) })
+        unsafe { self.kept_field().as_slice(control) }
     }
 
     /// The parked-slot bitmap, readable and writable without the gate.

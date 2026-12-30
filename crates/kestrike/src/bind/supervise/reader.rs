@@ -19,7 +19,7 @@
 //!   three fields every line carries, in their order, and its kind's own. A part of a line that a write left
 //!   stands on a line that ends in a carriage return (LINES-WHOLE of `record`), whatever its text reads as,
 //!   and is passed over. So are the part behind the last line feed and a line of a kind the reader does not
-//!   read: a `cut` and any kind a later writer adds.
+//!   read.
 //! - END-BY-FORM: every `end` line whose `label=` word matches the labels' form (`label_form` of `record`)
 //!   is the end of its child. A word of [`LABELS`] reads as its label. Any other word of that form reads
 //!   as [`EndLabel::Unknown`], which preserves the word, and its line is the newest end where it is the

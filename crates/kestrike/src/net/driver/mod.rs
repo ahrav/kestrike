@@ -8,7 +8,7 @@
 //! - A PASS READS THE OPERATIONS THE TABLE HOLDS: the driver keeps the set of the entries that hold an operation (`occupied`), one bit an entry, set where a submit takes an entry and cleared where a take or a turn's step releases one. The two passes of a turn over every operation, the pass behind an activating READY and the pass behind an unsent INVALIDATE, walk that set from the lowest entry up, so each reads the operations the table holds, in entry order, and no entry that holds none, however high the table's high-water mark stands. The walk takes a run of adjacent occupied entries at a time and counts through it, so over a table whose entries all hold an operation a pass counts from entry to entry as a walk of every entry does, beside one run taken from the set for each 64 entries.
 //! - A put is begun with the engine at most once. One a send call was offered a frame of ends `Expired` or in the outcome the engine settled, `Unknown` where no reply settled it.
 //! - An invalidate ends `Acknowledged` only on an INVALIDATED that names the request field its own engine call returned, with the key and the interval it sent, and that the engine admitted under the session that sent its INVALIDATE, taken no later than the turn whose poll of the invalidate's endpoint takes the activating READY of that endpoint's next session: that turn ends every invalidate sent to that endpoint before that READY, since EVERY ACTIVATION IS SEEN, below. ACKNOWLEDGED UNDER ITS SESSION: the owner answers an INVALIDATE under the session that carried it and drops an answer whose session ended first, so an INVALIDATED the engine admits under another session answers no INVALIDATE of this one, whatever request field, key and interval it names. The engine hands each INVALIDATED on with the epoch of the session that admitted it, the driver keeps the epoch of the session that sent each INVALIDATE, and the two must agree: an INVALIDATED of another epoch acknowledges nothing and counts as a late result. An epoch names a session inside one owner boot, and the session an owner opens behind its restart can bear an epoch a session of its earlier boot bore. Across owner boots the tie rests on three things: the owner, which answers only an INVALIDATE it took under a session of its own; the engine's admission, which holds each frame to both boot nonces of the active session, so it admits no frame of an earlier boot; and the engine's request fields, which never repeat over the client's life, so no INVALIDATE a later boot took bears the field of an earlier one.
-//! - EVERY ACTIVATION IS SEEN: a poll of an endpoint's client accepts at most one activating READY, and it accepts one exactly where the engine's state read other than `Active` when the poll began and reads `Active` behind it, which is how the driver counts an activation. The ground is the session table's rule on a CHALLENGE: it takes one only where the client's last bootstrap frame is a HELLO and the CHALLENGE echoes it, and it refuses one that echoes a CONFIRM with no handshake, sequence or session changed, whether an owner answered a CONFIRM with it or an earlier owner boot sent it to an earlier client of the same boot nonce. A handshake stands pending only behind an accepted CHALLENGE, which sets the engine's state to `Opening` and draws a CONFIRM, and only an activating READY, which ends the pending handshake, sets the state to `Active`. A HELLO is drawn only by an opening, by the abandonment of one and by an opening's resend, each of which drops the pending handshake and leaves the state `Opening` or `Failed`. So while the state reads `Active` no handshake is pending and the client's last bootstrap frame is a CONFIRM: the table takes no CHALLENGE there, and the state leaves `Active` only where this driver opens a session. A poll that began `Active` therefore accepts no activating READY, and behind an activating READY no later frame of the same receive batch is taken as a CHALLENGE, so that poll ends `Active` behind its one activation. The session generation counts the activations the driver saw, which are the activations the engine accepted, up to its last value, where it stands. The count is a reading for the caller and for the session policy, which counts the ending of a get or a put only under the generation of its admission and counts none admitted at the last value: what ties an acknowledgment to the session of its invalidate is the epoch its record carries, not this number. A session the engine ends with no activating READY behind it, one whose send sequence is spent, changes neither the engine's state nor this count: its invalidates end by their deadline or a cancel, unless a later activation comes first.
+//! - EVERY ACTIVATION IS SEEN: a poll of an endpoint's client accepts at most one activating READY, and it accepts one exactly where the engine's state read other than `Active` when the poll began and reads `Active` behind it, which is how the driver counts an activation. The ground is the session table's rule on a CHALLENGE: it takes one only where the client's last bootstrap frame is a HELLO and the CHALLENGE echoes it, and it refuses one that echoes a CONFIRM with no handshake, sequence or session changed, whether an owner answered a CONFIRM with it or an earlier owner boot sent it to an earlier client of the same boot nonce. A handshake stands pending only behind an accepted CHALLENGE, which sets the engine's state to `Opening` and draws a CONFIRM, and only an activating READY, which ends the pending handshake, sets the state to `Active`. A HELLO is drawn only by an opening, by the abandonment of one and by an opening's resend, each of which drops the pending handshake and leaves the state `Opening` or `Failed`. So while the state reads `Active` no handshake is pending and the client's last bootstrap frame is a CONFIRM: the table takes no CHALLENGE there, and the state leaves `Active` only where this driver opens a session or rekeys, which ends the handshake with the session. A poll that began `Active` therefore accepts no activating READY, and behind an activating READY no later frame of the same receive batch is taken as a CHALLENGE, so that poll ends `Active` behind its one activation. The session generation counts the activations the driver saw, which are the activations the engine accepted, up to its last value, where it stands. The count is a reading for the caller and for the session policy, which counts the ending of a get or a put only under the generation of its admission and counts none admitted at the last value: what ties an acknowledgment to the session of its invalidate is the epoch its record carries, not this number. A session the engine ends with no activating READY behind it, one whose send sequence is spent, changes neither the engine's state nor this count: its invalidates end by their deadline or a cancel, unless a later activation comes first.
 //! - Every INVALIDATED the engine admitted reaches a turn's match: the engine keeps 64 of them between two reads and drops the next, a turn reads all it kept once, behind its one receive, and a build refuses a client whose one receive could bring more than the engine keeps.
 //! - ONLY THE POLICY OPENS: the driver calls the engine's `session` and `abandon_opening` nowhere but for an action of `policy::decide`, whose record it keeps for each peer. A turn gives the policy what its poll showed, then what each operation's ending and each refusal showed, an invalidate's refusal only in a turn that offers it, and the passed time last, so what the poll read is weighed ahead of a deadline of the same turn. An abandonment takes the engine's state from `Opening` to `Failed`, never from or to `Active`, so it shows no activation and hides none. The READY that replaces a session ends what the session before it held unsettled: the engine fails its gets and ends its puts `Unknown`, or `NotStarted` where no send call was offered a frame of one, and the turn whose poll takes that READY ends `Failed` each invalidate sent before it that the turn's step and its acknowledgments left pending. An invalidate no engine call had sent is not ended: that turn offers it under the new session. A session whose send sequence is spent shows the policy its end as the `NoSession` refusal of the next offer, and the session that refusal opens is the later activation its invalidates then meet where its READY comes ahead of their deadline.
 //!
@@ -16,7 +16,7 @@
 //!
 //! # Sessions
 //!
-//! The driver opens a session at its first turn, and again on the engine's state `Failed`, on a `NoSession` refusal, on a get its session ended or a sent invalidate its withheld session ended while the session stood, on an `Unrouted` refusal, and when the owner stays silent, each inside the bounds of [`SessionPolicy`]; the policy's module states the rule and the condition under which the client serves again. A put its session ended shows no lost session: it ends `Unknown`, or `NotStarted` where no send call was offered a frame of it, and an `Unknown` one shows silence where the client's poll accepted no datagram since its admission and nothing else. The next request offered to the endpoint while no later session of it is active is then refused with nothing sent and, with no further endpoint of its slot to take it, ends `OwnerUnavailable`; its refusal opens where the policy's record reads up: at once behind `NoSession`, which a spent send sequence leaves, and one opening time later behind `Unrouted`, which a withdrawn route leaves. A refusal that finds an opening in flight or the record down starts none. A client that submits nothing more opens nothing where the put showed no silence, no get was in flight, no sent invalidate was pending at a session its poll withheld, no operation submitted earlier still waits for an offer and the policy's record reads up with no silence deadline that an earlier request set: an operation that still waits is offered again in a later turn and its refusal opens as the next request's does, an `Unknown` put that showed silence opens at its silence deadline, a deadline that an earlier request set opens when it comes due unless an accepted datagram clears it first, and a get in flight that its session ended opens at once, as does a sent invalidate that a withheld session ended.
+//! The driver opens a session at its first turn, behind a rekey's commit as at that turn, and again on the engine's state `Failed`, on a `NoSession` refusal, on a get its session ended or a sent invalidate its withheld session ended while the session stood, on an `Unrouted` refusal, and when the owner stays silent, each inside the bounds of [`SessionPolicy`]; the policy's module states the rule and the condition under which the client serves again. A put its session ended shows no lost session: it ends `Unknown`, or `NotStarted` where no send call was offered a frame of it, and an `Unknown` one shows silence where the client's poll accepted no datagram since its admission and nothing else. The next request offered to the endpoint while no later session of it is active is then refused with nothing sent and, with no further endpoint of its slot to take it, ends `OwnerUnavailable`; its refusal opens where the policy's record reads up: at once behind `NoSession`, which a spent send sequence leaves, and one opening time later behind `Unrouted`, which a withdrawn route leaves. A refusal that finds an opening in flight or the record down starts none. A client that submits nothing more opens nothing where the put showed no silence, no get was in flight, no sent invalidate was pending at a session its poll withheld, no operation submitted earlier still waits for an offer and the policy's record reads up with no silence deadline that an earlier request set: an operation that still waits is offered again in a later turn and its refusal opens as the next request's does, an `Unknown` put that showed silence opens at its silence deadline, a deadline that an earlier request set opens when it comes due unless an accepted datagram clears it first, and a get in flight that its session ended opens at once, as does a sent invalidate that a withheld session ended.
 //!
 //! The owner is heard only in a datagram the client's poll accepted. The driver reads the poll report's `accepted`, the third item of the engine's client the policy rests on beside `first_taken` and `abandon_opening`: it sums that field as its count of the peer's datagrams, which an admission keeps and a request's ending compares, and shows the policy a heard owner where a poll accepted one. A datagram the client dropped, whoever sent it, clears no silence deadline and keeps no request from showing silence. Three limits stand, which the policy's module states in full: a copy of the standing session's READY and an ownership frame of a kind other than HOLDER that the shard routes take count with no sequence check and still clear the deadline; a healthy owner all of whose datagrams since a request's admission the client dropped reads as silent and is opened again, once a floor, and at that opening's READY the gets in flight end `Failed`, one the caller cancelled `Cancelled`, and the puts `Unknown`, or `NotStarted` where no send call was offered a frame of one, and a request at or past its deadline in that turn `Expired`, or `NotStarted` where it is a put the engine never admitted; and a turn weighs one receive, so a silence deadline that comes due in a turn whose receive returned a full batch of dropped datagrams, or fewer on a transport whose receive refuses frames itself, opens a session though a datagram of the owner stands unread behind them.
 //!
@@ -60,14 +60,18 @@ pub(in crate::net) mod hub;
 mod invalidates;
 mod occupied;
 #[cfg(test)]
-mod occupied_tests;
+test_module! { mod occupied_tests; }
 mod operation;
 mod policy;
+mod rekey;
+pub(crate) mod rekey_slot;
 mod router;
 mod stops;
 pub(crate) mod table;
 #[cfg(kani)]
 mod table_kani;
+#[cfg(test)]
+mod table_rekey_tests;
 #[cfg(test)]
 mod table_sequences_tests;
 #[cfg(test)]
@@ -96,6 +100,7 @@ pub(super) use policy::{Action, Record};
 pub(super) use policy::{Bounds, Signal};
 #[cfg(test)]
 pub(super) use policy::{Standing, decide};
+pub use rekey::{RekeyFailed, RekeyRefused};
 pub use router::PeerRow;
 use router::Router;
 use stops::Stops;
@@ -107,6 +112,95 @@ pub(crate) const INVALIDATED_INBOX: u32 = 64;
 thread_local! {
     /// The entries whose operations a turn's passes read on this thread, in the order read, once a case has asked for them.
     static READ: RefCell<Option<Vec<u32>>> = const { RefCell::new(None) };
+    /// What the engines handed each get whose step took a fragment on this thread, once a case has asked for it and until the case takes the get's record.
+    static EXPOSED: RefCell<Option<Vec<Exposed>>> = const { RefCell::new(None) };
+    /// The buffer's place of each get whose step took a fragment on this thread, once a case has asked for the marks and until the case takes the get's mark.
+    static HANDED: RefCell<Option<Vec<(usize, usize)>>> = const { RefCell::new(None) };
+}
+
+/// What an engine handed one get, as the get's steps took it: the bytes a terminal other than `Complete` never carries.
+#[cfg(test)]
+#[derive(Debug)]
+pub(super) struct Exposed {
+    /// The place of the get's buffer, its address and its length, which names the get while its operation or its terminal holds the buffer.
+    buffer: (usize, usize),
+    /// The endpoint whose engine handed the fragments out.
+    pub(super) endpoint: u32,
+    /// The fragments' bytes, in the order the steps took them.
+    pub(super) bytes: Vec<u8>,
+}
+
+/// Notes for a case that the step of the get whose buffer is `buffer` took a fragment of `bytes` from the engine of `endpoint`, where a case on this thread asked for the record. The note calls no engine and reads no state of one: it keeps what the step's own take returned, and its growth stays out of the thread's count of allocations.
+#[cfg(test)]
+fn note_exposed(buffer: &[u8], endpoint: u32, bytes: &[u8]) {
+    HANDED.with_borrow_mut(|marks| {
+        let place = operation::place_of(buffer);
+        if let Some(marks) = marks.as_mut().filter(|marks| !marks.contains(&place)) {
+            crate::instrument::unmeasured(|| marks.push(place));
+        }
+    });
+    EXPOSED.with_borrow_mut(|record| {
+        let Some(record) = record else {
+            return;
+        };
+        let buffer = operation::place_of(buffer);
+        crate::instrument::unmeasured(|| {
+            match record.iter_mut().find(|get| get.buffer == buffer) {
+                Some(get) => get.bytes.extend_from_slice(bytes),
+                None => record.push(Exposed {
+                    buffer,
+                    endpoint,
+                    bytes: bytes.to_vec(),
+                }),
+            }
+        });
+    });
+}
+
+/// A case's record of what the engines hand the gets on this thread, which ends, with what it holds, where this drops.
+#[cfg(test)]
+pub(super) struct Exposing;
+
+#[cfg(test)]
+impl Drop for Exposing {
+    fn drop(&mut self) {
+        EXPOSED.set(None);
+        HANDED.set(None);
+    }
+}
+
+/// Starts a case's record of the fragments the gets' steps take from their engines on this thread.
+#[cfg(test)]
+pub(super) fn expose() -> Exposing {
+    EXPOSED.set(Some(Vec::new()));
+    mark()
+}
+
+/// Starts a case's marks of the gets whose steps take a fragment from their engines on this thread, with no record of the fragments' bytes.
+#[cfg(test)]
+pub(super) fn mark() -> Exposing {
+    HANDED.set(Some(Vec::new()));
+    Exposing
+}
+
+/// Takes this thread's mark of the get whose buffer `terminal` holds: whether a step of the get took a fragment from its engine, `false` too where no case asked for the marks. A case takes it while the get's terminal still holds the buffer, as it takes the get's record.
+#[cfg(test)]
+pub(super) fn take_handed(terminal: &Terminal) -> bool {
+    HANDED.with_borrow_mut(|marks| {
+        let Some(marks) = marks else { return false };
+        let at = marks.iter().position(|place| terminal.stands_at(*place));
+        at.map(|at| marks.swap_remove(at)).is_some()
+    })
+}
+
+/// Takes from this thread's record what an engine handed the get whose buffer `terminal` holds: `None` where its steps took no fragment or no case asked for the record. A case takes it while the get's terminal still holds the buffer, so a later get whose buffer stands at the same place starts a record of its own.
+#[cfg(test)]
+pub(super) fn take_exposed(terminal: &Terminal) -> Option<Exposed> {
+    EXPOSED.with_borrow_mut(|record| {
+        let record = record.as_mut()?;
+        let at = (record.iter()).position(|get| terminal.stands_at(get.buffer))?;
+        Some(record.swap_remove(at))
+    })
 }
 
 /// Notes for a case that a pass read the operation of entry `at`, where a case on this thread asked for the record; the record's own growth stays out of the thread's count of allocations.
@@ -174,6 +268,8 @@ pub struct Driver<'m, D> {
     stops: Stops,
     /// The gets an engine refused at admission, a get once a cause, which [`Counters::refusals`] gives.
     refusals: AdmissionRefusals,
+    /// The place of one boot nonce for each client, in endpoint order, which a rekey draws into ahead of its checks. The build allocates it, from its own draws, and charges it, so a rekey allocates nothing. What it holds means nothing outside a rekey's call.
+    nonces: Box<[[u8; 16]]>,
     /// The records the turns' deferral tests read so far, for a case to hold against the invalidates sent and pending.
     #[cfg(test)]
     deferral_reads: u64,
@@ -207,7 +303,7 @@ impl Served {
 }
 
 impl<'m, D: Datagrams<'m>> Driver<'m, D> {
-    /// The bytes [`new`](Self::new) charges for the driver's own records, in one debit ahead of its clients' request tables and of what each client charges itself: the table of `entries` operations, the set of its occupied entries, the set of the entries its step reads, each endpoint's places of its gets over `request_slots` request slots, each entry's place in the waiting queue, the index of sent pending invalidates, the hub with its one receive batch, the least batch of `clients`, and what the driver holds of each endpoint: its client, its row of the router over `slots` slots and its stops of a turn's offers. The hub and the clients are sized by the transport's type `D`. The function takes no transport and builds nothing, so a caller sums the driver's charge ahead of any allocation. A sum of the terms past `usize` reads `usize::MAX`.
+    /// The bytes [`new`](Self::new) charges for the driver's own records, in one debit ahead of its clients' request tables and of what each client charges itself: the table of `entries` operations, the set of its occupied entries, the set of the entries its step reads, each endpoint's places of its gets over `request_slots` request slots, each entry's place in the waiting queue, the index of sent pending invalidates, the hub with its one receive batch, the least batch of `clients`, and what the driver holds of each endpoint: its client, its row of the router over `slots` slots, its stops of a turn's offers and the place of its drawn boot nonce. The hub and the clients are sized by the transport's type `D`. The function takes no transport and builds nothing, so a caller sums the driver's charge ahead of any allocation. A sum of the terms past `usize` reads `usize::MAX`.
     pub fn charge(
         clients: &[ClientConfig],
         entries: u32,
@@ -225,6 +321,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             .saturating_add(endpoints.saturating_mul(size_of::<Client<'m, Port<'m, D>>>()))
             .saturating_add(Router::bytes(slots, endpoints))
             .saturating_add(Stops::bytes(endpoints))
+            .saturating_add(endpoints.saturating_mul(size_of::<[u8; 16]>()))
     }
 
     /// Builds the hub over `transport`, one engine client for each of `config.clients` over its port of the hub, each with a request table built from `memory.endpoint` and a boot nonce filled by `nonce`, and a table of `config.entries` operations, charging all of it to `budget`. `nonce` is called once for each client, in endpoint order. Each nonce it fills must differ from that of every earlier client of this principal the owner has seen, and from the other clients' of this driver; a fill of fixed values serves a simulation whose owners start with them.
@@ -339,6 +436,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             invalidates: Invalidates::new(config.entries),
             stops: Stops::new(endpoints),
             refusals: AdmissionRefusals::default(),
+            nonces: drawn.into(),
             #[cfg(test)]
             deferral_reads: 0,
             #[cfg(test)]
@@ -938,6 +1036,18 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     #[cfg(test)]
     pub(super) fn client_of(&self, endpoint: usize) -> &Client<'m, Port<'m, D>> {
         &self.clients[endpoint]
+    }
+
+    /// The engine client of `endpoint`, for a case that calls one client apart from the driver.
+    #[cfg(test)]
+    pub(super) fn client_of_mut(&mut self, endpoint: usize) -> &mut Client<'m, Port<'m, D>> {
+        &mut self.clients[endpoint]
+    }
+
+    /// Whether the terminal of operation `id` stands, written and taken by no call, for a case's premise.
+    #[cfg(test)]
+    pub(super) fn ended(&self, id: OperationId) -> bool {
+        (self.operations.get(id.entry, id.generation)).is_some_and(Operation::ended)
     }
 
     /// The engine client of endpoint 0, for a test that sets a count of its session or the request field of its invalidates.
