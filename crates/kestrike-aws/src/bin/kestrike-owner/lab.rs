@@ -37,8 +37,9 @@
 //!   ahead of a cycle is its operator's, and no code checks it.
 //! - `reset --config FILE fresh`, the seed of a fresh volume's records: ahead of the owner lock it reads the
 //!   mapped volume, plans the configuration for it as a start does for a volume with no record, and opens
-//!   the configuration's table, so a configuration the plan refuses, mappings that do not read and a table
-//!   that does not open each end it with nothing removed. Under the lock it first asks the seed's mapping
+//!   the configuration's table, and asks whether the configuration's keys have coverage pages that the
+//!   shard record's create admits (`lab_paged`), so a configuration the plan or that sizing refuses,
+//!   mappings that do not read and a table that does not open each end it with nothing removed. Under the lock it first asks the seed's mapping
 //!   refusals (`lab_mapped`: a mapping of single reach, one the driver does not attach, and one the locked
 //!   directory records otherwise than the plan read it), each with nothing removed. It then runs the reset above and, behind
 //!   a reset that ran to its end, the seed (`lab_seed`), over the watermark log the reset recorded: the
@@ -77,7 +78,7 @@ use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::identity::is_az;
 use kestrike::failover::records::{Host as OwnerHost, Layout};
 use kestrike::host::config::Config;
-use kestrike::host::lab::{lab_mapped, lab_provision, lab_seed};
+use kestrike::host::lab::{lab_mapped, lab_paged, lab_provision, lab_seed};
 use kestrike::host::plan::Plan;
 use kestrike::storage::CpuSet;
 use kestrike::storage::store::Store;
@@ -286,7 +287,8 @@ impl<S: Store + Send> Lab<'_, S> {
     /// What a seed is given, each read ahead of the owner lock, so a refusal removes nothing and a table that
     /// waits holds no owner out: the volume of the state directory's mappings, the layout a start plans from
     /// `config` for that volume, which is the layout the seed's record holds and a later `run` reads, the
-    /// configuration's own host with its instance, and the opened store.
+    /// configuration's own host with its instance, and the opened store, whose limits hold pages for the
+    /// configuration's keys.
     fn seed(&mut self, config: &Config) -> Result<Seed<S>, u8> {
         let nvme = crate::run::mapped(&config.state)
             .map_err(|failed| self.ended(FAILED, format!("reset: {failed}")))?;
@@ -303,6 +305,8 @@ impl<S: Store + Send> Lab<'_, S> {
         };
         let store = (self.store)(config)
             .map_err(|failed| self.ended(FAILED, format!("reset: {failed}")))?;
+        lab_paged(&store, config.keys_max)
+            .map_err(|refused| self.ended(REFUSED, format!("reset: {refused}")))?;
         Ok((nvme, (config.host, instance), plan.layout(), store))
     }
 

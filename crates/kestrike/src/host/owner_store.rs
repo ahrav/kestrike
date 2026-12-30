@@ -2,7 +2,7 @@
 //! checked against the watermark log of the locked state directory. The store is the one two owner hosts
 //! read; the module names no store class and builds none, so a library case reaches it over the store's test
 //! double and a lab build of the owner binary over the table it opened. The module compiles for tests and
-//! under the lab cfg alone, and the door's four functions, under the lab cfg alone, are the one way a binary
+//! under the lab cfg alone, and the door's five functions, under the lab cfg alone, are the one way a binary
 //! reaches it. It constructs no gate and opens no device.
 //!
 //! Invariants:
@@ -40,7 +40,7 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::soak::store::{attachable, reach};
 use crate::storage::OpenReason;
-use crate::storage::page_coverage::{ENTRY_LEN, page_len};
+use crate::storage::page_coverage::{ENTRY_LEN, fence_fits, page_len};
 use crate::storage::store::{Client, FileLog, Key, Store, Tracked, WatermarkLog};
 
 /// The name of the session's watermark log in the state directory.
@@ -189,16 +189,45 @@ pub(crate) struct Seed {
 }
 
 /// The fewest coverage pages of one cap, and that cap, that hold `intervals` intervals of each of `keys`
-/// keys with each page inside `limit` bytes, the store's limit on a page's value. `None` where no page holds
-/// an entry inside the limit or the count of pages passes 16 bits.
-fn paged(keys: u64, intervals: usize, limit: usize) -> Option<(NonZeroU16, NonZeroU32)> {
+/// keys and that the create of a shard's record admits (`ShardRecord::creation`): each page's cap inside the
+/// least of `limit` over the pages' numbers, the store's limit on each page's value; the count of pages
+/// inside the fence's span (`fence_fits`); and the entries the pages take in sum, the count of pages times
+/// one page's entries, at or under the coverage ceiling. `None` where no count of pages gives such pages.
+fn paged(
+    keys: u64,
+    intervals: usize,
+    limit: impl Fn(u16) -> usize,
+) -> Option<(NonZeroU16, NonZeroU32)> {
     let entries = usize::try_from(keys).ok()?.checked_mul(intervals)?.max(1);
-    let most = limit.checked_sub(page_len(0))? / ENTRY_LEN;
-    let pages = entries.checked_div(most)? + usize::from(entries % most != 0);
-    let cap = page_len(entries.div_ceil(pages));
-    let pages = u16::try_from(pages).ok().and_then(NonZeroU16::new)?;
-    let cap = u32::try_from(cap).ok().and_then(NonZeroU32::new)?;
-    Some((pages, cap))
+    let ceiling = usize::try_from(super::plan::coverage_ceiling()).unwrap_or(usize::MAX);
+    let mut least = usize::MAX;
+    for count in 1..=u16::MAX {
+        let pages = NonZeroU16::new(count)?;
+        if !fence_fits(pages) {
+            return None;
+        }
+        least = least.min(limit(count - 1));
+        let most = least.checked_sub(page_len(0))? / ENTRY_LEN;
+        // One page's entries are held to the limit ahead of their length in bytes, which no check bounds.
+        let each = entries.div_ceil(usize::from(count));
+        if each <= most && each.checked_mul(usize::from(count))? <= ceiling {
+            let cap = u32::try_from(page_len(each)).ok()?;
+            return Some((pages, NonZeroU32::new(cap)?));
+        }
+    }
+    None
+}
+
+/// The pages a seed of `keys` keys takes over `store`, or the refusal's text: the sizing that [`seeded`]
+/// runs, asked with no write and no lock, so its caller can ask it ahead of an act that removes.
+fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32), String> {
+    let limit = |page| store.limit(&Key::Page(shard(), page));
+    paged(keys, super::plan::INTERVALS, limit).ok_or_else(|| {
+        format!(
+            "owner store: the store's limits on a coverage page and the bounds of a shard record's \
+             create hold no pages for {keys} keys"
+        )
+    })
 }
 
 /// Seeds the session of the owner under `lock` over `store`: opens the client over the watermark log the
@@ -213,7 +242,8 @@ fn paged(keys: u64, intervals: usize, limit: usize) -> Option<(NonZeroU16, NonZe
 /// # Errors
 ///
 /// Each as the text its caller prints to its operator: the three refusals of MAPPING-BEFORE-STORE; a
-/// staging entry of the log that the sweep kept; coverage pages the store's limit does not hold; no
+/// staging entry of the log that the sweep kept; keys with no coverage pages inside the store's limits
+/// and the create's bounds ([`paged`]); no
 /// watermark log, since a seed follows a reset (RESET-RECORDS-THE-LOG), and a log that `Client::open`
 /// refuses; and the refusal of the create: a record of the shard that names another owner or volume is
 /// refused `Conflict`.
@@ -226,14 +256,8 @@ pub(crate) fn seeded<S: Store>(
     let volume = mapped(lock, nvme)?;
     let (log, _) = log(lock)?;
     let shard = shard();
-    let limit = store.limit(&Key::Page(shard, 0));
     let (host, instance) = seed.owner;
-    let Some((pages, page_cap)) = paged(seed.keys, super::plan::INTERVALS, limit) else {
-        return Err(format!(
-            "owner store: the store's limit of {limit} bytes on a coverage page holds no pages for {} keys",
-            seed.keys
-        ));
-    };
+    let (pages, page_cap) = seed_pages(&store, seed.keys)?;
     let record = ShardRecord {
         shard,
         generation: ShardGeneration::new(1).expect("generation 1"),
@@ -393,6 +417,20 @@ pub fn lab_seed<S: Store>(
 #[cfg(kestrike_lab)]
 pub fn lab_mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<(), String> {
     mapped(lock, nvme).map(drop)
+}
+
+/// Whether a seed of `keys` keys over `store` has pages that the create of its shard's record admits, for a
+/// lab build's `reset --config FILE fresh`, which asks it ahead of the owner lock: a configuration whose
+/// keys have no such pages then ends the word with nothing removed. The call reads the store's limits and
+/// sends no request.
+///
+/// # Errors
+///
+/// The refusal's text, where no count of pages holds the keys' intervals inside the store's limits and the
+/// create's bounds.
+#[cfg(kestrike_lab)]
+pub fn lab_paged<S: Store>(store: &S, keys: u64) -> Result<(), String> {
+    seed_pages(store, keys).map(drop)
 }
 
 /// [`recorded_layout`] for a lab build's `run`, ahead of its plan.

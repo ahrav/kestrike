@@ -1859,7 +1859,8 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
 /// `reset` open no table and create no record of it, and the reset leaves the watermark log's first
 /// record. Under a held lock the seed word fails with nothing
 /// changed and the table sent nothing, and over a table whose open is refused it fails ahead of the lock
-/// with the local record in its place. Under the lock, ahead of its reset's first removal, it asks the
+/// with the local record in its place. A configuration whose keys have no coverage pages that the shard
+/// record's create admits ends it with status 2 ahead of the lock, with nothing removed. Under the lock, ahead of its reset's first removal, it asks the
 /// seed's mapping refusals: over a mapping that is recorded anew while the table opens, and over one of a
 /// single reach, it fails with the refusal's line, and the local record, the log and both directories stand
 /// byte for byte. With both out of the way it removes the local record and the log
@@ -1921,6 +1922,20 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
         "a refused open removes nothing"
     );
     table.set_away(false, false);
+    // Keys with no pages that the shard record's create admits: the 4,000,000 entries of 1,000,000 keys
+    // stand above the create's ceiling of 3,670,015. A seed word that sized its pages behind its reset
+    // would print the entries it removed and the seed's refusal behind them, with status 1.
+    let text = std::fs::read_to_string(&path).expect("the configuration");
+    let wide = text.replace("keys_max=1024\n", "keys_max=1000000\n");
+    assert_ne!(wide, text, "the fixture states 1,024 keys");
+    std::fs::write(&path, wide).expect("the configuration");
+    let stood = (snapshot([&files, &state]), table.calls());
+    let unpaged = "kestrike-owner: reset: owner store: the store's limits on a coverage page and the \
+                   bounds of a shard record's create hold no pages for 1000000 keys\n";
+    assert_eq!(fresh(), (Some(REFUSED), String::new(), unpaged.to_owned()));
+    let kept = "keys with no pages: nothing is removed and the table is sent no request";
+    assert_eq!((snapshot([&files, &state]), table.calls()), stood, "{kept}");
+    std::fs::write(&path, text).expect("the configuration");
     // A mapping the seed refuses: bound again while the table opens, here inside the injected open, and
     // then of a single reach. A seed word that ran its reset ahead of the check would print the entries
     // it removed and leave neither the local record nor the log.

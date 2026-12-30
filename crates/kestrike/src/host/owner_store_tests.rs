@@ -299,20 +299,40 @@ fn the_layout_ahead_of_the_plan_is_the_volume_record_s_and_none_where_no_record_
     assert_eq!(recorded_layout(&mut store, &other), Err(refused.to_owned()));
 }
 
-/// The coverage of a seed is the fewest pages of one cap that hold the intervals inside the store's limit.
-/// For 1,024 keys of 4 intervals, 4,096 entries, one page holds them. For 10,000 keys, 40,000 entries, a page
-/// inside 409,600 bytes holds at most 8,532 entries of 48 bytes, so the entries take five pages of 8,000. For
-/// each count the pages hold every entry, each page stands inside the limit, and one page fewer of the
-/// largest cap the limit admits holds fewer than the entries. A limit that holds no entry, and a count of keys
-/// whose entries pass the width of a count, give no pages.
+/// The coverage of a seed is the fewest pages of one cap that hold the intervals inside the store's limit
+/// and that the create of a shard's record admits. For 1,024 keys of 4 intervals, 4,096 entries, one page
+/// holds them. For 10,000 keys, 40,000 entries, a page inside 409,600 bytes holds at most 8,532 entries of
+/// 48 bytes, so the entries take five pages of 8,000. For each count the pages hold every entry, each page
+/// stands inside the limit, and one page fewer of the largest cap the limit admits holds fewer than the
+/// entries. A limit that holds no entry, and a count of keys whose entries pass the width of a count, give
+/// no pages.
+///
+/// The create's ceiling of 3,670,015 entries is held over the pages' entries in sum. The 3,670,000 entries
+/// of 917,500 keys do not fit the fewest pages the limit gives, 431 of 8,516, which take 3,670,396; the
+/// first count whose sum fits is 438 pages of 8,379, 3,670,002 entries and 402,211 bytes a page, by hand,
+/// and the create's own ceiling stands between the two sums. The 4,000,000 entries of 1,000,000 keys fit
+/// no pages. The limit is the least over the pages' numbers: where page 0 takes 8 entries and each later
+/// page 4, the 16 entries of 4 keys take four pages of 4, and a sizing by page 0's limit alone gives two of
+/// 8, which the create refuses.
 #[test]
 fn a_seed_s_coverage_is_the_fewest_pages_of_one_cap_that_hold_its_intervals_inside_the_limit() {
-    let pages = |keys, limit| paged(keys, 4, limit).map(|(pages, cap)| (pages.get(), cap.get()));
+    let pages =
+        |keys, limit: usize| paged(keys, 4, |_| limit).map(|(pages, cap)| (pages.get(), cap.get()));
     assert_eq!(pages(1024, ITEM_LIMIT), Some((1, page_len(4096) as u32)));
     assert_eq!(pages(10_000, ITEM_LIMIT), Some((5, page_len(8000) as u32)));
     assert_eq!(pages(0, ITEM_LIMIT), Some((1, page_len(1) as u32)));
+    assert_eq!(pages(917_500, ITEM_LIMIT), Some((438, 402_211)));
+    assert_eq!(pages(1_000_000, ITEM_LIMIT), None);
+    let ceiling = crate::host::plan::coverage_ceiling();
+    assert!(
+        (438 * 8379..431 * 8516).contains(&ceiling),
+        "the create's ceiling stands between the two sums: {ceiling}"
+    );
+    let narrowing = |page: u16| page_len(if page == 0 { 8 } else { 4 });
+    let narrowed = paged(4, 4, narrowing).map(|(pages, cap)| (pages.get(), cap.get()));
+    assert_eq!(narrowed, Some((4, page_len(4) as u32)));
     let most = (ITEM_LIMIT - page_len(0)) / ENTRY_LEN;
-    for keys in [1, 7, 2133, 2134, 4266, 4267, 100_000, 1_000_000] {
+    for keys in [1, 7, 2133, 2134, 4266, 4267, 100_000] {
         let (count, cap) = pages(keys, ITEM_LIMIT).expect("pages inside the limit");
         let (entries, cap) = (keys as usize * 4, cap as usize);
         let each = (cap - page_len(0)) / ENTRY_LEN;
