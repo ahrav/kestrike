@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 70 |
+| Revision | 71 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -253,8 +253,11 @@ the store. Record the recovery line and the counts, and where a minute passes wi
   serial in its bind's record, or, for a file, its SHA-256 beside the source volume's size in bytes. With one
   missing, stop.
 - **Action:** `kestrike-inspect --image <image>` with `--serial <serial>` for a device or `--sha256 <digest>`
-  for a file, run alone under `set -C`, with each stream sent by `>` to a new file outside the image; keep
-  both files, the status the shell reports behind the scan and the inspector's SHA-256.
+  for a file, run alone under `set -C`, in a session that a dropped login does not end, with each stream sent
+  by `>` to a new file outside the image, on a file system with room for the report: the line of a record
+  takes about 250 bytes, so the report of an image that holds a record in each unit of 4,096 bytes takes 6
+  in 100 of the image's bytes. Keep both files, the status the shell reports behind the scan and the
+  inspector's SHA-256.
 - **Expected invariant:** the image keeps its bytes. A complete report ends with the lines `scanned`, `roots:`,
   `unseen:`, `authority:` and `mapper:`, and `failed:` ahead of `authority:` where a record failed. A file's
   report covers the volume only where its `image` line reads `<size> bytes` and its `scanned` line opens
