@@ -3191,12 +3191,7 @@ fn starting(stage: &Stage, incarnation: Incarnation, ended: Option<Ended>) -> St
 /// The final status of the run `incarnation` on a keyed stage's volume whose bring-up ended on a setup fault,
 /// as that end's own builder makes it (`host::recover::setup_fault_status`).
 fn setup_fault(stage: &Stage, incarnation: Incarnation) -> Status {
-    let holder = Holder {
-        volume: stage.volume(),
-        host: Host::new(HOST).unwrap(),
-        instance: instance(),
-    };
-    let key = (&holder, Shard::new(1).unwrap(), (1, incarnation));
+    let key = (&holder(stage), Shard::new(1).unwrap(), (1, incarnation));
     let fault = Exit::Fault("volume attach: Closed".to_owned());
     setup_fault_status(key, &fault).expect("a setup fault's final status")
 }
@@ -4894,7 +4889,7 @@ fn word_at_the_entry(
     let mut given = false;
     move |stage, reports| {
         if !given && reports.iter().any(|report| !report.entries.is_empty()) {
-            fs::write(stage.dir.join(WORD), "").unwrap();
+            stage.make(WORD);
             given = true;
         }
         behind(stage, reports)
