@@ -17,11 +17,10 @@ use std::sync::{
     atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64},
 };
 
-use super::super::geometry::UNIT_BYTES;
 use super::super::prefetch::{LINE, hint_read};
 use super::super::record::Crc32c;
 
-pub(super) const HAND_LEAST: usize = 4096;
+pub(super) const HAND_LEAST: usize = 8192;
 
 const DONE_BITS: u32 = 16;
 
@@ -60,8 +59,7 @@ pub(super) struct RawChunk {
 }
 
 pub(super) fn hands(range: &Range<usize>) -> bool {
-    let unit = UNIT_BYTES as usize;
-    range.len() >= HAND_LEAST && range.start / unit != (range.end - 1) / unit
+    range.len() >= HAND_LEAST
 }
 
 pub(super) trait Rules {
