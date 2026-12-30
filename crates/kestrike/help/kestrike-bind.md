@@ -564,9 +564,12 @@ outside the main table of its IPv6 listing; its other checks of it
 stand.
 
 On a host with IPv6 a bind reads that listing of the kernel's,
-`/proc/net/ipv6_route`, on each capture that no refusal of its `ip`
-listings ends, behind its three `ip`
-programs, and holds the ENI's IPv6 routes against it as well as against
+`/proc/net/ipv6_route`, on each capture that reaches this check. The
+check stands behind the three `ip` programs and behind the refusals
+ahead of it: a capture that ends earlier, as on a master, a stacked
+device, an address table it cannot read or a second link-local
+address, reads no such listing. The bind holds the ENI's IPv6 routes
+against it as well as against
 the listing of `ip`. The kernel's dump, which `ip` prints, can leave a
 route out of every run on a host that nothing changes: it gives the
 next hops of a multipath route as one record and goes on behind the
@@ -586,7 +589,12 @@ again: a bind admits no more lines of an entry than the listing of
 as well. An entry of the kernel's that comes to stand between the run
 of `ip` and the reading, as the local entry of a link-local address
 whose duplicate detection ends there, refuses so too, and a second
-bind does not meet it. A line of another count of fields
+bind does not meet it. Where the listing of `ip` lacks an entry of the
+kernel's on every run, as behind the dump's skip above, each bind
+refuses with `routes`, also where a release could replay the ENI's
+state: the classes behind the refusal then show no route that explains
+it, and `/proc/net/ipv6_route` holds more lines on the interface than
+`ip -6 route show table all` prints routes of it. A line of another count of fields
 than ten refuses with `routes`; the resolution of an ENI, which reads
 the same listing for an IPv6 default route, refuses such a line with
 `ipv6_route`. The two words stand apart for what each asks: the
@@ -1103,9 +1111,12 @@ of another table, without the kernel's own entries of its
 addresses; and the rules that name it, an IPv4 rule by a word behind
 its priority and an IPv6 rule by its `iif`, `oif`, `src` or `dst`, as
 stated above, with each IPv6 rule attached to a name that no listed
-device holds. The classes are read from the `ip` listings alone: where
-a line of the kernel's own route listing caused the `routes`, they
-print what the `ip` listings hold of the ENI, which can be nothing. An IPv4 entry prints as the words of
+device holds. No row of a class is taken from the kernel's own route
+listing: where a line of it caused the `routes`, the classes print
+what the `ip` listings hold of the ENI, which can be nothing. Which
+IPv6 routes of those listings are the kernel's own entries, and so in
+no class, is decided with the link-local address that the kernel's
+address table gave. An IPv4 entry prints as the words of
 its line; an IPv6 entry prints as compact words of the members of its
 object in the JSON listing, in their order, each name followed by its
 value where the words hold one, as

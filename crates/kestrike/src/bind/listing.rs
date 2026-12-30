@@ -773,7 +773,9 @@ pub(crate) fn addressed(listing: &[Value], device: &str) -> Result<Addressed, Re
 /// The local address of `object`, an element of `addr_info`, where its
 /// family is `inet6`; `None` for every other element, which [`address`]
 /// judges. The tool prints each state of an address as a member that is
-/// `true`: every such member is part of the row and changes nothing.
+/// `true`: a member that is `true` under a name the row gives no type is
+/// part of the row and changes nothing. A member the row names holds its
+/// own type, and `true` in its place is outside the row.
 ///
 /// # Errors
 ///

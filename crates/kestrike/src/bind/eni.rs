@@ -129,7 +129,8 @@
 //! listing holds no witness and the namespace no address, that listing
 //! also decides whether the witness is asked: where it holds a route,
 //! the capture refuses with `"tables"`, as beside an
-//! address; where it holds nothing but the entries the kernel lists for
+//! address, unless a line of it refuses with `"routes"`, which is
+//! judged first; where it holds nothing but the entries the kernel lists for
 //! the roots of its tables (see `null_entry6`), the namespace holds no IPv6 route for
 //! a listing to have left out, and the capture asks no witness of the
 //! IPv6 listing. A namespace with no IPv6 address
@@ -1052,7 +1053,8 @@ pub enum EniError {
     /// route listing with no route outside the main table in a
     /// network namespace that holds an IPv6 address, or, on a host with
     /// IPv6, in one that holds none while the kernel's own listing of its IPv6
-    /// routes holds a route (`"tables"`), on a host with IPv6 a line of
+    /// routes holds a route and no line of it refuses first
+    /// (`"tables"`), on a host with IPv6 a line of
     /// that listing on the device that is none of the kernel's own entries
     /// for it or stands beyond the routes the tool's listing holds of that
     /// entry, or a line of it outside its form of ten fields (`"routes"`),
@@ -1734,9 +1736,10 @@ impl Host {
     /// IPv4 route listings shows them to be of every table, or none of the
     /// IPv6 route listing in a network namespace that holds an IPv6
     /// address, or, on a host with IPv6, that holds none and whose IPv6
-    /// route table the kernel lists a route in
-    /// (`"tables"`), or, where no refusal of the tool's listings answers
-    /// first, the kernel's IPv6 route table holds a line on the
+    /// route table the kernel lists a route in, where no line of that
+    /// table refuses first
+    /// (`"tables"`), or, on a capture that reaches its read of it,
+    /// the kernel's IPv6 route table holds a line on the
     /// device that is none of the kernel's own entries for it or stands
     /// beyond the routes the tool's listing holds of that entry, or a line
     /// outside its form (`"routes"`), or cannot be read on a host with
@@ -2858,7 +2861,9 @@ fn spaced(line: &str) -> bool {
 /// names the device ([`names6`]) or is attached to a name that no link
 /// of the listing holds ([`unheld6`]). The check returns whether a route of
 /// the listing stands in another table than main, which shows the listing
-/// to be of every table.
+/// to be of every table, and how many routes of the device the listing
+/// holds of each of the kernel's three entries, by the entry's place in
+/// [`kernel_entry6`].
 ///
 /// # Errors
 ///
