@@ -1909,7 +1909,13 @@ impl<'h> Leader<'h> {
     fn checksum_behind(&self, own: &InRun) -> u32 {
         const LAST: usize = AUTHENTICATED_LEN / 16 - 1;
         const { assert!(AUTHENTICATED_LEN.is_multiple_of(16) && HEADER_CRC_AT / 16 == LAST) };
-        const { assert!(SEQUENCE_AT.is_multiple_of(16) && INDEX_AT.is_multiple_of(16) && OFFSET_AT == INDEX_AT + 8) };
+        const {
+            assert!(
+                SEQUENCE_AT.is_multiple_of(16)
+                    && INDEX_AT.is_multiple_of(16)
+                    && OFFSET_AT == INDEX_AT + 8
+            )
+        };
         const { assert!(DATAGRAM_AT.is_multiple_of(16) && BODY_CRC_AT == HEADER_CRC_AT + 4) };
         let first = &self.own;
         // A field of four bytes at an even word's start fills the low half of the word as memory holds it.
