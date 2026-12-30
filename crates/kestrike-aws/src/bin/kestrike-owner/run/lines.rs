@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use kestrike::host::duties::NamedVersion;
 use kestrike::native::{Handoff, Tally};
+use kestrike::storage::RunBounds;
 
 use super::exits::End;
 
@@ -148,17 +149,42 @@ pub(super) fn said(mut err: &Handoff, line: impl std::fmt::Display) {
     let _ = err.write(format!("kestrike-owner: run: {line}\n").as_bytes());
 }
 
+/// Offers `line` to `out` as one of the run's own lines and returns whether `out` took it.
+pub(crate) fn offered(mut out: &Handoff, line: impl std::fmt::Display) -> bool {
+    let line = format!("kestrike-owner: run: {line}\n");
+    out.write(line.as_bytes()).is_ok()
+}
+
+/// The line of what an owner runs its volume under: the bounds read from that volume, the threads that check
+/// bodies beside the owner's own, and the two rates its configuration states of the volume, `unstated` for one it
+/// leaves out. An owner of a volume with no stated rate runs a small table, and this line shows it.
+pub(crate) struct Under {
+    pub(crate) bounds: RunBounds,
+    pub(crate) checks: usize,
+    pub(crate) operations: Option<u64>,
+    pub(crate) bytes: Option<u64>,
+}
+
+impl std::fmt::Display for Under {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let stated =
+            |rate: Option<u64>| rate.map_or("unstated".to_owned(), |rate| rate.to_string());
+        write!(
+            f,
+            "shape={} body_check_threads={} volume_iops={} volume_bytes_per_sec={}",
+            self.bounds,
+            self.checks,
+            stated(self.operations),
+            stated(self.bytes)
+        )
+    }
+}
+
 /// If `out.write` fails, `told` stays unchanged, so a later call with the same `named` and `told` retries the line.
-pub(crate) fn tell(
-    mut out: &Handoff,
-    told: &mut Option<NamedVersion>,
-    named: Option<NamedVersion>,
-) {
+pub(crate) fn tell(out: &Handoff, told: &mut Option<NamedVersion>, named: Option<NamedVersion>) {
     let changed = |named: &NamedVersion| told.is_none_or(|told| !told.covers(named));
     if let Some(named) = named.filter(changed)
-        && out
-            .write(format!("kestrike-owner: run: {named}\n").as_bytes())
-            .is_ok()
+        && offered(out, named)
     {
         *told = Some(named);
     }

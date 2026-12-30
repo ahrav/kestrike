@@ -2655,6 +2655,8 @@ struct Round<'r, 'm> {
     /// for a cold start.
     installed: u64,
     write_room: usize,
+    bounds: crate::storage::RunBounds,
+    checks: usize,
     seats: (u32, u64, u32),
     /// The read commands the device answered ahead of the tenure's first poll.
     reads: usize,
@@ -3559,6 +3561,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         owner.turn_rewrites_on();
     }
     let write_room = owner.volume_write_room();
+    let (bounds, checks) = (owner.run_bounds(), owner.body_check_threads());
     let seats = owner.get_limits();
     let installed = owner.recovery_report().warm.installed;
     let reads = control.delivered(Operation::Read);
@@ -3677,6 +3680,8 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                         stop: &stop,
                         installed,
                         write_room,
+                        bounds,
+                        checks,
                         seats,
                         reads,
                         threaded: held.is_some(),
@@ -9117,6 +9122,43 @@ fn a_driver_that_keeps_48_of_192_commands_serves_with_the_counts_of_48_over_the_
         let complete = gets.iter().flatten().filter(|got| **got == read).count();
         assert_eq!(complete, EACH - 1, "client {peer}");
     }
+}
+
+/// An owner over a volume with no stated rate runs 8 reads in a table of 16 and no checking thread. One that asked
+/// a table of 192 over a driver that keeps 48 runs the counts of 48: 34 reads and 11 writes beside the metadata
+/// command and the two reservation commands. Bounds taken from the plan would state 192 and 128 reads there.
+#[test]
+fn an_owner_s_run_bounds_are_its_volume_s_where_no_rate_is_stated_and_where_the_driver_keeps_fewer_commands()
+ {
+    let under = |config: &Config, queue: Option<u32>| {
+        QUEUE.set(queue);
+        let plan = planned(config).expect("the configuration plans");
+        let volume = Volume::fresh(&plan, config.volume_bytes);
+        let mut read = None;
+        let script = &mut |round: &mut Round<'_, '_>| {
+            read = Some((round.bounds, round.checks));
+            round.stop.store(true, Ordering::Relaxed);
+        };
+        let fresh = (Role::Fresh, &volume);
+        let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
+        QUEUE.set(None);
+        assert_eq!(exit, Exit::Stopped);
+        let (bounds, checks) = read.expect("a round of the tenure");
+        let table = (bounds.table_depth, bounds.read_ops, bounds.write_commands);
+        (table, bounds.queue_pairs, checks)
+    };
+    let ((depth, reads, _), pairs, checks) = under(&six_keys(), None);
+    assert_eq!(
+        (depth, reads, pairs, checks),
+        (16, 8, 1, 0),
+        "no stated rate"
+    );
+    let (table, pairs, checks) = under(&rated(4_000_000), Some(48));
+    assert_eq!(
+        (table, pairs, checks),
+        ((48, 34, 11), 1, 0),
+        "a driver of 48"
+    );
 }
 
 /// The bring-up holds the attached volume to the open writes of the shape its gate derived. The plan of a

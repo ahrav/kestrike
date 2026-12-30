@@ -2628,59 +2628,9 @@ pub(crate) fn events<D: crate::storage::Disk>(
     crate::net::tick_events(&volume.read_shape())
 }
 
-/// What an owner runs a volume under. [`ran`] reads it from the attached volume and [`product`] from the host's
-/// plan for the attached device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-pub(crate) struct Bounds {
-    pub(crate) queue_pairs: u32,
-    pub(crate) table_depth: u32,
-    pub(crate) read_ops: u32,
-    pub(crate) read_commands: u32,
-    pub(crate) read_ahead: u8,
-    pub(crate) metadata_commands: u32,
-    pub(crate) write_commands: u32,
-    pub(crate) open_writes: u32,
-    pub(crate) write_join: u32,
-    pub(crate) buffer_bytes: u32,
-    pub(crate) read_buffers: u32,
-    pub(crate) write_buffers: u32,
-    pub(crate) maintenance_buffers: u32,
-    pub(crate) submit_burst: u32,
-    pub(crate) terminal_burst: u32,
-    pub(crate) validate_bytes: usize,
-    pub(crate) events: usize,
-}
-
-pub(crate) fn ran<D: crate::storage::Disk>(
-    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
-    arena: &crate::storage::BufferArena<TestPlatform>,
-) -> Bounds {
-    use crate::storage::PoolKind;
-    let (tick, table_depth, write_commands, open_writes) = volume.run_bounds();
-    let (events, reads, storage) = (events(volume), volume.read_shape(), volume.storage());
-    let pool = |kind| arena.config().pool(kind);
-    let table = volume.table_mut();
-    Bounds {
-        queue_pairs: super::device::granted(table.attach_facts())
-            .map_or(1, |(_, queue)| queue.pairs),
-        table_depth,
-        read_ops: reads.read_ops,
-        read_commands: storage.read_commands,
-        read_ahead: reads.read_ahead,
-        metadata_commands: storage.metadata_commands,
-        write_commands,
-        open_writes,
-        write_join: storage.write_join,
-        buffer_bytes: pool(PoolKind::ReceiveWrite).buffer_len,
-        read_buffers: pool(PoolKind::ReadResponse).count,
-        write_buffers: pool(PoolKind::ReceiveWrite).count,
-        maintenance_buffers: pool(PoolKind::Maintenance).count,
-        submit_burst: tick.submit_burst,
-        terminal_burst: tick.terminal_burst,
-        validate_bytes: tick.validate_bytes,
-        events,
-    }
-}
+/// What an owner runs a volume under, as [`product`] derives it from the host's plan for the attached device. The
+/// volume gives its own by `run_bounds`.
+pub(crate) use crate::storage::RunBounds as Bounds;
 
 /// `None` for a driver that states no kind, for one the plan's shape cannot lower to and for a kind whose plan under `rated` is refused.
 pub(crate) fn product<D: crate::storage::Disk>(
@@ -2749,7 +2699,7 @@ pub(crate) fn rebounded<D: crate::storage::Disk>(
     volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
     rated: &Rated,
 ) {
-    let (_, _, _, open_writes) = volume.run_bounds();
+    let open_writes = volume.run_bounds().open_writes;
     if open_writes != u32::MAX {
         bounded(volume, Some(rated));
     }
@@ -2758,10 +2708,9 @@ pub(crate) fn rebounded<D: crate::storage::Disk>(
 /// The two objects a run's record states: the bounds the owner over `volume` ran under and the product's own.
 pub(crate) fn compared<D: crate::storage::Disk>(
     volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
-    arena: &crate::storage::BufferArena<TestPlatform>,
     rated: Option<&Rated>,
 ) -> Option<(serde_json::Value, serde_json::Value)> {
-    let (ran, product) = (ran(volume, arena), product(volume, rated)?);
+    let (ran, product) = (volume.run_bounds(), product(volume, rated)?);
     Some((serde_json::json!(ran), serde_json::json!(product)))
 }
 

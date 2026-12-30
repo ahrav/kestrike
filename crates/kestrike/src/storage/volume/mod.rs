@@ -245,6 +245,8 @@ mod rewrite_cases_tests;
 mod rewrite_tests;
 #[cfg(test)]
 mod root_area_tests;
+mod run_bounds;
+pub use run_bounds::RunBounds;
 #[cfg(test)]
 mod sealed_bounds_tests;
 #[cfg(test)]
