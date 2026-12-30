@@ -392,7 +392,6 @@ pub(in super::super) fn played(
     let unwritten = published.as_ref().err().cloned();
     let judged = ran.and_then(|()| {
         let text = samples()?.taken_text();
-        unwritten.clone().map_or(Ok(()), Err)?;
         (cell.judged(&text)).map_err(|why| format!("the judge: {why}"))
     });
     let of = (header.kind.as_str(), targets);

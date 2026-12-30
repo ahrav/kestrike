@@ -1,7 +1,7 @@
 # Measuring the shipped owner in the cell
 
 Read this before you measure a row with the product's owner on a cell, or change a file that such a run reads:
-`counted.rs`, `shipped.rs`, `loads.rs`, `loads_tape.rs`, `memory.rs`, `peer.rs` and `ahead.rs` in this directory.
+`counted.rs`, `sealed.rs`, `shipped.rs`, `loads.rs`, `loads_tape.rs`, `memory.rs`, `peer.rs` and `ahead.rs` in this directory.
 
 The run starts the owner that the owner program starts: `host::incarnate` over the bound device, with the product's
 plan, storage, checking threads, duties and store lane. Four things stand in for what a served host has outside the
@@ -73,6 +73,7 @@ name and its rule, and the device stays with its driver.
 | the workload's tape | `PLAYS=tape:<raw hits a second>`, one life. `gets_left_out` counts the gets of a tape of new keys alone, which plays its fills |
 | the tape of a full volume | the same word over a workload file with the member `composition`. The lay goes on with new keys until the owner evicts, and each phase of fills has to evict |
 | a restart held to what was answered | `PLAYS=restart:<fills>`: two lives with a planned stop between them. The second fails where a key that the first answered is gone and no eviction accounts for it |
+| the sealed order with the measures of a targets file | `PLAYS=sealed:<gets>`: three lives, as [section 6](#6-play-the-sealed-order) states |
 | sends at their instants on a host whose processors stand still at a tick | `WATCH=second` or `WATCH=<processor>`: one thread hands each datagram over at its instant |
 | the plan of a volume with stated rates | `VOLUME_IOPS` and `VOLUME_BYTES_PER_SEC`, both or neither |
 | every byte of every hit compared | `COMPARE=whole`. Unset, the peer compares the first and the last 64 bytes of each hit and one hit in 64 whole, and `CLASS` has to be `characterization` |
@@ -151,3 +152,64 @@ the run started them.
 
 The store is in memory. It takes the stated time and keeps the product's order of requests, and it shows nothing of a
 store's failure. The case that ends a life with a fault drains at its teardown, so no run shows a process kill.
+
+## 6. Play the sealed order
+
+The sealed workload files `workload-ebs.json`, `workload-nvme.json` and `workload-hdd.json` hold five phases. This road plays
+them on the product's owner in one boot, over one volume:
+
+| Life | The owner starts | Phases |
+| --- | --- | --- |
+| 1 | fresh | `load`, `steady`, `saturation` |
+| 2 | warm, behind the first one's clean stop | `restart` |
+| 3 | cold | `refill` |
+
+```sh
+KESTRIKE_CELL_OWNER=product KESTRIKE_CELL_SINCE_TRIM_BYTES=<bytes> KESTRIKE_CELL_PLAYS=sealed:<gets> \
+KESTRIKE_CELL_WORKLOAD=<the sealed workload file> KESTRIKE_CELL_TARGETS=<the sealed targets file> \
+<the measure's variables> kestrike-measure kinds-measure
+```
+
+A volume of kind `ebs` runs under `measure`, as in section 3. `KESTRIKE_CELL_SEED` names one of the file's seeds.
+
+`<gets>` is the count of gets a second that the saturation plans. State more than the workload's `rates.concurrency` can end:
+a saturation that sends its whole plan ahead of its 60 s fails. A planned get takes 414 bytes of ordinary memory while the
+phase runs and 136 behind it, so 40,000 a second take 1 GB.
+
+Beside this word the run refuses `YOUNG_KEYS`, `ANSWERS`, `CHANGED_BYTE`, `OWNERS`, `PEER`, `WATCH`, `STEP`, `SENDS` and
+`LOADS`. It compares every byte of every hit.
+
+### What it prints
+
+1. `cell-sealed {...}` ahead of the first life: the build, the digests of the workload, the tools, the targets and the value
+   rules, the seeds, and the rule on void runs.
+2. `cell-shipped {...}` for each life, as in section 4.
+3. A last `cell-shipped {...}` whose `life` reads `the sealed order`. `measures` holds one entry for each id of the targets
+   file: the judge's `value`, `low` and `high` with the instants it was taken from, or `absent` with its reason.
+
+`cell-samples` in the state directory has the form of the measure's own samples file. `measure-judge samples` computes every
+measure from it.
+
+Read `failed` of the last record first. It opens with the name of the phase that fell short, and every measure is then absent.
+The run also fails where an owner starts otherwise than the table says, where the cold owner holds or loads an object, where a
+stop is unclean, and where the restart ends an hour or more behind the first fill, since a key lives one hour.
+
+### How its load stands
+
+| | The sealed order | The other roads |
+| --- | --- | --- |
+| Peer threads | one, which carries both sessions | one a session where two processors are free, else one |
+| Sends | send `i` on session `i % 2`, or on the other one where that session has no place. Its first frame leaves ahead of the next send | each thread takes the sends of its own session |
+| In flight | at most `rates.concurrency`, in every phase | every place that the owner's plan gives |
+| A begin | in the tape's order, which the judge asks of a samples file | at the send's instant or at a free place |
+
+The last record states these differences in `differs`.
+
+### Instants
+
+- `steady` counts from each request's instant on the tape. A miss is answered by a fill under the miss's own instant.
+- `restart` and `refill` count from `command_us`. The cell reads it once the owner's memory stands, ahead of the owner's first
+  act on the volume and on its records. `begin_us` is read ahead of that memory.
+- `restart` sends its first get at the peer's READY, also while the owner's journal is still closed.
+- `refill` starts cold because the cell clears the checkpoint's name from the shard record, by the product's own writer. The
+  metadata units stay as they are: a blank root area makes an owner on `nvme` or `hdd` refuse its start.

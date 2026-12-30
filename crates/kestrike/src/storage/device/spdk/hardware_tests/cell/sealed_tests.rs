@@ -1,12 +1,12 @@
 use serde_json::{Value, json};
 
-use super::super::loads::{Answer, Ask, Load, Planned, Rows, Sealed, Tenure};
-use super::super::loads_tape::{Road, Round};
-use super::super::loads_tests::answered;
+use super::super::loads::{Answer, Ask, End, Load, Planned, Rows, Sealed, Tenure};
+use super::super::loads_tape::{Road, Round, Section, taken as converted, written};
+use super::super::loads_tests::{STORAGE_PRESSURE, answered};
 use super::super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, key_bytes};
 use super::super::owner::Shape;
 use super::super::phases::{PHASES, Plan as Phases};
-use super::super::samples::FILE_LIMIT;
+use super::super::samples::{FILE_LIMIT, Samples};
 use super::super::shipped::{Report, uncheckpointed};
 use super::super::tape::Tape;
 use super::super::{shipped_ebs_tests as volume, shipped_tests as drive};
@@ -659,6 +659,74 @@ fn the_sealed_order_runs_whole_on_a_simulated_rotating_volume() {
 #[test]
 fn the_sealed_order_runs_whole_on_a_simulated_volume_under_reservations() {
     plays_whole(DeviceKind::Ebs);
+}
+
+#[test]
+fn the_conversion_writes_each_row_of_the_samples_file_that_the_judge_s_cases_read() {
+    let golden = include_str!("../../../../../../../kestrike-tools/tests/measure/samples.jsonl");
+    let tape = include_str!("../../../../../../../kestrike-tools/tests/measure/tape.jsonl");
+    let tape = Tape::parse(tape).expect("the golden tape");
+    let ns = |value: &Value| value.as_u64().expect("microseconds") * 1_000;
+    let (mut sections, mut rounds): (Vec<Section>, Vec<Round>) = (Vec::new(), Vec::new());
+    for line in golden.lines().skip(1) {
+        let line: Value = serde_json::from_str(line).expect("a line of the file");
+        if let Some(row) = line.as_array() {
+            let round = rounds.last_mut().expect("a phase stands open");
+            let (mut round_of_one, key) =
+                (one(row[3] == "get", (ns(&row[1]), ns(&row[2]))), &row[4]);
+            let (mut send, mut answer) =
+                (round_of_one.sends.remove(0), round_of_one.answers.remove(0));
+            send.key = key_bytes(key.as_u64().expect("a key"));
+            send.at = ns(&row[0]) - round.begin;
+            answer.end_kind = match row[6].as_str().expect("an outcome") {
+                "hit" => End::Hit,
+                "acked" => End::Stored,
+                "miss" => End::Miss,
+                "refused" => End::Refused(STORAGE_PRESSURE),
+                _ => End::Unanswered,
+            };
+            round.sends.push(send);
+            round.answers.push(answer);
+        } else if let Some(end) = line.get("end_us") {
+            let begin = rounds.last().expect("a phase stands open").begin;
+            sections.last_mut().expect("a phase stands open").until = Some(ns(end) - begin);
+        } else {
+            let at = sections.len();
+            let command = line.get("command_us").map(ns);
+            sections.push(Section {
+                name: PHASES[at],
+                due: matches!(PHASES[at], "steady" | "restart"),
+                command: command.map(|command| (ns(&line["begin_us"]), command)),
+                until: None,
+            });
+            rounds.push(Round {
+                phase: at as u32 + 1,
+                begin: command.unwrap_or_else(|| ns(&line["begin_us"])),
+                sends: Vec::new(),
+                answers: Vec::new(),
+            });
+        }
+    }
+    let classes = [Class {
+        metadata: 64,
+        body: 1 << 20,
+    }];
+    let mut samples = Samples::bounded(FILE_LIMIT);
+    let headed = samples.header(tape.header(), "made-run-1");
+    assert!(headed.is_ok());
+    let writes = written(&rounds).expect("the writes");
+    converted(&mut samples, &sections, (&classes, &writes), &rounds).expect("the rows");
+    let phases = |text: &str| -> Vec<Vec<String>> {
+        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        let mut phases: Vec<_> = lines
+            .split_inclusive(|line| line.contains("end_us"))
+            .map(<[_]>::to_vec)
+            .collect();
+        phases.iter_mut().for_each(|phase| phase.sort_unstable());
+        phases
+    };
+    assert_eq!(sections.len(), PHASES.len());
+    assert_eq!(phases(samples.text()), phases(golden));
 }
 
 #[test]
