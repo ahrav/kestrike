@@ -54,6 +54,16 @@
 //! the digest's pass or in the scan's, ends the scan with exit status 2 and
 //! a line that names the read's length and offset; the scan reads no
 //! further unit and prints no closing line.
+//!
+//! A pass of the scan that runs ten seconds or longer notes on standard
+//! error how far it has read, at a reading of its clock ten seconds or more
+//! behind its last note, as `Notes` states:
+//! `kestrike-inspect: scan: read to <offset> of <end> bytes in <seconds> s`,
+//! with `digest` in the place of `scan` for the reads of a stated digest,
+//! which stand ahead of the image's line. The held lines go out ahead of
+//! each note of the units' reads, so a scan that is stopped has written the
+//! line of each finding it made ahead of its last note's offset. A note is
+//! no line of a report, and a standard error that takes none ends no scan.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
@@ -1416,6 +1426,7 @@ const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial 
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
   a file must stay unwritten while a scan with --sha256 runs: the scan holds its length and its modification and change times at its end, which is no snapshot of its bytes
+  a pass that runs ten seconds or longer notes on standard error, each ten seconds, how far it has read: scan: read to <offset> of <end> bytes in <seconds> s, with digest in the place of scan for the reads of a stated digest
   exit 0: a record found, every record valid and, where the root slots are read, one whole
   exit 1: a record failed, no record found, or the root slots read and none whole
   exit 2: a usage, open, size, read or write error, an image that is not the stated one, or a standard stream that takes no line: the image, a block device, or a file beside an image that could not be compared";
@@ -1643,9 +1654,16 @@ fn scan(args: impl Iterator<Item = OsString>, image: Option<(String, Read)>) -> 
             ));
         }
     };
+    let digest = Notes::of("digest", end, noted);
+    let began = Instant::now();
     let compared = match &words.stated {
         None => "nothing compared".to_owned(),
-        Some(stated) => match opened.differs(stated) {
+        Some(stated) => match opened.differs(stated, |offset| {
+            let now = began.elapsed();
+            if digest.due(now) {
+                digest.write(offset, now);
+            }
+        }) {
             Ok(None) => format!("{stated} as stated"),
             Ok(Some(differs)) => return refused(format_args!("{shown}: {differs}")),
             Err((failed, error)) => {
@@ -1678,6 +1696,7 @@ fn scan(args: impl Iterator<Item = OsString>, image: Option<(String, Read)>) -> 
         &format_args!("image {shown}: {identity}; {compared}"),
         &out,
         || start.elapsed(),
+        &Notes::of("scan", end, noted),
         closing,
     ) {
         Ok(report) if report.whole() => ExitCode::SUCCESS,
@@ -1700,6 +1719,63 @@ const CLOCK_STRIDE: u64 = 65_536;
 /// writer's default of 8,192. A scan of records that verify fills them many times a second and so makes about
 /// an eighth of the writes it makes at the default, which a scan onto a file or a pipe shows in its time.
 const HELD_BYTES: usize = 65_536;
+
+/// The age of a pass's last note at which a reading of its clock writes the next, and the age of the pass at
+/// which it writes its first: a working value.
+const NOTE_EVERY: Duration = Duration::from_secs(10);
+
+/// The notes of one pass of the image scan, which say on standard error how far the pass has read:
+/// `<pass>: read to <offset> of <end> bytes in <seconds> s`. `<pass>` is `digest` for the reads of a stated
+/// digest and `scan` for the reads of the units, `<offset>` the offset of the read the note stands ahead of,
+/// `<end>` the end of the scan's window and `<seconds>` the whole seconds of the pass's clock.
+///
+/// A note is due at a reading of the pass's clock that stands [`NOTE_EVERY`] or more behind the pass's last
+/// note, or behind the clock's zero until the pass writes one, so a pass that ends sooner writes none. The
+/// notes are for a person: one who watches a scan reads from them that it still reads and at what rate, and
+/// one who finds a scan stopped reads how far it had read. They are no line of a report.
+struct Notes<N> {
+    pass: &'static str,
+    /// The end of the scan's window.
+    end: u64,
+    /// The clock's reading at the pass's last note, zero until it writes one.
+    last: Cell<Duration>,
+    /// Takes a note's words.
+    note: N,
+}
+
+impl<N: Fn(std::fmt::Arguments<'_>)> Notes<N> {
+    fn of(pass: &'static str, end: u64, note: N) -> Self {
+        Self {
+            pass,
+            end,
+            last: Cell::default(),
+            note,
+        }
+    }
+
+    /// Takes the clock's reading `now`: whether a note is due at it.
+    fn due(&self, now: Duration) -> bool {
+        let due = now.saturating_sub(self.last.get()) >= NOTE_EVERY;
+        if due {
+            self.last.set(now);
+        }
+        due
+    }
+
+    /// Writes the note that stands ahead of the read at `offset`, at the reading `now`.
+    fn write(&self, offset: u64, now: Duration) {
+        let (pass, end, seconds) = (self.pass, self.end, now.as_secs());
+        (self.note)(format_args!(
+            "{pass}: read to {offset} of {end} bytes in {seconds} s"
+        ));
+    }
+}
+
+/// Writes one note of the scan to standard error. The write is a best effort: a standard error that takes no
+/// note ends no scan and changes no exit status.
+fn noted(note: std::fmt::Arguments<'_>) {
+    let _ = writeln!(io::stderr(), "kestrike-inspect: {note}");
+}
 
 /// When the image scan writes out the lines it holds.
 ///
@@ -1738,44 +1814,58 @@ impl Hold {
     }
 }
 
-/// The image as the scan reads it. Ahead of each read the held lines go out where [`Hold`] says so, and a
-/// read that fails is kept for its line.
-struct Watched<'a, I: ?Sized, F, C> {
+/// The image as the scan reads it. Ahead of each read the held lines go out where [`Hold`] says so, a note
+/// goes out where [`Notes`] says so, and a read that fails is kept for its line.
+struct Watched<'a, I: ?Sized, F, C, N> {
     image: &'a I,
     /// Writes the held lines out.
     write: F,
     /// Reads the scan's clock.
     elapsed: C,
     hold: Hold,
+    notes: &'a Notes<N>,
     /// The offset and the length of the read that failed.
     failed: Cell<Option<(u64, usize)>>,
 }
 
-impl<I, F, C> Watched<'_, I, F, C>
+impl<I, F, C, N> Watched<'_, I, F, C, N>
 where
     I: ?Sized,
     F: Fn() -> io::Result<()>,
     C: Fn() -> Duration,
+    N: Fn(std::fmt::Arguments<'_>),
 {
-    /// Takes the clock's reading at the read at `offset` and writes the held lines out where they are due.
-    /// The clock's call, the rule's arithmetic and the write stand out of line here, apart from `read_into`,
+    /// Takes the clock's reading at the read at `offset`, writes the held lines out where they are due and
+    /// writes a note where one is due. The held lines go out ahead of each note, whatever their own rule
+    /// says, so the output holds the line of each finding the scan made ahead of a note's offset. A read that
+    /// stands behind the one that took the last reading writes no note: the scan has read past it, as past
+    /// the root slots it reads at offset 0 behind its last unit.
+    /// The clock's call, the rules' arithmetic and the writes stand out of line here, apart from `read_into`,
     /// which is marked to be inlined at each of the scan's reads: with them inline there a scan of records that
     /// verify is slower.
     #[cold]
     #[inline(never)]
     fn reading(&self, offset: u64) -> io::Result<()> {
-        if self.hold.due(offset, (self.elapsed)()) {
+        let ahead = offset >= self.hold.last.get();
+        let now = (self.elapsed)();
+        let held = self.hold.due(offset, now);
+        let noted = ahead && self.notes.due(now);
+        if held || noted {
             (self.write)()?;
+        }
+        if noted {
+            self.notes.write(offset, now);
         }
         Ok(())
     }
 }
 
-impl<I, F, C> Image for Watched<'_, I, F, C>
+impl<I, F, C, N> Image for Watched<'_, I, F, C, N>
 where
     I: Image + ?Sized,
     F: Fn() -> io::Result<()>,
     C: Fn() -> Duration,
+    N: Fn(std::fmt::Arguments<'_>),
 {
     #[inline]
     fn read_into(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
@@ -1803,7 +1893,8 @@ fn held<W: Write>(out: W) -> RefCell<BufWriter<W>> {
 
 /// Scans `image` over `window` and writes through `out`, a buffer of [`held`], the line `first`, each
 /// finding's line and the report. `first` goes out ahead of the first read, each later line as [`Hold`] says
-/// ahead of a read or where [`HELD_BYTES`] of lines are held, and what is held behind the report with it.
+/// ahead of a read, ahead of a note of `notes` or where [`HELD_BYTES`] of lines are held, and what is held
+/// behind the report with it.
 /// `elapsed` reads the scan's clock, and `closing` judges the image behind the last read and ahead of the report.
 ///
 /// # Errors
@@ -1812,12 +1903,13 @@ fn held<W: Write>(out: W) -> RefCell<BufWriter<W>> {
 /// the report, the failed read with its length and its offset, or what `closing` returns. The scan makes no read behind that error,
 /// and behind a failed read it writes no report. The lines it holds at the error stay in `out`: the caller
 /// writes its diagnostic and then drops `out`, which offers them to the output as far as it takes them.
-fn scanned<I: Image + ?Sized, W: Write>(
+fn scanned<I: Image + ?Sized, W: Write, N: Fn(std::fmt::Arguments<'_>)>(
     image: &I,
     window: Window,
     first: &dyn Display,
     out: &RefCell<BufWriter<W>>,
     elapsed: impl Fn() -> Duration,
+    notes: &Notes<N>,
     closing: impl FnOnce() -> Result<(), (String, io::Error)>,
 ) -> Result<Report, (String, io::Error)> {
     let keep = |line: &dyn Display| writeln!(out.borrow_mut(), "{line}");
@@ -1827,6 +1919,7 @@ fn scanned<I: Image + ?Sized, W: Write>(
         write,
         elapsed,
         hold: Hold::default(),
+        notes,
         failed: Cell::default(),
     };
     let named = |error| {
@@ -3050,7 +3143,7 @@ mod scan_tests {
 
     use kestrike::storage::{Image, Window};
 
-    use crate::{CLOCK_STRIDE, Hold, LONGEST_HOLD, held, scanned};
+    use crate::{CLOCK_STRIDE, Hold, LONGEST_HOLD, NOTE_EVERY, Notes, Watched, held, scanned};
 
     /// The one-record fixture, which fills less than a unit.
     const BODY: &[u8] = include_bytes!("../storage/record/fixtures/body.rec");
@@ -3116,6 +3209,9 @@ mod scan_tests {
         written: String,
         /// How many readings the scan took of its clock.
         readings: u32,
+        /// Each note the scan wrote, in order: how many reads the scan had asked at it, the note and the
+        /// scan's output at it.
+        notes: Vec<(usize, String, String)>,
     }
 
     /// Scans the whole of `bytes` under the first line `image`, with the clock at zero ahead of the first read,
@@ -3142,7 +3238,13 @@ mod scan_tests {
             readings.set(readings.get() + 1);
             clock.get()
         };
-        let ended = scanned(&image, window, &"image", &out, elapsed, || Ok(()))
+        let noted = RefCell::new(Vec::new());
+        let notes = Notes::of("scan", bytes.len() as u64, |note| {
+            let held = String::from_utf8(written.borrow().clone()).unwrap();
+            let asked = image.reads.borrow().len();
+            noted.borrow_mut().push((asked, note.to_string(), held));
+        });
+        let ended = scanned(&image, window, &"image", &out, elapsed, &notes, || Ok(()))
             .map(|_| ())
             .map_err(|(step, error)| (step, error.kind()));
         let returned = String::from_utf8(written.borrow().clone()).unwrap();
@@ -3153,6 +3255,7 @@ mod scan_tests {
             returned,
             written: String::from_utf8(written.into_inner()).unwrap(),
             readings: readings.get(),
+            notes: noted.into_inner(),
         }
     }
 
@@ -3310,6 +3413,144 @@ mod scan_tests {
             "the lines are the same whenever they go out"
         );
         assert_eq!((moving.readings, still.readings), (4, 4));
+    }
+
+    /// A note is due at a reading of the clock one period or more behind the last note, or behind the clock's
+    /// zero until one is written. Each row is a reading and whether a note is due at it. A rule that noted at
+    /// every reading fails the rows short of a period. One that kept no last note fails the reading nine
+    /// seconds behind the first note. One that noted where the clock's whole ten seconds had moved fails the
+    /// reading at 54 seconds, nine behind the note at 45, and one that counted its periods from the clock's
+    /// zero and not from its last note fails the reading at 55.
+    #[test]
+    fn a_note_is_due_one_period_behind_the_last_note_or_the_clock_s_zero() {
+        assert_eq!(NOTE_EVERY, Duration::from_secs(10), "the working value");
+        let second = Duration::from_secs(1);
+        let short = Duration::from_nanos(1);
+        let rows = [
+            (Duration::ZERO, false),
+            (10 * second - short, false),
+            (10 * second, true),
+            (19 * second, false),
+            (20 * second - short, false),
+            (20 * second, true),
+            (45 * second, true),
+            (54 * second, false),
+            (55 * second, true),
+        ];
+        let notes = Notes::of("scan", 0, |_| ());
+        for (clock, due) in rows {
+            assert_eq!(notes.due(clock), due, "the reading at {clock:?}");
+        }
+    }
+
+    /// At each reading of its clock the scan writes the held lines where they are due and a note where one is
+    /// due, the lines ahead of the note. Each row is a read of an image of zeros: its offset, the clock at it
+    /// and what the scan wrote ahead of it, a `write` for the held lines and a note by its words. The first
+    /// read takes no reading. The second writes the lines, half a second short of the first note. At the
+    /// third the lines are not due by their own rule and the note is: a scan that left the lines to their own
+    /// rule at a note writes the note alone, and one that wrote the note first writes the two in the other
+    /// order, each with a finding's line missing from the output at the note. The fourth read stands behind
+    /// the third, as the root slots' read stands behind a scan's last unit, fifteen seconds on: the lines are
+    /// due and no note is written, where a scan that noted at every due reading says it has read to 0. The
+    /// fifth read stands ahead of the fourth at the same clock, and its note is the one the fourth left due.
+    #[test]
+    fn a_note_goes_out_behind_the_held_lines_and_at_no_read_behind_the_last_reading_s() {
+        let bytes = vec![0; 4 * CLOCK_STRIDE as usize];
+        let half = Duration::from_millis(500);
+        let second = Duration::from_secs(1);
+        let rows: [(u64, Duration, &[&str]); 5] = [
+            (0, Duration::ZERO, &[]),
+            (65_536, 9 * second + half, &["write"]),
+            (
+                131_072,
+                10 * second,
+                &["write", "scan: read to 131072 of 262144 bytes in 10 s"],
+            ),
+            (0, 25 * second, &["write"]),
+            (
+                65_536,
+                25 * second,
+                &["write", "scan: read to 65536 of 262144 bytes in 25 s"],
+            ),
+        ];
+        let (clock, wrote) = (Cell::new(Duration::ZERO), RefCell::new(Vec::new()));
+        let notes = Notes::of("scan", bytes.len() as u64, |note| {
+            wrote.borrow_mut().push(note.to_string());
+        });
+        let watched = Watched {
+            image: &bytes[..],
+            write: || {
+                wrote.borrow_mut().push("write".to_owned());
+                Ok(())
+            },
+            elapsed: || clock.get(),
+            hold: Hold::default(),
+            notes: &notes,
+            failed: Cell::default(),
+        };
+        for (offset, at, expected) in rows {
+            clock.set(at);
+            watched.read_into(&mut [0; UNIT], offset).unwrap();
+            assert_eq!(
+                wrote.take(),
+                expected,
+                "ahead of the read at {offset} with the clock at {at:?}"
+            );
+        }
+    }
+
+    /// A scan that runs for longer than a period notes how far it has read, and a shorter one writes no
+    /// note. The image is a record at offset 0 and zeros to four strides, and each read moves the clock one
+    /// second, so the scan takes a reading at each stride, sixteen seconds behind the last. Each of the three
+    /// notes stands ahead of the first read at its stride, names that read's offset, the image's length and
+    /// the seconds the clock stood at, one for each read asked before it, and finds the record's line in the
+    /// output: a scan that noted behind its read, or named the read behind it, the unit count or the bytes
+    /// left, fails the words. The scan's last reading, at the root slots' read, writes no fourth note. With
+    /// the clock moving a tenth of a second a read the scan ends inside seven seconds and writes none, and
+    /// its output is the same.
+    #[test]
+    fn a_scan_notes_how_far_it_has_read_each_period_and_a_shorter_scan_writes_no_note() {
+        let bytes = record_and_zeros();
+        let moving = scan(&bytes, Duration::from_secs(1), None, 0..0);
+        assert_eq!(moving.ended, Ok(()));
+        let expected: Vec<(usize, String)> = [65_536, 131_072, 196_608]
+            .into_iter()
+            .map(|stride| {
+                let asked = moving
+                    .reads
+                    .iter()
+                    .position(|(offset, ..)| *offset == stride)
+                    .expect("a read at the stride");
+                let note = format!("scan: read to {stride} of 262144 bytes in {asked} s");
+                (asked, note)
+            })
+            .collect();
+        assert!(
+            expected[0].0 >= 16 && expected[1].0 == expected[0].0 + 16,
+            "premise: a read for each unit, so a stride's reads take sixteen seconds: {expected:?}"
+        );
+        let written: Vec<(usize, String)> = moving
+            .notes
+            .iter()
+            .map(|(asked, note, _)| (*asked, note.clone()))
+            .collect();
+        assert_eq!(written, expected);
+        for (_, note, held) in &moving.notes {
+            assert!(
+                held.starts_with("image\nrecord at 0 ") && held.ends_with(" valid\n"),
+                "at the note {note}: {held}"
+            );
+        }
+
+        let short = scan(&bytes, Duration::from_millis(100), None, 0..0);
+        assert_eq!(short.ended, Ok(()));
+        assert!(
+            short.reads.len() < 100,
+            "premise: the scan ends inside ten seconds of its clock: {} reads",
+            short.reads.len()
+        );
+        assert!(short.notes.is_empty(), "{:?}", short.notes);
+        assert_eq!(short.written, moving.written);
     }
 
     /// A read that fails is named by its own length and offset, the scan asks no read behind it, and the

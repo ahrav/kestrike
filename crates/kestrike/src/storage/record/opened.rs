@@ -252,13 +252,19 @@ impl Opened {
 
     /// How the opened image differs from `stated`, `None` where it is the stated one. A stated digest of a
     /// regular file is held to the SHA-256 of the file's bytes up to its length at the open, read through
-    /// the opened descriptor; a block device differs from a stated digest with no read of it.
+    /// the opened descriptor; a block device differs from a stated digest with no read of it. `read` is told
+    /// the offset of each read of that digest, ahead of the read and in the order of the reads.
     ///
     /// # Errors
     ///
     /// The read of the digest that failed, as its offset and its length, and the error that stopped it.
-    pub fn differs(&self, stated: &Stated) -> Result<Option<Differs>, ((u64, usize), io::Error)> {
-        self.identity.differs(stated, |len| digest(&self.file, len))
+    pub fn differs(
+        &self,
+        stated: &Stated,
+        read: impl FnMut(u64),
+    ) -> Result<Option<Differs>, ((u64, usize), io::Error)> {
+        self.identity
+            .differs(stated, |len| digest(&self.file, len, read))
     }
 
     pub fn moved(&self) -> io::Result<Option<Differs>> {
@@ -310,12 +316,17 @@ impl fmt::Display for Identity {
     }
 }
 
-fn digest(file: &File, len: u64) -> Result<Sha256Value, ((u64, usize), io::Error)> {
+fn digest(
+    file: &File,
+    len: u64,
+    mut read: impl FnMut(u64),
+) -> Result<Sha256Value, ((u64, usize), io::Error)> {
     let mut hash = Sha256::new();
     let mut buffer = vec![0; DIGEST_READ];
     let mut offset = 0;
     while offset < len {
         let room = usize::try_from(len - offset).map_or(DIGEST_READ, |left| left.min(DIGEST_READ));
+        read(offset);
         file.read_exact_at(&mut buffer[..room], offset)
             .map_err(|error| ((offset, room), error))?;
         hash.update(&buffer[..room]);

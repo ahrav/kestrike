@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 69 |
+| Revision | 70 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -261,6 +261,10 @@ the store. Record the recovery line and the counts, and where a minute passes wi
   `scanned [0, <size>)`, with the size in bytes that the handover names for the source volume: a scan of a
   stated digest covers the file's whole length, and a digest that was taken of a short copy holds for that copy.
 - **Timeout:** none; the scan's time grows with the image, and output that lacks the closing lines is no report.
+  A pass of the scan that runs ten seconds or longer writes a note to its standard error file each ten
+  seconds, `kestrike-inspect: scan: read to <offset> of <end> bytes in <seconds> s`, with `digest` in the place
+  of `scan` while the scan reads a file's stated digest, which it reads whole ahead of its `image` line: a scan
+  whose notes go on is reading, and the offsets and the seconds of two notes give its rate.
 - **Deviation:** by the exit status. Exit 1 with a `failed` verdict on a `record at` line: that record's bytes
   fail the check the words name; by the `failed:` line it can be a record the cache freed, which the scan
   cannot tell from a damaged record in service. A verdict `failed header version expected <n> found <m>` is of
@@ -277,7 +281,9 @@ the store. Record the recovery line and the counts, and where a minute passes wi
   no report stands; keep what was written as incomplete. A status above 128, a session that dropped, or
   output of exit 0 or 1 that lacks the closing lines: the scan was ended from outside and no report stands;
   keep what was written as incomplete and, once no process of the scan runs, scan
-  again behind the target proof, in a session that a dropped login does not end. Any other status: no report
+  again behind the target proof, in a session that a dropped login does not end. The last note of such a
+  scan's standard error file names the offset it had read to, and its report file holds the line of each
+  finding ahead of that offset; the two are no report. Any other status: no report
   stands and nothing shows its cause; keep what was written as incomplete and give it to the escalation. A
   complete report of a file whose `scanned` line names another interval than `[0, <size>)` for the
   handover's size, whatever its exit: the file is no whole copy of the volume, and the report is none of

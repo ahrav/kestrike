@@ -89,7 +89,9 @@ fn a_stated_serial_holds_for_a_whole_namespace_of_that_serial_alone() {
     );
     let (path, regular) = opened("serial", b"abc");
     assert_eq!(
-        regular.differs(&serial(VOLUME_SERIAL)).expect("no read"),
+        regular
+            .differs(&serial(VOLUME_SERIAL), |_| ())
+            .expect("no read"),
         Some(Differs::SerialOfFile)
     );
     let _ = fs::remove_dir_all(path.parent().expect("the scratch directory"));
@@ -160,10 +162,10 @@ fn a_stated_digest_holds_for_the_first_len_bytes_read_through_the_opened_descrip
         }
     );
     assert_eq!(opened.identity().bytes(), 3);
-    assert_eq!(opened.differs(&sha256(ABC)).expect("read"), None);
+    assert_eq!(opened.differs(&sha256(ABC), |_| ()).expect("read"), None);
     let other = "0".repeat(64);
     assert_eq!(
-        opened.differs(&sha256(&other)).expect("read"),
+        opened.differs(&sha256(&other), |_| ()).expect("read"),
         Some(Differs::Digest {
             read: Sha256Value::stated(ABC).expect("64 digits"),
             stated: Sha256Value([0; 32]),
@@ -175,7 +177,7 @@ fn a_stated_digest_holds_for_the_first_len_bytes_read_through_the_opened_descrip
     fs::write(&beside, b"abd").expect("another file");
     fs::rename(&beside, &path).expect("the name moves to the other file");
     assert_eq!(
-        opened.differs(&sha256(ABC)).expect("read"),
+        opened.differs(&sha256(ABC), |_| ()).expect("read"),
         None,
         "the digest is of the opened descriptor, whatever its name opens now"
     );
@@ -217,7 +219,7 @@ fn a_file_appended_cut_or_rewritten_behind_its_digest_has_moved() {
     );
     assert_eq!(
         opened
-            .differs(&sha256(ABC))
+            .differs(&sha256(ABC), |_| ())
             .expect("read")
             .map(|differs| differs.to_string()),
         Some(format!(
@@ -244,7 +246,9 @@ fn a_file_appended_cut_or_rewritten_behind_its_digest_has_moved() {
         opened.moved().expect("fstat"),
         Some(Differs::Length { at_open: 3, now: 2 })
     );
-    let (failed, cut) = opened.differs(&sha256(ABC)).expect_err("a short image");
+    let (failed, cut) = opened
+        .differs(&sha256(ABC), |_| ())
+        .expect_err("a short image");
     assert_eq!(
         (failed, cut.kind()),
         ((0, 3), std::io::ErrorKind::UnexpectedEof),
@@ -261,15 +265,25 @@ fn a_file_appended_cut_or_rewritten_behind_its_digest_has_moved() {
 /// image gives one byte: a digest that worked the failed read's place out of the image's length, or that
 /// read on behind a failed read and handed up the last one that failed, names the third read there and fails
 /// the pair.
+///
+/// The digest tells its caller the offset of each read ahead of that read: over the whole image the three
+/// offsets 0, 1,048,576 and 2,097,152 in that order, and over each cut image the offsets up to the read that
+/// fails, that read's among them. A digest that told its reads behind them leaves the failed read out of
+/// each cut image's list, one that told the offset behind a read opens its list at 1,048,576, and one that
+/// told its first read alone, or none, fails the whole image's list.
 #[test]
 fn a_digest_over_several_reads_is_the_digest_of_the_whole_file() {
     let bytes: Vec<u8> = (0..(2 << 20) + 3).map(|at| (at % 251) as u8).collect();
     let (path, opened) = opened("long", &bytes);
     let whole = Sha256Value(Sha256::digest(&bytes).into());
+    let mut told = Vec::new();
     assert_eq!(
-        opened.differs(&sha256(&whole.to_string())).expect("read"),
+        opened
+            .differs(&sha256(&whole.to_string()), |offset| told.push(offset))
+            .expect("read"),
         None
     );
+    assert_eq!(told, [0, 1 << 20, 2 << 20], "the whole image's three reads");
     let cut_to = |len: u64| {
         fs::OpenOptions::new()
             .write(true)
@@ -277,19 +291,28 @@ fn a_digest_over_several_reads_is_the_digest_of_the_whole_file() {
             .expect("the image opens for writing")
             .set_len(len)
             .expect("the cut");
+        let mut told = Vec::new();
         let (failed, cut) = opened
-            .differs(&sha256(&whole.to_string()))
+            .differs(&sha256(&whole.to_string()), |offset| told.push(offset))
             .expect_err("a cut image");
-        (failed, cut.kind())
+        (failed, cut.kind(), told)
     };
     assert_eq!(
         cut_to((2 << 20) + 1),
-        ((2 << 20, 3), std::io::ErrorKind::UnexpectedEof),
+        (
+            (2 << 20, 3),
+            std::io::ErrorKind::UnexpectedEof,
+            vec![0, 1 << 20, 2 << 20]
+        ),
         "the third read, of the image's last 3 bytes"
     );
     assert_eq!(
         cut_to((1 << 20) + 1),
-        ((1 << 20, 1 << 20), std::io::ErrorKind::UnexpectedEof),
+        (
+            (1 << 20, 1 << 20),
+            std::io::ErrorKind::UnexpectedEof,
+            vec![0, 1 << 20]
+        ),
         "the second read, of a whole mebibyte"
     );
     let _ = fs::remove_dir_all(path.parent().expect("the scratch directory"));
