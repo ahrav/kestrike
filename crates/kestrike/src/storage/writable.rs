@@ -313,6 +313,8 @@ type Unsent<'a> = (usize, Option<(NicHold<'a>, u32)>);
 struct Object {
     lengths: (u32, u32),
     geometry: ObjectGeometry,
+    /// Units of every extent of the object.
+    units: u32,
 }
 
 /// The extent a fill writes: its index, the payload offset of its first
@@ -332,16 +334,24 @@ impl Object {
         let len = u64::from(lengths.0) + u64::from(lengths.1);
         let geometry = ObjectGeometry::new(len, record)
             .expect("a reservation's lengths lie within the object limit");
-        Self { lengths, geometry }
+        let units = match geometry.extents() {
+            1 => layout.units() as u32,
+            _ => geometry.total_units() as u32,
+        };
+        debug_assert_eq!(u64::from(units), geometry.total_units());
+        Self {
+            lengths,
+            geometry,
+            units,
+        }
     }
 
     fn payload_len(&self) -> u64 {
         u64::from(self.lengths.0) + u64::from(self.lengths.1)
     }
 
-    /// Units of every extent of the object.
     fn units(&self) -> u32 {
-        self.geometry.total_units() as u32
+        self.units
     }
 
     /// Extent `index`: the payload it covers and its record's layout.
@@ -656,8 +666,14 @@ fn revalidated<'s, 'a, P: Platform>(
     ) {
         // The owner is built once, in the caller's slot, only for a reservation that succeeds.
         Ok(()) => {
-            let object = Object::of(&reservation.layout(), &storage.record);
-            let extent = object.extent(&storage.record, 0);
+            let object = Object::of(&layout, &storage.record);
+            // A reservation is laid out for its object's first extent.
+            let extent = Extent {
+                index: 0,
+                offset: 0,
+                layout: *layout.record(),
+            };
+            debug_assert_eq!(extent.layout, object.extent(&storage.record, 0).layout);
             let kept = match object.geometry.extents() {
                 1 => KeptTail::of(extent.layout.record_len(), object.units()),
                 _ => KeptTail::of(0, 0),
@@ -1942,8 +1958,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
 
     #[inline(always)]
     pub(super) fn end_writes<D: Disk>(&mut self, volume: &mut Volume<'s, 'a, P, D>) {
-        if let Some(staging) = self.staging.take() {
+        if let Some(staging) = &self.staging {
             volume.end_fill(staging.set);
+            self.staging = None;
         }
     }
 
