@@ -426,6 +426,8 @@ struct Told {
     simulated: Simulated,
     stands: bool,
     record: serde_json::Value,
+    /// Held until the simulated owners' memory is freed.
+    _memory: crate::host::plan::tests::SharedMemory,
 }
 
 /// `told` runs the command with `owners` simulated owners and pairs each owner's termination details with the command-generated tenure record.
@@ -434,6 +436,7 @@ fn told(owners: u8, plant: Plant) -> Told {
 }
 
 fn told_of(simulated: Simulated) -> Told {
+    let memory = crate::host::plan::tests::holding_mib(170 * simulated.setups.len() as u32);
     let (owners, plant) = (simulated.setups.len() as u64, simulated.plant);
     let (run_of, laid) = simulated.owners();
     let mut loads: Vec<Load> = (0..owners).map(load).collect();
@@ -482,11 +485,13 @@ fn told_of(simulated: Simulated) -> Told {
         simulated,
         stands,
         record,
+        _memory: memory,
     }
 }
 
 fn owners_are_served(owners: u8) {
     let Told {
+        _memory,
         simulated,
         stands,
         record,
@@ -1145,6 +1150,7 @@ fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_reco
 /// On a full range the oldest laid keys are evicted, and a get of one is a miss that the drive never answers.
 #[test]
 fn the_gets_of_each_of_two_owners_ask_its_youngest_laid_keys_alone() {
+    let _memory = crate::host::plan::tests::holding_mib(2_080);
     let product = [
         ("OWNER", "product"),
         ("SINCE_TRIM_BYTES", "0"),
@@ -1245,6 +1251,7 @@ fn each_owner_s_watcher_stands_on_the_processor_its_part_names_and_the_run_s_wor
 /// A load of several owners that compared every hit whole, whatever the run's word, spends the peers' processors on it.
 #[test]
 fn the_load_of_each_owner_takes_the_run_s_compare_and_reads_its_own_keys_whole() {
+    let _memory = crate::host::plan::tests::holding_mib(2_080);
     let compared = |word: Option<&'static str>| {
         let mut words = vec![
             ("OWNER", "product"),

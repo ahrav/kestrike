@@ -4972,6 +4972,7 @@ fn the_two_words_of_the_cell_read_their_defaults_unset_and_refuse_every_other_wo
 /// The table of 1,834,944 objects takes more than the 268,435,456 bytes of the default, and the stated bytes hold it.
 #[test]
 fn a_run_of_the_product_s_owner_reads_its_workload_under_the_engine_bytes_it_states() {
+    let _memory = crate::host::plan::tests::holding_mib(800);
     let scratch = Scratch::new();
     let whole = super::inputs_tests::admitted(&scratch);
     let workload = scratch.path().join("drive.json");
