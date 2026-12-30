@@ -1009,7 +1009,7 @@ const PLACED_SOURCES: [(&str, &str); 12] = [
     ),
     (
         "crates/kestrike-tools/Cargo.toml",
-        "[package]\nname = \"kestrike-tools\"\n",
+        "[package]\nname = \"kestrike-tools\"\nedition = \"2024\"\n",
     ),
     ("crates/aux/Cargo.toml", "[package]\nname = \"aux\"\n"),
     ("crates/kestrike-tools/src/lib.rs", "pub mod tools;\n"),
@@ -2008,6 +2008,50 @@ fn a_definition_behind_an_include_of_an_unclear_name_refuses_the_control_of_ever
         "{fault}"
     );
     assert_eq!(judged(held).unwrap(), []);
+}
+
+/// A test has one definition for each architecture, each with a text of its own. The second stands in
+/// the file of a cooked path with an escape or under attributes whose `#` stands apart from the `[`,
+/// where the lookup does not read it, in a file that a call of another form than the splice's
+/// includes, as the function alone or with its module, or under a raw name, which libtest lists
+/// without its `r#`. The
+/// build that holds it is no build that lacks the test, so the first definition's text stands for no
+/// control. A module that the second build holds with no such test leaves the first text standing.
+#[test]
+fn a_definition_that_the_lookup_does_not_read_refuses_the_control_on_another_build_s_text() {
+    let held = "#[cfg(target_arch = \"x86_64\")]\nmod m {\n    #[should_panic(expected = \"one\")]\n    #[test]\n    fn t() {\n        panic!(\"one\")\n    }\n}\n#[cfg(target_arch = \"aarch64\")]\n";
+    let cases = "#[should_panic(expected = \"two\")]\n#[test]\nfn t() {\n    panic!(\"two\")\n}\n";
+    let raw = cases.replace("fn t()", "fn r#t()");
+    let apart = cases.replace("#[", "# [");
+    let inventory = FAR.replace("TARGET", "far").replace("c::t", "m::t");
+    let inventory = json::parse(&inventory).unwrap();
+    let within = format!("mod m {{\n{cases}}}\n");
+    let judged = |second: &str| {
+        let root = format!("{held}{second}");
+        let mut sources = ROOTED_SOURCES[..2].to_vec();
+        sources.extend([
+            (
+                "crates/far/Cargo.toml",
+                "[package]\nname = \"far\"\nedition = \"2024\"\n",
+            ),
+            ("crates/far/src/lib.rs", root.as_str()),
+            ("crates/far/src/cases.rs", cases),
+            ("crates/far/src/held.rs", within.as_str()),
+        ]);
+        let records = [cites("a", &["m::t"], &[control("m::t", "one")])];
+        of_record(&judging(&sources, &inventory, &records).unwrap(), "a")
+    };
+    for second in [
+        "#[path = \"c\\x61ses.rs\"]\nmod m;\n".to_owned(),
+        "mod m {\n    ::core::include! (\"cases.rs\");\n}\n".to_owned(),
+        "::core::include! (\"held.rs\");\n".to_owned(),
+        format!("mod m {{\n{apart}}}\n"),
+        format!("mod m {{\n{raw}}}\n"),
+    ] {
+        let codes: Vec<String> = judged(&second).into_iter().map(|(code, _)| code).collect();
+        assert_eq!(codes, ["missing-violation"], "{second}");
+    }
+    assert_eq!(judged("mod m {}\n"), []);
 }
 
 fn held(files: &[(&str, &str)], call: &str) -> Result<Vec<(String, String)>, Fault> {
@@ -5299,7 +5343,7 @@ fn split_sources(keeper: &str) -> Vec<(&'static str, String)> {
             "#[cfg(test)]\nmacro_rules! unit_test {{\n    ($($test:tt)*) => {{ $crate::{to}! {{ $($test)* }} }};\n}}\n"
         )
     };
-    let manifest = "[package]\nname = \"kestrike\"\n\n[[test]]\nname = \"net_unit\"\npath = \"src/net_unit.rs\"\n\n[[test]]\nname = \"cli\"\npath = \"tests/cli.rs\"\n";
+    let manifest = "[package]\nname = \"kestrike\"\nedition = \"2024\"\n\n[[test]]\nname = \"net_unit\"\npath = \"src/net_unit.rs\"\n\n[[test]]\nname = \"cli\"\npath = \"tests/cli.rs\"\n";
     let net = format!(
         "#[cfg(test)]\nmod above_tests;\n\n{}\npub mod client;\n#[cfg(test)]\nmod moved_tests;\n",
         hands("net_unit_test")
@@ -5697,7 +5741,7 @@ fn a_test_of_a_tree_whose_keeper_stands_below_a_wrapped_declaration_is_unproved(
     let source = top.0.join("crates/kestrike/src");
     let storage = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src/storage");
     copied(&storage, &source.join("storage"));
-    let manifest = "[package]\nname = \"kestrike\"\n\n[[test]]\nname = \"storage_unit\"\n\
+    let manifest = "[package]\nname = \"kestrike\"\nedition = \"2024\"\n\n[[test]]\nname = \"storage_unit\"\n\
                     path = \"src/storage_unit.rs\"\n";
     fs::write(top.0.join("crates/kestrike/Cargo.toml"), manifest).unwrap();
     for root in ["lib.rs", "storage_unit.rs"] {

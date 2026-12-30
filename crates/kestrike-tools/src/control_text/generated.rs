@@ -26,7 +26,9 @@ use std::fs;
 use std::io;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::LazyLock;
 
+use crate::classes::compiled;
 use crate::ownership::PathError;
 use crate::rust_text::code;
 use crate::rust_tokens::shebang_end;
@@ -239,6 +241,21 @@ pub(crate) fn attributed(before: &str) -> bool {
     ahead_of_brackets(before).is_some_and(|head| head.ends_with('#'))
 }
 
+/// An `include!` in each spelling of the standard library's paths.
+static INCLUDED: LazyLock<regex::Regex> =
+    LazyLock::new(|| compiled(r"(?:(?:::\s*)?(?:core|std)\s*::\s*|::\s*)?\binclude\s*!"));
+
+/// Whether a scope's masked `code` holds an `include!` where an item may start, at its outer depth.
+/// Where a splice has read the scope, that is a call it left as written. The file can hold an item
+/// that no reader sees.
+pub(super) fn includes_item(code: &str) -> bool {
+    let groups = LazyCell::new(|| nested(code));
+    INCLUDED.find_iter(code).any(|call| {
+        let ahead = &code[..call.start()];
+        outermost(&groups, call.start()) && (attributed(ahead) || starts_item(ahead))
+    })
+}
+
 /// What stands, blanks aside, ahead of the bracket group that ends the masked code `before`:
 /// the text ahead of the `[` that its last `]` closes, by bracket balance. `None` where
 /// `before` ends with no `]` or its last group never opens.
@@ -378,6 +395,7 @@ fn spliced_with(
     }
     let masked = code(&text);
     let groups = LazyCell::new(|| groups(&masked));
+    let aliased = LazyCell::new(|| ALIASING.is_match(&masked));
     let mut spliced = String::new();
     let mut kept = 0;
     let mut declared: Option<String> = None;
@@ -392,12 +410,18 @@ fn spliced_with(
         if !in_code || !outermost(&groups, whole.start) {
             continue;
         }
-        if call.starts_with("::core") && ALIASING.is_match(&masked) {
+        let ahead = &masked[..whole.start];
+        let gated = attributed(ahead);
+        // A call in the place of an expression gives the file no module.
+        if !gated && !starts_item(ahead) {
+            continue;
+        }
+        if call.starts_with("::core") && *aliased {
             let reason = "the file gives the name `core` to another crate, and includes a generated \
                           module list by a macro of that name";
             return Err(refused(path, reason.to_owned()));
         }
-        if attributed(&masked[..whole.start]) {
+        if gated {
             let reason = "an outer attribute on the include of a generated module list: a cfg \
                           or cfg_attr gates the whole expansion and Rust ignores any other \
                           attribute on a macro call, and the reader can restate neither";

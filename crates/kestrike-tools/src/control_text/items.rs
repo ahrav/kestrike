@@ -7,12 +7,12 @@ use std::sync::LazyLock;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
-use super::declarations::{blank, blanks, masked_name_end, outermost, spaces, visibility};
+use super::declarations::{blank, blanks, outermost, spaces, visibility};
 use super::generated::{KEYWORDS, item_starts_at};
 use super::walk::Gate;
 #[cfg(target_os = "linux")]
 use crate::classes::word_edges;
-use crate::classes::{SPACE, WORD, compiled, is_word};
+use crate::classes::{SPACE, compiled};
 use crate::{production_text::closing, rust_text};
 
 /// The head of a function's header through `fn`, behind spaces and tabs. The blanks between
@@ -47,29 +47,7 @@ fn balancing(bytes: &[u8], open: usize) -> Option<usize> {
     closed.map(|closed| open + closed)
 }
 
-static NAMED: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"{}{SPACE}+({WORD}+)", prefix())));
 static LITERAL: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"{}({SPACE}+)", prefix())));
-
-fn literal_end(source: &str, code: &str, name: &str) -> Option<usize> {
-    let gap = LITERAL.captures(code)?.get(1)?;
-    let matches = |start| {
-        let at = masked_name_end(code, source, start, name)?;
-        let left = code[..at].chars().next_back().is_some_and(is_word);
-        let right = code[at..].chars().next().is_some_and(is_word);
-        (left != right).then_some(at)
-    };
-    matches(gap.end()).or_else(|| {
-        if !name.starts_with(spaces) {
-            return None;
-        }
-        source[gap.range()]
-            .char_indices()
-            .rev()
-            .take_while(|(i, _)| *i > 0)
-            .find_map(|(i, _)| matches(gap.start() + i))
-    })
-}
 
 /// `#[` starts the attribute run that [`attribute_run`] reads.
 fn opens(tail: &str) -> bool {
@@ -93,43 +71,6 @@ pub(super) fn attribute_run(item: &str) -> usize {
         })
         .map(str::len)
         .sum()
-}
-
-pub(super) fn headers(source: &str, code: &str, name: &str) -> Vec<Range<usize>> {
-    let word = !name.is_empty() && name.chars().all(is_word);
-    let mut ranges = Vec::new();
-    let mut ended = 0;
-    for start in std::iter::once(0).chain(code.match_indices('\n').map(|(i, _)| i + 1)) {
-        if start < ended {
-            continue;
-        }
-        let tail = &code[start..];
-        if !opens(tail) {
-            continue;
-        }
-        if let Some(offset) = header_end(&source[start..], tail, name, word) {
-            ended = start + offset;
-            ranges.push(start..ended);
-        }
-    }
-    ranges
-}
-
-/// `header_end` gives the end of the header of `name` that starts at the head of `tail`, the masked
-/// code of `source` from one line start on, and `None` where no such header starts there. `word`
-/// says that `name` holds word characters alone.
-pub(super) fn header_end(source: &str, tail: &str, name: &str, word: bool) -> Option<usize> {
-    let run = attribute_run(tail);
-    let end = if word {
-        NAMED
-            .captures(&tail[run..])
-            .and_then(|c| c.get(1))
-            .filter(|m| m.as_str() == name)
-            .map(|m| m.end())
-    } else {
-        literal_end(&source[run..], &tail[run..], name)
-    };
-    end.map(|end| run + end)
 }
 
 /// Call the predicate with offsets in nondecreasing order. It holds for an offset outside
@@ -324,7 +265,11 @@ fn placed_run(code: &str, mut at: usize) -> Run {
 /// and tabs, and returns the end of its name and the spelling [`listed_name`] gives the
 /// name's token in `source`: the one name [`lists`] accepts that token for, or `None` for a
 /// token it accepts under no name.
-fn placed_header(source: &str, code: &str, at: usize) -> Option<(usize, Option<String>)> {
+pub(super) fn placed_header(
+    source: &str,
+    code: &str,
+    at: usize,
+) -> Option<(usize, Option<String>)> {
     let word = at + LITERAL.find(code.get(at..)?)?.end();
     let (raw, written) = identifier(source.get(word..)?)?;
     let end = word + 2 * usize::from(raw) + written.len();

@@ -109,7 +109,8 @@ fn a_module_file_over_the_source_limit_is_a_fault_that_names_it() {
 /// The scopes that `test` reaches from the library's root of the package `krate`.
 fn library(top: &Path, test: &str, krate: &str) -> Result<Vec<String>, PathError> {
     let (declared, gate) = (&mut Declared::default(), &mut constant_gate);
-    scopes_from(top, test, krate.as_ref(), Start::Library, declared, gate)
+    let found = scopes_from(top, test, krate.as_ref(), Start::Library, declared, gate)?;
+    Ok(found.into_iter().map(Option::unwrap_or_default).collect())
 }
 
 #[test]
@@ -254,7 +255,7 @@ fn a_placed_read_drops_one_byte_order_mark_at_a_file_s_start() {
         &mut Declared::default(),
         &mut constant_gate,
     );
-    assert_eq!(scopes.unwrap(), [marked]);
+    assert_eq!(scopes.unwrap(), [Some(marked.to_owned())]);
 }
 
 /// Rust decodes the escapes of a cooked `#[path]` literal, so `"leaf\x2ers"` names `leaf.rs`,
@@ -1029,7 +1030,7 @@ fn a_placed_walk_counts_an_inline_module_once_its_gate_selects_the_module() {
             declared,
             gate,
         )
-        .map(|found| found.iter().map(String::len).collect::<Vec<_>>())
+        .map(|found| found.iter().flatten().map(String::len).collect::<Vec<_>>())
     };
     assert_eq!(lengths(&mut constant_gate).unwrap(), [held.len()]);
     let file = top.0.join("crates/k/src/platform.rs");

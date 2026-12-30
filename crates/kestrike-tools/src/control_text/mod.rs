@@ -35,13 +35,14 @@
 //! literal, and the reader's mask does not, also where the file's own `cfg` leaves it out of the
 //! build; a module with no path
 //! attribute for which both of its default files stand; a module or a scope on the way
-//! whose attributes the lookup's build cannot weigh; a walk past its bounds of depth, of
+//! whose attributes the lookup's build cannot weigh; a module on the way that opens with an inner
+//! `path` attribute; a walk past its bounds of depth, of
 //! states or of bytes; a sibling file that a root includes at a scope the lookup takes
 //! and that the reader cannot take as the build does, which is one it cannot read,
 //! one whose delimiters do not close within it, one that ends in a line comment with no
 //! line feed, and one with such an `r`; and, with the root's path, an include by another path
-//! than `::core::include!`, or in a root that gives the name `core` to another crate, and an
-//! include of a sibling file that stands under an outer
+//! than `::core::include!`, by a file name that holds a backslash, or in a root that gives the name
+//! `core` to another crate, and an include of a sibling file that stands under an outer
 //! attribute. The lookup asks for the sibling
 //! of each include it would take ahead of the include's own attributes, so a sibling it
 //! cannot read is refused under a `cfg` that leaves its include out of the build as well.
@@ -58,19 +59,22 @@
 //! include stands in a module's file or in the root of an integration target, which no
 //! splice reads, where it stands inside an inline module and the masked code of its sibling
 //! file holds the token `mod`, where it stands inside another delimiter than the brace of
-//! an inline module, where its sibling leaves a block comment open at its end, where its
-//! file name holds a backslash, where it stands in the place of an expression, which gives
+//! an inline module, where its sibling leaves a block comment open at its end, where it stands in
+//! the place of an expression, which gives
 //! the scope no item, and where it is written otherwise than `include!("<name>");` at its
 //! line's start behind an optional `::`, `core::` or `std::`, with no `/` in the file name. A test
-//! that such a file alone declares is refused as one that its target does not declare. An
+//! that such a file alone declares is refused as one that its target does not declare. Where one
+//! build of a lane declares the test and another holds such an include in the scope where the test
+//! or a module on its way is missing, no text of the one answers for the lane. A build that gets the
+//! test from any other macro call counts as one that lacks it. An
 //! include inside an inline module is read only where the lookup's walk selects that
 //! module: in a module that the build leaves out, or that the cited name's way does not
 //! enter, the sibling is not opened and refuses nothing.
 //!
-//! A lookup reads a crate of the edition 2021 or a later one, whose manifest names no
-//! dependency `core`, and checks neither: an earlier edition reads `cr"` as a name and a plain
-//! string and `::core` as a module of the root, and such a dependency takes the name `::core`.
-//! A case of the receipt verifier's rooting holds the packages of this checkout to it.
+//! A lookup reads a crate of the edition 2021 or a later one, in whose build no dependency and no
+//! library of the package has the name `core`, and checks neither: an earlier edition reads `cr"` as
+//! a name and a plain string and `::core` as a module of the root, and such a crate takes the name
+//! `::core`. A case of the receipt verifier's rooting holds the packages of this checkout to it.
 
 #[cfg(test)]
 pub(crate) mod built_tests;

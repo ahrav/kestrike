@@ -1,4 +1,5 @@
-//! Direct declarations exclude headers inside the span of a closed inline module.
+//! The declarations of a scope's text: the headers at the text's outer depth alone, so none inside
+//! an inline module, a function's body or a macro's input.
 
 use std::cell::OnceCell;
 use std::ops::Range;
@@ -204,23 +205,6 @@ fn inner_attributes(code: &str) -> Range<usize> {
         rest = &inner[close + 1..];
     }
     0..code.len() - rest.len()
-}
-
-/// A masked byte and its source byte have the same offset. A literal space in a name
-/// consumes one source character, even when its mask occupies several bytes.
-pub(super) fn masked_name_end(
-    code: &str,
-    source: &str,
-    mut pos: usize,
-    name: &str,
-) -> Option<usize> {
-    for expected in name.chars() {
-        if code[pos..].chars().next()? != expected {
-            return None;
-        }
-        pos += source.get(pos..)?.chars().next()?.len_utf8();
-    }
-    Some(pos)
 }
 
 /// The code behind the module name at the head of `tail`, the masked code behind a header's

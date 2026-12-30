@@ -2055,7 +2055,8 @@ fn a_place_the_system_cannot_look_up_holds_no_regular_file_and_is_shown_within_a
 
 /// The packages below `crates` of `top`, where the rooting takes each crate it is asked for, that
 /// stand outside the premise of the strict read of a control's text: a package of the edition 2021
-/// or a later one, which no dependency's name gives the name `core`. An edition that a manifest
+/// or a later one, in each target that states an edition of its own as well, whose library is not
+/// named `core` and which no dependency's name gives that name. An edition that a manifest
 /// inherits is the workspace's, and a manifest that states none is of 2015. A dependency's name is
 /// its key in one of the three tables, of the package or of a target of it.
 fn outside_the_premise(top: &Path) -> Vec<String> {
@@ -2080,10 +2081,26 @@ fn outside_the_premise(top: &Path) -> Vec<String> {
             Some(DeValue::Table(_)) => within(shared, "edition"),
             stated => stated,
         };
-        let late =
-            matches!(edition, Some(DeValue::String(year)) if ["2021", "2024"].contains(&&**year));
-        if !late {
+        let late = |edition: Option<&DeValue<'_>>| matches!(edition, Some(DeValue::String(year)) if ["2021", "2024"].contains(&&**year));
+        if !late(edition) {
             held.push(format!("{name}: the edition {edition:?}"));
+        }
+        let library = within(member(manifest, "lib"), "name");
+        let library = library.or_else(|| within(member(manifest, "package"), "name"));
+        if matches!(library, Some(DeValue::String(library)) if &**library == "core") {
+            held.push(format!("{name}: a library `core`"));
+        }
+        for kind in ["lib", "bin", "test", "example", "bench"] {
+            let targets = match member(manifest, kind) {
+                Some(DeValue::Array(targets)) => targets.iter().map(|one| one.get_ref()).collect(),
+                target => Vec::from_iter(target),
+            };
+            let own = targets
+                .into_iter()
+                .map(|target| within(Some(target), "edition"));
+            if own.into_iter().any(|own| own.is_some() && !late(own)) {
+                held.push(format!("{name}: an earlier edition of a [{kind}]"));
+            }
         }
         let mut parts = vec![manifest];
         if let Some(DeValue::Table(targets)) = member(manifest, "target") {
@@ -2109,9 +2126,10 @@ fn outside_the_premise(top: &Path) -> Vec<String> {
 }
 
 /// The strict read of a control's text checks no manifest: an earlier edition reads `cr"` as a
-/// name and a plain string and `::core` as a module of the root, and a dependency named `core`
-/// takes `::core`. This case holds that no package of the checkout that the tools were built
-/// from is such a one. It holds nothing for another checkout that an admission judges.
+/// name and a plain string and `::core` as a module of the root, and a dependency or the package's
+/// own library with the name `core` takes `::core`. This case holds that no package of the checkout
+/// that the tools were built from is such a one. It holds nothing for another checkout that an
+/// admission judges.
 #[test]
 fn each_package_of_the_checkout_is_one_that_the_strict_read_of_a_control_s_text_reads() {
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -2134,6 +2152,11 @@ fn each_package_of_the_checkout_is_one_that_the_strict_read_of_a_control_s_text_
             "target",
             "edition = \"2024\"\n[target.'cfg(unix)'.dependencies.core]\npath = \"../far\"\n",
         ),
+        ("titled", "edition = \"2024\"\n[lib]\nname = \"core\"\n"),
+        (
+            "within",
+            "edition = \"2024\"\n[[test]]\nname = \"a\"\n[[test]]\nname = \"b\"\nedition = \"2018\"\n",
+        ),
     ];
     let workspace =
         "[workspace]\nmembers = [\"crates/*\"]\n[workspace.package]\nedition = \"2018\"\n";
@@ -2149,7 +2172,9 @@ fn each_package_of_the_checkout_is_one_that_the_strict_read_of_a_control_s_text_
         .collect();
     assert_eq!(
         shown,
-        ["absent", "early", "inherits", "renamed", "target"],
+        [
+            "absent", "early", "inherits", "renamed", "target", "titled", "within"
+        ],
         "{held:?}"
     );
 }

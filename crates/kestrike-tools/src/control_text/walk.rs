@@ -74,8 +74,9 @@ pub(crate) enum Input {
 ///
 /// A `top`, a `crates` directory, a package or a root that is absent, and a `crates` directory or
 /// a package that is denied, give no scope, and neither does a missing declaration or module file
-/// or an unclosed module. A path override in a form the reader does not read gives an empty text,
-/// also with components left. The walk follows a module declared at
+/// or an unclosed module. A path override in a form the reader does not read, and a declaration
+/// where no item may start, give `None` in the place of a text, also with components left: the build
+/// can hold the test there. The walk follows a module declared at
 /// its scope's outer depth alone. It reads for the
 /// one build `gate` answers for: it follows a declaration, and keeps a scope, whose attributes
 /// that build compiles, each weighed ahead of the read below it, so the scopes it gives are
@@ -98,7 +99,7 @@ pub(crate) enum Input {
 /// includes of a root and of a tools package.
 ///
 /// Reaching module depth 128 returns `InvalidData` with the file containing that scope; an
-/// unread path override reached as component 128 contributes its empty text. A walk that
+/// unread path override reached as component 128 contributes its `None`. A walk that
 /// enqueues more than 65,536 states, its start among them, returns `InvalidData` with the file
 /// of the scope whose declaration passes the bound.
 /// The walk counts the text of each module file it reads, once for each declaration that
@@ -112,7 +113,7 @@ pub(super) fn scopes_from(
     start: Start<'_>,
     declared: &mut Declared,
     gate: &mut Gate<'_>,
-) -> Result<Vec<String>, PathError> {
+) -> Result<Vec<Option<String>>, PathError> {
     let target = match start {
         Start::Library | Start::Binary => None,
         Start::Target(target) | Start::Source(target) => Some(target),
@@ -395,7 +396,9 @@ pub(crate) fn gated_listing_walk(
     declared: &mut Declared,
     gate: &mut Gate<'_>,
 ) -> Result<(Vec<(String, PathBuf)>, usize), PathError> {
-    walked(first, names, declared, true, &mut |_| {}, gate)
+    let (found, rejected) = walked(first, names, declared, true, &mut |_| {}, gate)?;
+    let read = |(text, file): (Option<String>, PathBuf)| Some((text?, file));
+    Ok((found.into_iter().filter_map(read).collect(), rejected))
 }
 
 /// `walk_with` reads each selected module through the descriptor that `open_source_with` returns.
@@ -407,12 +410,14 @@ pub(super) fn walk_with(
     step: &mut dyn FnMut(&Path),
 ) -> Result<Vec<String>, PathError> {
     let (found, _) = walked(first, names, declared, false, step, &mut constant_gate)?;
-    Ok(found.into_iter().map(|(text, _)| text).collect())
+    let read = |(text, _): (Option<String>, PathBuf)| text.unwrap_or_default();
+    Ok(found.into_iter().map(read).collect())
 }
 
 /// `walked` follows `names` from `first` and gives each text it reaches with the file that holds
 /// it, and the count of the scopes at the end of the way that the gate leaves out in a `listing`
-/// walk. It follows the module whose name libtest lists as the id's segment, `probe`
+/// walk. A module on the way that is declared in a form the reader does not read gives `None` in the
+/// place of a text. It follows the module whose name libtest lists as the id's segment, `probe`
 /// for `mod r#probe` and `r#type` for `mod r#type`, and names a module's default file and
 /// directory by the identifier's word without `r#`. It refuses a module declared with no
 /// path attribute for which both `<name>.rs` and `<name>/mod.rs` stand, as Rust does. A
@@ -439,7 +444,7 @@ fn walked(
     listing: bool,
     step: &mut dyn FnMut(&Path),
     gate: &mut Gate<'_>,
-) -> Result<(Vec<(String, PathBuf)>, usize), PathError> {
+) -> Result<(Vec<(Option<String>, PathBuf)>, usize), PathError> {
     let mut opened = |path: &Path| open_source_with(path, || step(path));
     let total = names.len();
     // A state holds whether its text is the root's own: the root, or an inline module of the
@@ -457,7 +462,7 @@ fn walked(
         let mut rooted = own;
         let (mut body, directory, attr_dir, source) = match input {
             Input::Unknown => {
-                found.push((String::new(), declaring.unwrap_or_default()));
+                found.push((None, declaring.unwrap_or_default()));
                 continue;
             }
             Input::Body(text, dir, source) => (text, dir.clone(), dir, source),
@@ -523,7 +528,7 @@ fn walked(
                 if declaring.is_some() {
                     counted(&mut beyond, body.len(), &source)?;
                 }
-                found.push((body, source));
+                found.push((Some(body), source));
                 continue;
             }
         }
@@ -564,7 +569,7 @@ fn walked(
             body = spliced;
         }
         let Some((&name, rest)) = names.split_first() else {
-            found.push((body, source));
+            found.push((Some(body), source));
             continue;
         };
         // Rust names a module's default file and directory by its identifier without `r#`.

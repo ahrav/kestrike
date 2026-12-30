@@ -472,9 +472,9 @@ fn an_outer_attribute_on_a_root_s_sibling_include_is_refused() {
 }
 
 /// Rust decodes the escapes of a cooked string literal, so the root's `include!("a\x2ers")`
-/// includes `a.rs`. A read from the library's root opens no file for that literal: the id `t`
-/// names no test there and reads no text, beside a file named by the literal's written spelling
-/// whose `t` holds other text.
+/// includes `a.rs`. A read from the library's root opens no file for that literal and refuses the
+/// root with its path: the id `t` names no test there and reads no text, beside a file named by the
+/// literal's written spelling whose `t` holds other text.
 #[test]
 fn a_read_from_one_root_opens_no_file_for_an_include_with_an_escaped_literal() {
     use std::ffi::OsStr;
@@ -500,10 +500,11 @@ fn a_read_from_one_root_opens_no_file_for_an_include_with_an_escaped_literal() {
     );
     let escaped = OsStr::new("escaped");
     let mut reader = Reader::new(&top.0);
+    let root = top.0.join("crates/escaped/src/lib.rs");
     let declared = reader.declares_test_from("t", escaped, Start::Library);
-    assert!(!declared.unwrap());
+    assert_eq!(declared.unwrap_err().path(), root);
     let text = reader.control_text_from("t", escaped, Start::Library);
-    assert_eq!(text.unwrap(), "");
+    assert_eq!(text.unwrap_err().path(), root);
 }
 
 /// An include with an outer attribute inside a macro call's parentheses or brackets is the

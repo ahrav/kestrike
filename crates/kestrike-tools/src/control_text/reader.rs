@@ -13,6 +13,7 @@ use unicode_normalization::is_nfc;
 use super::cases::{table_cases, table_dispatch, table_place};
 use super::declarations::{inline_spans, nested};
 use super::expected::{ExpectedPanic, expected_panic, own_text};
+use super::generated::includes_item;
 use super::items::{Functions, Placed, identifier, one_line_start, placed_functions, placed_items};
 #[cfg(test)]
 use super::walk::constant_gate;
@@ -20,6 +21,8 @@ use super::walk::{Declared, Gate, Start, scopes_from};
 use crate::rust_text;
 
 struct Prepared {
+    /// Whether the walk read the scope: one that it did not read has no text.
+    read: bool,
     text: String,
     code: String,
     modules: Vec<Range<usize>>,
@@ -52,8 +55,8 @@ impl Prepared {
     }
 
     fn declares(&self, name: &str, gate: &mut Gate<'_>) -> bool {
-        self.placed(name, gate)
-            .is_some_and(|items| items.iter().any(|item| item.test))
+        let items = self.placed(name, gate).unwrap_or_default();
+        matches!(&items[..], [item] if item.test)
     }
 }
 
@@ -173,8 +176,11 @@ impl<'a> Reader<'a> {
         let found: Rc<[Prepared]> = found
             .into_iter()
             .map(|text| {
+                let read = text.is_some();
+                let text = text.unwrap_or_default();
                 let code = rust_text::code(&text);
                 Prepared {
+                    read,
                     modules: inline_spans(&code),
                     groups: nested(&code),
                     text,
@@ -430,7 +436,7 @@ impl<'a> Reader<'a> {
         self.declares_test_in(test, crate_name, start, "", &mut constant_gate)
     }
 
-    /// `declares_test_in` returns whether a `fn` that `test` names by the lookup of
+    /// `declares_test_in` returns whether the one `fn` that `test` names by the lookup of
     /// [`Self::control_text_in`] holds the attribute `#[test]`, whole and direct, in its run, for
     /// the one build named `build`, for which `gate` answers.
     ///
@@ -449,6 +455,53 @@ impl<'a> Reader<'a> {
         Ok(match (leaf(test), &scopes[..]) {
             (Some(name), [scope]) => scope.declares(name, gate),
             _ => false,
+        })
+    }
+
+    /// `unread_in` returns whether the one build named `build` can hold `test` in a form that the
+    /// lookup of [`Self::control_text_in`] does not read: behind a module declared in such a form,
+    /// in one of two scopes that the module path reaches, as a function of the name that the
+    /// lookup refuses or finds twice, or in the file of an `include!` that stays as written in a
+    /// scope with no such module or function. A `false` of [`Self::declares_test_in`] with a `true`
+    /// here is no proof that the build lacks the test. Any other macro call that expands to the
+    /// function is not seen.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::control_text_in`].
+    pub fn unread_in(
+        &mut self,
+        test: &str,
+        crate_name: &OsStr,
+        start: Start<'_>,
+        build: &str,
+        gate: &mut Gate<'_>,
+    ) -> Result<bool, PathError> {
+        let Some(name) = leaf(test) else {
+            return Ok(false);
+        };
+        let scopes = self.rooted(test, crate_name, start, build, gate)?;
+        Ok(match &scopes[..] {
+            // The way ends in the last scope that the build holds, whose includes can go on with it.
+            [] => {
+                let mut way = test;
+                while let Some((above, _)) = way.rsplit_once("::") {
+                    let scopes = self.rooted(above, crate_name, start, build, gate)?;
+                    if !scopes.is_empty() {
+                        return Ok(scopes.iter().any(|scope| includes_item(&scope.code)));
+                    }
+                    way = above;
+                }
+                false
+            }
+            [scope] if scope.read => {
+                let items = scope.placed(name, gate);
+                items.is_none_or(|items| match items.len() {
+                    0 => includes_item(&scope.code),
+                    items => items > 1,
+                })
+            }
+            _ => true,
         })
     }
 }

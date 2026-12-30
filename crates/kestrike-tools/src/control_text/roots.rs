@@ -317,8 +317,9 @@ pub(crate) fn lexed(text: String, path: &Path) -> Result<String, PathError> {
 /// The text behind a token's end in which the compiler and the mask part, where the compiler
 /// reads a first `r`, with a `b` or a `c` ahead of it, into that token and the mask does not. In
 /// `r"` the compiler then opens a plain literal and the mask a raw one. In `r#r"` the compiler
-/// opens a raw literal at the second `r`, and the mask reads the name `r#r` and a plain one.
-const PARTED: &str = r##"(?:r#)?[bc]?r#*""##;
+/// opens a raw literal at the second `r`, and the mask reads the name `r#r` and a plain one. Each
+/// further `r#` moves both by one, so they part behind any count of them.
+const PARTED: &str = r##"(?:r#)*[bc]?r#*""##;
 static PARTED_HERE: LazyLock<regex::Regex> = LazyLock::new(|| compiled(&format!(r"\A{PARTED}")));
 /// [`PARTED`] behind what can end a literal, or behind a character outside ASCII: each text that
 /// [`parted`] names holds it.
@@ -337,9 +338,10 @@ fn parted(text: &str) -> bool {
     let literal = |kind| matches!(kind, Lexeme::String | Lexeme::Char);
     let mut spans = lexemes(text).into_iter();
     spans.any(|(kind, _, end)| literal(kind) && here(end))
-        || code(text).char_indices().any(|(at, letter)| {
-            is_xid_continue(letter) && !is_word(letter) && here(at + letter.len_utf8())
-        })
+        || !text.is_ascii()
+            && code(text).char_indices().any(|(at, letter)| {
+                is_xid_continue(letter) && !is_word(letter) && here(at + letter.len_utf8())
+            })
 }
 
 fn returned(path: &Path, line: usize) -> PathError {
@@ -422,6 +424,10 @@ impl Root {
 /// is refused. The crate's other root is not read. `None` where no regular file stands at the
 /// root asked for. An include inside an inline module of the root stays as written in the
 /// answer: a walk splices it from the answer's [`Siblings`] where it selects the module.
+///
+/// # Errors
+///
+/// The errors of [`source_root`].
 pub(crate) fn placed_root(
     package: &Path,
     binary: bool,
@@ -436,7 +442,7 @@ pub(crate) fn placed_root(
 ///
 /// # Errors
 ///
-/// The errors of [`placed_root`].
+/// The errors of [`read_source`] and of [`spliced`].
 pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, PathError> {
     let source = package.join("src");
     let root = source.join(name);
@@ -462,14 +468,15 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 /// the sibling's masked text holds the token `mod`: spliced text has no file of its own, so a
 /// module it declares would be resolved under the inline module's directory and not beside
 /// the sibling. At the root's own scope a sibling's module declarations are read, as the
-/// shared module tree of a crate's roots needs. An include whose
-/// literal holds a backslash stays as written: Rust decodes the escape, so the written spelling can
-/// name another file, and so does one whose sibling leaves a block comment open at its end. The
+/// shared module tree of a crate's roots needs. An include
+/// whose sibling leaves a block comment open at its end stays as written. The
 /// splice takes a call of the path [`ROOTED`] alone, in a root whose masked code
-/// does not match [`ALIASING`]: every other name can be another macro's. A call of another name
-/// refuses the root where it could give the scope an item, since a build in which it does would
-/// hold what no reader sees. A call where no item may start is an expression, of whose file the
-/// build reads the first expression alone: it stays as written.
+/// does not match [`ALIASING`]: every other name can be another macro's. It takes no literal that
+/// holds a backslash: Rust decodes the escape, so the written spelling can name another file. A call
+/// of another name and one with such a literal refuse the root where they could give the scope an
+/// item, since a build in which they do would hold what no reader sees. A call where no item may
+/// start is an expression, of whose file the build reads the first expression alone: it stays as
+/// written.
 ///
 /// # Errors
 ///
@@ -479,7 +486,8 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 /// ignores any other attribute on a macro call. In the spliced text, the attribute would apply
 /// only to the first expanded item, so `spliced` refuses every outer attribute. It
 /// returns `InvalidData` with the root's path for an item include that is no call of
-/// [`ROOTED`] or that stands in a root with an alias of [`ALIASING`], with the sibling's path
+/// [`ROOTED`], that stands in a root with an alias of [`ALIASING`] or whose literal holds a
+/// backslash, with the sibling's path
 /// for an included file that [`lexed`] refuses, and with the
 /// sibling's path and the line for one that holds a lone carriage return. It returns
 /// `InvalidData` with the sibling's path for an included file whose masked code fails the
@@ -501,7 +509,8 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 /// root's path where a file read passes that sum, and behind it for each sibling not yet
 /// read, which is not opened. The delimiters ahead of the includes
 /// are read in one pass over the root, for the includes inside an opaque token tree as for
-/// the ones that are spliced.
+/// the ones that are spliced, and the code ahead of an include is searched for an attribute and for
+/// an item's place back to the include before it alone.
 ///
 /// The answer holds each span of the spliced text that a sibling's text fills, with the
 /// sibling's path.
@@ -539,8 +548,7 @@ struct Sibling {
     /// The file's text with each `\r\n` read as `\n`, or `None` where a block comment stays
     /// open at the text's end.
     text: Option<String>,
-    /// The line of the first carriage return with no line feed behind it.
-    returned: Option<usize>,
+
     /// Whether the masked code passes the count of [`balanced`].
     balanced: bool,
     /// Whether the masked code holds the token `mod`.
@@ -648,7 +656,9 @@ impl Siblings {
         }
         let body = found.map_err(|reason| self.unspliced(file, &reason))?;
         // A carriage return on the interpreter line counts, so it is looked for ahead of the blanks.
-        let returned = lone_return(&body);
+        if let Some(line) = lone_return(&body) {
+            return Err(returned(file, line));
+        }
         let body = lexed(body, file)?;
         if trails_a_line_comment(&body) {
             let words = "the file ends in a line comment with no line feed behind it, which \
@@ -661,7 +671,6 @@ impl Siblings {
             balanced: coded.as_deref().is_none_or(balanced),
             declares: coded.as_deref().is_some_and(|coded| MODULE.is_match(coded)),
             text,
-            returned,
         }))
     }
 
@@ -705,28 +714,38 @@ impl Siblings {
         let mut whole = String::new();
         let mut inserted = Vec::new();
         let mut copied = 0;
+        // Each call at the outer depth ends with `;`, so the scans behind it look no further back.
+        let mut item = 0;
         for found in INCLUDE.captures_iter(text) {
             let call = found.get_match();
             if masked.as_bytes()[call.end() - 1] != b';' {
                 continue;
             }
-            if found[1].contains('\\') || depths.at(call.start()) != Some(0) {
+            if depths.at(call.start()) != Some(0) {
                 continue;
             }
-            let ahead = &masked[..call.start()];
+            let ahead = &masked[item..call.start()];
+            item = call.end();
             let attributed = generated::attributed(ahead);
             // A call in the place of an expression gives the text no item.
             if !attributed && !generated::starts_item(ahead) {
                 continue;
             }
             if self.aliased || !call.as_str().trim_start().starts_with(ROOTED) {
-                return Err(self.unnamed());
+                return Err(self.unread(
+                    "the root includes a file by another call than `::core::include!`, or gives the \
+                     name `core` to another crate, and the reader cannot tell which macro the \
+                     call names",
+                ));
+            }
+            if found[1].contains('\\') {
+                return Err(self.unread(
+                    "the root includes a file by a name that holds a backslash, whose escape Rust \
+                     decodes and the reader does not",
+                ));
             }
             let sibling = self.sibling(&found[1], opened)?;
             let file = self.source.join(&found[1]);
-            if let Some(line) = sibling.returned {
-                return Err(returned(&file, line));
-            }
             let Some(body) = &sibling.text else {
                 continue;
             };
@@ -765,12 +784,9 @@ impl Siblings {
         Ok((whole, inserted))
     }
 
-    /// The refusal of the splice for an item include whose macro it cannot name:
-    /// `InvalidData` with the root's path.
-    fn unnamed(&self) -> PathError {
-        let words = "the root includes a file by another call than `::core::include!`, or gives the \
-                     name `core` to another crate, and the reader cannot tell which macro the \
-                     call names";
+    /// The refusal of the splice for an item include whose macro or whose file it cannot tell, for
+    /// the reason in `words`: `InvalidData` with the root's path.
+    fn unread(&self, words: &str) -> PathError {
         PathError::new(
             &self.root,
             io::Error::new(io::ErrorKind::InvalidData, words),

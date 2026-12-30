@@ -373,7 +373,10 @@ fn tools_package(top: &Path, files: &[(&str, &str)]) {
     written(
         &package,
         &[
-            ("Cargo.toml", "[package]\nname = \"kestrike-tools\"\n"),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"kestrike-tools\"\nedition = \"2024\"\n",
+            ),
             ("src/lib.rs", "pub mod tools;\n"),
             ("src/tools/mod.rs", list),
             ("tests/tools.rs", cases),

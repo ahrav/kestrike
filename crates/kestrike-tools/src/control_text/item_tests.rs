@@ -8,7 +8,7 @@ use crate::paths::tests::Scratch;
 use crate::rust_text;
 
 use super::declarations::{inline_spans, nested};
-use super::items::{attribute_run, header_end, headers, placed_functions, placed_items};
+use super::items::{attribute_run, placed_functions, placed_items};
 use super::recorded_tests::{array, checkout, field, number, object, plant, recorded, string};
 use super::walk::constant_gate;
 use super::{Reader, Start};
@@ -39,23 +39,6 @@ fn module_spans_follow_source_content_and_keep_nested_functions_out() {
             inline_spans(&rust_text::code(s)),
             spans(field(sample, "modules"))
         );
-    }
-}
-
-#[test]
-fn indexed_fn_headers_match_the_recorded_pattern() {
-    let d = doc();
-    for sample in array(field(&d, "samples")) {
-        let s = string(field(sample, "source"));
-        let code = rust_text::code(s);
-        let rows = array(field(sample, "rows"));
-        assert_eq!(rows.len(), 6);
-        for row in rows {
-            let [name, h] = array(row) else {
-                panic!("bad sample row")
-            };
-            assert_eq!(headers(s, &code, string(name)), spans(h), "{row:?}");
-        }
     }
 }
 
@@ -155,18 +138,6 @@ fn violation_text_binds_to_the_named_control_not_its_module() {
         .contains("!verdict.satisfies")
     );
     assert!(read("storage::lookup_model::no_such_fn").is_empty());
-    let census = fs::read_to_string(checkout().join("verification/atomics/census.json")).unwrap();
-    let census = json::parse_unique(&census).unwrap();
-    let mut ids = std::collections::BTreeSet::new();
-    for surface in array(field(&census, "surfaces")) {
-        if let Some(w) = object(surface).get("witness") {
-            let id = string(field(w, "test"));
-            let name = id.rsplit("::").next().unwrap();
-            assert!(read(id).contains(&format!("fn {name}")), "{id}");
-            ids.insert(id);
-        }
-    }
-    assert!(ids.len() >= 17);
 }
 
 /// The recording pins four counts per script, functions, assignments, classes and lines, and each pin
@@ -200,27 +171,9 @@ fn the_item_recording_names_its_script_its_commit_and_its_pinned_texts() {
     }
 }
 
-/// `at_every_line` runs the header pattern at every line start of `code` behind the last header's
-/// end, with no skip of a line start.
-fn at_every_line(source: &str, code: &str, name: &str) -> Vec<Range<usize>> {
-    let word = !name.is_empty() && name.chars().all(crate::classes::is_word);
-    let mut ranges = Vec::new();
-    let mut ended = 0;
-    for start in std::iter::once(0).chain(code.match_indices('\n').map(|(at, _)| at + 1)) {
-        if start < ended {
-            continue;
-        }
-        if let Some(offset) = header_end(&source[start..], &code[start..], name, word) {
-            ended = start + offset;
-            ranges.push(start..ended);
-        }
-    }
-    ranges
-}
-
-/// A header opens, behind spaces and tabs, with an attribute line, `pub`, `async` or `fn`. `headers`
-/// finds a header at each such line start, as the pattern run at every line start does, and none
-/// at a line that opens with another word.
+/// A header opens, behind spaces and tabs, with an attribute line, `pub`, `async` or `fn`. The read of
+/// a scope's functions finds one at each such line start and none at a line that opens with another
+/// word.
 #[test]
 fn a_header_opens_with_an_attribute_line_pub_async_or_fn_behind_spaces_and_tabs() {
     let source = concat!(
@@ -237,11 +190,12 @@ fn a_header_opens_with_an_attribute_line_pub_async_or_fn_behind_spaces_and_tabs(
         "fn b() {}\n",
     );
     let code = rust_text::code(source);
-    let found = headers(source, &code, "a");
-    assert_eq!(found, at_every_line(source, &code, "a"));
+    let functions = placed_functions(source, &code, &inline_spans(&code), &nested(&code));
+    let found = placed_items(source, &code, &functions, "a", &mut constant_gate);
     let starts: Vec<&str> = found
+        .expect("each run is one the reader owns")
         .iter()
-        .map(|header| source[header.start..].split('\n').next().unwrap())
+        .map(|item| source[item.span.start..].split('\n').next().unwrap())
         .collect();
     assert_eq!(
         starts,

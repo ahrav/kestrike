@@ -471,7 +471,10 @@ fn includes() -> Vec<Made> {
         BUILT.replace("#[test]", "// */\n#[test]")
     );
     let mut rows = vec![
-        made("an escape in an include's name", "t", &escaped),
+        Made {
+            strict: Strict::Fault(LIB, "a name that holds a backslash"),
+            ..made("an escape in an include's name", "t", &escaped)
+        },
         read(made(
             "an include in a comment ahead of one",
             "t",
@@ -626,6 +629,7 @@ fn literals() -> Vec<Made> {
         ("a character's suffix", "'a'cr"),
         ("a lifetime with a combining mark", "'x\u{301}r"),
         ("a number's suffix with a middle dot", "1x\u{b7}br"),
+        ("a raw name behind a string's suffix", "\"a\"r#r#r"),
     ] {
         let root = file(tokens, BUILT, DECOY);
         let form = format!("an `r` that ends {what} ahead of a string");
@@ -639,6 +643,7 @@ fn literals() -> Vec<Made> {
             "a raw string behind a number with a combining mark",
             "1x\u{301}r#r\"\\\"",
         ),
+        ("a raw name and a raw string", "\"a\"r#r#r#r\"\\\""),
     ] {
         let shown = module("m", DECOY);
         let root = format!(

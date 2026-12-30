@@ -675,9 +675,10 @@ pub struct LaneRoot<'a> {
 }
 
 impl<'a> LaneRoot<'a> {
-    /// `text` is the root's text, `directory` the directory its modules resolve under, and
-    /// `source` the root file, which names the root in a fault.
-    pub fn new(text: &'a str, directory: &'a Path, source: &'a Path) -> Self {
+    /// `text` is the root's text as [`crate::control_text::lexed`] gives it, with the file's
+    /// interpreter line blank: the walk looks for none. `directory` is the directory its modules
+    /// resolve under, and `source` the root file, which names the root in a fault.
+    pub(crate) fn new(text: &'a str, directory: &'a Path, source: &'a Path) -> Self {
         Self {
             text,
             inserted: &[],
@@ -730,7 +731,8 @@ impl<'a> LaneRoot<'a> {
     /// file it
     /// fails to read and for a path of 128 names or more, and the views' fault for a block
     /// comment that never closes. If the walk finds a lone carriage return in a module file, it
-    /// returns a fault with the file's path and the line containing the carriage return.
+    /// returns a fault with the file's path and the line containing the carriage return, and for a
+    /// module file that [`crate::control_text::lexed`] refuses one with the file's path.
     pub fn scope_views(&self, names: &[&str], arch: Arch) -> Result<Option<Rc<ScopeViews>>, Fault> {
         let path: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
         let key = (path, arch);

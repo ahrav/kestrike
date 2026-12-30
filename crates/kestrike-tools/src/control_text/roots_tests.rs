@@ -5,7 +5,7 @@ use std::io::{Seek, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::ownership::PathError;
 use crate::paths::tests::Scratch;
@@ -553,10 +553,10 @@ fn a_root_preserves_an_attributed_include_inside_a_macro_definition() {
 }
 
 /// Rust decodes the escapes of a cooked string literal, so `include!("a\x2ers")` includes
-/// `a.rs`. `placed_root` opens no file for a literal that holds a backslash and leaves the
-/// include as written, beside a file whose name is the literal's written spelling.
+/// `a.rs`. `placed_root` refuses a root whose item include has a literal that holds a backslash and
+/// opens no file for it, beside a file whose name is the literal's written spelling.
 #[test]
-fn a_placed_root_leaves_an_include_whose_literal_holds_a_backslash_as_written() {
+fn a_placed_root_refuses_an_include_whose_literal_holds_a_backslash() {
     let scratch = Scratch::new("sibling-escaped");
     let package = scratch.0.join("package");
     let source = package.join("src");
@@ -566,13 +566,15 @@ fn a_placed_root_leaves_an_include_whose_literal_holds_a_backslash_as_written() 
     fs::write(source.join("a.rs"), "#[test]\nfn real() {}\n").unwrap();
     fs::write(source.join("a\\x2ers"), "#[test]\nfn decoy() {}\n").unwrap();
     fs::write(source.join("plain.rs"), "#[test]\nfn t() {}\n").unwrap();
-    let kept = "::core::include!(\"a\\x2ers\");\n#[test]\nfn t() {}\n\n";
-    let read = ("lib.rs", kept.to_owned());
-    assert_eq!(placed_text(&package).unwrap(), Some(read));
+    let lib = source.join("lib.rs");
+    let refused = placed_text(&package).unwrap_err();
+    assert_eq!(refused.path(), lib);
+    let words = refused.error().to_string();
+    assert!(words.contains("a name that holds a backslash"), "{words}");
     let mut asked = Vec::new();
     let opened = &mut |path: &Path| asked.push(path.to_owned());
-    super::roots::spliced_with(root, &source, &package, &source.join("lib.rs"), opened).unwrap();
-    assert_eq!(asked, [source.join("plain.rs")]);
+    super::roots::spliced_with(root, &source, &package, &lib, opened).unwrap_err();
+    assert_eq!(asked, Vec::<PathBuf>::new());
 }
 
 /// The splice opens no file for a call that gives the root no item, in the place of a constant's

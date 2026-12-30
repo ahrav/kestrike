@@ -553,7 +553,10 @@ impl<'a> Catalog<'a> {
     /// answers on its expected panic text yield the unreadable answer. For a lane that runs
     /// libtest, a build holds the function where
     /// it holds it as a test: a plain function of the name in a build that holds no such test
-    /// is no text of the test, and does not stand against the text of the build that does.
+    /// is no text of the test, and does not stand against the text of the build that does. A
+    /// build that can hold the test where the reader does not read it, as
+    /// [`Reader::unread_in`] says, or that holds it with a text the reader does not give, stands
+    /// against every text: the control is refused on another build's.
     /// A harness of the `kani` lane is no libtest function, and its text is the function's.
     /// The text is the function's as the build reads it, by [`live_text`]: its comments are
     /// blank, and a function whose body holds a statement under a `cfg` gives no text.
@@ -585,13 +588,17 @@ impl<'a> Catalog<'a> {
             if build.mode != Mode::Kani
                 && !reader.declares_test_in(&key.0, krate, start, name, gate)?
             {
+                if reader.unread_in(&key.0, krate, start, name, gate)? {
+                    read.push((String::new(), ExpectedPanic::NoText));
+                }
                 continue;
             }
             let text = reader.own_text_in(&key.0, krate, start, name, gate)?;
-            if !text.is_empty() {
-                let expected = reader.expected_panic_in(&key.0, krate, start, name, gate)?;
-                read.push((text, expected));
-            }
+            let expected = match text.is_empty() {
+                true => ExpectedPanic::NoText,
+                false => reader.expected_panic_in(&key.0, krate, start, name, gate)?,
+            };
+            read.push((text, expected));
         }
         let found = match read.pop() {
             None => (String::new(), ExpectedPanic::NoText),

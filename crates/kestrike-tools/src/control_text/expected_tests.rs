@@ -12,7 +12,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use super::expected::{expected_panic, own_text};
-use super::items::headers;
+use super::items::{attribute_run, placed_header};
 use super::walk::constant_gate;
 use super::walk_tests::planted;
 use super::{ExpectedPanic, Reader, Start, lexed};
@@ -52,12 +52,23 @@ fn selects(reader: &mut Reader<'_>, id: &str) -> bool {
 /// one-line attributes through the first block behind its header, wherever it stands: a macro's
 /// input holds a function that no lookup selects.
 fn item(source: &str, code: &str) -> Option<Range<usize>> {
-    let headers = headers(source, code, "t");
-    let [header] = &headers[..] else {
+    let mut found = Vec::new();
+    let mut ended = 0;
+    for start in std::iter::once(0).chain(code.match_indices('\n').map(|(at, _)| at + 1)) {
+        let header = start + attribute_run(&code[start..]);
+        if start >= ended
+            && let Some((named, Some(listed))) = placed_header(source, code, header)
+            && listed == "t"
+        {
+            found.push((start, named));
+            ended = named;
+        }
+    }
+    let [(start, named)] = found[..] else {
         return None;
     };
-    let open = header.end + code[header.end..].find('{')?;
-    Some(header.start..closing(code, open)?)
+    let open = named + code[named..].find('{')?;
+    Some(start..closing(code, open)?)
 }
 
 /// The rows a control of the admission's cases does not hold: each form of the literal, each
@@ -680,8 +691,8 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
         let said = item(&source, &code).map(|item| expected_panic(&source, &code, item));
         assert_eq!(said.unwrap_or(NoText), expected, "{what}: {source}");
     }
-    let counts = format!("{selected} selected and {passed_over} passed over");
-    assert!(selected >= 50 && passed_over >= 50, "{counts}");
+    // Which rows the reader selects is a part of the answer, so their count is held.
+    assert_eq!((selected, passed_over), (64, 53));
     // The rows of a module. The body of an inline module opens no file, so the compiler discards
     // no line of it, and a body can open with `#!` and a word as the input of a macro that drops
     // the two. A module file opens one, wherever its declaration stands.
@@ -819,6 +830,11 @@ fn the_own_text_of_a_declaration_with_no_body_ends_ahead_of_the_next_item() {
             "a function of a macro's rule behind a repetition, whose end the search does not resolve",
             "macro_rules! make {\n    ($($ty:ty),*) => {\n        #[test]\n        fn t() $(where $ty: Copy),* {\n            work()\n        }\n    };\n}\nmake!(u8);\n",
             "        #[test]\n        fn t() $(where $ty: Copy),* {\n            work()\n        }",
+        ),
+        (
+            "a function under a raw name, which libtest lists without its `r#`",
+            "#[test]\nfn r#t() {\n    work()\n}\n",
+            "#[test]\nfn r#t() {\n    work()\n}",
         ),
         (
             "a function whose header's line opens with the end of a block comment",

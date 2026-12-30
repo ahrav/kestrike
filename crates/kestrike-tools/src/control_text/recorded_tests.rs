@@ -133,7 +133,11 @@ fn scopes(top: &Path, id: &str, package: &str) -> Result<Vec<(&'static str, Stri
     for (root, start) in [("lib.rs", Start::Library), ("main.rs", Start::Binary)] {
         let (declared, gate) = (&mut Declared::default(), &mut constant_gate);
         let texts = scopes_from(top, id, package.as_ref(), start, declared, gate)?;
-        found.extend(texts.into_iter().map(|text| (root, text)));
+        found.extend(
+            texts
+                .into_iter()
+                .map(|text| (root, text.unwrap_or_default())),
+        );
     }
     Ok(found)
 }

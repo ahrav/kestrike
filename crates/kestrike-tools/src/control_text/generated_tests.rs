@@ -58,7 +58,7 @@ fn planted_under(top: &Path) {
         &[
             (
                 "crates/kestrike-tools/Cargo.toml",
-                "[package]\nname = \"kestrike-tools\"\n",
+                "[package]\nname = \"kestrike-tools\"\nedition = \"2024\"\n",
             ),
             ("crates/kestrike-tools/src/lib.rs", "pub mod tools;\n"),
             ("crates/kestrike-tools/src/tools/mod.rs", &tools_root),
@@ -719,18 +719,22 @@ fn a_placed_read_declares_the_modules_of_an_include_behind_a_byte_order_mark() {
     }
 }
 
-/// Tokens inside the parentheses or brackets of a macro call are the call's input. The splice
-/// preserves the macro input, including `#[cfg(any())]`, and expands the top-level
-/// `CASES_INCLUDE` once.
+/// Tokens inside the parentheses or brackets of a macro call are the call's input, and an include
+/// behind the `=` of a constant is the constant's value. The splice preserves both, with
+/// `#[cfg(any())]` in the one and ahead of the other, and expands the top-level `CASES_INCLUDE` once.
 #[test]
-fn an_include_inside_a_macro_call_s_parentheses_or_brackets_stays_as_written() {
+fn an_include_inside_a_macro_call_or_in_a_constant_s_place_stays_as_written() {
     let top = planted("generated-inert");
     let includer = top.0.join("crates").join(TOOLS).join("tests/tools.rs");
     let tools = OsStr::new(TOOLS);
     let declared =
         "#[path = \"grouped/mod.rs\"]\nmod grouped;\n#[path = \"single.rs\"]\nmod single;\n";
-    for (open, close) in [("(", ")"), ("[", "]")] {
-        let inert = format!("discard!{open}\n#[cfg(any())]\n{CASES_INCLUDE}{close};\n");
+    for (open, close) in [
+        ("discard!(\n#[cfg(any())]\n", ");\n"),
+        ("discard![\n#[cfg(any())]\n", "];\n"),
+        ("#[cfg(any())]\nconst UNUSED: () =\n", ""),
+    ] {
+        let inert = format!("{open}{CASES_INCLUDE}{close}");
         let text = format!("{inert}{CASES_INCLUDE}");
         let read = spliced(text.clone(), &includer).expect(open);
         assert_eq!(read, format!("{inert}{declared}"), "{open}");

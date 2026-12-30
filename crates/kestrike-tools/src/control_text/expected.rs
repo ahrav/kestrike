@@ -40,7 +40,7 @@ use regex::Regex;
 use unicode_ident::{is_xid_continue, is_xid_start};
 
 use super::cfg::cfg_value;
-use super::items::{attribute_run, headers};
+use super::items::{attribute_run, placed_header};
 use crate::classes::compiled;
 use crate::production_text::closing;
 use crate::rust_text::{self, Lexeme};
@@ -114,18 +114,19 @@ pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> Ex
     }
 }
 
-/// `own_text` gives the part of `item`, the reader's item of the `fn` named `name`, that is the
-/// function's own. The item is masked on its own. The answer is empty where that mask does not
+/// `own_text` gives the part of `item`, the reader's item of the `fn` that libtest lists as `name`,
+/// that is the function's own. The item is masked on its own. The answer is empty where that mask does not
 /// show the function's header at the item's start, the item up to the end of the declaration
 /// where the search for the body ends with none behind a header of plain tokens
 /// ([`Body::Ends`]), and the whole item where the body opens or the search ends behind macro
 /// syntax.
 pub(super) fn own_text(mut item: String, name: &str) -> String {
     let code = rust_text::code(&item);
-    let shown = headers(&item, &code, name);
-    if shown.first().is_none_or(|header| header.start > 0) {
+    let header = attribute_run(&code);
+    let shown = placed_header(&item, &code, header).and_then(|(_, listed)| listed);
+    if shown.as_deref() != Some(name) {
         item.clear();
-    } else if let Body::Ends(end) = body_open(&item, &code, attribute_run(&code)) {
+    } else if let Body::Ends(end) = body_open(&item, &code, header) {
         item.truncate(end);
     }
     item
