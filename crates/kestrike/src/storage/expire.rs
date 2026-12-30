@@ -19,7 +19,8 @@
 //! as `Expired` assumes the monotonic clock is one domain across CPUs within
 //! one boot and time namespace; this is assumed, not proven.
 //!
-//! Visit. The cursor walks slot indices, not a list. A slot that is not
+//! Visit. The cursor walks slot indices, not a list, and examines each slot
+//! of a zone it does not pass whole (Zones, below). A slot that is not
 //! resident costs its visit and nothing more. A resident takes the eviction
 //! visit's first three steps on one load of its lifetime word: a parked
 //! retirement of its current incarnation is detached (the observer rule),
@@ -47,7 +48,8 @@
 //! into the running least of the current pass, and the visit that wraps
 //! the cursor publishes that running least as the bound and starts the next
 //! pass at `u32::MAX`. Every resident at a wrap was either visited in the
-//! pass that ended or bound during it, so the published value is at or
+//! pass that ended, bound during it, or in a zone the pass passed whole,
+//! whose word the pass folded in its place, so the published value is at or
 //! below every resident's deadline; a removal never raises it before the
 //! next wrap. The holder that changes the bound also publishes it in the
 //! pool's atomic copy, which the step reads before its sample and its gate
@@ -74,7 +76,10 @@
 //! publishes nothing for it. So a pass costs one visit for each zone that
 //! holds no expired resident and no word left low by a removal, and a
 //! funded loop still examines every slot whose zone's word the sample has
-//! reached.
+//! reached. No slot of a zone passed whole is examined: the walk detaches
+//! no parked retirement there, counts no lease and no unpublished resident
+//! there, and meets no malformed word there, as it does nowhere while the
+//! sample lies below the volume's bound.
 
 use std::sync::atomic::Ordering;
 
@@ -253,19 +258,21 @@ impl<P: Platform> Storage<P> {
 }
 
 /// The run from the expiry cursor: at most `visits` visits, the number the
-/// allowance funds, and one pass over the table, a zone whose word lies
-/// ahead of the sample passed at one visit, stopping at the first
+/// allowance funds, a zone whose word lies ahead of the sample passed at
+/// one visit, until the run has passed as many slots as the table holds,
+/// where a zone passed whole may take the count past that by fewer than
+/// [`ZONE_SLOTS`] slots, stopping at the first
 /// expired candidate, whose fingerprint is copied and whose
 /// identity is built from its slot and current incarnation; the caller debits the
 /// visits made as one total when the run ends, as a bounded run may. The
-/// cursor is written back past the last slot visited. A sample below the
+/// cursor is written back past the last slot passed. A sample below the
 /// volume's deadline bound visits nothing; otherwise every resident passed or
 /// stopped at folds its deadline into the pass's running least, as a zone
 /// passed whole folds its word, and the wrap publishes that least as the
 /// bound.
 ///
-/// Passes non-resident slots and only unflagged, anchored-only, unexpired
-/// residents. `retention` decides every stopped
+/// In a zone it examines, passes non-resident slots and only unflagged,
+/// anchored-only, unexpired residents. `retention` decides every stopped
 /// resident, as for eviction, so the scan filters never choose a removal.
 ///
 /// A run that chose a candidate also tests the slot the cursor rests on:

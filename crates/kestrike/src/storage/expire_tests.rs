@@ -760,12 +760,17 @@ fn negative_control_an_omitted_pass_minimum_raises_the_bound_at_the_wrap() {
     bind_behind_the_cursor(Omit::PassMinimum);
 }
 
-/// Publishes an object under the key number `n`, apart from every key of
-/// [`publish`], with a deadline of `deadline` seconds.
-fn publish_wide(storage: &Storage<TestPlatform>, n: u32, deadline: u64) -> usize {
+/// The key number `n`, apart from every key of [`key`].
+fn wide(n: u32) -> [u8; 32] {
     let mut key = [0xA5; 32];
     key[..4].copy_from_slice(&n.to_le_bytes());
-    super::lookup_tests::publish(storage, key, deadline * SECOND, &body(1)).slot_index()
+    key
+}
+
+/// Publishes an object under the key [`wide`] gives `n`, with a deadline of
+/// `deadline` seconds.
+fn publish_wide(storage: &Storage<TestPlatform>, n: u32, deadline: u64) -> usize {
+    super::lookup_tests::publish(storage, wide(n), deadline * SECOND, &body(1)).slot_index()
 }
 
 /// Every expiry zone's word.
@@ -782,7 +787,9 @@ fn zones(storage: &Storage<TestPlatform>) -> Vec<u32> {
 /// until a scan of all of it has met no deadline below 1000, and from then
 /// on costs one visit too. The counts reject a walk that examines the slots
 /// of a zone whose word lies ahead: such a walk visits 101 slots in the first
-/// call.
+/// call. The second call owes the index a sweep of the table's 256 slots and
+/// pays it with the 256 slots it passed; a payment in its 67 visits leaves
+/// 189 owed.
 #[test]
 fn a_zone_whose_word_lies_ahead_of_the_sample_costs_one_visit() {
     let storage = roomy(256);
@@ -802,7 +809,14 @@ fn a_zone_whose_word_lies_ahead_of_the_sample_costs_one_visit() {
     // deadline; the third and the fourth zone at one visit each; past the
     // wrap the first zone at one visit and slots 64 to 100, where the pass
     // over the table's 256 slots ends.
+    super::owner_fixture::ask_sweep(&storage);
+    let owed = || {
+        let live = storage.live_pool().unwrap();
+        live.sweep_owed.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    assert_eq!(owed(), 256, "the index is owed a sweep of every slot");
     let report = expire(&storage);
+    assert_eq!(owed(), 0, "the slots the call passed pay the owed sweep");
     assert_eq!(
         (removed(&report), report.visited, report.passed),
         (None, 27 + 2 + 1 + 37, 256)
@@ -956,12 +970,56 @@ fn negative_control_an_omitted_zone_word_passes_the_bind_s_zone_whole() {
     bind_into_a_zone_whose_word_lies_ahead(ZoneOmit::Word);
 }
 
+/// Three zones under a sample of 50: slot 3 with deadline 10 and no lease,
+/// slot 70 with deadline 100 under a lease, and slot 130 with deadline 10
+/// under a lease taken ahead of that deadline. The second zone's word lies
+/// ahead of the sample, so the walk passes the zone at one visit and sights
+/// no lease there. The sample has reached the third zone's word, so the walk
+/// examines the zone, counts the lease on its expired resident and leaves
+/// the resident, which a call behind the lease's release removes. A walk
+/// that examines the second zone counts two leases.
+#[test]
+fn a_lease_is_counted_in_a_zone_the_walk_examines_and_in_no_zone_it_passes_whole() {
+    let storage = roomy(192);
+    for n in 0..131u32 {
+        let deadline = if n == 3 || n == 130 { 10 } else { 100 };
+        assert_eq!(publish_wide(&storage, n, deadline), n as usize);
+    }
+    assert_eq!(zones(&storage), [10, 100, 10]);
+    ticks(&storage, &[Some(5)]);
+    let mut ahead = storage.register().unwrap();
+    let mut reached = storage.register().unwrap();
+    let _living = lookup(&mut ahead, &wide(70), RETRIES).unwrap();
+    let held = lookup(&mut reached, &wide(130), RETRIES).unwrap();
+    ticks(&storage, &[Some(50)]);
+    // Slots 0 to 3, and slot 3 leaves.
+    let report = expire(&storage);
+    assert_eq!(
+        (removed(&report), report.visited, report.held),
+        (Some(3), 4, 0)
+    );
+    // Slots 4 to 63; the second zone at one visit; the third zone's 64
+    // slots, the leased slot 130 among them; past the wrap slots 0 to 3,
+    // where the pass over the table ends.
+    let report = expire(&storage);
+    assert_eq!(
+        (removed(&report), report.visited, report.held),
+        (None, 60 + 1 + 64 + 4, 1)
+    );
+    assert_eq!(
+        storage.slot_state(SlotIndex(130)).unwrap().0,
+        SlotState::Resident
+    );
+    drop(held);
+    removed_within_four_calls(&storage, 50, 130);
+}
+
 /// Churn over 200 slots, three whole zones and a part of a fourth, against
 /// the test's own record of each resident's deadline: binds with deadlines a
 /// few seconds ahead or far ahead land between the sweep's calls, whose
-/// allowances fund one to seven visits, so a run rests at every position of
-/// a zone and binds land ahead of the cursor, behind it and in the zone
-/// under scan. At every second the calls run until one visits nothing.
+/// allowances fund one to seven visits. At every second the calls run until
+/// one visits nothing. The folds a bind makes have their own cases and
+/// controls above; this case holds what the sweep leaves behind it.
 /// Each removal is of a recorded resident whose deadline the sample has
 /// reached, after each call every zone's word is at or below every recorded
 /// deadline of the zone, and when the calls end no recorded deadline at or

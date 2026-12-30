@@ -168,8 +168,9 @@ pub(crate) struct PoolState {
     /// `u32::MAX` before any resident and after a wrap over none. The expiry
     /// sweep skips a sample whose whole seconds lie below it.
     pub earliest_deadline: u32,
-    /// The least deadline bound or visited since the expiry cursor last
-    /// wrapped; the wrap publishes it as `earliest_deadline`.
+    /// The least deadline bound or visited, and the least word of a zone
+    /// passed whole, since the expiry cursor last wrapped; the wrap
+    /// publishes it as `earliest_deadline`.
     pub pass_earliest: u32,
     /// The slot at which the expiry sweep resumes the zone it scans, or [`NO_ZONE`] while it scans none. The sweep
     /// entered that zone at its first slot and has passed every slot of it below this one.
@@ -381,7 +382,8 @@ pub(crate) struct TableImage {
     /// One portable lifetime per slot in milliseconds, written and cleared with the deadline, gate-held.
     lifetimes: Field<u32>,
     /// One least-deadline word per [`ZONE_SLOTS`] slots, in whole seconds: no resident of the zone has a deadline
-    /// below it, and `u32::MAX` stands for a zone that has held none. Gate-held.
+    /// below it. A zone reads `u32::MAX` until a resident binds into it and again behind a whole scan of it that
+    /// met no resident. Gate-held.
     expiry_zones: Field<u32>,
     /// One record generation per slot: the session `g·2^32 + a` that wrote the slot's record. Reads load it without the gate.
     generations: Field<AtomicU64>,
