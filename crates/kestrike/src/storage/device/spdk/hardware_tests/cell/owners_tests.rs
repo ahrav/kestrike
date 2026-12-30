@@ -607,6 +607,7 @@ fn owners_are_served_by(owners: u8, plant: Plant, watch: Watch) {
         assert_eq!(names, played, "owner {at}: {life:#}");
         for phase in phases {
             assert!(phase["record_waits"]["fills"].is_u64(), "{phase:#}");
+            assert!(phase["journal_least_room"].is_u64(), "{phase:#}");
             let laid = &phase["laid_ahead"];
             let ahead = ["headers", "counts", "commands"].map(|count| &laid[count]);
             assert_eq!(ahead, [&serde_json::json!(0); 3], "owner {at}: {phase:#}");

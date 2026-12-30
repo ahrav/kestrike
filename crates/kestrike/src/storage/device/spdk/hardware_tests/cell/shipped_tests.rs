@@ -20,8 +20,8 @@ use super::peer::{Form, Watch};
 use super::phases::Ran;
 use super::record::{Attached, Provenance, cell_ended};
 use super::shipped::{
-    Behind, Card, Control, Device, KILLED, LeftOut, Marks, Parts, Passed, Plan, Report, STORE_MS,
-    Seats, Sign, Sizes, counts, life, near,
+    Behind, Card, Control, Device, KILLED, LeftOut, Marks, Parts, Passed, Plan, Report, Room,
+    STORE_MS, Seats, Sign, Sizes, counts, life, near,
 };
 use super::sim::Sim;
 use super::timed::Row;
@@ -400,9 +400,16 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.stood,
             &report.commands,
             &report.record_waits,
+            &report.journal_least_room,
             &report.dropped_by,
         ];
-        assert_eq!(phased.map(Vec::len), [asks.len(); 10], "{report:?}");
+        assert_eq!(phased.map(Vec::len), [asks.len(); 11], "{report:?}");
+        for (least, ends) in report.journal_least_room.iter().zip(&report.journal) {
+            let free = ["/begin/blocks_free", "/end/blocks_free"].map(|end| ends.pointer(end)?.as_u64());
+            let free = free.map(|free| free.expect("the free blocks of an open log"));
+            let least = least.as_u64().expect("the phase's least room");
+            assert!(least <= free[0].min(free[1]), "{start}: {least} of {ends}");
+        }
         for (seconds, commands) in report.drive_seconds.iter().zip(&report.commands) {
             let listed = seconds.as_array().expect("a list of seconds").iter();
             let sizes = listed.flat_map(|second| (4..8).map(|at| second[at].as_u64()));
@@ -579,6 +586,26 @@ fn a_phase_states_the_passes_between_its_own_ends_and_the_longest_that_ended_ins
     passed.turned(at(5, 4, 20_000), 190_000);
     let each = [(170_000, Some(190_000)), (190_000, None)];
     assert_eq!(passed.closed(), stated((1, 1, 20), "a pass at work", &each));
+}
+
+/// The log fills to 5 blocks of its end inside the phase and a pass frees 90, so both ends of the phase show 60 or more.
+#[test]
+fn a_phase_states_the_least_room_of_the_log_where_a_pass_freed_it_between_the_phase_s_ends() {
+    let mut room = Room::default();
+    let _ahead = room.closed(Some((0, 100)));
+    for read in [(40, 60), (95, 5), (97, 93)] {
+        room.looked(Some(read));
+    }
+    // The look behind the pass holds its head of 97 against the end of 100 that stood ahead of the pass.
+    assert_eq!(room.closed(Some((120, 70))), 3);
+    // The next phase begins with the last look: nothing of the phase before is in its least.
+    room.looked(Some((130, 60)));
+    assert_eq!(room.closed(Some((131, 159))), 59);
+    // A log that closed states what it had; one that opened again is held against its own end alone.
+    room.looked(None);
+    room.looked(Some((10, 90)));
+    assert_eq!(room.closed(None), 90);
+    assert_eq!(room.closed(None), serde_json::Value::Null);
 }
 
 #[test]
