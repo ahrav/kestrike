@@ -10,10 +10,12 @@
 //!   refusal's code, 1 to 12 in the order in which `LoadRefusal` declares its variants; at 5 the cause's
 //!   code, 1 for `Saved` and 2 for `Limit`; at 6 two zero bytes; at 8 the generation (`u64`); at 16 the owner
 //!   (`u64`); at 24 `E` (`u32`); at 28 the crc32c of the first 28 bytes. [`DropRecord::encode`] writes no other
-//!   form and refuses a cause the fallback does not drop behind, and [`DropRecord::decode`] reads no other:
-//!   it checks the length, then the version, then the checksum, then each field, and refuses a code outside
-//!   its table, a padding byte that is not zero, and a generation or an owner that the records' types do not
-//!   hold, zero among them.
+//!   form and refuses a cause the fallback does not drop behind and an `E` that no clearing tenure holds, and
+//!   [`DropRecord::decode`] reads no other: it checks the length, then the version, then the checksum, then
+//!   each field, and refuses a code outside its table, a padding byte that is not zero, a generation or an
+//!   owner that the records' types do not hold, zero among them, and an `E` of zero or above the largest one a
+//!   shard record holds ([`ATTEMPTS_MAX`]). No activated tenure holds `E` = 0, so no owner writes such a
+//!   record, and one that read would be reported at each cold open of its generation and owner.
 //! - KEPT-AHEAD: [`OwnerLock::keep_drop`] answers `Ok` only behind the sync of the record's file, the rename
 //!   over the record's name and the sync of the state directory, in a directory that passed the check of the
 //!   host-local record's directory, so a caller that sends its clear behind an `Ok` sends it behind a record
@@ -40,7 +42,7 @@ use super::mappings::{Mappings, STAGING_SUFFIX};
 use super::record_step::{RecordStep, step};
 use crate::failover::assignment::{Reader, is_zero};
 use crate::failover::record::RecordError;
-use crate::failover::records::Host;
+use crate::failover::records::{ATTEMPTS_MAX, Host};
 use crate::failover::report::{FellBack, RecoveryStatus};
 use crate::failover::retire::Target;
 use crate::net::ownership::ShardGeneration;
@@ -102,6 +104,12 @@ fn coded<T: Copy>(table: &[T], code: u8) -> Option<T> {
     table.get(usize::from(code).checked_sub(1)?).copied()
 }
 
+/// `attempts` where a clearing tenure can hold it as its `E`, and `None` for zero and for a value above
+/// [`ATTEMPTS_MAX`] (ONE-FORM).
+fn clearing(attempts: u32) -> Option<u32> {
+    (1..=ATTEMPTS_MAX).contains(&attempts).then_some(attempts)
+}
+
 /// One record of a cleared checkpoint: the refusal and the cause of the warm load, and the tenure
 /// `(g, owner, E)` whose fallback clears the checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,17 +123,19 @@ impl DropRecord {
     ///
     /// # Errors
     ///
-    /// `Field` for a cause the fallback does not drop behind, which the form holds no code for.
+    /// `Field` for a cause the fallback does not drop behind, which the form holds no code for, and for an `E`
+    /// of zero or above [`ATTEMPTS_MAX`], which no clearing tenure holds.
     pub fn encode(&self) -> Result<[u8; DROP_RECORD_BYTES], RecordError> {
         let refusal = code(&REFUSALS, self.fell_back.refusal).ok_or(RecordError::Field)?;
         let cause = code(&CAUSES, self.fell_back.cause).ok_or(RecordError::Field)?;
+        let attempts = clearing(self.tenure.attempts).ok_or(RecordError::Field)?;
         let mut out = [0; DROP_RECORD_BYTES];
         out[..4].copy_from_slice(&VERSION.to_le_bytes());
         out[4] = refusal;
         out[5] = cause;
         out[8..16].copy_from_slice(&self.tenure.generation.get().to_le_bytes());
         out[16..24].copy_from_slice(&self.tenure.owner.get().to_le_bytes());
-        out[24..CRC_AT].copy_from_slice(&self.tenure.attempts.to_le_bytes());
+        out[24..CRC_AT].copy_from_slice(&attempts.to_le_bytes());
         let crc = crate::storage::Crc32c::detect().checksum(&out[..CRC_AT]);
         out[CRC_AT..].copy_from_slice(&crc.to_le_bytes());
         Ok(out)
@@ -136,8 +146,8 @@ impl DropRecord {
     /// # Errors
     ///
     /// `Length`, `Version`, `Torn` and `Field` name the first failed check; `Field` includes a refusal's or a
-    /// cause's code outside its table, a padding byte that is not zero, and a generation or an owner that its
-    /// type does not hold, zero among them.
+    /// cause's code outside its table, a padding byte that is not zero, a generation or an owner that its
+    /// type does not hold, zero among them, and an `E` of zero or above [`ATTEMPTS_MAX`].
     pub fn decode(bytes: &[u8]) -> Result<Self, RecordError> {
         if bytes.len() != DROP_RECORD_BYTES {
             return Err(RecordError::Length);
@@ -155,7 +165,7 @@ impl DropRecord {
         let cause = coded(&CAUSES, cause).ok_or(RecordError::Field)?;
         let generation = ShardGeneration::new(r.u64()?).ok_or(RecordError::Field)?;
         let owner = Host::new(r.u64()?).ok_or(RecordError::Field)?;
-        let attempts = r.u32()?;
+        let attempts = clearing(r.u32()?).ok_or(RecordError::Field)?;
         if !is_zero(&padding) {
             return Err(RecordError::Field);
         }

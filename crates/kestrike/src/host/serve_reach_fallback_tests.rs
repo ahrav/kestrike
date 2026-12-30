@@ -1093,9 +1093,11 @@ fn a_custody_exchanged_back_behind_a_kept_attempt_issues_no_clear_on_a_second_ca
 #[test]
 fn negative_control_a_read_left_behind_by_a_crossed_custody_clears_the_record_of_a_load_held_for_the_clock()
  {
-    let condition = Fallback::Refused(StoreError::Refused(Refusal::Condition));
+    // The custody of the clocked load takes the damaged load's read and its verdict of drop, and sends no
+    // clear: its own load gives no record of one, the clock being a cause the record holds no code for.
+    let recordless = Fallback::Held(fallback::Held::Record);
     let held = Fallback::Held(fallback::Held::Cause);
-    assert_eq!(crossed(true), (held.clone(), condition, true));
+    assert_eq!(crossed(true), (held.clone(), recordless, true));
     let plant = |plant| fallback::PLANT.with(|planted| planted.set(plant));
     plant(Some(fallback::Plant::DecidesAgain));
     let (over_saved, over_clocked, kept) = crossed(true);
@@ -1107,8 +1109,10 @@ fn negative_control_a_read_left_behind_by_a_crossed_custody_clears_the_record_of
 /// What the binding of a verdict by its shard read does where two custodies hold reads equal in key, value and
 /// version, which needs one tenure at two stores: the crossed custodies exchange their verdicts. The custody of the
 /// load refused for a damaged suffix takes the clocked load's hold and its store keeps the checkpoint. The custody
-/// of the load refused for the clock takes the damaged load's drop, and the clear commits in its store. The
-/// unequal-version control beside it keeps both records.
+/// of the load refused for the clock takes the damaged load's drop and reaches the arm that clears, which sends no
+/// clear: that custody's own load gives no record of a clear, the clock being a cause the record holds no code
+/// for, so the fallback holds on the record and the store keeps its checkpoint. The unequal-version control beside
+/// it keeps both records.
 #[test]
 fn two_custodies_whose_shard_reads_compare_equal_exchange_their_verdicts_when_crossed() {
     let (over_saved, over_clocked, kept) = crossed_at(false, true);
@@ -1117,11 +1121,12 @@ fn two_custodies_whose_shard_reads_compare_equal_exchange_their_verdicts_when_cr
         Fallback::Held(fallback::Held::Cause),
         "the custody of the damaged load takes the hold"
     );
-    assert!(
-        matches!(over_clocked, Fallback::Dropped(_)),
-        "the custody of the clocked load takes the drop: {over_clocked:?}"
+    assert_eq!(
+        over_clocked,
+        Fallback::Held(fallback::Held::Record),
+        "the custody of the clocked load takes the drop, which sends no clear without a record"
     );
-    assert!(!kept, "the clocked load's store lost its checkpoint");
+    assert!(kept, "the clocked load's store keeps its checkpoint");
     assert_eq!(
         crossed_at(false, false),
         (Fallback::Kept, Fallback::Kept, true),

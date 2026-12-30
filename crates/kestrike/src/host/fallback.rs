@@ -1,9 +1,11 @@
 //! When a bring-up stops before `Live`, [`decide`] evaluates the load's [`Account`]. On [`Verdict::Drop`],
 //! [`fall_back`] calls [`Client::drop_checkpoint`] at most once, with the refused checkpoint its caller hands it,
 //! and calls no writer for a caller that hands none. Ahead of that call it keeps the load's refusal, its cause
-//! and its own tenure through its caller's writer of the record of a cleared checkpoint ([`KeepDrop`]), and
-//! where that writer fails it sends no clear and holds ([`Held::Record`]): a clear whose record is not kept
-//! would lose its reason for the next owner process, and an earlier record could stand in for it.
+//! and its own tenure through its caller's writer of the record of a cleared checkpoint ([`KeepDrop`]). It
+//! sends the clear only behind a record that it made and that the writer answered `Ok` for: where the writer
+//! fails, and where the load gives no record, it sends no clear and holds ([`Held::Record`]). A clear whose
+//! record is not kept would lose its reason for the next owner process, and an earlier record could stand in
+//! for it.
 
 use super::exit::Exit;
 use super::gate::HostGate;
@@ -42,8 +44,9 @@ pub enum Held {
     Coverage,
     Root,
     Spent,
-    /// The record of the clear was not kept, so no clear was sent. [`decide`] returns no such hold: it is the
-    /// fallback's own, behind a verdict of drop.
+    /// No record of the clear was kept, so no clear was sent: the writer answered an error, or there was no
+    /// record to keep, since the owner reports no refusal of its load or no cause the fallback drops behind.
+    /// [`decide`] returns no such hold: it is the fallback's own, behind a verdict of drop.
     Record,
 }
 
@@ -158,7 +161,10 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 /// behind its `Ok`, so a clear whose answer is unknown, or whose attempt unwinds behind the write, is one the
 /// record states, where the status in memory notes nothing. Where the writer answers an error the fallback
 /// makes no store request and returns [`Fallback::Held`] with [`Held::Record`]; the record keeps the
-/// checkpoint it names, and the held final status goes out as behind every hold.
+/// checkpoint it names, and the held final status goes out as behind every hold. The same holds where no
+/// record can be made, with no call of the writer: the owner reports no refusal of its load, no cause, or a
+/// cause the fallback does not drop behind. [`decide`] gives no verdict of drop beside such a load, so that
+/// end guards the clear against a verdict that another rule gave.
 ///
 /// `refused` is the caller's value: the checkpoint the bring-up's load was given, from a source other than the
 /// stored read, and `None` for a load that was given none. The drop clears that checkpoint alone. Where `refused`
@@ -355,20 +361,22 @@ where
                 return Fallback::Refused(StoreError::Stale(Stale::Target));
             };
             // A verdict of drop stands behind a refusal and a cause the fallback drops behind; a planted
-            // verdict alone (`Plant::ReadsVariant`) stands beside neither, and keeps nothing.
+            // verdict alone (`Plant::ReadsVariant`) stands beside neither, and makes no record.
             let refusal = owner.refused_load().and_then(|load| load.refusal);
             let cause = owner.recovery_report().warm.cause;
             let fell_back = (refusal.zip(cause))
                 .filter(|(_, cause)| cause.droppable())
                 .map(|(refusal, cause)| FellBack { refusal, cause });
             // The record is kept ahead of the clear, so a clear whose answer is lost or whose attempt unwinds
-            // is one the next owner process reports. Where the record is not kept no clear is sent: it would
-            // lose its reason, and an earlier record could stand in for it.
+            // is one the next owner process reports. No clear is sent without a kept record, neither where
+            // the writer fails nor where there is no record to keep: the clear would lose its reason, and an
+            // earlier record could stand in for it.
             let record = fell_back.map(|fell_back| DropRecord {
                 fell_back,
                 tenure: target,
             });
-            if record.is_some_and(|record| keep_drop(&record).is_err()) {
+            let kept = record.is_some_and(|record| keep_drop(&record).is_ok());
+            if !kept {
                 return Fallback::Held(Held::Record);
             }
             let dropped = client.drop_checkpoint(read, owner.tenure(), refused);

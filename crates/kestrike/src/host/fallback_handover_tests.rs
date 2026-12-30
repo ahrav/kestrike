@@ -1,5 +1,5 @@
 use super::tests::fall_back;
-use super::tests::{Planted, commits, incarnation, incarnation_clocked, owner};
+use super::tests::{Planted, commits, incarnation, incarnation_failing, overlong_volume, owner};
 use super::{Decided, Fallback, Held, Plant, Verdict, verdict};
 use crate::failover::records::{ShardRecord, VolumeRecord};
 use crate::failover::report::alarm_tests::{fired_on_entries, signal_on_entry};
@@ -9,7 +9,6 @@ use crate::host::HostGate;
 use crate::host::recover::held_load_status;
 use crate::host::recover_tests::own_holds;
 use crate::host::serve::tests::{warm_volume, warm_volume_with};
-use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::store_tests::client;
 use crate::storage::{LoadCause, LoadRefusal, MetadataOutcome, Readiness};
 
@@ -61,22 +60,22 @@ fn planted_verdicts() -> Result<(), String> {
     if held != (Fallback::Held(Held::Root), 0) || !kept {
         return Err(format!("a stored hold over a dropping account: {held:?}"));
     }
-    let (store, media) = warm_volume();
+    // A stored drop over an account that holds: one unit of the slot went unread, which the load's own
+    // account holds on, beside a refusal and a cause that the record of the clear holds. A load refused for
+    // the clock is no such account: no record holds its cause, so a stored drop over it sends no clear.
+    let (store, media) = overlong_volume();
+    let named = shard_now(&store).checkpoint.expect("a named checkpoint");
+    let unit = crate::storage::warm_sim::row_unit(named, 0);
     let world = (&store, &registry, &media);
-    let untrusted = ScriptedClock::untrusted();
-    let dropped = incarnation_clocked(world, None, untrusted, |brought, _, _, given| {
+    let dropped = incarnation_failing(world, Some(unit), |brought, _, _, given| {
         let Err(unbrought) = brought else {
-            panic!("the load reached Live under an untrusted clock");
+            panic!("the overlong suffix loaded");
         };
-        let reason = owner(unbrought).open_reason().to_string();
-        assert_eq!(
-            reason,
-            "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=NoSnapshot"
-        );
+        assert_eq!(owner(unbrought).recovery_report().warm.unread_units, 1);
         let decided = unbrought.decided().expect("the bring-up's verdict");
         assert_eq!(
             decided.verdict,
-            Verdict::Hold(Held::Cause),
+            Verdict::Hold(Held::Unread),
             "the load's own account"
         );
         unbrought.decide(Decided {

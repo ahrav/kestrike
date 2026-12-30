@@ -485,14 +485,16 @@ where
     let mut persist = |_: Key| Err::<LocalRecord, AdmissionError>(AdmissionError::Record);
     let mut attached = || false;
     // The fallback keeps the record of its clear through the lock this thread holds, ahead of the clear
-    // (STATUS-KEPT), and a record that is not kept holds the clear back.
+    // (STATUS-KEPT), and a write that the lock does not confirm holds the clear back. The line says that the
+    // record is not confirmed: behind an error of the directory's sync the record's name already links the
+    // written file.
     let mut keep_drop = |record: &DropRecord| {
         let kept = stage.lock.keep_drop(record);
         if let Err(error) = &kept {
             said(
                 err,
                 format_args!(
-                    "the record of a cleared checkpoint is not kept, and the checkpoint is not cleared: {error}"
+                    "the record of a cleared checkpoint is not confirmed, and the checkpoint is not cleared: {error}"
                 ),
             );
         }
