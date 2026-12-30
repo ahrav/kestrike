@@ -14588,11 +14588,11 @@ In all five every hit and every restart serves an object whole or misses it.
 ### The rewrite cases
 
 [The rewrite family](../crates/kestrike-tools/src/quint_check/rewrite.rs) declares
-110 cases. A case with no recipe binds `BOUND` to 0, where the model counts no step,
+106 cases. A case with no recipe binds `BOUND` to 0, where the model counts no step,
 so a search that passes held its property in every state of the instance and not up
 to a depth. T counts the tenures, F the fills, K the keys that hits ask for, and H
-the hits at one time. One rewrite is under way at a time but in the two cases whose
-name holds `two-rewrites`, where `LIMIT` is 2.
+the hits at one time. One rewrite is under way at a time but in
+`rewrite-two-rewrites-safety`, where `LIMIT` is 2.
 
 | Case | T, F, K, H | Outcome | Seconds |
 |---|---|---|---|
@@ -14603,29 +14603,33 @@ name holds `two-rewrites`, where `LIMIT` is 2.
 | `rewrite-two-rewrites-safety` | 1, 0, 2, 1 | `safety` holds in 4,922,444. | 140 |
 | `rewrite-torn-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 425,792 where a cut leaves other bytes in a block. | 33 |
 | `rewrite-wide-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 434,160 where a cut leaves other bytes in a unit across two places. | 32 |
-| `rewrite-asking-hit-safety` | 2, 0, 1, 2 | `safety` holds in 828,560 with the hit that asked followed to its answer. | 48 |
-| `rewrite-asking-hit-third-tenure-safety` | 3, 0, 1, 1 | `safety` holds in 355,176, the same over three tenures. | 25 |
-| `rewrite-two-commands-safety` | 2, 0, 1, 2 | `safety` holds in 492,808 with a record in two commands. | 35 |
-| `rewrite-two-commands-asking-hit-safety` | 2, 0, 1, 2 | `safety` holds in 1,017,752 with both. | 58 |
-| `rewrite-two-commands-third-tenure-safety` | 3, 0, 1, 1 | `safety` holds in 247,204. | 22 |
-| `rewrite-two-commands-fill-safety` | 1, 1, 1, 1 | `safety` holds in 5,976,964. | 222 |
-| `rewrite-two-commands-two-rewrites-safety` | 1, 0, 2, 1 | `safety` holds in 8,702,876. | 323 |
-| `rewrite-two-commands-torn-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 501,176. | 36 |
-| `rewrite-two-commands-wide-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 509,544. | 36 |
+| `rewrite-asking-hit-safety` | 2, 0, 1, 2 | `safety` holds in 828,560 with the hit that asked followed to its answer. | 22 |
+| `rewrite-asking-hit-third-tenure-safety` | 3, 0, 1, 1 | `safety` holds in 355,176, the same over three tenures. | 13 |
+| `rewrite-two-commands-safety` | 2, 0, 1, 2 | `safety` holds in 1,017,752 with a record in two commands and the hit that asked. | 28 |
+| `rewrite-two-commands-third-tenure-safety` | 3, 0, 1, 1 | `safety` holds in 247,204 with a record in two commands. | 21 |
+| `rewrite-two-commands-fill-safety` | 1, 1, 1, 1 | `safety` holds in 5,976,964, the same. | 114 |
+| `rewrite-two-commands-torn-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 501,176, the same. | 18 |
+| `rewrite-two-commands-wide-any-drive` | 2, 0, 1, 2 | `anyDrive` holds in 509,544, the same. | 18 |
 | `rewrite-progress` | 2, 0, 1, 2 | `progress` holds in 417,424. | 132 |
 | `rewrite-hold-ends` | 2, 0, 1, 2 | `holdEnds` holds in 417,424. | 118 |
-| `rewrite-two-commands-progress` | 2, 0, 1, 2 | `progress` holds in 1,017,752 with two commands and the hit that asked. | 202 |
-| `rewrite-two-commands-asking-hit-hold-ends` | 2, 0, 1, 2 | `holdEnds` holds in 1,017,752 with both. | 374 |
+| `rewrite-two-commands-progress` | 2, 0, 1, 1 | `progress` holds in 319,708 with two commands and the hit that asked. | 36 |
+| `rewrite-two-commands-hold-ends` | 2, 0, 1, 1 | `holdEnds` holds in 319,708 with both. | 49 |
 | `rewrite-broad-third-tenure-safety` | 3, 1, 1, 1 | `safety` holds in 26,869,142. | 718 |
 | `rewrite-broad-both-keys-safety` | 2, 0, 2, 1 | `safety` holds in 13,295,532. | 409 |
-| `rewrite-two-commands-broad-third-tenure-safety` | 3, 1, 1, 1 | `safety` holds in 34,260,314. | 830 |
-| `rewrite-two-commands-broad-both-keys-safety` | 2, 0, 2, 1 | `safety` holds in 21,926,652. | 538 |
 
-Run every case but the four broad ones on every change of the model or of the family.
-The 110 cases took 5,492 case-seconds at five to eight workers, four to six
-cases at a time beside other searches, on a 32-vCPU share of a Graviton4 host, 2,495
-of them in the four broad ones, which the scheduled lane runs with the rest. The
-seconds of the table are of that run, so they stand above those of a case alone.
+The searches, the temporal cases and the directed runs that name neither two commands
+nor the hit that asked are the family as it stood ahead of them. The 32 cases that came
+with the two took 510 case-seconds at eight workers, one case at a time beside a
+build, on a 32-vCPU share of a Graviton4 host. The seconds of the other cases are of a
+run of four to six cases at a time there, so they stand above those of a case alone. Run
+every case but the two broad ones on every change of the model or of the family. The
+scheduled lane runs those with the rest.
+
+A record in two commands is searched for one rewrite at a time: with two other hits over
+two tenures, with one over three, and with one beside a fill in one tenure. No case has
+it beside a second rewrite, with both keys read, or beside a fill with a later tenure
+behind it. One run of each of these three outside the cases held `safety`: in 8,702,876
+distinct states and 323 seconds, in 21,926,652 and 538, and in 34,260,314 and 830.
 
 Thirty-three directed runs reach what their names say, each behind `rewrite-reach-`:
 `ends-well`, `open-read-ends-first`,

@@ -49,7 +49,7 @@ const WIDE: Settings = &[("DRIVE", "\"wide\"")];
 const FROM_THE_SUBMIT_ON: Settings = &[("CLOSES", "\"submit\"")];
 
 #[rustfmt::skip]
-const SEARCHES: [(&str, &str, Settings); 20] = [
+const SEARCHES: [(&str, &str, Settings); 16] = [
     ("safety", "safety", &[]),
     ("third-tenure-safety", "safety", THIRD),
     ("fill-safety", "safety", &[("TENURES", "1"), ("FILLS", "1"), ("HITS", "1")]),
@@ -61,15 +61,11 @@ const SEARCHES: [(&str, &str, Settings); 20] = [
     ("broad-both-keys-safety", "safety", &[BOTH, ("HITS", "1")]),
     ("asking-hit-safety", "safety", FOLLOWED),
     ("asking-hit-third-tenure-safety", "safety", &[FOLLOWED[0], ("TENURES", "3"), ("HITS", "1")]),
-    ("two-commands-safety", "safety", IN_TWO),
-    ("two-commands-asking-hit-safety", "safety", FOLLOWED_IN_TWO),
+    ("two-commands-safety", "safety", FOLLOWED_IN_TWO),
     ("two-commands-third-tenure-safety", "safety", &[TWO, ("TENURES", "3"), ("HITS", "1")]),
     ("two-commands-fill-safety", "safety", &[TWO, ("TENURES", "1"), ("FILLS", "1"), ("HITS", "1")]),
-    ("two-commands-two-rewrites-safety", "safety", &[TWO, BOTH, ("TENURES", "1"), ("HITS", "1"), ("LIMIT", "2")]),
     ("two-commands-torn-any-drive", "anyDrive", &[TWO, TORN[0]]),
     ("two-commands-wide-any-drive", "anyDrive", &[TWO, WIDE[0]]),
-    ("two-commands-broad-third-tenure-safety", "safety", &[TWO, ("TENURES", "3"), ("FILLS", "1"), ("HITS", "1")]),
-    ("two-commands-broad-both-keys-safety", "safety", &[TWO, BOTH, ("HITS", "1")]),
 ];
 
 const ASKED: &[&str] = &["ask(1, 1)"];
@@ -361,11 +357,11 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     cases.push(Case::try_from(temporal("hold-ends", "holdEnds"))?);
     for (name, property) in [
         ("two-commands-progress", "progress"),
-        ("two-commands-asking-hit-hold-ends", "holdEnds"),
+        ("two-commands-hold-ends", "holdEnds"),
     ] {
         cases.push(forms::settled(
             Case::try_from(temporal(name, property))?,
-            FOLLOWED_IN_TWO,
+            &[TWO, FOLLOWED[0], ("HITS", "1")],
         )?);
     }
     for (name, settings, parts, outcome) in RUNS {

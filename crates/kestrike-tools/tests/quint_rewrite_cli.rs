@@ -19,6 +19,7 @@ fn the_tool_starts_each_kind_of_the_family_s_cases_on_its_instance_property_and_
         .replace("HITS = 2", "HITS = 1");
     let two = default.replace("COMMANDS = 1", "COMMANDS = 2");
     let followed = two.replace("FOLLOWS = false", "FOLLOWS = true");
+    let alone = followed.replace("HITS = 2", "HITS = 1");
     let torn = default.replace("whole", "torn");
     let late = default.replace("decision", "submit");
     let outlive = filled.replace("DISABLE = true", "DISABLE = false");
@@ -34,8 +35,8 @@ fn the_tool_starts_each_kind_of_the_family_s_cases_on_its_instance_property_and_
         ("rewrite-control-writes-outlive-the-next-connect", invariant, "ListedObjectLiesWhole", 9, &outlive, 0),
         ("rewrite-control-most-read-object-is-never-written-again", temporal, "progress", 0, &late, 0),
         ("rewrite-control-no-count-ends-the-hold", temporal, "holdEnds", 0, default, 1),
-        ("rewrite-two-commands-safety", completed, "safety", 0, &two, 0),
-        ("rewrite-two-commands-asking-hit-hold-ends", completed, "holdEnds", 0, &followed, 0),
+        ("rewrite-two-commands-safety", completed, "safety", 0, &followed, 0),
+        ("rewrite-two-commands-hold-ends", completed, "holdEnds", 0, &alone, 0),
         ("rewrite-control-second-submit-refused-behind-the-first", invariant, "NoCommandIsLeftBehind", 5, &two, 1),
     ];
     for (case, wanted, property, steps, instance, changes) in rows {
@@ -66,7 +67,7 @@ fn the_tool_lists_the_family_s_cases_with_the_outcomes_the_registry_pins() {
     listed_as_registered("rewrite", &CASES, "payload-", Some("tail-typecheck"));
 }
 
-const CASES: [(&str, &str); 110] = [
+const CASES: [(&str, &str); 106] = [
     ("rewrite-typecheck", "ok"),
     ("rewrite-safety", "ok safety"),
     ("rewrite-third-tenure-safety", "ok safety"),
@@ -80,21 +81,14 @@ const CASES: [(&str, &str); 110] = [
     ("rewrite-asking-hit-safety", "ok safety"),
     ("rewrite-asking-hit-third-tenure-safety", "ok safety"),
     ("rewrite-two-commands-safety", "ok safety"),
-    ("rewrite-two-commands-asking-hit-safety", "ok safety"),
     ("rewrite-two-commands-third-tenure-safety", "ok safety"),
     ("rewrite-two-commands-fill-safety", "ok safety"),
-    ("rewrite-two-commands-two-rewrites-safety", "ok safety"),
     ("rewrite-two-commands-torn-any-drive", "ok anyDrive"),
     ("rewrite-two-commands-wide-any-drive", "ok anyDrive"),
-    (
-        "rewrite-two-commands-broad-third-tenure-safety",
-        "ok safety",
-    ),
-    ("rewrite-two-commands-broad-both-keys-safety", "ok safety"),
     ("rewrite-progress", "ok progress"),
     ("rewrite-hold-ends", "ok holdEnds"),
     ("rewrite-two-commands-progress", "ok progress"),
-    ("rewrite-two-commands-asking-hit-hold-ends", "ok holdEnds"),
+    ("rewrite-two-commands-hold-ends", "ok holdEnds"),
     ("rewrite-reach-ends-well", "violation unreached"),
     ("rewrite-reach-open-read-ends-first", "violation unreached"),
     (

@@ -2456,11 +2456,13 @@ when the step's test selection or the nightly pin changes.
   the 58 coverage cases beside their replay, which took 1,535 case-seconds at eight
   workers, two cases at a time beside builds, on that host, each of the seven
   safety searches 152 to 185 seconds for 11,093,232 distinct states,
-  the 110 rewrite cases, which took 5,492 case-seconds at five to eight workers, four
-  to six cases at a time beside other searches, on a 32-vCPU share of a Graviton4
-  host under the same versions, `rewrite-two-commands-broad-third-tenure-safety`
-  830 seconds for 34,260,314 distinct states and
-  `rewrite-two-commands-broad-both-keys-safety` 538 for 21,926,652,
+  the 106 rewrite cases, of which 74 took 1,513 case-seconds at eight workers on eight
+  CPUs, one case at a time beside three such runs on the other CPUs of a 32-vCPU
+  share of a Graviton4 host under the same versions,
+  `rewrite-broad-third-tenure-safety` 465 seconds for 26,869,142 distinct states
+  and `rewrite-broad-both-keys-safety` 220 for 13,295,532, and the 32 of a record in
+  two commands and of the hit that asked took 510 there, one case at a time beside a
+  build, `rewrite-two-commands-fill-safety` 114 for 5,976,964,
   the 75 tail cases, which took 1,898 case-seconds at eight workers on eight CPUs,
   one case at a time beside three such runs on the other CPUs of a 32-vCPU share
   of a Graviton4 host under the same versions,
