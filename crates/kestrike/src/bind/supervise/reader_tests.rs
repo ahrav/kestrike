@@ -334,7 +334,9 @@ fn a_start_that_keeps_its_process_reads_a_phase_of_its_own_with_its_line_until_i
 /// takes it behind its `start` line and ahead of its end. The line counts behind the child's `Serving`
 /// status and ahead of it, and the
 /// child's phase stays that status's: a reader that dropped the custody at a later status would lose the
-/// line that one turn of the shell writes ahead of that turn's status. A line whose text holds the tag
+/// line that one turn of the shell writes ahead of that turn's status. The line stays the child's behind
+/// further output of that child: a reader that took the custody from the child's last `line` line would
+/// drop it at the next line a parked owner prints. A line whose text holds the tag
 /// behind another word, one that holds the tag and no `text=`, one that names another incarnation and one
 /// of another volume are no custody line of the child: a reader that took every `line` line, or the tag
 /// wherever a line holds it, or a line by its incarnation or its volume alone, would say that a child
@@ -370,6 +372,8 @@ fn a_child_holds_its_custody_line_from_its_start_line_to_its_end_line_and_no_oth
     assert_eq!(newest(&behind), (true, serving, true));
     let ahead = format!("{started}{kept}{serves}");
     assert_eq!(newest(&ahead), (true, serving, true));
+    let more = line("vol-0a", 7, "kestrike-owner: run: the process stays parked");
+    assert_eq!(newest(&format!("{behind}{more}")), (true, serving, true));
     for other in [
         line("vol-0a", 7, &format!("no {said}")),
         format!("line volume=vol-0a incarnation=7 at_us=120 {said}\n"),

@@ -2025,7 +2025,9 @@ fn stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at
 /// signal 15 with a child behind it that served, where a word that took any signal's end for the kill's
 /// would print a restart; so does one that the record shows with no end and a child started behind it, at
 /// the first look, since no line of the record can end that child any more and a word that waited for its
-/// end would wait for good; and so do a kill file that holds no note and a state directory with no
+/// end would wait for good, and the same where that later `start` line names another volume, since a
+/// child takes no line behind any later start: a word that asked that refusal of the note's volume alone
+/// would wait on there; and so do a kill file that holds no note and a state directory with no
 /// record. A child behind the killed one whose `start` line names another volume, as a supervisor leaves
 /// it that ran over the same state directory under a configuration of another volume, is no successor and
 /// gives no time, whatever it reached: the word waits on over it and prints the next child of the note's
@@ -2192,6 +2194,14 @@ fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_c
         (Some(1), "", line)
     );
     assert_eq!(unended.waits, 0);
+    let elsewhere = behind.replace("vol-0a incarnation=8", "vol-0b incarnation=1");
+    std::fs::write(&record, format!("{killed}{elsewhere}")).expect("the record");
+    let unended = run(&[]);
+    assert_eq!(
+        (unended.status, unended.out.as_str(), unended.err.as_str()),
+        (Some(1), "", line)
+    );
+    assert_eq!(unended.waits, 0);
     std::fs::write(&note, kill.replace(" pid=41", "")).expect("the kill file");
     let unread = run(&[]);
     let opens = "kestrike-owner: supervised-restart: the kill file: ";
@@ -2209,7 +2219,10 @@ fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_c
 /// missing end and its running process would print that child and end at 0. A second record holds the
 /// custody line ahead of the `Serving` line, as one turn of the supervisor leaves the two, since it takes
 /// a child's output lines ahead of its status frames: the words read it the same way, where a reader that
-/// dropped a child's custody at a later status would print the parked child. Where that child's process
+/// dropped a child's custody at a later status would print the parked child. A third record holds the
+/// custody line and no status, as an owner leaves it that parked ahead of its first status: the words
+/// end the same way, where a word that asked the custody line only behind a `Serving` status would wait
+/// on over that child. Where that child's process
 /// does not run at the look, as behind a kill whose `end` line the supervisor has not written yet,
 /// `start` waits on: the record then shows the end, the supervisor's next child serves, and the word
 /// prints that child behind two waits, where a word that ended short by the custody line alone, with no
@@ -2254,7 +2267,8 @@ fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supe
     };
     let behind = format!("{started}{serves}{}", custody(1, 120));
     let ahead = format!("{started}{}{serves}", custody(1, 105));
-    for parked in [&behind, &ahead] {
+    let early = format!("{started}{}", custody(1, 105));
+    for parked in [&behind, &ahead, &early] {
         std::fs::write(&record, parked).expect("the record");
         let begun = stood(&files, &record, &BOUND, &start);
         assert_eq!(
