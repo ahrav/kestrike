@@ -2083,56 +2083,30 @@ fn the_lsn_budget_row_holds_its_siblings_form() {
     }
 }
 
-/// The rows that page: a chosen subset of the protocol events whose numbers are all derived, the other such rows
-/// shipping at `ticket`, and `owner-report-stale`, whose one threshold stands on the basis `owner`. A row a later
-/// change adds as a paging row joins this list.
-const PAGING: &[&str] = &[
-    "store-regression",
-    "store-instance-change",
-    "retirement-requested",
-    "hold-recorded-holder",
-    "hold-no-holder",
-    "hold-device",
-    "hold-store",
-    "unknown-recovery-write",
-    "suffix-only",
-    "enumeration-foreign",
-    "registrant-foreign",
-    "owner-report-stale",
-    "holds-refused",
-    "replacement-refused",
-    "self-suspect-host",
-    "replacement-held",
-    "replacement-exhausted",
-    "quorum-unreachable",
-    "volume-lost",
-    "report-forged",
-    "stale-serving",
-    "store-regression-reconciler",
-    "store-instance-change-reconciler",
-    "wave-halted",
-    "fence-foreign",
-    "fence-overdue",
-    "shard-unserved",
-    "moved-unserved",
-    "record-uncompletable",
-    "withdrawn-regression",
-];
-
-/// The rows of the shipped catalog that page are exactly the listed ones, so a row demoted to `ticket` or promoted
-/// to `page` fails here. No paging row breaches on missing data: each reads `missing = quiet`, and its control with
-/// the signal unavailable in every record raises nothing.
+/// The rows that page are a chosen subset of the protocol events whose numbers are all derived, the other such rows
+/// shipping at `ticket`, and `owner-report-stale`, whose one threshold stands on the basis `owner`. The catalog's
+/// obligation record names each by its id in one clause of its `invariant`, and the rows of the shipped catalog that
+/// page are exactly the ones named there. A row demoted to `ticket` or promoted to `page` fails here until the record
+/// follows, as does a record that leaves out a paging row or counts rows in place of naming them. No paging row
+/// breaches on missing data: each reads `missing = quiet`, and its control with the signal unavailable in every
+/// record raises nothing.
 /// An unavailable signal reads null. A label field of a zero-based table reads that table's first label for an
 /// unavailable value. A planted paging row matching that label therefore fires on missing data.
 #[test]
 fn the_paging_rows_are_the_listed_ones_and_none_pages_on_missing_data() {
+    use crate::net::terminal_tests::{OBLIGATIONS, record};
+    let id = "alarm-catalog-controls-and-reference-evaluator";
+    let invariant = record(&OBLIGATIONS, id)["invariant"].as_str().unwrap();
+    let (_, clause) = invariant.split_once("the rows that page are ").unwrap();
+    let (named, _) = clause.split_once(", each reads missing = quiet").unwrap();
+    let (named, last) = named.rsplit_once(" and ").unwrap();
     let catalog = catalog();
     let rows = catalog["rows"].as_array().unwrap();
     let paging: BTreeSet<&str> = (rows.iter())
         .filter(|row| row["severity"] == "page")
         .map(|row| row["id"].as_str().unwrap())
         .collect();
-    assert_eq!(paging, PAGING.iter().copied().collect());
+    assert_eq!(paging, named.split(", ").chain([last]).collect());
     for row in rows.iter().filter(|row| row["severity"] == "page") {
         let id = row["id"].as_str().unwrap();
         assert_eq!(row["missing"], "quiet", "{id}");
