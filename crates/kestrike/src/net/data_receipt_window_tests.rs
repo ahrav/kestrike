@@ -415,7 +415,7 @@ fn a_duplicate_a_replay_and_a_fragment_below_the_base_leave_the_grant_unchanged(
     drop(world.take(4));
 }
 
-/// Whole transfers at windows of 1, 2, 3 and 8 against a model of the base and the grant: before each fragment below the grant is delivered, every fragment from the grant to one window above it is offered and dropped; the grant every ACK carries is the initial window plus the leases dropped; the pool never holds more than `window` data boxes; and each fragment is handed out once, in order, with its own bytes, to a `Complete` outcome.
+/// Whole transfers at windows of 1, 2, 3 and 8 against a model of the base and the grant: before each fragment below the grant is delivered, every fragment from the grant to one window above it is offered and dropped; the grant every ACK carries is the initial window plus the leases dropped; a receipt waits only while that grant holds the last fragment and fewer than half the window stand unacknowledged; the pool never holds more than `window` data boxes; and each fragment is handed out once, in order, with its own bytes, to a `Complete` outcome.
 #[test]
 fn the_grant_is_the_window_plus_the_dropped_leases_through_a_whole_transfer() {
     for window in [1, 2, 3, 8] {
@@ -423,6 +423,8 @@ fn the_grant_is_the_window_plus_the_dropped_leases_through_a_whole_transfer() {
         let mut world = World::new(window, count);
         // The model: fragments below `base` are received, `grant` is the window plus the leases dropped.
         let (mut base, mut grant) = (0, window);
+        // The base and the grant of the last ACK sent.
+        let (mut acked, mut advertised) = (0, window);
         let mut held = std::collections::VecDeque::new();
         while base < count {
             for beyond in grant..(grant + window).min(count) {
@@ -450,7 +452,14 @@ fn the_grant_is_the_window_plus_the_dropped_leases_through_a_whole_transfer() {
                 } else {
                     world.acks()
                 };
-                assert_eq!(receipt, [(base, grant)], "window {window}: receipt");
+                // An owner with credit for every fragment is told of half a window at a time.
+                let waits =
+                    advertised >= count && base < count && base - acked < (window / 2).max(1);
+                let expected = if waits { vec![] } else { vec![(base, grant)] };
+                assert_eq!(receipt, expected, "window {window}: receipt");
+                if !waits {
+                    (acked, advertised) = (base, grant);
+                }
             } else {
                 assert_eq!(
                     held.len() as u32,
@@ -467,6 +476,7 @@ fn the_grant_is_the_window_plus_the_dropped_leases_through_a_whole_transfer() {
                     [(base, grant)],
                     "window {window}: {releasing} dropped leases add {releasing} to the grant"
                 );
+                (acked, advertised) = (base, grant);
             }
             assert!(
                 world.boxes() <= window,

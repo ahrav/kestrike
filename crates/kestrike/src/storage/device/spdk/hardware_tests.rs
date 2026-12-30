@@ -45,8 +45,9 @@
 //! the scripted driver, with its failed-stop, early-drain and partial-drain
 //! controls and a
 //! control for each further way a witness pick can lack a healthy native
-//! poll: a loss ahead of the pick, an output without room, a loss behind the
-//! pick and a driver that a stop call has reached; one more control holds a
+//! poll: a loss ahead of the pick, an output without room, a table that
+//! holds no command, a loss behind the pick and a driver that a stop call
+//! has reached; one more control holds a
 //! loss that the table alone records, behind a healthy poll.
 //!
 //! The module `pair` holds the two sides of the observation on a pair of
@@ -63,20 +64,31 @@ mod batch;
 mod cell;
 #[cfg(test)]
 mod fence_premise;
+#[cfg(not(test))]
+mod gated {
+    #[expect(
+        dead_code,
+        reason = "the measuring program lays a record and runs no other step of a gated cycle"
+    )]
+    pub(super) mod authority;
+}
 #[cfg(test)]
 mod gated;
 #[cfg(test)]
 mod io2;
 #[cfg(test)]
+mod io2_ceiling;
+#[cfg(test)]
 mod io2_duties;
 #[cfg(test)]
 mod io2_journal;
 #[cfg(test)]
-mod pair;
+pub(super) mod pair;
 #[cfg(test)]
 mod quiet_route;
 #[cfg(test)]
 mod raw_volume;
+pub(super) mod siblings;
 #[cfg(test)]
 mod stops;
 #[cfg(test)]
@@ -84,8 +96,17 @@ mod warm_cycle;
 
 #[cfg(test)]
 pub(crate) use cell::owner::cpus_of;
+
 #[cfg(all(feature = "measure", not(test)))]
-pub use cell::subcommands::main as measure;
+pub fn measure() -> ! {
+    if siblings::entered(std::env::args_os()) {
+        siblings::main()
+    }
+    if siblings::acts_entered(std::env::args_os()) {
+        siblings::acts_main()
+    }
+    cell::subcommands::main()
+}
 
 #[cfg(test)]
 use std::ffi::OsStr;
@@ -957,7 +978,7 @@ fn locked_as_read(
 
 /// Aborts the process when dropped during an unwind, so a failed check never
 /// returns buffers the controller may still write.
-struct AbortOnUnwind;
+pub(crate) struct AbortOnUnwind;
 
 impl Drop for AbortOnUnwind {
     fn drop(&mut self) {
@@ -1817,7 +1838,38 @@ fn stop_with(reads: u64, writes: u64) {
     ));
 }
 
-/// `stop_on` attaches the bound disk and detaches it after `stop_outstanding` proves the stop.
+/// The standing stop requests the same queue-pair count as the bind step for the bound volume's kind.
+#[cfg(test)]
+fn stop_asked(lock: &OwnerLock) -> SpdkConfig {
+    let depth = u16::try_from(CONFIG.queue_depth).unwrap();
+    let entry = (lock.mappings().ok()).and_then(|mappings| mappings.nvme);
+    let pairs = entry.map(|entry| crate::storage::AttachShape::queue_pairs(entry.kind));
+    cell::device::asked_of(depth, pairs)
+}
+
+#[test]
+fn the_standing_stop_asks_the_queue_pairs_of_the_bound_entry_s_kind() {
+    use cell::binding::Record;
+    let _live = crate::bind::fixture::Live::enter();
+    let scratch =
+        crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "spdk-stop-asked", 0o700);
+    let sample = Record::sample();
+    let other = sample.of_another_kind().expect("a record of the kind nvme");
+    let asked = [("nvme", other, 2), ("ebs", sample, 1)].map(|(kind, record, pairs)| {
+        let state = scratch.join(kind);
+        std::fs::create_dir(&state).unwrap();
+        record.write(&state);
+        let lock = OwnerLock::acquire(&state).unwrap();
+        (kind, stop_asked(&lock), pairs)
+    });
+    std::fs::remove_dir_all(&scratch).unwrap();
+    for (kind, config, pairs) in asked {
+        let stated = (config.queue_pairs, config.queue_depth);
+        assert_eq!(stated, (pairs, CONFIG.queue_depth), "{kind}");
+    }
+}
+
+/// `stop_on` runs [`stop_over`] on the bound disk, which it attaches at the configured depth.
 /// When `hold` is `Some(duration)`, SPDK withholds matching reads and writes from the disk for `duration`.
 #[cfg(test)]
 fn stop_on(
@@ -1826,23 +1878,43 @@ fn stop_on(
     (reads, writes): (u64, u64),
     hold: Option<Duration>,
 ) -> String {
-    let (registration, disk) = start(lock, env, arena);
-    let depth = u16::try_from(CONFIG.queue_depth).unwrap();
-    let mut table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
-        .map_err(|(error, _)| error)
-        .unwrap();
-    if let Some(hold) = hold {
-        let micros = u64::try_from(hold.as_micros()).expect("a hold of 64 bits of microseconds");
-        for (opcode, count) in [(OPC_READ, reads), (OPC_WRITE, writes)] {
-            let count = u32::try_from(count).expect("a count within the schedule");
-            if count > 0 {
-                let rc = table
-                    .driver()
-                    .inject(opcode, true, micros, count, INTERNAL_ERROR);
-                assert_eq!(rc, 0, "SPDK installs the injection");
+    let attach = || {
+        let (registration, disk) = start_with(lock, env, arena, stop_asked(lock));
+        let depth = u16::try_from(CONFIG.queue_depth).unwrap();
+        let mut table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
+            .map_err(|(error, _)| error)
+            .unwrap();
+        if let Some(hold) = hold {
+            let micros =
+                u64::try_from(hold.as_micros()).expect("a hold of 64 bits of microseconds");
+            for (opcode, count) in [(OPC_READ, reads), (OPC_WRITE, writes)] {
+                let count = u32::try_from(count).expect("a count within the schedule");
+                if count > 0 {
+                    let rc = table
+                        .driver()
+                        .inject(opcode, true, micros, count, INTERNAL_ERROR);
+                    assert_eq!(rc, 0, "SPDK installs the injection");
+                }
             }
         }
-    }
+        (registration, table)
+    };
+    stop_over(arena, attach, (reads, writes), hold)
+}
+
+/// The stop schedule of [`stop_with`] over the table that `attach` attaches: the bound disk's, or the scripted
+/// driver's over a heap arena. It dispatches `reads` reads and `writes` writes, takes the witness, stops the
+/// table through [`stop_outstanding`] and detaches the driver behind the proof. A witness that fails unwinds
+/// under the guard, ahead of the first stop call. With `hold`, the attach had SPDK withhold the commands: the
+/// schedule watches them held back ahead of the stop and names the hold in the row it returns.
+#[cfg(test)]
+fn stop_over<'a, 'l, N: Native>(
+    arena: &'a BufferArena<TestPlatform>,
+    attach: impl FnOnce() -> (ArenaRegistration<'a>, SpdkTable<'a, 'l, N>),
+    (reads, writes): (u64, u64),
+    hold: Option<Duration>,
+) -> String {
+    let (registration, mut table) = attach();
     // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
     let guard = AbortOnUnwind;
     let tokens = dispatch_of(&mut table, arena, reads, writes);
@@ -1938,8 +2010,8 @@ const WATCH: Duration = Duration::from_secs(1);
 ///
 /// A poll delivers a terminal, or the number of outstanding commands differs from `held`.
 #[cfg(test)]
-fn held_back<'a>(
-    table: &mut SpdkTable<'a, '_, Spdk>,
+fn held_back<'a, N: Native>(
+    table: &mut SpdkTable<'a, '_, N>,
     out: &mut Vec<Terminal<'a>>,
     held: usize,
 ) -> Duration {
@@ -2479,6 +2551,54 @@ fn the_outstanding_stop_schedule_certifies_the_disable_over_scripted_spdk() {
     assert_eq!(disk.witness().stop, stopped.reports.last().copied());
 }
 
+/// The witness's two bounds at their least: one read accepted, and an output with room for one terminal. The
+/// output's capacity is the case's premise, since the witness reads its room from it. The pick makes one native
+/// completion poll and the witness credits the one read; the stop behind it ends that read once, as `Quiesced`,
+/// behind one unproven register read and the proving read. A witness that asked room for more than one terminal
+/// would name the room here, and one that asked more than one accepted command without a staged terminal would
+/// name a drain.
+#[test]
+fn one_read_and_room_for_one_terminal_earn_a_witness_of_one() {
+    let (env, arena) = (
+        Environment::detached(),
+        arena_on(TestPlatform::heap(4096), 16, 5),
+    );
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut table = scripted_table(&arena, &mut registration, "scripted:least-witness");
+    let tokens = dispatch_of(&mut table, &arena, 1, 0);
+    script_disable(1);
+    let mut out = Vec::with_capacity(1);
+    assert_eq!(
+        out.capacity(),
+        1,
+        "premise: the output has room for one terminal and no more"
+    );
+    assert_eq!(witness(&mut table, &mut out), Ok(1));
+    assert_eq!(
+        count(Call::Poll),
+        1,
+        "one native completion poll for the witness pick"
+    );
+    assert_eq!(census(&table, &arena), (1, 1, 0));
+    let stopped = stop_outstanding(&mut table, &arena, &mut out, || true).unwrap();
+    check_stopped(&stopped, &tokens);
+    assert_eq!(
+        (stopped.first_outstanding, stopped.left_to_delivery),
+        (1, 0)
+    );
+    assert_eq!(
+        (
+            &stopped.completed[..],
+            &stopped.quiesced_reads[..],
+            &stopped.unknown_writes[..]
+        ),
+        (&[][..], &tokens[..], &[][..]),
+        "the stop ends the one read once, as quiesced"
+    );
+    drop(out);
+    assert_eq!(census(&table, &arena), (0, 0, 0));
+}
+
 #[test]
 fn a_read_the_first_stop_call_completes_still_certifies_the_disable() {
     let (env, arena) = (
@@ -2612,6 +2732,35 @@ fn an_early_drain_fails_the_outstanding_witness() {
     );
     drop(out);
     assert_eq!(census(&table, &arena), (0, 0, 0));
+}
+
+/// A table that holds no command earns no witness, and the witness names the drain: the pick has the schedule's
+/// room, no loss stands ahead of it or behind it and it delivers nothing, but the driver holds no accepted
+/// command, so the pick makes no native completion poll. A witness that read the driver's report of the pick
+/// ahead of the commands left waiting would name a pick that the driver does not report drained.
+#[test]
+fn a_table_that_holds_no_command_fails_the_outstanding_witness() {
+    let (env, arena) = (
+        Environment::detached(),
+        arena_on(TestPlatform::heap(4096), 16, 5),
+    );
+    let mut registration = registration_tests::ready(&env, &arena);
+    let address = "scripted:witness-over-no-command";
+    let mut table = scripted_table(&arena, &mut registration, address);
+    let mut out = Vec::with_capacity((READS + WRITES) as usize);
+    assert_eq!(
+        witness(&mut table, &mut out),
+        Err(StopFailure::Drained {
+            accepted: 0,
+            staged: 0,
+            delivered: 0
+        })
+    );
+    assert_eq!(
+        count(Call::Poll),
+        0,
+        "no native completion poll for the witness pick"
+    );
 }
 
 /// A witness pick that completes one of the eight commands delivers it, so the witness fails as drained,

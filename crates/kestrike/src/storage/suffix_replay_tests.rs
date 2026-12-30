@@ -62,8 +62,9 @@
 //!   is held to the part the driver sealed under its LSN; its bytes are read once it is the front or lands. Where the
 //!   model has none pending, the log hands out a block only behind a split record's append. The replay keeps that
 //!   block, and the unit the log hands out for its LSN behind the `seal` must hold the same bytes.
-//! - Each unit of the region: the block that `delta::open` reads there, by its LSN, session and record, or the bytes
-//!   the image was made with where the model holds its empty block.
+//! - Each unit of the region: the block that `delta::open` reads there, by its LSN, session, command and record, or the
+//!   bytes the image was made with where the model holds its empty block. No run here holds a damaged block at a
+//!   compared state, and a flag set on a landed one fails its unit.
 //! - The payload units held for a removal: those whose newest removal's position `reusable` refuses against the
 //!   durable prefix, with no right outstanding and admission open. The driver pairs the unit with the position its
 //!   append returned; no slot is retired, so no slot's stored position is read.
@@ -139,7 +140,7 @@ use serde_json::Value;
 use super::IO_UNIT;
 use super::capture_replay_tests::{int, parsed};
 use super::checkpoint::tests::{
-    Inline, SESSION, entry, layout, load_limits, prefix, read, slot_reader, tenure, tenure_of,
+    SESSION, entry, layout, load_limits, prefix, read, tenure, tenure_of, whole_entries,
 };
 use super::checkpoint::{
     CaptureEpoch, Checkpoint, PossiblyNamed, StagedCheckpoint, certify, encode, publish,
@@ -151,11 +152,11 @@ use super::keyops_replay_tests::altered;
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
 use super::recovery::checkpoint_tests::canonical;
-use super::recovery::delta::{self, Cause, PART_HEADER, Record, identity_of, room};
+use super::recovery::delta::{self, BlockHole, Cause, PART_HEADER, Record, identity_of, room};
 use super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
 use super::recovery::suffix_tests::take;
 use super::recovery::{
-    Capture, CaptureEntry, CaptureError, CutIntact, GuardedLoad, LSN_SHIFT, SideCap, reusable,
+    Capture, CaptureEntry, CaptureError, CutIntact, LSN_SHIFT, SideCap, reusable,
 };
 use super::store::Client;
 use super::store::sim::{MemLog, Shared};
@@ -534,6 +535,17 @@ fn session_of(session: u64) -> u64 {
     SESSION - 2 + session
 }
 
+/// Opens `bytes` with [`delta::open`] as a block of the LSN and session of the model's `block`.
+fn open_as<'a>(block: &Block, bytes: &'a mut [u8]) -> Result<delta::Decoded<'a>, BlockHole> {
+    let expected = delta::Block {
+        shard: shard(),
+        session: session_of(block.session),
+        lsn: block.lsn as u64,
+    };
+    let (crc, atomic) = (Crc32c::detect(), BlockWrite::Atomic);
+    delta::open(crc, atomic, expected, expected.session, bytes, Vec::new())
+}
+
 fn replay_layout() -> Layout {
     let slots = layout(2);
     Layout {
@@ -643,23 +655,6 @@ impl World<'_> {
     fn set_over(&mut self, named: Option<NamedCheckpoint>) {
         let (tenure, layout) = (tenure_of(self.possible), *self.possible.layout());
         *self.possible = PossiblyNamed::new(tenure, layout, named);
-    }
-
-    /// The entries of the checkpoint `named` as the slot reader loads them from the image with no suffix behind them,
-    /// in [`canonical`] order; `None` where the slot does not decode whole, the reader withholds an entry for its
-    /// session or the load's guard refuses them. `checkpoint_tests.rs` keeps its own loop over a reader private.
-    fn checkpoint(&self, named: NamedCheckpoint) -> Option<Vec<CaptureEntry>> {
-        let mut reader = slot_reader(self.possible.layout(), named, load_limits(SLOTS), 1);
-        while let Some(range) = reader.next_read() {
-            let start = range.start() as usize;
-            reader.complete(range, &self.image[start..start + range.byte_len() as usize]);
-        }
-        let load = reader.load();
-        let whole = load.damage.is_none() && load.slot_withheld == 0;
-        match load.load() {
-            GuardedLoad::Warm(entries) if whole => Some(entries),
-            _ => None,
-        }
     }
 }
 
@@ -1030,6 +1025,7 @@ impl Replay {
             match &mut record {
                 Record::Insert(new) | Record::Replace { new, .. } => new.version += 1,
                 Record::Remove { identity, .. } => identity.version += 1,
+                Record::Move(moved) => moved.identity.version += 1,
             }
         }
         if let (Driver::AnotherLastExtent, Record::Insert(new) | Record::Replace { new, .. }) =
@@ -1052,7 +1048,7 @@ impl Replay {
                     if self.members.remove(&m.old) && !matches!(self.driver, Driver::RemovalUnsaved)
                     {
                         let removed = self.entries[&m.old].clone();
-                        world.capture.removed(m.old, removed);
+                        world.capture.removed(m.old, removed, None);
                     }
                     world.capture.left(m.old, true);
                 }
@@ -1148,22 +1144,7 @@ impl Replay {
             (true, 0) => (2, &body[..FIRST_PART]),
             (true, _) => (2, &body[FIRST_PART..]),
         };
-        let expected = delta::Block {
-            shard: shard(),
-            session: session_of(block.session),
-            lsn: block.lsn as u64,
-        };
-        let (crc, mut bytes) = (Crc32c::detect(), bytes.to_vec());
-        let atomic = BlockWrite::Atomic;
-        let parts = delta::open(
-            crc,
-            atomic,
-            expected,
-            expected.session,
-            &mut bytes,
-            Vec::new(),
-        );
-        match parts.as_deref() {
+        match open_as(block, &mut bytes.to_vec()).as_deref() {
             Ok([(head, read)]) => {
                 (head.kind, head.seq, head.index, head.count, *read)
                     == (kind, part.seq, part.index, count, body)
@@ -1282,6 +1263,21 @@ impl Replay {
             return Err("outstanding write".into());
         }
         let durable = log.durable();
+        self.landed_units(world, st)?;
+        let unreleased = self
+            .removals
+            .iter()
+            .filter(|(_, position)| !reusable(0, **position, durable, false));
+        let units: BTreeSet<u64> = unreleased.map(|(unit, _)| *unit).collect();
+        if units != st.held {
+            return Err("held units".into());
+        }
+        Ok(())
+    }
+
+    /// Compares each unit of the region with the block that the model state `st` holds there. The unit of a block that
+    /// the model marks damaged fails its payload checksum behind a header of the block's own LSN and session.
+    fn landed_units(&self, world: &mut World<'_>, st: &State) -> Result<(), String> {
         let first = world.units() - BLOCKS;
         if st.region.len() as u64 != BLOCKS {
             return Err("region units".into());
@@ -1290,23 +1286,24 @@ impl Replay {
             let unit = world.unit(first + at);
             let agrees = match st.region.get(&at.to_string()) {
                 Some(block) if block.lsn < 0 => {
-                    (block.lsn, block.session, block.recs.is_empty()) == (-1, 0, true)
+                    let sentinel = (block.lsn, block.session, block.damaged, block.command);
+                    sentinel == (-1, 0, false, -1)
+                        && block.recs.is_empty()
                         && unit.iter().all(|&byte| byte == UNWRITTEN)
                 }
-                Some(block) => self.reads(block, unit),
+                Some(block) if block.damaged => {
+                    let hole = open_as(block, &mut unit.to_vec()).err();
+                    self.part(block).is_some() && hole == Some(BlockHole::Chunk)
+                }
+                Some(block) => {
+                    let command = delta::command(block.lsn as u64, unit);
+                    self.reads(block, unit) && command as i64 == block.command
+                }
                 None => false,
             };
             if !agrees {
                 return Err(format!("region unit {at}"));
             }
-        }
-        let unreleased = self
-            .removals
-            .iter()
-            .filter(|(_, position)| !reusable(0, **position, durable, false));
-        let units: BTreeSet<u64> = unreleased.map(|(unit, _)| *unit).collect();
-        if units != st.held {
-            return Err("held units".into());
         }
         Ok(())
     }
@@ -1349,7 +1346,9 @@ impl Replay {
             brought.then(|| self.entries[&m.id].clone())
         });
         let base: Option<Vec<_>> = base.collect();
-        match base.is_some() && base.map(canonical) == world.checkpoint(named) {
+        let (layout, limits) = (world.possible.layout(), load_limits(SLOTS));
+        let loaded = || whole_entries(layout, named, limits, world.image);
+        match base.is_some() && base.map(canonical) == loaded() {
             true => Ok(()),
             false => Err("checkpoint entries".into()),
         }
@@ -1692,7 +1691,10 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
 #[test]
 fn an_altered_suffix_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 64] = [
+    let rows: [(&str, &str, Edit); 65] = [
+        ("tombLost", "state 3: region unit 0", |trace| {
+            region(trace, 3, 0)["damaged"] = true.into();
+        }),
         ("tombLost", "state 0: event", |trace| {
             *var(trace, 0, "ev") = "fill".into();
         }),

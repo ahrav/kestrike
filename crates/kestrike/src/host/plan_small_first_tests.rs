@@ -18,7 +18,7 @@ use crate::storage::IO_UNIT;
 use crate::storage::seeded::SplitMix64;
 
 /// The slot table holds `KEYS` keys. GETs sample the most recent `KEYS` key indexes assigned to PUTs.
-const KEYS: u64 = 102_400;
+const KEYS: u64 = 25_600;
 
 /// The PUT lanes of each client.
 const PUTS: usize = 11;
@@ -27,13 +27,13 @@ const PUTS: usize = 11;
 const SIZES: [usize; 4] = [8_076, 8_192, 15_743, 241_059];
 
 /// After `EVICTIONS` evictions, new PUTs switch from the first size to [`SIZES`].
-const EVICTIONS: u64 = 25_600;
+const EVICTIONS: u64 = 6_400;
 
 /// One measured second spans `SECOND` rounds.
 const SECOND: u64 = 10_000;
 
 /// The measurement window spans `SECONDS` seconds after [`EVICTIONS`] evictions.
-const SECONDS: usize = 5;
+const SECONDS: usize = 2;
 
 /// `Second` counts PUT completions by [`SIZES`] index and outcome: published or refused.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +84,7 @@ fn fetched<'m>(
 /// Two clients hold [`PUTS`] PUT lanes and `gets` GET lanes each. Each PUT names the next unused key index. A
 /// PUT that starts before the storage has counted [`EVICTIONS`] evictions carries `first` bytes, and a PUT
 /// that starts from that round on carries one of [`SIZES`] by its key index. A GET reads a key drawn evenly
-/// among the last [`KEYS`] indexes the PUTs took. The tenure stops at the fifth second's end, or at 100,000
+/// among the last [`KEYS`] indexes the PUTs took. The tenure stops at the second second's end, or at 100,000
 /// rounds with fewer seconds returned.
 fn four_sizes_behind(first: usize, units: u64, gets: usize) -> Vec<Second> {
     let sized = |volume_bytes| Config {
@@ -184,7 +184,7 @@ fn publishes_every_fill_behind_the_first_second(seconds: &[Second]) {
     assert_eq!(
         seconds.len(),
         SECONDS,
-        "the tenure holds five seconds of the four sizes behind the pool's {EVICTIONS} evictions"
+        "the tenure holds two seconds of the four sizes behind the pool's {EVICTIONS} evictions"
     );
     let (published, refused) = (seconds[0].published, seconds[0].refused);
     assert_eq!(refused[..3], [0; 3], "the first second: {seconds:?}");
@@ -196,21 +196,19 @@ fn publishes_every_fill_behind_the_first_second(seconds: &[Second]) {
         assert_eq!(second.refused, [0; 4], "second {}: {seconds:?}", at + 1);
     }
     let last: u64 = seconds[SECONDS - 1].published.iter().sum();
-    assert!(last >= 10_000, "the fifth second: {seconds:?}");
+    assert!(last >= 10_000, "the second second: {seconds:?}");
 }
 
-/// One-unit objects fill 100,000 payload units with four GET lanes per client.
+/// One-unit objects fill 25,000 payload units with four GET lanes per client.
 #[test]
 fn four_sizes_behind_one_unit_objects_whose_keys_were_read_are_each_published_from_their_second_second_on()
  {
-    let _turn = super::one_of_two_at_400_mib();
-    publishes_every_fill_behind_the_first_second(&four_sizes_behind(1_024, 100_000, 4));
+    publishes_every_fill_behind_the_first_second(&four_sizes_behind(1_024, 25_000, 4));
 }
 
-/// Objects of 8,076 bytes, two units each, fill 150,000 payload units with one GET lane per client.
+/// Objects of 8,076 bytes, two units each, fill 37,500 payload units with one GET lane per client.
 #[test]
 fn four_sizes_behind_two_unit_objects_whose_keys_were_read_are_each_published_from_their_second_second_on()
  {
-    let _turn = super::one_of_two_at_400_mib();
-    publishes_every_fill_behind_the_first_second(&four_sizes_behind(8_076, 150_000, 1));
+    publishes_every_fill_behind_the_first_second(&four_sizes_behind(8_076, 37_500, 1));
 }

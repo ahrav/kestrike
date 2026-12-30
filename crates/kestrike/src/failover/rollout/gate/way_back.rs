@@ -3,36 +3,58 @@
 //! - LEAVES: for a host whose fresh report names another build than the rollback's target, [`WayBack::admits`] skips
 //!   a pair when its owner reads [`Reason::OwnerNotServing`], the owner's spell has lasted at least `progress_us`
 //!   microseconds, and [`flips`] is false.
-//! - OUT-AHEAD: for the gate's own admission in the rollback release, [`WayBack::passes`] skips a pair when its owner
-//!   reads [`Reason::OwnerNotServing`] and the owner's spell began at or ahead of that admission.
+//! - OUT-AHEAD: for an admission in the rollback release by this gate, or by one whose record it took,
+//!   [`WayBack::passes`] skips a pair when its owner reads [`Reason::OwnerNotServing`] and the owner's spell began at
+//!   or ahead of that admission. A row from a log shows no such time, so its pairs count.
 //! - ENDS-AT-THE-TARGET: [`WayBack::counts`] admits an owner's unplanned end to the wave's count of ends only where
 //!   the fresh reports of the owner's host and of the host that its record names standby both name the target.
 
+use std::collections::BTreeSet;
+
 use super::spells::Spells;
-use super::{Admitted, Observation, Reason, ShardFact, Started, owner_serving};
+use super::{Action, Admitted, Observation, Reason, ShardFact, Started, owner_serving};
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::rollout::grade::entry_of;
 use crate::failover::zone_loop::status::ShardState;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct WayBack<'a> {
-    release: u64,
+    pub(super) release: u64,
     target: [u8; 32],
+    left: &'a BTreeSet<Host>,
     spells: &'a Spells,
 }
 
 impl<'a> WayBack<'a> {
-    pub(super) fn of(wave: Option<&Started>, spells: &'a Spells) -> Option<Self> {
+    pub(super) fn of(wave: Option<&'a Started>, spells: &'a Spells) -> Option<Self> {
         let started = wave.filter(|started| started.rollback)?;
         Some(Self {
             release: started.release.id,
             target: started.release.target,
+            left: &started.left,
             spells,
         })
     }
 
     pub(super) fn leaves(&self, host: Host, observation: &Observation<'_>) -> bool {
-        reported(host, observation).is_some_and(|digest| digest != self.target)
+        let another = |digest| digest != self.target;
+        self.left.contains(&host) || reported(host, observation).is_some_and(another)
+    }
+
+    pub(super) fn eases(
+        &self,
+        action: &Action,
+        observation: &Observation<'_>,
+        progress_us: u64,
+    ) -> bool {
+        let host = action.host;
+        let beside = |fact: &ShardFact<'_>| {
+            let paired = fact.record.filter(|record| record.standby == Some(host));
+            paired.is_some_and(|record| self.admits(host, fact, record, observation, progress_us))
+        };
+        action.release() == Some(self.release)
+            && self.leaves(host, observation)
+            && (self.left.contains(&host) || observation.shards.iter().any(beside))
     }
 
     pub(super) fn counts(&self, record: &ShardRecord, observation: &Observation<'_>) -> bool {
@@ -60,11 +82,10 @@ impl<'a> WayBack<'a> {
         record: &ShardRecord,
         observation: &Observation<'_>,
     ) -> bool {
-        let began_us = self.spells.owner_began_us(record);
-        row.own
-            && row.of(self.release)
+        let times = (self.spells.owner_began_us(record)).zip(row.own_us);
+        row.of(self.release)
             && out(record, observation)
-            && began_us.is_some_and(|began_us| began_us <= row.action.admitted_us)
+            && times.is_some_and(|(began_us, own_us)| began_us <= own_us)
     }
 }
 
@@ -72,7 +93,7 @@ fn reported(host: Host, observation: &Observation<'_>) -> Option<[u8; 32]> {
     (observation.report(host)).and_then(|report| report.host.build.digest)
 }
 
-fn out(record: &ShardRecord, observation: &Observation<'_>) -> bool {
+pub(super) fn out(record: &ShardRecord, observation: &Observation<'_>) -> bool {
     owner_serving(record, observation).err() == Some(Reason::OwnerNotServing)
 }
 

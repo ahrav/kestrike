@@ -23,8 +23,11 @@
 //!   process holds it, an owner among them, and empties the store's records, its watermark and the volume's
 //!   local records, and behind them, in place, the supervisor's record and the open file. It keeps the
 //!   host key, the assignment and the key file, and it seeds nothing; the key file is kept while the paths
-//!   stay as they were admitted, since the places are judged once, at the admission, and a move of the key
-//!   file's directory behind it, which the same user or root can make, is not seen; where a store directory
+//!   stay as they were admitted, since the places are judged once, at the admission: a reset keeps the
+//!   key file the `keys` path names when the reset holds its files and the one under the key file's name
+//!   in the directory the admission's walk judged, which the provision holds from that walk on, and a
+//!   `keys` path that names another directory behind the admission, which the same user or root can make
+//!   it do, is judged no second time; where a store directory
 //!   stood at the admission, another one under its name at the reset's first step is refused with nothing
 //!   removed, and so is an entry the reset would remove that is the configuration or the key file under
 //!   another name, by its device and inode.

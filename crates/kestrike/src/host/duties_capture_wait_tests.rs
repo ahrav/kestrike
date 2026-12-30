@@ -283,6 +283,8 @@ struct Pressed {
     least: u64,
     price: Option<(u64, u64)>,
     behind: Option<(u64, u64)>,
+    /// What the share charges for a journal block: the least on a turn of the pass, and the last behind it.
+    charges: (u64, u64),
     published: u64,
 }
 
@@ -312,6 +314,7 @@ fn pressed_beside_a_stream(stream: bool) -> Pressed {
             least: u64::MAX,
             price: None,
             behind: None,
+            charges: (u64::MAX, 0),
             published: 0,
         };
         let ended = Cell::new(false);
@@ -333,6 +336,7 @@ fn pressed_beside_a_stream(stream: bool) -> Pressed {
                 let price = capture.policy.unit_price();
                 if held {
                     read.least = read.least.min(left);
+                    read.charges.0 = read.charges.0.min(owner.journal_block_charge());
                     match price {
                         Some(_) => read.turns.1 += 1,
                         None => read.turns.0 += 1,
@@ -356,6 +360,7 @@ fn pressed_beside_a_stream(stream: bool) -> Pressed {
                 } else if over && matches!(capture.pass, Pass::Idle) {
                     quiet += 1;
                     read.behind = capture.policy.unit_price();
+                    read.charges.1 = owner.journal_block_charge();
                     ended.set(quiet == QUIET);
                 }
                 tick_fills(storage, now + ROUND_US);
@@ -379,6 +384,7 @@ fn a_pass_that_began_paced_goes_on_pressed_once_the_log_s_blocks_left_are_within
         "control: the same pass beside a log with room is boosted on no turn: {room:?}"
     );
     assert_eq!((room.left_at_press, room.published), (None, 1), "{room:?}");
+    assert_eq!(room.charges, (4_096, 4_096), "{room:?}");
     let pressed = pressed_beside_a_stream(true);
     assert!(
         pressed.left_at_press.is_some_and(|left| left <= 5) && pressed.turns.0 >= 40,
@@ -395,6 +401,59 @@ fn a_pass_that_began_paced_goes_on_pressed_once_the_log_s_blocks_left_are_within
         (None, 1),
         "{pressed:?}"
     );
+    assert_eq!(
+        pressed.charges,
+        (1, 4_096),
+        "a journal block is charged the pressed price while the pass stands pressed, and its bytes behind it: \
+         {pressed:?}"
+    );
+}
+
+/// Runs a tenure of two passes under a policy that spreads a pass, and returns the turns on which each had units
+/// left. The first pass publishes the tenure's first checkpoint, and nothing waits for the second.
+fn turns_of_two_spread_passes() -> [u64; 2] {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let policy = policy_every(NEVER).spreading(INTERVALS.0);
+        let mut duties = step_duties_on(&stage, stage.store.clone(), Some(policy), 2 * ROUND_US);
+        duties.period_only = true;
+        let storage = stage.storage;
+        let mut turns = [0_u64; 2];
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let opened = duties.open == Open::Opened;
+                let capture = duties.capture.as_mut().unwrap();
+                assert_eq!(capture.abandoned, 0);
+                let pass = capture.published as usize;
+                if pass == 2 {
+                    ended.set(true);
+                } else if staging(&capture.pass).is_some() {
+                    turns[pass] += 1;
+                } else if opened && matches!(capture.pass, Pass::Idle) {
+                    let appended = storage.probe_append(now * 1_000);
+                    assert!(matches!(appended, Some(Ok(_))), "{appended:?}");
+                    capture.policy.changed_bytes(u64::MAX);
+                }
+                tick_fills(storage, now + ROUND_US);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        turns
+    })
+}
+
+#[test]
+fn a_pass_spreads_over_its_long_interval_unless_the_first_publication_waits_for_it() {
+    let [first, second] = turns_of_two_spread_passes();
+    assert!(first < 20, "the first publication: {first}");
+    assert!(second >= 40, "nothing waits: {second}");
 }
 
 /// The time ceiling of the capture policy an owner's plan builds, on the turn clock.
@@ -596,4 +655,58 @@ fn a_pass_starved_behind_idle_ceilings_fires_checkpoint_stale_once() {
     assert!(aged.bounded, "{aged:?}");
     assert_eq!(aged.busy, Some(0), "{aged:?}");
     assert_eq!(aged.published, 2, "{aged:?}");
+}
+
+/// The case reads each pass's first and last turn off the pass itself: the turn it leaves [`Pass::Idle`] and the turn
+/// it returns there.
+#[test]
+fn the_tenure_counts_each_pass_it_begins_and_ends_and_times_the_last_one_by_the_turn_clock() {
+    let policy = super::policy_paced(NEVER, (1 << 12, 1 << 12), 1 << 12, 9 * ROUND_US * 1_000);
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties_on(&stage, stage.store.clone(), Some(policy), 2 * ROUND_US);
+        duties.period_only = true;
+        let storage = stage.storage;
+        let (mut from, mut spans) = (None, Vec::new());
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let counted = duties.passes();
+                assert_eq!(
+                    (counted.begun, counted.ended),
+                    (begun(from, &spans), spans.len() as u64)
+                );
+                assert_eq!(counted.last_us, spans.last().copied().unwrap_or(0));
+                let exit = duties.turn(owner, now);
+                let capture = duties.capture.as_mut().unwrap();
+                match (matches!(capture.pass, Pass::Idle), from) {
+                    (false, None) => from = Some(now),
+                    (true, Some(began)) => {
+                        spans.push(now - began);
+                        from = None;
+                    }
+                    _ => {}
+                }
+                if duties.open == Open::Opened && from.is_none() && spans.len() < 2 {
+                    let appended = storage.probe_append(now * 1_000);
+                    assert!(matches!(appended, Some(Ok(_))), "{appended:?}");
+                    let capture = duties.capture.as_mut().unwrap();
+                    capture.policy.changed_bytes(u64::MAX);
+                }
+                ended.set(spans.len() == 2);
+                tick_fills(storage, now + ROUND_US);
+                exit
+            },
+        );
+        assert_eq!((served.exit, published(&duties)), (Exit::Stopped, 2));
+        assert!(spans.iter().all(|&span| span >= 9 * ROUND_US), "{spans:?}");
+    });
+}
+
+fn begun(from: Option<u64>, spans: &[u64]) -> u64 {
+    spans.len() as u64 + u64::from(from.is_some())
 }

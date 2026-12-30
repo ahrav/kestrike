@@ -222,6 +222,37 @@ impl Crc32c {
         !fold_lanes::<N, AT, 6>(!0, words, mask)
     }
 
+    /// The checksum of words that differ from words of checksum `checksum` by `changes`: `(ahead, lane)` holds the xor of the two words that lie `ahead` 16-byte lanes ahead of the last lane, at most ten. A checksum is linear in its words, so what the changes alone fold to from a zero register is the xor of the two checksums.
+    ///
+    /// # Safety
+    ///
+    /// The running CPU implements the CRC and AES extensions.
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    #[target_feature(enable = "crc,aes")]
+    pub(crate) fn checksum_changed<const K: usize>(
+        checksum: u32,
+        changes: [(usize, [u64; 2]); K],
+    ) -> u32 {
+        use std::arch::aarch64::{
+            __crc32cd, vcombine_u64, vcreate_u64, vdupq_n_u64, veorq_u64, vgetq_lane_u64,
+        };
+        let mut sum = vdupq_n_u64(0);
+        for (ahead, [low, high]) in changes {
+            let lane = vcombine_u64(vcreate_u64(low), vcreate_u64(high));
+            sum = veorq_u64(
+                sum,
+                if ahead == 0 {
+                    lane
+                } else {
+                    carried(lane, ahead)
+                },
+            );
+        }
+        let register = __crc32cd(0, vgetq_lane_u64::<0>(sum));
+        checksum ^ __crc32cd(register, vgetq_lane_u64::<1>(sum))
+    }
+
     pub fn start(self) -> RunningCrc {
         RunningCrc {
             crc: self,
@@ -1255,6 +1286,23 @@ const fn lanes_fit(words: usize, lead: usize) -> bool {
         && (words - lead).is_multiple_of(2)
         && (words - lead) / 2 >= 2
         && (words - lead) / 2 <= 11
+}
+
+/// `lane` carried to the lane `ahead` 16-byte lanes behind it, one of the last lane's distances in [`LANE_FOLDS`].
+#[cfg(target_arch = "aarch64")]
+#[inline]
+#[target_feature(enable = "crc,aes")]
+fn carried(lane: std::arch::aarch64::uint64x2_t, ahead: usize) -> std::arch::aarch64::uint64x2_t {
+    use std::arch::aarch64::{
+        veorq_u64, vgetq_lane_p64, vmull_high_p64, vmull_p64, vreinterpretq_p64_u64,
+        vreinterpretq_u64_p128,
+    };
+    // SAFETY: the entry is a valid, aligned, initialized element of a static. The read is volatile so the pair stays one vector load from the table.
+    let constants = unsafe { std::ptr::read_volatile(&LANE_FOLDS[ahead]) };
+    let bits = vreinterpretq_p64_u64(lane);
+    let low = vmull_p64(vgetq_lane_p64::<0>(bits), vgetq_lane_p64::<0>(constants));
+    let high = vmull_high_p64(bits, constants);
+    veorq_u64(vreinterpretq_u64_p128(low), vreinterpretq_u64_p128(high))
 }
 
 /// Folds `N` words into `register`, where [`lanes_fit`] holds for `N` and `LEAD`, word `AT` read as `words[AT] & mask` (no word when `AT == N`, and `AT` is not among the lead): the first `LEAD` words pass through the CRC instructions, and the register then folds as the xor of the four bytes after them; the rest load as 16-byte lanes, each lane before the last carried to the last by the constants for its distance, and the lanes sum pairwise before two CRC instructions reduce the sum.

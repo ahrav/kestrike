@@ -63,19 +63,23 @@ use super::device::{BlockWrite, DeviceRange};
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
 use super::recovery::LoadLimits;
-use super::recovery::checkpoint::{Alone, Counted, Members, encode_counted, stated_version};
+use super::recovery::checkpoint::{
+    Alone, Counted, Members, encode_counted, placed_rows_decode, stated_version,
+};
 pub use super::recovery::checkpoint::{
     Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, ReadEnd, Reread,
     SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
 };
 use super::recovery::delta::blocks as delta_blocks;
 pub use super::recovery::delta::removes_a_block;
-use super::recovery::delta_replay::{bytes as replay_bytes, region_end, replayed};
+use super::recovery::delta_replay::{region_end, replayed};
+use super::recovery::held::Bound;
 pub use super::recovery::suffix::SuffixLimits;
 use super::recovery::suffix::widest_span;
 use super::recovery::{CaptureEntry, CaptureError};
 pub use super::recovery::{CaptureEpoch, CutIntact};
 use super::store::{Client, Read, Store, StoreError, Version, WatermarkLog};
+use super::tail_page::ReadPlaces;
 pub use super::volume::PlacementRefusal;
 use super::volume::place;
 
@@ -118,6 +122,50 @@ pub struct PossiblyNamed {
     fenced: Option<u32>,
     drains: bool,
     strayed: bool,
+}
+
+/// What a stage's unit commands read of a set: the layout they write under and whether the stage may write. A suffix
+/// step that takes the set leaves this copy behind, and the copy stands until the set returns: of what it holds the
+/// step changes the stray mark alone, which the owner thread reads for itself ([`stray`](Self::stray)). The
+/// reservation names its capture, and a set reserves no capture twice, so an equal reservation is the same one.
+///
+/// RESERVED-APART: a reserved slot lies outside the set. A step's write names the checkpoint of its read and moves
+/// only slots that the set held, so it neither names nor quarantines the reserved slot.
+#[derive(Debug, Clone, Copy)]
+pub struct UnitTerms {
+    layout: Layout,
+    reserved: Option<(u32, Checkpoint)>,
+    /// The reserved slot is quarantined, so only a set that reuses its quarantine admits it.
+    quarantined: bool,
+    reuses: bool,
+}
+
+impl UnitTerms {
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    pub(crate) fn stray(&mut self) {
+        self.reuses = false;
+    }
+
+    /// Whether a checkpoint-unit write of `staged` is admitted: the reservation is of its slot and checkpoint.
+    pub(crate) fn admits(&self, staged: &StagedCheckpoint) -> bool {
+        self.reserved == Some((staged.slot, staged.checkpoint))
+            && (self.reuses || !self.quarantined)
+    }
+}
+
+impl From<&PossiblyNamed> for UnitTerms {
+    fn from(set: &PossiblyNamed) -> Self {
+        let quarantined = |(slot, _): (u32, Checkpoint)| set.quarantined.contains(&slot);
+        Self {
+            layout: set.layout,
+            reserved: set.reserved,
+            quarantined: set.reserved.is_some_and(quarantined),
+            reuses: set.reuses(),
+        }
+    }
 }
 
 /// Why [`StagedCheckpoint::new`] reserved no slot. A refusal changes nothing.
@@ -328,11 +376,9 @@ impl PossiblyNamed {
         }
     }
 
-    /// Whether a checkpoint-unit write of `staged` is admitted: the set holds the reservation for its slot and
-    /// checkpoint.
+    /// [`UnitTerms::admits`] of the set as it stands.
     pub fn admits(&self, staged: &StagedCheckpoint) -> bool {
-        let slot = staged.slot;
-        self.holds_stage(staged) && (self.reuses() || !self.quarantined.contains(&slot))
+        UnitTerms::from(self).admits(staged)
     }
 
     fn holds_stage(&self, staged: &StagedCheckpoint) -> bool {
@@ -456,6 +502,7 @@ pub struct StagedCheckpoint {
     slot: u32,
     units: Vec<Box<[u8; UNIT_LEN]>>,
     write: BlockWrite,
+    places: Option<u64>,
     verified: Vec<bool>,
     /// A unit write was staged, so an attempt may land on the slot.
     exposed: bool,
@@ -550,6 +597,7 @@ impl StagedCheckpoint {
                 slot,
                 write: seal.1,
                 version: version_of(&units),
+                places: cut.places(),
                 verified,
                 units,
                 exposed: false,
@@ -621,6 +669,7 @@ impl StagedCheckpoint {
             slot,
             write: seal.1,
             version: version_of(&units),
+            places: members.places(),
             verified,
             units,
             exposed: false,
@@ -659,6 +708,7 @@ impl StagedCheckpoint {
             slot,
             write: first.unwrap_or(BlockWrite::Atomic),
             version: version_of(&units),
+            places: None,
             verified: vec![false; units.len()],
             units,
             exposed: false,
@@ -710,13 +760,12 @@ impl StagedCheckpoint {
         self.out = false;
     }
 
-    /// Takes the read-back of unit `unit` of slot `slot`, which returned `read`: a unit of this stage's slot is
-    /// verified when `read` equals its staged bytes and unverified otherwise.
     pub(crate) fn read_back(&mut self, (slot, unit): (u32, u32), read: &[u8; UNIT_LEN]) {
         if slot == self.slot
             && let Some(staged) = self.units.get(unit as usize)
         {
-            self.verified[unit as usize] = **staged == *read;
+            let decodes = |payload| unit == 0 || placed_rows_decode(self.write, read, payload);
+            self.verified[unit as usize] = **staged == *read && self.places.is_none_or(decodes);
         }
     }
 
@@ -870,6 +919,11 @@ pub fn publish<S: Store, L: WatermarkLog>(
         .copied()
         .skip_while(|suffix| suffix.end <= cut.cut())
         .collect();
+    debug_assert!(
+        kept.iter().all(|suffix| suffix.session == session),
+        "a Publish keeps an earlier tenure's suffix: cut {} of {kept:?}",
+        cut.cut()
+    );
     if raises
         && let Some(last) = kept.last_mut()
         && last.session == session
@@ -1370,7 +1424,7 @@ pub struct SuffixDue {
 }
 
 /// The tries of the capture mutex that a store job of the lane lost, each kind counted apart. A try counts where it
-/// found the mutex held by another taker; a call that found the mutex poisoned or the storage in finalization
+/// found the mutex held by another taker, and in a step held through a bounded wait; a call that found the mutex poisoned or the storage in finalization
 /// counts in no member. The first four members are a step's tries, of which one step makes the sample and then
 /// either the continuation or, each where it is due, the certification and the extension, and the last two an
 /// open's; a job makes each of its tries at most once. [`suffix_step`] and [`open_suffix`] raise the member of each
@@ -1406,7 +1460,7 @@ impl LostTries {
 }
 
 /// Raises `count` by one where `tried`, the result of one call of the storage's suffix entry, shows that the call's
-/// one try of the capture mutex found it held. Every other result leaves `count` as it is.
+/// try of the capture mutex, or its bounded wait for it, found it held. Every other result leaves `count` as it is.
 fn count_lost<T>(count: &mut u64, tried: &Result<T, CaptureError>) {
     if matches!(tried, Err(CaptureError::Unavailable)) {
         *count = count.saturating_add(1);
@@ -1439,16 +1493,21 @@ struct Sampled {
 ///
 /// When certification and reservation share one write and it returns `WriteRefused::Store`, the step returns that error and leaves the log's certified and reserved ends unchanged.
 ///
-/// The sample and each apply behind a commit are one try of the capture mutex apiece, and the step takes no
-/// second try. A try that finds the mutex held is counted in `lost` under its kind: a lost sample returns `read`
+/// The sample and each apply behind a commit take the capture mutex by one bounded wait apiece
+/// ([`Storage::await_suffix`](super::Storage::await_suffix)), which outlasts the owner thread's copy of one unit command's
+/// bytes under it. A wait that ends with the mutex held is a lost try and is counted in `lost` under its kind: a lost sample returns `read`
 /// with `None` for the signals, and behind a lost apply the step goes on and returns as it does behind a landed
-/// one. A committed end whose apply lost its try misses the log until a later step's apply lands. The log's ends
-/// then stand at or below the store's, so no path admits past what the store records: a stale end costs a fill or
-/// a logical removal refused that the store's record would take, a publication's signal at least one step late,
-/// and a later step's write to the store again. A later step works from its own sample: it writes to the store the
-/// ends that sample makes due, which repeat or pass the stale ones, and its apply raises the log's certified end no
-/// further than the log's durable prefix, so behind a lost continuation that end stays below the cut the store
-/// holds until the cut's blocks are written. No time bounds the wait, since each later try is again one try.
+/// one. A committed end whose apply lost its try misses the log until a later apply lands: a later step's, or one
+/// that the step's caller makes from the read this step returns. A step that returns a refusal behind a lost apply
+/// returns no read: its caller makes that apply from the next read of the shard record that it fetches and takes
+/// for its own. The log's ends then stand at or below the store's, so no path admits past what the store records:
+/// a stale end costs a fill or a logical removal refused that the store's record would take, a publication's
+/// signal at least one step late, and a later step's write to the store again. A later step works from its own
+/// sample: it writes to the store the ends that sample makes due, which repeat or pass the stale ones, and its
+/// apply raises the log's certified end no further than the log's durable prefix, so behind a lost continuation
+/// that end stays below the cut the store holds until the cut's blocks are written. The step makes no second wait
+/// for its sample or for an apply, and its caller's apply is one try of the mutex a turn of the owner thread, with
+/// no wait, so no time bounds a run of lost tries.
 ///
 /// Behind the test of the pair and ahead of every change of the log and every store request, the step returns
 /// `WriteRefused::Layout` with `None` for the signals where `storage.admits_layout(possible.layout())` is `false`,
@@ -1507,7 +1566,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     });
     // The store records what a later recovery replays under the layout the attach bound, and the log bounds what
     // the step asks of the store by the delta region of the layout it opened over.
-    let state = storage.with_suffix_attached(|log, attachment| {
+    let state = storage.await_suffix_attached(|log, attachment| {
         // The storage's attached pair and an opened log's pair must each equal `possible.tenure`; on a mismatch the
         // step returns `read` with `None` for the signals and leaves the log as it found it.
         let (write, attached) = attachment?;
@@ -1591,7 +1650,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
                 ..suffix
             };
             let read = reserve_suffix(client, possible, (&read, own), continued, None)?;
-            let applied = storage.with_suffix(|log| {
+            let applied = storage.await_suffix(|log| {
                 log.extend(end);
                 log.certified(cut);
             });
@@ -1603,9 +1662,9 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
             let raised = Suffix { end, ..suffix };
             match reserve_suffix(client, possible, (&read, own), raised, Some(durable)) {
                 Ok(read) => {
-                    let applied = storage.with_suffix(|log| log.certified(durable));
+                    let applied = storage.await_suffix(|log| log.certified(durable));
                     count_lost(&mut lost.certification, &applied);
-                    let applied = storage.with_suffix(|log| log.extend(end));
+                    let applied = storage.await_suffix(|log| log.extend(end));
                     count_lost(&mut lost.extension, &applied);
                     return Ok(read);
                 }
@@ -1618,13 +1677,13 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
         }
         if certifies {
             read = certify(client, possible, (&read, own), durable)?;
-            let applied = storage.with_suffix(|log| log.certified(durable));
+            let applied = storage.await_suffix(|log| log.certified(durable));
             count_lost(&mut lost.certification, &applied);
         }
         if let Some(end) = extension {
             let extended = Suffix { end, ..suffix };
             read = reserve_suffix(client, possible, (&read, own), extended, None)?;
-            let applied = storage.with_suffix(|log| log.extend(end));
+            let applied = storage.await_suffix(|log| log.extend(end));
             count_lost(&mut lost.extension, &applied);
         }
         Ok(read)
@@ -1771,7 +1830,7 @@ fn planted_unknown() -> bool {
 }
 
 /// The upper bound of [`SlotReader`]'s `windows`. A slot read holds a window from its issue until every destination
-/// applied its facts, and a suffix read from its issue until the read completes.
+/// applied its facts, and a suffix read from its issue until it lands, or, behind `LANDED_READS` landed ones, until a replay job took one.
 pub const WINDOWS: usize = 2 * READ_DEPTH;
 
 const LOST_UNITS: usize = 4;
@@ -1895,14 +1954,13 @@ impl SlotReader {
         (limits, destinations): (&LoadLimits, usize),
         (read_len, windows): (u64, usize),
     ) -> Result<usize, ReaderRefusal> {
-        let runs =
-            || replayed(ancestry, cut, layout).map(|lsns| lsns.end.saturating_sub(lsns.start));
-        runs()
-            .try_fold(0u64, u64::checked_add)
-            .ok_or(ReaderRefusal::Slot)?;
-        let suffixes = runs().try_fold(0usize, |sum, blocks| {
-            sum.checked_add(replay_bytes(blocks, limits.extents)?)
-        });
+        let mut runs = replayed(ancestry, cut, layout);
+        runs.try_fold(0u64, |sum, run| {
+            sum.checked_add(run.end.saturating_sub(run.start))
+        })
+        .ok_or(ReaderRefusal::Slot)?;
+        let suffixes =
+            Bound::of(ancestry, cut, layout, limits).and_then(|bound| bound.bytes(read_len));
         let windows = (windows, read_len as usize);
         SlotDecode::bytes(
             (named.units, layout.slot_units),
@@ -2070,6 +2128,10 @@ impl SlotReader {
         self.budget = (data_units > 1).then(|| retries.saturating_add(1));
         self.until = until;
         self
+    }
+
+    pub(in crate::storage) fn reading_places(&mut self, places: std::sync::Arc<ReadPlaces>) {
+        self.decode.reading_places(places);
     }
 
     pub(in crate::storage) fn expire(&mut self, now: u64) {

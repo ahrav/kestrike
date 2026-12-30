@@ -86,7 +86,7 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
         BufferArena::initialize(&arena_config, TestPlatform::heap(4096), &mut exact).unwrap();
     assert_eq!(exact.used(), arena_charge);
 
-    let valid = config().validate::<u64>(&arena_config).expect("valid");
+    let valid = config().validate::<u64>(&arena_config, 0).expect("valid");
     let requests = 8 * RequestTable::<u64>::metadata_bytes(1, 0).unwrap() + 3 * 8;
     assert_eq!(
         valid.charge(),
@@ -131,7 +131,9 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
     assert_eq!(tight, spent(999 + valid.charge()));
     let mut wide = config();
     wide.request_slots = MAX_REQUEST_SLOTS;
-    let wide = wide.validate::<[u64; 128]>(&arena_config).expect("valid");
+    let wide = wide
+        .validate::<[u64; 128]>(&arena_config, 0)
+        .expect("valid");
     let mut fits = spent(1000 + wide.charge());
     let panics = |call: &mut dyn FnMut()| {
         let before = crate::instrument::allocated_bytes();
@@ -155,7 +157,7 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
     // A reserve apart from the batch and from the peer share tells the three apart in the view and the table a build returns.
     let mut lean = config();
     (lean.batch, lean.receive_reserve) = (1, 4);
-    let lean = lean.validate::<u64>(&arena_config).expect("valid");
+    let lean = lean.validate::<u64>(&arena_config, 0).expect("valid");
     let mut exact = EngineBudget::new(lean.charge());
     let memory = lean.initialize(&arena, &mut exact).expect("fits");
     let view = &memory.receive;
@@ -167,7 +169,7 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
     let refused = |change: fn(&mut EndpointConfig)| {
         let mut shape = config();
         change(&mut shape);
-        shape.validate::<u64>(&arena_config).err()
+        shape.validate::<u64>(&arena_config, 0).err()
     };
     assert_eq!(refused(|c| c.peers = 0), Some(EndpointConfigError::NoPeers));
     assert_eq!(
@@ -198,7 +200,7 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
     let room = PacketLayout::of(8192, private).unwrap().data_room;
     assert!(room < FRAME_OVERHEAD + MAX_DATAGRAM);
     assert_eq!(
-        config().validate::<u64>(&short_room).err(),
+        config().validate::<u64>(&short_room, 0).err(),
         Some(EndpointConfigError::ReceiveRoom { data_room: room })
     );
     let storage_only = [PoolSpec {
@@ -214,7 +216,7 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
     .validate()
     .unwrap();
     assert_eq!(
-        config().validate::<u64>(&storage_only).err(),
+        config().validate::<u64>(&storage_only, 0).err(),
         Some(EndpointConfigError::MissingKind(PoolKind::PacketReceive)),
         "an arena without packet kinds is refused"
     );
@@ -267,10 +269,95 @@ fn the_receive_stride_holds_a_frame_inside_one_page() {
 )]
 fn initialization_refuses_an_arena_other_than_the_validated_one() {
     let valid = config()
-        .validate::<()>(&packet_config(6, 16384))
+        .validate::<()>(&packet_config(6, 16384), 0)
         .expect("a valid shape");
     let other = packet_arena(&packet_config(6, 8192));
     let _ = valid.initialize(&other, &mut EngineBudget::new(0));
+}
+
+fn judged_under_a_ring(reserve: u32, ring: u32) -> Result<(), EndpointConfigError> {
+    let shape = EndpointConfig {
+        receive_reserve: reserve,
+        batch: 8,
+        ..config()
+    };
+    let judged = shape.validate::<u64>(&packet_config(32, 16384), ring);
+    judged.map(drop)
+}
+
+/// `ring = 0` over 32 receive buffers: 0 + 8 = 8 <= 8 < 32.
+#[test]
+fn a_reserve_of_one_batch_passes_under_a_stated_ring_of_zero() {
+    assert_eq!(judged_under_a_ring(8, 0), Ok(()));
+}
+
+/// The validator returns `EndpointConfigError::Ring` because `reserve` (8) falls below `ring + batch` (16 + 8 = 24). A reserve of 23 at the same ring is refused too (24 > 23), which a sum that leaves the batch out would pass, and so is a reserve of 8 at the largest ring, which a sum taken in `u32` would wrap.
+#[test]
+fn a_reserve_below_the_stated_ring_plus_the_batch_is_refused_with_its_three_figures() {
+    let refused = EndpointConfigError::Ring {
+        reserve: 8,
+        ring: 16,
+        batch: 8,
+    };
+    assert_eq!(judged_under_a_ring(8, 16), Err(refused));
+    let short = EndpointConfigError::Ring {
+        reserve: 23,
+        ring: 16,
+        batch: 8,
+    };
+    assert_eq!(judged_under_a_ring(23, 16), Err(short), "16 + 8 = 24 > 23");
+    let widest = EndpointConfigError::Ring {
+        reserve: 8,
+        ring: u32::MAX,
+        batch: 8,
+    };
+    assert_eq!(
+        judged_under_a_ring(8, u32::MAX),
+        Err(widest),
+        "4294967295 + 8 > 8, where a sum in `u32` wraps to 7"
+    );
+}
+
+/// `ring = 16` over 32 receive buffers: 16 + 8 = 24 <= 24 < 32.
+#[test]
+fn a_reserve_of_the_stated_ring_plus_the_batch_passes_below_the_receive_count() {
+    assert_eq!(judged_under_a_ring(24, 16), Ok(()));
+}
+
+/// `ring + batch` sets the minimum `receive_reserve`; the receive view preserves the configured reserve.
+#[test]
+fn a_reserve_validated_under_a_stated_ring_stays_whole_in_the_receive_view() {
+    let arena_config = packet_config(32, 16384);
+    let arena = packet_arena(&arena_config);
+    for (reserve, data) in [(24, 8), (25, 7)] {
+        let shape = EndpointConfig {
+            receive_reserve: reserve,
+            batch: 8,
+            ..config()
+        };
+        let valid = shape.validate::<u64>(&arena_config, 16).expect("valid");
+        let mut exact = EngineBudget::new(valid.charge());
+        let memory = valid.initialize(&arena, &mut exact).expect("fits");
+        let view = &memory.receive;
+        assert_eq!((view.control_reserve(), view.data_cap()), (reserve, data));
+    }
+}
+
+/// The validator reports `Ring` before `Receive` when the reserve is below `ring + batch` and at least the receive buffer count.
+#[test]
+fn a_reserve_below_the_ring_plus_the_batch_and_above_the_receive_count_is_refused_as_ring() {
+    let counted = EndpointConfigError::Receive(PacketPoolError::Reserve);
+    assert_eq!(
+        judged_under_a_ring(40, 0),
+        Err(counted),
+        "premise: 40 >= 32 receive buffers"
+    );
+    let both = EndpointConfigError::Ring {
+        reserve: 40,
+        ring: 40,
+        batch: 8,
+    };
+    assert_eq!(judged_under_a_ring(40, 40), Err(both), "40 + 8 = 48 > 40");
 }
 
 /// A lease holds its buffer exclusively and returns it to the pool it came from; a forgotten lease keeps its buffer out of the pool for good, and data never takes the control reserve.
@@ -731,7 +818,7 @@ fn alignment_padding_is_charged_and_one_byte_short_refuses() {
 fn leases_and_requests_allocate_nothing() {
     let arena_config = packet_config(6, 16384);
     let arena = packet_arena(&arena_config);
-    let valid = config().validate::<u64>(&arena_config).unwrap();
+    let valid = config().validate::<u64>(&arena_config, 0).unwrap();
     let mut memory = valid
         .initialize(&arena, &mut EngineBudget::new(1 << 24))
         .unwrap();
