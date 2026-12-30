@@ -4771,6 +4771,9 @@ pub(super) fn peers<'h>(hosts: impl Iterator<Item = &'h HostEntry>) -> Vec<Peer>
     hosts.map(peer).collect()
 }
 
+/// `relists` returns true where the plan may end `host`'s attach of `record`'s active volume, [`relist_ready`] names
+/// the instance of that attach as gone, and the active volume's listing shows the instance. A late or absent listing
+/// counts as one that shows the instance.
 pub(super) fn relists(
     view: &ZoneView,
     (peers, stated): (&[Peer], &[Peer]),
