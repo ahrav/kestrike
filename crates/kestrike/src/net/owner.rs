@@ -45,7 +45,7 @@ use crate::storage::page_coverage::{
 };
 use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AHEAD, ByteBound, Cache, ChecksApartRefusal, ControlRefusal, Disk, EngineBudget,
+    AHEAD, AllocationId, ByteBound, Cache, ChecksApartRefusal, ControlRefusal, Disk, EngineBudget,
     EngineBudgetExceeded, Grant, Holder, JoinError, JoinedReadError, JoinedRefusal, KeyRead,
     KeyReadError, LookupError, Platform, Preparation, PreparedLookup, PutClass, ReadEvent, ReadOp,
     ReadRefusal, ReadStatus, Refusal, Registration, ValidatedChunk, Volume, WorkBudget,
@@ -663,13 +663,16 @@ const SMALL_BYTES: u64 = 16_384;
 /// An upload of `SMALL_BYTES` has at most `SHORT_BODY` fragments, because a first fragment shorter than [`FRAGMENT_LEN`] adds one.
 const SHORT_BODY: u32 = (SMALL_BYTES / FRAGMENT_LEN as u64) as u32 + 1;
 
+/// A GET that waits for a read seat: its request, its record bytes and, where the GET joined a fill and its read of the published version found no seat, that version's identity. Such a GET holds no right on the version while it waits, so the read its seat starts checks the identity against the key's object.
+type Waiter = (RequestId, u64, Option<AllocationId>);
+
 /// `most` and `out` count reads, record bytes and response buffers, in that order.
 struct Seats {
     most: (u32, u64, u32),
     out: (u32, u64, u32),
     span: u64,
     held: u32,
-    waits: [VecDeque<(RequestId, u64)>; 2],
+    waits: [VecDeque<Waiter>; 2],
     costs: Box<[Cost]>,
 }
 
@@ -698,7 +701,7 @@ impl Seats {
     }
 
     fn charge(shape: &ReadShape, slots: u32) -> Option<usize> {
-        let each = 2 * size_of::<(RequestId, u64)>() + size_of::<Cost>();
+        let each = 2 * size_of::<Waiter>() + size_of::<Cost>();
         Self::waiters(shape, slots).checked_mul(each)
     }
 
@@ -724,11 +727,12 @@ impl Seats {
         (cost, self.fits(cost) && !behind)
     }
 
-    fn wait(&mut self, id: RequestId, bytes: u64) -> bool {
+    /// Queues request `id`, whose read of `bytes` record bytes found no seat, in its list and returns `true`, or returns `false` where the list is full; `version` is the version a woken follower joined, and `None` for a GET that never parked.
+    fn wait(&mut self, id: RequestId, bytes: u64, version: Option<AllocationId>) -> bool {
         let waits = &mut self.waits[usize::from(bytes <= SMALL_BYTES)];
         let room = waits.len() < waits.capacity();
         if room {
-            waits.push_back((id, bytes));
+            waits.push_back((id, bytes, version));
         }
         room
     }
@@ -736,13 +740,14 @@ impl Seats {
     fn forget(&mut self, id: RequestId) {
         for waits in &mut self.waits {
             if !waits.is_empty() {
-                waits.retain(|(waiter, _)| *waiter != id);
+                waits.retain(|(waiter, ..)| *waiter != id);
             }
         }
     }
 
+    /// Whether request `id` waits for a seat, by a scan of both lists. A live GET stands in the lists at most once and holds no read while it does, so the scan reads at most as many entries, of 48 bytes each, as the owner holds live GETs without a read, which its read-backed GET count bounds. The lists of an owner that does not count its GETs by bytes hold none.
     fn waits(&self, id: RequestId) -> bool {
-        (self.waits.iter()).any(|waits| waits.iter().any(|(waiter, _)| *waiter == id))
+        (self.waits.iter()).any(|waits| waits.iter().any(|(waiter, ..)| *waiter == id))
     }
 
     /// An owner whose GETs are counted by bytes keeps the cost of the read at each request slot.
@@ -4957,7 +4962,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 return self.bind(id, op, cost);
             }
             Err(KeyReadError::Read(ReadRefusal::Declined))
-                if asked.is_some_and(|(cost, fits)| !fits && self.seats.wait(id, cost.bytes)) =>
+                if asked
+                    .is_some_and(|(cost, fits)| !fits && self.seats.wait(id, cost.bytes, None)) =>
             {
                 return;
             }
@@ -5159,7 +5165,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         follower,
                     } = self.parked.take(slot);
                     let (serve, requests) = (&mut self.serve, &mut self.requests);
-                    let (seats, mut asked) = (&self.seats, None);
+                    let (seats, mut asked, mut version) = (&self.seats, None, None);
                     let joined = self.volume.read_joined(
                         follower,
                         Holder::new(peer.0),
@@ -5169,6 +5175,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         |bound| {
                             let (cost, fits) = seats.asks(bound.bytes(false), false);
                             asked = Some((cost, fits));
+                            version = Some(bound.id());
                             fits && serve.admit_bytes(
                                 requests,
                                 id,
@@ -5186,9 +5193,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             self.bind(id, op, cost);
                             continue;
                         }
+                        // The declined read released its right and its follower detached, so the key's object can change before a seat comes: the request waits with the identity of the version it joined.
                         Err(JoinedRefusal::Read(ReadRefusal::Declined))
                             if asked.is_some_and(|(cost, fits)| {
-                                !fits && self.seats.wait(id, cost.bytes)
+                                !fits && self.seats.wait(id, cost.bytes, version)
                             }) =>
                         {
                             self.parked.woke(id);
@@ -5280,11 +5288,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
+    /// Starts the reads of the requests that wait for a seat, each list in its order while its first request's bytes fit, at most `batch` of a list in a turn. A request that ended leaves its list, and one whose deadline passed ends `TimedOut`. A GET that never parked is looked up by its key afresh; a GET that joined a fill reads the version it joined or ends, as [`read_version`](Self::read_version) states.
     fn seat_waiting(&mut self, now_us: u64) {
         for list in 0..2 {
             let mut starts = self.config.batch;
             while starts > 0 {
-                let Some(&(id, bytes)) = self.seats.waits[list].front() else {
+                let Some(&(id, bytes, version)) = self.seats.waits[list].front() else {
                     break;
                 };
                 let live = (self.requests.serve(id))
@@ -5305,9 +5314,72 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 }
                 self.seats.waits[list].pop_front();
                 starts -= 1;
-                self.start_read((id, peer), &key, None, deadline_us, now_us, true);
+                match version {
+                    None => self.start_read((id, peer), &key, None, deadline_us, now_us, true),
+                    Some(version) => {
+                        self.read_version((id, peer), &key, version, deadline_us, now_us);
+                    }
+                }
             }
         }
+    }
+
+    /// Starts the read of `version`, the version request `id` of `peer` joined at its fill's end and then waited for a seat on with no right held: a lookup of `key` that joins no fill, whose read begins only where the object it finds is `version`. Where another object replaced it the read is declined and the request ends `RequestPressure`, the status of a declined read, so its reader asks again; where the key holds no object it ends with the lookup's status, `Missing`. The request therefore reads the version it joined or ends, and reads no other version's bytes. A read that again finds no seat goes back to its list with its version.
+    fn read_version(
+        &mut self,
+        (id, peer): (RequestId, PeerId),
+        key: &[u8; 32],
+        version: AllocationId,
+        deadline_us: u64,
+        now_us: u64,
+    ) {
+        if let Err(status) = self.read_admission() {
+            return self
+                .serve
+                .read_refused(&mut self.requests, id, status, now_us);
+        }
+        let prepared = self.preparation.scalar(key);
+        let mut work = WorkBudget::new(self.config.lookup_work);
+        let (serve, requests) = (&mut self.serve, &mut self.requests);
+        let (seats, mut asked) = (&self.seats, None);
+        let started = self.volume.read_key_prepared(
+            &mut self.registration,
+            &prepared,
+            Holder::new(peer.0),
+            self.config.lookup_retries,
+            &mut work,
+            deadline_us,
+            |bound| {
+                if bound.id() != version {
+                    return false;
+                }
+                let (cost, fits) = seats.asks(bound.bytes(false), true);
+                asked = Some((cost, fits));
+                fits && serve.admit_bytes(requests, id, |look| bound.bytes(look), now_us)
+            },
+        );
+        let status = match started {
+            Ok(op) => {
+                let cost = asked.map_or(self.seats.cost(0), |(cost, _)| cost);
+                return self.bind(id, op, cost);
+            }
+            Err(KeyReadError::Read(ReadRefusal::Declined))
+                if asked.is_some_and(|(cost, fits)| {
+                    !fits && self.seats.wait(id, cost.bytes, Some(version))
+                }) =>
+            {
+                return;
+            }
+            Err(KeyReadError::Lookup(error)) => lookup_status(error),
+            Err(KeyReadError::Read(refusal)) => self.read_refusal(refusal),
+            // `read_key_prepared` joins nothing, and `start` checked that the registration and the volume serve one storage.
+            Err(KeyReadError::Join(_) | KeyReadError::ForeignRegistration) => {
+                self.report.defects += 1;
+                Status::OwnerUnavailable
+            }
+        };
+        self.serve
+            .read_refused(&mut self.requests, id, status, now_us);
     }
 
     /// Cancels the read of every request that ended while its read runs.

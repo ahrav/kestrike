@@ -160,6 +160,23 @@
 //! - At the fill's end the GET reads the version the producer published, or
 //!   ends with the producer's recorded failure under its status, or ends
 //!   `Missing` when the fill left neither.
+//! - A GET whose read of that version finds no read seat, on an owner that
+//!   counts its GETs by bytes, leaves the parked table and waits for a seat
+//!   in the owner's seat lists under its deadline. It holds no right on the
+//!   version while it waits, and its place in the list carries the
+//!   version's identity, the allocation's slot and incarnation. When a seat
+//!   comes free the owner looks the key up, joins no fill, and starts the
+//!   read only where the key's object is that allocation: the GET then
+//!   reads the version it joined. Where another object replaced the version
+//!   the read is declined and the GET ends `RequestPressure`, the status of
+//!   a declined read, so that its reader asks again; where the key holds no
+//!   live object, behind an eviction, an invalidation or the object's
+//!   expiry, it ends with the lookup's status, `Missing` or `Expired`. In
+//!   each case it reads the version it joined or ends with a status, and it
+//!   reads no other version's bytes and follows no later fill. An owner
+//!   that does not count its GETs by bytes keeps no seat list: a joined
+//!   read that finds no seat there ends at the fill's end with its
+//!   refusal's status, as the entry on refusals below states.
 //! - The owner ends it `TimedOut` at its deadline: the lesser of the wait
 //!   its GET named and the owner's `max_wait_us`, counted from admission.
 //!   The wire carries the wait as a count of milliseconds in 32 bits, about
