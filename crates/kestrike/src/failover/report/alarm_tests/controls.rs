@@ -894,6 +894,27 @@ pub(crate) fn first_format_held() -> Twin<Option<Metadata>> {
     }
 }
 
+pub(crate) fn device_refused() -> Twin<Option<Metadata>> {
+    Twin {
+        fault: Some(Metadata::OtherDevice),
+        clean: Some(Metadata::Open),
+    }
+}
+
+pub(crate) fn retirement_by_format() -> Twin<Option<Metadata>> {
+    Twin {
+        fault: Some(Metadata::ForeignFormat),
+        clean: Some(Metadata::Open),
+    }
+}
+
+pub(crate) fn hold_no_holder_serving() -> Twin<(Option<Withdrawal>, Option<Registrants>)> {
+    Twin {
+        fault: (Some(Withdrawal::Unheld), Some(Registrants::NotHolder)),
+        clean: (None, Some(Registrants::Sole)),
+    }
+}
+
 /// The recovery part of a restart that refused its shard record's named checkpoint, which the volume's layout
 /// cannot hold: it stops with no flip and no recovery hint, and the host parks that refusal and publishes its
 /// entry, whose part carries no age. The clean twin's is that of the restart the next incarnation completes
@@ -1053,7 +1074,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 110] = [
+    let rows: [(&'static str, Build); 113] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1719,6 +1740,48 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             entries(span(row), |_, e| {
                 e.metadata = first_format_held().pick(f);
                 (e.serving, e.phase) = (Some(State::Recovering), Some(Phase::Recovering));
+            })
+        }),
+        ("device_refused", |row, f| {
+            entries(span(row), |_, e| {
+                (e.metadata, e.phase) = (device_refused().pick(f), Some(Phase::Serving));
+                if f {
+                    *e = VolumeEntry {
+                        role: Some(RecordedRole::Owner),
+                        tenure: e.tenure,
+                        metadata: e.metadata,
+                        phase: Some(Phase::Parked),
+                        ended: Some(Ended::Refused),
+                        ..VolumeEntry::unobserved(e.volume, e.shard)
+                    };
+                }
+            })
+        }),
+        ("retirement_by_format", |row, f| {
+            entries(span(row), |_, e| {
+                (e.metadata, e.phase) = (retirement_by_format().pick(f), Some(Phase::Serving));
+                if f {
+                    *e = VolumeEntry {
+                        role: Some(RecordedRole::Owner),
+                        tenure: e.tenure,
+                        serving: Some(State::Recovering),
+                        metadata: e.metadata,
+                        recovery: completed(),
+                        phase: Some(Phase::Parked),
+                        ended: Some(Ended::Retire),
+                        ..VolumeEntry::unobserved(e.volume, e.shard)
+                    };
+                }
+            })
+        }),
+        ("hold_no_holder_serving", |row, f| {
+            entries(span(row), |_, e| {
+                (e.withdrawal, e.registrants) = hold_no_holder_serving().pick(f);
+                (e.serving, e.phase) = (Some(State::Serving), Some(Phase::Serving));
+                if f {
+                    (e.serving, e.phase) = (Some(State::Withdrawn), Some(Phase::Withdrawn));
+                    e.hold = Some(crate::failover::report::Hold::Held);
+                }
             })
         }),
         ("record_uncompletable", |row, f| {
