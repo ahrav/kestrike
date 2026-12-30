@@ -1,34 +1,36 @@
-//! A start behind a log that a power cut ended at the end of a full delta region, on the plan of an owner of
-//! millions of keys.
+//! Starts of an owner whose power cut came `LEFT` blocks before the end of its delta region.
 
 use super::*;
 use crate::storage::test_platform::{LOADS, plant_checkpoint, plant_journal, replayed_live};
 use crate::storage::{WorkBudget, session_at};
 
-/// The objects of the plan, whose slots the owner's tables hold.
 const KEYS: u64 = 12_000_000;
 const VOLUME: u64 = 64 << 30;
-/// The objects that the checkpoint names.
 const MEMBERS: u64 = 4_096;
-/// The records of a block, two short of a full one.
 const RECORDS: u64 = 24;
-const REGION: u64 = 262_144 + 3;
-/// The first block of the region that the tenure left unwritten.
-const CUT: u64 = REGION - 1_000;
+/// The tenure left the region's last `LEFT` blocks unwritten.
+const LEFT: u64 = 1_000;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Start {
     outcome: MetadataOutcome,
     installed: u64,
     reads: u64,
+    out: u32,
     bytes: u64,
     loads: u64,
-    /// The slots whose last record ahead of the cut stands, those that still hold the record it replaced, and those
-    /// that hold their first record behind the cut.
-    stands: [usize; 3],
+    slots: Slots,
 }
 
-fn started(kind: DeviceKind, rates: Option<(u64, u64)>) -> Start {
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Slots {
+    at_last_record_ahead_of_cut: u64,
+    at_the_record_before_it: u64,
+    at_first_record_behind_cut: u64,
+}
+
+fn started(kind: DeviceKind, rates: Option<(u64, u64)>, region: u64) -> Start {
+    let cut = region - LEFT;
     let config = Config {
         keys_max: KEYS,
         volume_bytes: VOLUME,
@@ -40,7 +42,7 @@ fn started(kind: DeviceKind, rates: Option<(u64, u64)>) -> Start {
     };
     let plan = planned_on(&config, kind).expect("the sizing plans");
     let (bytes, arena, layout) = (VOLUME, arena_of(&plan), plan.layout());
-    assert_eq!(delta_blocks(&layout), REGION, "{kind}");
+    assert_eq!(delta_blocks(&layout), region, "{kind}");
     let (transfer, facts) = match kind {
         DeviceKind::Nvme => (131_072, nvme_facts(bytes)),
         _ => (262_144, facts_for(bytes, 262_144)),
@@ -128,10 +130,10 @@ fn started(kind: DeviceKind, rates: Option<(u64, u64)>) -> Start {
         checkpoint,
         &entries,
     );
-    // Record `n` replaces the entry of slot `n % MEMBERS`. From the cut on the blocks are an earlier tenure's.
+    // Record `n` replaces the entry of slot `n % MEMBERS`. An earlier tenure wrote the blocks from the cut on.
     let turn = |n: u64| n / MEMBERS + 2;
-    for lsn in 0..REGION {
-        let led = if lsn < CUT { writer } else { older };
+    for lsn in 0..region {
+        let led = if lsn < cut { writer } else { older };
         let change = |n: u64| {
             let (slot, turn) = (n % MEMBERS, turn(n));
             (entry(slot, turn - 1), entry(slot, turn))
@@ -147,8 +149,8 @@ fn started(kind: DeviceKind, rates: Option<(u64, u64)>) -> Start {
     let suffix = Suffix {
         session: writer,
         start: 0,
-        certified: CUT - 100,
-        end: REGION,
+        certified: cut - 100,
+        end: region,
     };
     let record = ShardRecord {
         shard: session.shard(),
@@ -186,7 +188,9 @@ fn started(kind: DeviceKind, rates: Option<(u64, u64)>) -> Start {
         while volume.readiness().initializing() {
             assert!(now < 60_000_000, "the load never ended");
             now += 1;
-            control.tick(64);
+            if now % 4 == 0 {
+                control.tick(64);
+            }
             set_clock(&storage, &[Some(now * 1_000)]);
             let _ = volume.poll_storage(now, &mut out);
             for event in control.capture().events {
@@ -202,56 +206,64 @@ fn started(kind: DeviceKind, rates: Option<(u64, u64)>) -> Start {
             control.clear_capture();
         }
         let (outcome, loads) = (volume.metadata_outcome(), LOADS.get());
-        let installed = volume.recovery_report().warm.installed;
-        let mut stands = [0; 3];
+        let report = volume.recovery_report();
+        let (installed, most) = (report.warm.installed, report.warm_reads_peak);
+        let mut slots = Slots::default();
         if outcome == MetadataOutcome::Open {
             replayed_live(&mut volume);
             let mut reader = storage.register().expect("a reader registers");
             let mut found = |slot: u64, turn: u64| {
                 let mut work = WorkBudget::new(1_024);
-                reader.lookup(&key(slot, turn), 4, &mut work).is_ok()
+                u64::from(reader.lookup(&key(slot, turn), 4, &mut work).is_ok())
             };
             for slot in 0..MEMBERS {
-                let ahead = (CUT * RECORDS).saturating_sub(slot).div_ceil(MEMBERS);
+                let ahead = (cut * RECORDS).saturating_sub(slot).div_ceil(MEMBERS);
                 let last = 1 + ahead;
-                for (count, turn) in stands.iter_mut().zip([last, last - 1, last + 1]) {
-                    *count += usize::from(found(slot, turn));
-                }
+                slots.at_last_record_ahead_of_cut += found(slot, last);
+                slots.at_the_record_before_it += found(slot, last - 1);
+                slots.at_first_record_behind_cut += found(slot, last + 1);
             }
         }
         Start {
             outcome,
             installed,
             reads,
+            out: most,
             bytes: read,
             loads,
-            stands,
+            slots,
         }
     })
 }
 
 #[test]
-fn a_start_behind_a_log_cut_at_the_end_of_262_144_blocks_takes_each_record_ahead_of_the_cut_and_none_behind()
+fn a_start_behind_a_log_cut_at_the_end_of_its_region_takes_each_record_ahead_of_the_cut_and_none_behind()
  {
     let _memory = holding_mib(2_200);
     let stated = Some((256_000, 4_000_000_000));
-    for (kind, rates, commands) in [
-        (DeviceKind::Ebs, stated, 4_097),
-        (DeviceKind::Nvme, None, 8_193),
+    let held = Slots {
+        at_last_record_ahead_of_cut: MEMBERS,
+        ..Slots::default()
+    };
+    for (kind, rates, region, commands) in [
+        (DeviceKind::Ebs, None, 65_539, 1_025),
+        (DeviceKind::Ebs, stated, 262_147, 4_097),
+        (DeviceKind::Nvme, None, 262_147, 8_193),
     ] {
-        let start = started(kind, rates);
-        assert_eq!(start.outcome, MetadataOutcome::Open, "{kind}: {start:?}");
+        let start = started(kind, rates, region);
+        let words = format!("{kind} over {region}: {start:?}");
+        assert_eq!(start.outcome, MetadataOutcome::Open, "{words}");
         assert_eq!(
-            (start.stands, start.installed),
-            ([MEMBERS as usize, 0, 0], MEMBERS),
-            "{kind}: {start:?}"
+            (&start.slots, start.installed, start.out),
+            (&held, MEMBERS, 16),
+            "{words}"
         );
         assert!(
             (commands..commands + 64).contains(&start.reads)
-                && start.bytes <= (REGION + 2 * (REGION - CUT) + 256) * IO_UNIT as u64
+                && start.bytes <= (region + 2 * LEFT + 256) * IO_UNIT as u64
                 && start.loads <= 4 * MEMBERS,
             "a command for each length of the region, the blocks at the cut once more, and four loads an entry: \
-             {kind}: {start:?}"
+             {words}"
         );
     }
 }
