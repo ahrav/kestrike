@@ -748,11 +748,6 @@ impl<'a> Iterator for Offer<'_, '_, 'a> {
         let hold = unsafe { self.receive.hold_edged(packet, body, 0) }.ok()?;
         Some((hold, checksum))
     }
-
-    #[inline]
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        (0, Some(self.left as usize))
-    }
 }
 
 impl Piece<'_, '_, '_> {

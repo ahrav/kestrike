@@ -1023,12 +1023,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         (self.table).front(&mut self.lending.pairs[pair].runs[0], header)
     }
 
-    /// `fronts` returns `true` if `set` has no pair, the first run's pending header length is zero, or its first reference accepts a header of that length.
-    pub(crate) fn fronts(&self, set: WriteSet) -> bool {
-        let pair = self.lending.pair(set);
-        pair.is_none_or(|pair| self.lending.pairs[pair].runs[0].fronts())
-    }
-
     pub(crate) fn unlend(&mut self, set: WriteSet, run: usize, buffer: &mut Buffer<'a>, at: usize) {
         let Some(pair) = self.lending.pair(set) else {
             unreachable!("a segment with a lent run belongs to a write set that holds a pair")

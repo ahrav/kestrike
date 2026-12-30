@@ -106,7 +106,7 @@ use super::attempt::{AttemptRecord, CacheVersion, FillAttempt, FillHold, depart_
 use super::budget::{BudgetExhausted, BudgetShort, WorkBudget, WorkKind};
 use super::builder::{Builder, PromiseError};
 use super::completed::{CompleteError, Completed};
-use super::device::{Buffer, Disk, IO_UNIT, LIST_HOLDS, NicHold, RefusalReason, SubmitRefusal};
+use super::device::{Buffer, Disk, IO_UNIT, NicHold, RefusalReason, SubmitRefusal};
 use super::extent::ExtentLocator;
 use super::fill::{self, FillSerial, Record};
 use super::kept::{KeptBytes, KeptTail};
@@ -310,9 +310,6 @@ pub struct Part {
     pub taken: usize,
     pub behind: usize,
 }
-
-/// The second segment's run holds this many unsent pieces. If listing fails, the optional pair carries the rejected piece and its checksum.
-type Unsent<'a> = (usize, Option<(NicHold<'a>, u32)>);
 
 /// The object a fill writes: its whole `metadata_len` and `body_len` and
 /// its geometry.
@@ -1161,24 +1158,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     ) -> Result<usize, (usize, NicHold<'a>, ReceiveError)> {
         self.admitted = false;
         let mut taken = 0;
-        if let Some(counts) = self.later_first(volume)
-            && (pieces.size_hint().1).is_none_or(|most| most >= counts.0 + counts.1)
-        {
-            taken = self.lend_rest(volume, pieces, counts, budget)?;
-        }
-        match self.lend_in_order(volume, pieces, budget) {
-            Ok(more) => Ok(taken + more),
-            Err((more, piece, refusal)) => Err((taken + more, piece, refusal)),
-        }
-    }
-
-    fn lend_in_order<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(
-        &mut self,
-        volume: &mut Volume<'s, 'a, P, D>,
-        pieces: &mut I,
-        budget: &mut WorkBudget,
-    ) -> Result<usize, (usize, NicHold<'a>, ReceiveError)> {
-        let mut taken = 0;
         let mut next = pieces.next();
         while let Some((piece, checksum)) = next {
             if let Err((piece, refusal)) = self.lend_piece(volume, piece, checksum, budget) {
@@ -1191,199 +1170,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             };
         }
         Ok(taken)
-    }
-
-    /// `later_first` returns the remaining piece counts for the first and second segments, respectively, when a two-segment fill qualifies for lending ahead.
-    fn later_first<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> Option<(usize, usize)> {
-        let ahead = self.ahead == Some(true) && !self.refuted;
-        let staging = self.staging.as_ref().filter(|_| ahead)?;
-        let layout = &self.extent.layout;
-        let segment = Cut::of(volume, layout).bound(0);
-        let received = self.received - self.extent.offset;
-        let two = staging.tail == Tail::Within
-            && layout.record_len() > segment
-            && layout.record_len() <= 2 * segment;
-        let starts = layout
-            .chunk(staging.chunk)
-            .is_some_and(|range| range.start == received);
-        let first = matches!(staging.first, First::Filling(_))
-            && staging.index == 0
-            && staging.current.is_none()
-            && staging.lent[1].len == 0
-            && received > 0
-            && layout.header_bytes() as u64 + received < segment;
-        if !(two && starts && first && layout.chunk_count() as usize <= SUMS) {
-            return None;
-        }
-        let later = (segment / u64::from(layout.chunk_len()) - layout.first_window()) as u32;
-        let counts = (later - staging.chunk, layout.chunk_count() - later);
-        let counts = (counts.0 as usize, counts.1 as usize);
-        ((1..=LIST_HOLDS).contains(&counts.0) && counts.1 <= LIST_HOLDS).then_some(counts)
-    }
-
-    /// `lend_rest` parks the first segment's `prefix` pieces, lists the second segment's `later` pieces straight from `pieces` and submits that segment, then lends the parked pieces in order and flushes the header segment.
-    /// If the offer ends before `prefix` pieces arrive or `send_later` returns `Err`, `lend_rest` lends the pulled pieces in arrival order.
-    #[inline(never)]
-    fn lend_rest<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(
-        &mut self,
-        volume: &mut Volume<'s, 'a, P, D>,
-        pieces: &mut I,
-        (prefix, later): (usize, usize),
-        budget: &mut WorkBudget,
-    ) -> Result<usize, (usize, NicHold<'a>, ReceiveError)> {
-        let Some(first) = pieces.next() else {
-            return Ok(0);
-        };
-        if let Err(refusal) = self.receive_piece(volume, &[], None, budget) {
-            return Err((0, first.0, refusal));
-        }
-        self.admitted = true;
-        let mut parked: [Option<(NicHold<'a>, u32)>; LIST_HOLDS] = [const { None }; LIST_HOLDS];
-        parked[0] = Some(first);
-        let mut pulled = 1;
-        while pulled < prefix {
-            let Some(piece) = pieces.next() else {
-                break;
-            };
-            parked[pulled] = Some(piece);
-            pulled += 1;
-        }
-        let parked = &mut parked[..pulled];
-        let sent = match pulled == prefix {
-            true => self.send_later(volume, pieces, later, budget),
-            false => Err((0, None)),
-        };
-        if let Err(unsent) = sent {
-            return self.lend_unsent(volume, parked, unsent, later, budget);
-        }
-        let mut rest = parked.iter_mut().filter_map(Option::take);
-        let taken = self.lend_in_order(volume, &mut rest, budget)?;
-        let extent = self.extent;
-        let layout = &extent.layout;
-        let Some(staging) = self.staging.as_mut() else {
-            unreachable!("the first fragment staged the fill")
-        };
-        self.received = extent.offset + layout.payload_len();
-        staging.index = 1;
-        staging.chunk = layout.chunk_count();
-        staging.chunk_end = layout.payload_len();
-        self.admitted = false;
-        let whole = (layout.payload_len(), true, true);
-        let flushed = flush(
-            (staging, &self.kept, &mut self.promise),
-            &mut self.reservation,
-            &self.record,
-            volume,
-            &extent,
-            whole,
-            budget,
-        );
-        self.submit_refused = flushed.is_err();
-        Ok(taken + later)
-    }
-
-    /// `lend_unsent` restores arrival order by lending `parked` first, followed by pieces recovered from the second run and then any `unlisted` piece.
-    #[cold]
-    #[inline(never)]
-    fn lend_unsent<D: Disk>(
-        &mut self,
-        volume: &mut Volume<'s, 'a, P, D>,
-        parked: &mut [Option<(NicHold<'a>, u32)>],
-        (listed, unlisted): Unsent<'a>,
-        later: usize,
-        budget: &mut WorkBudget,
-    ) -> Result<usize, (usize, NicHold<'a>, ReceiveError)> {
-        let mut back: [Option<(NicHold<'a>, u32)>; LIST_HOLDS] = [const { None }; LIST_HOLDS];
-        let chunk = self.extent.layout.chunk_count() - later as u32;
-        if listed > 0
-            && let Some(staging) = self.staging.as_ref()
-            && let First::Filling(first) = &staging.first
-            && let Some(run) = volume.lent_run(staging.set, 1)
-        {
-            for (place, (n, hold)) in back.iter_mut().zip(run.drain().enumerate()) {
-                let layout = &self.extent.layout;
-                *place = Some((
-                    hold,
-                    stored_chunk_crc(first.bytes(), layout, chunk + n as u32),
-                ));
-            }
-        }
-        let mut rest = (parked.iter_mut().chain(&mut back))
-            .filter_map(Option::take)
-            .chain(unlisted);
-        self.lend_in_order(volume, &mut rest, budget)
-    }
-
-    /// `send_later` lists the next `later` pieces from `pieces` in the second segment's run and attempts to submit that segment.
-    fn send_later<D: Disk, I: Iterator<Item = (NicHold<'a>, u32)>>(
-        &mut self,
-        volume: &mut Volume<'s, 'a, P, D>,
-        pieces: &mut I,
-        later: usize,
-        budget: &mut WorkBudget,
-    ) -> Result<(), Unsent<'a>> {
-        let unit = IO_UNIT as u32;
-        let layout = self.extent.layout;
-        let Some(staging) = self.staging.as_mut() else {
-            return Err((0, None));
-        };
-        let First::Filling(first) = &mut staging.first else {
-            return Err((0, None));
-        };
-        let chunk = layout.chunk_count() - later as u32;
-        // `fronts` succeeds if `staging.set` has no pair, the first run's pending header length is zero, or its first reference accepts a header of that length.
-        if !volume.fronts(staging.set) {
-            return Err((0, None));
-        }
-        let Ok(buffer) = volume.acquire_write_buffer() else {
-            return Err((0, None));
-        };
-        let Some(mut run) = volume.lent_run(staging.set, 1) else {
-            return Err((0, None));
-        };
-        let (closed, state) = (self.storage.closed(), &self.record.state);
-        let sums = first.bytes_mut();
-        let (mut bytes, mut payload) = (0, 0);
-        for n in 0..later {
-            let Some((piece, checksum)) = pieces.next() else {
-                return Err((n, None));
-            };
-            let span = piece.span().1;
-            let stopped =
-                closed.load(Ordering::Relaxed) || fill::revoked(state.load(Ordering::Relaxed));
-            let range = layout.chunk(chunk + n as u32).filter(|_| !stopped);
-            let plain = range.is_some_and(|range| range.end - range.start == u64::from(span));
-            // The record's last piece may end inside a unit, where its hold pads it.
-            let listed = match (plain, span.is_multiple_of(unit), n + 1 == later) {
-                (false, _, _) | (true, false, false) => Err(piece),
-                (true, true, _) => run.list(piece).map_err(|(piece, _)| piece),
-                (true, false, true) => run.list_padded(piece).map_err(|(piece, _)| piece),
-            };
-            if let Err(piece) = listed {
-                return Err((n, Some((piece, checksum))));
-            }
-            put_chunk_crc(sums, &layout, chunk + n as u32, checksum);
-            (bytes, payload) = (bytes + span.next_multiple_of(unit), payload + span);
-        }
-        if self.stated == self.checked {
-            self.check = staging.chunk;
-        }
-        self.stated += u64::from(payload);
-        #[cfg(test)]
-        LENT.set((LENT.get().0, LENT.get().1 + later));
-        staging.lent[1] = Run { at: 0, len: bytes };
-        let place = (staging.set, staging.locator);
-        let segment = (buffer, &mut staging.lent[1], 1);
-        let reservation = &mut self.reservation;
-        volume.hold_places(staging.set);
-        match submit_segment(place, reservation, volume, &layout, segment, (1, 2), budget) {
-            Ok(()) => {
-                let _ = volume.ring();
-            }
-            Err((buffer, _)) => staging.current = Some(buffer),
-        }
-        self.admitted = false;
-        Ok(())
     }
 
     /// `lend_between` counts pieces lent within the segment in `taken` and returns the first unprocessed piece to [`lend_piece`](Self::lend_piece), or `None` at iterator exhaustion.

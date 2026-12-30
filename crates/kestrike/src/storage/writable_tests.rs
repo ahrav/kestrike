@@ -4538,7 +4538,7 @@ fn an_offered_body_of_two_commands_sends_none_into_one_place_and_both_behind_the
 }
 
 #[test]
-fn a_run_that_reaches_a_two_command_body_s_end_sends_and_rings_the_second_segment_ahead_of_the_first_segment_s_lends()
+fn a_run_that_reaches_a_two_command_body_s_end_lends_every_piece_and_then_sends_the_second_segment_first()
  {
     let (storage, buffers) = sixteen_chunk_storage();
     let (mut dev, mut fill, payload, packets, mut pieces) =
@@ -4562,14 +4562,14 @@ fn a_run_that_reaches_a_two_command_body_s_end_sends_and_rings_the_second_segmen
     let first_behind = seen.borrow().iter().find(|seen| seen.0 == 1).copied();
     assert_eq!(
         first_behind,
-        Some((1, 16)),
-        "the first read of the drive's loss behind one accepted write finds the second segment's sixteen pieces lent and no piece of the first segment's fifteen"
+        Some((1, 31)),
+        "the first read of the drive's loss behind one accepted write finds every piece lent"
     );
     let rung: Vec<usize> = dev.control.rung()[rings..]
         .iter()
         .map(|writes| writes - before)
         .collect();
-    assert_eq!(rung, [1, 2], "a ring behind each of the two commands");
+    assert_eq!(rung, [2], "one ring behind the two commands");
     settle(&mut dev.volume, &dev.control);
     assert_eq!(
         write_lens_behind(&dev.control, mark),
@@ -4740,7 +4740,7 @@ fn an_offer_of_unstated_length_that_ends_inside_the_second_segment_lends_its_pie
 }
 
 #[test]
-fn a_revocation_or_a_cutoff_while_a_body_s_last_run_is_pulled_sends_no_command_and_refuses_the_run_s_first_piece()
+fn a_revocation_or_a_cutoff_while_a_body_s_last_run_is_pulled_sends_no_command_and_refuses_the_piece_in_hand()
  {
     for stop in [ReceiveError::Revoked, ReceiveError::Closed] {
         let (storage, buffers) = sixteen_chunk_storage();
@@ -4765,8 +4765,8 @@ fn a_revocation_or_a_cutoff_while_a_body_s_last_run_is_pulled_sends_no_command_a
                 offered.map_err(|(taken, _, refusal)| (taken, refusal)),
                 super::volume_fixture::writes(&dev.control) - before
             ),
-            (Err((0, stop)), 0),
-            "no piece of the run is taken and no command of the fill leaves"
+            (Err((20, stop)), 0),
+            "the pieces ahead are taken and no command of the fill leaves"
         );
         drop(offer);
         fill.abort();
@@ -4882,7 +4882,7 @@ fn a_piece_of_another_arena_at_the_first_a_middle_or_the_last_place_of_a_run_is_
 }
 
 #[test]
-fn a_second_segment_the_drive_refuses_once_leaves_with_the_header_s_flush_at_its_own_place() {
+fn a_second_segment_the_drive_refuses_once_leaves_ahead_of_the_header_at_the_next_receive() {
     let (storage, buffers) = sixteen_chunk_storage();
     let (mut dev, mut fill, payload, packets, mut pieces) =
         sixteen_begun(&storage, &buffers, 39, SIXTEEN.0);
@@ -4896,8 +4896,9 @@ fn a_second_segment_the_drive_refuses_once_leaves_with_the_header_s_flush_at_its
             offered.map_err(|(taken, _, refusal)| (taken, refusal)),
             fill.submit_refused()
         ),
-        (Ok(31), false)
+        (Ok(31), true)
     );
+    assert_eq!(fill.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
     let rung: Vec<usize> = dev.control.rung()[rings..]
         .iter()
         .map(|writes| writes - before)
@@ -4947,7 +4948,7 @@ fn a_second_segment_sent_first_behind_a_counted_piece_and_a_copied_chunk_is_coun
         .iter()
         .map(|writes| writes - before)
         .collect();
-    assert_eq!(rung, [1, 2], "premise: the second segment left first");
+    assert_eq!(rung, [2], "premise: both commands left");
     for range in &fragments[2..] {
         let checksum = crc.checksum(&payload[range.clone()]);
         assert!(fill.verified(range.start as u64, checksum));
