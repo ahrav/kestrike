@@ -58,7 +58,7 @@ impl Drop for Set {
 #[test]
 fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_20_milliseconds_keeps_a_slot_free()
 {
-    let _alone = super::alone_at_a_gigabyte();
+    let _memory = super::holding_mib(1_380);
     const RATE: u64 = 100_000;
     const SPAN_US: u64 = 2_000_000;
     let config = rated(256_000, 4_194_304_000);

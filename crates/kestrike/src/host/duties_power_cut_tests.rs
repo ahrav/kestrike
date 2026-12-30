@@ -919,10 +919,10 @@ fn tenure_or_cut(
                                         target = None;
                                     }
                                     Some(Err(
-                                        refusal @ (FillPublishError::History | FillPublishError::Superseded),
+                                        refusal @ (FillPublishError::History(_) | FillPublishError::Superseded),
                                     )) => {
                                         last.replace(format!("fill of {n}: {refusal:?}"));
-                                        if refusal == FillPublishError::History {
+                                        if matches!(refusal, FillPublishError::History(_)) {
                                             histories.set(histories.get() + 1);
                                         }
                                         target = None;

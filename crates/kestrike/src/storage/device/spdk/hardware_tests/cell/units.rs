@@ -1026,7 +1026,8 @@ pub(crate) fn ended_by(
 
 /// `quiesced` sends a stop request to each listed unit that [`Units::launched_over`] accepts for `state`, the
 /// device and inode of the state directory whose lifecycle lock the caller holds. It polls until the listing holds
-/// none of those units. `quiesced` records the unit name and reason when [`Units::launched_over`] returns `Err`.
+/// none of those units, and between two listings it sleeps for the smaller of `POLL` and the time left to
+/// `limit_us`. `quiesced` records the unit name and reason when [`Units::launched_over`] returns `Err`.
 /// It asks each unit once, and sends no unit a signal of its own.
 ///
 /// After each listing, `quiesced` keeps a recorded unit and its reason if a row of that listing names the unit or
@@ -1092,7 +1093,7 @@ pub(crate) fn quiesced_by(
         asked.retain(shown);
         let kept = |live: &Live| live.named && left.iter().any(|(unit, _)| *unit == live.unit);
         let live: Vec<Live> = listed.into_iter().filter(|live| !kept(live)).collect();
-        if !clock().is_some_and(|now| now < limit_us) {
+        let Some(now) = clock().filter(|&now| now < limit_us) else {
             let late = match live.is_empty() {
                 true => "the cycle's units were listed at or past the limit",
                 false => "a unit of the cycle stayed active past the limit",
@@ -1109,7 +1110,7 @@ pub(crate) fn quiesced_by(
                 unread: unread.map(|live| unnamed(&live.unit)),
                 aside: named(&left),
             });
-        }
+        };
         if live.is_empty() {
             return match left.is_empty() {
                 true => Ok(ended_now),
@@ -1167,7 +1168,7 @@ pub(crate) fn quiesced_by(
                 aside: named(&left),
             });
         }
-        pause(POLL);
+        pause(POLL.min(Duration::from_micros(limit_us - now)));
     }
 }
 

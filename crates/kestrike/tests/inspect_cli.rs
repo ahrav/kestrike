@@ -2707,11 +2707,15 @@ fn bind_record_reads_a_directory_with_no_record_and_refuses_an_argument_outside_
         String::from_utf8(ran.stdout).unwrap(),
         format!("record: none: {dir:?} holds no mappings record\n")
     );
-    let usage = "give bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]";
+    let usage = "give bind-record --state-dir <dir> --address <pci> with --volume <id> [--eni <id>], or with --eni <id> alone";
     for (words, said) in [
         (
             &["--state-dir", "/run/kestrike", "--volume", volume][..],
-            "--state-dir, --volume and --address are required",
+            "--state-dir and --address are required",
+        ),
+        (
+            &["--state-dir", "/run/kestrike", "--address", "0000:00:1f.0"],
+            "--volume or --eni is required",
         ),
         (
             &[

@@ -4616,6 +4616,90 @@ fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_
     );
 }
 
+#[test]
+fn each_committed_workload_file_of_a_plain_measure_sizes_and_attaches_the_gated_owner_of_its_kind_and_the_composed_file_ends_at_its_parse()
+ {
+    use super::super::cell::inputs::Reader;
+    use super::owner_reach_tests::{bound, checking, facts_of};
+    use crate::bind::DeviceKind;
+    use crate::storage::PoolKind;
+    let targets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../verification/measurement/targets");
+    let composed = "KESTRIKE_CELL_WORKLOAD: composition: the key is unknown";
+    let rows = [
+        ("workload-nvme.json", Some(DeviceKind::Nvme), None),
+        ("workload-ebs.json", None, None),
+        ("workload-hdd.json", Some(DeviceKind::Hdd), None),
+        ("workload-ebs-full.json", None, Some(composed)),
+    ];
+    let least = crate::net::owner_tests::OWNER.put.puts;
+    for (file, kind, refused) in rows {
+        let committed = std::fs::read(targets.join(file)).unwrap();
+        let stated: serde_json::Value = serde_json::from_slice(&committed).unwrap();
+        let word = kind.map_or_else(|| "ebs".to_owned(), |kind| kind.to_string());
+        assert_eq!(stated["kind"], word.as_str(), "{file}: the file's kind");
+        let width = u32::try_from(stated["rates"]["concurrency"].as_u64().unwrap()).unwrap();
+        let bytes = stated["sizes"]["volume_gib"].as_u64().unwrap() << 30;
+        let mut cycle = custody::Cycle::new();
+        std::fs::write(cycle.root.join("workload.json"), &committed).unwrap();
+        let given = [("BYTES", bytes.to_string()), ("KEYS", "32".to_owned())];
+        cycle
+            .vars
+            .extend(given.map(|(name, value)| (Reader::name(name), value)));
+        let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+        let digest = super::super::cell::tools::sha256_of(&committed);
+        let crash = super::instants::Given::default();
+        let _supplied = kind.map(crate::storage::device::assume_supplies);
+        assert_eq!(sizing::selected(), kind, "{file}: the thread's kind");
+        let carried = super::commands::carried(&exercise, &digest, &crash, None);
+        if let Some(refused) = refused {
+            assert!(stated["composition"].is_object(), "{file}");
+            assert_eq!(carried, Err(refused.to_owned()), "{file}");
+            continue;
+        }
+        assert_eq!(stated.get("composition"), None, "{file}");
+        let (pattern, puts) = carried.unwrap_or_else(|why| panic!("{file}: {why}"));
+        let planned = kind.and_then(|_| super::super::cell::binding::puts(&word, None).unwrap());
+        assert_eq!(kind.is_some(), planned.is_some(), "{file}: the plan's PUTs");
+        let held = planned.map_or(width.max(least), |planned| width.clamp(least, planned));
+        assert_eq!(puts, held, "{file}: the PUTs in flight");
+        let (_, shape) = exercise.shaped(&committed, None).unwrap();
+        let kinded = sizing::kinded(shape).unwrap();
+        assert_eq!(kinded.record.is_some(), kind.is_some(), "{file}");
+        let (handed, _) = super::commands::handed(&kinded, (pattern, puts));
+        let placed = kinded.arena(TestPlatform::heap(4096));
+        let buffers = placed.config().pool(PoolKind::ReceiveWrite).count;
+        assert!(
+            sizing::put_cap(&handed) < buffers,
+            "{file}: {puts} PUTs and one more on {buffers} receive-write buffers"
+        );
+        let mut rig = Sim::shaped(&placed, &kinded);
+        let run = Run {
+            shape: kinded.clone(),
+            width: Some(puts),
+            pattern,
+            keys: exercise.keys,
+            ..Run::of(1)
+        };
+        let tenured = match kind {
+            Some(kind) => {
+                let mapped = super::owner_tests::entry(kind);
+                rig.facts = Some(match kind {
+                    DeviceKind::Nvme => |capacity| facts_of(DeviceKind::Nvme, capacity, 131_072),
+                    _ => |capacity| facts_of(DeviceKind::Hdd, capacity, 262_144),
+                });
+                tenured_by(&mut rig, &mut checking(&mapped), &bound(&mapped), run)
+            }
+            None => tenured_by(&mut rig, &mut Doubled::new(), &owner_setup(), run),
+        };
+        assert_eq!(
+            (tenured.open, tenured.code.as_str(), &tenured.ended),
+            (Opened::Cold, "opened fresh", &None),
+            "{file}: {tenured:?}"
+        );
+    }
+}
+
 /// The command's handoff runs its tenure at the width [`super::commands::carried`] returned, where a handoff of
 /// the exercise shape's concurrency would run it at the least PUT cap. A workload file whose
 /// `rates.concurrency` reads 15 goes through `carried` into [`super::commands::handed`], by which the command's
@@ -4812,7 +4896,7 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
     let line = |value: serde_json::Value| format!("{value}\n");
     let record = |owner: &str, named: serde_json::Value| {
         line(serde_json::json!({
-            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
+            "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
             "why": "w", "checkpoint_named": named, "seeded": [], "played": ["attachment-listing"],
             "seed": SEED, "keys": KEYS, "queue": null,
             "first_publish": {"cause": "time-ceiling", "turn_us": 1},
