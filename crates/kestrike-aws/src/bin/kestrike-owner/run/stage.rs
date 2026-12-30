@@ -27,9 +27,8 @@
 use std::cell::Cell;
 use std::time::Duration;
 
-use kestrike::bind::{Host, Mappings, Metadata, OwnerLock};
+use kestrike::bind::{Host, Mappings, OwnerLock};
 use kestrike::failover::admission::AdmissionError;
-use kestrike::failover::records::Reach;
 use kestrike::host::lab::{LabHanded, LabPending, LabStopped, lab_withheld_attach};
 use kestrike::native::{ArenaRegistration, CallerStage, DeviceStopped, Unregistered, marked_eni};
 use kestrike::storage::device::BoundClaim;
@@ -86,13 +85,12 @@ impl<'l> Stage<'l> {
 
     pub(crate) fn admit(
         &self,
-        metadata: &dyn Metadata,
-        reach: Reach,
+        by: impl FnOnce(&LabPending<'l>) -> Result<FreshAdmission, SpdkAttachError>,
     ) -> Result<FreshAdmission, SpdkAttachError> {
         let Some(pending) = self.pending.take() else {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         };
-        let admitted = pending.admit(metadata, reach);
+        let admitted = by(&pending);
         self.pending.set(Some(pending));
         admitted
     }

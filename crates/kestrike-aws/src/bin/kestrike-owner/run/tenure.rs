@@ -412,7 +412,8 @@ where
                     })
                 }
             });
-            let admit = Box::new(move |reach| stage.admit(metadata, reach));
+            let admit =
+                Box::new(move |reach| stage.admit(|pending| pending.admit(metadata, reach)));
             let single = Some(Single { mapped, admit });
             tenure(
                 parts,
