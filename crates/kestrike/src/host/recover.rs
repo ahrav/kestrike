@@ -715,6 +715,9 @@ where
     C: Connect<D>,
 {
     let arena = fencer.arena();
+    if let Some(waited_us) = fencer.waited_us() {
+        recovery.connected(waited_us);
+    }
     match acquired {
         Ok(Taken {
             authority,

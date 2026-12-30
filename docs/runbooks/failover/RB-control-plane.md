@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 104 |
+| Revision | 105 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -305,7 +305,7 @@
     label, inside a run and with no start ahead of them. An evaluator that holds both
     readers raises the same two rows from the earlier reader's catalog behind every change of the schema, a return among
     them, while the reader of the running schema accepts each status: the ticket alone tells no missing reader from a
-    kept earlier one. The record of the status reader entry that covers the running file
+    kept earlier one. From schema 13 on a label joins a table of the status under a new schema alone. The record of the status reader entry that covers the running file
     ([RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares))
     states whether the reader of the schema this run seals was shown ahead of the install: name that record, or that
     none covers the file, in the escalation. Record the line, the start's

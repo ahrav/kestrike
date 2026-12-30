@@ -12,7 +12,7 @@ use crate::net::composed_tests::{Composed, PAIR, PEER, SECOND, composed_among};
 use crate::net::composed_uncertain_reply_tests::{
     Offers, arm, open, recovered, second_hello, sent_to, set_aside, watch_offers,
 };
-use crate::net::owner_tests::{PRINCIPALS, entries, key};
+use crate::net::owner_tests::{PRINCIPALS, Whole, entries, key};
 use crate::net::owner_view::tenure_of;
 use crate::net::put_tests::{Scene, scene};
 use crate::storage::gate_fixture::Latching;
@@ -243,7 +243,7 @@ fn round(scene: &mut Scene<'_, '_>, latch: Latch) -> Result<Outcome, String> {
         report: &mut owner.report,
         denied: None,
     };
-    let consumed = sender.send(&mut frames.into_iter());
+    let consumed = sender.send(&mut Whole(frames.into_iter()));
     let kinds = kinds_toward(scene, 0);
     let refusals: Vec<_> = (kinds.iter().copied())
         .filter(|kind| *kind != Kind::Parked)
@@ -597,7 +597,7 @@ fn scripted(
         report: &mut owner.report,
         denied: None,
     };
-    let consumed = sender.send(&mut frames.into_iter());
+    let consumed = sender.send(&mut Whole(frames.into_iter()));
     Ok(Sent {
         consumed,
         offered: transport.offered,
@@ -1678,7 +1678,7 @@ fn sent_within(within: usize, script: &[Step]) -> Result<Windowed, String> {
                 report: &mut owner.report,
                 denied: None,
             };
-            let consumed = sender.send(&mut frames.into_iter());
+            let consumed = sender.send(&mut Whole(frames.into_iter()));
             let offered = transport.offered.iter().map(Vec::len).collect();
             let taken = transport.taken.len();
             Ok((
@@ -1859,7 +1859,7 @@ fn settled(trial: Trial<'_>) -> Result<Settled, String> {
                 denied: None,
             };
             let pull = trial.moves_at_pull;
-            let consumed = sender.send(&mut frames.into_iter().inspect(|_| moved.set(pull)));
+            let consumed = sender.send(&mut Whole(frames.into_iter().inspect(|_| moved.set(pull))));
             let offered = (transport.offered.iter().zip(&transport.sequences))
                 .map(|(call, sequences)| {
                     (call.iter().zip(sequences))

@@ -1642,6 +1642,27 @@ fn a_foreign_head_returns_its_chain_and_an_overlong_frame_is_refused() {
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
 }
 
+#[test]
+fn a_buffer_returned_twice_in_one_burst_is_leased_once() {
+    let mut f = fixture();
+    let (frame, meta) = mock::inbound(&LOCAL, &PEER, b"once");
+    let head = arrive(&f, &frame, meta, std::ptr::null_mut());
+    f.burst.port_mut().arriving = vec![head, head];
+    let mut leases: [Option<PacketLease<'_>>; 2] = std::array::from_fn(|_| None);
+    let mut meta_out = [Received::default(); 2];
+    assert_eq!(
+        f.burst.receive(f.receive, &mut leases, &mut meta_out),
+        Ok(1)
+    );
+    assert_eq!(f.burst.report().dropped[Refused::Foreign as usize], 1);
+    let [Some(lease), None] = &leases else {
+        panic!("one buffer gives one lease");
+    };
+    assert_eq!(lease.bytes(), b"once");
+    drop(leases);
+    assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);
+}
+
 /// A frame refused on its bytes leaves the caller's slots past the count as they were: after a
 /// receive fills two slots, a frame from an unknown source port then a valid frame replace only
 /// the first slot, the second keeps its lease, and a lone byte-level refusal changes no slot.
@@ -2944,7 +2965,7 @@ fn a_composed_endpoint_charges_each_allocation_once() {
     let payload = mock::payload_pool(arena, 8);
     let receive = mock::arena_pool(arena, PoolKind::PacketReceive, Role::Receive);
     let pools = [header.state, payload.state, receive.state];
-    let valid = config.validate::<u64>(arena.config()).unwrap();
+    let valid = config.validate::<u64>(arena.config(), 0).unwrap();
     let mut budget = EngineBudget::unlimited();
     use crate::instrument::charged;
     let (memory, _, endpoint) = charged(&mut budget, |b| valid.initialize(arena, b).unwrap());

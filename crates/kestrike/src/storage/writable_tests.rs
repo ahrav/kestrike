@@ -3760,49 +3760,54 @@ fn a_packet_that_another_fill_s_command_reads_takes_no_header_into_its_pad() {
 
 #[test]
 fn an_ended_fill_s_references_return_at_the_volume_s_next_poll_and_the_drive_s_at_the_terminal() {
-    let storage = wide(2, 8);
-    let buffers = arena_with(8, 4);
-    let mut dev = Device::new(&storage, &buffers);
-    dev.volume.lend_ahead(true);
-    let len = 2 * BUFFER as usize + 6000;
-    let payload = bytes(len, 94);
-    let crc = Crc32c::detect();
-    let mut fill = reserve(&storage, &key(1), 0, len).unwrap();
-    let first = fill.lends(&dev.volume).unwrap();
-    let before = super::volume_fixture::writes(&dev.control);
-    let mut lent = Vec::new();
-    for range in cut(len, first).into_iter().take(4) {
-        let fragment = &payload[range];
-        let placed = (IO_UNIT, crc.checksum(fragment));
-        lent.push(lend_one(&mut dev, &buffers, &mut fill, fragment, placed));
+    for dropped in [false, true] {
+        let storage = wide(2, 8);
+        let buffers = arena_with(8, 4);
+        let mut dev = Device::new(&storage, &buffers);
+        dev.volume.lend_ahead(true);
+        let len = 2 * BUFFER as usize + 6000;
+        let payload = bytes(len, 94);
+        let crc = Crc32c::detect();
+        let mut fill = reserve(&storage, &key(1), 0, len).unwrap();
+        let first = fill.lends(&dev.volume).unwrap();
+        let before = super::volume_fixture::writes(&dev.control);
+        let mut lent = Vec::new();
+        for range in cut(len, first).into_iter().take(4) {
+            let fragment = &payload[range];
+            let placed = (IO_UNIT, crc.checksum(fragment));
+            lent.push(lend_one(&mut dev, &buffers, &mut fill, fragment, placed));
+        }
+        let held = |lent: &[super::device::Buffer<'_>]| -> Vec<bool> {
+            lent.iter().map(|buffer| buffer.device_held()).collect()
+        };
+        assert_eq!(
+            (
+                super::volume_fixture::writes(&dev.control) - before,
+                held(&lent)
+            ),
+            (1, vec![false, true, true, true]),
+            "premise, dropped {dropped}: the second segment's two chunks are at the drive, chunk 1 waits with the header's segment, and chunk 0 was copied"
+        );
+        match dropped {
+            true => drop(fill),
+            false => fill.abort(),
+        }
+        let mut out = Vec::with_capacity(16);
+        let _ = dev.volume.poll_storage(0, &mut out);
+        assert_eq!(
+            held(&lent),
+            [false, false, true, true],
+            "dropped {dropped}: the volume's poll returns the reference the ended fill left with it, and the drive keeps its two"
+        );
+        settle(&mut dev.volume, &dev.control);
+        assert_eq!(
+            held(&lent),
+            [false; 4],
+            "dropped {dropped}: the write's terminal returns the drive's references"
+        );
+        drop(lent);
+        service(&storage);
     }
-    let held = |lent: &[super::device::Buffer<'_>]| -> Vec<bool> {
-        lent.iter().map(|buffer| buffer.device_held()).collect()
-    };
-    assert_eq!(
-        (
-            super::volume_fixture::writes(&dev.control) - before,
-            held(&lent)
-        ),
-        (1, vec![false, true, true, true]),
-        "premise: the second segment's two chunks are at the drive, chunk 1 waits with the header's segment, and chunk 0 was copied"
-    );
-    fill.abort();
-    let mut out = Vec::with_capacity(16);
-    let _ = dev.volume.poll_storage(0, &mut out);
-    assert_eq!(
-        held(&lent),
-        [false, false, true, true],
-        "the volume's poll returns the reference the ended fill left with it, and the drive keeps its two"
-    );
-    settle(&mut dev.volume, &dev.control);
-    assert_eq!(
-        held(&lent),
-        [false; 4],
-        "the write's terminal returns the drive's references"
-    );
-    drop(lent);
-    service(&storage);
 }
 
 #[test]
@@ -3903,21 +3908,21 @@ fn a_lent_fill_s_header_that_waited_for_a_command_goes_as_its_list_at_the_next_e
     assert!(offered.is_ok(), "the fill takes the last fragment");
     assert_eq!(
         (sent(&dev), fill.submit_refused(), one.operations_used()),
-        ((2, 1), true, 1),
-        "the call's one command is the third segment's, and the header's segment stays staged for want of a second"
+        ((1, 1), true, 0),
+        "a call that pays for one command sends neither the third segment's nor the header's"
     );
     assert!(fill.verified(fragments[4].start as u64, crc.checksum(last)));
     let mut none = WorkBudget::with_io(0, 0, usize::MAX);
     let refused = fill.receive(&mut dev.volume, &[], &mut none);
     assert!(
-        matches!(refused, Err(ReceiveError::Budget(_))) && sent(&dev) == (2, 1),
+        matches!(refused, Err(ReceiveError::Budget(_))) && sent(&dev) == (1, 1),
         "an offer with no command to spend leaves the header's segment staged: {refused:?}"
     );
-    let mut one = WorkBudget::with_io(0, 1, usize::MAX);
-    assert_eq!(fill.receive(&mut dev.volume, &[], &mut one), Ok(0));
+    let mut two = WorkBudget::with_io(0, 2, usize::MAX);
+    assert_eq!(fill.receive(&mut dev.volume, &[], &mut two), Ok(0));
     assert_eq!(
-        (sent(&dev), fill.submit_refused(), one.operations_used()),
-        ((3, 2), false, 1),
+        (sent(&dev), fill.submit_refused(), two.operations_used()),
+        ((3, 2), false, 2),
         "the empty offer sends the header's command as the list it was refused as"
     );
     settle(&mut dev.volume, &dev.control);
@@ -4492,6 +4497,39 @@ fn sixteen_stored<'s, 'a>(
 }
 
 #[test]
+fn an_offered_body_of_two_commands_sends_none_into_one_place_and_both_behind_the_next_end() {
+    let (storage, buffers) = sixteen_chunk_storage();
+    let (mut dev, mut fill, payload, packets, mut pieces) =
+        sixteen_begun(&storage, &buffers, 36, SIXTEEN.0);
+    let mut small = reserve(&storage, &key(2), 0, SMALL).unwrap();
+    let taken = small.receive(&mut dev.volume, &bytes(SMALL, 9), &mut ample_io());
+    assert_eq!(taken, Ok(SMALL));
+    dev.volume.bound_open_writes(2);
+    assert_eq!(dev.volume.write_room(), 1, "premise: one place is free");
+    let mark = dev.control.logged();
+    let offered = fill.lend_offer(&mut dev.volume, &mut pieces, &mut ample_io());
+    assert_eq!(
+        offered.map_err(|(taken, _, refusal)| (taken, refusal)),
+        Ok(31)
+    );
+    assert_eq!(
+        (fill.submit_refused(), write_lens_behind(&dev.control, mark)),
+        (true, vec![])
+    );
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(fill.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
+    assert_eq!(
+        write_lens_behind(&dev.control, mark),
+        sixteen_commands(SIXTEEN.0),
+        "the header segment's command is the last"
+    );
+    small.abort();
+    settle(&mut dev.volume, &dev.control);
+    sixteen_stored(&storage, dev, fill, &payload);
+    drop(packets);
+}
+
+#[test]
 fn a_run_that_reaches_a_two_command_body_s_end_sends_and_rings_the_second_segment_ahead_of_the_first_segment_s_lends()
  {
     let (storage, buffers) = sixteen_chunk_storage();
@@ -4561,11 +4599,11 @@ fn a_second_segment_refused_its_submit_stays_staged_behind_the_first_segment_s_l
     );
     assert_eq!(
         write_lens_behind(&dev.control, mark),
-        sixteen_commands(SIXTEEN.0)[..1],
-        "the retry's one command is the second segment's and the header's segment stays staged"
+        Vec::<u32>::new(),
+        "a retry that pays for one command sends neither segment's"
     );
-    let mut one = WorkBudget::with_io(0, 1, usize::MAX);
-    assert_eq!(fill.receive(&mut dev.volume, &[], &mut one), Ok(0));
+    let mut two = WorkBudget::with_io(0, 2, usize::MAX);
+    assert_eq!(fill.receive(&mut dev.volume, &[], &mut two), Ok(0));
     settle(&mut dev.volume, &dev.control);
     assert_eq!(
         write_lens_behind(&dev.control, mark),
@@ -6400,18 +6438,18 @@ fn every_segment_submit_debits_one_command_and_its_bytes() {
             Err(ReceiveError::Budget(BudgetShort {
                 dimension: BudgetDimension::Operations
             })),
-            "the header waits for a second command"
+            "both segments wait for a second command"
         );
-        let progress = fill.progress(&dev.volume);
-        assert!(progress.submitted_units > 0 && progress.submitted_units < progress.len_units);
-        assert_eq!(one.operations_used(), 1);
-        assert_eq!(
-            one.bytes_used(),
-            progress.submitted_units as usize * IO_UNIT
-        );
-        assert_eq!(fill.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
+        assert_eq!(fill.progress(&dev.volume).submitted_units, 0);
+        assert_eq!((one.operations_used(), one.bytes_used()), (0, 0));
+        let mut two = WorkBudget::with_io(0, 2, usize::MAX);
+        assert_eq!(fill.receive(&mut dev.volume, &[], &mut two), Ok(0));
         let progress = fill.progress(&dev.volume);
         assert_eq!(progress.submitted_units, progress.len_units);
+        assert_eq!(
+            (two.operations_used(), two.bytes_used()),
+            (2, progress.len_units as usize * IO_UNIT)
+        );
         let spans = landed(
             &storage,
             &dev.control,

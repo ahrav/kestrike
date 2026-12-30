@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation-a-written-fill-waits-for-the-journal-to-open",
+  "kind": "contract-change",
+  "changed": "The invariant of a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation states anew what a fill meets at its publication under a required log that never opened, and when the wait of a written fill ends. The publication refused such a fill Contended behind its payload write. The fill keeps its place with its body written, publishes once the log opens, and ends Contended 3 ms ahead of the PUT's deadline where the log did not. A GET that joined the fill reads the same outcome. The wait of a fill for the room of an open log ended ObjectPressure at the PUT's deadline. It ends with the same status 3 ms ahead of that deadline. The other states of the record stand.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation",
+    "reason": "A tenure that starts with no checkpoint requires its journal at the first unit write of its first checkpoint pass and opens it behind that pass. In the plan harness over a simulated EBS volume 184 of 224 small PUTs in flight at that write were refused behind their bytes, once a tenure, and none is refused under the wait. A wait that ends at the deadline itself sends its refusal as the client gives up, so the client reads the outcome as unknown."
+  }
+}

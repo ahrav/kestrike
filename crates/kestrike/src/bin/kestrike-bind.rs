@@ -1496,7 +1496,11 @@ fn contended(held: &io::Error) -> bool {
 const GIVE: &str = "give that one as --state-dir";
 
 fn marked_slip(refusal: &BootMarkRefusal, arguments: &Arguments) -> Option<Slip> {
-    let dir = escaped_path(&arguments.state_dir);
+    let (dir, refusal) = match refusal {
+        BootMarkRefusal::Above(root, refusal) => (root, &**refusal),
+        refusal => (&arguments.state_dir, refusal),
+    };
+    let dir = escaped_path(dir);
     let judged = match refusal {
         BootMarkRefusal::Aside(_, judged) => judged,
         judged => judged,
@@ -1564,7 +1568,7 @@ fn root_slip(state_dir: &Path, rule: RootRule) -> Option<Slip> {
             ),
             format!(
                 "give a --state-dir outside {dir}; an owner of a drive bound there takes {dir}/owner.0 \
-                 to {dir}/owner.3"
+                 to {dir}/owner.7"
             ),
         ),
     }
@@ -2671,7 +2675,7 @@ fn paired<P>(place: Option<P>, file: Option<&Path>) -> Result<Option<(P, &Path)>
                 .to_owned(),
         ),
         (None, Some(_)) => Err(
-            "--owner-file goes with a --state-dir owner.<k>, <k> from 0 to 3, directly below the state \
+            "--owner-file goes with a --state-dir owner.<k>, <k> from 0 to 7, directly below the state \
              directory of a bound drive"
                 .to_owned(),
         ),
@@ -7427,6 +7431,36 @@ mod tests {
                 &remedy,
             );
         }
+        let above = |refusal| {
+            let above = BootMarkRefusal::Above("/run/drive".into(), Box::new(refusal));
+            bind_lines(&BindError::Marked(above), &bind_request(&[]), None)
+        };
+        for (lines, entry, place) in [
+            (
+                above(BootMarkRefusal::Current),
+                "cell-unstopped holds this boot's id",
+                "the owner of the state directory \"/run/drive\" ended in this boot",
+            ),
+            (
+                above(aside()),
+                "cell-unstopped.7.aside holds this boot's id",
+                "the owner of the state directory \"/run/drive\" ended in this boot",
+            ),
+            (
+                above(BootMarkRefusal::Malformed),
+                "cell-unstopped holds no boot's id",
+                "an entry of the state directory \"/run/drive\" at the name of the mark",
+            ),
+        ] {
+            assert!(
+                lines[0].starts_with(&format!("kestrike-bind: Marked: {entry}")),
+                "{lines:#?}"
+            );
+            assert!(
+                lines[1].contains(place),
+                "the directory in which the mark stands: {lines:#?}"
+            );
+        }
         let malformed = BindError::Marked(BootMarkRefusal::Malformed);
         let lines = bind_lines(&malformed, &release_request(&[]), None);
         let first = "kestrike-bind: Marked: cell-unstopped holds no boot's id; reboot the host before \
@@ -7520,7 +7554,7 @@ mod tests {
             &["the state directory lies inside /run/kb", kept],
             &[
                 "give a --state-dir outside /run/kb",
-                "/run/kb/owner.0 to /run/kb/owner.3",
+                "/run/kb/owner.0 to /run/kb/owner.7",
             ],
         );
         let sibling = BindError::OtherOwner {
