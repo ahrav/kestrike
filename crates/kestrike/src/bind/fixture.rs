@@ -1176,7 +1176,7 @@ impl Fixture {
 /// The fixture host whose tree lies under `root`, as [`Fixture::new`] lays
 /// it out.
 #[cfg(test)]
-pub(super) fn host_at(root: &Path) -> Host {
+pub(crate) fn host_at(root: &Path) -> Host {
     Host {
         root: root.to_owned(),
         sys: root.join("sys"),

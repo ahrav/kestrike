@@ -214,7 +214,7 @@ fn first_start(exits: Exits) -> Volume {
             assert_eq!(exits, Exits::Writing(Written::Outstanding));
             drop(stop(table, &control));
         }
-        Release::Unconnected => panic!("the first start connected"),
+        Release::Unconnected | Release::Refused => panic!("the first start connected"),
     }
     assert_eq!(
         (
@@ -708,6 +708,7 @@ fn later_start_on(
                 |_, _, _, _| Ok(()),
                 |client| Ok(Lane::inline(client.take().expect("the client"), &storage)),
                 |_| {},
+                |_| false,
             ),
             |_, _, _| Some(Exit::Fault("the later start served".to_owned())),
             |held| match held {

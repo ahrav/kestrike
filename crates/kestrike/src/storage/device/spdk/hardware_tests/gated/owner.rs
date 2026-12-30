@@ -112,7 +112,7 @@ use crate::storage::{
     SpdkAttachError, Storage,
 };
 
-const START_FORM: u64 = 1;
+const START_FORM: u64 = 2;
 pub(crate) const WHY: &str = "the fixture owner is the measured command's executor and the only form the start \
                               commit can build; the gated owner runs the cache's own sequences for the other exercises";
 const PLAYED: [&str; 1] = ["attachment-listing"];
@@ -2118,6 +2118,7 @@ where
                     walk_slots: crate::failover::records::UNIT_ENTRIES as u32,
                     defer_blocks: 0,
                     stated_blocks: 0,
+                    spread_unit_ns: 0,
                 },
             )),
             roll: None,
@@ -2262,10 +2263,13 @@ where
             // A custody whose release unwound was dropped in the frame that unwound, the driver with it: no
             // stop of it is proven, whatever the transport that is left.
             Held::Unwound(_) => Err(Cut::unproven("release unwound")),
-            // An end that parks with no disk hands over its transport alone. The gated transport is the
-            // in-memory link, which holds no device. This stop answers where the connect left a driver's start
-            // with its stop unproven or unfinished: that verdict stands for this stop too.
-            Held::Transport(_) => match barred.borrow().as_ref().map(|barred| &barred.stopped) {
+            // An end whose connect never ran and that parks hands over its transport alone. The gated transport
+            // is the in-memory link, which holds no device, and no connect kept one.
+            Held::Transport(_) => Ok(()),
+            // The custody says that the connect ran and refused. What the gated connect kept is a driver's
+            // start that it refused, whose stop the rig ran and the connect recorded: this stop answers with
+            // that verdict, so a start whose stop stayed unproven or unfinished is followed by no park.
+            Held::Refused(_) => match barred.borrow().as_ref().map(|barred| &barred.stopped) {
                 Some(Stopped::Unproven(what)) => Err(Cut::unproven(what.clone())),
                 Some(Stopped::Unfinished(what)) => Err(Cut::new(what.clone())),
                 _ => Ok(()),
@@ -2380,7 +2384,9 @@ where
             started
         };
         let gates = (&gate, StandbyGate::qualified());
-        let starts = (vet, lane, opened);
+        // The gated owner runs under no supervisor that keeps a restart's request to retire: its intake refuses,
+        // and the request comes back in the incarnation's end.
+        let starts = (vet, lane, opened, |_: incarnation::Retiring| false);
         let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
         let open_writes = super::cut::armed_here().map(|armed| armed.open_writes);
         let incarnated = incarnate(
@@ -2518,6 +2524,7 @@ where
         stopped: released,
         client,
         refusal: class,
+        unreceived: _,
     } = incarnated;
     let waited = matches!(
         (&exit, &outcome),
