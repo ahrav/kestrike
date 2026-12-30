@@ -2182,10 +2182,10 @@ fn a_file_far_over_the_limit_is_refused_from_its_first_bytes() {
     );
 }
 
-/// Each size control runs alone in a child whose soft file size limit of 16 MiB is below the file it
-/// makes, and fails by name with the limit and the file's length. The first control holds the check
-/// of [`Tree::write`], the second its own ahead of `set_len`: with either check gone, or that of
-/// [`Tree::write`] one byte short, the control's child ends by `SIGXFSZ`.
+/// The document control and the sparse control each run alone in a child whose soft file size limit of
+/// 16 MiB is below the file it makes, and fail by name with the limit and the file's length. The first
+/// control holds the check of [`Tree::write`], the second its own ahead of `set_len`: with either check
+/// gone, or that of [`Tree::write`] one byte short, the control's child ends by `SIGXFSZ`.
 #[test]
 fn a_file_size_limit_below_a_size_control_s_file_fails_the_control_by_name() {
     for (name, needed) in [
