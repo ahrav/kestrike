@@ -96,11 +96,11 @@ use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::identity::Key;
 use kestrike::failover::poll::Holder;
 use kestrike::failover::reconcile::StandbyGate;
-use kestrike::failover::records::VolumeId;
+use kestrike::failover::records::{Layout, VolumeId};
 use kestrike::failover::report::Ended as Label;
 use kestrike::host::config::{ClockSource, Config};
 use kestrike::host::keys::PrincipalKeys;
-use kestrike::host::lab::{LabStop, lab_client, lab_provision};
+use kestrike::host::lab::{LabRangesStore, LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::several::{self, Road, Unplanned};
@@ -270,6 +270,16 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
             resume_unwind(unwound)
         }
     }
+}
+
+pub(crate) fn first_records(
+    lock: &OwnerLock,
+    mappings: &Mappings,
+    (volume, layout): (&VolumeId, Layout),
+    call_us: u64,
+) -> Result<(), String> {
+    let store = LabRangesStore::open(lock, 1)?.paced(call_us);
+    store.first_records(&[(volume.as_str(), layout)], mappings)
 }
 
 /// Whether an assignment of `content` lets this build bring its volume up (ORDER). A bring-up formats a
@@ -1045,6 +1055,10 @@ impl Start<'_> {
                 let unnamed = "the assignment names a volume or an instance no record names";
                 return short(unnamed.to_owned());
             };
+            let first = (&volume, plan.layout());
+            if let Err(refused) = first_records(lock, &mappings, first, config.store_call_us) {
+                return short(refused);
+            }
             let (lock, client, (shard, serving, _)) =
                 match lab_client(lock, &nvme, config.store_call_us) {
                     Ok(opened) => opened,

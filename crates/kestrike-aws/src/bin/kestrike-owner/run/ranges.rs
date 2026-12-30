@@ -72,7 +72,7 @@ impl Composed<'_> {
         let count = u8::try_from(planned.len()).map_err(|error| error.to_string())?;
         let (source, call_us) = (first.config.clock, first.config.store_call_us);
         let store = LabRangesStore::open(ready.lock(), count)?.paced(call_us);
-        store.first_records(&several.ranges(), &ready.drive().instance)?;
+        store.first_records(&several.ranges(), ready.drive())?;
         said(
             err,
             format_args!(

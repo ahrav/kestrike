@@ -1089,8 +1089,8 @@ a soak makes no proof of a quiet controller and lifts no mark of an earlier star
 killed, and behind one that parked once its process has been ended, start the owner whose configuration names the
 state directory once: it takes the proofs above. Where no
 configuration of an owner names it, or that start is refused, the reboot is the one way on. The owner's start behind the lift can end
-`ended rerun: Rerun(Records)` with status 3 over the volume that the soak wrote, as it did on one host: that end is no
-fault of the proofs, and the next soak is admitted once the owner's unit is stopped. Behind an owner, the way on is the
+`ended rerun: Rerun(Records)` with status 3 over the volume that the soak wrote, as it did on one host: the soak's store
+holds the shard's record and none of the volume, and no start adds one beside it. That end is no fault of the proofs, and the next soak is admitted once the owner's unit is stopped. Behind an owner, the way on is the
 reboot and, behind it, the bind with `--earlier-boot`
 ([RB-bind-volume](RB-bind-volume.md#the-bind-at-boot)), or one start of that directory's owner whose line ends
 `the next start goes on`, behind which a bind, a release and a soak are open again. Remove no
