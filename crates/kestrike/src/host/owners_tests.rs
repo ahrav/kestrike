@@ -613,13 +613,49 @@ fn silence(way: Way) {
         [time(Line::Closed)],
         "the silent owner is named once, where the drive closes for it"
     );
-    assert_eq!(over, Over::Closed);
+    assert_eq!(over, Over::Silent(0));
 }
 
 #[test]
 fn a_served_owner_silent_for_the_restart_grace_is_asked_to_stop_and_the_drive_closes_a_bound_later()
 {
     silence(Way::Silent);
+}
+
+#[test]
+fn a_process_whose_drive_the_loop_closed_for_a_silent_owner_names_that_owner_in_its_end_line() {
+    use crate::host::range_process::{self, Finished};
+    use crate::native::{ReleaseReport, SeveralEnded};
+
+    let stage = Stage::default();
+    let body = |start: Start<'_, Seat<'_>, u64>| {
+        let way = [Way::Planned, Way::Silent][start.owner];
+        frame(&stage, start, Part { way, ..PLANNED })
+    };
+    let over = ran(&stage, 2, &mut || {}, &body);
+    assert_eq!(
+        stage.count(|line| *line == Line::Silent(1)),
+        1,
+        "premise: the loop closed the drive for the silence of owner 1"
+    );
+    let ended: SeveralEnded<Over, &'static str> = SeveralEnded {
+        body: Ok(over),
+        release: Ok(ReleaseReport::default()),
+        stopped: true,
+        unlifted: None,
+        unreturned: None,
+    };
+    let line = "the owners of the drive ended: owner 1 said no status for 60 s and did not end within 30 s \
+                of its stop, so the drive closed";
+    let finished = Finished::Proven {
+        way: range_process::Way::Faulted,
+        line: line.to_owned(),
+    };
+    assert_eq!(
+        Finished::of(ended, false),
+        finished,
+        "a wording that gives the drive a cause of its own sends its reader to the drive"
+    );
 }
 
 #[test]
