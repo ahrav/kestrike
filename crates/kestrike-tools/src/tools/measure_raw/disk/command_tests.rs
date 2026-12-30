@@ -122,6 +122,7 @@ fn twenty_seconds(begun: Instant, _: Duration) -> Duration {
 impl Cell {
     pub(in crate::tools) fn new(label: &str) -> Cell {
         let scratch = Scratch::new(label);
+        let manifest_owner = fs::metadata(&scratch.0).expect("the scratch").uid();
         let host = Host {
             root: scratch.0.clone(),
             number,
@@ -141,6 +142,7 @@ impl Cell {
             now_us,
             pause: std::thread::sleep,
             file_size: || Ok(u64::MAX),
+            manifest_owner,
         };
         let cell = Cell { scratch, host };
         cell.write("sys/devices/virtual/dmi/id/product_name", PRODUCT);

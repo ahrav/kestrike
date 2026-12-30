@@ -479,18 +479,27 @@ fn a_recorded_output_of_spdk_s_engine_reads_to_its_queues_and_fio_s_own_percenti
     let one = SPDK_RECORDED.split_once('\n').expect("a line").1;
     assert_eq!(
         refused(engine, one),
-        "read: the engine names the queues [2] for its 2"
+        "read: the engine names the queues [2] for its 2, and each thread takes one"
     );
     let other = Engine::Spdk { memory_mib: 1025 };
     assert!(refused(other, SPDK_RECORDED).contains("\"mem_size_mb\""));
     assert!(refused(Engine::Libaio, SPDK_RECORDED).starts_with("the output: "));
-    for id in [0, 1] {
+    for (id, rule) in [
+        (0, "and queue 0 takes no reads or writes"),
+        (1, "and queue 1 of the drive has a thread"),
+    ] {
         let other = SPDK_RECORDED.replacen(" qid 2\n", &format!(" qid {id}\n"), 1);
-        let expected = format!("read: the engine names the queues [1, {id}] for its 2");
+        let expected = format!("read: the engine names the queues [1, {id}] for its 2, {rule}");
         assert_eq!(refused(engine, &other), expected);
     }
+    let last = SPDK_RECORDED.replacen(" qid 2\n", " qid 65535\n", 1);
+    let last = groups_on(engine, last.as_bytes(), jobs, ran).expect("the last ID of a queue");
+    assert_eq!(last[0].queue_ids, [1, 65_535]);
     let above = SPDK_RECORDED.replacen(" qid 2\n", " qid 65536\n", 1);
     assert!(refused(engine, &above).starts_with("the output: "));
+    let elsewhere = SPDK_RECORDED.replace("00.0 ns=1 qid ", "00.1 ns=1 qid ");
+    assert_ne!(elsewhere, SPDK_RECORDED);
+    assert!(refused(engine, &elsewhere).starts_with("the output: "));
     let noted = |text: &str| format!("fio: a notice\n{text}");
     assert!(refused(engine, &noted(SPDK_RECORDED)).starts_with("the output: "));
     let kernel = groups(noted(RECORDED).as_bytes(), &[job(Load::Mixed)], ran);

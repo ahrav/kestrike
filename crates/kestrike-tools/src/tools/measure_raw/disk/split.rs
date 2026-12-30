@@ -60,9 +60,13 @@ impl Split {
     }
 
     pub(super) fn region(&self, drawn: bool) -> u64 {
-        let forced = self.largest().saturating_sub(1) / self.smallest();
-        let parts = if drawn { (100 * forced).max(1_024) } else { 1 };
-        self.largest().saturating_mul(parts)
+        let (largest, smallest) = (u128::from(self.largest()), u128::from(self.smallest()));
+        let forced = largest.saturating_sub(1) / smallest;
+        let parts = match drawn {
+            true => (fio::PERCENT * forced).max(fio::SPAN_PARTS),
+            false => 1,
+        };
+        u64::try_from(largest.saturating_mul(parts)).unwrap_or(u64::MAX)
     }
 
     fn mixed(&self) -> (f64, f64) {

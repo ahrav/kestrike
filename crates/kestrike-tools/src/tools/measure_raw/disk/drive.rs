@@ -18,7 +18,7 @@ use super::super::bounded::until;
 use super::super::state::pinned;
 use super::asked::SIZE_LEAST;
 use super::settle::{Limits, OVERWRITE_S};
-use crate::hardware_host::{Clocks, System};
+use crate::hardware_host::{self, Clocks, System};
 use crate::measure::input;
 use crate::process::INTERRUPT;
 use crate::tools::measure_judge::{self, DeviceHold};
@@ -43,6 +43,7 @@ pub(super) struct Host {
     pub(super) now_us: fn() -> Result<u64, String>,
     pub(super) pause: fn(Duration),
     pub(super) file_size: fn() -> io::Result<u64>,
+    pub(super) manifest_owner: u32,
 }
 
 pub(super) fn now_us() -> Result<u64, String> {
@@ -69,11 +70,19 @@ impl Host {
             now_us,
             pause: std::thread::sleep,
             file_size: soft_file_size,
+            manifest_owner: 0,
         }
     }
 
     pub(super) fn line(&self, name: &str) -> Result<String, String> {
         line(&self.root.join(name))
+    }
+
+    pub(super) fn boot(&self) -> Result<String, String> {
+        let boot = hardware_host::boot_id(&self.root.join("proc/sys/kernel/random/boot_id"));
+        let boot = boot.as_ref().and_then(|boot| boot.to_str());
+        boot.map(str::to_owned)
+            .ok_or_else(|| "the kernel's boot_id does not read".to_owned())
     }
 }
 
@@ -331,9 +340,15 @@ pub(super) struct Drive {
     pub(super) path: String,
     pub(super) facts: Facts,
     pub(super) bytes: u64,
-    pinned: String,
-    hold: Option<(DeviceHold, File, File)>,
-    held: Vec<RawFd>,
+    hold: Option<Hold>,
+}
+
+struct Hold {
+    device: DeviceHold,
+    _lock: File,
+    _pin: File,
+    name: String,
+    numbers: Vec<RawFd>,
 }
 
 /// The kernel's `queue_count` counts one admin queue plus `io_queues` I/O queues.
@@ -352,7 +367,8 @@ impl Drive {
     /// The child that `command` starts clears close-on-exec on the descriptors of `drives` between
     /// `fork` and `exec` and inherits their `O_EXCL` claims and `flock`s.
     pub(super) fn handed(drives: &[Drive], command: &mut Command) {
-        let held: Vec<RawFd> = drives.iter().flat_map(|drive| drive.held.clone()).collect();
+        let holds = drives.iter().filter_map(|drive| drive.hold.as_ref());
+        let held: Vec<RawFd> = holds.flat_map(|hold| hold.numbers.clone()).collect();
         // SAFETY: the closure calls `fcntl`, which is async-signal-safe, and allocates no memory.
         unsafe { command.pre_exec(move || held.iter().try_for_each(|number| kept(*number))) };
     }
@@ -383,20 +399,33 @@ impl Drive {
             .open(&name)
             .map_err(unopened)?;
         locked(path, &file, end)?;
-        let held = descriptors(path, (&pin, &file), |name| fs::metadata(name))?;
+        let numbers = descriptors(path, (&pin, &file), |name| fs::metadata(name))?;
         let drive = Drive {
             path: path.to_owned(),
             facts,
             bytes,
-            pinned: name.display().to_string(),
-            hold: Some((hold, file, pin)),
-            held,
+            hold: Some(Hold {
+                device: hold,
+                _lock: file,
+                _pin: pin,
+                name: name.display().to_string(),
+                numbers,
+            }),
         };
         drive.unchanged(host).map(|()| drive)
     }
 
-    pub(super) fn word(&self) -> &str {
-        &self.pinned
+    fn hold(&self) -> Result<&Hold, String> {
+        let let_go = || format!("the command let go of {:?}", self.path);
+        self.hold.as_ref().ok_or_else(let_go)
+    }
+
+    pub(super) fn held(&self) -> bool {
+        self.hold.is_some()
+    }
+
+    pub(super) fn word(&self) -> Result<&str, String> {
+        Ok(&self.hold()?.name)
     }
 
     pub(super) fn controller(&self) -> Result<Controller, String> {
@@ -418,7 +447,6 @@ impl Drive {
 
     pub(super) fn let_go(&mut self) {
         self.hold = None;
-        self.held.clear();
     }
 
     /// `retake` can reacquire the same drive after its block-device name changes by matching its
@@ -510,10 +538,9 @@ impl Drive {
 
     pub(super) fn unchanged(&self, host: &Host) -> Result<(), String> {
         let texts = ["at the hold", "at this read"];
-        let let_go = || format!("the command let go of {:?}", self.path);
-        let (hold, ..) = self.hold.as_ref().ok_or_else(let_go)?;
-        let bytes = hold.read_again("behind the command's hold", texts)?;
-        for name in [&self.path, &self.pinned] {
+        let hold = self.hold()?;
+        let bytes = hold.device.read_again("behind the command's hold", texts)?;
+        for name in [&self.path, &hold.name] {
             let now = Facts::of(host, &self.path, Path::new(name))?;
             if (&now, bytes) != (&self.facts, self.bytes) {
                 return Err(format!(

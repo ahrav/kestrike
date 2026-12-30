@@ -17,13 +17,13 @@ use super::super::bounded::{unfinished, within};
 use super::super::image::IMAGE_MAX_BYTES;
 use super::super::run::{RELEASE, helped, said};
 use super::asked::{self, Asked, Condition, Length, MIB, Point, SIZE_LEAST, Word, processors};
+use super::boot_mark;
 use super::climb::{Bound, ClimbLimits, Reached, better, climbed, doubled, reaches, rises};
 use super::drive::{Counts, Drive, Host, inherited};
 use super::rung::{Behind, Block, Group, Job, Load, ROUNDING_MS, Side, groups, moved, summed};
 use super::settle::{Limits, OVERWRITE_S, Overwrite, WINDOW_RUNS, overwritten};
 use super::spdk::{Seats, Stop};
 use super::split::Split;
-use crate::hardware_host;
 use crate::measure::input;
 use crate::measure::sha256;
 use crate::measure::tape::quoted;
@@ -78,7 +78,7 @@ struct Command<'c> {
     host: &'c Host,
     asked: &'c Asked,
     drives: Vec<Drive>,
-    queues: Vec<Vec<u64>>,
+    queues: Vec<Option<Vec<u64>>>,
     placed: [Vec<u32>; 2],
     split: Option<Split>,
     seats: Option<Seats<'c>>,
@@ -277,6 +277,13 @@ pub(super) fn own_s(jobs: &[Job]) -> Option<Duration> {
 fn allowed(asked: &Asked, end: Instant, jobs: &[Job]) -> Result<(Duration, String), String> {
     going(asked, end)?;
     let left = end.saturating_duration_since(Instant::now());
+    if let Some(own) = own_s(jobs).filter(|own| left < *own) {
+        return Err(format!(
+            "the command's {} s leave no run of fio its {} s",
+            asked.limit.as_secs(),
+            own.as_secs()
+        ));
+    }
     let own = own_s(jobs).map(|own| own + SLACK);
     Ok(match own.filter(|own| *own < left) {
         Some(own) => (own, format!("a run of fio reached its {} s", own.as_secs())),
@@ -497,8 +504,8 @@ impl Command<'_> {
             _ if word == Word::Sweep => (largest.max(MIB), limits.depth),
             _ => (0, 0),
         };
-        self.buffers(requests, queues)?;
         if kernel {
+            self.buffers(requests, queues)?;
             self.events(jobs * requests.1)?;
         }
         let steps = match self.asked.condition {
@@ -666,7 +673,7 @@ impl Command<'_> {
             .iter()
             .try_for_each(|drive| drive.unchanged(self.host))?;
         for (at, drive) in self.drives.iter().enumerate() {
-            if drive.queues(self.cpus(at))? != self.queues[at] {
+            if Some(drive.queues(self.cpus(at))?) != self.queues[at] {
                 return Err(format!(
                     "the kernel gave the processors other queues of {:?} during the command",
                     drive.path
@@ -683,7 +690,8 @@ impl Command<'_> {
         let mut moved = [0_u64; 2];
         let mut each = Vec::new();
         for ((drive, before), after) in self.drives.iter().zip(&before).zip(&after) {
-            let jobs = || jobs.iter().filter(|job| job.word == drive.word());
+            let word = drive.word()?;
+            let jobs = || jobs.iter().filter(|job| job.word == word);
             let [read, written, trimmed, flushes] = [
                 after.read.wrapping_sub(before.read),
                 after.written.wrapping_sub(before.written),
@@ -730,8 +738,8 @@ impl Command<'_> {
         }
         let read = groups(&output.stdout, jobs, elapsed)?;
         for (drive, moved) in self.drives.iter().zip(each) {
-            let own = jobs.iter().zip(&read);
-            let own = own.filter(|(job, _)| job.word == drive.word());
+            let (own, word) = (jobs.iter().zip(&read), drive.word()?);
+            let own = own.filter(|(job, _)| job.word == word);
             for (what, at) in [("read", 0), ("written", 1)] {
                 let mut bytes = own.clone().map(|(_, group)| group.sides[at].bytes);
                 let stated = bytes.try_fold(0, summed)? / SECTOR_BYTES;
@@ -757,7 +765,7 @@ impl Command<'_> {
         let width = point.queues as usize;
         for (at, drive) in self.drives.iter().enumerate() {
             let (word, apart) = match road {
-                Road::Kernel => (drive.word().to_owned(), 0),
+                Road::Kernel => (drive.word()?.to_owned(), 0),
                 Road::Spdk => (self.seats()?.word(at, drive), width),
             };
             for (nth, part) in parts.iter().enumerate() {
@@ -893,24 +901,35 @@ impl Command<'_> {
     }
 
     fn handed_back(&mut self) -> Result<(), String> {
-        if let Some(seats) = &mut self.seats
-            && seats.release(&mut self.drives)?
-        {
+        let Some(seats) = &mut self.seats else {
+            return Ok(());
+        };
+        let away = (0..self.drives.len()).filter(|at| !self.drives[*at].held());
+        let away: Vec<usize> = away.collect();
+        let mut ended = seats.release(&mut self.drives);
+        for at in away {
             self.behind.set(None);
-            self.queues = self.mapped()?;
+            let drive = &self.drives[at];
+            let read = drive.held().then(|| drive.queues(self.cpus(at)));
+            let (map, unread) = match read.transpose() {
+                Ok(map) => (map, Ok(())),
+                Err(reason) => (None, Err(reason)),
+            };
+            self.queues[at] = map;
+            ended = joined(ended, unread);
         }
-        Ok(())
+        ended
     }
 
-    fn mapped(&self) -> Result<Vec<Vec<u64>>, String> {
+    fn mapped(&self) -> Result<Vec<Option<Vec<u64>>>, String> {
         let drives = self.drives.iter().enumerate();
-        let queues = drives.map(|(at, drive)| drive.queues(self.cpus(at)));
+        let queues = drives.map(|(at, drive)| drive.queues(self.cpus(at)).map(Some));
         queues.collect()
     }
 
-    fn queue_map(&self, at: usize) -> String {
-        let queues = self.cpus(at).iter().zip(&self.queues[at]);
-        list(queues.map(|(cpu, queue)| format!("[{cpu}, {queue}]")))
+    fn queue_map(&self, at: usize) -> Option<String> {
+        let queues = self.cpus(at).iter().zip(self.queues[at].as_ref()?);
+        Some(list(queues.map(|(cpu, queue)| format!("[{cpu}, {queue}]"))))
     }
 
     fn device(&self, at: usize, point: Point, parts: &[Part]) -> [u64; 2] {
@@ -922,7 +941,8 @@ impl Command<'_> {
         let commands = sizes.map(|size| size.div_ceil(facts.command_bytes.max(1)));
         let commands = commands.min().unwrap_or(1).max(1);
         let mut asked = HashMap::<u64, u64>::new();
-        for queue in self.queues[at].iter().take(point.queues as usize) {
+        let queues = self.queues[at].iter().flatten();
+        for queue in queues.take(point.queues as usize) {
             *asked.entry(*queue).or_default() += point.depth * parts.len() as u64;
         }
         let usable = facts.queue_entries.saturating_sub(1);
@@ -944,9 +964,10 @@ impl Command<'_> {
                 Step::Fill => (Load::Write, PASS.0, PASS.1, self.span(drive)),
                 Step::Pass => (Load::Write, PASS.0, PASS.1, drive.bytes),
             };
-            Job {
+            let word = drive.word()?.to_owned();
+            Ok::<_, String>(Job {
                 name: format!("drive-{at}-{name}"),
-                word: drive.word().to_owned(),
+                word,
                 load,
                 block: Block::One(block),
                 depth,
@@ -956,9 +977,10 @@ impl Command<'_> {
                 timed: None,
                 rates: None,
                 cpus: self.cpus(at)[..1].to_vec(),
-            }
+            })
         };
-        self.ran(&self.drives.iter().enumerate().map(job).collect::<Vec<_>>())?;
+        let jobs = self.drives.iter().enumerate().map(job);
+        self.ran(&jobs.collect::<Result<Vec<_>, _>>()?)?;
         log.steps.push(format!(
             "{{\"step\": {}, \"ahead_of\": {}, \"seconds\": {:.3}}}",
             quoted(name),
@@ -1057,7 +1079,8 @@ impl Command<'_> {
     }
 
     fn climb(&mut self, climb: &mut Climb) -> Result<(), Stop> {
-        let (processors, mapped) = (self.cpus(0).len() as u64, self.queues[0].clone());
+        let processors = self.cpus(0).len() as u64;
+        let mapped = self.queues[0].clone().unwrap_or_default();
         let (road, given) = (climb.road, RefCell::new(BTreeMap::new()));
         let limits = match road {
             Road::Kernel => ClimbLimits::from(processors),
@@ -1166,7 +1189,7 @@ impl Command<'_> {
                         bound: short.map_or(Bound::Cut, |_| Bound::Unsettled("memory")),
                         held: None,
                         pages: short,
-                        processor_queues: (road == Road::Kernel).then(|| self.queue_map(0)),
+                        processor_queues: self.queue_map(0).filter(|_| road == Road::Kernel),
                         rungs: Vec::new(),
                     };
                     if short.is_some() {
@@ -1307,7 +1330,7 @@ impl Command<'_> {
                 quoted(&facts.write_cache),
                 facts.queue_entries,
                 facts.command_bytes,
-                self.queue_map(at),
+                stated(self.queue_map(at)),
                 stated(seat)
             )
         });
@@ -1546,6 +1569,10 @@ fn admitted<'c>(
     if let Some(cpu) = asked.cpus.iter().find(|cpu| !online.contains(cpu)) {
         return Err(format!("--cpus names {cpu}, which is not online"));
     }
+    if asked.spdk.is_some() && !(allowed.contains(&0) && online.contains(&0)) {
+        let first = "SPDK's engine starts on processor 0, on which the command may not run";
+        return Err(first.to_owned());
+    }
     let split = asked.workload.as_ref().map(|path| {
         let (named, read) = (path.clone(), host.read);
         let read = move |_: &_| read(&named, WORKLOAD_MAX_BYTES).and_then(|text| Split::of(&text));
@@ -1561,6 +1588,9 @@ fn admitted<'c>(
              sustained run at the least",
             asked.limit.as_secs()
         ));
+    }
+    if asked.spdk.is_some() {
+        boot_mark::unmarked(host, &host.boot()?)?;
     }
     let drives = asked
         .drives
@@ -1594,7 +1624,8 @@ fn admitted<'c>(
         _fio: held,
     };
     if let Some(spdk) = &asked.spdk {
-        command.seats = Some(Seats::admitted(host, spdk, &command.drives, &INTERRUPT)?);
+        let seats = Seats::admitted(host, spdk, &command.drives, end, &INTERRUPT)?;
+        command.seats = Some(seats);
     }
     command.fits(word)?;
     command.queues = command.mapped()?;
@@ -1635,14 +1666,12 @@ fn done(host: &Host, word: Word, asked: &Asked, begun: Instant) -> Result<(), St
     let image = input::file(&host.root.join("proc/self/exe"), IMAGE_MAX_BYTES);
     let image = image.map(|image| sha256::hex(&image));
     let image = image.map_err(|error| format!("the tools' program does not read: {error}"))?;
-    let boot = hardware_host::boot_id(&host.root.join("proc/sys/kernel/random/boot_id"));
-    let boot = boot.as_ref().and_then(|boot| boot.to_str());
     let head = format!(
         "\"word\": {}, \"tools_sha256\": {}, \"instance_type\": {}, \"boot_id\": {}",
         quoted(word.name()),
         quoted(&image),
         quoted(&host.line("sys/devices/virtual/dmi/id/product_name")?),
-        quoted(boot.ok_or("the kernel's boot_id does not read")?)
+        quoted(&host.boot()?)
     );
     let named = |error: io::Error| format!("--record {:?}: {error}", asked.record);
     let parent = asked.record.parent();

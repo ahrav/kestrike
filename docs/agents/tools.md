@@ -1149,7 +1149,8 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/tools/lane_supervise/supervise.rs` | The time a supervisor takes beside its limit: `OVERHEAD_S` of `crates/kestrike-tools/src/tools/measure_raw/run.rs` is the sum of `PROBE_S`, `LAUNCH`, `GRACE` and `REAP`. The tool imports `PROBE`, `LAUNCH`, `GRACE` and `REAP` from the supervisor. `PROBE_S` is twice `PROBE`, for the two waits of `PROBE` in `probed` of the supervisor; no test holds that count of two. The tool holds each child to a bound of its own, so a supervisor that takes longer is stopped and the command's limit holds. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/tools/measure_judge.rs` | The members of a run receipt of form 1: `RECEIPT_KEYS`, `DEVICE_KEYS` and the form number stand in both, and `bound` of `crates/kestrike-tools/src/tools/measure_raw/record.rs` reads a receipt by the rules of the judge's `RunReceipt::read`, which is private to the judge's file. `bound` also forms the six words of fio's command (the program, `--filename=` with the device's word, `--size=` with the span, `--output-format=json`, `--output=` with the samples' name, and the job's name) as `invocation` of the judge's file does, and holds the receipt's `arguments` to them; like the judge's `output_bound`, the tool compares the samples' global file name with the device's word. `stated` of the tool's `record.rs` reads that name and the fio version from one parse of the samples, from their first `{`, where the judge's `fio::global_name` strips the notice lines the workload predicts; samples whose name does not read bind no receipt in the tool. `a_run_over_a_regular_file_leaves_its_files_and_prints_the_judge_s_lines` of `crates/kestrike-tools/tests/measure_raw.rs` runs the tool over the receipt that `measure-judge fio-run` itself published, so a word the two form differently refuses that run. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs` | The names under which a measured run leaves its samples and its record in the state directory, `cell-samples` and `cell-record`: `SAMPLES` and `RECORD` of `crates/kestrike-tools/src/tools/measure_raw/state.rs` and of the cell's file. `the_samples_and_record_names_are_the_cell_s_declared_names` of `crates/kestrike-tools/src/tools/measure_raw/state_tests.rs` reads the cell's two declarations as source text, each as a whole line that stands once. The tool's record also holds members under the cell record's names (`form`, `run`, `kind`, `class`, `commit`, `tools_sha256`, `workload_sha256`, `samples_sha256`, `measures` and `exit`), and the tool reads variables under the names `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs` reads (`KESTRIKE_CELL_RUN`, `KESTRIKE_CELL_CLASS`, `KESTRIKE_CELL_COMMIT`, `KESTRIKE_CELL_DEVICE`, `KESTRIKE_CELL_BYTES`, `KESTRIKE_CELL_STATE`, `KESTRIKE_CELL_LIMIT_S`, `KESTRIKE_CELL_WORKLOAD`, `KESTRIKE_CELL_TOOLS` and `KESTRIKE_CELL_TARGETS`). Five forms of `crates/kestrike-tools/src/tools/measure_raw/inputs.rs` copy the cell's rules: the four class words (`CLASSES` in both), the limit's range of 1 to 604800 (`LIMIT_MAX_S` and the cell's `MAX_LIMIT_S`), the run's name of 1 to 64 of `A-Z a-z 0-9 . _ -`, the commit's 40 lowercase hexadecimal digits, and a number of decimal digits with leading zeros taken (`number` and the cell's `Reader::number`). No test holds those member names, variable names or forms to the cell's. |
-| `crates/kestrike-tools/src/tools/measure_raw/disk/spdk.rs` | `crates/kestrike/src/bind/`, with `crates/kestrike/src/bin/kestrike-bind.rs` | What `measure-raw` takes of a `kestrike-bind` that it started. The name of the bind's record in the state directory (`MAPPINGS` and `MAPPINGS_NAME` of `mappings.rs`) and its keys `nvme.bdf`, `nvme.nsid`, `nvme.serial` and `nvme.capacity`, which `Seat::holds` compares with the marked drive. The model by which an EBS volume is known (`EBS_MODEL` in both). The first words of a line on standard error: the refusals of a drive (`REFUSALS`), the two answers of a drive in use (`IN_USE`), the lines that can stand ahead of the answer (`NOTICES`) and the value `unreadable`, by which `kind-model` and `kind-pci` are no refusal. `the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources` of `crates/kestrike-tools/src/tools/measure_raw/disk/command_spdk_tests.rs` finds each of these words in the binder's sources as text, and the keys and the format that the cases' stand-in for the binder writes. It starts no `kestrike-bind`, so no test holds the exit status of an answer or the order of its lines. |
+| `crates/kestrike-tools/src/tools/measure_raw/disk/boot_mark.rs` | `crates/kestrike/src/bind/boot_mark.rs` | The mark of a boot in which a drive was not seen to stop. The name, `cell-unstopped`: `MARK` and `BOOT_MARK_NAME`. The bytes: the boot's ID as the kernel prints it, with no line end. The rule: a mark of the running boot refuses, and so does an entry that holds no boot's ID or does not read, while a mark of another boot does not. `unmarked` reads a mark through the crate's `boot_id`, which also takes an ID with white space around it, where the binder's `MarkedBoot::of` reads that as no ID; `unmarked` looks at no name to which a removal set a mark aside, since nothing removes one of these. `kestrike-bind` reads the same file ahead of a bind and of a release in the state directory. `the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources` of `crates/kestrike-tools/src/tools/measure_raw/disk/command_spdk_tests.rs` finds the name in the binder's source as text; no test holds the rule of the pair. |
+| `crates/kestrike-tools/src/tools/measure_raw/disk/spdk.rs` | `crates/kestrike/src/bind/`, with `crates/kestrike/src/bin/kestrike-bind.rs` | What `measure-raw` takes of a `kestrike-bind` that it started. The rules by which that program reads a manifest, which `manifest` holds `--wc-manifest` to ahead of the first write: no link in its place, the kernel's own file systems, no write right of group or others, and root as its owner, as `WcManifest::read` of `wc.rs` has them. The tool leaves the manifest's text and length to the binder. Two files of the binder are compiled into this module by their paths and are no second copy: `kind.rs` for the grammar of a serial and `local_fs.rs` for the file systems. A local disk's volume name has 14 hexadecimal digits: `Split::of` of `crates/kestrike/src/failover/identity.rs` takes a name of `DRIVE_DIGITS` digits and two more, a count and an index, as a range of a split drive, which a bind of the kind `nvme` refuses. `a_drive_is_named_as_no_range_of_a_split_drive_whatever_its_serial_s_digest` holds a copy of that rule for the names given: it reads `DRIVE_DIGITS` from `identity.rs` and the most owners of a local drive, `NVME_OWNERS`, from `crates/kestrike/src/storage/device/shape.rs` as text, and it finds the lines of `Split::of`, `Split::new` and `Split::MOST` in `identity.rs`. The padding of a serial and of a model: `unpadded` of `drive.rs` takes spaces alone off the end, as `identity_field` of the binder does, so a tab stays. The name of the bind's record in the state directory (`MAPPINGS` and `MAPPINGS_NAME` of `mappings.rs`) and its keys `nvme.bdf`, `nvme.nsid`, `nvme.serial` and `nvme.capacity`, which `Seat::holds` compares with the marked drive. The model by which an EBS volume is known (`EBS_MODEL` in both). The first words of a line on standard error: the refusals of a drive (`REFUSALS`), the two answers of a drive in use (`IN_USE`), the lines that can stand ahead of the answer (`NOTICES`), and two ends of a line that make a refusal no answer on the drive: the value `unreadable` of `kind-model` and `kind-pci`, and `namespaces count=0`. `the_words_that_this_road_takes_of_kestrike_bind_stand_in_the_binder_s_sources` of `crates/kestrike-tools/src/tools/measure_raw/disk/command_spdk_tests.rs` finds each of these words and the manifest's rules in the binder's sources as text, and the keys and the format that the cases' stand-in for the binder writes. It starts no `kestrike-bind`, so no test holds the exit status of an answer or the order of its lines. |
 | `crates/kestrike-tools/src/tools/measure_raw_pair/command.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs` | The suffix of a samples file's second name: `PENDING` in the Rust module, in the case's file and in `crates/kestrike/src/net/host_pair_tests/raw_wire.rs`. `samples` of the module and `placed_below` of each case refuse a path under it. `the_reader_s_limits_are_the_raw_cases_declared_limits` of `raw_tests.rs` requires the declaration once in each case file, with the module's text. |
 | `crates/kestrike-tools/src/tools/measure_raw_pair/plan.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs` | The names and the order of the plan's eight lines and the form of a line, a name and its values separated by single spaces: `NAMES` and `text` in the Rust module, `PLAN` and `Plan::read` in the case's file, and the same two in `crates/kestrike/src/net/host_pair_tests/raw_wire.rs`. Equal literals hold the pair: the `expected` text of `the_plan_is_one_line_for_each_figure_in_the_plan_s_order` in `plan_tests.rs` is `PLAN_TEXT` of `raw_volume_tests.rs` and of `raw_wire_tests.rs`, byte for byte. `the_reader_s_limits_are_the_raw_cases_declared_limits` of `raw_tests.rs` reads both case files as source text and requires `PLAN` once in each, outside comments, with the names of `NAMES` in their order. The plan's digest: each case writes the SHA-256 of the plan file's bytes into the header's `facts` as `plan_sha256`, and `facts` of `raw.rs` holds it to the SHA-256 of `text`'s output. Equal literals hold the pair: `PLAN_SHA256` of both companions and the digests of `the_reader_opens_the_headers_the_raw_cases_fixtures_hold`. |
 | `crates/kestrike-tools/src/tools/measure_raw_pair/raw.rs` | `crates/kestrike/src/net/host_pair_tests/raw_wire.rs` | The form of the wire's raw samples file, which the pinger's `run` and `part` write and `Opened::open` and `Opened::read` hold a file to: the header's members and its `facts`, the parts `open`, `hit-1`, `hit`, `fill-1` and `fill` with their depths and order, the member `counters` behind the stamp of each of a rate part's two lines, and a row's six members with the operations `hit` and `fill` and the outcomes `ok` and `lost`. The DATA datagrams of an object stand on both sides, `ceil((body + metadata) / 8192)`: `datagrams` over `DATA_LEN` in the case's file, `DATA_BYTES` in the Rust module. No test holds the pair but for a rate part's two lines: `the_wire_case_s_written_lines_of_a_rate_part_are_lines_the_reader_takes` of `raw_tests.rs` reads the companion as source text and requires that the reader takes the opening line and the closing line the companion holds `part` to, and refuses each without its `counters`. The tool's other cases read files that `samples` of `raw_tests.rs` makes, and the case's cases compare what it writes with their own literals. The loss second, 1,000,000 microseconds from the send: `LOST_US` in both files. The rows of a part, 33,554,432: `PART_ROWS` in the case's file, `bounds::COUNT_MAX` in `Opened::read` and in `open_rows` of `schedule.rs`. The DATA datagrams of one object, 64 at most: `STRIPE` in the case's file, `STRIPE_DATAGRAMS` in the Rust module. Equal edges hold the pair: the companion takes 524,288 bytes and refuses 524,289, and `a_file_of_an_object_longer_than_its_raw_case_takes_is_refused` takes 64 datagrams and refuses 65. A row's longest span, `u32::MAX` microseconds: the `u32` of `Stamp::span_us` in the case's file, `SPAN_MAX_US` in the Rust module, which refuses a longer row. The exchanges in flight, 1,024 at the most: `SLOTS` in both files, which the Rust module holds the wire's open part to. The span of a rate: the cases start a row of a rate part only on a turn that begins inside `saturation_s` (`closed`, `duration_us`), and `saturation_us` of the Rust module with `rate` of `derive.rs` count a row that ends inside that span from the part's begin. No test holds the pair. The declared limits: `the_reader_s_limits_are_the_raw_cases_declared_limits` of `raw_tests.rs` reads the case's file and `crates/kestrike/src/net/geometry.rs` as source text and requires each of these declarations once, as a whole line outside comments and literals, stating the number of the Rust module's side: `SLOTS` (`SLOTS`), `LOST_US` (`LOST_US`), `STRIPE` (`STRIPE_DATAGRAMS`), `COUNTERS` (`COUNTERS`), `PART_ROWS` (`bounds::COUNT_MAX`), `ROWS_PER_SECOND` (`ROWS_PER_SECOND`), `DATA_LEN` as `FRAGMENT_LEN`, which the file takes by its `use` of the geometry's constant, with the geometry's `FRAGMENT_LEN` of 8,192 (`DATA_BYTES`), and the field line `span_us: u32,` (`SPAN_MAX_US`). The rows a case stores of a part, which bound a rate part: `part_rows`, `room` and the refusal of a filled part in `run` in the case's file, `storage` and `rows` in the Rust module; the same case requires each line of the case's rule once. |
@@ -5092,13 +5093,44 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
   no hugepage outside its reserved pools: the overcommit and surplus counts of each size read 0,
   ahead of the bind and again behind it. The command reserves 1,048,577 bytes for the standard error
   of fio and of each `kestrike-bind` ahead of their start, and refuses, ahead of its first write, a
-  soft limit on a file's size below that figure.
+  soft limit on a file's size below that figure. SPDK's engine starts on processor 0, so the command
+  refuses, ahead of its first write too, a start in which it may not run on that processor.
+- `--plugin`, `--bind` and `--wc-manifest` take absolute paths, and `--bind` names `kestrike-bind`
+  itself and no script. The manifest is root's own, writable by no group and no other, no link, and on
+  a file system of the host's own kernel: the command asks for these ahead of its first write, and
+  leaves the manifest's text to `kestrike-bind`.
 - A point of many drives and queues at depth 256 can ask for more than those 512 MiB, since SPDK keeps
   memory of its own for each request in flight. fio then ends with an error and the record holds no
-  figure. The drives are released where fio's standard error reads and holds none of the lines that
-  leave its stop unproven; else they stay bound and `refusal` asks for a reboot.
+  figure. The drives are released where fio ended by a code, behind its SIGINT too, and its standard
+  error reads whole and holds none of the lines that leave its stop unproven. Behind such a line, a
+  signal that ended fio or an fio that ran on past its SIGINT they stay bound, and `refusal` asks for a
+  reboot.
+- The seven texts of those lines are from three sources. fio 3.32 prints `failed to start` in
+  `backend.c`. The SPDK of the pinned commit prints the four on a controller's shutdown in
+  `lib/nvme/nvme_ctrlr.c` and `is still attached at shutdown` in `lib/env_dpdk/pci.c`. The repository's
+  patch `crates/spdk-sys/native/patches/0007-nvme-keep-what-a-controller-holds.patch` prints
+  `kept: CC.EN or CSTS.RDY reads set` in `lib/nvme/nvme_ctrlr.c`. A change of `SPDK_COMMIT` in
+  `crates/spdk-sys/native/install.sh`, of that patch or of the fio release reads these files again, and
+  changes `UNSTOPPED` and `ENGINE` of `crates/kestrike-tools/src/tools/measure_raw/disk/spdk.rs` to what
+  they print.
+- Behind an end that leaves the drives bound for a reboot the command writes the boot's ID as
+  `cell-unstopped` into the state directory of each drive. While such a mark of the running boot stands
+  below `/run`, or one that does not read, each later command refuses this road for every drive, ahead of
+  its first write, and names the mark: the drive that was not seen to stop can still write to the huge
+  pages that another fio would take. `kestrike-bind` refuses a bind and a release in that directory for
+  the same mark. `/run` is empty behind a reboot, and a mark that outlives it holds another boot's ID and
+  refuses nothing. `spdk.mark_unwritten` of the record and `refusal` say where a mark could not be
+  written: then keep other commands off this road by hand until the reboot. A SIGKILL of the command
+  leaves no mark.
 - A bind, a release and the wait for the drive can end behind `--limit-s`. Give an outer limit room for
-  them: 600 s for each bind and release, and 60 s for fio's end and for each drive's return.
+  them: 600 s for each bind and release, and 60 s for fio's end and for each drive's return. A stop that
+  arrives during the last release changes the exit on this road: the command keeps its finished rungs and
+  exits 1. No fio starts where `--limit-s` leaves it less than its 12 s.
+- A rung or a point of several queues is taken where its queues ran at least half of their 10 s
+  together. The record of fio 3.32 states no start of a job, so the command reads that from the time
+  that fio took, and SPDK's start and stop on each drive stand in that time. A run of more than 17 s,
+  which is 5 s above its own 12 s, is refused though its queues may have run together.
+  How long several drives take to start is not measured.
 - Keep the host quiet. `kestrike-bind` waits for a moment in which no process starts, and where it finds
   none it ends with `identity: unverifiable`. The command then exits 1, since that is no answer on the
   drive. It does so too where another program holds the drive open for 180 s. The command asks the bind
@@ -5133,28 +5165,42 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
 - A request above the drive's largest transfer is split. `lat_ns` holds the time that its parts wait for
   room in the queue. It leaves out another wait: SPDK gives a queue 512 request objects, a split request
   takes one for each part and one more, and a request that finds too few goes back to fio, whose clock
-  then starts again. With parts of 128 KiB that begins at depth 57 for 1 MiB, so read the p99 of large
-  requests from a lower depth.
+  then starts again. Such a queue holds fewer in flight than the rung's depth says. With parts of 128 KiB
+  that begins at depth 57 for 1 MiB, so read the p99 of large requests from a lower depth.
 - A rung on this road names its queues in `queue_ids`, which count from 1. `processor_queues` is the
-  kernel's map, which counts from 0, as it stood behind the last release. A drive that comes back
-  from a release with another count of I/O queues than its first attachment read is refused as
-  changed, as one of other facts or of another size is. The counters that refuse
-  another program's use of the drive are not read around such a rung.
+  kernel's map, which counts from 0, as it stood behind the last release. It is null for a drive that
+  did not come back and for one whose map did not read. A drive that comes back from a release with
+  another count of I/O queues than its first attachment read is refused as changed, as one of other
+  facts or of another size is. The counters that refuse another program's use of the drive are not
+  read around such a rung.
+- `drives[].spdk.queue_entries` is the count of entries that the job asks for a queue: 256, or the
+  drive's own count where that is fewer. `io_queues` is the count of I/O queues that the kernel held
+  for the drive.
+- Each size of a paced point polls, so `processor_percent` is the mean over the sizes, and
+  `region_bytes` is the least region over them. `processor_percent` through SPDK is the time of a loop
+  that polls: it reads near 100 whatever the requests need, and compares with no figure of the kernel's
+  road.
 - Look at `refusal` and `spdk` first where the command exits 1. Where `refusal` asks for a reboot, make
   no release and reboot the host ahead of the next bind: `overstayed_fio` holds the process ID of an fio
-  that may still drive the disk, `fio_killed_by` the signal that ended fio, or `fio_unstopped` the line
-  of fio's standard error by which its exit does not show that the drive stopped. A `fio_unstopped` of
-  null is no proof of a stop: it says that none of the known lines stood there. It is null also where
-  `overstayed_fio` or `fio_killed_by` was recorded first.
-- `drives[].spdk` holds the state directory of the bind. `stands` reads `bound` where the command does
-  not hold the drive again and that directory may still hold the bind's record, whatever driver the
-  drive is on. Where no reboot is asked, release it with `kestrike-bind --release --state-dir DIR`, with
-  the directory that the record names. It reads `unknown` where the end of a `kestrike-bind` was not
-  seen, in its 600 s or at all. Wait for the end of the process in `running_bind`, then make the same
-  release: it returns a drive whose bind ended late, and it prints `nothing to release` where the
-  directory holds no bind. Look then with `lsblk` whether the drive is back, since that line does not
-  say so. `stands` reads `unheld` where the bind is off the record and the command could not hold the
-  drive again: there is nothing to release.
+  that may still drive the disk, `fio_killed_by` the signal that ended fio, or `fio_unstopped` the first
+  line of fio's standard error by which its exit does not show that the drive stopped, up to 512
+  characters of it. SPDK's lines name the drive by its PCI address, which tells the drives of a point
+  apart. A capture whose last line has no end was cut by a write that failed, and counts as such a line.
+  A `fio_unstopped` of null is no proof of a stop: it says that none of the known lines stood there. It
+  is null also where `overstayed_fio` or `fio_killed_by` was recorded first.
+- `drives[].spdk` holds the volume and the state directory of the bind. `stands` reads `bound` where
+  the command does not hold the drive again and that directory may still hold the bind's record,
+  whatever driver the drive is on. Where no reboot is asked, release it with
+  `kestrike-bind --release --volume VOLUME --state-dir DIR`, with the volume and the directory that the
+  record names. It reads `unknown` where the end of a `kestrike-bind` was not seen, in its 600 s or at
+  all. Wait for the end of the process in `running_bind`, then make the same release, with
+  `--volume` too: it returns a drive whose bind ended late. Where the directory holds no bind, it ends
+  with status 1 and writes, on standard error, a line that opens with `kestrike-bind: Mappings(Io(`
+  and names `NotFound`, and under it the line
+  `kestrike-bind: cause: the state directory DIR holds no record named mappings`. Look then with
+  `lsblk` whether the drive is back, since those lines do not say so. `stands` reads `unheld` where
+  the bind is off the record and the command could not hold the drive again: there is nothing to
+  release.
 - A SIGKILL of the command leaves the record empty and can leave the drive bound, with fio or
   `kestrike-bind` still at work. The state directory then stands under `/run` with a name that starts
   with `kestrike-measure-raw-`. A process that is gone does not show how it ended, and fio's standard

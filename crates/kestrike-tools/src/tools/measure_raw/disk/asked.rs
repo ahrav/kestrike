@@ -353,32 +353,45 @@ macro_rules! roads {
 ",
             $both,
             "On the road through SPDK the command makes each condition on the kernel's road first. It then lets go
-of the drive and binds it with PROGRAM, which is kestrike-bind and runs as root alone, under --kind
-and the module manifest --wc-manifest. --allow-no-iommu is handed on, and with it the host may hold
-no hugepage outside its reserved pools. The bind has a new state directory below /run for each drive.
-A local disk is bound by its serial and a volume name made of it, an EBS volume by its ID.
+of the drive and binds it with PROGRAM, which is kestrike-bind itself and no script and runs as root
+alone, under --kind and the module manifest --wc-manifest. --plugin, --bind and --wc-manifest take
+absolute paths. As kestrike-bind does, the command refuses a manifest that is not root's own, that its
+group or others can write, that is a link or that is on a file system of another kind than the
+kernel's own, and it does so ahead of the first write. --allow-no-iommu is handed on, and with it the
+host may hold no hugepage outside its reserved pools. The bind has a new state directory below /run
+for each drive.
+A local disk is bound by its serial and a volume name made of it, an EBS volume by its ID. A local
+disk whose serial holds a character outside ! to ~, an = or more than 20 characters is refused ahead
+of the first write, since kestrike-bind takes no such serial.
 The bind takes the place of the command's hold. Ahead of fio the command compares the bind's record
 with the marked drive; it reads no counters and no identity around a rung. Behind the last rung it
 releases the drive, waits up to 60 s for its block device, which can carry another name, and holds
 and checks it again. Where it cannot, it exits 1: stands reads bound where the state directory may
 still hold the bind, whatever driver the drive is on, or unheld where no bind is on record any more.
 fio is not killed on this road, since a killed process on a host with no IOMMU leaves the drive able
-to write to memory that it no longer owns. At the run's own bound, at --limit-s and at a signal fio
-gets one SIGINT and 60 s. If it still runs, the command leaves the drives bound, records the process
-as overstayed_fio and exits 1: reboot the host ahead of the next bind. It does the same where a
-signal ended fio, and fio_killed_by holds that signal. An fio that exits by itself can leave the
-drive's queues open too. Where its standard error says that a job failed to start, that the drive
-confirmed no shutdown, that a drive is still attached or that a controller reads enabled or ready
-behind a failed initialization, or where it does not read, the drives stay
-bound in the same way and fio_unstopped holds that line. No such line is no proof that a drive stopped.
+to write to memory that it no longer owns. No fio starts where --limit-s leaves it less than its 12 s.
+At the run's own bound, at --limit-s and at a signal fio gets one SIGINT and 60 s. If it still runs,
+the command leaves the drives bound, records the process as overstayed_fio and exits 1: reboot the
+host ahead of the next bind. It does the same where a signal ended fio, and fio_killed_by holds that
+signal. An fio that exits by itself can leave the drive's queues open too. Where its standard error
+says that a job failed to start, that the drive confirmed no shutdown, that a drive is still attached
+or that a controller reads enabled or ready behind a failed initialization, or where it does not read
+or its last line was cut, the drives stay bound in the same way and fio_unstopped holds the first
+such line, or its first 512 characters. No such line is no proof that a drive stopped.
+Behind each of these three ends the command writes a mark, the file cell-unstopped with the boot's ID,
+into the state directory of each drive. While a mark of the running boot stands there, or one that does
+not read, each later command refuses this road ahead of its first write and names the mark, and
+kestrike-bind refuses that directory. A reboot clears it. Where a mark is not written, mark_unwritten
+and refusal hold the cause, and a later command does not know of that end.
 FILE of --plugin is refused where it does not hold the version text of the SPDK that the repository
 pins, since those lines are that version's. It is refused too where it does not hold the line that
 the repository's patches of SPDK print for a controller kept behind a failed initialization: such a
 plugin was built without the patches.
 A bind or a release has 600 s. One that runs on is left alone: stands reads unknown, running_bind
-holds its process ID, and the command exits 1. These waits can end behind --limit-s. A SIGKILL of the
-command can leave the drive bound with fio or kestrike-bind at work, and docs/agents/tools.md says
-when a release is safe.
+holds its process ID, and the command exits 1. These waits can end behind --limit-s. A stop that
+arrives during the last release ends the command with exit 1 and keeps the finished rungs. A SIGKILL
+of the command writes no mark and can leave the drive bound with fio or kestrike-bind at work, and
+docs/agents/tools.md says when a release is safe.
 udev keeps an event for each writer that closed the drive while the command held its lock, and opens
 the drive for about 90 ms for each once the lock is gone. So where kestrike-bind reads the drive as
 in use, the command asks again every 200 ms, for 180 s and no longer than --limit-s, and bind_asks
@@ -392,12 +405,19 @@ SPDK's driver gives a queue 256 entries, or the drive's count where that is fewe
 free. A request above the drive's largest transfer takes several entries, and what finds none waits in
 that driver, so device_in_flight and device_commands are null. That wait is in the latency. A split request also takes one
 of a queue's 512 request objects for each part and one more. One that finds too few goes back to fio,
-whose clock starts again, so the latency leaves that wait out: with parts of 128 KiB from depth 57 on
-for 1 MiB. A drive takes as many queues as the kernel holds for it. The record holds both counts, and
-queue_ids names the queues of each rung. Each run asks for free 2 MiB pages: its queues times depth
-times largest request over every drive, and 512 MiB more. The command reserves 1,048,577 bytes for
-the standard error of fio and of each kestrike-bind ahead of their start. It refuses a soft limit on
-a file's size below that figure ahead of its first write.
+whose clock starts again, so the latency leaves that wait out and the queue holds fewer in flight than
+its depth says: with parts of 128 KiB from depth 57 on for 1 MiB. A drive takes as many queues as the
+kernel holds for it. The record holds both counts, and queue_ids names the queues of each rung.
+processor_percent is the time of a loop that polls, whatever its requests need. fio 3.32 states no
+start of a job, so the start and the stop of SPDK count as time in which the queues need not have run
+together: a rung of several queues is refused where fio took more than 17 s, 5 s above its 12 s.
+Each run asks for free 2 MiB pages: its queues times depth times largest request over every drive, and
+512 MiB more. Its buffers come from those pages, so the bound of half the available memory holds the
+kernel's runs alone, those of the condition among them.
+SPDK's engine starts on processor 0, and the command refuses, ahead of its first write, a start in
+which it may not run on that processor. The command reserves 1,048,577 bytes for the standard error
+of fio and of each kestrike-bind ahead of their start. It refuses a soft limit on a file's size
+below that figure ahead of its first write.
 "
         )
     };
@@ -477,9 +497,10 @@ more does a refusal ahead of the record's making: of the drive, the shape, fio's
 record's place. A later refusal, as of fio's release, leaves a record with exit 1. A SIGKILL of the
 command leaves fio to its own end. fio inherits the command's exclusive open of each drive and its
 lock, so a fio that is left so keeps the drive held to its own end: a mount and a second command
-are refused until then. The outcome is decided once behind the last run of fio: a stop up to there
-leaves the finished point or climbs in a record of exit 1, and a later one changes neither the
-record nor the exit. An empty record is that of a command that was killed or could not write it.
+are refused until then. On the kernel's road the outcome is decided once behind the last run of fio:
+a stop up to there leaves the finished point or climbs in a record of exit 1, and a later one
+changes neither the record nor the exit. An empty record is that of a command that was killed or
+could not write it.
 The command refuses a shape for which fio's data buffers would take more than half of the memory
 that is available. That is an estimate of the buffers and no promise against an end by the kernel.
 It refuses one too for which the kernel has too few events of asynchronous I/O left, which each run
@@ -618,13 +639,12 @@ it was read, and the ceiling does not move: it is a reason to sweep again.
                 ),
                 "A climb through SPDK ends its depth at the greatest doubling within three quarters of a queue's
 entries, and its queues at the drive's count, which ran_out names queues. It goes on from half of
-that depth, so a sweep refuses a drive whose queues hold fewer than 3 entries ahead of any act. A
-sweep on this road alone is held to fio's buffers at that depth and on those queues. Where the pages
-run short a climb is unsettled, ran_out reads memory, and pages holds both counts. A sweep whose
-first rung, 4 KiB on one queue of depth 1, finds too few pages is refused ahead of its condition.
-The pages are read again ahead of the condition of each load on this road: where they do not hold
-that rung, the load's climbs on this road read unsettled on memory and its condition is not made
-for them. Each rung attaches the drive anew, so load_ahead_s counts a load with pauses.
+that depth, so a sweep refuses a drive whose queues hold fewer than 3 entries ahead of any act.
+Where the pages run short a climb is unsettled, ran_out reads memory, and pages holds both counts.
+A sweep whose first rung, 4 KiB on one queue of depth 1, finds too few pages is refused ahead of its
+condition. The pages are read again ahead of the condition of each load on this road: where they do
+not hold that rung, the load's climbs on this road read unsettled on memory and its condition is not
+made for them. Each rung attaches the drive anew, so load_ahead_s counts a load with pauses.
 "
             )
         ),

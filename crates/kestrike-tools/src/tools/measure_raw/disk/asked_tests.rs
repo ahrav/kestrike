@@ -379,6 +379,16 @@ fn a_road_with_an_option_missing_or_misplaced_is_refused_by_its_cause() {
         ),
         (
             Word::Point,
+            format!("{point} --road spdk {}", ROAD.replace("/m", "m")),
+            "--wc-manifest \"m\" is no absolute path",
+        ),
+        (
+            Word::Point,
+            format!("{point} --allow-no-iommu --allow-no-iommu --road spdk {ROAD}"),
+            "unknown argument \"--allow-no-iommu\"",
+        ),
+        (
+            Word::Point,
             format!("{point} --seconds 30 --road spdk {ROAD}"),
             "takes no --seconds on the road through SPDK",
         ),
