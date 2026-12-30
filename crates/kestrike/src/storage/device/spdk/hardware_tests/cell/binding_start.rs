@@ -391,6 +391,11 @@ macro_rules! dry_ring {
 }
 pub(crate) use dry_ring;
 
+macro_rules! forward_reaping_pick {
+    () => {};
+}
+pub(crate) use forward_reaping_pick;
+
 #[cfg(test)]
 macro_rules! refusal_cases {
     ($($case:item)*) => {};
