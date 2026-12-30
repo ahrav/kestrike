@@ -292,9 +292,9 @@ const FEED: FeedContract = FeedContract {
     contract: 1,
 };
 /// Attempts one bounded-clock reading makes before it re-evaluates its cached snapshot.
-const CLOCK_READ_ATTEMPTS: u32 = 4;
+pub const CLOCK_READ_ATTEMPTS: u32 = 4;
 /// The widest suspend bracket a bounded-clock reading admits.
-const CLOCK_BRACKET_NS: u64 = 1_000_000;
+pub const CLOCK_BRACKET_NS: u64 = 1_000_000;
 const METADATA_CAP: usize = 64;
 /// With `SMOKE.pressure` leases and `SHAPE.read_ops` live reads on one key, the next read needs one more object right.
 pub(super) const OBJECT_RIGHTS: usize = 13;

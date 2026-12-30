@@ -4529,6 +4529,7 @@
             "host::config::tests::the_constructors_refuse_the_limits_the_bounds_and_the_periods",
             "host::config::tests::the_file_rules_admit_a_private_bounded_file_of_root_or_of_the_process",
             "host::config::tests::the_file_rules_refuse_each_with_its_own_error",
+            "host::config::tests::the_key_clock_takes_one_of_two_words_and_a_file_without_it_reads_the_fixture",
             "host::config::tests::the_loader_runs_the_file_rules_on_the_look_ahead_of_the_open_that_reads_in_its_source",
             "host::config::tests::the_two_rates_of_the_volume_are_stated_together_and_each_is_a_count_above_zero",
             "host::duties::capture_tests::a_busy_capture_at_the_reopen_s_placement_keeps_the_start_owed",

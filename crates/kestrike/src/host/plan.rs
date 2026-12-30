@@ -533,7 +533,7 @@ pub(crate) fn suffix_bounds(
 
 /// The bounded-clock contract the volume records: smeared UTC, readings up to 10 ms wide and a 200 ppm writer
 /// rate-error bound.
-const CLOCK: ClockContract = ClockContract {
+pub const CLOCK: ClockContract = ClockContract {
     scale: ClockScale::UtcSmeared,
     max_uncertainty_ns: 10_000_000,
     rate_error_ppb: 200_000,
