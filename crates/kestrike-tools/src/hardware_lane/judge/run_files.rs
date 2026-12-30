@@ -69,10 +69,16 @@
 //! refused; and the callers of the pass that read no file of a run take the entry's digests.
 //!
 //! The reads hold the role to its end as well. The lane appends the role's `end` event behind the
-//! last case, with the role's code at that append as `status`: 0 for a role it credits then, and
+//! last case and behind the receipt's last write, with the role's code as `status`: 0 for a role
+//! it credits, and
 //! another status for each cause that leaves nothing in a case's entry, as a signal behind the
-//! last case does. So the first event of kind `end` of the receipt's episode, profile and role
-//! that stands behind the exit event its last recorded case records must hold the integer 0 as
+//! last case does. It writes into that event, as `last_exit`, the `ordinal` of the exit event
+//! that the receipt's last case records, which its observer gave that event under the log's
+//! lock: the event names the run it ends. So the first event of kind `end` of the receipt's
+//! episode, profile and role
+//! that stands behind the exit event its last recorded case records must name that exit event,
+//! its `last_exit` and the exit event's `ordinal` in the log both integers of one value, and
+//! must hold the integer 0 as
 //! its `status`, and no start event of the role may stand between the two: a run that left no
 //! `end` event is not credited by the event of a later run of the role under the same episode.
 //! The exit events the receipt records must stand in the log in the receipt's order, with no
@@ -110,19 +116,24 @@
 //! the reads credit no role whose `end` event the lane appended with another status than 0, or
 //! not at all, where the role's run alone appends to the log from its first recorded exit event
 //! to its `end` event.
-//! Three ends of a role leave an `end` event of the status 0 beside a role the lane ended
-//! uncredited, and the reads do not tell them: a signal recorded while the lane appends the
-//! event, an append that wrote its whole line and then failed, and a last write of the receipt
-//! that failed; the custody status 4 and the status 1 of a failed write of the role's output can
-//! follow an `end` event of 0 too. A log cut ahead of the role's `end` event takes the credit of
+//! The lane ends no role uncredited behind an `end` event of the status 0: it decides the
+//! role's code ahead of the receipt's last write and appends the event behind that write, with
+//! the code the write left; the custody status 4 and the status 1 of a failed write of the
+//! role's output can
+//! follow an `end` event of 0. An `end` event that holds no `last_exit`, as a lane that wrote
+//! no such member leaves it and as the event of a role that the lane refused ahead of its first
+//! start, names no exit event: the reads credit no `end` event by its place alone, so the
+//! receipt of such a lane's whole run earns no credit. A log cut ahead of the role's `end` event
+//! takes the credit of
 //! a whole run. Where another run of the role under the same episode appends at the same time,
-//! its start event or its `end` event of another status than 0 between a whole run's last exit
+//! its start event or its `end` event, whatever its status, between a whole run's last exit
 //! event and its `end` event, or its `end` event between two of the whole run's exit events, or
 //! its start event there, or
 //! its `end` event or its start event of a case between that case's start event and its exit
 //! event in the whole run,
-//! takes the whole run's credit, and its `end` event of the status 0 behind the last exit event
-//! of a run that ended otherwise, or left no `end` event, credits that run. A receipt that is
+//! takes the whole run's credit; its `end` event behind the last exit event
+//! of a run that ended otherwise, or left no `end` event, names another exit event and credits
+//! no such run. A receipt that is
 //! given every event of another run as its own is not told from that run's.
 //!
 //! They hold three more events to the log for one kind of case: a case that is a release by its
@@ -277,6 +288,10 @@ const MAPPINGS_CHANGED: &str = "mappings_changed";
 /// the mappings file ahead of the case and behind it both gave.
 const MAPPINGS_UNCHANGED: &str = "mappings_unchanged";
 
+/// The member of a role's `end` event in which the lane writes the `ordinal` of the exit event
+/// that the last case of the role's receipt records: the event's link to the run it ends.
+const LAST_EXIT: &str = "last_exit";
+
 /// The pairs of transcripts the cases of one judgment have claimed, each by the identity of the
 /// receipt's directory, its device and inode, and the case's stem. The identity is the directory's
 /// own, so another spelling of its path and a link to it name the same claim; a transcript's own
@@ -424,7 +439,10 @@ struct Events {
 ///    and no such `end` event, and no start event of the case that does not equal that `start`,
 ///    may stand between the two, and the defect names the case; no
 ///    event of kind `start` of that episode, profile and role may stand between the last of
-///    those lines and the first such `end` event behind it; and the `status` of that event, the
+///    those lines and the first such `end` event behind it; that `end` event must name the exit
+///    event of the last of those lines, its `last_exit` and that event's `ordinal` in the log
+///    both integers of one value, where a null, a float, a boolean and a text name nothing;
+///    and the `status` of that event, the
 ///    role's code when the lane appends the event, must be the integer 0. Python's `==` does not
 ///    decide here: `false` and `0.0` are other statuses.
 ///
@@ -1061,7 +1079,7 @@ fn unread_word(holder: &Value) -> Option<&Value> {
 
 /// The defect of the role's own end among `events`, behind the recorded cases whose events stand
 /// at `places`, in the receipt's order, as item 8 of [`defect`] states it, and none where the
-/// lane ended the role with the status 0.
+/// role's `end` event names its last exit event and holds the status 0.
 fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
     let log = &events.log;
     let exit = places.last().map(|place| place.exit);
@@ -1164,6 +1182,22 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
             "the observer's log ",
             log,
             " holds a start event of the role between its last case's exit event and its end event"
+        ));
+    }
+    // The lane writes the ordinal of the role's last exit event into its `end` event, so an
+    // `end` event that names another exit event, or none, is of another run of the role.
+    let last = events.exits.iter().find(|(place, _)| *place == exit);
+    let ordinal = last.map(|(_, event)| member(event, "ordinal"));
+    let named = matches!(
+        (member(end, LAST_EXIT), ordinal),
+        (Value::Integer(link), Some(Value::Integer(ordinal))) if link == ordinal
+    );
+    if !named {
+        return Some(text!(
+            "the observer's log ",
+            log,
+            " holds an end event of the role behind its last case's exit event that does not name \
+             that exit event"
         ));
     }
     let status = member(end, "status");

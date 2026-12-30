@@ -479,7 +479,8 @@ fn each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launche
 /// standard output and standard error transcripts of its case, which print what the receipt
 /// records, the case's summary lines on the one and each recorded witness on the other, and the
 /// exit event each case records under `end`, with the role's `end` event of the status 0 behind
-/// it, in the observer's log `observer/<episode>.jsonl` of
+/// it, which names the exit event of the role's last case, in the observer's log
+/// `observer/<episode>.jsonl` of
 /// the artifacts directory.
 /// The launcher's `judge` credits the profile over the two receipt paths and leaves every laid
 /// file's bytes as they were laid, which a judge that truncates a transcript does not.
@@ -537,6 +538,12 @@ fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_ru
             end.insert(key, member(section, key, "the section").clone());
         }
         end.insert("status", Value::Integer(0_u64.into()));
+        let last = array(section, "cases", "the section").last();
+        let last = member(last.expect("the receipt records a case"), "end", "a case");
+        end.insert(
+            "last_exit",
+            member(last, "ordinal", "an exit event").clone(),
+        );
         events.push_str(&json::line_sorted(&Value::Object(end)));
         events.push('\n');
         files.insert(format!("{run}/receipt.json"), word(&format!("@{name}")));

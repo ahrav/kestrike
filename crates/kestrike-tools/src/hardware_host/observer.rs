@@ -57,7 +57,7 @@ pub enum ObserverError {
     /// cannot.
     Open(io::Error),
     /// A lock attempt failed other than by a lock another holder keeps, or the unlock failed behind a
-    /// read that gave its text or behind an append's write; the append's line then stands in the log.
+    /// read that gave its text.
     Lock(io::Error),
     /// Another holder kept the lock until the deadline; `errno` is the refused attempt's.
     Held {
@@ -86,9 +86,12 @@ pub enum ObserverError {
     },
     /// Reading [`NODE`] failed.
     Node(io::Error),
-    /// Writing the event's line, or closing the log after it, failed; the line may stand whole, in part
-    /// or not at all.
+    /// Writing the event's line failed; the line may stand in part or not at all.
     Write(io::Error),
+    /// The unlock or the close failed behind an append's write: the event's whole line stands in
+    /// the log. It holds the failed step's error, [`ObserverError::Lock`] for the unlock and
+    /// [`ObserverError::Write`] for the close, and is written by that error's words.
+    Written(Box<ObserverError>),
     /// A field nests arrays and objects so deep that the event's line would pass [`json::MAX_DEPTH`],
     /// which a read refuses; nothing is written.
     Depth {
@@ -145,6 +148,7 @@ impl fmt::Display for ObserverError {
             }
             Self::Node(error) => write!(f, "{NODE} cannot be read: {error}"),
             Self::Write(error) => write!(f, "the observer log cannot be written: {error}"),
+            Self::Written(error) => write!(f, "{error}"),
             Self::Depth { key } => write!(
                 f,
                 "the observer event's field {} would nest the event's line past {} levels",
@@ -294,8 +298,9 @@ impl Observer {
     ///
     /// [`ObserverError::Depth`], the directory, the open, the lock, the read,
     /// [`ObserverError::Undecodable`], [`ObserverError::Line`] for the first nonblank line that is no
-    /// JSON value, the clock, [`NODE`]'s read, the write, [`ObserverError::Lock`] for a failed unlock
-    /// behind the write, which returns ahead of the close and leaves the line in the log, and the close.
+    /// JSON value, the clock, [`NODE`]'s read, the write, and [`ObserverError::Written`] behind the
+    /// write, where the whole line stands in the log: over [`ObserverError::Lock`] for a failed
+    /// unlock, which returns ahead of the close, and over [`ObserverError::Write`] for a failed close.
     ///
     /// The calling process must ignore `SIGXFSZ`, so that a write past the soft file size limit fails
     /// with `EFBIG`. A write that stores part of the line before it fails leaves that part in the log.
@@ -468,8 +473,10 @@ impl Observer {
         // line.
         record.read().map_err(ObserverError::Interrupted)?;
         Write::write_all(&mut &file, line.as_bytes()).map_err(ObserverError::Write)?;
-        held.release().map_err(ObserverError::Lock)?;
-        close(file).map_err(ObserverError::Write)?;
+        let written = |error| ObserverError::Written(Box::new(error));
+        let unlocked = held.release();
+        unlocked.map_err(|error| written(ObserverError::Lock(error)))?;
+        close(file).map_err(|error| written(ObserverError::Write(error)))?;
         Ok(Some(event))
     }
 

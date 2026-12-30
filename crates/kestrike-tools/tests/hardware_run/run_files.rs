@@ -17,19 +17,23 @@
 //! transcripts alone, or run the role twice under one episode and give the second run's receipt the
 //! first run's two events, then its start event and then its exit event too.
 //!
-//! The judge credits a role only where the lane appended its `end` event with the status 0: the
-//! lane appends that event, with the role's code at that append, behind the last case, and the
+//! The judge credits a role only where the lane appended its `end` event with the status 0 and
+//! with the ordinal of the role's last exit event as its `last_exit`: the
+//! lane appends that event, with the role's code, behind the last case and the receipt's last
+//! write, and the
 //! judge holds the receipt to that event in the log. This holds for a role whose run alone
 //! appends to the log: another run of the role that appends at the same time can take a whole
-//! run's credit, or give credit to a run that ended otherwise. Of the cases of the role's end,
+//! run's credit, and gives no credit to a run that ended otherwise. Of the cases of the role's
+//! end,
 //! one ends a role on a signal behind its last case and rewrites the receipt's two summary
-//! lines, one cuts or changes the `end` event of a credited run, and the others hold the helper
+//! lines, one cuts or changes the `end` event of a credited run, one cuts or changes the link
+//! of that event, and the others hold the helper
 //! that sends that signal: to a process only where it carries the fixture's state, to threads
 //! whose masks it has read, and to reads that wait on no FIFO.
 
 use std::fs;
-use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1216,21 +1220,41 @@ fn the_thread_scan_refuses_a_living_thread_whose_mask_it_did_not_read() {
     }
 }
 
-/// `interrupt_behind_the_case` waits until the observer's log `log` holds a case's exit event,
-/// pins the process the stand-in named in the file `lane` under `root` where that process
-/// carries `root` as the fixture's state, and sends it SIGTERM where one thread of it alone, the
-/// role's, does not block the signal. Only then does it move the FIFO the stand-in laid at
-/// `receipt.json` of the run directory to `root` and open it for reading and writing, which
-/// lets a save that waits on it go on: the role's thread takes the signal ahead of the end of
-/// its save, whatever the two processes' timing. It reads what the lane wrote into the FIFO, so
-/// that a receipt longer than a pipe holds does not stall the lane, until the role has written
-/// its exit code or `returned` has lost its sender, which the caller drops where the lane's
-/// call returns or unwinds. Each wait ends, with a panic, two minutes after the call, and a
-/// panic ahead of the role's exit code kills the pinned process. The log and the stand-in's
-/// file are each read through [`marker`], which opens without waiting for a FIFO's writer,
-/// requires a regular file and bounds its length: a read of the log that fails is a log with
-/// no exit event yet, so the deadline and the lane's return end that wait as well, and a read
-/// of the stand-in's file that fails ends the helper with a panic.
+/// Whether the process `pid` holds a descriptor of the file that stands at `log`, by the device
+/// and inode of each entry of its descriptor table, as a lane does from its open of the log to
+/// the close behind its append, the wait for the log's lock included.
+fn holds_open(pid: libc::pid_t, log: &Path) -> bool {
+    let Ok(wanted) = fs::metadata(log) else {
+        return false;
+    };
+    let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return false;
+    };
+    let same = |entry: fs::DirEntry| {
+        let open = fs::metadata(entry.path());
+        open.is_ok_and(|open| (open.dev(), open.ino()) == (wanted.dev(), wanted.ino()))
+    };
+    entries.filter_map(Result::ok).any(same)
+}
+
+/// `interrupt_behind_the_case` sends the lane SIGTERM behind its last case and ahead of the
+/// check at the role's end, whatever the two processes' timing. It waits until the observer's
+/// log `log` holds the case's start event and an event of kind `observed` for each
+/// `observe: ` line of the stand-in's `plan.err` under `root`, so that the lane's relay has no
+/// event left to append, and until the stand-in has named the lane's process in the file
+/// `lane` under `root`. It pins that process where it carries `root` as the fixture's state.
+/// It then takes the log's exclusive lock and makes the file `go` under `root`, for which the
+/// stand-in waits, so the case ends and the lane's append of the case's exit event waits on
+/// that lock. Once the pinned process holds the log open, by [`holds_open`], the helper sends
+/// it SIGTERM where one thread of it alone, the role's, does not block the signal, and only
+/// then frees the lock: the role's thread takes the signal behind the case's end and ahead of
+/// the end of that append. It waits until the role has written its exit code or `returned`
+/// has lost its sender, which the caller drops where the lane's call returns or unwinds. Each
+/// wait ends, with a panic, two minutes after the call, and a panic ahead of the role's exit
+/// code kills the pinned process. The log and the stand-in's file are each read through
+/// [`marker`], which opens without waiting for a FIFO's writer, requires a regular file and
+/// bounds its length: a read of either that fails is a file that does not hold its text yet,
+/// so the deadline and the lane's return end those waits as well.
 fn interrupt_behind_the_case(root: &Path, log: &Path, returned: &Receiver<()>) {
     let deadline = Instant::now() + Duration::from_secs(120);
     let over = || matches!(returned.try_recv(), Err(TryRecvError::Disconnected));
@@ -1238,49 +1262,65 @@ fn interrupt_behind_the_case(root: &Path, log: &Path, returned: &Receiver<()>) {
         assert!(Instant::now() < deadline, "{what}");
         thread::sleep(Duration::from_millis(2));
     };
-    let exited = || {
-        let events = marker(log);
-        events.is_ok_and(|events| String::from_utf8_lossy(&events).contains(r#""kind": "exit""#))
+    let planned = fs::read_to_string(root.join("plan.err")).unwrap_or_default();
+    let planned = planned.matches("observe: ").count();
+    let relayed = || {
+        let Ok(events) = marker(log) else {
+            return false;
+        };
+        let events = String::from_utf8_lossy(&events);
+        let observed = events.matches(r#""kind": "observed""#).count();
+        events.contains(r#""kind": "start""#) && observed >= planned
     };
-    while !exited() {
-        assert!(!over(), "the lane returned with no exit event in the log");
-        pause("the log holds the case's exit event");
+    while !relayed() {
+        assert!(!over(), "the lane returned with no start event in the log");
+        pause("the log holds the case's start event and its observations");
     }
-    let lane = marker(&root.join("lane")).expect("the stand-in named the lane");
+    let named = || marker(&root.join("lane"));
+    while named().is_err() {
+        assert!(!over(), "the stand-in named the lane");
+        pause("the stand-in names the lane");
+    }
+    let lane = named().expect("the stand-in named the lane");
     let lane = String::from_utf8(lane).expect("the stand-in's file is UTF-8");
-    let (pid, run) = lane
-        .trim_end()
-        .split_once('\n')
-        .expect("the lane's process and its run directory");
+    let pid = lane.lines().next().expect("the lane's process");
     let pid: libc::pid_t = pid.parse().expect("a process id");
     let lane = Pinned::carrying(pid, STATE, root.as_os_str())
         .expect("the process the stand-in named carries the lane's state");
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(log)
+        .expect("the log opens");
+    while lock.try_lock().is_err() {
+        pause("the log's lock is free");
+    }
+    fs::write(root.join("go"), "").expect("the stand-in is let go");
+    while !holds_open(pid, log) {
+        assert!(
+            !over(),
+            "the lane returned ahead of its wait for the log's lock"
+        );
+        pause("the lane waits for the log's lock");
+    }
     assert_eq!(open_to_sigterm(pid), 1, "one thread takes SIGTERM");
     let sent = lane.signal(libc::SIGTERM).expect("the signal is sent");
     assert!(sent, "the lane takes the signal");
-    let aside = root.join("receipt.fifo");
-    fs::rename(Path::new(run).join("receipt.json"), &aside).expect("the FIFO moves away");
-    let mut fifo = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&aside)
-        .expect("the FIFO opens");
-    let mut written = [0_u8; 4096];
+    drop(lock);
     while !root.join("code").exists() && !over() {
-        let _ = fifo.read(&mut written);
         pause("the role ends");
     }
     lane.released();
 }
 
 /// The lane ends a role uncredited for a cause that leaves nothing in a case's entry: a signal
-/// behind the last case. The stand-in case lays a FIFO at `receipt.json` of its run directory and
-/// names the lane's process, so the lane's save of the receipt behind the case cannot end until
-/// a reader opens the FIFO. The role's process starts with SIGTERM blocked, which leaves the
-/// role's thread as the one that takes it. A thread of this case waits for the case's exit event
-/// in the log, sends the lane SIGTERM and only then opens the FIFO, so the role takes the signal
-/// behind its last case and ahead of the end of that save. The lane exits 5 with the signal as the role's first failure, and the last line
+/// behind the last case. The stand-in case names the lane's process and waits for a file of the
+/// state. The role's process starts with SIGTERM blocked, which leaves the role's thread as the
+/// one that takes it. A thread of this case takes the log's lock, lets the case end, waits
+/// until the lane's process holds the log open, as it does while its append of the case's exit
+/// event waits on that lock, sends the lane SIGTERM and only then frees the lock, so the role
+/// takes the signal behind its last case and ahead of the check at its end. The lane exits 5
+/// with the signal as the role's first failure, and the last line
 /// of the log is the role's `end` event with the
 /// status 5. The judge refuses the receipt as the lane left it by the pass's sentence. The
 /// receipt's `credited` line and its `first_failure` line are then rewritten as text, and no other
@@ -1294,12 +1334,12 @@ fn a_role_the_lane_ended_on_a_signal_behind_its_last_case_stays_refused_with_its
     let observer = state.observer();
     let root = state.path.clone();
     let then = format!(
-        "run=$(/usr/bin/dirname \"$(/usr/bin/readlink /proc/$$/fd/1)\")\n\
-         /usr/bin/mkfifo \"$run/receipt.json\" || exit 9\n\
-         printf '%s\\n%s\\n' \"$PPID\" \"$run\" > '{}/lane'\n",
+        "printf '%s\\n' \"$PPID\" > '{0}/lane.new' || exit 9\n\
+         /usr/bin/mv '{0}/lane.new' '{0}/lane' || exit 9\n\
+         while [ ! -e '{0}/go' ]; do /usr/bin/sleep 0.01; done\n",
         root.to_str().expect("UTF-8")
     );
-    fs::write(state.at("plan.then"), then).expect("the stand-in's FIFO is planned");
+    fs::write(state.at("plan.then"), then).expect("the stand-in's wait is planned");
     let log = PathBuf::from(&observer).join("e7.jsonl");
     state.term_blocked = true;
     let (returns, returned) = mpsc::channel::<()>();
@@ -1371,7 +1411,7 @@ fn a_role_the_lane_ended_on_a_signal_behind_its_last_case_stays_refused_with_its
 /// the case then sends it one through the child's own pidfd and reads the status of a process
 /// that the signal ended: the process that lived on is one that a SIGTERM ends. A helper that
 /// signals the id it reads ends the process ahead of that, also where this process ignores or
-/// blocks SIGTERM, and its later panic, at the receipt it finds no FIFO for, is not the
+/// blocks SIGTERM, and its later panic, at its wait for a lane that holds the log open, is not the
 /// refusal's.
 #[test]
 fn the_interrupter_signals_no_process_that_lacks_the_lane_s_state() {
@@ -1379,7 +1419,7 @@ fn the_interrupter_signals_no_process_that_lacks_the_lane_s_state() {
     let state = State::new();
     let root = &state.path;
     let log = root.join("log.jsonl");
-    fs::write(&log, "{\"kind\": \"exit\"}\n").expect("the log is written");
+    fs::write(&log, "{\"kind\": \"start\"}\n").expect("the log is written");
     let mut stray = Command::new("/usr/bin/sleep");
     stray.arg("60");
     crate::chaos_receipt_replay::defaulted(&mut stray, &[libc::SIGTERM]);
@@ -1439,7 +1479,7 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
 
 /// The interrupter opens neither of its two files in a way that waits for a FIFO's writer. With
 /// a FIFO that has no writer at the log's path and the lane's call returned, it ends with the
-/// panic of a lane that returned with no exit event; with a log that holds an exit event and
+/// panic of a lane that returned with no start event; with a log that holds a start event and
 /// such a FIFO in the place of the stand-in's file, it ends with the panic of that file's read.
 /// Each helper runs in a thread of its own and has ten seconds to answer, by [`answered`]:
 /// behind them this case opens the FIFO for writing, again and again for up to twenty seconds
@@ -1452,15 +1492,15 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
 fn the_interrupter_waits_on_no_fifo_in_the_place_of_the_log_or_of_the_stand_in_s_file() {
     let state = State::new();
     let root = &state.path;
-    let exited = root.join("exited.jsonl");
-    fs::write(&exited, "{\"kind\": \"exit\"}\n").expect("the log is written");
+    let started = root.join("started.jsonl");
+    fs::write(&started, "{\"kind\": \"start\"}\n").expect("the log is written");
     let rows = [
         (
             root.join("log.fifo"),
             root.join("log.fifo"),
-            "the lane returned with no exit event in the log",
+            "the lane returned with no start event in the log",
         ),
-        (root.join("lane"), exited, "the stand-in named the lane"),
+        (root.join("lane"), started, "the stand-in named the lane"),
     ];
     for (fifo, log, refusal) in rows {
         let made = Command::new("/usr/bin/mkfifo").arg(&fifo).status();
@@ -1564,10 +1604,8 @@ fn a_credited_role_s_end_event_names_its_last_exit_event_and_the_judge_holds_it_
     let log = log_of(&receipt);
     let events = fs::read_to_string(&log).expect("the observer's log reads");
     let of_kind = |kind: &str| {
-        let each = events.lines().map(parsed);
-        let last = each
-            .filter(|event| member(event, "kind") == text(kind))
-            .last();
+        let mut each = events.lines().map(parsed);
+        let last = each.rfind(|event| member(event, "kind") == text(kind));
         last.unwrap_or_else(|| panic!("the log holds an event of kind {kind}: {events}"))
     };
     let (exit, end) = (of_kind("exit"), of_kind("end"));

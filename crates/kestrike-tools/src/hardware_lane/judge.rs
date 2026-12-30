@@ -288,10 +288,14 @@ const OPTIONS: [Opt; 5] = [
 /// such an `end` event, or a start event of the case that does not equal the recorded one,
 /// between the two,
 /// one that holds a start event of the role between the last exit event and that `end` event,
+/// one whose first such `end` event does not name that last exit event, by a `last_exit` that
+/// is an integer equal to the integer `ordinal` of that exit event in the log,
 /// or one whose first such `end` event holds another `status` than the integer 0, the role's
 /// code when the lane appends the event. Another run of the role that appends to that log at the
-/// same time can take this credit from a whole run or give it to one that ended otherwise, and a
-/// receipt given every event of another run as its own is not told from that run's.
+/// same time can take this credit from a whole run, and a
+/// receipt given every event of another run as its own is not told from that run's. An `end`
+/// event of a lane that wrote no `last_exit` names no exit event, so the receipt of such a
+/// lane's whole run is refused.
 /// Behind the reads of every receipt, two
 /// or more receipts whose files left no defect are held to one run, and each has at most one
 /// more reason, which names its role: a case of its own whose recorded exit event holds no text
