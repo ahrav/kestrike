@@ -4211,8 +4211,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         format!("{}.{}", tenths / 10, tenths % 10)
     };
     page.states(&format!(
-        "a hot set read without a pause writes at most {} GB an hour at 8 KiB, {} writes of a 5.6 TB drive a day, \
+        "At {} MB/s of hits, which one 5.6 TB drive gave over a volume of 68.7 GB, a hot set read without a pause \
+         writes at most {} GB an hour at 8 KiB, {} writes of a 5.6 TB drive a day, \
          and {large} GB an hour at 64 KiB, {} a day. Both are reckoned upper bounds",
+        grouped(11_200),
         grouped(small),
         drives_a_day(small),
         drives_a_day(large)
