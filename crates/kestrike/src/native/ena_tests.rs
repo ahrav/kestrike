@@ -92,15 +92,19 @@ impl Supervisor for Panics {
     }
 }
 
-/// What a drop case's port left: the words of the panic that left the body, `None` where the body returned or its panic carried another payload; the supervisor's count of requests; whether the port's registration refused its undo; and the function's command register.
-type Left = (Option<&'static str>, u32, bool, u16);
+/// What a drop case's port left: the words of the panic that left the body, `None` where the body returned or its panic carried another payload; the supervisor's count of requests; whether the port's registration refused its undo; the function's command register; and the port's [`Hold`] on its function.
+type Left = (Option<&'static str>, u32, bool, u16, Hold);
+
+/// What a dropped port keeps of its function: whether the port's address stayed claimed, and what a further attach at that address answers, `None` where the port's environment names no lost port and the attach was not asked.
+type Hold = (bool, Option<Result<(), PortError>>);
 
 /// What a drop case's port stands over: its function's command register and capability list, as [`Dir::new`] takes them, and its driver's stop, which returns its result or panics.
 type Stands = (u16, Option<bool>, fn() -> c_int);
 
-/// Drops a leased port that holds a receive pool, over `stands` and under `supervisor`: in a body that then panics with [`BODY`] where `unwinds`, and in one that returns otherwise.
+/// Drops a leased port that holds a receive pool, the claim of `address` and its environment's registrations, over `stands` and under `supervisor`: in a body that then panics with [`BODY`] where `unwinds`, and in one that returns otherwise.
 fn dropped_unproven(
     (command, capabilities, stop): Stands,
+    address: &'static str,
     supervisor: &Arc<Panics>,
     unwinds: bool,
 ) -> Left {
@@ -116,7 +120,9 @@ fn dropped_unproven(
         supervisor.clone(),
     )
     .leased(lease)
-    .driver_stop(move |_| stop());
+    .driver_stop(move |_| stop())
+    .claiming(address)
+    .sharing(env.registrations());
     let ended = catch_unwind(AssertUnwindSafe(move || {
         let _port = port;
         if unwinds {
@@ -126,13 +132,34 @@ fn dropped_unproven(
     let words = ended
         .err()
         .and_then(|panic| panic.downcast_ref::<&str>().copied());
+    let claimed = PortClaim::take(address).is_none();
+    // The attach is asked only where a lost port refuses it ahead of the driver's port lookup.
+    let further = env.registrations().lost_port().map(|_| {
+        let config = EnaConfig {
+            mac: [0; 6],
+            rx_buffers: 0,
+        };
+        let mut read = PortReading::Failed;
+        let (host, supervisor) = (Host::system(), supervisor.clone());
+        EnaPort::attach(
+            &env,
+            &mut registration,
+            &host,
+            address,
+            config,
+            supervisor,
+            &mut read,
+        )
+        .map(drop)
+    });
     let held = registration.unregister(&watchdog()).is_err();
-    (words, supervisor.0.requests(), held, dir.command())
+    let hold = (claimed, further);
+    (words, supervisor.0.requests(), held, dir.command(), hold)
 }
 
-/// A started port dropped on a thread that already unwinds ends each panic of its own stop in its drop, whatever its supervisor and its driver do: the body's panic reaches the body's caller with its own payload, the supervisor was asked once where the stop reached its request, the port's lease keeps the registration from its undo, and the command register reads as the stop left it. Four rows: a function whose command register reads all zeroes, so the clear is refused and the register stays as it read; a function whose clear reads back, `0x0402` behind `0x0406`, and whose driver's stop then fails; the first function under a supervisor whose panic's payload panics in its own drop, a drop that runs once; and the second function under a driver's stop that panics, so the stop ends ahead of its request and the supervisor is asked nothing. The rows run in a child of the test executable, which writes each row's name to standard error ahead of the row: a panic that leaves the port's drop on a thread that unwinds aborts the process, and that line then tells which row it was.
+/// A started port dropped on a thread that already unwinds ends each panic of its own stop in its drop, whatever its supervisor and its driver do: the body's panic reaches the body's caller with its own payload, the supervisor was asked once where the stop reached its request, the port's lease keeps the registration from its undo, the command register reads as the stop left it, the port's address stays claimed, and a further attach at that address is refused by the lost port's name. Four rows: a function whose command register reads all zeroes, so the clear is refused and the register stays as it read; a function whose clear reads back, `0x0402` behind `0x0406`, and whose driver's stop then fails; the first function under a supervisor whose panic's payload panics in its own drop, a drop that runs once; and the second function under a driver's stop that panics, so the stop ends ahead of its request and the supervisor is asked nothing. The rows run in a child of the test executable, which writes each row's name to standard error ahead of the row: a panic that leaves the port's drop on a thread that unwinds aborts the process, and that line then tells which row it was.
 ///
-/// The case rejects a drop that lets its supervisor's panic out on a thread that unwinds, which aborts the child at the first row. The third row rejects a catch that drops the caught payload outside itself, which aborts the child there. The fourth row rejects a catch around the supervisor's request alone, which lets the driver's panic out of the drop and aborts the child there. The counts of requests and the second row's register reject a drop that skips its stop on a thread that unwinds.
+/// The case rejects a drop that lets its supervisor's panic out on a thread that unwinds, which aborts the child at the first row. The third row rejects a catch that drops the caught payload outside itself, which aborts the child there. The fourth row rejects a catch around the supervisor's request alone, which lets the driver's panic out of the drop and aborts the child there. The counts of requests and the second row's register reject a drop that skips its stop on a thread that unwinds. The fourth row's hold rejects a catch that leaves the port as the driver's panic left it, with no mark of the stop's own: that drop returns the address, and the environment names no lost port to refuse a further attach.
 #[test]
 fn a_supervisor_that_panics_behind_a_body_s_unwind_leaves_the_body_s_panic_to_its_caller() {
     crate::exact_child::run(
@@ -140,10 +167,18 @@ fn a_supervisor_that_panics_behind_a_body_s_unwind_leaves_the_body_s_panic_to_it
         Duration::from_secs(60),
         || {
             let refused: Stands = (0, None, || 0);
-            let rows: [(&str, Stands, bool, u32, u16); 4] = [
-                ("a clear the function refuses", refused, false, 1, 0),
+            let rows: [(&str, &str, Stands, bool, u32, u16); 4] = [
+                (
+                    "a clear the function refuses",
+                    "0000:6a:00.0",
+                    refused,
+                    false,
+                    1,
+                    0,
+                ),
                 (
                     "a driver's stop that fails behind a clear that read back",
+                    "0000:6a:00.1",
                     (0x0406, Some(false), || -libc::EIO),
                     false,
                     1,
@@ -151,6 +186,7 @@ fn a_supervisor_that_panics_behind_a_body_s_unwind_leaves_the_body_s_panic_to_it
                 ),
                 (
                     "a clear the function refuses, under a payload that panics in its drop",
+                    "0000:6a:00.2",
                     refused,
                     true,
                     1,
@@ -158,29 +194,31 @@ fn a_supervisor_that_panics_behind_a_body_s_unwind_leaves_the_body_s_panic_to_it
                 ),
                 (
                     "a driver's stop that panics behind a clear that read back",
+                    "0000:6a:00.3",
                     (0x0406, Some(false), || std::panic::panic_any(DRIVER)),
                     false,
                     0,
                     0x0402,
                 ),
             ];
-            let left = rows.map(|(row, stands, bomb, ..)| {
+            let left = rows.map(|(row, address, stands, bomb, ..)| {
                 eprintln!("row: {row}");
                 let dropped = Dropped::default();
                 let record = bomb.then(|| Arc::clone(&dropped));
                 let supervisor = Arc::new(Panics(Recorder::new(), record));
-                let left = dropped_unproven(stands, &supervisor, true);
+                let left = dropped_unproven(stands, address, &supervisor, true);
                 let drops = dropped.lock().unwrap().clone();
                 (row, left, drops)
             });
-            let expected = rows.map(|(row, _, bomb, requests, register)| {
+            let expected = rows.map(|(row, address, _, bomb, requests, register)| {
                 let drops = if bomb { vec!["bomb"] } else { Vec::new() };
-                (row, (Some(BODY), requests, true, register), drops)
+                let hold = (true, Some(Err(PortError::LostPort(address))));
+                (row, (Some(BODY), requests, true, register, hold), drops)
             });
             assert_eq!(
                 left, expected,
                 "each row's panic, its requests to contain, its held registration, its command \
-                 register and the drops of its supervisor's payload"
+                 register, its hold on its function and the drops of its supervisor's payload"
             );
         },
     );
@@ -192,8 +230,10 @@ fn a_supervisor_that_panics_behind_a_body_s_unwind_leaves_the_body_s_panic_to_it
 #[test]
 fn a_supervisor_that_panics_outside_an_unwind_leaves_its_own_panic_to_the_drop_s_caller() {
     let supervisor = Arc::new(Panics(Recorder::new(), None));
+    let (words, requests, held, register, _) =
+        dropped_unproven((0, None, || 0), "0000:6a:00.4", &supervisor, false);
     assert_eq!(
-        dropped_unproven((0, None, || 0), &supervisor, false),
+        (words, requests, held, register),
         (Some(NOT_CONTAINED), 1, true, 0)
     );
 }
