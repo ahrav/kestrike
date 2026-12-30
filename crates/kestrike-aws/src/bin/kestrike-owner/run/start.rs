@@ -73,7 +73,7 @@ use kestrike::bind::{
     self, BootMarkRefusal, Custody, DEVICE_LOCKS, FreshRecords, HeldStart, Host, Mappings,
     Metadata, NodePages, NvmeBinding, OwnerBudgets, OwnerLock, Seat, Seating, Unguarded, node_of,
 };
-use kestrike::failover::assignment::Content;
+use kestrike::failover::assignment::{AuthenticatedAssignment, Content};
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::identity::Key;
 use kestrike::failover::poll::Holder;
@@ -459,6 +459,17 @@ pub(crate) fn guarded<T>(
         };
         (end, refused.to_string())
     })
+}
+
+pub(crate) fn qualified(
+    assignment: &AuthenticatedAssignment,
+) -> (LabQualification, HostGate, StandbyGate) {
+    let qualification = LabQualification::new(assignment);
+    let (gate, standby) = (
+        HostGate::lab(&qualification),
+        StandbyGate::lab(&qualification),
+    );
+    (qualification, gate, standby)
 }
 
 type Laid = Custody<((End, String), bool)>;
@@ -951,11 +962,7 @@ impl Start<'_> {
             if let Err(refused) = permits_format(assignment.fields().content) {
                 return short(format!("the assignment: {refused}"));
             }
-            let qualification = LabQualification::new(&assignment);
-            let (gate, standby) = (
-                HostGate::lab(&qualification),
-                StandbyGate::lab(&qualification),
-            );
+            let (qualification, gate, standby) = qualified(&assignment);
             let named = (
                 VolumeId::new(qualification.volume()),
                 InstanceId::new(qualification.instance()),

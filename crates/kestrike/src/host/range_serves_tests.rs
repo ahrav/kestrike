@@ -460,7 +460,6 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
             standing: 64,
             controller: None,
             bind: &bind,
-            frames: &frames,
             ports: &ports,
             serves: &serves,
             ranges: &ranges,
@@ -473,7 +472,7 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
             now_us: &mut now_us,
             park: &mut park,
         };
-        let ran = driven(&process, pace, lent.drive);
+        let ran = driven(&process, &frames, pace, lent.drive);
         let (ran, over) = ran.unwrap_or_else(|refused| panic!("the counts agree: {refused:?}"));
         held.set(Some((over, ran.held.clone())));
         (ran, over)

@@ -99,8 +99,7 @@ impl<R, E> SeveralEnded<R, E> {
             },
             ..*config
         };
-        let unported =
-            matches!(&self.release, Err(Stays::Stage(held)) if held.cause.unported());
+        let unported = matches!(&self.release, Err(Stays::Stage(held)) if held.cause.unported());
         let refused = (self.body.as_ref().err(), unported);
         shortage(&head, refused, library(held).as_deref(), free)
     }

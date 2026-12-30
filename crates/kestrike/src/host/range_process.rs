@@ -1,19 +1,22 @@
 use std::fmt::Debug;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use super::owners::{Over, Owned, Owners, Ran};
-use super::several::{Frames, Parts, Places, Ports, Ranged, Serves, Several, Unstarted, guarded};
+use super::several::{
+    Frames, Linux, Parts, Places, Ports, Ranged, Serves, Several, Unstarted, guarded,
+};
 use super::several_start::Readied;
 use super::supervise::Policy;
 use super::time_namespace::Source;
 use crate::bind::Host;
-use crate::native::{SeveralEnded, Stays};
-use crate::storage::Drive;
+use crate::native::{Asked, Registrations, SeveralEnded, Stays};
 use crate::storage::device::Native;
+use crate::storage::{Drive, LinuxPlatform};
 
-pub struct Process<'p, F, Q, S> {
+pub struct Process<'p, Q, S> {
     pub several: &'p Several,
     pub ready: &'p Readied,
     pub host: &'p Host,
@@ -22,7 +25,6 @@ pub struct Process<'p, F, Q, S> {
     pub standing: u32,
     pub controller: Option<&'p str>,
     pub bind: &'p (dyn Fn(u32) -> io::Result<Option<io::Error>> + Sync),
-    pub frames: &'p F,
     pub ports: &'p Q,
     pub serves: &'p S,
     pub ranges: &'p [Owned<'p>],
@@ -41,7 +43,8 @@ pub struct Pace<'p> {
 ///
 /// If `several.run` returns [`Unstarted`], `driven` drops `drive` and propagates the error.
 pub fn driven<'l, N, F, Q, S>(
-    process: &Process<'_, F, Q, S>,
+    process: &Process<'_, Q, S>,
+    frames: &F,
     pace: Pace<'_>,
     drive: Drive<'l, N>,
 ) -> Result<(Ran<Drive<'l, N>>, Over), Unstarted>
@@ -67,7 +70,7 @@ where
         standing: process.standing,
         controller: process.controller,
         bind: process.bind,
-        frames: process.frames,
+        frames,
         held: ready.held(),
         ports: process.ports,
         serves: process.serves,
@@ -90,6 +93,22 @@ where
         holder: ran.holder.into_inner(),
     };
     Ok((ran, over))
+}
+
+pub fn driven_on_linux<'l, N, Q, S>(
+    process: &Process<'_, Q, S>,
+    (registrations, supervisor): (&Registrations, Arc<Asked>),
+    pace: Pace<'_>,
+    drive: Drive<'l, N>,
+) -> Result<(Ran<Drive<'l, N>>, Over), Unstarted>
+where
+    N: Native,
+    Q: Ports<LinuxPlatform>,
+    Q::Refusal: Debug,
+    S: Serves<LinuxPlatform, N, Q>,
+{
+    let frames = unsafe { Linux::new(registrations, supervisor) };
+    driven(process, &frames, pace, drive)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
