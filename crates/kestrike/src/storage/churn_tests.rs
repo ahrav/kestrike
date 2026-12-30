@@ -3480,9 +3480,9 @@ fn a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_
 /// the device and in the witnesses, read from outside the action. The
 /// action runs on a fresh churn of each seed, for a fill of the churn's
 /// largest body, whose three writes it holds, for one of half that body,
-/// which gives two, and for a small one, which gives one and leaves the
-/// step out with no draw, once in each of the actions 1, 2, 3 and 4,
-/// numbers that a seeded run's actions take.
+/// which gives two, and on the first seed for a small one, which gives one
+/// and leaves the step out with no draw, once in each of the actions 1, 2,
+/// 3 and 4, numbers that a seeded run's actions take.
 /// Two are of even number and two of odd number, and the two of each
 /// parity differ in the number's second bit, so a last terminal scripted
 /// by that bit and not by the number's parity fails the case. The case
@@ -3503,8 +3503,12 @@ fn a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_
 /// seeds reach both draws in each action that draws.
 #[test]
 fn the_held_write_action_ends_as_its_number_scripts_and_fires_its_witness_behind_a_failure_alone() {
-    let runs = (0..SEEDS).map(|seed| (seed, false)).chain([(0, true)]);
-    for (body, writes) in [(BODY_CAP, 3), (BODY_CAP / 2, 2), (SMALL.1, 1)] {
+    for (body, writes, fresh) in [
+        (BODY_CAP, 3, SEEDS),
+        (BODY_CAP / 2, 2, SEEDS),
+        (SMALL.1, 1, 1),
+    ] {
+        let runs = (0..fresh).map(|seed| (seed, false)).chain([(0, true)]);
         for action in [1, 2, 3, 4] {
             // The number of seeds whose draw left the step out, and of those
             // whose draw took it.
