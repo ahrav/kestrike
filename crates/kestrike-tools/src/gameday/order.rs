@@ -85,7 +85,8 @@ pub fn must_be_sealed(p: &Object, time: &Value) -> bool {
 /// # Errors
 ///
 /// `check_order` returns the first refusal, starting with [`check_roles`], then the stop against the
-/// windows, [`check_restoration`], the witness rows, the seal's time, [`check_coverage`], the hosts
+/// windows, [`check_restoration`], the witness rows, the seal's time, [`check_coverage`], [`check_watch`],
+/// the hosts
 /// of `activations.jsonl` and the abort mark's guardrail.
 ///
 /// # Panics

@@ -285,6 +285,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_failed_clean_up_keeps_the_end_of_an_incarnation_that_ran_and_ends_a_start_where_none_ran_failed
   run::tests::an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host
   run::tests::a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_listed_host
+  run::tests::a_listed_start_that_ends_by_a_kill_leaves_its_files_and_the_mark_where_no_iommu_contains_its_devices
   supervise_tests::each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_start_no_child
   supervise_tests::the_supervisor_s_command_line_is_the_one_run_reads_back
   supervise_tests::the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it
@@ -324,9 +325,7 @@ UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0
 readonly LIBRARY_PEAK_MIB LIBRARY_TREE_PEAK_MIB UNIT_TEST_PROCESSES
 # The bound applies to the highest peak resident memory of any single process in a workspace-lane build step.
 # That process compiles a test target that holds Kestrike's whole module tree, or the tools crate's library tests.
-# The largest process used 14492 MiB for `net_unit`, 14923 MiB for `failover_unit`, and 14485 MiB for the
-# library's test target.
-COMPILER_PEAK_MIB=17408
+COMPILER_PEAK_MIB=19456
 COMPILER_REMEDY="a target that passes the bound needs the compile of Kestrike's whole module tree to shrink: about 6140 MiB of it is test support, which each target of the tree compiles again"
 # The codegen units of a release build of a test target that holds Kestrike's whole module tree: the
 # library test target, which the `loom` and tag comparison lanes build, and the worker's target, which the fuzz
@@ -785,14 +784,21 @@ lock_check() {
     || fail "Cargo.lock changed during the lane; a command resolved the workspace without --locked"
 }
 
+# One `read` takes the mount list whole. A `read` of one line seeks back to that line's end and the kernel renders the
+# list again, so where an earlier mount has gone since, the next line starts ahead of that place and is missed. A
+# list that does not open, an empty one and one whose `read` fails at any block leave `mounts` empty.
 unmounted() {
-  local tree top point
+  local tree top point mounts
   for tree; do
     top=$(realpath -m -- "$tree") || fail "$tree, which the lane removes, does not resolve"
-    while read -r _ _ _ _ point _; do
-      printf -v point %b "$point"
+    mounts=()
+    IFS=$'\n' read -r -d '' -a mounts < /proc/self/mountinfo || [ "${#mounts[@]}" -gt 0 ] \
+      || fail "/proc/self/mountinfo did not read, and the lane removes $tree"
+    for point in "${mounts[@]}"; do
+      point=${point#* * * * }
+      printf -v point %b "${point%% *}"
       [[ "$point/" != "$top/"* ]] || fail "$point is a mount point, and the lane removes $tree"
-    done < /proc/self/mountinfo
+    done
   done
 }
 

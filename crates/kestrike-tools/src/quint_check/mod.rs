@@ -58,7 +58,7 @@ mod session_cases;
 mod settings;
 mod settle;
 mod shell;
-mod siblings;
+pub(crate) mod siblings;
 pub mod standbys;
 mod starting;
 #[cfg(target_os = "linux")]

@@ -3321,6 +3321,7 @@ fn an_owner_file_longer_than_the_bound_opens_cold_as_the_fallback() {
 
 #[test]
 fn a_tenure_fills_as_many_objects_above_one_extent_as_its_shape_counts() {
+    let _memory = crate::host::plan::tests::holding_mib(550);
     let body = crate::storage::EXTENT_PAYLOAD as usize;
     let large = Shape {
         bytes: 560 << 20,

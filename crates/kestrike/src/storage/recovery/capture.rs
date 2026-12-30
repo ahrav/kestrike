@@ -25,6 +25,7 @@
 use crate::net::ownership::Shard;
 
 use super::super::allocation::AllocationId;
+use super::super::tail_page::TailPlace;
 use super::checkpoint::SideList;
 
 /// Whether the planted defect that drops the side-list bound is set; false outside tests.
@@ -106,6 +107,11 @@ impl CaptureEntry {
     pub fn slot(&self) -> usize {
         AllocationId::of_record_tag(self.allocation).slot_index()
     }
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Captured {
+    pub visited: bool,
+    pub(crate) place: Option<TailPlace>,
 }
 /// Side-list capacity of one pass: at most `entries` saved removals holding at most `words` extent words in total.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -450,7 +456,12 @@ impl Capture {
     /// Call before the member's units are released, so `entry.extents` still describes units no other slot owns.
     ///
     /// When the side list already holds `cap.entries` entries, or `entry`'s extent words would take it past `cap.words`, the pass is abandoned instead and later progress calls fail `Abandoned`.
-    pub fn removed(&mut self, insert_step: u64, entry: CaptureEntry) {
+    pub(crate) fn removed(
+        &mut self,
+        insert_step: u64,
+        entry: CaptureEntry,
+        place: Option<TailPlace>,
+    ) {
         if !self.needs_save(insert_step, entry.slot()) {
             return;
         }
@@ -460,7 +471,7 @@ impl Capture {
         let words = pass.saved.rows().saturating_add(entry.extents.len());
         if (pass.saved.len() == pass.cap || words > pass.word_cap) && !uncapped_side_list() {
             (pass.abandoned, pass.overflowed) = (true, true);
-        } else if pass.saved.push(&entry).is_err() {
+        } else if pass.saved.push(&entry, place).is_err() {
             pass.abandoned = true;
         }
     }
@@ -625,6 +636,12 @@ impl Capture {
             cut: pass.cut,
             epoch,
         })
+    }
+    #[cfg(test)]
+    pub(crate) fn step_at(&mut self, t0: u64) {
+        if let Some(pass) = self.pass.running_mut() {
+            pass.t0 = t0;
+        }
     }
     /// Records `cut` as the pass's suffix cut.
     #[cfg(test)]
