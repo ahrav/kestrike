@@ -431,7 +431,7 @@ fn left_in_tmp(fx: &Fixture) -> std::path::PathBuf {
     fx.temp.join("left-in-tmp")
 }
 
-fn host_tmp_takes_a_worktree() -> Result<(), String> {
+pub(super) fn host_tmp_takes_a_worktree() -> Result<(), String> {
     let initial = fs::read_to_string("/proc/self/uid_map")
         .is_ok_and(|map| map.split_whitespace().eq(["0", "0", "4294967295"]));
     if cfg!(target_os = "linux") && !initial {

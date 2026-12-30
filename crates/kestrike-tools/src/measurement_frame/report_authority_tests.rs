@@ -3789,14 +3789,16 @@ fn armed(campaign: &mut Value, candidate: &str, baseline: &str) {
 /// and registers its target's term; each row names its two arms by the ids of that tree, with the
 /// file's campaign id, its safety tag and the order of its blocks those that the row's ids derive.
 ///
-/// The control names the second commit under its parent: no reason names a commit id, the gate's
-/// result is not demoted and the ticket reads the regression. That rejects a check that refuses a
-/// commit's own id, at the revision or at the baseline.
+/// The control names the second commit under its parent: its reasons are the six standing
+/// sentences of the campaign's controls, which the case writes out, so no reason names a commit
+/// id; the gate's result is not demoted and the ticket reads the regression. That rejects a check
+/// that refuses a commit's own id, at the revision or at the baseline, and a report that rewords
+/// a standing reason.
 ///
 /// An annotated tag of the second commit, a second tag of it and a tag of the tag each resolve to
 /// that commit and are refused as the candidate and as the baseline. Each row's reasons open the
 /// receipt's in the order of the registration, the baseline and the registered target, and the
-/// control's reasons follow them; the ticket's reasons open with them, the ticket is undecided
+/// standing reasons follow them, as the case writes them; the ticket's reasons open with them, the ticket is undecided
 /// while rto still bounds as a regression, and the gate's result holds the report's sentence for
 /// an unestablished campaign. That rejects an id admitted by its spelling, a check of the revision
 /// alone, a baseline's reason that the receipt holds and the ticket lacks, and a reason that leaves
@@ -3856,7 +3858,30 @@ fn a_tag_s_id_as_either_arm_withholds_the_bound_verdict_over_a_real_repository()
         first,
         &derived(second, first),
     );
-    let standing = reasons_of(&control);
+    // The reasons that stand behind each row's own are the control rules' sentences for the six
+    // controls of the campaign, written out here in the receipt's order: a list read from the
+    // control's receipt would change with the rows where a report rewords one.
+    let standing: Vec<String> = [
+        "control aa derived 'null' from values the campaign driver declares, which no judge on \
+         this revision derives from their evidence",
+        "control always-miss reports 'retention-fails', but no judge on this revision derives \
+         its outcome from its evidence",
+        "control leaked-capacity reports 'plateau-fails', but no judge on this revision derives \
+         its outcome from its evidence",
+        "control foreground-hog reports 'hit-gate-fails', but no judge on this revision derives \
+         its outcome from its evidence",
+        "control advertised-rate reports 'uncredited', but no judge on this revision derives its \
+         outcome from its evidence",
+        "control calibration-drift derived 'stable' from values the campaign driver declares, \
+         which no judge on this revision derives from their evidence",
+    ]
+    .map(str::to_owned)
+    .into();
+    assert_eq!(
+        reasons_of(&control),
+        standing,
+        "the control's reasons are the standing ones, in the receipt's order"
+    );
     assert!(
         !standing
             .iter()

@@ -3,7 +3,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::chaos_checks::{CONTRACT_CHECK, CONTROLS, HOST_STOP_CASES, HOST_STOP_RUN, JUDGES_RUN};
-use super::exits::WHERE;
+use super::exits::{WHERE, host_tmp_takes_a_worktree};
 use super::push::{Fixture, HOLDS_LOCK, ROW_LOCK, STUB, VALIDATOR, VERUS_PACKAGE, directory};
 
 pub(super) const INPUT: &str = "scripts/host-stop-fixtures/operator.json";
@@ -270,15 +270,29 @@ fn a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout() {
     let (held, head) = row(&fx);
     // The tool judges its scratch directory ahead of the ref lines and reads an unset or empty
     // `TMPDIR` as `/tmp`, so both rounds need a `/tmp` it accepts. A push of no ref line runs that
-    // judgment and plans no check.
+    // judgment and plans no check. The case skips on one end alone, which its own readings of the
+    // host establish: the helper's walk does not pass `/tmp`, `stat` reports an owner of `/tmp`
+    // that is neither the test's user nor id 0, and the tool exits 2 with the whole line of a
+    // `/tmp` that reads as that owner's, and with nothing on standard output. Every other
+    // refusal fails the case, whatever its words.
+    let walked = host_tmp_takes_a_worktree();
+    // SAFETY: `getuid` takes no argument and touches no memory.
+    let me = unsafe { libc::getuid() };
+    let owner = fs::metadata("/tmp").expect("/tmp stats").uid();
+    let refusal = format!(
+        "pre-push: the scratch directory /tmp reads as owned by the user id {owner}, which is \
+         neither your id nor one the tool takes for root's; set TMPDIR to a private directory, \
+         one that you own and only you can write\n"
+    );
     fx.unset("TMPDIR");
     let asked = fx.push(&[]);
     match asked.code {
         Some(0) => {}
         Some(2)
-            if asked
-                .stderr
-                .starts_with("pre-push: the scratch directory /tmp ") =>
+            if walked.is_err()
+                && ![me, 0].contains(&owner)
+                && asked.stderr == refusal
+                && asked.stdout.is_empty() =>
         {
             let reason = asked.stderr.trim_end();
             assert!(
@@ -289,8 +303,9 @@ fn a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout() {
             return;
         }
         code => panic!(
-            "the push of no ref line ended with {code:?}: {}",
-            asked.stderr
+            "the push of no ref line ended with {code:?}, the helper's walk of /tmp with \
+             {walked:?} and its owner reads as {owner}: {}{}",
+            asked.stderr, asked.stdout
         ),
     }
     for value in [None, Some("")] {

@@ -245,8 +245,11 @@ fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
     // The tool judges its scratch parent ahead of the replay and reads an unset or empty `TMPDIR`
     // as `/tmp`, so both rounds need a `/tmp` it accepts. A run with `TMPDIR` removed gives that
     // judgment. `expected` states a second time, over this case's own reading of `/tmp`, the rule of
-    // `exposed` in `crates/kestrike-tools/src/chaos_replay/receipt.rs`: a refusal which that reading
-    // does not give fails the case.
+    // `exposed` in `crates/kestrike-tools/src/chaos_replay/receipt.rs`. The run is taken as a pass
+    // only where that reading gives no refusal, and as a skip only where it gives one and the tool
+    // exits 1 with that whole line, nothing on standard output and no mark of a judge: a refusal
+    // which the reading does not give fails the case, and so does a `/tmp` the tool accepts where
+    // the reading refuses it.
     let status = fs::metadata("/tmp").expect("/tmp stats");
     // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
     let user = unsafe { libc::geteuid() };
@@ -262,17 +265,16 @@ fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
         .env("UNDER", fs::canonicalize("/tmp").expect("/tmp resolves"))
         .env_remove("TMPDIR");
     let asked = finished(started(&mut command));
-    let refused = expected.is_some_and(|sentence| {
-        asked.stderr
-            == format!(
-                "chaos-receipt-replay: the scratch tree cannot be made under /tmp: {sentence}\n"
-            )
+    let refusal = expected.map(|sentence| {
+        format!("chaos-receipt-replay: the scratch tree cannot be made under /tmp: {sentence}\n")
     });
-    match (asked.code, asked.stderr.as_str()) {
+    match (asked.code, asked.stderr.as_str(), refusal) {
         // The judge's record of this run is removed, so each round reads its own.
-        (Some(0), "") => drop(place(&tree)),
-        (Some(1), refusal) if refused => {
-            let reason = refusal.trim_end();
+        (Some(0), "", None) => drop(place(&tree)),
+        (Some(1), told, Some(refusal))
+            if told == refusal && asked.stdout.is_empty() && !tree.marked(".where").exists() =>
+        {
+            let reason = told.trim_end();
             assert!(
                 std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
                 "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
@@ -280,8 +282,9 @@ fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
             eprintln!("skipped: the scratch tree case needs a /tmp the tool accepts: {reason}");
             return;
         }
-        (code, error) => panic!(
-            "the run with TMPDIR removed ended with {code:?}: {error}{}",
+        (code, error, refusal) => panic!(
+            "the run with TMPDIR removed ended with {code:?} where the case's reading of /tmp \
+             gives {refusal:?}: {error}{}",
             asked.stdout
         ),
     }

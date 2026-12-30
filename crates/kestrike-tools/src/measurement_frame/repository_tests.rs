@@ -2183,6 +2183,82 @@ fn the_git_reads_keep_to_the_root_s_repository_under_variables_that_name_another
     }
 }
 
+/// A repository of SHA-256 ids gives the base's log at its full id and at `HEAD`.
+/// `GIT_DEFAULT_HASH=sha256` in the fixture's environment makes the repository, whose commit has an
+/// id of 64 digits. `own_commit` passes that id, `prior_log` reads the log at it and at `HEAD`, and
+/// `held_show` reads the blob there. That rejects a reader that takes a full id of 40 digits alone,
+/// under which each read refuses the commit as naming none.
+#[test]
+fn a_repository_of_sha_256_ids_gives_the_base_s_log_at_its_full_id_and_at_head() {
+    let mut wide = environ();
+    crate::environ::set(&mut wide, "GIT_DEFAULT_HASH", "sha256".into());
+    let path = "verification/measurement/revisions.json";
+    let scratch = repository_in("wide-ids", &[(path, &committed_log())], &wide);
+    let root = &scratch.0;
+    let id = commit(root, "Hold the committed log");
+    assert_eq!(id.len(), 64, "{id}");
+    let reader = sources(root);
+    let id = Text::from(id);
+    assert_eq!(own_commit(&reader, &id), Ok(()));
+    assert_eq!(prior_log(&reader, &id), Ok(Some(parsed_log())));
+    assert_eq!(
+        prior_log(&reader, &Text::from("HEAD")),
+        Ok(Some(parsed_log()))
+    );
+    assert_eq!(
+        held_show(&reader, &id, &Text::from(path)),
+        Ok(Some(committed_log()))
+    );
+}
+
+/// Each Git child of the frame starts without each variable of `REPOSITORY_VARIABLES`. For each
+/// of the five alone, the `Sources` of one repository hold the variable with the matching place
+/// of a second repository as its value, and the reads run through a stand-in that records, at
+/// every start, whether the variable is set in its own environment, and then runs Git. Each of
+/// the six starts, the lookup, the listing, the three `cat-file` starts and `ls-files`, records
+/// it unset, and each read answers from the root's repository. The record carries the case where
+/// a kept variable changes no answer, as `GIT_WORK_TREE` changes none of a read of an object.
+/// That rejects a reader whose Git children keep any one of the five.
+#[test]
+fn each_repository_variable_alone_is_absent_from_every_git_child_of_the_frame() {
+    let one = repository("own-child-one", &[("one.rs", b"one\n")]);
+    let other = repository("own-child-other", &[("other.rs", b"other\n")]);
+    let own = Text::from(commit(&one.0, "Hold one file"));
+    commit(&other.0, "Hold another file");
+    let elsewhere = other.0.join(".git");
+    let places = [
+        ("GIT_DIR", elsewhere.clone()),
+        ("GIT_WORK_TREE", other.0.clone()),
+        ("GIT_INDEX_FILE", elsewhere.join("index")),
+        ("GIT_COMMON_DIR", elsewhere.clone()),
+        ("GIT_OBJECT_DIRECTORY", elsewhere.join("objects")),
+    ];
+    assert_eq!(
+        places.each_ref().map(|(name, _)| *name),
+        git::REPOSITORY_VARIABLES
+    );
+    for (name, place) in places {
+        let bin = Scratch::new("own-child-bin");
+        let (log, seen) = (bin.0.join("git.log"), bin.0.join("seen"));
+        let answers = format!(
+            "*) printf '%s\\n' \"${{{name}-unset}}\" >> {};;",
+            shell_word(&seen)
+        );
+        let mut environ = git_stand_in(&bin.0, &log, &answers);
+        crate::environ::set(&mut environ, name, place.into());
+        let mut reader = Sources::new(one.0.clone(), one.0.clone(), environ);
+        let read = held_show(&reader, &own, &Text::from("one.rs"));
+        let listed = tracked(&mut reader);
+        assert_eq!(starts(&seen), ["unset"; 6], "{name}");
+        assert_eq!(read, Ok(Some(b"one\n".to_vec())), "{name}");
+        assert_eq!(
+            names(&listed.expect("the root's index is listed"), ""),
+            BTreeSet::from([Text::from("one.rs")]),
+            "{name}"
+        );
+    }
+}
+
 /// The reads of a blob give the stored object where a replace ref stands and the repository's own
 /// configuration sets `core.useReplaceRefs=true`. The second commit of the repository is replaced
 /// by the first, whose file holds other bytes: a Git that follows the replace ref reads the first's

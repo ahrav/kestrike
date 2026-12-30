@@ -34,7 +34,7 @@ use crate::measurement_frame::records_support::{build, committed, object};
 use crate::measurement_frame::report::comparison_support::{
     BASE, Comparison, IDLE, PATCH, TARGET, WARM, passing_gate, scored_campaign,
 };
-use crate::measurement_frame::report::{Judges, report_by};
+use crate::measurement_frame::report::{Judges, Own, report_by};
 use crate::measurement_frame::report_support::{
     Campaign, at, at_mut, holding, id_at, pinned, supported, word,
 };
@@ -43,7 +43,7 @@ use crate::measurement_frame::test_support::{
     Opens, counts, items, members, padded_key, shell_word,
 };
 use crate::measurement_frame::tracked_tree::commit;
-use crate::measurement_frame::{Sources, check, level, load, pin, report, ticket};
+use crate::measurement_frame::{Sources, check, level, load, own_commit, pin, report, ticket};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::sizing_worksheet::check_support::command_support::input as worksheet_input;
@@ -1681,9 +1681,8 @@ fn passing_row() -> &'static Value {
         .expect("the recorded document holds the passing row")
 }
 
-/// `standing` reports `campaign` through `report_by` with the digests, records and log the entry
-/// passes, the held read of those records, a check that passes the baseline's id, the hit gate's
-/// passing binding and the manifest of `supported`.
+/// `standing` reports `campaign` as [`checked_by`] does, with a check that passes the baseline's
+/// id, as a checkout that holds both commits passes it.
 #[allow(clippy::too_many_arguments)]
 fn standing(
     sources: &mut Sources,
@@ -1697,8 +1696,62 @@ fn standing(
     _: &Lane<'_>,
     judges: Judges<'_>,
 ) -> Result<Value, Refusal> {
-    let mut held = holding(records);
     let mut own = |_: &Sources, _: &Text| Ok(());
+    checked_by(
+        &mut own,
+        sources,
+        records,
+        log,
+        campaign,
+        campaign_sha256,
+        manifest_sha256,
+        judges,
+    )
+}
+
+/// `lacking` reports `campaign` as [`checked_by`] does, with the check of the baseline's id that
+/// the public `report` makes: `own_commit` on the `Sources` the entry passes, the case's own tree.
+#[allow(clippy::too_many_arguments)]
+fn lacking(
+    sources: &mut Sources,
+    records: &Records,
+    log: &Value,
+    campaign: &Value,
+    campaign_sha256: &Text,
+    _: &Value,
+    manifest_sha256: &Text,
+    _: &ObligationIds,
+    _: &Lane<'_>,
+    judges: Judges<'_>,
+) -> Result<Value, Refusal> {
+    let mut own = own_commit;
+    checked_by(
+        &mut own,
+        sources,
+        records,
+        log,
+        campaign,
+        campaign_sha256,
+        manifest_sha256,
+        judges,
+    )
+}
+
+/// `checked_by` reports `campaign` through `report_by` with the digests, records and log the
+/// entry passes, the held read of those records, `own` as the check of the baseline's id, the hit
+/// gate's passing binding and the manifest of `supported`.
+#[allow(clippy::too_many_arguments)]
+fn checked_by(
+    own: &mut Own<'_>,
+    sources: &mut Sources,
+    records: &Records,
+    log: &Value,
+    campaign: &Value,
+    campaign_sha256: &Text,
+    manifest_sha256: &Text,
+    judges: Judges<'_>,
+) -> Result<Value, Refusal> {
+    let mut held = holding(records);
     let binding = |_: Option<&Value>, _: &Value, _: &Object| Ok(passing_gate());
     report_by(
         sources,
@@ -1710,7 +1763,7 @@ fn standing(
         manifest_sha256,
         judges.frame,
         held.as_mut(),
-        &mut own,
+        own,
         &binding,
         &per_request,
     )
@@ -1961,6 +2014,57 @@ fn a_target_key_that_no_id_hashes_ends_the_report_with_no_receipt() {
         }
     );
     assert!(!twin.receipt().exists());
+}
+
+/// `ticket` refuses a receipt that a checkout with both commits wrote where the baseline's commit
+/// is absent. `report` through `standing`, whose check of the baseline passes as a checkout that
+/// holds both commits passes it, writes a receipt that holds no reason of the baseline. `ticket`
+/// over the same campaign through `lacking`, whose check is `own_commit` on the case's tree, a
+/// repository that holds no object of the baseline's id, exits 2 with the refusal of a receipt of
+/// other bytes and prints nothing. `report` through `lacking` writes the receipt that this second
+/// checkout derives, with the baseline's reason, and `ticket` prints its block with the bound
+/// verdict `INCONCLUSIVE` and exit 1. That rejects a `ticket` that takes the baseline's check as
+/// passed, which prints the first receipt's verdict in a checkout that cannot establish the
+/// baseline.
+#[test]
+fn a_receipt_written_with_both_commits_is_refused_by_ticket_where_the_baseline_s_is_absent() {
+    use crate::measurement_frame::tracked_tree::{environ, output};
+    let twin = Twin::new(&valued(regressing));
+    let missing = output(twin.tree.root(), &environ(), &["cat-file", "-e", BASE]);
+    assert!(!missing.status.success(), "the tree holds no object {BASE}");
+    let unestablished = format!(
+        "revision '{BASE}' names no commit of this repository, so the campaign's baseline is \
+         unestablished"
+    );
+    let reasons = |twin: &Twin| -> Vec<String> {
+        items(at(&twin.read_receipt(), "reasons"))
+            .iter()
+            .map(|reason| string(reason).to_string())
+            .collect()
+    };
+    assert_eq!(twin.report(&mut standing).exit, 1);
+    assert!(!reasons(&twin).contains(&unestablished));
+    refused_with(
+        &twin.ticket(COMMIT, &mut lacking),
+        &format!(
+            "receipt {} is not the bytes campaign {} derives under this script, the hit gate, \
+             the committed records, the manifest and the evidence files",
+            twin.receipt().display(),
+            twin.scratch.0.join("campaign.json").display()
+        ),
+    );
+    assert_eq!(twin.report(&mut lacking).exit, 1);
+    assert!(reasons(&twin).contains(&unestablished));
+    let found = twin.ticket(COMMIT, &mut lacking);
+    assert_eq!((found.exit, found.err.as_str()), (1, ""));
+    let lines: Vec<&str> = found.out.lines().collect();
+    assert_eq!(
+        lines[1..3],
+        [
+            "Bound verdict: INCONCLUSIVE",
+            "Merges as a performance change: no"
+        ]
+    );
 }
 
 #[test]
