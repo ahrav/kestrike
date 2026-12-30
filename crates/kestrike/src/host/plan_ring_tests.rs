@@ -547,6 +547,7 @@ fn kept_through_the_ring(payload: u64, keys: u64, total: u64, work: usize, recor
 #[test]
 fn an_owner_over_a_volume_record_of_16384_delta_blocks_evicts_through_four_of_its_regions_and_keeps_the_keys_it_published_last()
  {
+    let _memory = super::holding_mib(270);
     const REGION: u64 = 16_387;
     let fills = 4 * (REGION - 3);
     let kept = kept_through_the_ring(32_768, 65_536, fills, 4, 16_384);
@@ -1933,6 +1934,7 @@ fn carries(unit_ns: u64, pace: u64, span: (u64, u64)) {
 /// record has spent its region by then, and acknowledges no change.
 #[test]
 fn an_owner_whose_pressed_pass_takes_thirty_seconds_is_acknowledged_4_500_changes_a_second() {
+    let _memory = super::holding_mib(380);
     carries(75_000_000, 4_500, (35, 38));
 }
 

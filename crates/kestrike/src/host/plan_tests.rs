@@ -7473,6 +7473,7 @@ fn behind_an_open_journal_each_of_224_small_puts_held_at_once_on_hdd_finds_the_j
 #[test]
 fn a_power_cut_on_hdd_behind_more_than_256_blocks_above_the_certified_end_loses_no_fill_published_217_ms_ahead_of_it()
  {
+    let _memory = holding_mib(280);
     const WAIT_ROUNDS: u64 = 215_000 / ROUND_US;
     const COMMANDS_ROUNDS: u64 = 20;
     let classed = classed_hdd();
@@ -7749,6 +7750,7 @@ fn every_fill_of_the_nvme_plan_s_own_puts_lends_over_the_plan_s_data_buffers_and
 
 #[test]
 fn no_fill_of_the_nvme_plan_over_a_replaced_objects_units_waits_for_its_check() {
+    let _memory = holding_mib(420);
     let stream = puts_keyed(DeviceKind::Nvme, 16_384, 20_000, 2_000);
     let (lends, checked) = stream.lent;
     assert!(
@@ -8779,7 +8781,7 @@ fn full_pages(record: &ShardRecord) -> Vec<Vec<u8>> {
 
 #[test]
 fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_starts_budget() {
-    let _memory = holding_mib(1_470);
+    let _memory = holding_mib(920);
     let ceiling: u64 = 7 * (1 << 19) - 1;
     let products = (5 * 734_003, 2_048 * 1_792);
     assert_eq!(
@@ -10650,6 +10652,7 @@ fn warm_open_failing(
 
 #[test]
 fn a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two_at_a_time() {
+    let _memory = holding_mib(290);
     let config = Config {
         keys_max: 131_072,
         object_bytes: 1 << 10,
@@ -11726,10 +11729,10 @@ fn on_threads<T: Send, R: Send, const N: usize>(
     })
 }
 
-/// The memory that the large cases of one test process share. A case of 430 MiB and more takes its part, so three of
-/// the lane's four test threads run cases below that beside one that holds the whole share: at most 1,290 MiB beside
-/// 2,400, under the lane's bound of 4,096 for the process.
-const SHARED_MIB: u32 = 2_400;
+/// The memory that the large cases of one test process share. A case of 240 MiB and more takes its part, so three of
+/// the lane's four test threads run cases below that beside one that holds the whole share: at most 720 MiB beside
+/// 3,300, under the lane's bound of 4,096 for the process.
+const SHARED_MIB: u32 = 3_300;
 
 /// Waits until `mib` of [`SHARED_MIB`] stand free and takes them until the returned value drops. A case names its own
 /// peak, read alone in a process and rounded up, and binds the value ahead of all it builds. The drop then finds the
@@ -11745,11 +11748,14 @@ pub(crate) fn holding_mib(mib: u32) -> SharedMemory {
     SharedMemory { out: &OUT, mib }
 }
 
-/// Has the allocator return the pages that it keeps of freed blocks, those of the cases before this one among them.
+/// Has the allocator return the pages that it keeps of freed blocks, those of the cases before this one among them. From its
+/// first call on, a block of 8 MiB and more goes back as it is freed: the allocator otherwise keeps blocks of up to 32 MiB.
 fn return_freed_memory() {
     #[cfg(target_env = "gnu")]
-    // SAFETY: `malloc_trim` takes one integer and moves no block that a thread holds.
+    // SAFETY: the calls take integers and move no block that a thread holds.
     unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 8 << 20);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 16 << 20);
         libc::malloc_trim(0);
     }
 }
@@ -13628,6 +13634,7 @@ fn a_full_owner_whose_1_000_000_residents_were_each_read_makes_room_inside_a_put
 
 #[test]
 fn a_full_owner_whose_1_780_000_residents_were_each_read_refuses_no_fill_at_four_a_turn() {
+    let _memory = holding_mib(290);
     let owner = FullOwner {
         keys: 1_780_000,
         mark: 4_096 + 15_084,
@@ -13924,7 +13931,7 @@ fn placed_writes(supply: u32) -> Placed {
 #[test]
 fn an_hdd_owner_writes_32_large_and_224_small_uploads_at_once_in_the_order_of_their_places() {
     on_threads([1, 4], |supply| {
-        let _memory = holding_mib(730);
+        let _memory = holding_mib(700);
         let placed = placed_writes(supply);
         assert!(
             placed.follow * 10 >= placed.commands * 6 && placed.mean >= 160 << 10,

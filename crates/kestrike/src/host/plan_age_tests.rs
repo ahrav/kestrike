@@ -286,7 +286,7 @@ fn arm_of(arm: Arm) -> Vec<Lost> {
 /// judge finds a fill 7.9 ms old at 1.0 ms a write.
 #[test]
 fn no_cut_loses_a_change_older_than_the_interval_and_two_writes_at_16_blocks() {
-    let _memory = holding_mib(1_110);
+    let _memory = holding_mib(1_020);
     let mut oldest = Vec::new();
     for write_us in [400, 1_000] {
         for beside in [Beside::Load, Beside::Pass, Beside::Stall, Beside::Wrap] {
@@ -481,6 +481,7 @@ fn invalidated_in_an_open_block(after_us: u64) -> (bool, u64, Vec<Option<u64>>) 
 #[test]
 fn no_cut_brings_back_a_version_whose_invalidate_was_acknowledged_behind_an_open_block_that_a_command_took_along()
  {
+    let _memory = holding_mib(400);
     let cuts: Vec<_> = std::thread::scope(|scope| {
         let cuts: Vec<_> = (0..CUTS)
             .map(|at| scope.spawn(move || invalidated_in_an_open_block(at * ROUND_US)))
@@ -740,8 +741,8 @@ fn cut_beside_a_pass(write_us: u64, pass_us: u64, at: u64) -> Behind {
 #[test]
 fn no_cut_beside_a_pass_of_1_s_or_of_9_s_takes_a_put_older_than_the_claim_or_brings_back_an_invalidated_version()
  {
-    // Sixteen cuts hold 60 MiB each.
-    let _memory = holding_mib(970);
+    // Sixteen cuts hold 55 MiB each.
+    let _memory = holding_mib(890);
     let ats: Vec<_> = (0..CUTS).collect();
     for (write_us, pass_us) in [(400, 1_000_000), (1_000, 9_000_000)] {
         let cuts = ats.chunks(16).flat_map(|ats| {

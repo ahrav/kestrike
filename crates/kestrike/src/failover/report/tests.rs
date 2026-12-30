@@ -3767,6 +3767,7 @@ fn status_readers(sources: &[(String, String)]) -> Vec<String> {
 /// reconciler's `viewers.rs`, which holds the word `sealed`: a planted second caller is found.
 #[test]
 fn no_production_source_outside_the_status_module_reads_a_status() {
+    let _memory = crate::host::plan::tests::holding_mib(350);
     let sources = crate::oracle::guard_tests::workspace();
     let codec = "crates/kestrike/src/failover/report/status/codec.rs";
     assert!(

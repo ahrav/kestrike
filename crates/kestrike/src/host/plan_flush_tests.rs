@@ -2106,6 +2106,7 @@ fn an_ebs_journal_gathers_beside_full_volume_puts_and_seals_early_only_for_a_put
 #[test]
 fn a_large_put_that_waits_for_its_run_is_granted_ahead_of_the_end_of_a_block_s_interval_of_50_milliseconds()
  {
+    let _memory = super::holding_mib(250);
     let _pace = AskedTwice::held();
     let (gathered, _) = puts_on_a_full_volume(50_000_000, 0, None);
     assert_eq!(gathered.failed, 0, "{gathered:?}");
