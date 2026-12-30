@@ -911,13 +911,7 @@ fn paced_open(maintenance: u32, (drain, hold): (u64, u64), owners: u32) -> Paced
         storage.metadata_commands < maintenance,
         "premise: the buffers carry more reads than the metadata share of the table"
     );
-    let buffers = super::super::super::volume_fixture::pools_maintained(
-        TestPlatform::heap(4096),
-        (4, BUFFER),
-        (9, BUFFER),
-        (maintenance, 4096),
-        2,
-    );
+    let buffers = maintained(maintenance);
     let mut authority = crate::storage::ServingAuthority::fixture();
     let record = manifest(named, 0, &[suffix], authority.session.generation().get());
     let source = WarmSource::new(&record, WIDE_LAYOUT, &authority.session, &fenced(&[]));

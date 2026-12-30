@@ -3214,7 +3214,7 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   thread, and a thread that holds `CAP_IPC_LOCK` effective in the initial user namespace has none; the
   capability in a child user namespace keeps the soft limit. DPDK's own allocations draw from the same
   hugepage pool: six runs on one `io2` volume, under an arena of four pages, had six 2 MiB hugepages in use at the
-  most. No run has measured
+  most. No run has read the pool under the present arena, and none has measured
   the memlock limit, since that host has no IOMMU. An `arena:` line whose `Map` failed for lack of memory, or whose
   `Populate` failed with a bad address, names the pages asked for, their size, the nodes and the error, and,
   unless it holds the words `arena rollback retained`, the act: reserve that many free pages of that
