@@ -39,18 +39,13 @@ fn extents(shape: &Shape) -> Result<usize, String> {
     Ok(shape.largest()?.div_ceil(EXTENT_PAYLOAD as usize) + 1)
 }
 
-/// [`record`] sizes a fill as a REPLACE with a part header and [`extents`] extent words.
-pub(super) fn record(shape: &Shape) -> Result<usize, String> {
-    Ok(PART_HEADER + REMOVE_BYTES + INSERT_BYTES + 8 * extents(shape)?)
-}
-
 /// The journal blocks that hold `records` records of fills of `shape`, each counted as a REPLACE of [`extents`] extent words, in blocks of the narrower of the two block encodings that seal when they are full, and one block at the least.
 ///
 /// # Errors
 ///
 /// The cell's refusal of the shape's largest class, or `records: the journal's bytes` for a count whose bytes pass `u64`.
 pub(crate) fn blocks(shape: &Shape, records: u64) -> Result<u64, String> {
-    let record = record(shape)?;
+    let record = PART_HEADER + REMOVE_BYTES + INSERT_BYTES + 8 * extents(shape)?;
     let room = room_under(BlockWrite::Atomic).min(room_under(BlockWrite::Sealed)) - BLOCK_SPARE;
     let bytes = records.checked_mul(record as u64);
     let bytes = bytes.ok_or("records: the journal's bytes")?;
@@ -103,11 +98,10 @@ impl Planned {
         let journal = delta_blocks(&layout);
         let bounds = SuffixBounds {
             limits: SuffixLimits {
-                flush_ns: FLUSH_NS as u32,
+                flush_ns: FLUSH_NS,
                 queue_blocks: QUEUE_BLOCKS,
                 oldest_ns: STALL_NS,
                 uncertified: journal,
-                rest_ns: 50_000_000,
             },
             step: journal,
             margin: 0,

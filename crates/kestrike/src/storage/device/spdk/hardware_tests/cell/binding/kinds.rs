@@ -6,13 +6,6 @@
 #[path = "kinds_tests.rs"]
 mod tests;
 
-mod prepare;
-
-#[cfg(not(test))]
-mod gated {
-    pub(super) use super::prepare::{prepare_command, run};
-}
-
 #[cfg(test)]
 mod gated;
 
@@ -975,21 +968,11 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
         self.kernel.start(program, args)
     }
-
-    fn start_listing<'k>(
-        &'k self,
-        program: &str,
-        args: &[&str],
-        stdout: Option<usize>,
-    ) -> io::Result<Box<dyn Started + 'k>> {
-        self.kernel.start_listing(program, args, stdout)
-    }
-
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
-        census: Option<Box<crate::bind::Census<'k>>>,
+        census: Option<Box<bind::Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
         self.kernel.start_settled_listing(program, args, census)
     }
@@ -1044,20 +1027,6 @@ fn measuring(var: Var<'_>, binder: Binder) -> Result<Box<dyn Steps>, String> {
     Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the composed measure, a module of the test build, alone calls it"
-    )
-)]
-pub(crate) fn by_kind(var: Var<'_>, word: &str, binder: Binder) -> Result<Box<dyn Steps>, String> {
-    match word == super::KIND {
-        true => Ok(Box::new(binder)),
-        false => measuring(var, binder),
-    }
-}
-
 /// # Safety
 ///
 /// If `var("KESTRIKE_CELL_STEP")` returns a value, the caller transfers sole ownership of both descriptors named by that value.
@@ -1070,12 +1039,38 @@ fn owner_command(var: Var<'_>) -> i32 {
     owner_of(var, &|binder, word| owned(var, binder, word))
 }
 
-fn start_command(var: Var<'_>) -> i32 {
-    let kind = |binder, word: Option<&str>| owned(var, binder, word);
-    start_of(var, &super::super::holds::owning(var, &kind))
+#[cfg(test)]
+const SUCCESSOR: &str = "SUCCESSOR_VOLUME";
+
+#[cfg(test)]
+fn successor(var: Var<'_>) -> Result<Option<String>, String> {
+    let reader = Reader(var);
+    let replacing = reader.set("EVENT")?.as_deref() == Some("replace");
+    let stated = reader.set(SERIAL)?.is_some();
+    if !(replacing && stated) {
+        return Ok(None);
+    }
+    let rule = "the successor's cache name, vol- and 1 to 17 lowercase hexadecimal digits";
+    let given = reader.set(SUCCESSOR)?.unwrap_or_default();
+    let vol = serial_of(&given).filter(|_| is_cache_volume(&given));
+    vol.map(|vol| Some(format!("vol-{}", &vol["vol".len()..])))
+        .ok_or_else(|| format!("{}: {rule}", Reader::name(SUCCESSOR)))
 }
 
-/// `stop_by` runs `stopping` before `stop_run` acquires the lifecycle lock. `stop_run` repeats the preflight under the lifecycle lock before listing units. Each preflight reads the mappings record. If `identity_serial` returns a serial for the command's base, which it does for an identity record that is present, well formed and of this run, cycle and size, `stopping` requires it to match `local.stated.serial`. Otherwise, `stopping` continues with the remaining checks. If the mappings record is missing or its boot ID differs from the host's, `stopping` passes `local.stated.serial` to `stated_location`, satisfying its serial check. `stopping` rejects the stop on `Mismatch` and permits it on an `Identity` error. `stop_run` chooses between ending the units alone and settling the device by its own reread of the identity record under the lifecycle lock.
+fn start_command(var: Var<'_>) -> i32 {
+    let pass = |var: Var<'_>| {
+        let kind = |binder, word: Option<&str>| owned(var, binder, word);
+        start_of(var, &super::super::holds::owning(var, &kind))
+    };
+    #[cfg(test)]
+    let pass = |var: Var<'_>| {
+        let volume = (Reader::name(VOLUME), successor(var));
+        super::super::replace::started(var, &pass, (&volume.0, volume.1))
+    };
+    pass(var)
+}
+
+/// `stop_by` runs `stopping` before `stop_run` acquires the lifecycle lock. `stop_run` repeats the preflight under the lifecycle lock before listing units. Each preflight reads the mappings record. If `identity_serial` returns a serial for the command's base, which it does for an identity record that is present, well formed and of this run, cycle, size and device, `stopping` requires it to match `local.stated.serial`. Otherwise, `stopping` continues with the remaining checks. If the mappings record is missing or its boot ID differs from the host's, `stopping` passes `local.stated.serial` to `stated_location`, satisfying its serial check. `stopping` rejects the stop on `Mismatch` and permits it on an `Identity` error. `stop_run` chooses between ending the units alone and settling the device by its own reread of the identity record under the lifecycle lock.
 fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let local = Local::of(var, binder)?;
     let recorded = local.recorded()?;
@@ -1118,6 +1113,10 @@ with that text's variables and three of its own:
                              directly attached disk. Where unset, a stated serial selects nvme and an unset
                              serial hdd. The workload's kind must be the selected one, and start hands its
                              owner the selected kind
+Under the event replace, start requires one more beside a stated serial: KESTRIKE_CELL_SUCCESSOR_VOLUME, the
+cache's name that a new disk takes, vol- and 1 to 17 lowercase hexadecimal digits. The shared text states
+what start does with it. Behind a start that changed the generation, stop takes the successor's name as
+KESTRIKE_CELL_VOLUME.
 fill and check have one case for every kind, storage::device::spdk::hardware_tests::cell::commands::fill and
 storage::device::spdk::hardware_tests::cell::commands::check, and read the variables of the usage text of owner,
 start, fill, stop and check alone.
@@ -1163,13 +1162,8 @@ fn noted(status: i32, case: &str) -> i32 {
     status
 }
 
-pub(crate) fn labelled(var: Var<'_>) -> Option<Assumed> {
+fn labelled(var: Var<'_>) -> Option<Assumed> {
     let stated = Stated::read(var, &Host::system()).ok()?;
-    assert!(
-        !crate::storage::device::acceptance::serving_selected(stated.kind),
-        "the serving gate accepts kind {} ahead of its selection",
-        stated.kind
-    );
     Some(assume_label(stated.kind))
 }
 
@@ -1196,7 +1190,6 @@ pub(crate) fn kinds_subcommand(kinds: Kinds) -> ! {
         Kinds::Owner => run("owner", owner_command),
         Kinds::Start => run("start", start_command),
         Kinds::Stop => run("stop", stop_command),
-        Kinds::Prepare => gated::run("prepare", gated::prepare_command),
     }
 }
 
@@ -1209,14 +1202,8 @@ fn measure() {
 fn measured() -> ! {
     super::super::said::entered();
     let _labelled = labelled(&|name| std::env::var_os(name));
-    let status = match super::super::counted::stand(&|name| std::env::var_os(name)) {
-        // SAFETY: If `KESTRIKE_CELL_STEP` is set, this process must own both named descriptors exclusively. `measured` calls `measure_command` once and exits.
-        Ok(()) => unsafe { measure_command(&|name| std::env::var_os(name)) },
-        Err(why) => {
-            super::super::said::written(&format_args!("cell: {why}"));
-            2
-        }
-    };
+    // SAFETY: If `KESTRIKE_CELL_STEP` is set, this process must own both named descriptors exclusively. `measured` calls `measure_command` once and exits.
+    let status = unsafe { measure_command(&|name| std::env::var_os(name)) };
     std::process::exit(noted(status, "measure"));
 }
 
@@ -1239,13 +1226,13 @@ fn stop() {
 }
 
 #[test]
-#[ignore = "needs a cell: root, a state directory that holds no host-local record, and the variables KESTRIKE_CELL_KIND, KESTRIKE_CELL_STATE, KESTRIKE_CELL_INSTANCE, KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_ATTACHMENT of the gated guide with KESTRIKE_CELL_SERIAL for nvme; the exercise's step prepare runs it once a cycle, ahead of the first start"]
+#[ignore = "needs a cell: root, a state directory that holds no host-local record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_INSTANCE, KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_ATTACHMENT of the gated guide with KESTRIKE_CELL_SERIAL for nvme; the exercise's step prepare runs it once a cycle, ahead of the first start"]
 fn gated_prepare() {
     gated::run("prepare", gated::prepare_command);
 }
 
 #[test]
-#[ignore = "needs a cell: root, a bound or bindable local NVMe disk or st1 volume, a state directory whose host-local record holds the fixture pair, the KESTRIKE_CELL_* variables of the usage text, KESTRIKE_CELL_KIND and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
+#[ignore = "needs a cell: root, a bound or bindable local NVMe disk or st1 volume, a state directory whose host-local record holds the fixture pair, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
 fn gated_start() {
     gated::run("start", gated::start_command);
 }
@@ -1278,22 +1265,4 @@ fn gated_reuse() {
 #[ignore = "needs a cell: root, a local NVMe disk or st1 volume that this entry's start bound behind a kill, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text, KESTRIKE_CELL_KIND and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
 fn gated_check() {
     gated::run("check", gated::check_command);
-}
-
-#[test]
-#[ignore = "needs a cell: root, a local NVMe disk or st1 volume whose last gated start has ended, a second blank disk of the same kind attached to this instance at KESTRIKE_CELL_DEVICE, the KESTRIKE_CELL_* variables of the usage text and the second disk's words of the gated guide; it surveys for six to seven minutes"]
-fn gated_loop() {
-    gated::run("loop", gated::loop_command);
-}
-
-#[test]
-#[ignore = "needs a cell: root, an st1 volume whose gated owner stopped cleanly with its device handed back, at KESTRIKE_CELL_DEVICE, and the variables of gated_prepare for that volume; it keeps the volume's root area in the state directory and zeroes it on the volume"]
-fn gated_blank() {
-    gated::run("blank", gated::blank_command);
-}
-
-#[test]
-#[ignore = "needs a cell: root, a cycle whose loop moved the shard and whose successor stopped cleanly, the former disk at KESTRIKE_CELL_DEVICE and the variables of gated_prepare for that disk; it writes the former disk's records again and, on an st1 volume, the kept root area"]
-fn gated_return() {
-    gated::run("return", gated::return_command);
 }

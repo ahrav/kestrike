@@ -10,10 +10,10 @@ use super::super::cell::binding::{self, Binder, HeldLog, Host, Manifest, OwnerLo
 use super::super::cell::inputs::{Base, Inputs, USAGE, Workload};
 use super::super::cell::measure::{
     Admitted, Checked, Concluded, Device, IDENTITY_UNSYNCED, MARK_PAUSE, Reads, Standing, Steps,
-    Untenured, admit, approved, bind, checked, clock_us, collides, concluded, finished_held,
-    generator, handed_back, handed_serial, held_to, inside, load_of, mark_written, marked, parted,
-    queued, regular, release, retired, runnable, sealing_inputs, settled, shed, staged, state_rule,
-    timely,
+    Untenured, admit, approved, bind, checked, clock_us, collides, concluded, device,
+    finished_held, generator, handed_back, handed_serial, held_to, inside, load_of, mark_written,
+    marked, parted, queued, regular, release, retired, runnable, sealing_inputs, settled, shed,
+    staged, state_rule, timely,
 };
 use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::phases::{PHASES, Ran, gated};
@@ -27,7 +27,7 @@ use super::super::cell::tools::{
     Clock, Pinned, Printed, Tools, children_awaited, judged, limits_as_errors, sha256_of, taped,
 };
 use super::admission::{Io2, admitted};
-use super::cell_form::{self, device, guarded, removed_as_read, tenures};
+use super::cell_form::{guarded, removed_as_read, tenures};
 use super::relay::{
     CAPTURED, Copied, Driven, Owed, Phased, SUFFIX, Saturated, Windowed, amended, copy_of, owed_of,
     renamed,
@@ -45,12 +45,6 @@ io2 volume, which it binds as that text's volume: run its own ignored case in pl
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::io2::measure::measure --nocapture
 with that text's variables, less KESTRIKE_CELL_STEP, which this entry refuses, and under every class of that
 text but characterization: that class is the raw volume's, and this entry measures the cache.
-KESTRIKE_CELL_ADMITTED_SERIAL holds in the baseline's executor as well, whose shared text does not name it: the
-serial the caller admitted for the volume, 1 to 20 printable ASCII characters with no space and no =. A value
-of another form is refused by that name ahead of the state directory. The device probe refuses by
-KESTRIKE_CELL_DEVICE, ahead of the identity record and of the bind, a node whose serial reads otherwise and a
-bound volume of this boot whose mappings record holds another serial. Unset, it compares nothing, and the run
-takes the volume at the device's name.
 A run has two arms on one tape and one seed. The arm capture runs first, in a tenure of its own: a zeroing, a
 cold open, a load of the same population, then the steady rows whose key lies below the population and the
 saturation rows, with one capture pass in flight that publishes nothing: inside the two spans it writes its
@@ -87,8 +81,8 @@ variable with exit 2, whatever spelling leads there: a hard link, another mount 
 link at a staging name read the same numbers. The check runs under the owner lock ahead of the device's read,
 and again ahead of the removal of an earlier run's files. The reserved entries of the state directory are
 cell-record, cell-samples, cell-samples-capture, cell-identity, mappings, cell-unstopped, cell-owner,
-cell-owner-scope, cell-release, cell-discard, soak-store, soak-store.kept, soak-store.removed,
-soak-store.retiring and soak-store.keeping, each also with .tmp behind
+cell-owner-scope, cell-release, soak-store, soak-store.kept, soak-store.removed, soak-store.retiring and
+soak-store.keeping, each also with .tmp behind
 its name; mappings, mappings.tmp and bind.lock inside cell-release; every entry inside soak-store,
 soak-store.kept and soak-store.removed, the store's records; and every entry whose name ahead of its
 first dot is soak-store. An input with a level that cannot be read, otherwise than as a missing entry, or
@@ -619,7 +613,7 @@ const HANDED: [&str; 3] = ["mappings", "mappings.tmp", "bind.lock"];
 
 type Reserved = std::collections::HashSet<(u64, u64)>;
 
-/// The device and inode numbers of each reserved entry: the entries of the state directory `held`, and beside them those of the device directory `device`, that a step of a measure run or of a characterization removes, renames over, truncates or clears. The numbers are a set, since a store can hold thousands of records and a caller compares each level of each input with them. In `held` each entry is read at its name with no link followed, each name also in its `.tmp` form: `record::RECORD` and `SAMPLES`, which the retirement removes and the publication renames over; `CAPTURE_SAMPLES`, the same for the capture arm; `record::IDENTITY`, whose `.tmp` entry is the claim mark that the admission unlinks; `crate::bind::MAPPINGS_NAME`, which the bind's record write renames over behind an unlink of its `.tmp` entry; `cell-unstopped`, which the cell removes where it holds another boot's id; `state::OWNER`, which the zeroing retires and the checkpoint renames over; `state::SCOPE`, which the checkpoint renames over; `binding::HANDOFF`, a directory that the release clears and removes, with the three entries of [`HANDED`] inside it, which the release unlinks when it clears a handoff directory that an earlier run left; `cell-discard`, to which the cell's discard moves the mappings record and which it unlinks; and the soak store, `crate::soak::STORE_DIR`, with its `.kept` and `.removed` names, directories whose records the zeroing's cleanup of the store unlinks, and with its `.retiring` and `.keeping` names, the store's two markers, which the cell's publication renames over behind an unlink of the `.tmp` entry. The cell keeps the markers' names private, so they are spelled here, and `cell-discard` is spelled because the start commit's cell holds no constant for it. The store's names are read from the listing of `held` as well: the cell reserves every name whose part ahead of its first dot is the store's, so each such entry that stands is read, whatever follows the dot. The lookup by name finds an entry that a case-folding directory stores under another case of the name, which the listing's spelling leaves out. The cleanup unlinks each record by its name in the store, so every entry of the listing of the store and of its `.kept` and `.removed` directories is read as well, each through one descriptor of the directory opened with no link followed: an input that is a hard link of a record has that record's numbers. A name of the three that holds a file or a link has no entry to read. In `device`, which holds the authorization of each device's warm open and which the zeroing retires the run's own in, every entry of the listing is read, through one descriptor of the directory opened with no link followed; a device directory that does not stand has none. The cell reserves `cell-tape`, `cell-measures` and `bind.lock` by spelling, and no step removes or replaces an operator's file at them: the tool runner creates its staging file exclusively at `.cell-tape.<pid>.<clock>.out` or `.cell-measures.<pid>.<clock>.out` and writes neither name, and the owner lock opens `bind.lock` with no truncation and locks it, and in a candidate's executor its acquisition sets the mode of a lock file that stands to 0600, where the start form's acquisition sets no mode on a lock file that stands: a run compares its inputs with the entry at that name ahead of its first acquisition of the lock ([`locked_input`]), and its admission takes that lock through the guarded directory, in which the comparison was made ([`AdmittedDir::admitting`]), so the inventory does not hold it. A name with no entry gives no numbers; another error of a lookup or of a listing is returned.
+/// The device and inode numbers of each reserved entry: the entries of the state directory `held`, and beside them those of the device directory `device`, that a step of a measure run or of a characterization removes, renames over, truncates or clears. The numbers are a set, since a store can hold thousands of records and a caller compares each level of each input with them. In `held` each entry is read at its name with no link followed, each name also in its `.tmp` form: `record::RECORD` and `SAMPLES`, which the retirement removes and the publication renames over; `CAPTURE_SAMPLES`, the same for the capture arm; `record::IDENTITY`, whose `.tmp` entry is the claim mark that the admission unlinks; `crate::bind::MAPPINGS_NAME`, which the bind's record write renames over behind an unlink of its `.tmp` entry; `cell-unstopped`, which the cell removes where it holds another boot's id; `state::OWNER`, which the zeroing retires and the checkpoint renames over; `state::SCOPE`, which the checkpoint renames over; `binding::HANDOFF`, a directory that the release clears and removes, with the three entries of [`HANDED`] inside it, which the release unlinks when it clears a handoff directory that an earlier run left; and the soak store, `crate::soak::STORE_DIR`, with its `.kept` and `.removed` names, directories whose records the zeroing's cleanup of the store unlinks, and with its `.retiring` and `.keeping` names, the store's two markers, which the cell's publication renames over behind an unlink of the `.tmp` entry. The cell keeps the markers' names private, so they are spelled here. The store's names are read from the listing of `held` as well: the cell reserves every name whose part ahead of its first dot is the store's, so each such entry that stands is read, whatever follows the dot. The lookup by name finds an entry that a case-folding directory stores under another case of the name, which the listing's spelling leaves out. The cleanup unlinks each record by its name in the store, so every entry of the listing of the store and of its `.kept` and `.removed` directories is read as well, each through one descriptor of the directory opened with no link followed: an input that is a hard link of a record has that record's numbers. A name of the three that holds a file or a link has no entry to read. In `device`, which holds the authorization of each device's warm open and which the zeroing retires the run's own in, every entry of the listing is read, through one descriptor of the directory opened with no link followed; a device directory that does not stand has none. The cell reserves `cell-tape`, `cell-measures` and `bind.lock` by spelling, and no step removes or replaces an operator's file at them: the tool runner creates its staging file exclusively at `.cell-tape.<pid>.<clock>.out` or `.cell-measures.<pid>.<clock>.out` and writes neither name, and the owner lock opens `bind.lock` with no truncation and locks it, and in a candidate's executor its acquisition sets the mode of a lock file that stands to 0600, where the start form's acquisition sets no mode on a lock file that stands: a run compares its inputs with the entry at that name ahead of its first acquisition of the lock ([`locked_input`]), and its admission takes that lock through the guarded directory, in which the comparison was made ([`AdmittedDir::admitting`]), so the inventory does not hold it. A name with no entry gives no numbers; another error of a lookup or of a listing is returned.
 fn reserved_numbers(held: &Path, device: &Path) -> std::io::Result<Reserved> {
     reserved_numbers_by(held, device, &|dir| std::fs::read_dir(dir))
 }
@@ -648,7 +642,6 @@ pub(super) fn reserved_numbers_by(
         state::OWNER,
         state::SCOPE,
         binding::HANDOFF,
-        "cell-discard",
         store,
         &kept,
         &removed,
@@ -1703,38 +1696,6 @@ pub(crate) fn stepped(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Optio
     var("KESTRIKE_CELL_STEP").map(|_| "KESTRIKE_CELL_STEP: this entry takes no step gate")
 }
 
-const SERIAL_VARIABLE: &str = "KESTRIKE_CELL_ADMITTED_SERIAL";
-
-/// The serial that the run's caller admitted for the volume, as `KESTRIKE_CELL_ADMITTED_SERIAL` names it: `None` where the variable is unset, and the refusal of a value of another form by the variable's name, in the words of this tree's cell. Both entries read it here once, ahead of the cell's input check and so of the state directory, and hand it to `cell_form::device`. The start commit's cell knows no such variable, so over it nothing else reads or refuses one.
-pub(crate) fn serial_named(
-    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
-) -> Result<Option<String>, String> {
-    let Some(value) = var(SERIAL_VARIABLE) else {
-        return Ok(None);
-    };
-    let refused = |value: &str, rule: &str| Err(cell_form::refused("ADMITTED_SERIAL", value, rule));
-    match value.into_string() {
-        Ok(serial) if crate::bind::is_serial(&serial) => Ok(Some(serial)),
-        Ok(serial) => {
-            let rule = "1 to 20 printable ASCII characters with no space and no =";
-            refused(&serial, rule)
-        }
-        Err(value) => refused(&value.to_string_lossy(), "a value in UTF-8"),
-    }
-}
-
-/// Serve the captured serial, including its absence, to the shared input check.
-/// Other variables still come from the caller.
-pub(super) fn serial_reader<'a>(
-    var: &'a dyn Fn(&str) -> Option<std::ffi::OsString>,
-    serial: Option<&'a str>,
-) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
-    move |name| match name {
-        SERIAL_VARIABLE => serial.map(std::ffi::OsString::from),
-        _ => var(name),
-    }
-}
-
 fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
         return usage(&reason);
@@ -1742,11 +1703,6 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if let Some(refusal) = stepped(var) {
         return usage(refusal);
     }
-    let serial = match serial_named(var) {
-        Ok(serial) => serial,
-        Err(reason) => return usage(&reason),
-    };
-    let var = &serial_reader(var, serial.as_deref());
     let first = var("KESTRIKE_CELL_WORKLOAD").and_then(|path| regular(Path::new(&path)).ok());
     let checked = match checked(var) {
         Ok(checked) => checked,
@@ -1801,7 +1757,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     // The run's guard is taken ahead of the admission, so a run that it refuses takes no owner lock, and the admission is held to the guarded directory and to that directory's identity record, ahead of the retirement that acts through the lock's descriptor. The guarded directory stays open to the run's end: its numbers hold the tenure's lock and the sealing lock of the run to it. The inputs are held against the directory the admission's lock holds inside its probe, ahead of every change the admission makes there, and the stop mark is read through the lock's descriptor behind them, ahead of the device's discovery.
     let held_refused = std::cell::Cell::new(None);
     let read = unmarked(Reads::host(&binder), |lock| {
-        device(serial.as_deref(), &inputs, &binder, lock)
+        device(&inputs.base(), &binder, lock)
     });
     let probe = probing(var, &inputs, &held_refused, read);
     let entry = entered_with(var, &inputs, 0, probe);

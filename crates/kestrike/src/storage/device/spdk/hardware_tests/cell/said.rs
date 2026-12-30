@@ -114,11 +114,6 @@ thread_local! {
     /// The callback lets tests consume pipe capacity after `poll` reports an event but before `sent` writes.
     pub(crate) static POLLED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     pub(crate) static UNFLAGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The error number a flagged write ends in, in the place of the write itself.
-    pub(crate) static REFUSED: std::cell::Cell<Option<libc::c_int>> = const { std::cell::Cell::new(None) };
-    /// What the last write of `sent` returned: its count, or -1 beside its error number.
-    pub(crate) static MET: std::cell::Cell<Option<(isize, Option<libc::c_int>)>> = const { std::cell::Cell::new(None) };
-    pub(crate) static AGAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 enum Sent {
@@ -132,9 +127,17 @@ enum Second {
     Own(File),
 }
 
-/// For a character device or FIFO, `second` sets `O_NONBLOCK` on a separate open file description to preserve `out`'s status flags.
+/// After `out` rejects `RWF_NOWAIT`, regular-file writes use `out` so successful writes advance its offset. For a character device or FIFO, `second` sets `O_NONBLOCK` on a separate open file description to preserve `out`'s status flags.
 fn second(out: libc::c_int) -> Option<Second> {
-    match kind(out)? {
+    let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `found` is writable for one `stat` record.
+    if unsafe { libc::fstat(out, found.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    // SAFETY: a zero result means the kernel filled the whole record.
+    let kind = unsafe { found.assume_init() }.st_mode & libc::S_IFMT;
+    match kind {
+        libc::S_IFREG => Some(Second::Direct),
         libc::S_IFCHR | libc::S_IFIFO => {
             let flags = libc::O_NONBLOCK | libc::O_NOCTTY;
             let again = format!("/proc/self/fd/{out}");
@@ -148,16 +151,6 @@ fn second(out: libc::c_int) -> Option<Second> {
     }
 }
 
-fn kind(out: libc::c_int) -> Option<libc::mode_t> {
-    let mut found = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: `found` is writable for one `stat` record.
-    if unsafe { libc::fstat(out, found.as_mut_ptr()) } != 0 {
-        return None;
-    }
-    // SAFETY: a zero result means the kernel filled the whole record.
-    Some(unsafe { found.assume_init() }.st_mode & libc::S_IFMT)
-}
-
 fn sent(out: libc::c_int, own: &mut Option<Second>, bytes: &[u8]) -> Sent {
     let retried = |error: &io::Error| {
         matches!(
@@ -169,33 +162,20 @@ fn sent(out: libc::c_int, own: &mut Option<Second>, bytes: &[u8]) -> Sent {
     let flagged = !UNFLAGGED.get();
     #[cfg(not(test))]
     let flagged = true;
-    #[cfg(test)]
-    if own.is_none() && AGAIN.get() {
-        return Sent::Full;
-    }
     if own.is_none() && flagged {
         let part = libc::iovec {
             iov_base: bytes.as_ptr().cast_mut().cast(),
             iov_len: bytes.len(),
         };
-        #[cfg(test)]
-        let planted = REFUSED.get();
-        #[cfg(not(test))]
-        let planted: Option<libc::c_int> = None;
-        let (wrote, met) = match planted {
-            Some(number) => (-1, io::Error::from_raw_os_error(number)),
-            None => {
-                // SAFETY: `part` names the readable range of `bytes` for the duration of the call, and the call reads that range alone.
-                let wrote = unsafe { libc::pwritev2(out, &part, 1, -1, libc::RWF_NOWAIT) };
-                (wrote, io::Error::last_os_error())
-            }
-        };
-        #[cfg(test)]
-        MET.set(Some((wrote, met.raw_os_error().filter(|_| wrote < 0))));
-        // Another error, or a count of 0, says nothing of the stream: the second way writes with no flag and answers for it.
-        match (usize::try_from(wrote), met) {
-            (Ok(wrote), _) if wrote > 0 => return Sent::Wrote(wrote),
+        // SAFETY: `part` names the readable range of `bytes` for the duration of the call, and the call reads that range alone.
+        let wrote = unsafe { libc::pwritev2(out, &part, 1, -1, libc::RWF_NOWAIT) };
+        match (usize::try_from(wrote), io::Error::last_os_error()) {
+            (Ok(0), _) => return Sent::Failed,
+            (Ok(wrote), _) => return Sent::Wrote(wrote),
             (Err(_), error) if retried(&error) => return Sent::Full,
+            (Err(_), error) if error.raw_os_error() != Some(libc::EOPNOTSUPP) => {
+                return Sent::Failed;
+            }
             _ => {}
         }
     }
@@ -211,11 +191,6 @@ fn sent(out: libc::c_int, own: &mut Option<Second>, bytes: &[u8]) -> Sent {
         }
         None => return Sent::Failed,
     };
-    #[cfg(test)]
-    MET.set(Some(match &wrote {
-        Ok(wrote) => (*wrote as isize, None),
-        Err(error) => (-1, error.raw_os_error()),
-    }));
     match wrote {
         Ok(wrote) if wrote > 0 => Sent::Wrote(wrote),
         Err(error) if retried(&error) => Sent::Full,
@@ -226,8 +201,7 @@ fn sent(out: libc::c_int, own: &mut Option<Second>, bytes: &[u8]) -> Sent {
 /// `wait` sets one poll budget for all lines. Each poll event permits one write attempt of at most `PIPE_BUF` bytes. The return value counts each line with at least one byte written, including a partially written final line.
 pub(crate) fn written_until(out: libc::c_int, lines: &[String], wait: Duration) -> usize {
     let began = Instant::now();
-    // `poll` always reports regular files writable. Direct writes advance `out`'s offset by the number of bytes written.
-    let mut own = (kind(out) == Some(libc::S_IFREG)).then_some(Second::Direct);
+    let mut own = None;
     for (whole, line) in lines.iter().enumerate() {
         let text = format!("{line}\n");
         let mut left = text.as_bytes();

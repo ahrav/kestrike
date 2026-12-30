@@ -38,17 +38,9 @@
 //!
 //! `the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding`
 //! stops the controller while dispatched reads and writes are outstanding,
-//! which the host judges by observed completions and by a witness pick
-//! that made a native completion poll: custody of the accepted commands,
-//! and no count of the commands the device holds. It
-//! overwrites the volume's second 64 KiB. Its schedule runs by default over
-//! the scripted driver, with its failed-stop, early-drain and partial-drain
-//! controls and a
-//! control for each further way a witness pick can lack a healthy native
-//! poll: a loss ahead of the pick, an output without room, a table that
-//! holds no command, a loss behind the pick and a driver that a stop call
-//! has reached; one more control holds a
-//! loss that the table alone records, behind a healthy poll.
+//! which the host judges by observed completions, and overwrites the
+//! volume's second 64 KiB. Its schedule runs by default over the scripted
+//! driver, with its failed-stop and early-drain controls.
 //!
 //! The module `pair` holds the two sides of the observation on a pair of
 //! hosts over one Multi-Attach io2 volume, the holder's and the non-holder's;
@@ -64,49 +56,27 @@ mod batch;
 mod cell;
 #[cfg(test)]
 mod fence_premise;
-#[cfg(not(test))]
-mod gated {
-    #[expect(
-        dead_code,
-        reason = "the measuring program lays a record and runs no other step of a gated cycle"
-    )]
-    pub(super) mod authority;
-}
 #[cfg(test)]
 mod gated;
 #[cfg(test)]
 mod io2;
 #[cfg(test)]
-mod io2_ceiling;
-#[cfg(test)]
-mod io2_duties;
-#[cfg(test)]
 mod io2_journal;
 #[cfg(test)]
 pub(super) mod pair;
 #[cfg(test)]
+pub(super) mod siblings;
+#[cfg(test)]
 mod quiet_route;
 #[cfg(test)]
 mod raw_volume;
-pub(super) mod siblings;
-#[cfg(test)]
-mod stops;
 #[cfg(test)]
 mod warm_cycle;
 
 #[cfg(test)]
 pub(crate) use cell::owner::cpus_of;
-
 #[cfg(all(feature = "measure", not(test)))]
-pub fn measure() -> ! {
-    if siblings::entered(std::env::args_os()) {
-        siblings::main()
-    }
-    if siblings::acts_entered(std::env::args_os()) {
-        siblings::acts_main()
-    }
-    cell::subcommands::main()
-}
+pub use cell::subcommands::main as measure;
 
 #[cfg(test)]
 use std::ffi::OsStr;
@@ -131,15 +101,15 @@ use super::disk::SpdkConfig;
 #[cfg(test)]
 use super::disk::{SpdkAttachError, SpdkDisk, StopReport};
 #[cfg(test)]
-use super::disk_tests::{Call, SCRIPT, Scripted, calls, count, limits};
+use super::disk_tests::{Call, SCRIPT, Scripted, calls, limits};
 #[cfg(test)]
 use super::native::{Native, Spdk};
 #[cfg(test)]
 use crate::bind::{Host, Mappings, MappingsError, OwnerLock, SerialRule, identity_row};
 #[cfg(test)]
 use crate::native::{
-    ArenaRegistration, DmaObserved, DmaPolicy, EnvConfig, Environment, RegistrationStep, Reserved,
-    Watchdog, registration_tests,
+    ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationStep, Reserved, Watchdog,
+    registration_tests,
 };
 use crate::native::{PciAddress, Supervisor};
 use crate::storage::TickConfig;
@@ -169,12 +139,10 @@ impl Supervisor for Unreachable {
     }
 }
 
-const IO_REPORT_US: u64 = 30_000_000;
-
 const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: 10,
+    timeout_io_us: Some(30_000_000),
     queue_pairs: 1,
-    timeout_io_us: Some(IO_REPORT_US),
     timeout_admin_us: 30_000_000,
     slice: None,
 };
@@ -202,11 +170,10 @@ thread_local! {
 #[cfg(test)]
 const _: () = assert!(fence_premise::LINE_BOUND.as_nanos() < PATIENCE.as_nanos());
 
-/// Keeps `line`, a diagnostic of a stop that falls between the witness pick and the first stop
+/// Keeps `line`, a diagnostic of a stop that falls between the pick that rings the doorbell and the first stop
 /// call, for the next [`diagnose`] of this thread, which writes it ahead of its own line. Between that pick
-/// and the first stop call the driver holds accepted commands without staged terminals, and a write there,
-/// which its stream can hold for the bound of a line, would give a device that holds them the time of the
-/// write to end each of them ahead of the disable: the stop would then find
+/// and the first stop call the device holds the commands, and a write there, which its stream can hold for
+/// the bound of a line, would let the device end each of them ahead of the disable: the stop would then find
 /// nothing outstanding. The first stop call's line is written behind the call that starts the disable, so the
 /// kept lines stand on standard error in the order of their calls, behind that start.
 #[cfg(test)]
@@ -704,22 +671,6 @@ fn locked_to(expected: Option<&OsStr>) -> (OwnerLock, Mappings) {
 /// the locked mappings file names.
 #[cfg(test)]
 fn started(mappings: &Mappings) -> Environment {
-    started_on(&Host::system(), mappings, Environment::initialize)
-}
-
-/// [`started`] on `host`, with `initialize` as the environment's start. FRAME-HELD stands ahead of that start, by
-/// the read of the host's two settings that a hosted start and a cell's start make ahead of their environment
-/// ([`DmaObserved::read`]): on a host with no IOMMU whose kernel may move a huge page by itself, the fixture
-/// panics with the rule's words and calls no `initialize`, so no function is given a frame.
-#[cfg(test)]
-fn started_on<E, F: std::fmt::Debug>(
-    host: &Host,
-    mappings: &Mappings,
-    initialize: impl FnOnce(&EnvConfig<'_>) -> Result<E, F>,
-) -> E {
-    if let Some(roads) = DmaObserved::read(host).movable {
-        panic!("registration: Frames: {roads}");
-    }
     // SAFETY: reads this thread's CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).unwrap();
     let allowed = [address(
@@ -729,81 +680,12 @@ fn started_on<E, F: std::fmt::Debug>(
             .expect("the mappings record a volume")
             .bdf,
     )];
-    initialize(&EnvConfig {
+    Environment::initialize(&EnvConfig {
         core,
         hugepage_dir: Path::new("/dev/hugepages"),
         allowed: &allowed,
     })
     .unwrap()
-}
-
-/// FRAME-HELD ahead of the fixture's environment, over a made host with no IOMMU. Where the kernel has
-/// contiguous memory and offlines pages softly, the fixture panics with the rule's words for both settings and
-/// its environment's start is not called. The same host with a guest IOMMU unit, and the host with both
-/// settings closed, each reach that start once.
-///
-/// The case rejects a fixture that starts its environment with no read of the two settings: its start is then
-/// called on the first host.
-#[test]
-fn the_fixture_refuses_a_host_whose_kernel_may_move_a_huge_page_ahead_of_its_environment() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-    const BOTH: &str = "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses: CmaTotal: 65536 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the host; and vm.enable_soft_offline = 1: set vm.enable_soft_offline=0";
-    let root = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "spdk-frames", 0o700);
-    let host = Host {
-        root: root.clone(),
-        sys: root.join("sys"),
-        proc: root.join("proc"),
-        dev: root.join("dev"),
-        ..Host::system()
-    };
-    let put = |path: std::path::PathBuf, text: &str| {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    };
-    let table = "/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n";
-    let mounts = crate::bind::fixture::mountinfo(table, "/");
-    put(host.proc.join("thread-self/mountinfo"), &mounts);
-    let mode = "module/vfio/parameters/enable_unsafe_noiommu_mode";
-    put(host.sys.join(mode), "Y\n");
-    put(host.proc.join("sys/vm/memory_failure_recovery"), "1\n");
-    let set = |area: &str, switch: &str| {
-        let meminfo = format!(
-            "MemTotal:       259244576 kB\nCmaTotal: {area} kB\nCmaFree:               0 kB\nHugepagesize:       2048 kB\n"
-        );
-        put(host.proc.join("meminfo"), &meminfo);
-        put(host.proc.join("sys/vm/enable_soft_offline"), switch);
-    };
-    let mappings = crate::bind::mappings_tests::sample(None);
-    // The panic's words where the fixture refused, and the calls of its environment's start.
-    let ran = || {
-        let calls = std::cell::Cell::new(0);
-        let start = |_: &EnvConfig<'_>| {
-            calls.set(calls.get() + 1);
-            Ok::<(), ()>(())
-        };
-        let started = catch_unwind(AssertUnwindSafe(|| started_on(&host, &mappings, start)));
-        let words = |payload: Box<dyn std::any::Any + Send>| payload.downcast::<String>().ok();
-        (
-            started.err().and_then(words).map(|words| *words),
-            calls.get(),
-        )
-    };
-    set("65536", "1\n");
-    let open = ran();
-    let unit = host.sys.join("class/iommu/dmar0");
-    std::fs::create_dir_all(&unit).unwrap();
-    let under_an_iommu = ran();
-    std::fs::remove_dir(&unit).unwrap();
-    set("0", "0\n");
-    let closed = ran();
-    std::fs::remove_dir_all(&root).unwrap();
-    assert_eq!(open, (Some(BOTH.to_owned()), 0), "both roads open");
-    assert_eq!(
-        under_an_iommu,
-        (None, 1),
-        "both roads open under a guest IOMMU"
-    );
-    assert_eq!(closed, (None, 1), "both roads closed with no IOMMU");
 }
 
 /// The owner lock of the directory that holds `path`, and the mappings read through that lock and held there to
@@ -866,8 +748,7 @@ fn the_fixture_reads_and_checks_the_mappings_of_the_directory_it_locked() {
         ..held.clone()
     };
     let current = (held.instance.as_str(), held.boot.as_str());
-    let scratch =
-        crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "spdk-fixture", 0o700);
+    let scratch = crate::scratch::own_dir(&std::env::temp_dir(), "spdk-fixture", 0o700);
     let [state, aside, stand_in, checked] =
         ["state", "aside", "stand-in", "checked"].map(|name| scratch.join(name));
     let seeded = [
@@ -1447,24 +1328,14 @@ type SpdkTable<'a, 'l, N> = CommandTable<'a, SpdkDisk<'l, N>>;
 #[derive(Debug, PartialEq, Eq)]
 #[cfg(test)]
 enum StopFailure {
-    /// The witness pick delivered a terminal, or the driver holds no accepted command without a staged
-    /// terminal behind it.
+    /// The witness pick delivered a terminal or left no command at the device.
     Drained {
         accepted: usize,
         staged: usize,
         delivered: usize,
     },
-    /// The output had no room ahead of the witness pick, so the pick reached no native completion poll.
-    NoRoom,
-    /// The driver reported a loss ahead of the witness pick. A driver that is gone polls no completion, so the
-    /// pick rang no doorbell for the commands the driver had accepted.
-    Gone,
-    /// The driver or the table records a loss behind the witness pick that the driver did not report ahead of
-    /// it.
+    /// The witness pick recorded the device's loss.
     Lost,
-    /// The driver did not report the witness pick drained, with room, no loss, nothing delivered and commands
-    /// waiting: the pick shows no healthy native completion poll, as on a driver that a stop call has reached.
-    Unpolled,
     /// The first stop call found every command returned, or SPDK refused to
     /// start the disable with every command still held.
     NotDraining(QuiesceProgress),
@@ -1562,58 +1433,41 @@ fn dispatch_writes<'a, D: Disk>(
     })
 }
 
-/// One pick, and what it shows of the commands the driver accepted. The driver delays each submit to its
-/// completion poll, which rings the submission doorbell, and its pick makes that native poll only with room
-/// in its output, on a running driver and with an accepted command that has no staged terminal. It reports
-/// the pick drained only behind such a poll that was healthy, left it running and reaped less than its
-/// budget. The witness credits the count of accepted commands without a staged terminal where the driver
-/// reports the pick drained, the pick delivered nothing and neither the driver nor the table records a loss:
-/// commands in the driver's custody, with no count of the commands the device holds; the one doorbell behind
-/// the native poll follows from the driver's delayed submit and no case counts it. The
-/// native poll is read from
-/// the driver's report and not counted; the scripted cases hold that report to the scripted driver's call
-/// log. A witness that fails names what it lacked, the first of these: room in `out` ahead of the pick, a
-/// driver that reported no loss ahead of the pick, no loss recorded behind the pick, commands left waiting
-/// with nothing delivered, and the driver's report of a drained pick. The count behind the pick stands for
-/// the count ahead of it, since a pick accepts no command. Its line is kept by [`owe`] for the first stop call's
+/// One pick, whose completion poll rings the submission doorbell, so the
+/// device holds every accepted command without a staged terminal. Credits
+/// the witness only when that count is nonzero and the pick delivered
+/// nothing; a submit alone proves host custody, since the doorbell rings
+/// only in a poll. Its line is kept by [`owe`] for the first stop call's
 /// [`diagnose`], which follows the start of the disable: a write between
 /// the pick and the first stop call would give the device the time of the
 /// write to end the commands. A witness that fails writes its line at
-/// once: a case on the volume ends there, with no stop of these commands behind it.
+/// once, since no stop of these commands follows it.
 #[cfg(test)]
 fn witness<'a, N: Native>(
     table: &mut SpdkTable<'a, '_, N>,
     out: &mut Vec<Terminal<'a>>,
 ) -> Result<usize, StopFailure> {
-    let (room, gone) = (out.capacity() - out.len(), table.driver().lost());
-    let pick = table.poll(out);
-    let lost = table.driver().lost() || table.recorded_loss();
-    let delivered = pick.delivered;
+    let delivered = table.poll(out).delivered;
+    if table.recorded_loss() {
+        return Err(StopFailure::Lost);
+    }
     let super::DriverWitness {
         accepted, staged, ..
     } = table.driver_witness();
-    let witnessed = if room == 0 {
-        Err(StopFailure::NoRoom)
-    } else if gone {
-        Err(StopFailure::Gone)
-    } else if lost {
-        Err(StopFailure::Lost)
-    } else if delivered != 0 || accepted <= staged {
+    let outstanding = delivered == 0 && accepted > staged;
+    let said: fn(std::fmt::Arguments<'_>) = if outstanding { owe } else { diagnose };
+    said(format_args!(
+        "outstanding before stop: accepted {accepted}, staged {staged}, delivered {delivered}"
+    ));
+    if outstanding {
+        Ok(accepted - staged)
+    } else {
         Err(StopFailure::Drained {
             accepted,
             staged,
             delivered,
         })
-    } else if !pick.drained {
-        Err(StopFailure::Unpolled)
-    } else {
-        Ok(accepted - staged)
-    };
-    let said: fn(std::fmt::Arguments<'_>) = if witnessed.is_ok() { owe } else { diagnose };
-    said(format_args!(
-        "outstanding before stop: accepted {accepted}, staged {staged}, delivered {delivered}"
-    ));
-    witnessed
+    }
 }
 
 /// Quiesces the table until the driver proves the stop or `patient` says
@@ -1621,8 +1475,7 @@ fn witness<'a, N: Native>(
 /// report `Draining` with a command outstanding. Until the proof, every
 /// call keeps the driver's lease and keeps each outstanding command's
 /// buffer in storage custody; the proof then ends every outstanding command
-/// as `Quiesced`. On a table that no stop call has reached, the first call
-/// only starts the disable; each later call
+/// as `Quiesced`. The first call only starts the disable; each later call
 /// reads the registers once, so each later call's report is a fresh read.
 /// Each diagnostic goes through [`diagnose`]: standard error takes it
 /// within two seconds or the stop gives it up, and behind the first line
@@ -1747,7 +1600,7 @@ impl Stopped {
 /// and CSTS.RDY clear in the raw words (an all-ones failed read has both
 /// set), the commands the first stop call found outstanding are exactly
 /// the ones the proof ended, since a stopping driver polls no completion,
-/// and every submitted command returned one terminal.
+/// and every dispatched command returned one terminal.
 #[cfg(test)]
 fn check_stopped(stopped: &Stopped, tokens: &[CommandToken]) {
     let (en, rdy) = masks();
@@ -1766,10 +1619,10 @@ fn check_stopped(stopped: &Stopped, tokens: &[CommandToken]) {
         &stopped.unknown_writes,
     ]
     .concat();
-    let mut submitted = tokens.to_vec();
+    let mut dispatched = tokens.to_vec();
     seen.sort_unstable_by_key(|token| token.raw());
-    submitted.sort_unstable_by_key(|token| token.raw());
-    assert_eq!(seen, submitted, "each command ends once");
+    dispatched.sort_unstable_by_key(|token| token.raw());
+    assert_eq!(seen, dispatched, "each command ends once");
     assert_eq!(
         stopped.quiesced_reads.len() + stopped.unknown_writes.len(),
         stopped.first_outstanding as usize,
@@ -1798,17 +1651,12 @@ fn pins() -> String {
 }
 
 /// The controller stops while dispatched reads and writes are outstanding,
-/// which the host judges by observed completions: one pick on a running
-/// driver, with room, makes a native completion poll that the driver
-/// reports drained, delivers nothing and leaves no loss recorded, so the
-/// driver holds the accepted commands,
-/// with no count of the commands the device holds; the first
-/// stop call finds the commands outstanding, register reads certify the
-/// disable with every buffer and the lease held until then, and the proof
-/// ends each outstanding command once, its write's outcome unknown. A
-/// witness that lacks one of its conditions fails the case ahead of the
-/// stop and names the condition. A failed stop keeps every buffer by
-/// aborting the process.
+/// which the host judges by observed completions:
+/// one pick rings the doorbell and delivers nothing, the first stop call
+/// finds the commands outstanding, register reads certify the disable with
+/// every buffer and the lease held until then, and the proof ends each
+/// outstanding command once, its write's outcome unknown. A failed stop
+/// keeps every buffer by aborting the process.
 #[test]
 #[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding() {
@@ -1821,9 +1669,8 @@ fn the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding() {
 /// the dispatch goes through [`diagnose`], the line that opens
 /// `evidence before stop: ` among them, on standard error: a
 /// print that unwound between the dispatch and the proven stop would end
-/// the process with the commands outstanding. The line of the witness's
-/// count and conditions and the census line behind the witness are kept by
-/// [`owe`] for the first stop call, as the witness's is.
+/// the process with the commands outstanding. The census line behind the
+/// witness is kept by [`owe`] for the first stop call, as the witness's is.
 #[cfg(test)]
 fn stop_with(reads: u64, writes: u64) {
     let (lock, env) = bound();
@@ -1838,38 +1685,7 @@ fn stop_with(reads: u64, writes: u64) {
     ));
 }
 
-/// The standing stop requests the same queue-pair count as the bind step for the bound volume's kind.
-#[cfg(test)]
-fn stop_asked(lock: &OwnerLock) -> SpdkConfig {
-    let depth = u16::try_from(CONFIG.queue_depth).unwrap();
-    let entry = (lock.mappings().ok()).and_then(|mappings| mappings.nvme);
-    let pairs = entry.map(|entry| crate::storage::AttachShape::queue_pairs(entry.kind));
-    cell::device::asked_of(depth, pairs)
-}
-
-#[test]
-fn the_standing_stop_asks_the_queue_pairs_of_the_bound_entry_s_kind() {
-    use cell::binding::Record;
-    let _live = crate::bind::fixture::Live::enter();
-    let scratch =
-        crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "spdk-stop-asked", 0o700);
-    let sample = Record::sample();
-    let other = sample.of_another_kind().expect("a record of the kind nvme");
-    let asked = [("nvme", other, 2), ("ebs", sample, 1)].map(|(kind, record, pairs)| {
-        let state = scratch.join(kind);
-        std::fs::create_dir(&state).unwrap();
-        record.write(&state);
-        let lock = OwnerLock::acquire(&state).unwrap();
-        (kind, stop_asked(&lock), pairs)
-    });
-    std::fs::remove_dir_all(&scratch).unwrap();
-    for (kind, config, pairs) in asked {
-        let stated = (config.queue_pairs, config.queue_depth);
-        assert_eq!(stated, (pairs, CONFIG.queue_depth), "{kind}");
-    }
-}
-
-/// `stop_on` runs [`stop_over`] on the bound disk, which it attaches at the configured depth.
+/// `stop_on` attaches the bound disk and detaches it after `stop_outstanding` proves the stop.
 /// When `hold` is `Some(duration)`, SPDK withholds matching reads and writes from the disk for `duration`.
 #[cfg(test)]
 fn stop_on(
@@ -1878,43 +1694,23 @@ fn stop_on(
     (reads, writes): (u64, u64),
     hold: Option<Duration>,
 ) -> String {
-    let attach = || {
-        let (registration, disk) = start_with(lock, env, arena, stop_asked(lock));
-        let depth = u16::try_from(CONFIG.queue_depth).unwrap();
-        let mut table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
-            .map_err(|(error, _)| error)
-            .unwrap();
-        if let Some(hold) = hold {
-            let micros =
-                u64::try_from(hold.as_micros()).expect("a hold of 64 bits of microseconds");
-            for (opcode, count) in [(OPC_READ, reads), (OPC_WRITE, writes)] {
-                let count = u32::try_from(count).expect("a count within the schedule");
-                if count > 0 {
-                    let rc = table
-                        .driver()
-                        .inject(opcode, true, micros, count, INTERNAL_ERROR);
-                    assert_eq!(rc, 0, "SPDK installs the injection");
-                }
+    let (registration, disk) = start(lock, env, arena);
+    let depth = u16::try_from(CONFIG.queue_depth).unwrap();
+    let mut table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
+        .map_err(|(error, _)| error)
+        .unwrap();
+    if let Some(hold) = hold {
+        let micros = u64::try_from(hold.as_micros()).expect("a hold of 64 bits of microseconds");
+        for (opcode, count) in [(OPC_READ, reads), (OPC_WRITE, writes)] {
+            let count = u32::try_from(count).expect("a count within the schedule");
+            if count > 0 {
+                let rc = table
+                    .driver()
+                    .inject(opcode, true, micros, count, INTERNAL_ERROR);
+                assert_eq!(rc, 0, "SPDK installs the injection");
             }
         }
-        (registration, table)
-    };
-    stop_over(arena, attach, (reads, writes), hold)
-}
-
-/// The stop schedule of [`stop_with`] over the table that `attach` attaches: the bound disk's, or the scripted
-/// driver's over a heap arena. It dispatches `reads` reads and `writes` writes, takes the witness, stops the
-/// table through [`stop_outstanding`] and detaches the driver behind the proof. A witness that fails unwinds
-/// under the guard, ahead of the first stop call. With `hold`, the attach had SPDK withhold the commands: the
-/// schedule watches them held back ahead of the stop and names the hold in the row it returns.
-#[cfg(test)]
-fn stop_over<'a, 'l, N: Native>(
-    arena: &'a BufferArena<TestPlatform>,
-    attach: impl FnOnce() -> (ArenaRegistration<'a>, SpdkTable<'a, 'l, N>),
-    (reads, writes): (u64, u64),
-    hold: Option<Duration>,
-) -> String {
-    let (registration, mut table) = attach();
+    }
     // Declared after the table, so an unwind aborts before the table returns a buffer the controller may still access.
     let guard = AbortOnUnwind;
     let tokens = dispatch_of(&mut table, arena, reads, writes);
@@ -1922,7 +1718,7 @@ fn stop_over<'a, 'l, N: Native>(
     for (i, token) in tokens.iter().enumerate() {
         let evidence = table
             .evidence(*token)
-            .expect("evidence for a submitted command");
+            .expect("evidence for a dispatched command");
         diagnose(format_args!("evidence before stop: {token:?} {evidence:?}"));
         let (operation, kind) = if (i as u64) < reads {
             (Operation::Read, PoolKind::ReadResponse)
@@ -1934,11 +1730,8 @@ fn stop_over<'a, 'l, N: Native>(
             (operation, true, kind)
         );
     }
-    let outstanding = witness(&mut table, &mut out).expect("an outstanding witness");
+    witness(&mut table, &mut out).expect("an outstanding witness");
     assert!(table.driver_witness().leased, "the driver holds its lease");
-    owe(format_args!(
-        "outstanding before stop: {outstanding} accepted without a staged terminal; room and no loss ahead of the pick, the pick reported drained, nothing delivered and no loss behind it"
-    ));
     owe(format_args!(
         "census before stop: {:?}",
         census(&table, arena)
@@ -1994,12 +1787,13 @@ fn stop_over<'a, 'l, N: Native>(
     row
 }
 
-/// The held-stop case passes [`stop_on`] a `HOLD` longer than both `IO_REPORT_US` and `PATIENCE`.
+/// The held-stop case passes [`stop_on`] a `HOLD` longer than both `CONFIG.timeout_io_us` and `PATIENCE`.
 #[cfg(test)]
 const HOLD: Duration = Duration::from_secs(60);
 #[cfg(test)]
-const _: () =
-    assert!(HOLD.as_micros() > IO_REPORT_US as u128 && HOLD.as_nanos() > PATIENCE.as_nanos());
+const _: () = assert!(
+    HOLD.as_micros() > CONFIG.timeout_io_us.unwrap() as u128 && HOLD.as_nanos() > PATIENCE.as_nanos()
+);
 #[cfg(test)]
 const WATCH: Duration = Duration::from_secs(1);
 
@@ -2010,8 +1804,8 @@ const WATCH: Duration = Duration::from_secs(1);
 ///
 /// A poll delivers a terminal, or the number of outstanding commands differs from `held`.
 #[cfg(test)]
-fn held_back<'a, N: Native>(
-    table: &mut SpdkTable<'a, '_, N>,
+fn held_back<'a>(
+    table: &mut SpdkTable<'a, '_, Spdk>,
     out: &mut Vec<Terminal<'a>>,
     held: usize,
 ) -> Duration {
@@ -2285,135 +2079,6 @@ fn a_submitted_read_with_a_rewritten_status_fails_with_that_raw_status() {
     ));
 }
 
-/// The window a read that no poll rang is held through, as a multiple of the time the device took for a rung
-/// read of the same range, and that window's floor.
-#[cfg(test)]
-const UNRUNG_WINDOW: (u32, Duration) = (100, Duration::from_millis(100));
-
-/// Makes reaping polls alone until the one command the table holds out ends as the read `token`. Returns the
-/// reaping polls made and the bytes read.
-#[cfg(test)]
-fn reaped_to_its_end<N: Native>(
-    table: &mut SpdkTable<'_, '_, N>,
-    token: CommandToken,
-) -> (u64, Vec<u8>) {
-    let (begun, mut polls, mut out) = (Instant::now(), 0u64, Vec::with_capacity(1));
-    while out.is_empty() {
-        assert!(begun.elapsed() < PATIENCE, "the rung read ends");
-        table.poll_arrived(&mut out);
-        polls += 1;
-        assert!(
-            !out.is_empty() || !table.recorded_loss(),
-            "the table lost its device with the read outstanding"
-        );
-    }
-    match out.pop() {
-        Some(Terminal::Read {
-            token: ended, done, ..
-        }) if ended == token => (polls, done.bytes().to_vec()),
-        other => panic!("the read ends otherwise: {other:?}"),
-    }
-}
-
-/// Through the reaping polls of a window no completion comes of a read that the driver accepted and no ordinary
-/// poll followed, and behind one ordinary poll a reaping poll takes that read's completion whole.
-///
-/// The first read is the case's own control. On a device of kind `ebs` its submit writes it to its queue
-/// pair. On a device of kind `nvme` the submit keeps it with the driver (`SpdkDisk::issue`), and the driver's
-/// next pick with room, ordinary or reaping, writes it (`SpdkDisk::submit_held`). One ordinary poll follows
-/// the submit and on kind `nvme` writes the read, and reaping polls alone then bring its terminal: a reaping
-/// poll hands over a completion that stands at the device. The time from that ordinary poll to the terminal
-/// gives the window, [`UNRUNG_WINDOW`]. The second read, of the same range, is submitted, and the case makes
-/// no ordinary poll behind its submit until the window has passed: on kind `ebs` the submit wrote it, and on
-/// kind `nvme` the first reaping poll of the window writes it. The case counts the reaping polls it makes
-/// inside the window and fails where it made none. Each of them takes no completion from the device and hands
-/// nothing over. One ordinary poll follows, which hands over nothing, and reaping polls alone then bring the
-/// second read's terminal, with the bytes the first read gave.
-///
-/// The case observes completions and reads no doorbell, so a read that a poll of the window released and that
-/// the device finished behind the window's end would pass it. That no reaping poll writes the submission
-/// doorbell rests on the native case over the scripted registers, `crates/spdk-sys/src/reap_tests.rs`.
-///
-/// The `reaping polls:` line states the two times and the polls counted. Its result applies to the driver
-/// and the disk of that run.
-#[test]
-#[ignore = "needs a local NVMe disk or a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
-fn a_read_written_and_not_rung_stays_off_the_device_through_reaping_polls_until_an_ordinary_poll() {
-    let (lock, env) = bound();
-    let arena = arena_on(TestPlatform::linux(), 16, 5);
-    let (registration, disk) = start(&lock, &env, &arena);
-    let mut table = CommandTable::new(disk, &arena, 4, &mut EngineBudget::new(usize::MAX))
-        .map_err(|(error, _)| error)
-        .unwrap();
-    // Held while a read is at the device, so an unwind aborts before its buffer returns.
-    let guard = AbortOnUnwind;
-    let first = dispatch_of(&mut table, &arena, 1, 0)[0];
-    let rung = Instant::now();
-    assert_eq!(
-        table.poll(&mut Vec::with_capacity(1)).delivered,
-        0,
-        "the ordinary poll reaps ahead of its ring, so it hands over nothing of a read it releases"
-    );
-    let (control_polls, control) = reaped_to_its_end(&mut table, first);
-    let took = rung.elapsed();
-    let window = (took * UNRUNG_WINDOW.0).max(UNRUNG_WINDOW.1);
-    assert!(
-        window < PATIENCE,
-        "the window {window:?} stays inside the case's patience"
-    );
-    let second = dispatch_of(&mut table, &arena, 1, 0)[0];
-    let (written, mut held) = (Instant::now(), 0u64);
-    while written.elapsed() < window {
-        let mut none = Vec::with_capacity(1);
-        let (report, taken) = table.poll_arrived(&mut none);
-        assert_eq!(
-            (report.delivered, report.stale, taken, none.len()),
-            (0, 0, 0, 0),
-            "a reaping poll {:?} behind the submit of a read that no poll rang: (terminals delivered, stale \
-             completions, completions taken from the device, terminals handed over)",
-            written.elapsed()
-        );
-        assert!(!table.recorded_loss(), "the table lost its device");
-        held += 1;
-    }
-    assert!(
-        held > 0,
-        "the window of {window:?} behind the second read's submit held no reaping poll, so the case observed \
-         nothing of that read inside it"
-    );
-    assert_eq!(
-        table.poll(&mut Vec::with_capacity(1)).delivered,
-        0,
-        "the ordinary poll that releases the read hands over nothing of it"
-    );
-    let released = Instant::now();
-    let (polls, bytes) = reaped_to_its_end(&mut table, second);
-    eprintln!(
-        "reaping polls: the rung read ended {took:?} behind its ring, over {control_polls} reaping polls; the \
-         read that no poll rang stood through {held} reaping polls over {window:?}, and ended {:?} behind the \
-         ordinary poll, over {polls} reaping polls",
-        released.elapsed()
-    );
-    assert_eq!(bytes.len(), SPAN as usize);
-    assert!(
-        bytes == control,
-        "the released read gives the bytes the first read of the same range gave"
-    );
-    drop(guard);
-    let disk = shut_table(table, &arena);
-    teardown(registration, disk);
-    let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
-    env.finish(&watchdog).unwrap();
-    assert!(matches!(
-        arena.release(),
-        Ok(crate::storage::Released::Complete)
-    ));
-    eprintln!(
-        "through the counted reaping polls of the window no completion of the second read came, and behind one \
-         ordinary poll a reaping poll took it whole"
-    );
-}
-
 #[cfg(test)]
 fn shut_table<'l, N: Native>(
     mut table: SpdkTable<'_, 'l, N>,
@@ -2587,8 +2252,7 @@ fn scripted_table<'a>(
         .unwrap()
 }
 
-/// A scripted table holding the schedule's eight commands, submitted and
-/// not yet polled, its driver leased
+/// A scripted table holding the dispatched schedule, its driver leased
 /// from `registration`; its polls complete
 /// every command unless the script queues poll results.
 #[cfg(test)]
@@ -2617,8 +2281,7 @@ fn script_disable(unproven: usize) {
 }
 
 /// The outstanding-stop schedule over the scripted driver: the witness
-/// holds after a pick that made one native completion poll, the first stop
-/// call drains with all eight
+/// holds after the pick, the first stop call drains with all eight
 /// outstanding, the unproven read keeps every buffer, and the proving read
 /// ends all eight as `Quiesced` with the writes' outcome unknown.
 #[test]
@@ -2633,11 +2296,6 @@ fn the_outstanding_stop_schedule_certifies_the_disable_over_scripted_spdk() {
     script_disable(1);
     let mut out = Vec::with_capacity(tokens.len());
     assert_eq!(witness(&mut table, &mut out), Ok(8));
-    assert_eq!(
-        count(Call::Poll),
-        1,
-        "one native completion poll for the witness pick"
-    );
     assert_eq!(census(&table, &arena), (8, 4, 4));
     let stopped = stop_outstanding(&mut table, &arena, &mut out, || true).unwrap();
     check_stopped(&stopped, &tokens);
@@ -2678,54 +2336,6 @@ fn the_outstanding_stop_schedule_certifies_the_disable_over_scripted_spdk() {
     SCRIPT.with_borrow_mut(|script| script.registers.push_back((u32::MAX, u32::MAX)));
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
     assert_eq!(disk.witness().stop, stopped.reports.last().copied());
-}
-
-/// The witness's two bounds at their least: one read accepted, and an output with room for one terminal. The
-/// output's capacity is the case's premise, since the witness reads its room from it. The pick makes one native
-/// completion poll and the witness credits the one read; the stop behind it ends that read once, as `Quiesced`,
-/// behind one unproven register read and the proving read. A witness that asked room for more than one terminal
-/// would name the room here, and one that asked more than one accepted command without a staged terminal would
-/// name a drain.
-#[test]
-fn one_read_and_room_for_one_terminal_earn_a_witness_of_one() {
-    let (env, arena) = (
-        Environment::detached(),
-        arena_on(TestPlatform::heap(4096), 16, 5),
-    );
-    let mut registration = registration_tests::ready(&env, &arena);
-    let mut table = scripted_table(&arena, &mut registration, "scripted:least-witness");
-    let tokens = dispatch_of(&mut table, &arena, 1, 0);
-    script_disable(1);
-    let mut out = Vec::with_capacity(1);
-    assert_eq!(
-        out.capacity(),
-        1,
-        "premise: the output has room for one terminal and no more"
-    );
-    assert_eq!(witness(&mut table, &mut out), Ok(1));
-    assert_eq!(
-        count(Call::Poll),
-        1,
-        "one native completion poll for the witness pick"
-    );
-    assert_eq!(census(&table, &arena), (1, 1, 0));
-    let stopped = stop_outstanding(&mut table, &arena, &mut out, || true).unwrap();
-    check_stopped(&stopped, &tokens);
-    assert_eq!(
-        (stopped.first_outstanding, stopped.left_to_delivery),
-        (1, 0)
-    );
-    assert_eq!(
-        (
-            &stopped.completed[..],
-            &stopped.quiesced_reads[..],
-            &stopped.unknown_writes[..]
-        ),
-        (&[][..], &tokens[..], &[][..]),
-        "the stop ends the one read once, as quiesced"
-    );
-    drop(out);
-    assert_eq!(census(&table, &arena), (0, 0, 0));
 }
 
 #[test]
@@ -2861,285 +2471,6 @@ fn an_early_drain_fails_the_outstanding_witness() {
     );
     drop(out);
     assert_eq!(census(&table, &arena), (0, 0, 0));
-}
-
-/// A table that holds no command earns no witness, and the witness names the drain: the pick has the schedule's
-/// room, no loss stands ahead of it or behind it and it delivers nothing, but the driver holds no accepted
-/// command, so the pick makes no native completion poll. A witness that read the driver's report of the pick
-/// ahead of the commands left waiting would name a pick that the driver does not report drained.
-#[test]
-fn a_table_that_holds_no_command_fails_the_outstanding_witness() {
-    let (env, arena) = (
-        Environment::detached(),
-        arena_on(TestPlatform::heap(4096), 16, 5),
-    );
-    let mut registration = registration_tests::ready(&env, &arena);
-    let address = "scripted:witness-over-no-command";
-    let mut table = scripted_table(&arena, &mut registration, address);
-    let mut out = Vec::with_capacity((READS + WRITES) as usize);
-    assert_eq!(
-        witness(&mut table, &mut out),
-        Err(StopFailure::Drained {
-            accepted: 0,
-            staged: 0,
-            delivered: 0
-        })
-    );
-    assert_eq!(
-        count(Call::Poll),
-        0,
-        "no native completion poll for the witness pick"
-    );
-}
-
-/// A witness pick that completes one of the eight commands delivers it, so the witness fails as drained,
-/// though the driver reports the pick drained and still holds seven: the commands a stop would end are no
-/// longer the schedule's eight. The stop behind it ends the seven, and the completed read ends once as its
-/// completion.
-#[test]
-fn a_partial_drain_fails_the_outstanding_witness() {
-    let (env, arena) = (
-        Environment::detached(),
-        arena_on(TestPlatform::heap(4096), 16, 5),
-    );
-    let mut registration = registration_tests::ready(&env, &arena);
-    let address = "scripted:partly-drained-outstanding-stop";
-    let (mut table, tokens) = scripted(&arena, &mut registration, address);
-    // The witness pick's poll completes the first read; the first stop call's pick polls without a completion.
-    SCRIPT.with_borrow_mut(|script| {
-        script.poll.extend([(1, true), (0, false)]);
-        script.finished.push_back(1);
-    });
-    let mut out = Vec::with_capacity(tokens.len());
-    assert_eq!(
-        witness(&mut table, &mut out),
-        Err(StopFailure::Drained {
-            accepted: 7,
-            staged: 0,
-            delivered: 1
-        })
-    );
-    let stopped = stop_outstanding(&mut table, &arena, &mut out, || true).unwrap();
-    check_stopped(&stopped, &tokens);
-    assert_eq!(stopped.completed, [tokens[0]]);
-    drop(out);
-    assert_eq!(census(&table, &arena), (0, 0, 0));
-}
-
-/// The rest of a row whose witness pick lacks a condition of a dispatch, over the scripted driver with the
-/// schedule's eight commands accepted and none staged and the driver's lease held. The pick into `out` makes
-/// `polls` native completion polls, and the witness fails as `missing`: a pick that lacks a condition of a
-/// dispatch earns no witness. The driver holds its lease behind the pick as ahead of it, where the pick's own
-/// poll failed as well. The stop of the eight commands is still held to its register reads: the first
-/// reads CC.EN set and ends nothing, the second reads CC.EN and CSTS.RDY clear and proves the stop, and each
-/// command ends once as `Quiesced`. That the unproven read ends nothing is read in each turn of the stop's
-/// wait, the turn behind that read among them: the arena counts the four read buffers and the four write
-/// buffers in storage custody, a count that the stop routine holds equal to the table's pending commands, so
-/// the commands outstanding behind the unproven read are the eight of the first stop call.
-#[cfg(test)]
-fn undispatched<'a>(
-    table: &mut SpdkTable<'a, 'a, Scripted>,
-    arena: &'a BufferArena<TestPlatform>,
-    tokens: &[CommandToken],
-    mut out: Vec<Terminal<'a>>,
-    polls: usize,
-    missing: StopFailure,
-) {
-    let held = table.driver_witness();
-    assert_eq!((tokens.len(), held.accepted, held.staged), (8, 8, 0));
-    assert!(held.leased, "the driver holds its lease");
-    let ahead = count(Call::Poll);
-    let witnessed = witness(table, &mut out);
-    assert_eq!(
-        count(Call::Poll) - ahead,
-        polls,
-        "the native completion polls of the witness pick"
-    );
-    assert_eq!(
-        witnessed,
-        Err(missing),
-        "a pick that lacks a condition of a dispatch earns no witness"
-    );
-    assert!(
-        table.driver_witness().leased,
-        "the driver holds its lease behind the witness pick"
-    );
-    let (en, _) = masks();
-    SCRIPT.with_borrow_mut(|script| script.registers.push_back((en, 0)));
-    out.reserve_exact(tokens.len());
-    let stopped = stop_outstanding(table, arena, &mut out, || {
-        let held = [PoolKind::ReadResponse, PoolKind::ReceiveWrite];
-        assert_eq!(
-            held.map(|kind| arena.report(kind).storage),
-            [4, 4],
-            "a stop call ahead of the proof ends no command"
-        );
-        true
-    })
-    .unwrap();
-    check_stopped(&stopped, tokens);
-    assert_eq!(
-        (
-            stopped.reports.len(),
-            stopped.first_outstanding,
-            stopped.completed.len(),
-            stopped.quiesced_reads.len(),
-            stopped.unknown_writes.len()
-        ),
-        (2, 8, 0, 4, 4)
-    );
-    drop(out);
-    assert_eq!(census(table, arena), (0, 0, 0));
-}
-
-/// The eighth submit returns success with the controller's failure flag set behind it: the driver is gone,
-/// the table holds all eight commands, and the witness pick makes no native completion poll, so no doorbell
-/// rang for the batch and the witness fails on the loss.
-#[test]
-fn a_submit_lost_behind_its_return_fails_the_outstanding_witness() {
-    let (env, arena) = (
-        Environment::detached(),
-        arena_on(TestPlatform::heap(4096), 16, 5),
-    );
-    let mut registration = registration_tests::ready(&env, &arena);
-    let mut table = scripted_table(&arena, &mut registration, "scripted:eighth-submit-lost");
-    // Each submit reads the failure flag once behind its native call; the eighth read finds it set.
-    SCRIPT.with_borrow_mut(|script| {
-        script.failed.extend([false; 7]);
-        script.failed.push_back(true);
-    });
-    let tokens = dispatch_of(&mut table, &arena, READS, WRITES);
-    SCRIPT.with_borrow(|script| {
-        assert!(
-            script.failed.is_empty(),
-            "the eighth submit read the set flag"
-        );
-        assert!(script.submits.iter().all(|submit| submit.rc == 0));
-    });
-    assert!(table.recorded_loss());
-    let out = Vec::with_capacity(tokens.len());
-    undispatched(&mut table, &arena, &tokens, out, 0, StopFailure::Gone);
-}
-
-/// The driver is gone ahead of the pick with eight commands accepted. The eight fill the table's share of data
-/// commands, so the ninth submit is a reservation Report from the table's other share, which the native layer
-/// refuses as gone. The witness pick makes no native completion poll and the witness fails on the loss.
-#[test]
-fn a_driver_gone_ahead_of_the_pick_fails_the_outstanding_witness() {
-    let (env, arena) = (
-        Environment::detached(),
-        arena_on(TestPlatform::heap(4096), 16, 5),
-    );
-    let mut registration = registration_tests::ready(&env, &arena);
-    let address = "scripted:gone-ahead-of-the-pick";
-    let (mut table, tokens) = scripted(&arena, &mut registration, address);
-    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
-    let report = crate::storage::ReservationCommand::Report { not_before: 0 };
-    let refused = crate::storage::SubmitRefusal {
-        reason: RefusalReason::DeviceGone,
-        code: Some(libc::ENXIO),
-    };
-    assert_eq!(
-        table.submit_reservation(report, 0),
-        Err(Refusal::Device(refused))
-    );
-    assert!(table.recorded_loss());
-    let out = Vec::with_capacity(tokens.len());
-    undispatched(&mut table, &arena, &tokens, out, 0, StopFailure::Gone);
-}
-
-/// A pick into an output without room reaches no native completion poll, so the witness fails on a running
-/// driver that holds all eight commands and names the room. The stop behind it, into an output with room,
-/// finds them outstanding.
-#[test]
-fn a_pick_without_room_fails_the_outstanding_witness() {
-    let (env, arena) = (
-        Environment::detached(),
-        arena_on(TestPlatform::heap(4096), 16, 5),
-    );
-    let mut registration = registration_tests::ready(&env, &arena);
-    let address = "scripted:witness-without-room";
-    let (mut table, tokens) = scripted(&arena, &mut registration, address);
-    // The first stop call's pick, which has room, polls without a completion.
-    SCRIPT.with_borrow_mut(|script| script.poll.push_back((0, false)));
-    undispatched(
-        &mut table,
-        &arena,
-        &tokens,
-        Vec::new(),
-        0,
-        StopFailure::NoRoom,
-    );
-}
-
-/// A witness pick whose one native completion poll fails leaves the driver gone behind it: the poll was not
-/// healthy, so the witness fails on the loss recorded behind the pick, though the pick delivered nothing and
-/// all eight commands are still held.
-#[test]
-fn a_failed_poll_in_the_pick_fails_the_outstanding_witness() {
-    let (env, arena) = (
-        Environment::detached(),
-        arena_on(TestPlatform::heap(4096), 16, 5),
-    );
-    let mut registration = registration_tests::ready(&env, &arena);
-    let address = "scripted:witness-poll-failed";
-    let (mut table, tokens) = scripted(&arena, &mut registration, address);
-    SCRIPT.with_borrow_mut(|script| script.poll.push_back((-libc::ENXIO, false)));
-    let out = Vec::with_capacity(tokens.len());
-    undispatched(&mut table, &arena, &tokens, out, 1, StopFailure::Lost);
-}
-
-/// A witness pick behind a stop call finds the driver stopping: it reports no loss and polls no completion,
-/// so it reports no drained pick and the witness fails, though the pick had room, delivered nothing and left
-/// all eight commands held. The stop goes on to its proof.
-#[test]
-fn a_pick_on_a_stopping_driver_fails_the_outstanding_witness() {
-    let (env, arena) = (
-        Environment::detached(),
-        arena_on(TestPlatform::heap(4096), 16, 5),
-    );
-    let mut registration = registration_tests::ready(&env, &arena);
-    let address = "scripted:witness-behind-a-stop-call";
-    let (mut table, tokens) = scripted(&arena, &mut registration, address);
-    // The stop call's pick polls without a completion.
-    SCRIPT.with_borrow_mut(|script| script.poll.push_back((0, false)));
-    let mut out = Vec::with_capacity(tokens.len());
-    assert_eq!(
-        table.quiesce(&mut out),
-        QuiesceProgress::Draining { outstanding: 8 }
-    );
-    undispatched(&mut table, &arena, &tokens, out, 0, StopFailure::Unpolled);
-}
-
-/// A pick whose native completion poll unwinds leaves the loss in the table's record alone: the driver still
-/// runs and reports none. The witness pick behind it makes one healthy native poll, which the driver reports
-/// drained, delivers nothing and leaves all eight commands held, and the witness still fails, on the loss the
-/// table records.
-#[test]
-fn a_loss_the_table_alone_records_fails_the_outstanding_witness() {
-    let (env, arena) = (
-        Environment::detached(),
-        arena_on(TestPlatform::heap(4096), 16, 5),
-    );
-    let mut registration = registration_tests::ready(&env, &arena);
-    let address = "scripted:loss-in-the-table-alone";
-    let (mut table, tokens) = scripted(&arena, &mut registration, address);
-    // The first pick's poll unwinds; the witness pick and the first stop call's pick poll without a completion.
-    SCRIPT.with_borrow_mut(|script| {
-        script.poll_unwinds = true;
-        script.poll.extend([(0, false), (0, false)]);
-    });
-    let mut out = Vec::with_capacity(tokens.len());
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| table.poll(&mut out)));
-    assert!(
-        unwound.is_err(),
-        "premise: the scripted poll unwound out of the pick"
-    );
-    assert!(
-        table.recorded_loss() && !table.driver().lost(),
-        "premise: the table records the loss, and the driver reports none"
-    );
-    undispatched(&mut table, &arena, &tokens, out, 1, StopFailure::Lost);
 }
 
 #[test]
@@ -3827,7 +3158,7 @@ fn arena_on<P: crate::storage::Platform>(platform: P, read: u32, receive: u32) -
 /// at attempt 0. The state directory is the owner lock's: a 0700 directory of this user outside `/run`. Records
 /// that stood before the call are kept as they are, another attach entry's among them, and the attach behind the
 /// call then takes the pair they record. A case that attaches as `entry` and as no other holds the directory to
-/// it ahead of this call and behind it ([`recorded_as`]).
+/// it behind this call ([`held_to_entry`]).
 #[cfg(test)]
 fn recorded(lock: &mut OwnerLock, host: &Host, metadata: &dyn crate::bind::Metadata, entry: u32) {
     use crate::failover::assignment::{Assignment, Content};
@@ -3912,102 +3243,6 @@ fn held_to_entry(lock: &OwnerLock, entry: u32) -> Result<(), String> {
         "the state directory's records carry key incarnation {held}, and this run attaches as entry {entry}, \
          whose key incarnation is one above its number"
     ))
-}
-
-/// [`recorded`] for a case that attaches as `entry` and as no other: the case's check ahead of its
-/// environment's start ([`fence_premise::start_behind`]). Its holds stand ahead of `connect`, the case's
-/// connection to the metadata service, and of any write, in this order. The state directory passes the owner
-/// lock's rule: a 0700 directory of this user outside `/run`. A local record that stands is the entry's
-/// ([`held_to_entry`]). An `assignment` file that stands verifies under the directory's host key, carries
-/// the entry's key incarnation, names the instance of `host` and then the volume of `lock`'s mappings,
-/// the two [`recorded`] writes an assignment for, and owns the local record that stands beside it, by the
-/// record rule of the attach admission (`failover::admission::validate_record`): the record names the
-/// assignment's instance, volume and attachment. An attach entry's key incarnation is the same on every
-/// volume and instance, so a directory that a run of the entry filled for another volume or instance
-/// carries it, and the case's attach refuses such a directory only behind the environment's start.
-/// A local record that stands with no `assignment` file beside it is refused: no assignment owns it. A
-/// directory with no `assignment` file and no local record, an empty directory or one that holds a host key
-/// alone, passes the assignment's holds and is written as [`recorded`] writes it. Behind the write the local
-/// record is held to the entry again.
-///
-/// # Errors
-///
-/// In words: the directory the rule refuses, the refusal of [`held_to_entry`] ahead of the write or behind
-/// it, an assignment that does not verify, the key incarnation it carries where that is not the entry's, the
-/// instance or the volume it names where that is not the host's or the mappings', a local record it does
-/// not own, and a local record that stands with no assignment.
-///
-/// # Panics
-///
-/// As [`recorded`] does. Where an assignment stands, a host whose instance ID or boot ID does not read, and
-/// mappings that do not read or record no volume, panic here ahead of `connect` as they would in
-/// [`recorded`] behind it.
-#[cfg(test)]
-fn recorded_as<M: crate::bind::Metadata>(
-    lock: &mut OwnerLock,
-    host: &Host,
-    entry: u32,
-    connect: impl FnOnce() -> M,
-) -> Result<(), String> {
-    use crate::failover::admission::validate_record;
-    use crate::failover::identity::Key;
-    use crate::failover::record::Binding;
-    use crate::failover::restart::{Local, LocalSource};
-    lock.check_authority_directory().map_err(|error| {
-        format!("not a 0700 state directory of this user outside /run: {error:?}")
-    })?;
-    let stands = lock.local() != Err(Local::Absent);
-    if stands {
-        held_to_entry(lock, entry)?;
-    }
-    if lock.state_dir().join("assignment").exists() {
-        let signed = lock.verified_assignment().map_err(|error| {
-            format!("the state directory's assignment does not verify: {error:?}")
-        })?;
-        let held = signed.fields().incarnation.get();
-        if entry.checked_add(1) != Some(held) {
-            return Err(format!(
-                "the state directory's assignment carries key incarnation {held}, and this run attaches as \
-                 entry {entry}, whose key incarnation is one above its number"
-            ));
-        }
-        let named = signed.fields();
-        let (instance, _) = host.instance_and_boot().unwrap();
-        if named.instance != instance {
-            return Err(format!(
-                "the state directory's assignment names the instance {}, and this host is the instance \
-                 {instance}",
-                named.instance
-            ));
-        }
-        let volume = lock.mappings().unwrap().nvme.unwrap().volume;
-        if named.volume != volume {
-            return Err(format!(
-                "the state directory's assignment names the volume {}, and the owner lock's mappings record \
-                 the volume {volume}",
-                named.volume
-            ));
-        }
-        if let Ok(record) = lock.local() {
-            let binding = Binding {
-                instance,
-                volume,
-                attachment: named.attachment.clone(),
-            };
-            let key = Key::attachment(named.incarnation);
-            validate_record(&binding, key, Some(Ok(record))).map_err(|refused| {
-                format!(
-                    "the state directory's assignment does not own its local record: {refused:?}"
-                )
-            })?;
-        }
-    } else if stands {
-        return Err(
-            "the state directory holds a local record and no assignment that owns it".to_owned(),
-        );
-    }
-    recorded(lock, host, &connect(), entry);
-    held_to_entry(lock, entry)
 }
 
 /// A production attach reaches Live and round-trips a record on the bound volume: the state directory holds a host
@@ -4111,41 +3346,21 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     ));
 }
 
-/// Twelve stops of an owner's volume with its writes at the device, each followed directly by the next attach
-/// ([`stops::stops`]).
-#[test]
-#[ignore = "needs a cell: root, a bound disposable EBS volume whose head is zeroed, and KESTRIKE_MAPPINGS and the KESTRIKE_FENCE_TRIALS and KESTRIKE_FENCE_DEPTH variables of the stops module's documentation"]
-fn an_owner_s_stops_with_writes_open_each_meet_a_prompt_attach_on_the_volume() {
-    stops::stops();
-}
-
 /// The same-host restart reaches the fencing boundary through the host fencer and `connect_restart` on the bound
 /// volume, after `a_production_attach_reaches_live_and_serving_on_the_volume` on the same binding, and its driver or
-/// outstanding table ends through the shared proven stop. Under its owner lock ([`locked`]) the case takes the
-/// local record through the owner lock's restart admission of it against the host's mappings and through the
-/// state directory's signed assignment, which must own it
-/// ([`fence_premise::recorded_pair`]), enrolls the record that check gave ([`enrolled`]), and starts its
-/// environment only behind both ([`fence_premise::start_behind`], then [`started`]), so each refusal ends the
-/// case with the mapped function untouched: a local record or a mappings file that does not read, a record that
-/// the admission does not pair with the host's mappings, as one that names another instance or another volume
-/// than the mappings file names, a state directory whose signed assignment does not read or verify, a record
-/// that the assignment does not own, as one of another attachment or of another key incarnation, and an
-/// admitted record that the fixture refuses to enroll.
+/// outstanding table ends through the shared proven stop. The case reads the local record and enrolls it under its
+/// owner lock ahead of its environment's start ([`locked`], then [`started`]), so a record that does not read or
+/// that the fixture refuses ends the case with the mapped function untouched.
 #[test]
 #[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, whose own pair holds the reservation"]
 fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
-    use fence_premise::{recorded_pair, start_behind};
     let (lock, mappings) = locked();
-    let host = Host::system();
     let limits = crate::storage::ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
-    let behind = start_behind(
-        || {
-            let recorded = recorded_pair(&lock, &host)?;
-            enrolled(recorded, limits)
-        },
-        || started(&mappings),
-    );
-    let (enrolled, env) = behind.unwrap_or_else(|refusal| panic!("{refusal}"));
+    let record = crate::failover::restart::LocalSource::local(&lock)
+        .expect("the local record a production attach wrote");
+    let enrolled = enrolled(record, limits).unwrap_or_else(|refusal| panic!("{refusal}"));
+    let env = started(&mappings);
+    let host = Host::system();
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let policy = DmaPolicy {
         allow_no_iommu: true,

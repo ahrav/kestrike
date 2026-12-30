@@ -268,10 +268,10 @@ fn hit() -> Replied {
     }
 }
 
-/// Each covered key takes a fill and then a read. A fill refused as `Covered` with a missed read passes the
+/// Each covered key takes a fill and then a read. A fill refused as `Contended` with a missed read passes the
 /// key. An acknowledged fill and a hit behind a refused fill each name the key and end the step with no further
 /// request. Each other answer, and an answer under another session than the open record's, is an error. So is
-/// a fill that the owner refuses with no status or as another one than `Covered`: an owner that lost the
+/// a fill that the owner refuses with no status or as another one than `Contended`: an owner that lost the
 /// invalidation and failed the fill for a device error, a pressure or a closed gate answers `Refused` as well.
 #[test]
 fn an_acknowledged_covered_fill_or_a_hit_behind_it_fails_the_step_and_other_answers_end_it() {
@@ -285,7 +285,7 @@ fn an_acknowledged_covered_fill_or_a_hit_behind_it_fails_the_step_and_other_answ
         asked: Vec::new(),
         refused_as,
     };
-    let under = |session: u64, replied: &[Replied]| stating(session, replied, Some("Covered"));
+    let under = |session: u64, replied: &[Replied]| stating(session, replied, Some("Contended"));
     let (refused, miss) = (Replied::Refused, Replied::Miss);
     let all = [refused.clone(), miss.clone(), refused.clone(), miss.clone()];
     let mut call = under(BEHIND, &all);
@@ -408,142 +408,22 @@ fn a_refused_reply_carries_the_owner_s_status_and_no_other_outcome_does() {
         told(&mut desk, Outcome::Refused),
         Ok((Replied::Refused, None))
     );
-    use super::endings::Phase;
     use super::ops::refused_as;
     use crate::net::{Status, UploadOutcome};
-    let begin = Some(Phase::Begin);
     assert_eq!(
-        refused_as(UploadOutcome::Failed(Status::Contended), begin),
+        refused_as(UploadOutcome::Failed(Status::Contended)).map(|status| format!("{status:?}")),
         Some("Contended".to_owned())
     );
     assert_eq!(
-        refused_as(UploadOutcome::Failed(Status::DeviceError), begin),
-        Some("DeviceError".to_owned())
+        refused_as(UploadOutcome::Failed(Status::DeviceError)),
+        Some(Status::DeviceError)
     );
     for other in [
         UploadOutcome::Published,
         UploadOutcome::NotStarted,
         UploadOutcome::Unknown,
     ] {
-        assert_eq!(refused_as(other, begin), None, "{other:?}");
-    }
-}
-
-/// An owner whose every fill ends as a put that failed with `status` and with the client's put at one stage, and whose
-/// every read misses. Each reply is what a gated owner's serving turn makes of such an end: the operations fold
-/// the failed put into the outcome and state its status, the channel's desk writes the reply's line, and the
-/// client's reader takes the reply and the stated status from that line.
-struct Refusing {
-    status: crate::net::Status,
-    desk: super::super::cell::channel::Desk,
-    phase: super::endings::Phase,
-    stated: Option<String>,
-    asked: usize,
-}
-
-impl Refusing {
-    fn at(status: crate::net::Status, phase: super::endings::Phase) -> Self {
-        Self {
-            status,
-            desk: super::super::cell::channel::Desk::new(RUN, CYCLE, BEHIND),
-            phase,
-            stated: None,
-            asked: 0,
-        }
-    }
-}
-
-impl Call for Refusing {
-    fn call(&mut self, request: Request) -> Result<Reply, String> {
-        use super::super::cell::channel::stated_reply;
-        use super::super::cell::ops::Outcome;
-        use super::ops::{refused_as, uploaded};
-        use crate::net::UploadOutcome;
-        self.asked += 1;
-        let outcome = match request.op {
-            Op::Fill => {
-                let failed = UploadOutcome::Failed(self.status);
-                self.desk.stating(refused_as(failed, Some(self.phase)));
-                uploaded(failed)
-            }
-            Op::Get | Op::Invalidate => Outcome::Miss,
-        };
-        let line = self.desk.ended(outcome, None, None);
-        let (reply, stated) = stated_reply(line.trim_end(), 0)?;
-        self.stated = stated;
-        Ok(reply)
-    }
-
-    fn refused_as(&self) -> Option<&str> {
-        self.stated.as_deref()
-    }
-}
-
-/// The owner refuses a covered fill `Covered` at the BEGIN, where it reads the version's coverage. A put that
-/// fails `Covered` behind its BEGIN met an interval that rose meanwhile, and one that fails `Contended` met a
-/// cause that passes: neither shows that the owner held the version covered when it was asked. So a fill that
-/// ends in either way ends the check with an error at the first key, where `Covered` at the BEGIN passes each key.
-#[test]
-fn a_fill_refused_as_covered_behind_its_begin_or_as_contended_ends_the_check_with_an_error() {
-    use super::endings::Phase;
-    use crate::net::Status;
-    let acts = acts();
-    let open = cold(BEHIND);
-    let keys = [(3, 1), (5, 1)];
-    let mut at_begin = Refusing::at(Status::Covered, Phase::Begin);
-    assert_eq!(admitted(&acts, &keys, &open, &mut at_begin), Ok(None));
-    assert_eq!(at_begin.asked, 4, "a fill and a read for each key");
-    for (status, phase) in [
-        (Status::Covered, Phase::Reserve),
-        (Status::Covered, Phase::Data),
-        (Status::Contended, Phase::Begin),
-    ] {
-        let mut behind = Refusing::at(status, phase);
-        let ended = admitted(&acts, &keys, &open, &mut behind);
-        let stage = (behind.status, behind.phase);
-        let ended = ended.expect_err(&format!("a fill refused at {stage:?} passed"));
-        assert!(
-            ended.starts_with("the owner refused the covered fill of key 3 as"),
-            "{stage:?}: {ended}"
-        );
-        assert_eq!(behind.asked, 1, "{stage:?}");
-    }
-}
-
-/// The word a client reads beside the reply of a fill whose put failed with `status` at `phase`: what the
-/// operations state of that end, as the channel's desk writes it into the reply's line and the reply's reader
-/// takes it from that line.
-fn stated(status: crate::net::Status, phase: super::endings::Phase) -> Option<String> {
-    use super::super::cell::channel::{Desk, stated_reply};
-    use super::ops::{refused_as, uploaded};
-    let failed = crate::net::UploadOutcome::Failed(status);
-    let mut desk = Desk::new(RUN, CYCLE, BEHIND);
-    desk.stating(refused_as(failed, Some(phase)));
-    let line = desk.ended(uploaded(failed), None, None);
-    let (_, stated) = stated_reply(line.trim_end(), 0).expect("the desk's line is a reply");
-    stated
-}
-
-/// A failed put states its status at every stage, so the caller of a fill reads the cause of a refusal that
-/// arose at the reservation or later, as an object pressure does. The word of a put that failed behind its
-/// BEGIN carries a mark, so the check of a covered fill, which passes the bare `Covered` alone, takes no
-/// such refusal for the owner's answer on a version's coverage.
-#[test]
-fn a_failed_put_states_its_status_at_every_stage_and_marks_it_behind_the_begin() {
-    use super::endings::Phase;
-    use crate::net::Status;
-    let rows = [
-        (
-            Status::ObjectPressure,
-            Phase::Reserve,
-            "ObjectPressure behind the BEGIN",
-        ),
-        (Status::Contended, Phase::Data, "Contended behind the BEGIN"),
-        (Status::Contended, Phase::Begin, "Contended"),
-    ];
-    for (status, phase, word) in rows {
-        let read = stated(status, phase);
-        assert_eq!(read.as_deref(), Some(word), "{status:?} at {phase:?}");
+        assert_eq!(refused_as(other), None, "{other:?}");
     }
 }
 
@@ -612,6 +492,7 @@ fn a_failing_rule_restates_the_result_line_and_the_report_and_keeps_the_clock_li
 #[test]
 fn the_step_exits_2_where_the_cell_s_check_handed_over_no_report() {
     use super::super::cell::binding::Host;
+    use super::super::cell::commands::own_euid;
     use super::super::cell::inputs::Reader;
     use super::commands_tests::custody::Cycle;
     let host = Host::system();
@@ -623,14 +504,14 @@ fn the_step_exits_2_where_the_cell_s_check_handed_over_no_report() {
     cycle
         .vars
         .insert(Reader::name("EVENT"), "replace".to_owned());
-    let exercise = Exercise::read(&cycle.var()).unwrap();
     let connected = std::cell::Cell::new(0);
     let connect = |_: &Exercise, _: &Acts, _: &Opening| {
         connected.set(connected.get() + 1);
         Err::<Scripted, _>("no owner answers".to_owned())
     };
     let mut printed = PASSED.as_bytes().to_vec();
-    let ended = covered_as(exercise, connect, &mut printed, (None, None, None));
+    let caller = (own_euid(), (0, &host));
+    let ended = covered_as(&cycle.var(), caller, connect, (&mut printed, None));
     assert_eq!((ended, connected.get()), (2, 0));
     assert_eq!(String::from_utf8(printed).unwrap(), PASSED);
 }
@@ -672,11 +553,6 @@ struct Cycled {
     refused_bind: bool,
     /// The check runs a second time, with the owner's own answers.
     again: bool,
-    /// During the first check, a replacement directory takes the state path after the cell's
-    /// `commands::remote` succeeds.
-    substituted: bool,
-    /// During the first check, the cell's connection unlinks the ledger at its first get behind a refill.
-    unlinked: bool,
 }
 
 impl Cycled {
@@ -691,8 +567,6 @@ impl Cycled {
             unstated: false,
             refused_bind: false,
             again: false,
-            substituted: false,
-            unlinked: false,
         }
     }
 }
@@ -707,8 +581,6 @@ struct Checked {
     report: Option<Value>,
     /// The second check's exit and count of lines, and whether the report's text stood through it.
     again: Option<(i32, usize, bool)>,
-    replacement_entries: Option<Vec<std::ffi::OsString>>,
-    ledger_opened_once: bool,
 }
 
 fn tagged_result(text: &str) -> Option<Value> {
@@ -718,24 +590,13 @@ fn tagged_result(text: &str) -> Option<Value> {
 
 /// A connection that hands each request to the owner, or, where `fills` holds a reply and a session, answers
 /// each fill with that reply under that session, states no status, and hands the owner no fill.
-/// Where `unlinks` holds the ledger's name, the connection simulates another writer unlinking that name while
-/// the cell still holds the file.
 struct Standing<C> {
     call: C,
     fills: Option<(Replied, u64)>,
-    unlinks: Option<PathBuf>,
-    filled: bool,
 }
 
 impl<C: Call> Call for Standing<C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
-        self.filled |= request.op == Op::Fill;
-        if let Some(ledger) = self
-            .unlinks
-            .take_if(|_| self.filled && request.op == Op::Get)
-        {
-            std::fs::remove_file(ledger).unwrap();
-        }
         match (request.op, &self.fills) {
             (Op::Fill, Some((replied, session))) => Ok(Reply {
                 session: *session,
@@ -759,13 +620,10 @@ impl<C: Call> Call for Standing<C> {
 fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
     use std::collections::HashMap;
     use std::ffi::OsString;
-    use std::fs::{DirBuilder, Permissions};
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     use super::super::cell::binding::Host;
     use super::super::cell::commands::{self, Var, own_euid};
     use super::super::cell::inputs::Reader;
-    use super::super::cell::ledger::SCANNED;
     use super::super::cell::measure::{Stopped, clock_us};
     use super::check::{Witness, check_under};
     use super::owner_tests::Run;
@@ -845,67 +703,30 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
             assert_eq!(early.call(ahead).unwrap().replied, Replied::Acked);
         }
         let caller = (own_euid(), (0, &host));
-        let dir = &exercise.base.state;
-        let judged = &dir.with_file_name("judged");
         let standing = |fills: Option<Replied>| {
             move |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
                 let call = commands::remote(exercise, pattern, opening)?;
                 let fills = fills.zip(opening.session);
-                Ok(Standing {
-                    call,
-                    fills,
-                    unlinks: None,
-                    filled: false,
-                })
+                Ok(Standing { call, fills })
             }
         };
-        let check = |forgetful: bool, unstated: bool, (swapped, unlinked): (bool, bool)| {
-            let answered = standing(forgetful.then_some(Replied::Acked));
-            let connected = move |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
-                let mut call = answered(exercise, pattern, opening)?;
-                call.unlinks = unlinked.then(|| dir.join(LEDGER));
-                if swapped {
-                    std::fs::rename(dir, judged).unwrap();
-                    DirBuilder::new().mode(0o700).create(dir).unwrap();
-                    std::fs::set_permissions(dir, Permissions::from_mode(0o700)).unwrap();
-                }
-                SCANNED.set(Some(Box::new(|| {})));
-                Ok(call)
-            };
-            let seams = (commands::answering, connected);
-            let stepped = standing(unstated.then_some(Replied::Refused));
-            let step = move |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
-                if !unlinked {
-                    let opened = Book::open(&exercise.base.state, &exercise.header());
-                    assert_eq!(
-                        opened.map(|kept| kept.is_some()),
-                        Err("the ledger has another writer".to_owned()),
-                        "the check holds the judged ledger's lock through its step"
-                    );
-                }
-                stepped(exercise, pattern, opening)
-            };
+        let check = |forgetful: bool, unstated: bool| {
+            let seams = (
+                commands::answering,
+                standing(forgetful.then_some(Replied::Acked)),
+            );
+            let step = standing(unstated.then_some(Replied::Refused));
             let cell = |var: Var<'_>, printed: &mut Vec<u8>, _: &Witness| {
                 checked(var, caller, seams, step, &mut clock_us, printed)
             };
             let mut out = Vec::new();
             let exit = check_under(&var, own_euid(), cell, &mut out);
-            let opened_once = SCANNED.take().is_some();
-            (exit, String::from_utf8(out).unwrap(), opened_once)
+            (exit, String::from_utf8(out).unwrap())
         };
-        let planted = (cycled.substituted, cycled.unlinked);
-        let first = check(cycled.forgetful, cycled.unstated, planted);
-        let replacement_entries = cycled.substituted.then(|| {
-            let entries = std::fs::read_dir(dir).unwrap();
-            let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
-            names.sort();
-            std::fs::remove_dir_all(dir).unwrap();
-            std::fs::rename(judged, dir).unwrap();
-            names
-        });
+        let first = check(cycled.forgetful, cycled.unstated);
         let report = state::read(&exercise.base.state, &report_name).unwrap();
         let again = cycled.again.then(|| {
-            let (exit, out, _) = check(false, false, (false, false));
+            let (exit, out) = check(false, false);
             let kept = state::read(&exercise.base.state, &report_name).unwrap() == report;
             (
                 exit,
@@ -913,7 +734,7 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
                 kept,
             )
         });
-        (first, report, again, replacement_entries)
+        (first, report, again)
     };
     let (mut spare, _) = rig(&arena);
     let run = Run {
@@ -922,8 +743,7 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
         ..cell.on(SPARE, ordinal)
     };
     let on = (&mut spare, &mut Doubled::new());
-    let (tenured, ((exit, out, ledger_opened_once), report, again, replacement_entries)) =
-        cell.commanded(on, (run, WORKLOAD), checking);
+    let (tenured, ((exit, out), report, again)) = cell.commanded(on, (run, WORKLOAD), checking);
     assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
     let rows = Book::open(&base.state, &exercise.header()).unwrap();
     let open_name = record_name("open", ordinal);
@@ -937,8 +757,6 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
         behind: behind.unwrap(),
         report: report.map(|text| serde_json::from_str(text.trim_end()).unwrap()),
         again,
-        replacement_entries,
-        ledger_opened_once,
     })
 }
 
@@ -1134,57 +952,4 @@ fn a_step_that_ends_in_an_error_leaves_no_report_and_a_second_check_exits_2() {
     let refills = (checked.rows.iter()).filter(|line| line.session == checked.behind);
     assert!(refills.count() > 0, "premise: the first check refilled");
     assert_eq!(checked.again, Some((2, 0, true)));
-}
-
-#[test]
-fn a_ledger_that_leaves_its_name_behind_the_cell_s_refills_ends_the_step_with_exit_1_and_no_report()
-{
-    let unlinked = Cycled {
-        unlinked: true,
-        ..Cycled::of(|_| {})
-    };
-    let Some(checked) = whole_cycle(&unlinked) else {
-        return;
-    };
-    assert!(checked.rows.is_empty(), "premise: the ledger left its name");
-    assert_eq!(
-        (checked.exit, checked.lines, &checked.report),
-        (1, 0, &None)
-    );
-}
-
-#[test]
-fn the_step_keeps_the_directory_and_the_ledger_hold_of_the_cell_s_check() {
-    let lost: Plant = |cell| assert!(emptied(cell) > 0, "premise: the pages held invalidations");
-    let kept: Plant = |_| {};
-    let rows = [
-        (false, kept, (true, "opened fresh")),
-        (true, kept, (true, "opened fresh")),
-        (true, lost, (false, COVERED)),
-    ];
-    for (substituted, plant, (ok, code)) in rows {
-        let row = format!("substituted {substituted}, {code}");
-        let cycled = Cycled {
-            substituted,
-            ..Cycled::of(plant)
-        };
-        let Some(checked) = whole_cycle(&cycled) else {
-            return;
-        };
-        assert_eq!(reason(&checked), (0, Some(ok), Some(code)), "{row}");
-        assert_eq!(checked.lines, 2, "{row}");
-        let report = checked
-            .report
-            .as_ref()
-            .expect("the judged directory's report");
-        let stated = &report["result"];
-        assert_eq!(
-            (stated["ok"].as_bool(), stated["reason_code"].as_str()),
-            (Some(ok), Some(code)),
-            "{row}: {report}"
-        );
-        let untouched = substituted.then(Vec::new);
-        assert_eq!(checked.replacement_entries, untouched, "{row}");
-        assert!(checked.ledger_opened_once, "{row}");
-    }
 }

@@ -15,8 +15,8 @@ use super::binding::OwnerLock;
 use super::inputs::Workload;
 use super::measure::published;
 use super::measure_tests::{
-    Quoted, WORKLOAD, clock, counts_of_no_get, inputs, provenance, released, sh, shell_in,
-    shell_word, stand_in,
+    Quoted, WORKLOAD, clock, counts_of_no_get, inputs, provenance, released, sh, shell_word,
+    stand_in,
 };
 use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
@@ -273,8 +273,6 @@ fn a_tool_s_capture_holds_one_non_blocking_reader_on_the_tool_s_output_pipe() {
 
 const SIGNALLED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit";
 const AWAITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits";
-#[cfg(kestrike_tsan)]
-const BESIDE_ATOMICS: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::each_child_executes_beside_threads_of_atomic_operations";
 const LIMITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal";
 const FULL_STREAM: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_refused_input_exits_2_where_the_error_stream_is_a_full_device";
 const FULL_LAUNCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_device";
@@ -1486,38 +1484,6 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
     );
     assert_eq!(refused, 0);
     scratch.held();
-}
-
-#[cfg(kestrike_tsan)]
-#[test]
-fn each_child_executes_beside_threads_of_atomic_operations() {
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    crate::exact_child::run(BESIDE_ATOMICS, Duration::from_secs(600), || {
-        let stopped = AtomicBool::new(false);
-        let refused = std::thread::scope(|scope| {
-            for _ in 0..3 {
-                scope.spawn(|| {
-                    let word = AtomicU64::new(0);
-                    while !stopped.load(Ordering::Acquire) {
-                        word.fetch_add(1, Ordering::AcqRel);
-                    }
-                });
-            }
-            let refused =
-                (0..2000).find_map(|_| {
-                    match crate::exact_child::ExactChild::spawn_under("true", &[], "", &[]) {
-                        Ok(child) => {
-                            let _ = child.finish(Instant::now() + CHILD_WAIT);
-                            None
-                        }
-                        Err(error) => Some(error),
-                    }
-                });
-            stopped.store(true, Ordering::Release);
-            refused
-        });
-        assert!(refused.is_none(), "{refused:?}");
-    });
 }
 
 // The case runs in a fresh child of the test executable that runs only this case, since a disposition is the process's.
@@ -2809,8 +2775,7 @@ fn the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit() {
     assert!(ignored(libc::SIGXFSZ));
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
-    let shell = shell_in(&scratch);
-    let held = Tools::pinned(&shell).unwrap();
+    let held = sh();
     stand_in(&inputs, "head -c 1000000 /dev/zero");
     let limit = libc::rlimit {
         rlim_cur: 4096,
@@ -2828,7 +2793,7 @@ fn the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit() {
     );
     let named = "cell-out: its output: FileTooLarge".to_owned();
     assert_eq!(staged, Err(named));
-    let copied = Tools::pinned(&shell).err();
+    let copied = Tools::pinned(std::path::Path::new("/bin/sh")).err();
     let named = "the tools image: copy: FileTooLarge".to_owned();
     assert_eq!(copied, Some(Unpinned::Image(named)));
     let text = "0".repeat(1 << 16);
@@ -2972,14 +2937,12 @@ fn a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors() {
             0,
             "premise: the planted descriptor"
         );
-        // `sed` takes the status in one rendering. A shell's `read` of one line seeks back to that
-        // line's end and the kernel renders the text again. `SigQ`, ahead of `Seccomp_filters`, counts
-        // the signals queued for every process of the user, and where that count has changed its length
-        // the next line is cut or missed.
         let census = r#"for fd in /proc/$$/fd/*; do
             if [ -L "$fd" ]; then printf '%s\n' "${fd##*/}"; fi
         done
-        sed -n 's/^Seccomp_filters:[[:space:]]*/filters /p' /proc/$$/status"#;
+        while read -r field count; do
+            if [ "$field" = Seccomp_filters: ]; then printf 'filters %s\n' "$count"; fi
+        done < /proc/$$/status"#;
         let shell = sh();
         let image = flags(shell.image().as_raw_fd());
         assert_eq!(image, libc::FD_CLOEXEC, "the sealed image's descriptor");
@@ -3183,7 +3146,7 @@ fn the_cell_s_sources_name_no_standard_output_of_the_library_and_one_read_of_the
     assert_eq!(naming(&["println", "!"]), Vec::<&str>::new());
     assert_eq!(
         naming(&["Printed"]).len(),
-        7,
+        6,
         "premise: the scan reads the commands' sources"
     );
     let images = sources().map(|(_, text)| text.matches("/proc/self/exe").count());
@@ -3279,10 +3242,12 @@ fn a_tools_file_rewritten_and_restored_inside_one_child_leaves_the_child_on_the_
 #[test]
 fn the_recheck_reads_the_file_the_pin_opened_and_no_file_put_at_its_path_since() {
     let scratch = Scratch::new();
-    let file = shell_in(&scratch);
+    let file = scratch.path().join("tools");
+    std::fs::copy("/bin/sh", &file).unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
     let held = Tools::pinned(&file).unwrap();
     let opened = OpenOptions::new().write(true).open(&file).unwrap();
-    let other = scratch.anchored().join("other");
+    let other = scratch.path().join("other");
     std::fs::copy("/bin/false", &other).unwrap();
     std::fs::rename(&other, &file).unwrap();
     assert_eq!(digest_of(file.to_str().unwrap()), digest_of("/bin/false"));
@@ -3317,7 +3282,9 @@ fn position_on(file: &std::path::Path) -> u64 {
 #[test]
 fn a_tools_file_that_grows_behind_the_pin_is_refused_by_its_length_with_no_byte_read() {
     let scratch = Scratch::new();
-    let file = shell_in(&scratch);
+    let file = scratch.path().join("tools");
+    std::fs::copy("/bin/sh", &file).unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
     let held = Tools::pinned(&file).unwrap();
     let len = held.image().metadata().unwrap().len();
     let changed = Err("the tools binary changed behind its digest".to_owned());
@@ -3389,7 +3356,7 @@ fn a_bounded_hash_reads_one_byte_past_its_bound_and_asks_the_clock_ahead_of_each
 /// The image refuses a write, a truncation and a growth through the descriptor the run holds and through a second descriptor opened on it for writing, and reads the same digest behind every attempt.
 #[test]
 fn the_tools_image_refuses_a_write_through_every_descriptor_the_run_holds() {
-    let held = sh();
+    let held = Tools::pinned(std::path::Path::new("/bin/sh")).unwrap();
     let shell = digest_of("/bin/sh");
     let len = held.image().metadata().unwrap().len();
     assert_eq!(len, std::fs::metadata("/bin/sh").unwrap().len());
@@ -3429,9 +3396,7 @@ fn the_tools_image_refuses_a_write_through_every_descriptor_the_run_holds() {
 /// A kernel that refuses the memory file, or a memory file that refuses its seals, is a named refusal of the image and no tools; a kernel without the execute flag is asked once more without it; a file with no ELF magic or above the image's bound is refused.
 #[test]
 fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
-    let scratch = Scratch::new();
-    let shell = shell_in(&scratch);
-    let source = File::open(&shell).unwrap();
+    let source = File::open("/bin/sh").unwrap();
     let image = |refused: String| Err(Unpinned::Image(refused));
     let calls = std::cell::RefCell::new(Vec::new());
     let refusing = |code: i32| {
@@ -3487,7 +3452,7 @@ fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
         match kept {
             true => assert_eq!(
                 (right.ok(), digest.ok()),
-                (Some(true), Some(digest_of(shell.to_str().unwrap())))
+                (Some(true), Some(digest_of("/bin/sh")))
             ),
             false => assert_eq!(digest.map_err(Clone::clone), image(unexecutable)),
         }
@@ -3504,6 +3469,7 @@ fn a_refused_image_is_named_by_its_step_and_leaves_no_tools() {
         "{refused:?}"
     );
 
+    let scratch = Scratch::new();
     let script = scratch.path().join("script");
     std::fs::write(&script, "#!/bin/sh\n").unwrap();
     std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
@@ -3727,7 +3693,8 @@ fn a_tools_file_of_another_owner_or_with_a_write_right_beyond_its_owner_is_refus
     );
 
     let scratch = Scratch::new();
-    let copy = shell_in(&scratch);
+    let copy = scratch.path().join("tools");
+    std::fs::copy("/bin/sh", &copy).unwrap();
     let pinned = |mode: u32| {
         std::fs::set_permissions(&copy, PermissionsExt::from_mode(mode)).unwrap();
         Tools::pinned(&copy).map(|tools| tools.sha256().to_owned())

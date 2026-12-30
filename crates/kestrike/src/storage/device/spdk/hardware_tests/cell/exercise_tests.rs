@@ -9,8 +9,8 @@ use super::channel::{Call, Desk, Replied, Reply, Stamp, parse_reply, request_lin
 use super::commands_tests::state_scratch;
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, check, clean, end_record, end_status, fill, in_host_time,
-    last_start, named_below, open_record, opening, preceding, preceding_in, record_name,
-    serial_held, start_reading, start_record, started, tenure_record,
+    last_start, open_record, opening, record_name, serial_held, start_reading, start_record,
+    started, tenure_record,
 };
 use super::inputs::Base;
 use super::ledger::{Book, Header, LEDGER, Ledger};
@@ -471,13 +471,12 @@ fn a_hit_with_no_owner_reading_is_judged_by_its_bytes_and_leaves_the_times_null(
 }
 
 #[test]
-fn check_judges_a_hit_by_its_bytes_and_by_the_owner_s_own_verdict_on_it() {
+fn check_judges_a_read_by_its_bytes_whether_the_owner_judged_it_a_hit_or_an_error() {
     let key = key_of(Fate::Once);
     for (owner_error, flipped, ok) in [
-        (true, false, false),
+        (true, false, true),
         (true, true, false),
         (false, true, false),
-        (false, false, true),
     ] {
         let (cycle, arena) = (Cycle::new(), arena());
         let mut rig = rig(&arena);
@@ -511,7 +510,7 @@ fn check_judges_a_hit_by_its_bytes_and_by_the_owner_s_own_verdict_on_it() {
             (ok, reason),
             "{owner_error} {flipped}"
         );
-        assert_eq!(value["first_hit_ms"].is_u64(), !owner_error, "{value}");
+        assert!(value["first_hit_ms"].is_u64(), "{value}");
     }
 }
 
@@ -1571,7 +1570,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "the control arm of a check of a return or of a successor finds its accepted open under such a session",
         "below 160 on a bound volume",
         "or standard output refuses RESULT or CLOCK",
-        "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, instant, loaded, successor, returned and gated records, of the gated owners' records of their last status and of the fixture owner's hold records, each tenure record, the open record of each ready, pending, fence, overwrite and readback record, and the last start's start, open and end records",
+        "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's start, open and end records",
         "start refuses a state directory that does not exist with exit 2 and creates none",
         "2 if a unit of the cycle is still active or the state directory's lifecycle lock is held",
         "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, where an identity record that start wrote stays behind a failed sync of the state directory, where the entry at the identity's name is unread behind start's link, and where the claim's mark cell-identity.tmp held start's line under a second link (an earlier claim that ended unresolved or stopped before the mark's removal), stood as no regular file or unread, or had an unproven removal behind a claimed verdict or by the admission; a refusal of the identity record comes first, exit 2. Where the state directory's sync for a standing identity record of start's line fails, the state directory is refused, exit 2, and so it is for a mark under a second link that holds another line and for an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync. While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the entry of the mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A sync of the state directory goes between the two removals: without it a loss of power can bring the entry back with no mark beside it. A cell-identity of another device or inode number stays, and where a mappings record of this boot stands the operator removes the mark alone: a start that finds a bound volume and no identity record exits 2.",
@@ -1579,7 +1578,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "/var/run as spelled and as resolved",
         "An input file (the workload, the manifest, the peer's two files, the boundary record) whose path lies in the state directory or passes through an entry of it is refused with exit 2 by each command that reads it",
         "Behind a failed launch or wait, start releases the device only where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and stop ends the unit and releases",
-        "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, instant, loaded, successor, returned or gated record, a gated owner's record of its last status or a hold record of the fixture owner's above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
+        "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took or ready record above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
         "check exits 2 too behind a warm or cold open with no pattern record, which it reads ahead of the end record",
         "start exits 1 where the test executable's path is unreadable or not UTF-8.",
         "start's wait for the open record fails where the owner's confirmed ready record holds another digest than the SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.",
@@ -2696,134 +2695,6 @@ fn a_start_with_no_tenure_record_keeps_the_clean_stop_and_one_with_a_tenure_reco
     }
     cycle.publish("tenure", 2, &tenure_record(&cycle.base, 2));
     assert!(!clean(cycle.dir(), 3, &first, &cycle.base).unwrap());
-}
-
-/// The kinds of the records that only an owner that entered its start writes, beside the cell's own four, each behind
-/// the start's tenure record: a gated owner's endings record, its recording disk's four, its instant, loaded, successor,
-/// returned and gated records and its record of its last status, and the fixture owner's hold record.
-pub(super) const ENTERED: [&str; 12] = [
-    "endings",
-    "pending",
-    "fence",
-    "overwrite",
-    "readback",
-    "instant",
-    "loaded",
-    "successor",
-    "returned",
-    "gated",
-    "status",
-    "hold",
-];
-
-/// An entered owner writes the records of [`ENTERED`] behind its start's tenure record, and no other
-/// command writes them, so an entry at such a name counts by the name, empty or ending in a cut line. Beside its
-/// start record and no tenure record `clean` refuses the entry by name, as it refuses an entry of each of the
-/// cell's four owned kinds there. Where the entry alone names its start, `clean` visits that start and
-/// refuses the missing start record. With no such entry, and beside its staging name alone, the start is passed and
-/// the clean stop ahead of it is read. That stop counts too where its start holds the entry beside its tenure record,
-/// with its staging name or without it. A start with a tenure record and no open record, as an owner that was killed
-/// ahead of its open record leaves it, ends the search with no clean stop, with the entry beside it or without it.
-#[test]
-fn clean_counts_an_earlier_start_s_owner_records_and_refuses_each_with_no_tenure_record() {
-    let (cycle, arena) = (Cycle::new(), arena());
-    let mut rig = rig(&arena);
-    let first = cycle.filled(&mut rig, End::Clean);
-    let (dir, base) = (cycle.dir(), &cycle.base);
-    let start = start_record(base, 2, BOOT, (cycle.clock.get(), None, None), true);
-    let read = || clean(dir, 3, &first, base);
-    assert_eq!(read(), Ok(true), "no entry names the start 2");
-    cycle.publish("start", 2, &start);
-    assert_eq!(read(), Ok(true), "the start 2 left no owner record");
-    let untenured = |kind: &str| {
-        let name = record_name(kind, 2);
-        Err(format!("{name} stands with no tenure record of its start"))
-    };
-    for kind in ["open", "ready", "took", "end"] {
-        let entry = dir.join(record_name(kind, 2));
-        std::fs::write(&entry, b"{}\n").unwrap();
-        assert_eq!(read(), untenured(kind));
-        std::fs::remove_file(entry).unwrap();
-    }
-    let (empty, cut) = (&b""[..], &b"{\"form\":1,\"run\":\"made"[..]);
-    for kind in ENTERED {
-        let entry = dir.join(record_name(kind, 2));
-        let counted = [empty, cut].map(|held| {
-            std::fs::write(&entry, held).unwrap();
-            let beside = read();
-            std::fs::remove_file(dir.join(record_name("start", 2))).unwrap();
-            let alone = read();
-            cycle.publish("start", 2, &start);
-            (beside, alone)
-        });
-        let refused = || (untenured(kind), Err("no start record stands".to_owned()));
-        assert_eq!(
-            counted,
-            [refused(), refused()],
-            "{kind}: the entry beside its start record and alone, empty and ending in a cut line"
-        );
-        std::fs::remove_file(entry).unwrap();
-        assert_eq!(read(), Ok(true), "the {kind} entry gone");
-        let (own, staging) = (record_name(kind, 1), record_name(kind, 1) + ".tmp");
-        for names in [
-            vec![record_name(kind, 2) + ".tmp"],
-            vec![own.clone()],
-            vec![own, staging],
-        ] {
-            for name in &names {
-                std::fs::write(dir.join(name), cut).unwrap();
-            }
-            assert_eq!(read(), Ok(true), "{names:?}");
-            for name in names {
-                std::fs::remove_file(dir.join(name)).unwrap();
-            }
-        }
-    }
-    // The record of a takeover's form stands ahead of its start's tenure record and shows no entered tenure.
-    std::fs::write(dir.join(record_name("takeover", 2)), empty).unwrap();
-    assert_eq!(read(), Ok(true), "the form's record alone");
-    cycle.publish("tenure", 2, &tenure_record(base, 2));
-    assert_eq!(read(), Ok(false), "the start 2 entered its tenure");
-    for kind in ENTERED {
-        let entry = dir.join(record_name(kind, 2));
-        std::fs::write(&entry, cut).unwrap();
-        assert_eq!(read(), Ok(false), "{kind} beside the tenure record");
-        std::fs::remove_file(entry).unwrap();
-    }
-}
-
-/// The search refuses a start that its listing named by an owner's record, also where that record has left its name
-/// ahead of the look at the start: a search that looked for the record again would pass the start and take the clean
-/// stop of the one ahead of it. A start that its start record alone names is passed.
-#[test]
-fn the_search_for_a_clean_stop_keeps_the_owner_s_record_that_its_listing_found() {
-    let (cycle, arena) = (Cycle::new(), arena());
-    let mut rig = rig(&arena);
-    cycle.filled(&mut rig, End::Clean);
-    let (dir, base) = (cycle.dir(), &cycle.base);
-    let start = start_record(base, 2, BOOT, (cycle.clock.get(), None, None), true);
-    cycle.publish("start", 2, &start);
-    let passed = Ok(Some((1, Some(0))));
-    let listed = named_below(dir, 3).unwrap();
-    assert_eq!(preceding_in(dir, &listed, base), passed);
-    let own = ["tenure", "open", "ready", "took", "end"];
-    for kind in own.into_iter().chain(ENTERED) {
-        let entry = dir.join(record_name(kind, 2));
-        std::fs::write(&entry, tenure_record(base, 2)).unwrap();
-        let listed = named_below(dir, 3).unwrap();
-        std::fs::remove_file(entry).unwrap();
-        let why = match kind {
-            "tenure" => "was listed and its read found no record",
-            _ => "stands with no tenure record of its start",
-        };
-        let refused = Err(format!("cell-{kind}.2 {why}"));
-        assert_eq!(preceding_in(dir, &listed, base), refused);
-        assert_eq!(
-            preceding(dir, 3, base),
-            passed,
-            "{kind} gone at the listing"
-        );
-    }
 }
 
 #[test]
@@ -4798,7 +4669,7 @@ fn an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists() {
     let before = names();
     let seen = std::cell::RefCell::new(BTreeSet::new());
     let note = || seen.borrow_mut().extend(names());
-    let lock = entered(&base, 1, lock, None).unwrap();
+    let lock = entered(&base, 1, lock).unwrap();
     note();
     let (lock, ()) = held_last(&base, 1, (lock, ()), |()| Ok(())).unwrap();
     taken(dir, 1, BOOT, true).unwrap();

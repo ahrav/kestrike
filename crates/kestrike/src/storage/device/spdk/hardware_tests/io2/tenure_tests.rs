@@ -22,9 +22,6 @@ use super::super::cell::state;
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::{Bounds, Ends, Mode, Row, Sample, run};
 use super::cell_form;
-pub(in crate::storage::device::spdk::hardware_tests) use super::measure_tests::{
-    acquired_once_free, lifecycle_once_free,
-};
 use super::pass::{Flight, GAP_S, pace_us};
 use super::tenure::{
     Arm, Captured, Counted, CutSpan, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH,
@@ -157,27 +154,36 @@ impl Drop for Dir {
     }
 }
 
-/// The plan of the golden tape: eight objects of the large class, three gets a second, two seconds of the steady phase, one of the saturation and three of the restart's span, and 60 at most of the refill.
+/// The plan of the golden tape: eight objects of the large class, three gets a second.
 pub(super) fn plan() -> Plan {
-    let shape = Shape {
-        bytes: 64 * 1024 * 1024,
-        keys: 8 + 9,
-        classes: vec![
-            Class {
-                metadata: 64,
-                body: 4096,
-            },
-            Class {
-                metadata: 256,
-                body: 1024 * 1024,
-            },
-        ],
-        concurrency: 2,
-        record: None,
-        cpus: None,
-    };
-    let bounds = (u64::MAX, FILE_LIMIT);
-    cell_form::plan(shape, "made-run-1", (8, 3), [2, 1, 3, 60], bounds)
+    Plan {
+        shape: Shape {
+            bytes: 64 * 1024 * 1024,
+            keys: 8 + 9,
+            classes: vec![
+                Class {
+                    metadata: 64,
+                    body: 4096,
+                },
+                Class {
+                    metadata: 256,
+                    body: 1024 * 1024,
+                },
+            ],
+            concurrency: 2,
+            record: None,
+            cpus: None,
+        },
+        run: "made-run-1".to_owned(),
+        population: 8,
+        rate: 3,
+        steady_s: 2,
+        saturation_s: 1,
+        restart_span_s: 3,
+        refill_cap_s: 60,
+        limit_us: u64::MAX,
+        samples_limit: FILE_LIMIT,
+    }
 }
 
 /// The simulated rig is its own stand: both stretches run over it, and it makes each session at the open that takes it.
@@ -290,7 +296,7 @@ impl<'a> CellRig<'a> for Hooked<'a, '_> {
         self.sim.driver()
     }
 
-    fn device_dir(&self) -> Result<cell_form::AdmittedDevice<'_>, Refused> {
+    fn device_dir(&self) -> Result<&Path, Refused> {
         self.sim.device_dir()
     }
 
@@ -2828,7 +2834,7 @@ fn the_run_s_limit_cuts_the_capture_tenure_and_a_plan_with_no_slot_starts_none()
 ///
 /// # Errors
 ///
-/// `form_functions` returns `Err` on a Rust parse error, a `cfg` or `cfg_attr` attribute or `cfg!` invocation anywhere in the parsed syntax tree, or a violation of the visibility requirement for top-level functions: `pub(crate)` for a function of the name `device`, which a run outside the module probes its volume by, and `pub(super)` for every other.
+/// `form_functions` returns `Err` on a Rust parse error, a `cfg` or `cfg_attr` attribute or `cfg!` invocation anywhere in the parsed syntax tree, or a violation of the `pub(super)` visibility requirement for top-level functions.
 pub(in super::super) fn form_functions(source: &str) -> Result<Vec<(String, String)>, String> {
     use syn::spanned::Spanned;
     use syn::visit::Visit;
@@ -2890,11 +2896,10 @@ pub(in super::super) fn form_functions(source: &str) -> Result<Vec<(String, Stri
             continue;
         };
         let name = function.sig.ident.to_string();
-        let reach = if name == "device" { "crate" } else { "super" };
         let own = matches!(&function.vis, syn::Visibility::Restricted(to)
-            if to.in_token.is_none() && to.path.is_ident(reach));
+            if to.in_token.is_none() && to.path.is_ident("super"));
         if !own {
-            return Err(format!("{name}: a function other than `pub({reach})`"));
+            return Err(format!("{name}: a function other than `pub(super)`"));
         }
         let text = (source.get(function.sig.span().byte_range()))
             .ok_or_else(|| format!("{name}: the signature's span lies outside the form"))?;
@@ -2927,7 +2932,7 @@ pub(in super::super) fn signature_tokens(text: &str) -> Result<String, String> {
 }
 
 /// The extracted text includes the outer attributes of the top-level function named `name`.
-pub(super) fn function_text<'s>(source: &'s str, name: &str) -> &'s str {
+fn function_text<'s>(source: &'s str, name: &str) -> &'s str {
     use syn::spanned::Spanned;
     let file = syn::parse_file(source).expect("the form parses");
     let item =

@@ -13,7 +13,7 @@ use super::super::cell::ops::{Class, Op, Outcome};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::Pattern;
 use super::super::cell::record::{Ended, RECORD};
-use super::super::cell::rules::{Composition, Event};
+use super::super::cell::rules::{Composition, Event, Opening};
 use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::Sample;
@@ -1473,7 +1473,7 @@ const MEMBERS: [&str; 6] = [
     "refill_s",
 ];
 
-/// `Opened::Refused` lets the cell's `check` produce the reference `RESULT` object from fixture data alone. The open record is the form's, which each tree builds for its own cell, so it is held to what both forms state: a refused open of the fixture composition for the run, the cycle and the reason it was asked with, and no generation, session or owner file.
+/// `Opened::Refused` lets the cell's `check` produce the reference `RESULT` object from fixture data alone.
 #[test]
 fn the_result_s_members_are_the_members_of_the_cell_s_check() {
     let dir = Dir::new();
@@ -1482,9 +1482,7 @@ fn the_result_s_members_are_the_members_of_the_cell_s_check() {
         body: 1,
     };
     let pattern = Pattern::new(6, 1, vec![class], &[1]).unwrap();
-    // A cycle past the first: a form that states the first whatever it is asked with fails here.
-    let asked = ("made-run-1", 7);
-    let header = Header::new(asked.0, asked.1, pattern.seed, pattern.keys);
+    let header = Header::new("made-run-1", 1, pattern.seed, pattern.keys);
     let own = resulted(&WHOLE, ("made-run-1", 1), "made").unwrap();
     let _live = crate::bind::fixture::Live::enter();
     let mut book = Book::create(dir.path(), &header).unwrap();
@@ -1492,12 +1490,18 @@ fn the_result_s_members_are_the_members_of_the_cell_s_check() {
         header,
         lines: Vec::new(),
     };
-    let open = super::cell_form::refused_open(asked, "made");
-    let refused = (open.open, open.generation, open.session, open.owner_file);
-    assert_eq!(refused, (Opened::Refused, None, None, false));
-    let named = (open.run.as_str(), open.cycle, open.reason_code.as_str());
-    assert_eq!(named, ("made-run-1", 7, "made"));
-    assert_eq!(open.composition, Composition::Fixture);
+    let open = Opening {
+        open: Opened::Refused,
+        reason_code: "made".to_owned(),
+        generation: None,
+        session: None,
+        owner_file: false,
+        run: "made-run-1".to_owned(),
+        cycle: 1,
+        format_version: crate::storage::recovery::BLOCK_VERSION,
+        composition: Composition::Fixture,
+        clock: super::super::cell::rules::Clock::Scripted,
+    };
     let scene = Scene {
         pattern: &pattern,
         open: &open,

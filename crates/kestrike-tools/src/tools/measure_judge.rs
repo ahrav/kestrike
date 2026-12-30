@@ -5,7 +5,7 @@
 //! and `DEVICE_KEYS` in that order, and `RunReceipt::read` takes them in any order.
 
 use std::collections::BTreeSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -100,30 +100,20 @@ const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE
 A usage fault prints its cause and the usage lines of its subcommand on standard error.
 On the measurement road this tool stands behind measure-trace and ahead of measure-raw:
 docs/agents/tools.md, section The measurement road.
-The raw- figures are fio's, each on fio's own clock: fio 3.32 times a read or a write from before
-it submits the request until it reaps the completion. Under a
+The raw- figures are fio's: fio times an operation from its submission on its own clock. Under a
 rate it does not count from the intended issue of an operation that starts late, and its lat_ns
 holds no wait for a free slot of the queue depth. A raw latency line is fio's own percentile value,
 which can stand outside the same object's lat_ns.min and lat_ns.max by a histogram bucket.
 raw-read-rate and raw-write-rate take low and high from fio's bw_min and bw_max, which hold only
 windows in which a byte completed. Under raw_flush every write job runs at depth 1. Each job of
-write, the rated section, holds sync=dsync: fio opens DEVICE with O_DSYNC, and raw-write-p99 holds
-the write from before its submission until fio reaps its O_DSYNC completion. That completion means
-the data is durable only where three parties honor O_DSYNC: the file system, where DEVICE is a
-regular file, the kernel's view of the device's write cache, and the storage behind the device;
-measure-judge checks none of them. What O_DSYNC asks of a block device follows what the
-kernel reads of the device's queue, its write cache and whether it takes forced unit access: a
-write marked forced unit access on a device with a volatile cache that takes the mark, a cache
-flush behind the write on one that takes no such mark, or the write alone on a device with no
-volatile cache. For write, measure-judge fio requires sync=dsync in the reported job options,
-sync.total_ios=0 and sync.lat_ns.N=0. These count explicit fio sync requests and their latency
-samples; the judge reads no other member of that side, and fio's output holds no count of device
-flushes. write-rate, which
-holds no rate, holds fsync=1 and end_fsync=1: fio issues a sync behind each write and reports each
-periodic one on the job's sync side. With fio 3.32 and libaio at depth 1 such a sync's lat_ns
-counts from the issue stamp taken after the most recent write's io_submit returns until fio
-records the completion after fsync returns. An end_fsync behind a last write that the deadline
-left unsynced is neither counted nor timed there; its time stands in the write side's runtime, and
+write, the rated section, holds sync=dsync: fio opens DEVICE with O_DSYNC, so each write completes
+once the storage behind DEVICE has reported its data durable, and raw-write-p99 holds the write up
+to that completion. What that asks of a block device follows its write cache: a write marked
+forced unit access, a cache flush behind the write, or the write alone. fio's output holds no sync
+and no count of flushes for write: measure-judge fio holds the section to sync=dsync among the
+options that fio reports for it and to no sync, and reads no figure of a flush. write-rate, which
+holds no rate, holds fsync=1 and end_fsync=1: fio issues a sync behind each write and reports it on
+the job's sync side, where its lat_ns counts from the submission of the write before it, and
 raw-write-rate holds the write and its sync.
 read is capped at requests_per_second, read-large at the share of that rate its class's weight
 gives, and write at requests_per_second times rates.miss_share, each cap rounded up to at least one
@@ -145,16 +135,11 @@ and write-rate run with no cap, one job each, which draws its sizes by the split
 split of several sizes holds randseed=137, so a pass that begins again continues the draw of sizes
 where the pass before it ended.
 In a job that draws its sizes a block of L bytes starts only at an offset up to span - L; offsets
-past that take a smaller size of the split. A timed write job of one size starts each block inside
-the span and begins its pass again at the span's end, but fio holds a block's end to the length of
-DEVICE alone. A size that divides the span ends each pass at the span's end; a size that leaves a
-remainder can end the block behind a pass's whole blocks past the span on a longer DEVICE. So
-fio-job and measure-judge fio refuse a split of several sizes in which the write job of a
-size that leaves a remainder of the span could move the block behind a pass's whole blocks in
+past that take a smaller size of the split. fio holds a job of one size to the length of DEVICE
+alone, so fio-job and measure-judge fio refuse a split of several sizes in which the write job of a
+size that leaves a remainder of the span could move more than a pass's whole blocks in
 seconds * 1000 + 1 ms, the time in which fio issues the job's requests, at its rate plus 1 percent
-and two blocks. The job moves whole blocks, so a bound in bytes that ends inside that block is
-taken. The bound is an estimate from the job's pacing: no write of a taken job ends past the span
-while fio paces the job. fio 3.32
+and two blocks; no write of such a job then ends past the span while fio paces the job. fio 3.32
 handles SIGUSR1, its status signal, and runs on: the signal ends the sleep that paces a job, and
 fio issues the job's next request ahead of its due time, so SIGUSR1 sent again and again lets such
 a job write the block that ends past the span of a longer DEVICE. measure-judge fio-run starts fio
@@ -172,23 +157,14 @@ span's end forced, a span above 2^63 - 1 bytes, the largest size fio reads, and 
 2,147,418,112 bytes. They refuse a split of three or more sizes whose table for the check of a byte
 total would hold more than 4,194,304 entries. The table holds (D - 1) * E + 1 entries, where D and
 E are the largest and the second largest distance of a size from the least size, counted in steps
-of the greatest common divisor of those distances. That rule takes every split of two sizes.
+of the greatest common divisor of those distances. Every split of two sizes is taken.
 The rules of measure-judge fio were measured on fio 3.32, and an output of another release is
 refused: its fio version reads exactly fio-3.32. For the rules below a section's run time is its
 job_runtime where the section is one job. For a section of one job a size, of K jobs, it is
 job_runtime - (K - 1) * (seconds * 1000 - 1) ms, the most one of the jobs ran where each other job
 ran its seconds less 1 ms. A section's window is its run time, counted up to its seconds plus 1 ms.
 One job's limit is seconds * 1000 + 1 ms with its driven side's longest request (lat_ns.max), for
-write-rate under raw_flush the sync's longest latency as well, and 1 percent of its seconds. fio
-runs a final sync of end_fsync=1 where its last request was no sync: behind a last write that no
-sync followed, and behind a pass begun again whose first request the deadline cut off. That sync
-stands inside the job's job_runtime and its write side's runtime and in no total_ios and no
-lat_ns, so the output holds no time of its own for it. A count of syncs below the most the writes
-and passes give leaves room for such a sync and does not show one. For write-rate under raw_flush
-at such a count, one job's limit takes a further 1 percent of its seconds (seconds * 10 ms) as
-that sync's allowance; at that most every sync of the job is counted and the limit stands as
-stated. The allowance is a cutoff of the judge and no measure of a flush: a run whose run time
-passes the limit is refused, though fio completed it, and a refused run prints no line.
+write-rate under raw_flush the sync's longest latency as well, and 1 percent of its seconds.
 measure-judge fio refuses, each by one rule:
 - a rated section that moved more than its rate plus 1 percent and its slack over its window, and
   one that moved less than its rate less 1 percent and its
@@ -202,10 +178,12 @@ measure-judge fio refuses, each by one rule:
   less 1 percent and its slack over its seconds. That slack is two requests for each size of a
   section of one job a size and one request for one size. The rule holds a section's total: no
   single second's requests and no single size's;
-- a timed section of K jobs, K being 1 for a section of one job, whose job_runtime is below
-  K * (seconds * 1000 - 1) ms, or above K * (one job's limit - 1 ms); one whose side's runtime is
-  0, above its run time plus 1 ms, or above one job's limit; and one whose job_runtime is above K
-  times the sum of that runtime and 1 percent of its seconds;
+- a section of one job a size, of K jobs, whose job_runtime is below K * (seconds * 1000 - 1) ms,
+  or above K * (one job's limit - 1 ms); one whose side's runtime is above its run time plus 1 ms,
+  or above one job's limit; and one whose job_runtime is above K times the sum of that runtime and
+  1 percent of its seconds;
+- a timed job that is its section's one job whose job_runtime is below its seconds less 1 ms, or
+  above one job's limit less 1 ms, or whose side's runtime is above one job's limit;
 - a timed job whose driven side, or the sync side of write-rate under raw_flush, reports a lat_ns
   whose min is above its max, whose mean is more than 1 ns below its min or more than 1 ns above
   its max, or whose max is above N times the mean less N - 1 times the min, plus 1 ns a sample for
@@ -214,6 +192,9 @@ measure-judge fio refuses, each by one rule:
   digits is refused. A latency maximum the judge uses as a grace is held to N times the mean less
   the minimum above the minimum, so on a side of many samples a runtime can be stretched inside
   that bound with three members of the summary changed; the check does not authenticate an output;
+- a timed side whose runtime is 0, and the side of a section's one job whose runtime is above its
+  job_runtime plus 1 ms, or below its job_runtime by
+  more than 1 percent of its seconds;
 - a job with a side that reports a short or dropped transfer, or whose undriven side reports a
   request or a latency sample, a sync or a sync latency sample where it holds no fsync among them;
 - a prefill whose requests do not give the span in 1 MiB blocks;
@@ -231,9 +212,7 @@ measure-judge fio refuses, each by one rule:
   one up to that count, or a count of sync latency samples other than its syncs. Where a pass of the
   writes can end short of the span's end (a size of the split is no multiple of its least size, or
   the span is no multiple of that size), fio counts one more sync at each pass that ends so, and
-  the judge admits up to writes + floor(bytes / P) syncs. P is the bytes of a pass: the span's
-  whole least blocks where every size is a multiple of the least size, and otherwise
-  span - least + 1, the fewest a pass can hold.
+  the judge admits up to writes + floor(bytes / (span - least + 1)) syncs.
 The job file writes the whole span of DEVICE, the prefill first; its data is lost.
 The fio output is the file that fio writes under --output in
   fio --filename='DEVICE' --size=BYTES --output-format=json --output='FILE' 'JOBFILE'
@@ -254,7 +233,8 @@ truncates the file it is given under --output. Each job
 of JOBFILE holds description=workload_sha256=DIGEST, the SHA-256 of the workload file, and fio
 reports it among a job's options and as its desc. measure-judge fio refuses an output that reports
 another digest or none in either place: an output is
-judged with the workload file its job file was printed from. DEVICE
+judged with the workload file its job file was printed from. Of a section of one job a size the
+output reports the digest of the first job, as desc, and of the last, among its options. DEVICE
 is the word fio takes as its file name, and it names one path: each colon of the path takes one
 added backslash right before it, also where the path already holds a backslash there, and fio takes
 out the added one alone. The word holds no colon without that backslash, no ';', '#' or control
@@ -284,56 +264,34 @@ or holds no one line
 that opens with a decimal major and minor number; reads the status text of the process,
 /proc/self/status, and refuses the run by the rules stated for it below; refuses a
 --device, --fio, --job, --output or --receipt whose resolution passes through a mount of type proc
-in that list, where a --fio such as
-/proc/self/exe names one executable in fio-run and another when /usr/bin/env resolves it for exec
-and a name through /proc/PID/cwd or
+in that list, where a name such as
+/dev/stdout names one file in fio-run and another in fio and a name through /proc/PID/cwd or
 /proc/self/fd can name one file at one step of fio-run and another at a later step, and one whose
 resolution meets an
 existing directory or file on a device that no row of that list names; opens --device once with no create, a
 block device with O_EXCL so that one mounted or held open exclusively is refused from that open
-to the last read of its identity below,
+to the second read below,
 requires a block device or a regular file, and reads its device number, inode, device type and
 file type through that descriptor; refuses a block device that holds fewer bytes than the span,
-read by a seek to its end through that descriptor; refuses a path that gives no DEVICE by the colon rule and the
-rules of form above; opens its own descriptor directory, /proc/self/fd; opens the directory of
---job, of --output and of --receipt once each, as a path-only descriptor that it holds to its exit,
-and refuses one of the three that ends in no file name, as a name with a slash at its end does; refuses where two of --job, --output, --receipt and the name of
---receipt with .part behind it name one file of one directory, compared by the held directories'
-device and inode and the last name, or where one of them exists, syncs the directory of --output
+read by a seek to its end through that descriptor; takes DEVICE from the path by the colon rule above and holds it
+to the rules of form above; refuses where two of --job, --output, --receipt and the name of
+--receipt with .part behind it name one file of one directory, compared by the directory's
+resolved path and the last name, or where one of them exists, syncs the directory of --output
 and the directory of --receipt and refuses the run where one of them is not synced, and makes
 --job with the fio-job
 text, --output empty and the .part name, each by an exclusive create at mode 0644, which the
 kernel reduces by the process's umask or, in a directory with a default ACL, sets from 0644 and
-that ACL in the umask's place; reads the identity of --device by its name again directly ahead of
-fio's start and refuses the run there, ahead of any write of fio's, where the name names another file than the
-one it holds; starts /usr/bin/env --block-signal=USR1 with --fio, an absolute
-path that holds no '=', and behind it exactly the arguments of the command above, in which DEVICE,
-FILE and JOBFILE each read /proc/self/fd/0/N, N the number of the descriptor that fio-run holds of
---device, of the output and of the job file, so that fio
-starts with SIGUSR1 blocked, standard input fio-run's descriptor directory and its standard
+that ACL in the umask's place; starts /usr/bin/env --block-signal=USR1 with --fio, an absolute
+path that holds no '=', and exactly the arguments of the command above behind it, so that fio
+starts with SIGUSR1 blocked, standard input null and its standard
 output on the tool's standard error, and waits for its exit with no timeout and no retry, so a
 caller bounds the run; /usr/bin/env is the env of GNU coreutils 8.31 or later: it exits 125 where
 it fails itself, as an env that does not take the option does, and fio-run reports that as fio's
-status; reads the identity of --device by its name once more and requires the first, holding the
-first descriptor open from the first read to the last; requires that --output still names the file
+status; reads the identity of --device again and requires the first, holding the
+first descriptor open from the first read to the second; requires that --output still names the file
 it made, which fio truncates and writes, refuses it empty, syncs it and its directory and reads it
-under its 16 MiB bound through the descriptor of its create; reads the identity of each of the
-three directories by its path, its device and inode, and requires the held one's; and writes the receipt whole, syncs
-it and its directory and exits 0. Behind its opens of the three directories fio-run makes, checks,
-links and removes --job, --output, --receipt and the .part name as the last name in the
-directory it holds, /proc/self/fd/D/NAME with D the number of that directory's descriptor, and
-syncs that directory by /proc/self/fd/D. So a
-directory put at the path behind that open gains no entry, loses none and has no file written. Two
-looks read the name that the caller gave and decide no write: the one that refuses a name that
-exists, and one more at --receipt ahead of fio's start. The absence a run rests on is that of the
-exclusive creates and of the link, in the held directories. A device's name or a directory's path that
-names another file or directory at one of the reads above ends the run with both identities, no
-receipt and the .part name removed. One that is unread there, and a device's name that names neither a
-block device nor a regular file, ends it with that error in the identities' place. The removal is
-the one stated below. The three directories are read last ahead of the receipt's
-write and link: a directory replaced behind that read leaves the receipt in the directory that
-fio-run holds, and fio-run puts none in the one at the path. A message names each name as the caller gave it.
---job and --output stand with ./ ahead of them or as absolute
+under its 16 MiB bound through the descriptor of its create; and writes the receipt whole, syncs
+it and its directory and exits 0. --job and --output stand with ./ ahead of them or as absolute
 paths, and --device, --fio, --job and --output are UTF-8. env starts --fio through execvp, which
 hands a file that the kernel refuses with ENOEXEC to /bin/sh, so ahead of its creates fio-run
 refuses a --fio that is absent or no regular file, reads up to the first 256 bytes of the file and
@@ -346,16 +304,15 @@ bytes alone and takes a file that the kernel refuses with ENOEXEC for a cause ou
 a script whose #! line names an interpreter that is itself a text file with no #! line, or a text
 file that opens with the ELF magic, which some shells run. The
 mount list is read twice, ahead of
-the creates: a procfs mounted behind those reads is not seen, nor a --fio that resolves to another
-executable at exec through a file system of another type. On kernels before 5.8 a mount removed during one read
+the creates: a procfs mounted behind those reads is not seen, nor a name that names another file in
+fio through a file system of another type. On kernels before 5.8 a mount removed during one read
 can hide the next row, and two equal reads narrow that and do not close it, so fio-run refuses
 those kernels. fio-run refuses a name where a component of its resolution, the working directory
 of a relative name among them, reports a device number that no row of the list names: the list
 then does not show the type of that component's mount. Some file systems give their directories
 or files such a device number, and fio-run refuses a name through them. fio-run trusts the mount list of the mount namespace it
 runs in, and a process with the right to mount there can put another list over the name; the
-release name above, the status name read below, fio-run's descriptor directory and the descriptor
-texts stand under the same trust. A
+release name above, the status name read below and the descriptor texts stand under the same trust. A
 relative name is walked from the working directory: fio-run refuses it where that directory
 stands on a mount of type proc in the list, and where the path the directory reports names
 another directory than the one fio-run holds, by device and inode, or another mount, by the
@@ -398,35 +355,25 @@ fio-run's process group, and fio-run sends it no signal; fio's job processes can
 of their own. A caller that ends a run starts fio-run in a process group of its own, ends that
 group and waits until no process of the run, fio's jobs included, uses DEVICE before DEVICE is
 used again. The operator verifies that DEVICE is disposable and that
-nothing else uses it until fio exits. fio writes the device and the output that fio-run holds,
-whatever their names name behind fio-run's opens, and the operator's rule covers what fio-run takes
-by name. For the whole run it covers --fio, which fio-run reads once and starts later by name
-through /usr/bin/env: every directory that its resolution passes through, and the file it resolves
-to. Up to fio-run's opens it covers --workload, --shape, --devices, --device, --job, --output and
---receipt: every directory traversed in resolving those paths or any device path read from
---devices, the workload, shape and devices
-files, which fio-run reads once by name ahead of those opens, and --device itself or each name of
-the devices file, which names a disposable device at its open.
-In those spans each directory, one reached through a symbolic link included, those three files and the
-file that --fio resolves to are writable by no account other than the operator's and root's: another
-account that can
-rename or replace a directory ahead of an open can make fio-run hold and write another device or
-another directory, one that can write the devices file decides which devices those are, and one that
-can write the file
-that --fio resolves to decides which program fio-run starts. The directory in which each of --job,
---output and --receipt stands stays so until fio-run exits: fio-run holds that directory and not the
-entries in it, and its look at an entry and its unlink of that entry are two steps. A process running
-as the operator can write,
+nothing else uses it until fio exits, keeps DEVICE, and --device with it, naming that device from
+fio-run's first read of its identity to the second, and keeps every directory that the resolution
+of --device, --fio, --job, --output and --receipt passes through, a directory reached through a
+symbolic link included, and the file that --fio resolves to, writable by no account other than
+the operator's and root's during the
+run: fio-run opens --device and starts --fio through /usr/bin/env by name, fio opens DEVICE, --job
+and --output by name,
+and fio-run makes --job, --output and the .part name, checks those names and --receipt, links the
+.part name to --receipt, removes the .part name and --receipt and syncs the directories of --output
+and --receipt by name, so another account that can rename or replace a directory on those paths
+can make one of those steps act on another file of the same name, and one that can write the file
+that --fio resolves to decides which program fio-run starts. A process running as the operator can write,
 replace or remove the job file, the output, the .part name and the receipt at any time, and
 neither their mode nor a comparison of fio-run stops it: until fio-run exits, the operator's other
 processes leave these files, their contents and their names alone. The receipt is one JSON
 object of form 1 with the
 members form (1), workload_sha256 (the workload file's SHA-256), job_sha256 (the fio-job text's),
-arguments (the argument vector, --fio first, in which DEVICE is word and FILE and JOBFILE are
---output and --job as the caller gave them, where fio is handed the descriptors that hold those two
-files), device, output_sha256 (the output's SHA-256) and
-status (fio's exit status, 0). device holds path (the path given), word (/proc/self/fd/0/N, the name
-of the descriptor of the device that fio was handed), dev and ino (the
+arguments (the argument vector, --fio first), device, output_sha256 (the output's SHA-256) and
+status (fio's exit status, 0). device holds path (the path given), word (DEVICE), dev and ino (the
 st_dev and st_ino of the file the path names), rdev (its st_rdev: a block device's number, and 0
 for a regular file), type (block or regular) and length (the byte length read behind fio's exit).
 fio-run writes the members in this order, and measure-judge fio takes them in any order. The
@@ -450,21 +397,19 @@ leaves an entry that names another file; the comparison and its unlink are the t
 above for the .part name, with --receipt in its place. Where the link reports an error and --receipt holds the
 staged file, as where another process of the operator linked the staged file at the receipt's name
 ahead of fio-run's link, fio-run removes the receipt again in the same way and exits 1. A .part
-name found absent is reported as absent. A read of the identity shows what the name names at that
-read: a name that names another device for a time between two reads is not seen, and fio's writes
-stay on the device that fio-run holds. The look at a device's type and the open behind it are two
-steps there: a special file put at the name between them can be opened, with the effects of that
-open, before fio-run refuses the run. The length, which the prefill extends for a short regular file, is
+name found absent is reported as absent. fio opens DEVICE by name
+itself, so the two reads of the identity
+bracket its open and do not pin it: a replacement during the run that leaves the same identity at
+the second read is not seen, and the length, which the prefill extends for a short regular file, is
 no part of the identity compared. A receipt is the runner's record of one fio process and no proof
 against a forged receipt or output.
 measure-judge fio takes --receipt FILE, read up to 1 MiB. With --targets and no receipt it refuses
 the output as unbound, ahead of a read of the targets file. With a receipt it refuses, each by its
-own reason and in this order, a receipt that is malformed, as one whose device word is no
-/proc/self/fd/0/N is, or of another form than 1, one of another
+own reason and in this order, a receipt that is malformed or of another form than 1, one of another
 workload file, one of another fio-job text than the workload file derives, one whose argument
-vector is not the command above for its device word and the span, all four ahead of a read of the
+vector is not the command above for its DEVICE and the span, all four ahead of a read of the
 output, one of another output than the bytes read under --output, and an output whose global file
-name is not the receipt's device word; then it judges the output as above.
+name is not the receipt's DEVICE; then it judges the output as above.
 With no --targets and no receipt it prints the seven lines, and standard error calls them
 diagnostic: the judge then checks the one name above and nothing of the run that wrote it.
 measure-judge fio-shape judges the output of the job file of measure-tape fio-shape-job for the same
@@ -485,22 +430,18 @@ descriptor open until its last read below; opens its own descriptor directory, /
 writes --job with the fio-shape-job text in which /proc/self/fd/0/N stands as each job's filename
 in the place of the device's name, N the number of the descriptor fio-run holds of that device;
 reads each name's identity again directly ahead of fio's start and refuses the run there, ahead of
-any write of fio's, where a read fails or an identity differs: a failed read reports its error, and
-a difference reports both identities; and
+any write and with both identities, where a name names another file than the one it holds; and
 starts
   fio --size=BYTES --output-format=json --output='FILE' 'JOBFILE'
-with that directory as fio's standard input, and FILE and JOBFILE the names of fio-run's
-descriptors of --output and --job. With --device as with --shape, /proc/self/fd/0/N names, in fio and in each of
-its jobs, the file that fio-run's descriptor N holds. That the kernel resolves the name of a
-descriptor to the file it holds is an assumption that fio-run does not check. The kernel binds an open descriptor directory
-to its process and not to that process's number, so the name opens the held file while fio-run
-keeps descriptor N open, which it does through fio's exit, and opens no file once fio-run has exited. Two facts of fio carry that, and both were read
+with that directory as fio's standard input. /proc/self/fd/0/N then names, in fio and in each of
+its jobs, the file that fio-run's descriptor N holds: the kernel binds an open descriptor directory
+to its process and not to that process's number, so the name opens the held device while fio-run
+lives and opens no file once fio-run has exited. Two facts of fio carry that, and both were read
 with fio 3.32: it keeps standard input as inherited, by processes and by threads, and it opens a
-filename with open(2), and the job file and its output by calls that follow a name's last link as
-open(2) does. A name that is pointed at another file behind
+job's filename with open(2). A name that is pointed at another file behind
 fio-run's open so leaves fio's writes on the device fio-run admitted. Behind fio's exit fio-run reads each name's identity once more and publishes no
-receipt where a read fails or an identity differs, with the same reports. --job and --output are
-made and read as stated for --device. The receipt is one JSON object of form 2
+receipt, again with both identities, where a name then names another file. JOBFILE and FILE are
+--job and --output, made and read as stated for --device. The receipt is one JSON object of form 2
 with the members form (2), job_sha256 (the SHA-256 of the job text fio read), devices and
 output_sha256 (the output's SHA-256). devices holds one object for each name, in the devices
 file's order: name (the devices file's line), word (the job's filename), and dev, ino, rdev,
@@ -977,10 +918,8 @@ impl RunReceipt {
             .collect::<Result<Vec<String>, String>>()?;
         let kind = file_type(kind, "device.type")?;
         let (path, word) = (text(path, "device.path")?, text(word, "device.word")?);
-        if held_number(&word).is_none() {
-            return Err(format!(
-                "the receipt's device.word {word:?} is no {TABLE}/0/N of a descriptor number N"
-            ));
+        if fio::device_word(&path).as_ref() != Some(&word) {
+            return Err("the receipt's device.word is not the word of its device.path".to_owned());
         }
         Ok(RunReceipt {
             workload: digest(workload, "workload_sha256")?,
@@ -1112,8 +1051,6 @@ impl ShapeReceipt {
     }
 }
 
-/// `held_number` returns N of a `word` that reads `/proc/self/fd/0/N`, the name `held_word` gives a
-/// descriptor, and `None` for every other `word`, an N with a leading zero among them.
 pub fn held_number(word: &str) -> Option<u32> {
     let digits = word.strip_prefix(TABLE)?.strip_prefix("/0/")?;
     let canonical = digits == "0" || digits.bytes().next().is_some_and(|byte| byte != b'0');
@@ -1347,10 +1284,6 @@ fn output_bound(workload: &Workload, receipt: &RunReceipt, output: &[u8]) -> Res
     }
 }
 
-/// `collected` names the descriptors it opens under `/proc/self/fd`, the table of the thread group's
-/// leader, so its caller runs on a thread that shares that table for the whole call. On a thread
-/// with a table of its own a step of `collected`, or fio, can write another file than the one it
-/// holds.
 pub fn collected<L: Read, K: Read, T: Read>(
     run: &FioRun,
     mounts: impl FnMut() -> io::Result<(L, u64)>,
@@ -1362,7 +1295,7 @@ pub fn collected<L: Read, K: Read, T: Read>(
     let devices = &fitted.devices;
     guarded(run, devices, mounts, release, &mut lookup, &mut descriptor)?;
     let (claim, stage) = created(run, &fitted)?;
-    let ran = measured(run, &fitted, claim, &stage);
+    let ran = measured(run, &fitted, claim);
     receipted(run, stage, ran)
 }
 
@@ -1448,11 +1381,11 @@ fn guarded<L: Read, K: Read, T: Read>(
     let at_a_later_step = "where a name can name another file at a later step of fio-run";
     let files = [
         (&run.fio, in_fio),
-        (&run.job, at_a_later_step),
-        (&run.output, at_a_later_step),
+        (&run.job, in_fio),
+        (&run.output, in_fio),
         (&run.receipt, at_a_later_step),
     ];
-    let devices = devices.iter().map(|device| (device, at_a_later_step));
+    let devices = devices.iter().map(|device| (device, in_fio));
     for (name, reason) in devices.chain(files) {
         let through = through_texts(name, &mounts, &mut lookup, |held| {
             descriptor(name, held, proc)
@@ -1466,17 +1399,15 @@ fn guarded<L: Read, K: Read, T: Read>(
     Ok(())
 }
 
-/// fio opens each device, the job file and the output by the names `held_word` gives the descriptors
-/// of `held`, `job` and `reserved`, so the three stay open until fio's exit. A device's descriptor
-/// stays open until the last read of its identity by name: it keeps a regular file's inode from
-/// reuse, and a block device's O_EXCL claim refuses a mount or another exclusive opener while fio
-/// runs.
+/// The first descriptor stays open until the second identity read: it keeps a regular file's inode
+/// from reuse, and a block device's O_EXCL claim refuses a mount or another exclusive opener while
+/// fio runs. fio opens DEVICE by name while fio-run holds the first descriptor.
 struct Claim {
     held: Vec<DeviceHold>,
     words: Vec<String>,
     text: String,
+    arguments: Vec<String>,
     started: Command,
-    job: File,
     reserved: File,
 }
 
@@ -1515,89 +1446,8 @@ fn one_device(one: &DeviceIdentity, other: &DeviceIdentity) -> bool {
     (one.dev, one.ino) == (other.dev, other.ino) || (blocks && one.rdev == other.rdev)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct DirectoryIdentity {
-    dev: u64,
-    ino: u64,
-}
-
-impl DirectoryIdentity {
-    fn of(meta: &fs::Metadata) -> DirectoryIdentity {
-        DirectoryIdentity {
-            dev: meta.dev(),
-            ino: meta.ino(),
-        }
-    }
-}
-
-/// `DirectoryHold` is the directory of a name that fio-run makes, opened once as a path-only
-/// descriptor. Each step that makes, links, removes, syncs or reads back an entry takes it by `entry`,
-/// so the step acts in this directory whatever its path names by then.
-struct DirectoryHold {
-    path: PathBuf,
-    before: DirectoryIdentity,
-    held: File,
-}
-
-impl DirectoryHold {
-    /// `of` opens the directory of `name`. It returns `Err` for a `name` that does not end in its last
-    /// component: `dir/x/` and `dir/x/.` name no file that a create makes, and `entry` would name one.
-    fn of(name: &Path) -> Result<DirectoryHold, String> {
-        let whole = name.as_os_str().as_encoded_bytes();
-        let last = name.file_name().map(OsStr::as_encoded_bytes);
-        if !last.is_some_and(|last| whole.ends_with(last)) {
-            return Err(format!("{name:?} ends in no file name"));
-        }
-        let unheld = |error: io::Error| at_path(name, error.to_string());
-        let path = directory(name);
-        let held = path_only(path).map_err(unheld)?;
-        let before = DirectoryIdentity::of(&held.metadata().map_err(unheld)?);
-        let path = path.to_owned();
-        Ok(DirectoryHold { path, before, held })
-    }
-
-    /// `entry` returns the name of `name`'s last component in the held directory.
-    fn entry(&self, name: &Path) -> PathBuf {
-        let held = Path::new(TABLE).join(self.held.as_raw_fd().to_string());
-        held.join(name.file_name().unwrap_or_default())
-    }
-
-    fn read_again(&self) -> Result<(), String> {
-        let (path, before) = (&self.path, self.before);
-        let meta = fs::metadata(path).map_err(|error| at_path(path, error.to_string()))?;
-        let now = DirectoryIdentity::of(&meta);
-        match now == before {
-            true => Ok(()),
-            false => Err(format!(
-                "{path:?} names another directory behind fio's exit: {before:?} ahead of it, \
-                 {now:?} behind it"
-            )),
-        }
-    }
-}
-
-/// `at` is the name a step acts on, and `shown` the name a message gives for it.
-#[derive(Clone, Copy)]
-pub struct Named<'n> {
-    pub at: &'n Path,
-    pub shown: &'n Path,
-}
-
-impl fmt::Debug for Named<'_> {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self.shown, out)
-    }
-}
-
-/// `output`, `receipt` and `part` are the names that `DirectoryHold::entry` gives in `directories`,
-/// the held directories of --job, --output and --receipt. `shown_part` is the .part name beside
-/// --receipt as the caller gave it.
 struct Stage {
-    directories: [DirectoryHold; 3],
-    output: PathBuf,
-    receipt: PathBuf,
     part: PathBuf,
-    shown_part: PathBuf,
     staged: File,
 }
 
@@ -1615,40 +1465,36 @@ fn created(run: &FioRun, fitted: &Fitted<'_>) -> Result<(Claim, Stage), String> 
         }
         held.push(device);
     }
-    let words: Vec<String> = held.iter().map(|held| held_word(&held.first)).collect();
-    let (word, text) = match &fitted.plan {
+    let (program, output, job) = (fitted.program, fitted.output, fitted.job);
+    let (words, text, arguments) = match &fitted.plan {
         FioPlan::Device { device, text } => {
-            if fio::device_word(device).is_none() {
-                return Err(format!(
-                    "--device {device:?} gives fio no word that names one device"
-                ));
-            }
-            (words.first().map(String::as_str), text.clone())
+            let word = fio::device_word(device).ok_or(format!(
+                "--device {device:?} gives fio no word that names one device"
+            ))?;
+            let arguments = invocation(program, Some(&word), span, output, job);
+            (vec![word], text.clone(), arguments)
         }
         FioPlan::Shape { shape, .. } => {
+            let words: Vec<String> = held.iter().map(|held| held_word(&held.first)).collect();
             let opened = worded(&words)?;
             let text = fio::shape_job_file(&fitted.workload, shape, &opened)
                 .map_err(|refusal| at_path(&run.workload, refusal.to_string()))?;
-            (None, text)
+            (words, text, invocation(program, None, span, output, job))
         }
     };
-    let mut started = launch(fitted.program, &[])?;
-    started.stdin(Stdio::from(descriptor_table()?));
+    let mut started = launch(program, &arguments[1..])?;
+    if let FioPlan::Shape { .. } = &fitted.plan {
+        started.stdin(Stdio::from(descriptor_table()?));
+    }
     kernel_form(&run.fio)?;
     let mut part = run.receipt.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
     let names = [&run.job, &run.output, &run.receipt, &part];
-    let directories = [
-        DirectoryHold::of(&run.job)?,
-        DirectoryHold::of(&run.output)?,
-        DirectoryHold::of(&run.receipt)?,
-    ];
-    let [of_job, of_output, of_receipt] = &directories;
-    let holds = [of_job, of_output, of_receipt, of_receipt];
-    let entries: Vec<_> = (holds.iter().zip(names))
-        .map(|(hold, name)| (hold.before, name.file_name()))
-        .collect();
+    let entries = names
+        .iter()
+        .map(|name| entry(name))
+        .collect::<Result<Vec<(PathBuf, OsString)>, String>>()?;
     if (1..entries.len()).any(|at| entries[..at].contains(&entries[at])) {
         return Err(
             "two of --job, --output, --receipt and the receipt's .part name are one file"
@@ -1658,41 +1504,28 @@ fn created(run: &FioRun, fitted: &Fitted<'_>) -> Result<(Claim, Stage), String> 
     for name in names {
         absent(name)?;
     }
-    let (output, receipt) = (of_output.entry(&run.output), of_receipt.entry(&run.receipt));
-    for (name, at) in [(&run.output, &output), (&run.receipt, &receipt)] {
+    for name in [&run.output, &run.receipt] {
         let parent = directory(name);
-        synced(directory(at))
+        synced(parent)
             .map_err(|error| format!("{parent:?} is not synced ahead of the creates: {error}"))?;
     }
-    let create = |name: &Path, at: &Path, read: bool| {
-        fresh(at, read).map_err(|error| at_path(name, error.to_string()))
+    let create = |path: &Path, read: bool| {
+        fresh(path, read).map_err(|error| at_path(path, error.to_string()))
     };
-    let mut job = create(&run.job, &of_job.entry(&run.job), false)?;
-    job.write_all(text.as_bytes())
+    create(&run.job, false)?
+        .write_all(text.as_bytes())
         .map_err(|error| at_path(&run.job, error.to_string()))?;
-    let reserved = create(&run.output, &output, true)?;
-    let staged_at = of_receipt.entry(&part);
-    let staged = create(&part, &staged_at, false)?;
-    let (opened_output, opened_job) = (held_word(&reserved), held_word(&job));
-    let arguments = invocation(fitted.program, word, span, &opened_output, &opened_job);
-    started.args(&arguments[1..]);
+    let reserved = create(&run.output, true)?;
+    let staged = create(&part, false)?;
     let claim = Claim {
         held,
         words,
         text,
+        arguments,
         started,
-        job,
         reserved,
     };
-    let stage = Stage {
-        directories,
-        output,
-        receipt,
-        part: staged_at,
-        shown_part: part,
-        staged,
-    };
-    Ok((claim, stage))
+    Ok((claim, Stage { part, staged }))
 }
 
 const TABLE: &str = "/proc/self/fd";
@@ -1719,18 +1552,13 @@ fn worded(words: &[String]) -> Result<Devices, String> {
     Devices::read(lines.as_bytes()).map_err(|refusal| format!("the job's file names: {refusal}"))
 }
 
-fn measured(
-    run: &FioRun,
-    fitted: &Fitted<'_>,
-    claim: Claim,
-    stage: &Stage,
-) -> Result<String, String> {
+fn measured(run: &FioRun, fitted: &Fitted<'_>, claim: Claim) -> Result<String, String> {
     let Claim {
         held,
         words,
         text,
+        arguments,
         mut started,
-        job: opened_job,
         reserved,
     } = claim;
     let program = fitted.program;
@@ -1738,8 +1566,10 @@ fn measured(
     // through different paths. Publication creates the receipt entry, so this check covers it
     // before fio starts.
     absent(&run.receipt)?;
-    for held in &held {
-        held.read_again("ahead of fio's start", ["at its first read", "at this one"])?;
+    if let FioPlan::Shape { .. } = &fitted.plan {
+        for held in &held {
+            held.read_again("ahead of fio's start", ["at its first read", "at this one"])?;
+        }
     }
     let mut child = started.spawn().map_err(|error| {
         format!("{ENV} does not start, so fio {program:?} is not started: {error}")
@@ -1747,7 +1577,6 @@ fn measured(
     let status = child.wait().map_err(|error| {
         format!("fio's exit is not read, and fio may have written the device: {error}")
     })?;
-    drop(opened_job);
     if status.code() != Some(0) {
         return Err(format!("fio ended with {status}"));
     }
@@ -1757,23 +1586,18 @@ fn measured(
         .collect::<Result<Vec<u64>, String>>()?;
     let identities: Vec<DeviceIdentity> = held.iter().map(|held| held.before).collect();
     drop(held);
-    let bytes = settled(&stage.output, reserved, File::sync_all)
+    let bytes = settled(&run.output, reserved, File::sync_all)
         .map_err(|reason| at_path(&run.output, reason))?;
-    for directory in &stage.directories {
-        directory.read_again()?;
-    }
     let (job, output) = (sha256::hex(text.as_bytes()), sha256::hex(&bytes));
     let read = words.into_iter().zip(identities).zip(lengths);
     Ok(match &fitted.plan {
         FioPlan::Device { device, .. } => {
             let mut read = read;
             let ((word, identity), length) = read.next().expect("a device run holds its device");
-            let span = span(&fitted.workload);
-            let (output_name, job_name) = (fitted.output, fitted.job);
             let receipt = RunReceipt {
                 workload: fitted.workload.sha256().to_owned(),
                 job,
-                arguments: invocation(fitted.program, Some(&word), span, output_name, job_name),
+                arguments,
                 path: (*device).to_owned(),
                 word,
                 identity,
@@ -1805,18 +1629,11 @@ fn receipted(
     stage: Stage,
     ran: Result<String, String>,
 ) -> Result<Option<String>, String> {
-    let path = Named {
-        at: &stage.receipt,
-        shown: &run.receipt,
-    };
-    let part = Named {
-        at: &stage.part,
-        shown: &stage.shown_part,
-    };
+    let Stage { part, staged } = stage;
     let calls = Publication::SYSTEM;
     match ran {
-        Ok(receipt) => installed(path, part, stage.staged, receipt.as_bytes(), calls),
-        Err(reason) => Err(unstaged(part, &stage.staged, reason, calls.unlink)),
+        Ok(receipt) => published(&run.receipt, &part, staged, receipt.as_bytes(), calls),
+        Err(reason) => Err(unstaged(&part, &staged, reason, calls.unlink)),
     }
 }
 
@@ -1840,6 +1657,15 @@ fn directory(path: &Path) -> &Path {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
     parent.unwrap_or(Path::new("."))
+}
+
+fn entry(path: &Path) -> Result<(PathBuf, OsString), String> {
+    let name = path
+        .file_name()
+        .ok_or(format!("{path:?} ends in no file name"))?;
+    let resolved =
+        fs::canonicalize(directory(path)).map_err(|error| format!("{path:?}: {error}"))?;
+    Ok((resolved, name.to_owned()))
 }
 
 /// The kernel reaps a child of a process that ignores SIGCHLD before `wait` reads the child's exit.
@@ -2157,17 +1983,16 @@ pub fn directory_flag(architecture: &str) -> io::Result<i32> {
     }
 }
 
-/// `path_only` returns a path-only descriptor of the directory at `path`.
-fn path_only(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(O_PATH | directory_flag(std::env::consts::ARCH)?)
-        .open(path)
-}
-
 /// `working_directory` returns a path-only descriptor of `.`, the canonical path of `.`, and a
 /// path-only descriptor of that path.
 pub fn working_directory() -> io::Result<(File, PathBuf, File)> {
+    let directory = directory_flag(std::env::consts::ARCH)?;
+    let path_only = |path: &Path| {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(O_PATH | directory)
+            .open(path)
+    };
     let here = path_only(Path::new("."))?;
     let from = fs::canonicalize(".")?;
     let there = path_only(&from)?;
@@ -2425,30 +2250,13 @@ fn absent(path: &Path) -> Result<(), String> {
 /// unchanged, if it holds a byte or stands past offset 0; another writer can change the file or its
 /// offset behind that check. `published` calls
 /// `calls.link` only after `calls.staged_sync` confirms that the complete receipt is synced. A
-/// check of `part` ahead of the link, or of `path` behind it, that does not find the staged file
-/// returns `Err` naming that path and leaves an entry it finds there in place. Behind the link a
-/// `part` that the removal does not find or cannot remove is no error: `Ok(None)` means that the
-/// receipt stands at `path` and `part` is removed, and `Ok(Some(note))` that the receipt stands,
-/// where `note` says what the removal met at `part`, an absent entry among it.
-/// `calls.directory_sync` makes the directory entry of `path` durable, and its error returns `Err`.
+/// check that finds another file at `part` or `path` leaves that entry in place and returns `Err`
+/// naming its path. `Ok(None)` means that the receipt stands at `path` and `part` is removed, and
+/// `Ok(Some(note))` that the receipt stands and `note` says why `part` stays.
+/// `calls.directory_sync` makes the directory entry of `path` durable.
 pub fn published(
     path: &Path,
     part: &Path,
-    staged: File,
-    bytes: &[u8],
-    calls: Publication,
-) -> Result<Option<String>, String> {
-    let named = |name| Named {
-        at: name,
-        shown: name,
-    };
-    installed(named(path), named(part), staged, bytes, calls)
-}
-
-/// `installed` is `published` over names whose messages show another name than the calls act on.
-pub fn installed(
-    path: Named<'_>,
-    part: Named<'_>,
     mut staged: File,
     bytes: &[u8],
     calls: Publication,
@@ -2493,7 +2301,7 @@ pub fn installed(
             let synced = staged_sync(&staged);
             synced.map_err(|error| (error, "which is written and not synced"))
         });
-    let unlinked = |cause: String, short: Option<&str>| match (seen(&staged, path.at), short) {
+    let unlinked = |cause: String, short: Option<&str>| match (seen(&staged, path), short) {
         (Seen::Absent, _) => unwritten(format!("{cause}; {path:?} is absent")),
         (Seen::Other, _) => unwritten(format!("{cause}; {path:?} names another file, which stays")),
         (Seen::Staged, None) => {
@@ -2510,7 +2318,7 @@ pub fn installed(
         let reason = unlinked(error.to_string(), Some(short));
         return Err(unstaged(part, &staged, reason, unlink));
     }
-    match seen(&staged, part.at) {
+    match seen(&staged, part) {
         Seen::Staged => {}
         Seen::Other => {
             let cause = format!("{part:?} names another file, which stays");
@@ -2524,8 +2332,8 @@ pub fn installed(
             return Err(unlinked(cause, None));
         }
     }
-    if let Err(error) = link(part.at, path.at) {
-        let reason = match seen(&staged, path.at) {
+    if let Err(error) = link(part, path) {
+        let reason = match seen(&staged, path) {
             Seen::Staged => {
                 let linked = format!(
                     "{path:?}: the link reports an error, and the receipt's name holds the \
@@ -2542,8 +2350,8 @@ pub fn installed(
         };
         return Err(unstaged(part, &staged, reason, unlink));
     }
-    // `link` resolves `part` by name again, so `installed` verifies that `path` names `staged`.
-    let reason = match seen(&staged, path.at) {
+    // `link` resolves `part` by name again, so `published` verifies that `path` names `staged`.
+    let reason = match seen(&staged, path) {
         Seen::Staged => None,
         Seen::Other => Some(format!(
             "{path:?} names another file than the receipt fio-run wrote, which stays"
@@ -2561,8 +2369,8 @@ pub fn installed(
     let note = removed(part, &staged, unlink)
         .err()
         .map(|kept| kept.note(part));
-    let parent = directory(path.shown);
-    match (directory_sync(directory(path.at)), note) {
+    let parent = directory(path);
+    match (directory_sync(parent), note) {
         (Ok(()), note) => Ok(note),
         (Err(error), note) => {
             let reason = format!("{parent:?} is not synced: {error}");
@@ -2603,7 +2411,7 @@ enum Kept {
 }
 
 impl Kept {
-    fn note(&self, name: Named<'_>) -> String {
+    fn note(&self, name: &Path) -> String {
         match self {
             Kept::Other => {
                 format!("{name:?} names another file than the one fio-run staged, which stays")
@@ -2628,31 +2436,30 @@ impl Kept {
 
 /// If another entry replaces `name` after `seen` returns `Seen::Staged`, `unlink` can remove the
 /// replacement.
-fn removed(name: Named<'_>, staged: &File, unlink: Unlink) -> Result<(), Kept> {
-    let at = name.at;
-    match seen(staged, at) {
-        Seen::Staged => unlink(at).map_err(|error| Kept::Unremoved(error, seen(staged, at))),
+fn removed(name: &Path, staged: &File, unlink: Unlink) -> Result<(), Kept> {
+    match seen(staged, name) {
+        Seen::Staged => unlink(name).map_err(|error| Kept::Unremoved(error, seen(staged, name))),
         Seen::Other => Err(Kept::Other),
         Seen::Absent => Err(Kept::Absent),
         Seen::Unread(error) => Err(Kept::Unread(error)),
     }
 }
 
-fn unstaged(part: Named<'_>, staged: &File, reason: String, unlink: Unlink) -> String {
+fn unstaged(part: &Path, staged: &File, reason: String, unlink: Unlink) -> String {
     match removed(part, staged, unlink) {
         Ok(()) => reason,
         Err(kept) => format!("{reason}; {}", kept.note(part)),
     }
 }
 
-fn withdrawn(path: Named<'_>, staged: &File, reason: String, calls: Publication) -> String {
+fn withdrawn(path: &Path, staged: &File, reason: String, calls: Publication) -> String {
     let Publication {
         directory_sync,
         unlink,
         ..
     } = calls;
     match removed(path, staged, unlink) {
-        Ok(()) => match directory_sync(directory(path.at)) {
+        Ok(()) => match directory_sync(directory(path)) {
             Ok(()) => format!("{reason}; the receipt is removed"),
             Err(error) => {
                 format!("{reason}; the receipt is removed, and the removal is not synced: {error}")
@@ -2661,7 +2468,7 @@ fn withdrawn(path: Named<'_>, staged: &File, reason: String, calls: Publication)
         Err(Kept::Unremoved(left, Seen::Staged)) => {
             format!("{reason}; the receipt stands and binds the output: {left}")
         }
-        Err(kept @ Kept::Unremoved(_, Seen::Absent)) => match directory_sync(directory(path.at)) {
+        Err(kept @ Kept::Unremoved(_, Seen::Absent)) => match directory_sync(directory(path)) {
             Ok(()) => format!("{reason}; {}", kept.note(path)),
             Err(error) => format!(
                 "{reason}; {}, and the removal is not synced: {error}",

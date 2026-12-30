@@ -23,14 +23,13 @@ use super::super::cell::tape::Tape;
 use super::super::cell::timed::Sample;
 use super::super::cell::tools::{Pinned, Tools, sha256_of};
 use super::admission::Io2;
-use super::cell_form::planned_in_flight;
 use super::measure::{
     Admission, AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN,
     IDENTITY_ELSEWHERE, Judging, Metered, TARGETS_BYTES, Unsynced, admitted_held, class_admitted,
     colliding_input, counted, entered, finished_sealed, gate, identified, phased, probing,
     published_as, published_capture, published_sealed, relayed, reread, resealed, resealed_by,
-    reserved, reserved_input, retired_earlier, saturated, sealed, serial_named, shed_capture,
-    stale, standing_of, stepped, targets_read,
+    reserved, reserved_input, retired_earlier, saturated, sealed, shed_capture, stale, standing_of,
+    stepped, targets_read,
 };
 use super::relay::{CAPTURED, Driven, Owed, Phased, SUFFIX, Saturated, Windowed, amended, copies};
 use super::tenure::{Captured, Counted, identity};
@@ -118,66 +117,31 @@ pub(super) fn arm_stated(withheld: Option<&str>, targets: &[&str], owed: Option<
     json!({"printed": withheld.is_none(), "withheld": withheld, "targets": targets, "owed": owed})
 }
 
-/// The inputs of a case, read by the cell's reader from the words a run is given. This module is laid over the start commit's cell, whose `Inputs` holds fewer members than a later one: the reader names no member, so a member that a later cell adds changes no line here.
 pub(super) fn inputs(state: &Path, targets: bool) -> Inputs {
-    inputs_admitting(state, targets, None)
-}
-
-/// [`inputs`] of a run whose caller admitted the volume by `serial`, or named no serial.
-pub(super) fn inputs_admitting(state: &Path, targets: bool, serial: Option<&str>) -> Inputs {
-    let under = |name: &str| state.join(name).into_os_string();
-    let class = if targets { "candidate" } else { "baseline" };
-    let words = [
-        ("RUN", Some("made-run-1".into())),
-        ("CYCLE", Some("1".into())),
-        ("DEVICE", Some("/dev/nvme1n1".into())),
-        ("BYTES", Some((1u64 << 30).to_string().into())),
-        ("STATE", Some(state.into())),
-        ("LIMIT_S", Some("600".into())),
-        ("WC_MANIFEST", Some(under("wc-manifest"))),
-        ("WORKLOAD", Some(under("workload.json"))),
-        ("SEED", Some("6".into())),
-        ("COMMIT", Some("0".repeat(40).into())),
-        ("TOOLS", Some("/bin/sh".into())),
-        ("TOP", Some(under("top"))),
-        ("CLASS", Some(class.into())),
-        ("TARGETS", targets.then(|| under("targets.json"))),
-        ("ADMITTED_SERIAL", serial.map(Into::into)),
-    ];
-    let read = Inputs::read(&|name: &str| -> Option<std::ffi::OsString> {
-        let short = name.strip_prefix("KESTRIKE_CELL_")?;
-        let (_, word) = words.iter().find(|(word, _)| *word == short)?;
-        word.clone()
-    });
-    read.unwrap_or_else(|refused| {
-        panic!("premise: the cell's reader takes the case's words: {refused}")
-    })
+    Inputs {
+        run: "made-run-1".to_owned(),
+        cycle: 1,
+        device: "/dev/nvme1n1".into(),
+        bytes: 1 << 30,
+        state: state.to_owned(),
+        limit_s: 600,
+        wc_manifest: state.join("wc-manifest"),
+        workload: state.join("workload.json"),
+        seed: 6,
+        commit: "0".repeat(40),
+        tools: "/bin/sh".into(),
+        top: state.join("top"),
+        class: (if targets { "candidate" } else { "baseline" }).to_owned(),
+        targets: targets.then(|| state.join("targets.json")),
+        shape: None,
+        step: None,
+        hugepages: None,
+        admitted_serial: None,
+    }
 }
 
 pub(super) fn quoted(path: &Path) -> String {
     format!("'{}'", path.to_str().unwrap().replace('\'', r"'\''"))
-}
-
-/// Copying `/bin/sh` gives the runner an executable it owns for [`Tools::pinned`]'s ownership check.
-pub(super) fn shell_in(dir: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let shell = dir.join("sh");
-    std::fs::copy("/bin/sh", &shell).unwrap();
-    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
-    shell
-}
-
-/// `shell_pinned` returns `Ok` with a pinned scratch-directory copy of `/bin/sh` on success and panics on failure.
-///
-/// # Panics
-///
-/// `shell_pinned` panics if [`shell_in`] cannot copy `/bin/sh` or set the copy's mode, or if [`Tools::pinned`]
-/// refuses the copy.
-pub(super) fn shell_pinned() -> Result<Tools, String> {
-    let dir = Dir::new();
-    let pinned = Tools::pinned(&shell_in(dir.path()));
-    Ok(pinned
-        .unwrap_or_else(|refused| panic!("premise: the case's own shell is pinned: {refused:?}")))
 }
 
 /// The stand-in at `inputs.top` appends one line of arguments per run to `words`, the supplied targets file to `seen`, and the supplied samples digest to `judged`. Each run appends the digest at the capture samples path to `stood`, or `absent` if the path is missing. If the supplied digest matches the capture samples digest at setup or at judgment, the stand-in prints `capture` and exits with `status`. Otherwise, the stand-in prints the `none` arm's lines.
@@ -296,7 +260,7 @@ impl Run {
             capture,
             sealing,
             copies: (stored, std::cell::OnceCell::new()),
-            tools: shell_pinned(),
+            tools: Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned()),
             spanned,
         }
     }
@@ -969,37 +933,6 @@ fn the_five_phases_run_unchanged_behind_the_capture_tenure_on_one_device() {
     assert_eq!(arms.last_session(), None);
 }
 
-/// The record states the plan's count of gets in flight, which each whole run of the five phases carries, and a null member where the run's end is handed no run of them. The count is the plan's setting and shows no get that ran. The start commit's cell states it in neither the run nor the record: over it the form answers none, and no record has the member.
-#[test]
-fn the_record_states_the_plan_s_count_of_gets_in_flight() {
-    let start_form = include_str!("cell_form.rs") == include_str!("cell_form.start.rs");
-    let planned = |count: u32| (!start_form).then_some(count);
-    let run = Run::new(None);
-    let mut wide = plan();
-    assert_eq!(wide.shape.concurrency, 2);
-    assert_eq!(planned_in_flight(&run.none), planned(2));
-    wide.shape.concurrency = 3;
-    let arena = wide.shape.arena(TestPlatform::heap(4096));
-    let mut sim = Sim::shaped(&arena, &wide.shape);
-    let (dir, now, tape) = (Dir::new(), Cell::new(FIRST_US), Tape::parse(TAPE).unwrap());
-    let ran = five_phases(&mut sim, dir.path(), &wide, &tape, || {
-        now.set(now.get() + STEP_US);
-        Some(now.get())
-    });
-    assert!(ran.cut.is_none() && ran.samples.whole(), "{:?}", ran.cut);
-    assert_eq!(planned_in_flight(&ran), planned(3));
-    let inputs = inputs(run.state.path(), false);
-    stand_in(&inputs, &CAPTURE_LINES, 0);
-    let stated = |ran: Result<&Ran, String>| {
-        let record = run.ended(&inputs, ran, false).record;
-        record.get("concurrency").cloned()
-    };
-    assert_eq!(stated(Ok(&ran)), planned(3).map(Value::from));
-    assert_eq!(stated(Ok(&run.none)), planned(2).map(Value::from));
-    let unrun = stated(Err("no tenure".to_owned()));
-    assert_eq!(unrun, (!start_form).then_some(Value::Null));
-}
-
 /// A whole capture samples file is published and its text freed ahead of the capture samples' judge run, which a run reaches behind the arm "none"'s verdict, and the tenure stands behind that as it stood; a samples file with a phase open is not published and keeps its text.
 #[test]
 fn a_whole_capture_samples_file_is_published_and_its_text_freed() {
@@ -1646,7 +1579,7 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
     let mark = format!("{IDENTITY}.tmp");
     let mappings = crate::bind::MAPPINGS_NAME;
     let staged = format!("{mappings}.tmp");
-    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF, "cell-discard"];
+    let added = ["cell-unstopped", OWNER, SCOPE, HANDOFF];
     let added_staging = added.map(|name| format!("{name}.tmp"));
     let first = [IDENTITY, mark.as_str(), mappings, staged.as_str()];
     let rows = (first.into_iter().chain(added)).chain(added_staging.iter().map(String::as_str));
@@ -1666,7 +1599,7 @@ fn an_input_that_is_the_claim_mark_s_entry_by_device_and_inode_is_refused_inside
         std::fs::remove_file(&entry).unwrap();
         refusals += 1;
     }
-    assert_eq!(refusals, 14, "each name and its staging name");
+    assert_eq!(refusals, 12, "each name and its staging name");
 
     let names = |all: &[Entry]| -> Vec<PathBuf> {
         all.iter()
@@ -2151,8 +2084,9 @@ fn an_input_that_is_a_hard_link_of_a_record_of_the_store_is_refused_ahead_of_the
     assert_eq!((named.get(), read.get()), (None, 1), "other numbers");
 }
 
+/// When an entry at a reserved name or its `.tmp` form shares the input's device and inode, `aliased_input` returns `None` for `cell-measures`, `cell-tape`, `bind.lock`, `cell-discard`, and their `.tmp` forms. For the remaining reserved names and their `.tmp` forms, it returns the input's variable name.
 #[test]
-fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_three() {
+fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_four() {
     use super::super::cell::binding::HANDOFF;
     use super::super::cell::record::{IDENTITY, RECORD, SAMPLES};
     use super::super::cell::state::{OWNER, SCOPE};
@@ -2187,7 +2121,7 @@ fn the_names_compared_by_device_and_inode_are_the_cell_s_reserved_names_but_thre
     };
     let items = listed.split(',').map(str::trim);
     let reserved: Vec<&str> = items.filter(|item| !item.is_empty()).map(named).collect();
-    let left_out = [MEASURES, TOOL_TAPE, "bind.lock"];
+    let left_out = [MEASURES, TOOL_TAPE, "bind.lock", "cell-discard"];
     for name in [RECORD, "mappings"].into_iter().chain(left_out) {
         assert!(reserved.contains(&name), "{name}: {reserved:?}");
     }
@@ -2532,9 +2466,7 @@ fn resealed_pinned(
     )
 }
 
-pub(in crate::storage::device::spdk::hardware_tests) fn acquired_once_free(
-    held: &Path,
-) -> std::io::Result<OwnerLock> {
+fn acquired_once_free(held: &Path) -> std::io::Result<OwnerLock> {
     acquired_attempting(held, || ())
 }
 
@@ -2579,9 +2511,7 @@ fn pinned_now(admitted: &AdmittedDir) -> Option<super::measure::Outputs> {
     super::measure::Outputs::under(&lock).ok()
 }
 
-pub(in crate::storage::device::spdk::hardware_tests) fn lifecycle_once_free(
-    dir: &Path,
-) -> std::io::Result<std::fs::File> {
+fn lifecycle_once_free(dir: &Path) -> std::io::Result<std::fs::File> {
     use super::super::cell::commands::lifecycle;
     once_free(|| lifecycle(dir), would_block)
 }
@@ -3448,14 +3378,10 @@ fn the_admission_s_lock_is_held_to_the_directory_the_guard_was_taken_on() {
 fn a_state_path_led_elsewhere_behind_the_input_check_leaves_the_other_directory_s_lock_file_as_it_stood()
  {
     use super::measure::{GUARDED_ELSEWHERE, entered_beside, locked_input};
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     let (root, outside) = (Dir::new(), Dir::new());
     let private = |path: &Path| {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(path)
-            .unwrap();
+        std::fs::create_dir_all(path).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     };
     let (first, second) = (root.path().join("first"), root.path().join("second"));
@@ -3525,15 +3451,11 @@ fn a_state_path_led_elsewhere_behind_the_input_check_leaves_the_other_directory_
 #[test]
 fn an_input_in_the_directory_the_state_path_is_led_to_ahead_of_the_entry_stays_the_entry_it_was() {
     use super::super::cell::record::IDENTITY;
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     device_dir_listed();
     let root = Dir::new();
     let private = |path: &Path| {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(path)
-            .unwrap();
+        std::fs::create_dir_all(path).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     };
     let (first, second) = (root.path().join("first"), root.path().join("second"));
@@ -3577,225 +3499,6 @@ fn an_input_in_the_directory_the_state_path_is_led_to_ahead_of_the_entry_stays_t
         !second.join("state").join(IDENTITY).exists(),
         "no identity is claimed"
     );
-}
-
-/// The serial of the volume that [`node_shown`] shows, and another volume's.
-pub(super) const SHOWN: &str = "vol0123456789abcdef0";
-const ANOTHER: &str = "vol0123456789abcdef1";
-
-/// The refusal of the volume that [`node_shown`] shows where the caller admitted another.
-const UNADMITTED: &str = "KESTRIKE_CELL_DEVICE: the volume's serial reads \"vol0123456789abcdef0\", and KESTRIKE_CELL_ADMITTED_SERIAL names another";
-
-/// The words of a caller on the volume's serial, each with what a run's probe of the volume [`SHOWN`] then gives: another volume's serial refuses it, as a part of its own from the front does and its own with capital letters, its own whole serial admits it, and a caller that names none has nothing compared and the volume admitted.
-pub(super) const ADMITTED_SERIALS: [(Option<&str>, Result<(), &str>); 5] = [
-    (Some(ANOTHER), Err(UNADMITTED)),
-    (Some("vol0123456789abcdef"), Err(UNADMITTED)),
-    (Some("vol0123456789ABCDEF0"), Err(UNADMITTED)),
-    (Some(SHOWN), Ok(())),
-    (None, Ok(())),
-];
-
-/// Makes `host` show an EBS volume of the serial [`SHOWN`] on its kernel node `nvme1n1`, the device that [`inputs`] names, as the cell's probe reads one.
-pub(super) fn node_shown(host: &Host) {
-    let written = |path: PathBuf, text: &str| {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    };
-    let function = host.sys().join("bus/pci/devices/0000:00:1f.0");
-    written(function.join("vendor"), "0x1d0f\n");
-    written(function.join("device"), "0x8061\n");
-    let class = host.sys().join("class/nvme/nvme1");
-    written(class.join("serial"), &format!("{SHOWN}\n"));
-    written(class.join("model"), "Amazon Elastic Block Store\n");
-    std::os::unix::fs::symlink(&function, class.join("device")).unwrap();
-    let namespace = class.join("nvme1n1");
-    written(namespace.join("nsid"), "1\n");
-    written(namespace.join("size"), "134217728\n");
-    written(namespace.join("queue/logical_block_size"), "512\n");
-    let node = host.sys().join("block/nvme1n1/device/serial");
-    written(node, &format!("{SHOWN}\n"));
-}
-
-/// The entry of the measure case holds the volume at the device's name to the serial its caller admitted, inside the admission's probe: another serial refuses the run by the device's variable, with the two lock files as the state directory's only entries, so ahead of the identity record and of the bind. The volume's own serial and an unset variable admit it: the admission answers the volume's serial, writes the identity record as the one further entry and leaves nothing of it unsynced.
-#[test]
-fn the_measure_entry_refuses_a_volume_of_another_serial_and_admits_one_where_none_is_named() {
-    use super::super::cell::record::IDENTITY;
-    use super::measure::{entered_with, unmarked};
-    use super::tenure_tests::names;
-    use std::ffi::OsString;
-    device_dir_listed();
-    for (serial, admits) in ADMITTED_SERIALS {
-        let (root, state) = (Dir::new(), Dir::new());
-        let host = Host::rooted(root.path(), INSTANCE, BOOT);
-        node_shown(&host);
-        let steps = Io2::over(Binder::new(host, state.path().to_owned()));
-        let inputs = inputs_admitting(state.path(), false, serial);
-        let var = |name: &str| -> Option<OsString> {
-            (serial.filter(|_| name == "KESTRIKE_CELL_ADMITTED_SERIAL")).map(Into::into)
-        };
-        let (user, held) = (owner(state.path()), Cell::new(None));
-        let admitted = serial_named(&var).unwrap();
-        let entry = || {
-            let read = unmarked(Reads::host(&steps), |lock| {
-                super::cell_form::device(admitted.as_deref(), &inputs, &steps, lock)
-            });
-            let probe = probing(&var, &inputs, &held, read);
-            entered_with(&var, &inputs, user, probe)
-                .map(|(_, admission)| (admission.device.serial, admission.left))
-        };
-        let entry = once_free(entry, lock_busy);
-        let wanted = admits.map(|()| (SHOWN.to_owned(), Unsynced::Nothing));
-        assert_eq!(entry, wanted.map_err(str::to_owned), "{serial:?}");
-        assert_eq!(held.get(), None, "premise: no input is refused");
-        let mut left = vec!["bind.lock", "cell-lifecycle.lock"];
-        if admits.is_ok() {
-            left.insert(1, IDENTITY);
-        }
-        assert_eq!(names(state.path()), left, "{serial:?}");
-    }
-}
-
-/// A volume that is bound in this boot has no node of its own, so the probe reads its serial in the state directory's mappings record and answers the reuse of the binding. The words of [`ADMITTED_SERIALS`] are held to that serial as they are to a node's, with every entry of the state directory as it stood, the record among them. The start commit's form compares the serial for both ways of the probe in one place.
-#[test]
-fn a_volume_bound_in_this_boot_is_held_to_the_admitted_serial_by_its_record() {
-    let (root, state) = (Dir::new(), Dir::new());
-    let record = Record::sample();
-    let (instance, boot) = record.pair();
-    let host = Host::rooted(root.path(), instance, boot);
-    let (bound, _) = record.standing(Check::Current).unwrap();
-    let pci = host.sys().join("bus/pci");
-    let (function, driver) = (pci.join("devices"), pci.join("drivers/vfio-pci"));
-    let function = function.join(bound.bdf());
-    for dir in [&host.sys().join("block"), &function, &driver] {
-        std::fs::create_dir_all(dir).unwrap();
-    }
-    std::os::unix::fs::symlink(&driver, function.join("driver")).unwrap();
-    record.write(state.path());
-    let steps = Io2::over(Binder::new(host, state.path().to_owned()));
-    let inputs = inputs(state.path(), false);
-    let lock = OwnerLock::acquire(state.path()).unwrap();
-    let before = entries(state.path());
-    for (serial, admits) in ADMITTED_SERIALS {
-        let device = super::cell_form::device(serial, &inputs, &steps, &lock);
-        let answer = (device.map(|device| (device.step, device.serial)))
-            .map_err(|why| format!("KESTRIKE_CELL_DEVICE: {why}"));
-        let reused = admits.map(|()| (Binding::Reuse, SHOWN.to_owned()));
-        assert_eq!(answer, reused.map_err(str::to_owned), "{serial:?}");
-        assert_eq!(entries(state.path()), before, "{serial:?}");
-    }
-}
-
-/// The admitted serial has one source over either cell, the entry's one read of the variable: the probe of a run whose inputs were read with another word of the caller goes by the serial it is handed. This tree's cell keeps the variable in the inputs as well, and the start commit's cell keeps it nowhere, so a form that read the inputs or the variable again would answer otherwise here than the other form.
-#[test]
-fn the_probe_goes_by_the_serial_it_is_handed_and_by_no_other_word_of_the_caller() {
-    let (root, state) = (Dir::new(), Dir::new());
-    let host = Host::rooted(root.path(), INSTANCE, BOOT);
-    node_shown(&host);
-    let steps = Io2::over(Binder::new(host, state.path().to_owned()));
-    let lock = OwnerLock::acquire(state.path()).unwrap();
-    let refusal = UNADMITTED.strip_prefix("KESTRIKE_CELL_DEVICE: ").unwrap();
-    for (read, handed, admits) in [
-        (Some(ANOTHER), Some(SHOWN), true),
-        (Some(ANOTHER), None, true),
-        (Some(SHOWN), Some(ANOTHER), false),
-        (None, Some(ANOTHER), false),
-    ] {
-        let inputs = inputs_admitting(state.path(), false, read);
-        let device = super::cell_form::device(handed, &inputs, &steps, &lock);
-        let answer = device.map(|device| device.serial);
-        let expected = admits.then(|| SHOWN.to_owned()).ok_or(refusal.to_owned());
-        assert_eq!(answer, expected, "inputs {read:?}, handed {handed:?}");
-    }
-}
-
-/// Both entries read the admitted serial once, by its variable, ahead of the cell's input check and so of the state directory, its locks and the probe. A value of another form is refused there by the variable's name in the words of this tree's cell, an empty value and a serial with a space ahead of it or behind it among them, and an unset variable names no serial. A serial of the form is handed on letter for letter, each in its own case, since the probe compares it whole with the volume's. This tree's input check asks for the variable again, so each entry serves it the one value that it read, its absence included, and the check and the probe go by one serial whatever the caller would answer a second time. Each driver ends its run on a refusal of the form, the measure case by its usage text and the characterization by its admission's error: over the start commit's cell nothing else refuses the value, so a driver that went on with no serial would hold its volume to no word of the caller's and could write one that the caller did not admit. Each driver is private to its own file, so the place of its read, what it does with a refusal and what it serves the input check are held by the statements of its body.
-#[test]
-fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_form() {
-    use super::tenure_tests::function_text;
-    use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt;
-    use syn::spanned::Spanned;
-    let named = |value: Option<OsString>| {
-        let asked = Cell::new(0);
-        let read = serial_named(&|name: &str| {
-            assert_eq!(name, "KESTRIKE_CELL_ADMITTED_SERIAL");
-            asked.set(asked.get() + 1);
-            value.clone()
-        });
-        assert_eq!(asked.get(), 1, "{value:?}");
-        read
-    };
-    assert_eq!(named(None), Ok(None));
-    let longest = "vV".repeat(10);
-    assert_eq!(named(Some((&longest).into())), Ok(Some(longest.clone())));
-    for value in [
-        "",
-        &format!("{longest}v"),
-        "vol 0",
-        " vol0",
-        "vol0 ",
-        "vol=0",
-        "vol\u{e9}",
-    ] {
-        let rule = "1 to 20 printable ASCII characters with no space and no =";
-        let refusal = format!("KESTRIKE_CELL_ADMITTED_SERIAL: {value}: {rule}");
-        assert_eq!(named(Some(value.into())), Err(refusal));
-    }
-    let unread = "KESTRIKE_CELL_ADMITTED_SERIAL: vol\u{fffd}: a value in UTF-8";
-    let bytes = OsString::from_vec(b"vol\xff".to_vec());
-    assert_eq!(named(Some(bytes)), Err(unread.to_owned()));
-    let caller = |name: &str| {
-        assert_eq!(name, "KESTRIKE_CELL_RUN", "the caller is not asked again");
-        Some(OsString::from("made-run-1"))
-    };
-    for read in [Some(longest.as_str()), None] {
-        let var = super::measure::serial_reader(&caller, read);
-        let served = var("KESTRIKE_CELL_ADMITTED_SERIAL");
-        assert_eq!(served, read.map(OsString::from), "the one value read");
-        assert_eq!(var("KESTRIKE_CELL_RUN"), Some("made-run-1".into()));
-    }
-    let ended = "let serial = match serial_named(var) {\n        Ok(serial) => serial,\n        Err(reason) => return usage(&reason),\n    };";
-    let rebound = "let var = &serial_reader(var, serial.as_deref());";
-    for (source, name, stated) in [
-        (include_str!("measure.rs"), "measured", ended),
-        (
-            include_str!("characterize.rs"),
-            "admission",
-            "let serial = serial_named(var)?;",
-        ),
-    ] {
-        let driver = function_text(source, name);
-        let parsed: syn::ItemFn = syn::parse_str(driver).expect(name);
-        let statements: Vec<&str> = (parsed.block.stmts.iter())
-            .map(|statement| &driver[statement.span().byte_range()])
-            .collect();
-        let holding = |text: &str| -> Vec<usize> {
-            let held = (statements.iter().enumerate()).filter(|(_, held)| held.contains(text));
-            held.map(|(at, _)| at).collect()
-        };
-        let read = holding("serial_named(");
-        assert_eq!(read.len(), 1, "{name}");
-        assert_eq!(statements[read[0]], stated, "{name}");
-        assert_eq!(statements[read[0] + 1], rebound, "{name}");
-        let checked = holding("checked(var)");
-        assert!(
-            checked.first() > Some(&(read[0] + 1)),
-            "{name}: {checked:?}"
-        );
-    }
-}
-
-/// Each entry's own note names the admitted serial's variable and says what an unset one does: the executor of the start commit prints that commit's usage text, which names no such variable, and behind it this note alone. The notes are the module's own constants, so they are read in its source.
-#[test]
-fn the_note_of_each_entry_names_the_admitted_serial_s_variable() {
-    for source in [include_str!("measure.rs"), include_str!("characterize.rs")] {
-        let (_, note) = source.split_once("\nconst NOTE: &str = \"\\\n").unwrap();
-        let (note, _) = note.split_once("\";\n").unwrap();
-        let named = note
-            .split_once("\nKESTRIKE_CELL_ADMITTED_SERIAL holds")
-            .unwrap();
-        assert!(named.1.contains(" Unset, it compares nothing"), "{note}");
-    }
 }
 
 /// A device as the admission's probe reads one that fits `inputs` and is to be bound.
@@ -3982,7 +3685,7 @@ fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and
     assert!(custody.is_some(), "premise: the lock is taken again");
     let publishing = publishing_as(custody.as_ref(), retired, &line, &claim);
     assert!(publishing.is_none(), "no lock to publish under");
-    let tools = shell_pinned();
+    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
     let end = End {
         inputs: &inputs,
         kind: "made",
@@ -4095,7 +3798,7 @@ fn a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_rel
     );
     let publishing = publishing_as(custody.as_ref(), retired, &line, &claim);
     let locked = publishing.is_some();
-    let tools = shell_pinned();
+    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
     let end = End {
         inputs: &inputs,
         kind: "made",
@@ -4198,7 +3901,7 @@ fn the_driver_checks_its_inputs_in_the_admitted_directory_ahead_of_the_retiremen
     let source = include_str!("measure.rs");
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");
     let driver = driver.split("\n}\n").next().unwrap();
-    let probed = "let read = unmarked(Reads::host(&binder), |lock| {\n        device(serial.as_deref(), &inputs, &binder, lock)\n    });\n    let probe = probing(var, &inputs, &held_refused, read);\n    let entry = entered_with(var, &inputs, 0, probe);\n    if let Some(name) = held_refused.get() {\n        return usage(name);\n    }";
+    let probed = "let read = unmarked(Reads::host(&binder), |lock| {\n        device(&inputs.base(), &binder, lock)\n    });\n    let probe = probing(var, &inputs, &held_refused, read);\n    let entry = entered_with(var, &inputs, 0, probe);\n    if let Some(name) = held_refused.get() {\n        return usage(name);\n    }";
     let admission = "let (admitted, Admission { device, lock, left }) = match entry {";
     let check = "if let Some(name) = retired_input(var, &inputs, &lock, &left) {\n        return usage(name);\n    }";
     let retirement = "= retired_earlier(&held, ";
@@ -5366,7 +5069,7 @@ fn a_run_whose_pin_of_its_output_names_was_not_read_is_cut_ahead_of_the_bind() {
     let held = (&binder as &dyn Steps, &guard);
     let released = unwound(&device, standing, held, u64::MAX);
     assert_eq!(binder.asked.get(), 0, "no release is asked");
-    let tools = shell_pinned();
+    let tools = Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned());
     let end = End {
         inputs: &inputs,
         kind: "made",
@@ -7074,14 +6777,10 @@ fn a_release_s_retry_ends_with_the_last_busy_answer_where_its_pause_outlasts_the
 fn a_directory_at_the_given_state_path_behind_the_admission_is_neither_bound_nor_released_in() {
     use super::super::cell::binding::mappings_path;
     use super::measure::{RELEASED_ELSEWHERE, released_in, steps_behind, unwound};
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+    use std::os::unix::fs::{PermissionsExt, symlink};
     let (root, sys) = (Dir::new(), Dir::new());
     let private = |path: &Path| {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(path)
-            .unwrap();
+        std::fs::create_dir_all(path).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     };
     let (first, second) = (root.path().join("first"), root.path().join("second"));

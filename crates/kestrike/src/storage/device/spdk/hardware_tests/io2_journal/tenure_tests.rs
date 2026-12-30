@@ -236,7 +236,7 @@ impl<'a, const POLLS: usize> CellRig<'a> for Latching<'_, 'a, POLLS> {
         self.sim.driver()
     }
 
-    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
+    fn device_dir(&self) -> Result<&Path, Refused> {
         self.sim.device_dir()
     }
 
@@ -677,7 +677,7 @@ fn a_mode_change_of_the_cases_device_follows_no_name() {
     assert_eq!(mode(&file), 0o600, "the file behind the name, again");
 }
 
-/// A state directory that is no absolute path, one that is the device's directory or stands inside it, and a capacity below or above the shape's each end the open ahead of its storage, with the holder left empty. A plan whose storage is refused ends the open with the cut `shape` and that refusal, the holder empty, and ends the frame alike. A holder that holds a storage ends the open ahead of the gate, which is not read: the holder of a live tenure, on that tenure's rig and on another, where the live tenure keeps its driver and shuts as a tenure does, that holder behind the shut, and the holder of an open that its gate refused. A refusing gate and a store that gives no session end the open with its storage built. Behind each of these no session is drawn and no driver attached, and the owner file of the state directory and the device's authorization stand as they stood. An open refused behind its draw hands back the session it drew. The authorization is revoked ahead of the owner file's retirement: a revocation that fails, on another writer's file at the authorization's staging name, leaves the owner file and the authorization as they stood, and behind a revocation that succeeded an absent state directory fails the retirement. The case's device stands under a parent the case holds.
+/// A state directory that is no absolute path, one that is the device's directory or stands inside it, and a capacity below or above the shape's each end the open ahead of its storage, with the holder left empty. A plan whose storage is refused ends the open with the cut `shape` and that refusal, the holder empty, and ends the frame alike. A holder that holds a storage ends the open ahead of the gate, which is not read: the holder of a live tenure, on that tenure's rig and on another, where the live tenure keeps its driver and shuts as a tenure does, that holder behind the shut, and the holder of an open that its gate refused. A refusing gate and a store that gives no session end the open with its storage built. Behind each of these no session is drawn and no driver attached, and the owner file of the state directory and the device's authorization stand as they stood. An open refused behind its draw hands back the session it drew. The authorization is revoked ahead of the owner file's retirement: a revocation that fails, in a device directory that is not private, leaves the owner file and the authorization as they stood, and behind a revocation that succeeded an absent state directory fails the retirement. The case's device stands under a parent the case holds, and its mode is changed and restored through a descriptor on its directory.
 #[test]
 fn the_open_refuses_ahead_of_the_sessions_draw() {
     let dir = Dir::new();
@@ -713,15 +713,6 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
             "the device's directory, and a directory inside it"
         );
     }
-
-    let private = held_device.remoded(0o755);
-    let user = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
-    let shared = format!("device-directory owner {user} mode 755");
-    assert_eq!(
-        refused(&mut rig, dir.path(), &mut admitted),
-        undrawn(&shared, false)
-    );
-    held_device.held.set_permissions(private).unwrap();
 
     for cap in [plan.shape.bytes - 4096, plan.shape.bytes + 4096] {
         rig.cap = Some(cap);
@@ -823,11 +814,10 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     assert_eq!(authorized.as_deref(), Some("an authorization\n"));
 
     rig.store_refuses = false;
-    let staging = device.join(format!("{authorization}.tmp"));
-    std::fs::write(&staging, b"another writer's file").unwrap();
+    let private = held_device.remoded(0o755);
     let (session, what, _) = refused(&mut rig, dir.path(), &mut admitted);
-    std::fs::remove_file(&staging).unwrap();
-    assert_eq!(what.as_deref(), Some("owner-file AlreadyExists"));
+    held_device.held.set_permissions(private).unwrap();
+    assert_eq!(what.as_deref(), Some("owner-file InvalidData"));
     assert!(session.is_some() && rig.sessions() == sessions + 1 && !rig.attached());
     let owner = state::read(dir.path(), state::OWNER).unwrap();
     let authorized = state::read(&device, &authorization).unwrap();
@@ -841,7 +831,7 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     assert_eq!(state::read(&device, &authorization).unwrap(), None);
 }
 
-/// A gate and a draw of a session that hold the open's holder read whether it is filled and nothing more: the holder hands out no storage, so a gate that closes the storage, withdraws it or has a volume attach it no longer compiles, and neither does a draw that does. The rig draws its sessions from a closure of the case's own, which counts its calls, since the simulated rig counts no session that such a closure draws. A gate that reads the holder filled and refuses ends the open with the draw not called. Over a second holder the gate admits, the draw is called once and reads the holder filled, and the open is refused behind it, at the revocation, by another writer's file at the authorization's staging name. Behind both refusals the owner file and the authorization hold their bytes, no driver is attached and none was stopped.
+/// A gate and a draw of a session that hold the open's holder read whether it is filled and nothing more: the holder hands out no storage, so a gate that closes the storage, withdraws it or has a volume attach it no longer compiles, and neither does a draw that does. The rig draws its sessions from a closure of the case's own, which counts its calls, since the simulated rig counts no session that such a closure draws. A gate that reads the holder filled and refuses ends the open with the draw not called. Over a second holder the gate admits, the draw is called once and reads the holder filled, and the open is refused behind it, at the revocation in a device directory that is not private. Behind both refusals the owner file and the authorization hold their bytes, no driver is attached and none was stopped.
 #[test]
 fn a_gate_and_a_draw_that_hold_the_holder_read_its_occupancy_alone() {
     use super::super::cell::binding::{Reach, Tenancy};
@@ -902,12 +892,11 @@ fn a_gate_and_a_draw_that_hold_the_holder_read_its_occupancy_alone() {
     assert_eq!(read_filled, Some(true), "the gate reads the holder filled");
     assert_eq!(standing(&rig), records(0), "behind the gate's refusal");
 
-    let staging = device.join(format!("{authorization}.tmp"));
-    std::fs::write(&staging, b"another writer's file").unwrap();
+    let private = held_device.remoded(0o755);
     let (session, opened) = open(&mut rig, None, dir.path(), &plan, &drawing, &mut admitted);
-    std::fs::remove_file(&staging).unwrap();
+    held_device.held.set_permissions(private).unwrap();
     let cut = opened.err().map(|cut| cut.what);
-    assert_eq!(cut.as_deref(), Some("owner-file AlreadyExists"));
+    assert_eq!(cut.as_deref(), Some("owner-file InvalidData"));
     assert_eq!(session, Some(number), "the session the draw gave");
     assert_eq!(seen.get(), Some((true, true)), "the draw reads both filled");
     assert_eq!(
@@ -1256,12 +1245,12 @@ fn a_read_failure_latched_on_a_unit_commands_last_poll_ends_the_opening_with_it(
     shut(&mut rig, tenure.volume).unwrap();
 }
 
-/// When the gate asks the journal writer to inspect the log, the opening stages its first unit write and returns `Ok` with the log open in the baseline poll count.
+/// A unit command of the log's opening waits behind a journal cell that is busy. The gate's reading ahead of the first unit sets the word that tells the volume's writer to look at the log now, which holds the journal cell from a unit command until the writer has looked. The write of the opening's first unit finds the cell busy and is left for the next step: the opening returns `Ok` with the log open, in more polls than an opening whose gate sets nothing.
 #[test]
-fn a_unit_command_of_the_opening_goes_out_beside_a_journal_writer_asked_to_look() {
+fn a_unit_command_of_the_opening_waits_behind_a_busy_journal_cell() {
     let plan = plan(RECORDS);
     let arena = plan.shape.arena(TestPlatform::heap(4096));
-    // When `busy` is true on the gate's second reading, the gate asks the journal writer to inspect the log.
+    // One opening of the log, whose gate holds the journal cell busy at its second reading where `busy`: what the opening returned, the gate's readings and the polls the opening took.
     let opening = |busy: bool| {
         let dir = Dir::new();
         let mut sim = Sim::new(&arena, plan.shape.bytes);
@@ -1288,7 +1277,7 @@ fn a_unit_command_of_the_opening_goes_out_beside_a_journal_writer_asked_to_look(
     assert_eq!((opened, readings >= 2), (Ok(()), true), "{readings}");
     let (opened, again, waited) = opening(true);
     assert_eq!((opened, again), (Ok(()), readings));
-    assert_eq!(waited, polls, "{waited} polls for {polls}");
+    assert!(waited > polls, "{waited} polls for {polls}");
 }
 
 /// A read failure that the rig latches on the poll that delivers the end of the last read-back of the log's first checkpoint ends the opening with that failure, ahead of the Publish: the record the tenure keeps names no checkpoint and no suffix. A first opening, with no failure, counts the polls up to that end, which is its last poll; a second, over a rig and a tenure of its own, latches the failure on that poll.
