@@ -798,6 +798,9 @@ fn address6(object: &Value) -> Result<Option<Ipv6Addr>, Refusal> {
             ("scope" | "protocol", Value::String(_)) => {}
             ("metric", Value::Number(_)) => {}
             ("valid_life_time" | "preferred_life_time", Value::Number(_) | Value::OtherNumber) => {}
+            // A member the arms above name is no state, whatever it holds.
+            ("local" | "prefixlen" | "scope" | "protocol" | "metric", _) => return Err(OUTSIDE),
+            ("valid_life_time" | "preferred_life_time", _) => return Err(OUTSIDE),
             (_, Value::Bool(true)) => {}
             _ => return Err(OUTSIDE),
         }
@@ -1174,13 +1177,19 @@ impl<'v> Rule<'v> {
         if table.is_some_and(|digits| canonical_number::<u32>(digits.as_bytes()).is_none()) {
             return Err(Refusal::Rule("table"));
         }
+        // The kernel's mark of a detached name: the tool prints the member with `null`.
+        let detached = |name: &'static str| match member(members, name) {
+            None => Ok(false),
+            Some(Value::Null | Value::Bool(true)) => Ok(true),
+            Some(_) => Err(Refusal::Rule(name)),
+        };
         Ok(Self {
             source: string("src")?.ok_or(Refusal::Rule("src"))?,
             destination: string("dst")?,
             incoming: string("iif")?,
             outgoing: string("oif")?,
-            incoming_detached: member(members, "iif_detached").is_some(),
-            outgoing_detached: member(members, "oif_detached").is_some(),
+            incoming_detached: detached("iif_detached")?,
+            outgoing_detached: detached("oif_detached")?,
             members,
         })
     }

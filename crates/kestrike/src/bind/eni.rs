@@ -516,10 +516,14 @@ fn null_entry6(line: &str) -> bool {
 fn table6(table: &str) -> Option<Vec<[&str; 10]>> {
     (table.lines())
         .map(|line| {
-            line.split_ascii_whitespace()
-                .collect::<Vec<_>>()
-                .try_into()
-                .ok()
+            // Ten fields are taken and an eleventh is asked for, so a line of any length costs no
+            // collection of its words.
+            let mut fields = line.split_ascii_whitespace();
+            let mut row = [""; 10];
+            for field in &mut row {
+                *field = fields.next()?;
+            }
+            fields.next().is_none().then_some(row)
         })
         .collect()
 }
