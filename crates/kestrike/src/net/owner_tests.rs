@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::task::Poll;
 
+use crate::storage::device::Operation;
+use crate::storage::device::sim::Event;
 use crate::storage::owner_fixture::{
     Device, Fault, Plant, QuiesceMode, SimControl, SimDisk, TestPlatform, arena, forge, invalidate,
     last_read, narrow, one_chain_storage, publish, publish_sequence, reserve, sequence_storage,
@@ -9875,7 +9877,7 @@ fn two_requests_ended_in_one_turn_each_have_their_running_read_cancelled() {
 
 #[test]
 fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
-    let object = payload(20_000, 31);
+    let object = payload(40_000, 31);
     let storage = crate::storage::owner_fixture::storage_reading_ahead(8);
     let buffers = arena(12);
     let receive = pool();
@@ -9897,8 +9899,17 @@ fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
         let id = client
             .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
             .unwrap();
-        let (token, next) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
-        gets.push((id, token));
+        let (second, next) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
+        let events = control.events();
+        let mut reads = events.iter().rev().filter_map(|event| match event {
+            Event::Submitted(token, Operation::Read) => Some(*token),
+            _ => None,
+        });
+        assert_eq!(reads.next(), Some(second));
+        let first = reads.next().unwrap();
+        control.hold(first);
+        control.release(second);
+        gets.push((id, first));
         turn = next;
     }
     assert_eq!(owner.pass_visits(), (0, 2));
