@@ -6485,12 +6485,23 @@ fn an_absent_shard_whose_mark_the_shared_log_holds_is_refused_beside_a_standing_
 }
 
 const RANGES: [&str; 2] = ["vol-0123456789abcd20", "vol-0123456789abcd21"];
-const INSTANCE: &str = "i-0123456789abcdef0";
+fn local_drive() -> Mappings {
+    let sample = crate::bind::mappings_tests::sample(None);
+    let nvme = NvmeBinding {
+        kind: crate::bind::DeviceKind::Nvme,
+        pci: (0x1d0f, 0xcd01),
+        ..sample.nvme.clone().unwrap()
+    };
+    Mappings {
+        nvme: Some(nvme),
+        ..sample
+    }
+}
 
 fn first_records(lock: &OwnerLock) -> Result<(), String> {
     let layout = crate::failover::sim::layout();
     let store = RangesStore::open(lock, 2)?;
-    store.first_records(&RANGES.map(|range| (range, layout)), INSTANCE)
+    store.first_records(&RANGES.map(|range| (range, layout)), &local_drive())
 }
 
 fn stored(state: &Path) -> Vec<(String, Vec<u8>)> {
@@ -6585,7 +6596,7 @@ fn a_record_of_another_split_refuses_its_range_by_name_and_the_start_writes_noth
     let held = lock(&whole);
     let store = RangesStore::open(&held, 2).unwrap();
     let old = ["vol-0123456789abcd30", "vol-0123456789abcd31"];
-    let made = store.first_records(&old.map(|range| (range, layout)), INSTANCE);
+    let made = store.first_records(&old.map(|range| (range, layout)), &local_drive());
     drop(store);
     let first = stored(&whole);
     let refused = first_records(&held);
@@ -6666,7 +6677,7 @@ fn a_range_whose_shard_record_was_lost_beside_its_mark_gets_none_from_a_later_st
     let store = RangesStore::open(&held, 1).unwrap();
     fs::remove_file(state.join("soak-store/shard-1")).unwrap();
     let layout = crate::failover::sim::layout();
-    let open = store.first_records(&[(RANGES[0], layout)], INSTANCE);
+    let open = store.first_records(&[(RANGES[0], layout)], &local_drive());
     let left = names(&state.join(STORE_DIR));
     drop(store);
     drop(held);
@@ -6704,6 +6715,50 @@ fn each_client_of_a_paced_store_gives_a_request_no_less_than_the_stated_time() {
     let least = Duration::from_millis(150);
     assert!(paced.iter().all(|took| *took >= least), "{paced:?}");
     assert!(bare.iter().all(|took| *took < least), "control: {bare:?}");
+}
+
+#[test]
+fn the_first_record_of_one_owner_s_volume_states_the_reach_of_its_device_and_opens_that_owner_s_client()
+ {
+    for (row, drive, reach) in [
+        (
+            "ebs",
+            crate::bind::mappings_tests::sample(None),
+            Reach::Shared,
+        ),
+        ("nvme", local_drive(), Reach::Instance),
+    ] {
+        let state = state(&format!("one-first-{row}"));
+        let mut held = lock(&state);
+        drive.write(&crate::bind::mappings_path(&state)).unwrap();
+        let nvme = drive.nvme.clone().unwrap();
+        let layout = crate::failover::sim::layout();
+        let made = |held: &OwnerLock| {
+            let store = RangesStore::open(held, 1)?;
+            store.first_records(&[(&nvme.volume, layout)], &drive)
+        };
+        assert_eq!(made(&held), Ok(()), "{row}");
+        let first = stored(&state);
+        assert_eq!(made(&held), Ok(()), "{row}");
+        assert_eq!(stored(&state), first, "{row}: a later start writes none");
+        let record = shard_record(&state);
+        assert_eq!(
+            (record.active.as_str(), record.reach, record.attempts),
+            (&*nvme.volume, reach, 0),
+            "{row}"
+        );
+        let _assumed = crate::storage::device::assume_supplies(nvme.kind);
+        let (_, mut client, (shard, ..)) = owner_client(&mut held, &nvme, 0).unwrap();
+        let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+        assert_eq!(
+            *read.value(),
+            record,
+            "{row}: the owner's own client reads it"
+        );
+        drop(client);
+        drop(held);
+        remove(&state);
+    }
 }
 
 #[test]
