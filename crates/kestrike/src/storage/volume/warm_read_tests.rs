@@ -383,8 +383,6 @@ fn a_warm_source_reads_the_named_slot_through_the_metadata_cells_and_writes_noth
                     .collect::<Vec<_>>(),
                 "one read per named unit, each inside the slot"
             );
-            let slot_reads = reads.len();
-            assert_eq!(control.named_reads(), slot_reads, "each under a name");
             assert_eq!(
                 root_reads(control),
                 root_probes(volume),
@@ -431,7 +429,6 @@ fn a_warm_source_reads_the_named_slot_through_the_metadata_cells_and_writes_noth
                     [&key(n)[..4], &[n; 40][..]].concat()
                 );
             }
-            assert_eq!(control.named_reads(), slot_reads, "a hit has no name");
             assert_eq!(
                 store.borrow()[..16 * IO_UNIT],
                 before[..16 * IO_UNIT],

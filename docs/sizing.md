@@ -2083,7 +2083,7 @@ read commands at the device. The plan asks the driver for a table of 48
 commands: 8 for reads, 39 for writes and 1 for the metadata command. Its
 writes join in commands of up to 262,144 bytes. It holds 8 gets and 32 puts,
 40 request slots, gives each of two clients 18 slots of its own, 16 of them
-for its puts, and a session 22 with the 4 common gets. At most 29 writes stand open at the
+for its puts, and a session 22 with the 4 common gets. At most 32 writes stand open at the
 device at once, under the 39 write slots and the metadata slot. Its arena holds 64 read buffers and 96 write buffers of 262,144 bytes,
 16 maintenance buffers and 1,112 receive buffers: 79,691,776 bytes, 38 pages
 of 2 MiB. Each maintenance buffer holds 1,048,576 bytes, the 256 blocks of
@@ -2168,23 +2168,16 @@ for as long as they are read
 ([What one owner holds](#what-one-owner-holds) gives the case and what ends it).
 
 A large get of an owner on `hdd` is as fast as the queue that the host
-type's EBS controller gives. A queue pair of 256 entries or more takes a
-read of 57,344 bytes or more in up to 8 parts of 28,672 bytes or more,
-and a write above 65,536 bytes in up to 4. It holds 192 commands or more:
-72 for the reads of 8 gets and of a checkpoint pass, 4 for the journal's
-longest command, and 116 for 29 writes. So at most 29 writes stand open
-there. Small puts join in runs of up to 262,144 bytes, and each run is one
-of the 29 from its first put on. With 29 open, a put whose place adjoins a
-run that still waits at the owner joins it, and every other put waits for
-the end of a write. On one `st1` volume of 12,800 GiB, 90 of 100 raw reads
-of 241,011 bytes ended within 7.24 ms in 8 pieces and within 9.66 ms in 4,
-at half of its rate and at nine tenths. The pieces of a read adjoin. That
-volume carried its rate in 8 pieces of some 30 KB. In 16 of 15 KB it did
-not, since it counts each such piece as an operation of its own. A volume
-that joins no pieces counts up to 8 operations for a large get. With gets in
-8 parts an owner on that volume stood within 2 in 100 of raw at the 90th
-percentile, at half of its rate and at nine tenths. A warm start reads its
-checkpoint and its journal in up to 4 parts a command.
+type's EBS controller gives. A queue pair of 256 entries or more takes each
+read and each write above 65,536 bytes in up to 4 parts. It holds 192
+commands or more: 36 for the reads of 8 gets and of a checkpoint pass, 4 for
+the journal's longest command, and 128 for 32 writes, one for each of the 32
+puts. On one `st1` volume of 12,800 GiB, 90 of 100 raw reads of 241,011
+bytes ended within 7.24 ms in 8 pieces and within 9.66 ms in 4, at half of
+its rate and at nine tenths. An owner whose gets left in 8 parts stood within
+2 in 100 of raw there at the 90th percentile. On a full volume with gets
+asked without a limit the same owner carried 0.43 of raw, where it carried
+0.99 with its gets in 4 parts. So the gets leave in 4.
 
 A shorter queue pair takes a write of at most 262,144 bytes as one command,
 and cuts the reads as far as their share of the queue holds them. A queue
@@ -2195,8 +2188,8 @@ in one, and at most 16 writes stand open. A queue pair of 38 entries or
 fewer cuts no read. Uncut gets wait as long as one command of their length:
 in one pair of a trial on an `st1` volume of 12,800 GiB, at nine tenths of
 its rate, 90 of 100 gets of four sizes ended within 22.8 ms, where raw reads
-in 4 parts ended within 9.6 ms. The owner's start prints `read_part_bytes=`
-and `write_part_bytes=`.
+in 4 parts ended within 9.6 ms. The owner's start prints `part_bytes=`, and
+`write_part_bytes=` beside it where the two differ.
 
 On a simulated rotating disk that bounds an owner's rate, objects of one
 lifetime under the table's turn keep the rate of long-lived ones. Lifetimes
