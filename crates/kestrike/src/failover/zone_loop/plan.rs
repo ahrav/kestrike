@@ -208,8 +208,9 @@
 //!   host the plan chose for an earlier shard's replacement that holds no attach event. A replacement with no attach
 //!   event whose shard record names another spare keeps its host and charges that tally nothing: its step raises
 //!   `Spare` and writes no attach record (ATTACH-ENTRY in `zone_loop::replace`). The host named in a pending
-//!   replacement's attach event holds a role until the flip makes that host the owner, and owes one attachment
-//!   slot where ATTACH-DEBT sets the volume's debt on it.
+//!   replacement's attach event holds a role, while that record reads short of retired and the host does not own
+//!   the shard, until the flip makes that host the owner, and owes one attachment slot where ATTACH-DEBT sets the
+//!   volume's debt on it.
 //!   A created replacement whose surveyed record reads `Retired` or `Deleted` (`retired`) keeps its step and its
 //!   host, and the step attaches, names and flips nothing. It raises `Foreign` where it reaches its read of that
 //!   record (VERIFY-BEFORE-NAMING in `zone_loop::replace`). Ahead of that read it goes to the abandon where the
