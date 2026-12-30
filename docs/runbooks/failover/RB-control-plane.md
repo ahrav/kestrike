@@ -1057,6 +1057,13 @@
     escalate to `{escalation_owner}`. Behind an exit 2, 4 or 126 that such a reply
     first shows, step 1's rule on `status.json` and `{state_dir}` holds from that reply on.
 
+    Other writers of the watermark, where the `Log` branch or the branch of a second hard link asks that the
+    file is the one the service last wrote. From ahead of that check until the new run has printed its line
+    `opened, TableId <id>`, no other job may write the file, under any of its names. Have the owner of each such
+    job hold it; this step stops none. A removed name leaves an open descriptor usable, and no link count, no
+    checksum and no listing by `lsof` shows that a writer is gone. Where a job that can write the file is not
+    held, remove no name, start nothing and escalate to `{escalation_owner}`.
+
     The restart of a running unit, which the branch of the `moved-unserved` row alone gives, goes by a read of
     its own. Make the read again directly ahead of it, under the same lock and behind the reads that stand ahead
     of a start. Restart the unit only where that reply fits row 3 with an empty `Job` and holds the
@@ -1677,7 +1684,8 @@
     arrives here keeps that branch's three conditions: the original table
     is unchanged, no restore, snapshot or rename touched the file since the service started, and
     `{host_change_record}` shows, by that branch's reading, that no mount was made over the entry or taken off it since the service started.
-    Before removing a name or starting after either exit, establish that `{state_dir}/watermark` still holds the
+    Before removing a name or starting after either exit, with the other writers of the file held as above,
+    establish that `{state_dir}/watermark` still holds the
     bytes the service last wrote. A backup copied over any of its names in place is a restore. Where the check
     does not show the file unchanged, keep the unit stopped and follow
     [step W1 of RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file). Leave the watermark
