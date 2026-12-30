@@ -2976,7 +2976,11 @@ While the remedy is open, the operator does not:
   `entries.flip` reads true, and step M3 does not serve it (step M1). List apart again every shard whose entry
   reads `entries.recovery.check` `volume` with `next` `flip`: the label names no trigger, so a prefix below this
   build's floor reads as the check's other triggers do, and step 3's row for `next` `flip` opens
-  [RB-retirement](RB-retirement.md) for each. Read the zone's replacements in flight and its correlated hold on
+  [RB-retirement](RB-retirement.md) for each. A restart whose own sequence parks on the request supplies no such
+  entry: its incarnation hands the request to the caller of the driver, and no host report carries it. For this
+  volume and incarnation, a captured `Exit::Retire` opens
+  [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request).
+  Read the zone's replacements in flight and its correlated hold on
   the `shards` rows of `status.json`
   ([reading the reconciler status](README.md#reading-the-reconciler-status)): each row whose `state` reads
   `Replacing`, with its `phase` (`Open`, `Issued` or `Created`) and its `volume`, which names the created volume
@@ -3038,9 +3042,13 @@ While the remedy is open, the operator does not:
   the supervisor's ([RB-activation](RB-activation.md)), and one incarnation shows no recurrence. Record the entry
   and the record as last read, escalate to `{escalation_owner}` with the evidence of step M1, and stop. The entry
   reads `serving` on a later report: record it and stop. The record names another active volume: resume this shard's
-  pass at step 1. A held entry reads
-  `entries.recovery.check` `exhausted` with `next` `flip`: return to step 3, whose row for `next` `flip` opens
-  [RB-retirement](RB-retirement.md). A refused root area, once the list is read: step M3 does not serve it, since
+  pass at step 1. On a shard that held, a restart whose own sequence refuses `exhausted` with `next` `flip` parks
+  on its request and supplies no owner entry: its incarnation hands the request to the caller of the driver, and
+  no host report carries it. If a separate entry for that restart is in hand and reads
+  `entries.recovery.check` `exhausted` with `next` `flip`, return to step 3, whose row for `next` `flip` opens
+  [RB-retirement](RB-retirement.md). For this volume and incarnation, a captured `Exit::Retire` opens
+  [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request).
+  A refused root area, once the list is read: step M3 does not serve it, since
   the unit is the device's and a spare that reports the same unit refuses the same way; escalate to
   `{escalation_owner}` with the unit, the list and the evidence of step M1, and stop. A read of
   `replacement#<shard>` or of `shard#<shard>` for the count of units fails, or returns an item the operator
