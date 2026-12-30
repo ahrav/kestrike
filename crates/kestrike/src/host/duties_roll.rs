@@ -876,14 +876,13 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         }
     }
 
-    /// Adopts a certify's completion: the set returns, a committed read replaces the duties' read and raises the
-    /// log's certified end, and the outcome reaches the machine when the current attempt submitted the certify.
+    /// Adopts a certify's completion: the set returns, a committed read replaces the duties' read, and the outcome
+    /// reaches the machine when the current attempt submitted the certify. The caller owes the log the certified
+    /// end that read holds ([`Duties::owe`]), whatever attempt submitted the certify.
     pub(super) fn roll_certified(
         &mut self,
         possible: PossiblyNamed,
-        end: u64,
         certified: Result<Read<ShardRecord>, WriteRefused>,
-        storage: impl FnOnce(u64),
     ) {
         (self.writing, self.stepping) = (false, false);
         let mut committed = None;
@@ -893,7 +892,6 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 let record = *read.value();
                 committed = Some(read.clone());
                 self.read = Some(read);
-                storage(end);
                 Certified::Acknowledged { record, floor }
             }
             Err(WriteRefused::Store(_)) => {
