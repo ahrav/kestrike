@@ -1027,7 +1027,11 @@ impl StandIn {
             "published" => {
                 let out = top.join(OUT);
                 fs::create_dir_all(&out).expect("made");
-                fs::copy(&own, out.join(CHECK_NAME)).expect("copied");
+                // Only the `cp` child opens the destination for writing; `status()` waits for its exit, so its write
+                // descriptor is closed before this branch returns the executable path.
+                let mut copy = Command::new("cp");
+                copy.arg(&own).arg(out.join(CHECK_NAME));
+                assert!(copy.status().expect("cp starts").success());
                 out.join(CHECK_NAME)
             }
             _ => own,
