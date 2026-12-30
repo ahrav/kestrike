@@ -423,16 +423,19 @@ impl Series {
             );
             return Err(refusal("unlike", why));
         }
-        if self.untrusted(cache) {
-            return Ok(());
-        }
-        match build {
-            Some(first) => first.alike(&own),
-            None => {
-                *build = Some(own);
-                Ok(())
+        let untrusted = self.untrusted(cache);
+        let own = match untrusted {
+            true => own.without(&["clock"]),
+            false => own,
+        };
+        if let Some(held) = build {
+            held.alike(&own)?;
+            if untrusted {
+                return Ok(());
             }
         }
+        *build = Some(own);
+        Ok(())
     }
 
     fn ordered(&self) -> Result<(), Refusal> {
