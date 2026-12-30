@@ -23,8 +23,13 @@
 //!   a child started through an interpreter line, or one that rewrites its arguments to another text,
 //!   shows another command line than its `start` line holds, so it is never held, never signalled and
 //!   never read as one that runs, and one that rewrites them to words that read as the same text is held
-//!   as the child. A process that ends between the comparison
-//!   and the signal takes the signal as an ended process does, or the kernel answers that none is there.
+//!   as the child. A process inside an exec shows the table a command line of no bytes, from the
+//!   kernel's install of the new program's address space to its layout of that program's arguments,
+//!   and a starter's spawn returns inside that span. A recorded child that stands in it at the look is
+//!   not shown to be the record's: [`kill`] refuses it as [`Unkilled::Unheld`] and sends nothing,
+//!   [`running`] reads it as one that does not run, and a look behind the exec holds it. A process that
+//!   ends between the comparison and the signal takes the signal as an ended process does, or the kernel
+//!   answers that none is there.
 //! - ONE-SIGNAL: a call sends one `SIGKILL`, to that one process. The supervisor, the other processes of
 //!   its unit and a process group are sent nothing. The supervisor's shell sends no `SIGKILL`
 //!   (DESCRIPTOR-ONLY of `shell`); this module is no part of the shell.
@@ -157,7 +162,9 @@ pub enum Unkilled {
     /// No descriptor is held to the record (HELD-TO-THE-RECORD): the process under the recorded ID is not
     /// the recorded child, or has ended, or its start tick or its command line could not be read, or it
     /// is the recorded child, which runs, with a command line that no longer reads as its `start` line
-    /// holds it.
+    /// holds it, or with none yet: a child that is still inside its exec shows a command line of no
+    /// bytes, so a kill right behind its start can meet this refusal, sends nothing, and holds the child
+    /// once it is run again.
     Unheld,
     /// The signal was refused.
     Signal(io::Error),

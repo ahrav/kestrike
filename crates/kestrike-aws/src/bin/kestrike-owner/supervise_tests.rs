@@ -2183,12 +2183,32 @@ const KILL_CASE: &str = "supervise_tests::kill_ends_the_child_the_record_names_t
 /// child of `incarnation` that is that process, by its process ID, the tick it started in and its command
 /// line as the process table states them. The start tick is the 22nd field of the process's `stat` line,
 /// the 20th behind the command name's closing parenthesis.
+///
+/// The line is appended once the process table shows `/bin/sleep 60` for the process. The spawn returns
+/// while the process is still inside its exec, and until the kernel has laid out the new program's
+/// arguments the process table shows a command line of no bytes for it, which is not the line a `start`
+/// holds: at such a look the word `kill` refuses the record's child by its rule and sends nothing
+/// (HELD-TO-THE-RECORD of the kernel crate's exercise). A case that recorded the process at the spawn's
+/// return would reach the word as no caller of the exercise does: `start` and `supervised-restart` come
+/// back once the newest child serves, so a `kill` behind either finds a child whose command line stands,
+/// and this wait puts the case's kills where such a caller's are. The wait is on that reading and takes
+/// no sleep: it reads again behind a yield of the processor, and a process that shows no such line in
+/// thirty seconds fails the case.
 fn slept(record: &Path, incarnation: u64) -> std::process::Child {
     let null = std::process::Stdio::null;
     let mut sleep = std::process::Command::new("/bin/sleep");
     sleep.arg("60").stdin(null()).stdout(null()).stderr(null());
     let slept = sleep.spawn().expect("a process the record names");
     let pid = slept.id();
+    let bound = Instant::now() + Duration::from_secs(30);
+    let shown = || std::fs::read(format!("/proc/{pid}/cmdline")).expect("the command line");
+    while shown() != b"/bin/sleep\x0060\x00" {
+        assert!(
+            Instant::now() < bound,
+            "the process table showed no command line of the sleep in thirty seconds"
+        );
+        std::thread::yield_now();
+    }
     let stat = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/stat")).expect("the stat");
     let (_, behind) = stat.rsplit_once(')').expect("the command name");
     let tick = behind.split_whitespace().nth(19).expect("the start tick");
@@ -2203,7 +2223,8 @@ fn slept(record: &Path, incarnation: u64) -> std::process::Child {
 
 /// The word `kill` in a process that runs this case alone. Over a state directory with no record, and over
 /// a record whose newest child has ended, it ends with status 1 and one line, and prints nothing. Three
-/// kills then each reach a `sleep` that the record's newest start names, and each `sleep` ends by signal
+/// kills then each reach a `sleep` that the record's newest start names, which [`slept`] records once the
+/// process table shows its command line, and each `sleep` ends by signal
 /// 9. A-SENT-SIGNAL-IS-NO-STATUS-1: where a directory stands under the kill file's staging name, so that
 /// the kill file is not written, the word prints the note and ends with status 5, and where standard
 /// output refuses the note, with the kill file written, it ends with status 5 as well; a word that ended
