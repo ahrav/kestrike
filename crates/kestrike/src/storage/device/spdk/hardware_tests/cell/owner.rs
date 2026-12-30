@@ -444,11 +444,13 @@ impl Shape {
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
         super::binding::joined(&mut volume, values.write_join)?;
-        volume.write_cut = values.read_buffer_bytes.unwrap_or(0);
         if let Some(parts) = self.record.as_ref().and_then(Record::parts) {
             volume.payload_parts = parts;
         }
         (volume.best_fit, volume.hold_full) = (values.best_fit, values.hold_full);
+        if values.kept_tails {
+            volume.kept_bytes = values.kept_bytes;
+        }
         volume.block_roots = self.roots()?;
         const GUARDED: usize = 2;
         let jobs = (crate::storage::checkpoint::WINDOWS + GUARDED) as u32;

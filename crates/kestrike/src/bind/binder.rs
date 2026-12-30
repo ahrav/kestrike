@@ -595,7 +595,7 @@ impl VfioUnbind<'_> {
 pub const RELEASE_SCOPE: &str = "kestrike-bind release revalidates the recorded BDF, the host's \
 instance and boot identity, the module manifest, the controller's PCI vendor and device ID against the \
 record and the identity table of the recorded kind, the ENI's PCI vendor and device ID against the \
-supported ENA IDs, the driver state, the network device of an ENI on its recorded driver against the recorded MAC, and the guards, and refuses a device another given owner's state directory records, except that over a record of format 5 a device whose function has left its address is passed over with no question to another record, and the release still opens each given owner's state directory and reads its record, also where it asks nothing of that record; a controller on \
+supported ENA IDs, the driver state, the network device of an ENI on its recorded driver against the recorded MAC, and the guards, and refuses a device at an address that another given owner's record names, unless that record is of an earlier boot and either names the release's own device or the release's own device is shown at that address, except that over a record of format 5 a device whose function has left its address is passed over with no question to another record, and the release still opens each given owner's state directory and reads its record, also where it asks nothing of that record; a controller on \
 vfio-pci reports no NVMe serial, so over a record of format 4 release identifies the volume by those facts \
 alone, and over one of format 5 by the record's mark as well";
 
@@ -1385,7 +1385,8 @@ impl<K: Kernel> Binder<K> {
     fn unmarked(&self, lock: &OwnerLock) -> Result<(), BindError> {
         let boot = self.host.shown_instance_and_boot().map(|(_, boot)| boot);
         lock.unmarked_boot(boot.as_deref())
-            .map_err(BindError::Marked)
+            .map_err(BindError::Marked)?;
+        owners_root::unmarked(lock, boot.as_deref())
     }
 
     fn state(&self, bdf: &str) -> DeviceState {

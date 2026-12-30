@@ -1161,6 +1161,7 @@ pub(super) enum Plant {
     /// frame that finds no token behind it is owed none.
     AnswerUnturned,
     MaintenanceUnchecked,
+    CommonKept,
 }
 
 #[cfg(test)]

@@ -40,7 +40,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::super::cell::commands::{Var, told};
-use super::super::cell::exercise::{last_start, opening, ordinals, record_name};
+use super::super::cell::exercise::{DISK, last_start, opening, ordinals, record_name};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ops::Op;
 use super::super::cell::owner::{FORM, Opened};
@@ -50,6 +50,7 @@ use super::super::cell::said;
 use super::super::cell::state;
 use super::instant::Instant as State;
 use super::ops::Counts;
+use super::takeover::{Form, TAKEOVER};
 use crate::storage::checkpoint::LostTries;
 use crate::storage::lenses::{HeldExtent, SlotFact};
 use crate::storage::owner_fixture::TestPlatform;
@@ -139,13 +140,17 @@ impl From<Instant> for String {
 }
 
 /// What a gated command is given of its cycle's crash: the instant, and the stream's rounds and pace. Beside them
-/// it holds whether the start's words arm the record of the owner's endings.
+/// it holds whether the start's words arm the record of the owner's endings, the time ceiling of the product's plan,
+/// in nanoseconds of the turn clock, where the start's words name it ([`super::ceiling`]), and the form of a
+/// takeover's cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Given {
     pub(crate) instant: Option<Instant>,
     pub(crate) rounds: u64,
     pub(crate) pace_ms: u64,
     pub(crate) endings: bool,
+    pub(crate) ceiling_ns: Option<u64>,
+    pub(crate) takeover: Option<Form>,
 }
 
 impl Default for Given {
@@ -155,12 +160,14 @@ impl Default for Given {
             rounds: DEFAULT_ROUNDS,
             pace_ms: DEFAULT_PACE_MS,
             endings: false,
+            ceiling_ns: None,
+            takeover: None,
         }
     }
 }
 
 /// The refusal of a variable of the gated cases: its name, and the values it admits.
-fn admits(short: &str, values: &str) -> String {
+pub(super) fn admits(short: &str, values: &str) -> String {
     format!("{}: it admits {values}", Reader::name(short))
 }
 
@@ -211,8 +218,8 @@ pub(crate) fn pointing<'v>(
 impl Given {
     /// `read` takes the instant, and beside `streaming` the stream's two variables. An unset or empty variable takes
     /// its default: no instant, `DEFAULT_ROUNDS` and `DEFAULT_PACE_MS`. Beside a held instant or none the stream's
-    /// variables are not read, and the stream holds its defaults. `read` reads no word of the endings record and
-    /// returns it off: [`Given::recording`] reads that word.
+    /// variables are not read, and the stream holds its defaults. `read` reads neither the endings record's word nor
+    /// the capture ceiling's, and returns both off: [`Given::recording`] reads the two.
     ///
     /// # Errors
     ///
@@ -260,25 +267,43 @@ impl Given {
         })
     }
 
-    /// `recording` is `self` with the record of the owner's endings as `var` words it: `record` arms it, and an
-    /// unset or empty variable leaves it off. A gated start and a gated owner read the word here, apart from the
-    /// crash's three variables.
+    /// `recording` is `self` with the record of the owner's endings and the tenure's capture ceiling as `var` words
+    /// them: `record` arms the record, and an unset or empty variable leaves it off; the ceiling's word reads as
+    /// [`super::ceiling::named`] states. A gated start and a gated owner read the two words here, apart from the
+    /// crash's variables.
     ///
     /// # Errors
     ///
     /// For a nonempty UTF-8 value other than `record`, `recording` returns an error containing the variable's name and `record`.
+    /// It returns [`super::ceiling::named`]'s errors for the ceiling's word.
     pub(crate) fn recording(self, var: Var<'_>) -> Result<Self, String> {
         let endings = match Reader(var).set(ENDINGS)?.as_deref() {
             None | Some("") => false,
             Some(RECORD) => true,
             Some(_) => return Err(admits(ENDINGS, RECORD)),
         };
-        Ok(Self { endings, ..self })
+        Ok(Self {
+            endings,
+            ceiling_ns: super::ceiling::named(var)?,
+            ..self
+        })
+    }
+
+    /// `taking` is `self` with the form of the takeover that `var` names. A gated start and a gated owner read the
+    /// word here.
+    ///
+    /// # Errors
+    ///
+    /// As [`Form::read`].
+    pub(crate) fn taking(self, var: Var<'_>) -> Result<Self, String> {
+        let takeover = Form::read(var)?;
+        Ok(Self { takeover, ..self })
     }
 
     /// `passed` is what `start` hands its owner's unit: the point's word, or the instant's word and beside
-    /// `streaming` the stream's rounds, which size the tenure, and its pace; and the endings record's word where
-    /// the start's words arm that record.
+    /// `streaming` the stream's rounds, which size the tenure, and its pace; the words of the endings record and of
+    /// the capture ceiling, each where the start's words set it; and the word of a takeover's form where the start
+    /// was given one.
     pub(crate) fn passed(&self) -> Vec<(String, String)> {
         let mut passed = Vec::new();
         match self.instant {
@@ -296,6 +321,13 @@ impl Given {
         }
         if self.endings {
             passed.push((Reader::name(ENDINGS), RECORD.to_owned()));
+        }
+        if self.ceiling_ns.is_some() {
+            let word = super::ceiling::PLAN.to_owned();
+            passed.push((Reader::name(super::ceiling::CEILING), word));
+        }
+        if let Some(form) = self.takeover {
+            passed.push((Reader::name(TAKEOVER), form.word().to_owned()));
         }
         passed
     }
@@ -391,11 +423,13 @@ type Listed = Box<dyn FnMut(&str)>;
 thread_local! {
     /// `LISTED` runs in a reader of the open records between its listing of them and its read of the first, with
     /// the reader's name: `earlier` in [`earlier`], and `interruptions` in the crash commands' list of a cycle's
-    /// interrupted starts. It holds nothing unless a case installed a hook on the reading thread.
+    /// interrupted starts. The armed check of a takeover runs it between its listing of the records of one kind and its
+    /// read of the first, with the kind's name. It holds nothing unless a case installed a hook on the reading thread.
     pub(super) static LISTED: RefCell<Option<Listed>> = const { RefCell::new(None) };
 
-    /// `BETWEEN` runs in [`earlier`] between its two listings of the state directory, with the reader's name,
-    /// `earlier`. It holds nothing unless a case installed a hook on the reading thread.
+    /// `BETWEEN` runs in [`earlier`] between its listings of the records it counts and its listing of the open
+    /// records, with the reader's name, `earlier`. It holds nothing unless a case installed a hook on the reading
+    /// thread.
     pub(super) static BETWEEN: RefCell<Option<Listed>> = const { RefCell::new(None) };
 }
 
@@ -413,6 +447,13 @@ fn hooked(at: &'static std::thread::LocalKey<RefCell<Option<Listed>>>, reader: &
     });
 }
 
+/// The kinds of record that [`earlier`] counts beside the open records: the endings record, the fixture owner's
+/// hold record and the recording disk's records, which it takes from [`DISK`]. [`earlier`] states for each why an
+/// entry of it stands behind the publication of its start's accepted open record.
+fn witnesses() -> impl Iterator<Item = &'static str> {
+    ["endings", "hold"].into_iter().chain(DISK)
+}
+
 /// `earlier` finds the start that `ordinal` stands behind: the latest start below it whose open record reads warm
 /// or cold, with that record. Such a start ran a tenure of the cycle, so the start behind it arms no hold. It reads
 /// the open records the directory lists, so its cost follows the directory's bounded entries and not the ordinal.
@@ -421,30 +462,48 @@ fn hooked(at: &'static std::thread::LocalKey<RefCell<Option<Listed>>>, reader: &
 /// scan of its own records does. Between the listing and its first read it runs the thread's [`LISTED`] hook.
 ///
 /// A start whose open record is gone leaves the lookup nothing to read, and an older start or none would answer
-/// for it. The endings record tells such a start: a gated owner creates it behind its accepted open, at the
-/// first fill or invalidation it ends, and no other command writes one. So the lookup lists the endings records
-/// beside the open records, by their names alone, and refuses an entry of a start below `ordinal` that holds no
-/// open record and that is later than the start it would answer, or where it would answer none. An entry beside
-/// an open record of its start, and one of a start below the start the lookup answers, refuse nothing. A start
-/// that left no open record and no endings record is passed over, whatever other record of its owner stands: a
-/// tenure, took or end record is what an owner leaves that ended ahead of an accepted open.
+/// for it. The records of [`witnesses`] tell such a start: an entry of each is one that its writer leaves only
+/// behind the start's accepted open and behind the publication of the open record. The endings record: a gated
+/// owner creates it at the first fill or invalidation it ends, behind its open record's publication, and no
+/// other command writes one. The recording disk's records, the kinds of [`DISK`]: the disk leaves each for what
+/// an ask began, the closing record of a stream among them, and its worker hands it an ask only where it reads
+/// the start's accepted open record in the directory (`due` of `takeover/worker.rs`). The hold record: the
+/// fixture owner alone writes it, at a state of a fill that it serves, and it serves only behind its
+/// announcement, which publishes the open record (`tended` of `cell/commands.rs`). So the lookup lists these
+/// records beside the open records, by their names alone, and refuses the latest entry of a start below
+/// `ordinal` that holds no open record, where that start is later than the start the lookup would answer, or
+/// where it would answer none. An entry beside an open record of its start, and one of a start below the start
+/// the lookup answers, refuse nothing. A kind that joins [`DISK`] joins the lookup with it, so its writer keeps
+/// that order.
 ///
-/// The lookup lists the endings records first and the open records second, and runs the thread's [`BETWEEN`]
-/// hook between the two listings. A `start` reads the lookup under no lock that holds an owner off, and an owner
-/// publishes its open record ahead of its endings record. Listed in the other order, the open records can miss
-/// the open of a start below `ordinal` whose owner then publishes it and its endings record ahead of the second
-/// listing, and the lookup would refuse a directory that lost no record. In this order an endings entry that the
-/// first listing holds had its open record published ahead of that listing, so the second listing holds that
-/// record wherever no entry was removed meanwhile. The order claims nothing against a removal beside the lookup:
-/// an open record that leaves the directory between the two listings is read as one that was gone ahead of both.
+/// A start that left no open record and none of these is passed over, whatever other record of its owner
+/// stands: a kind whose writer can leave an entry ahead of the start's accepted open, or ahead of that open's
+/// record, is not counted. A tenure, took, successor or gated record is what an owner leaves that was cut ahead
+/// of its open, and a status, an end or a returned record stands behind a refused open as well. An instant
+/// record can stand ahead of the open record: a turn of the gated owner runs the instant's hook ahead of handing
+/// the accepted open to its record's writer. A gated owner writes a ready record behind its accepted open alone,
+/// and the crash cases' fixture lays one ahead of any open, so the lookup passes it. Where the open record and
+/// every counted record of a start are gone, an older start or none answers; no verdict on a predecessor, a
+/// stream or a hold rests on that answer.
+///
+/// The lookup lists the counted records first and the open records second, and runs the thread's [`BETWEEN`]
+/// hook behind the last listing of a counted kind and ahead of the open records' listing. A `start` reads the
+/// lookup under no lock that holds an owner off, and each counted record is published behind the open record of
+/// its start. Listed in the other order, the open records can miss the open of a start below `ordinal` whose
+/// owner then publishes it and a counted record ahead of that record's listing, and the lookup would refuse a
+/// directory that lost no record. In this order a counted entry that its listing holds had its open record
+/// published ahead of that listing, so the open records' listing holds that record wherever no entry was
+/// removed meanwhile. The order claims nothing against a removal beside the lookup: an open record that leaves
+/// the directory between the listings is read as one that was gone ahead of them.
 ///
 /// # Errors
 ///
 /// `earlier` returns the failure of the directory's scan and the refusal of an open record below `ordinal` that
 /// the cell's reader refuses. It returns an error for an open record that the listing named and that is absent at
 /// its read: an older start would then answer for a start whose open the lookup never read. An open record that
-/// stands and reads refused is passed over. It returns an error that names the endings entry that stands with no
-/// open record of its start, as stated above.
+/// stands and reads refused is passed over. It returns an error that names the counted entry that stands with no
+/// open record of its start, as stated above: the latest such start's, and of two kinds at that start the one
+/// that [`witnesses`] gives first.
 pub(crate) fn earlier(
     dir: &Path,
     base: &Base,
@@ -457,21 +516,27 @@ pub(crate) fn earlier(
     let listed_of = |kind: &str| {
         ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
     };
-    // Where both listings fail, the lookup returns the open records' failure: its answer on a directory that
-    // no command changes meanwhile does not follow the order of the two listings.
-    let endings = listed_of("endings");
+    // Where several listings fail, the lookup returns the open records' failure: its answer on a directory that
+    // no command changes meanwhile does not follow the order of the listings.
+    let counted: Vec<_> = witnesses().map(|kind| (kind, listed_of(kind))).collect();
     hooked(&BETWEEN, "earlier");
     let mut opens = listed_of("open")?;
     opens.retain(|before| *before < ordinal);
     opens.sort_unstable();
-    let unopened = endings?
-        .into_iter()
-        .filter(|start| *start < ordinal && opens.binary_search(start).is_err())
-        .max();
+    let mut unopened: Option<(u64, &str)> = None;
+    for (kind, starts) in counted {
+        let lost = |start: &u64| *start < ordinal && opens.binary_search(start).is_err();
+        let latest = starts?.into_iter().filter(lost).max();
+        if let Some(start) = latest
+            && unopened.is_none_or(|(known, _)| known < start)
+        {
+            unopened = Some((start, kind));
+        }
+    }
     let opened_above = |answer: Option<u64>| match unopened {
-        Some(start) if answer.is_none_or(|before| before < start) => Err(format!(
+        Some((start, kind)) if answer.is_none_or(|before| before < start) => Err(format!(
             "{} stands with no open record of its start",
-            record_name("endings", start)
+            record_name(kind, start)
         )),
         _ => Ok(()),
     };
@@ -592,17 +657,41 @@ impl Armed {
             && (self.instant != Instant::Streaming || (self.rounds, self.pace_ms) == stream)
     }
 
+    /// `unopposed` looks at the armed record's name of start `ordinal` and writes nothing. It passes a name with no
+    /// entry, and an entry that reads as the record of `given`.
+    ///
+    /// # Errors
+    ///
+    /// `unopposed` returns [`recorded`]'s error, and an error that names the record: for the record of another
+    /// instant or stream, and for each record where the start was given no instant.
+    pub(super) fn unopposed(
+        dir: &Path,
+        base: &Base,
+        ordinal: u64,
+        given: &Given,
+    ) -> Result<(), String> {
+        let own = Self::of((base, ordinal), given);
+        let name = record_name("armed", ordinal);
+        match recorded::<Self>(dir, "armed", ordinal, base)? {
+            None => Ok(()),
+            standing if standing == own => Ok(()),
+            _ if own.is_none() => Err(format!("{name} stands, and its start is given no instant")),
+            _ => Err(format!("{name} holds another record than this start's")),
+        }
+    }
+
     /// `lodged` publishes the armed record of start `ordinal` that was given `given`, and none for a start that
     /// was given no instant. It is the record's first write: an entry that stands at the record's name stays, and
-    /// counts as written only where it reads as the record this start writes. The owner's command lodges the
-    /// record ahead of its tenure, so an accepted open of a start with an instant stands beside its armed record,
-    /// and the start lodges it again behind its launch.
+    /// counts as written only where it reads as the record this start writes. The owner's entry lodges the record
+    /// under the owner lock and ahead of its tenure record, so an accepted open of a start with an instant stands
+    /// beside its armed record, and an owner that is refused ahead of that step leaves none. The start lodges it again
+    /// behind its launch.
     ///
     /// # Errors
     ///
     /// `lodged` returns an error that names the record: for a stream outside the domain that [`Given::streams`]
-    /// holds, with nothing written; for an entry that reads as another record than this start's; and the kind of
-    /// the publication's failure.
+    /// holds, with nothing written; for an entry that reads as another record than this start's; for an entry that
+    /// stands where the start was given no instant; and the kind of the publication's failure.
     pub(crate) fn lodged(
         dir: &Path,
         base: &Base,
@@ -610,7 +699,7 @@ impl Armed {
         given: &Given,
     ) -> Result<(), String> {
         let Some(record) = Self::of((base, ordinal), given) else {
-            return Ok(());
+            return Self::unopposed(dir, base, ordinal, given);
         };
         let name = record_name("armed", ordinal);
         if let Err(why) = given.streams() {
@@ -618,14 +707,31 @@ impl Armed {
                 "{name} is not written for a stream that no start admits: {why}"
             ));
         }
-        match state::lodged_first(dir, &name, line(&record).as_bytes()) {
-            Ok(()) => Ok(()),
-            Err(error) if state::replaced(&error) => match Self::read(dir, base, ordinal) {
-                Ok(Some(standing)) if standing == record => Ok(()),
-                _ => Err(format!("{name} holds another record than this start's")),
-            },
-            Err(error) => Err(format!("{name}: {:?}", error.kind())),
-        }
+        lodged_once(dir, "armed", (base, ordinal), &record)
+    }
+}
+
+/// `lodged_once` publishes `record` as `cell-<kind>.<ordinal>` where no entry stands at that name. An entry that
+/// stands there stays, and counts as written only where it reads as `record`.
+///
+/// # Errors
+///
+/// `lodged_once` returns an error that names the record: for an entry that reads as another record or as none, and
+/// with the kind of the publication's failure.
+pub(super) fn lodged_once<T: DeserializeOwned + Serialize + PartialEq>(
+    dir: &Path,
+    kind: &str,
+    (base, ordinal): (&Base, u64),
+    record: &T,
+) -> Result<(), String> {
+    let name = record_name(kind, ordinal);
+    match state::lodged_first(dir, &name, line(record).as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(error) if state::replaced(&error) => match recorded::<T>(dir, kind, ordinal, base) {
+            Ok(Some(standing)) if standing == *record => Ok(()),
+            _ => Err(format!("{name} holds another record than this start's")),
+        },
+        Err(error) => Err(format!("{name}: {:?}", error.kind())),
     }
 }
 
@@ -737,13 +843,16 @@ impl Outstanding {
 }
 
 /// The journal's words at the record's turn. `persisted` is the LSN below which every block's write reached its
-/// written terminal; it is not the certified end.
+/// written terminal; it is not the certified end. `head` is the open block's LSN, and `end` the LSN behind the last
+/// record: one above the head where the open block holds a record. A record from before the member `end` states none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Journal {
     pub(crate) certified: u64,
     pub(crate) persisted: u64,
     pub(crate) head: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) end: Option<u64>,
 }
 
 /// The storage's counts of failed and lost lock tries at the record's turn. `pool_gate` is the pool gate's failed
@@ -1338,12 +1447,14 @@ pub(super) fn sampled(
     acked: u64,
 ) -> Option<(Journal, bool)> {
     let read = storage.with_suffix(|log| {
+        let end = end(log);
         let words = Journal {
             certified: log.recorded().certified,
             persisted: log.durable(),
             head: log.head(),
+            end: Some(end),
         };
-        (words, log.pending(), end(log))
+        (words, log.pending(), end)
     });
     let (words, pending, end) = read.ok()?;
     late(ends, acked, end);

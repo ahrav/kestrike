@@ -245,6 +245,8 @@ pub(crate) struct FillControl {
     pub cursor: AtomicUsize,
     /// Every occupied record lies below `top`.
     pub top: AtomicUsize,
+    /// Every record below `free` is occupied.
+    pub free: AtomicUsize,
 }
 
 /// One shard's fixed custody record: the fill record, attempt serial, candidate, incumbent and phase of the publication in custody, or none.
@@ -494,7 +496,8 @@ pub(crate) struct PoolImage {
     pub retired_limit: u64,
     pub apart_limit: u64,
     pub read_limit: u64,
-    pub holder_rights: usize,
+    pub holder_rights: u32,
+    pub kept_bytes: super::kept::KeptBytes,
 }
 
 impl PoolImage {
@@ -534,8 +537,11 @@ impl PoolImage {
             read_limit: volume
                 .maintenance
                 .map_or(u64::MAX, |marks| marks.read_units),
-            holder_rights: config.object_rights()
-                - volume.maintenance.map_or(0, |marks| marks.spare_rights),
+            holder_rights: u32::try_from(
+                config.object_rights() - volume.maintenance.map_or(0, |marks| marks.spare_rights),
+            )
+            .map_err(|_| ControlLayoutOverflow)?,
+            kept_bytes: volume.kept_bytes,
         })
     }
 

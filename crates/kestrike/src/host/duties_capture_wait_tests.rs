@@ -283,6 +283,8 @@ struct Pressed {
     least: u64,
     price: Option<(u64, u64)>,
     behind: Option<(u64, u64)>,
+    /// What the share charges for a journal block: the least on a turn of the pass, and the last behind it.
+    charges: (u64, u64),
     published: u64,
 }
 
@@ -312,6 +314,7 @@ fn pressed_beside_a_stream(stream: bool) -> Pressed {
             least: u64::MAX,
             price: None,
             behind: None,
+            charges: (u64::MAX, 0),
             published: 0,
         };
         let ended = Cell::new(false);
@@ -333,6 +336,7 @@ fn pressed_beside_a_stream(stream: bool) -> Pressed {
                 let price = capture.policy.unit_price();
                 if held {
                     read.least = read.least.min(left);
+                    read.charges.0 = read.charges.0.min(owner.journal_block_charge());
                     match price {
                         Some(_) => read.turns.1 += 1,
                         None => read.turns.0 += 1,
@@ -356,6 +360,7 @@ fn pressed_beside_a_stream(stream: bool) -> Pressed {
                 } else if over && matches!(capture.pass, Pass::Idle) {
                     quiet += 1;
                     read.behind = capture.policy.unit_price();
+                    read.charges.1 = owner.journal_block_charge();
                     ended.set(quiet == QUIET);
                 }
                 tick_fills(storage, now + ROUND_US);
@@ -379,6 +384,7 @@ fn a_pass_that_began_paced_goes_on_pressed_once_the_log_s_blocks_left_are_within
         "control: the same pass beside a log with room is boosted on no turn: {room:?}"
     );
     assert_eq!((room.left_at_press, room.published), (None, 1), "{room:?}");
+    assert_eq!(room.charges, (4_096, 4_096), "{room:?}");
     let pressed = pressed_beside_a_stream(true);
     assert!(
         pressed.left_at_press.is_some_and(|left| left <= 5) && pressed.turns.0 >= 40,
@@ -394,6 +400,12 @@ fn a_pass_that_began_paced_goes_on_pressed_once_the_log_s_blocks_left_are_within
         (pressed.behind, pressed.published),
         (None, 1),
         "{pressed:?}"
+    );
+    assert_eq!(
+        pressed.charges,
+        (1, 4_096),
+        "a journal block is charged the pressed price while the pass stands pressed, and its bytes behind it: \
+         {pressed:?}"
     );
 }
 

@@ -491,7 +491,7 @@ fn a_parked_frame_of_a_started_get_restarts_its_count_alone() {
     };
     let bound = [
         gets(&[0, 1_000]),
-        acks(&[1_500, 2_500, 4_500, 8_500]),
+        acks(&[2_000, 2_500, 4_500, 8_500]),
         cancel(16_500),
     ]
     .concat();
@@ -508,7 +508,7 @@ fn a_parked_frame_of_a_started_get_restarts_its_count_alone() {
         Run {
             sent: [
                 gets(&[0, 1_000]),
-                acks(&[1_500, 2_500, 4_500, 8_500, 16_500]),
+                acks(&[2_000, 2_500, 4_500, 8_500, 16_500]),
                 cancel(24_500)
             ]
             .concat(),
@@ -558,7 +558,7 @@ fn a_start_behind_a_parked_frame_restarts_the_count() {
         Run {
             sent: [
                 gets(&[0, 1_000, 3_000, 7_000]),
-                acks(&[8_000, 9_000, 11_000, 15_000]),
+                acks(&[8_500, 9_000, 11_000, 15_000]),
                 cancel(23_000)
             ]
             .concat(),

@@ -63,6 +63,7 @@ use super::clock::{self, Provider, Source};
 use super::endings;
 use super::ops::{Memory, Wire};
 use super::relay::Relayed;
+use super::replayed::Replayed;
 use super::sizing::{self, INTERVALS, Pattern, Sized, Wide};
 use super::successor::{Stated, Taking};
 use crate::bind::FreshRecords;
@@ -112,7 +113,7 @@ use crate::storage::{
     SpdkAttachError, Storage,
 };
 
-const START_FORM: u64 = 2;
+const START_FORM: u64 = 3;
 pub(crate) const WHY: &str = "the fixture owner is the measured command's executor and the only form the start \
                               commit can build; the gated owner runs the cache's own sequences for the other exercises";
 const PLAYED: [&str; 1] = ["attachment-listing"];
@@ -266,9 +267,11 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
     }
 }
 
-/// The device rig's adapter hands the rig's capped driver to the cache unchanged.
+/// The device rig's adapter hands the rig's capped driver to the cache unchanged. `spare` is the count of queue
+/// slots its driver starts with beside the rig's table depth, for commands that the cache's table does not issue.
 pub(crate) struct Direct {
     limits: ReservationLimits,
+    spare: u16,
 }
 
 pub(crate) enum Attacher {
@@ -293,7 +296,11 @@ pub(crate) type Stored = Storage<TestPlatform>;
 
 impl Direct {
     pub(crate) fn new(limits: ReservationLimits) -> Self {
-        Self { limits }
+        Self::sparing(limits, 0)
+    }
+
+    pub(crate) fn sparing(limits: ReservationLimits, spare: u16) -> Self {
+        Self { limits, spare }
     }
 }
 
@@ -314,7 +321,11 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
     }
 
     fn gated(&mut self, rig: &mut Spdk<'a, 'l>) -> Result<Capped<SpdkDisk<'l>>, Refused> {
-        rig.start_gated()
+        let depth = rig.depth;
+        rig.depth = depth.saturating_add(self.spare);
+        let started = rig.start_gated();
+        rig.depth = depth;
+        started
     }
 
     /// `binds` returns `Ok(())` when the rig attaches through `local`'s owner lock and that lock's mappings name
@@ -759,6 +770,12 @@ struct Scope<'d> {
     restart_played: AtomicBool,
     /// Each successful connect replaces `queue`, so subsequent start records report the latest driver's queue grant.
     queue: Mutex<Value>,
+    /// The time ceiling of the tenure's capture policy, in nanoseconds of the turn clock.
+    ceiling_ns: u64,
+    /// What the first serving turn read of the recovery of a restart that opened warm, and null for every other
+    /// accepted open: the entries that its load installed, those that its conversion omitted, and the suffix records
+    /// that the recovery read whole ([`Replayed`]).
+    recovered: OnceLock<Value>,
 }
 
 impl Scope<'_> {
@@ -829,6 +846,8 @@ impl Scope<'_> {
             "seed": self.pattern.0,
             "keys": self.pattern.1,
             "queue": *queue,
+            "ceiling_ns": self.ceiling_ns,
+            "recovery": self.recovered.get(),
         });
         drop(queue);
         let name = self.start_name();
@@ -1180,6 +1199,8 @@ where
         read: OnceLock::new(),
         restart_played: AtomicBool::new(false),
         queue: Mutex::new(Value::Null),
+        ceiling_ns: gated.ceiling_ns,
+        recovered: OnceLock::new(),
     };
     let taking = gated.successor;
     let (instance, pair) = (gated.local.binding.instance.clone(), gated.pair);
@@ -1441,7 +1462,7 @@ fn pooled(
 /// `fills_held` is the gated owner's one comparison of a tenure's receive-write buffers with its storage's fills,
 /// the bound the volume's attach holds behind it. [`pooled`] hands it the buffers of the arena as placed, less the
 /// retired ones, and the commands' preflight ([`super::commands::carried`]) those of the pool plan that the tenure
-/// places. Where the placed arena holds every buffer of its plan, a width the tenure's check refuses is refused
+/// places, less the ones that a takeover's disk borrows. Where the placed arena holds every buffer of its plan, a width the tenure's check refuses is refused
 /// ahead of the launch with the same figures; where it has retired a buffer, the tenure's check alone refuses a
 /// width that the plan still holds.
 ///
@@ -1897,6 +1918,7 @@ where
     // sequence's own checks'.
     let sized_as_owner = matches!(role, Role::Fresh | Role::Restart);
     let restarting = Cell::new(None::<Reach>);
+    let replayed = Rc::<Replayed>::default();
     let vet =
         |client: &mut Client<_, _>, read: Role, volume: &VolumeRecord, record: &ShardRecord| {
             VETTING.with(|hook| {
@@ -1905,6 +1927,9 @@ where
                 }
             });
             restarting.set(matches!(read, Role::Restart).then_some(record.reach));
+            if matches!(read, Role::Restart) {
+                replayed.begun(&volume.layout);
+            }
             let outdated = match (read, sized_as_owner) {
                 // `vet` requires owner sizing only for `Fresh` and `Restart` reads.
                 (Role::Standby { .. } | Role::Unnamed, _) => None,
@@ -1963,7 +1988,11 @@ where
                 *scope.queue.lock().unwrap_or_else(PoisonError::into_inner) =
                     stated["queue"].clone();
                 let capped = inside.borrow_mut().wrap(capped, pair);
-                Ok((Relayed::tapped(capped, tap), pair, attacher))
+                Ok((
+                    Relayed::tapped(capped, tap, Rc::clone(&replayed)),
+                    pair,
+                    attacher,
+                ))
             }
             Err(refused) => {
                 let stop = match (refused.unproven, refused.stop) {
@@ -2117,7 +2146,6 @@ where
                     run_units: 1,
                     walk_slots: crate::failover::records::UNIT_ENTRIES as u32,
                     defer_blocks: 0,
-                    stated_blocks: 0,
                     spread_unit_ns: 0,
                 },
             )),
@@ -2403,6 +2431,7 @@ where
                     latest.set(Some(status));
                     let _ = state.send(status);
                 }
+                super::takeover::turned();
                 installed.set(owner.recovery_report().warm.installed);
                 let mut serving = serving.borrow_mut();
                 let mut write = write.borrow_mut();
@@ -2416,6 +2445,29 @@ where
                         return Some(Exit::Fault(why.clone()));
                     }
                     let (open, fresh, session) = accepted.get()?;
+                    if scope.recovered.get().is_none() {
+                        let recovery = match (open, restarting.get()) {
+                            (Opened::Warm, Some(_)) => {
+                                let loaded = crate::host::serve::tests::loaded_record(owner);
+                                let loaded = loaded.zip(owner.warm_layout());
+                                let seal = super::super::cell::binding::seal(storage);
+                                let counted = (loaded.zip(seal)).and_then(|(loaded, seal)| {
+                                    replayed.counted((&loaded.0, &loaded.1), seal)
+                                });
+                                let Some(counted) = counted else {
+                                    return Some(Exit::Fault("replayed records".to_owned()));
+                                };
+                                let warm = owner.recovery_report().warm;
+                                let (installed, omitted) = (warm.installed, warm.omitted);
+                                json!({"installed": installed, "omitted": omitted, "replayed": counted})
+                            }
+                            _ => {
+                                replayed.ended();
+                                Value::Null
+                            }
+                        };
+                        let _ = scope.recovered.set(recovery);
+                    }
                     if let Err(why) = serving.turn(&gated, storage, now) {
                         return Some(Exit::Fault(why));
                     }
@@ -2525,6 +2577,7 @@ where
         client,
         refusal: class,
         unreceived: _,
+        counted: _,
     } = incarnated;
     let waited = matches!(
         (&exit, &outcome),
