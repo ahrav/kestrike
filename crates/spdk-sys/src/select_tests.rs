@@ -3798,6 +3798,50 @@ fn the_regeneration_joins_the_flags_of_a_target_line_by_single_spaces_under_an_i
     }
 }
 
+/// A start-up file can leave a name reference on a name the regeneration assigns or unsets, and
+/// an assignment or an `unset` through a reference reaches the name it points at. Under
+/// `declare -n roots=core` the count of the include root's flags landed in `core`, and the
+/// script wrote a second record, named for the core `1`, with the first one's target line, so
+/// the build found two; under `declare -n IFS=SPDK_PKG_CONFIG_PATH` its `unset IFS` dropped the
+/// metadata path its caller asked over, and it asked over the default install. The script
+/// clears each name it assigns or unsets of a reference ahead of its first use: under either
+/// file a run leaves the record and the output of a plain run and asks each of its three
+/// queries over the caller's path. The file of this case declares the reference where `$0`
+/// names the regeneration alone, as the case of the inherited `IFS` does.
+#[test]
+fn the_regeneration_clears_a_name_reference_that_a_start_up_file_left_on_a_name_it_uses() {
+    let tree = Tree::new("regenerate-name-reference");
+    let root = &tree.0;
+    let stub = regeneration_tree(root, &["own"]);
+    let own = root.join("own");
+    let krate = own.join("crates/spdk-sys");
+    let asked = stub.join("asked");
+    std::fs::rename(
+        stub.join("pkg-config"),
+        stub.join("pkg-config-of-the-install"),
+    )
+    .unwrap();
+    let noting = "printf '%s %s\\n' \"$PKG_CONFIG_PATH\" \"$PKG_CONFIG_LIBDIR\" >> \
+                  \"${0%/*}/asked\"\nexec \"$0-of-the-install\" \"$@\"\n";
+    executable(&stub, "pkg-config", noting);
+    let path = ("SPDK_PKG_CONFIG_PATH", OsStr::new("/x/pkgconfig"));
+    let over = "/x/pkgconfig /x/pkgconfig\n".repeat(3);
+    regenerated(&own, &stub, &[path]);
+    let plain = generated(&krate);
+    let (records, outputs) = &plain;
+    assert!(records.len() == 1 && outputs.len() == 1, "{plain:?}");
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), over);
+    let startup = root.join("startup.sh");
+    for declared in ["roots=core", "IFS=SPDK_PKG_CONFIG_PATH"] {
+        std::fs::remove_file(&asked).unwrap();
+        let sets = std::format!("[[ $0 != */regenerate.sh ]] || declare -n {declared}\n");
+        std::fs::write(&startup, sets).unwrap();
+        regenerated(&own, &stub, &[path, ("BASH_ENV", startup.as_os_str())]);
+        assert_eq!(generated(&krate), plain, "{declared}");
+        assert_eq!(std::fs::read_to_string(&asked).unwrap(), over, "{declared}");
+    }
+}
+
 /// The include root's flag stands first among the install's flags and once, as the build, the
 /// install script's `record` and the lane hold it. A `pkg-config` that answers the flags with
 /// the root's flag a second time behind a valid first flag and core ends the regeneration at

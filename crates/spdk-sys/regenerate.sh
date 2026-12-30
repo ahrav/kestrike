@@ -21,30 +21,47 @@
 # The script writes a record without the lineage lines of a controlled build. For a
 # record that held them the check shows their removal, and `native/install.sh record
 # PREFIX` over that install writes them again. Over an install at another include root
-# than the record's, the record's target line and its header digest differ as well.
+# than the record's, the record's target line differs as well, and so does its header
+# digest where the headers' names below the root or their bytes differ, as where the
+# installed headers hold their prefix.
 # `regenerate.sh` requires `flock` from util-linux.
 # Each output's bindings record the generator digest of this script and of the
 # native files listed in native/generator-digest.sh. After a change to any of
 # them, run this script on a host of each install in src/generated/installs.
 set -euo pipefail
-# For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
-# checkout, and Bash prints the directory it takes there.
-unset CDPATH
-# A GLOBIGNORE that the caller's BASH_ENV file set removes each matching name from the globs over the install
-# records and the outputs.
-unset GLOBIGNORE
-# An IFS that the caller's BASH_ENV file set parts the flags of a record's target line by its first byte
-# where the script joins them, and by nothing where it is empty. Unset, Bash joins them by single spaces.
-unset IFS
+# A noninteractive Bash runs the file BASH_ENV names in this script's own shell, ahead of the script's first
+# command. A name reference that the file left on a name this script assigns or unsets turns the assignment or
+# the unset to the name it points at: under `declare -n roots=core` the count of the include root's flags lands
+# in `core`, and the script writes a second record under that name; under `declare -n IFS=SPDK_PKG_CONFIG_PATH`
+# an `unset IFS` drops the metadata path the caller asked over. The script therefore clears each name it
+# assigns or unsets, ahead of its first use: `unset -n` clears a reference itself, and `unset -v` a variable
+# with its value and its attributes, so each starts as a plain variable. The names stand in the positional
+# parameters, which carry no attribute, and the script ends with a line that names a name that does not unset,
+# as a read-only one. TMPDIR is not among them: the script reads the caller's value of it, and a reference or an
+# attribute the file left on it is the caller's to answer for. Four groups of them are cleared for the value the
+# caller's file or environment gave them:
+# - CDPATH. For a relative `cd` operand whose first component is neither `.` nor `..`, it can direct Bash to
+#   another checkout, and Bash prints the directory it takes there.
+# - GLOBIGNORE. It removes each matching name from the globs over the install records and the outputs.
+# - IFS. It parts the flags of a record's target line by its first byte where the script joins them, and by
+#   nothing where it is empty. Unset, Bash joins them by single spaces.
+# - CPATH, C_INCLUDE_PATH, CPLUS_INCLUDE_PATH and OBJC_INCLUDE_PATH can change which headers clang and bindgen
+#   read; CCC_OVERRIDE_OPTIONS and BINDGEN_EXTRA_CLANG_ARGS* can change compiler arguments. bindgen reads
+#   BINDGEN_EXTRA_CLANG_ARGS_<target> for the target that TARGET names, hyphens included, and Bash holds no
+#   variable of a hyphenated name to unset, so the script unsets TARGET.
+set -- CDPATH GLOBIGNORE IFS CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH CCC_OVERRIDE_OPTIONS \
+  "${!BINDGEN_EXTRA_CLANG_ARGS@}" TARGET pc_path asked target answer cflags core includedir roots sanitizer \
+  install target_line work record out pp parse_flags flag reduced_flags skip_include source_args reduced_args \
+  digest generator functions opaque types enums vars vars_re output lock unnamed name
+while [ $# -gt 0 ]; do
+  { unset -n "$1" && unset -v "$1"; } 2>/dev/null \
+    || { echo "regenerate.sh: the name $1 does not unset, so the script cannot hold it as a plain variable" >&2; exit 1; }
+  shift
+done
 shopt -u nocasematch
 # A relative TMPDIR resolves against the caller's working directory.
 [[ ${TMPDIR:-/} == /* ]] || export TMPDIR=$PWD/$TMPDIR
 cd "$(dirname "$0")"
-# Inherited include paths can change which headers clang and bindgen read; CCC_OVERRIDE_OPTIONS and
-# BINDGEN_EXTRA_CLANG_ARGS* can change compiler arguments. bindgen reads BINDGEN_EXTRA_CLANG_ARGS_<target>
-# for the target that TARGET names, hyphens included, and Bash holds no variable of a hyphenated name to
-# unset, so the script unsets TARGET.
-unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH CCC_OVERRIDE_OPTIONS "${!BINDGEN_EXTRA_CLANG_ARGS@}" TARGET
 
 require() {
   [[ $2 == "$3"* ]] || { echo "regenerate.sh: needs $1 $3, found: $2" >&2; exit 1; }
