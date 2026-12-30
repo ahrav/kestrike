@@ -221,14 +221,19 @@ fn live_answers(core: &Core<Chunk>) -> Vec<Vec<(u64, u64, [u8; 32])>> {
         .collect()
 }
 
-/// One poll at `now_us` under a batch of 64 frames, each of which the send takes: the kind, the session and the wire request of each frame. Behind the poll no ring queues two live answers for one session, wire request and key.
+/// One poll at `now_us` under a batch of 64 frames, each of which the send takes: the kind, the session and the wire request of each frame. The poll returns the count of frames its send took. Behind the poll no ring queues two live answers for one session, wire request and key.
 fn polled(core: &mut Core<Chunk>, now_us: u64) -> Vec<(Kind, u64, u64)> {
     let mut sent = Vec::new();
-    core.poll(now_us, 64, |frames| {
+    let taken = core.poll(now_us, 64, |frames| {
         frames
             .map(|out| sent.push((out.header.kind, out.epoch, out.header.request)))
             .count()
     });
+    assert_eq!(
+        taken,
+        sent.len(),
+        "the poll at {now_us} returns the count of frames that its send took"
+    );
     for (peer, answers) in live_answers(core).iter().enumerate() {
         for (at, answer) in answers.iter().enumerate() {
             assert!(
