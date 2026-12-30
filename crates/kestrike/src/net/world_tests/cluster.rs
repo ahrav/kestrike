@@ -1991,6 +1991,16 @@ struct Part<'s, 'm> {
     kept_peak: usize,
     /// What the turn's action collected at this partition.
     collected: Collected,
+    /// The buffers of this partition's collected and refused GETs, each of
+    /// [`BODY_CAP`] bytes, which its later GETs take before one allocates.
+    /// A collected buffer is cleared over the bytes its terminal names and
+    /// over `largest`, so a GET of an uploaded object starts on zeros over
+    /// every byte of that object, as it does on a new buffer: a byte that
+    /// an engine leaves uncopied in a complete read is zero, and is no byte
+    /// of an earlier GET.
+    spare: Vec<Box<[u8]>>,
+    /// [`Shape::largest`] of the run's profile.
+    largest: usize,
 }
 
 /// What the cluster asks of one owner's partition. The trait erases each
@@ -2407,6 +2417,12 @@ impl<'s, 'm> Part<'s, 'm> {
             let bytes = exposed.map_or_else(Vec::new, |exposed| exposed.bytes);
             (fetched(ended, status, handed), bytes)
         };
+        // The buffer goes to a later GET of this partition, cleared as
+        // `spare` states.
+        let named = terminal.bytes().len();
+        let mut buffer = terminal.into_buffer();
+        buffer[..named.max(self.largest)].fill(0);
+        self.spare.push(buffer);
         let logical = u16::try_from(client).expect("a client index");
         self.collected
             .add(Collected::Get(logical, owner.into(), outcome));
@@ -2713,7 +2729,8 @@ impl Cell for Part<'_, '_> {
         probe: bool,
         now: u64,
     ) -> u64 {
-        let buffer = vec![0; BODY_CAP as usize].into_boxed_slice();
+        let buffer =
+            (self.spare.pop()).unwrap_or_else(|| vec![0; BODY_CAP as usize].into_boxed_slice());
         let submit = Submit {
             key: key_bytes(key),
             request: Request::Get,
@@ -2722,8 +2739,13 @@ impl Cell for Part<'_, '_> {
             deadline_us: now + WAIT_US,
             buffer,
         };
-        let Ok(id) = self.clients.borrow_mut().submit(client, submit, now) else {
-            return REFUSED;
+        let id = match self.clients.borrow_mut().submit(client, submit, now) {
+            Ok(id) => id,
+            // A refused submit returns whole, so its buffer stands as it was taken.
+            Err(refused) => {
+                self.spare.push(refused.submit.buffer);
+                return REFUSED;
+            }
         };
         self.accepted_gets += 1;
         self.gets[client].push(Get {
@@ -4039,6 +4061,8 @@ struct Setup {
     incarnation: u32,
     /// [`Shape::attach`] of the run's profile.
     attach: Option<AttachShape>,
+    /// [`Shape::largest`] of the run's profile.
+    largest: u32,
 }
 
 /// Draws the topology inside `shape`'s ranges and every partition's setup
@@ -4064,6 +4088,7 @@ fn drawn_setup(draws: &Draws, shape: &Shape) -> Result<(Topology, Vec<Setup>), D
             hasher,
             incarnation,
             attach: shape.attach,
+            largest: shape.largest(),
         });
     }
     Ok((topology, setups))
@@ -4176,6 +4201,8 @@ fn partitioned(
                 resting: 0,
                 kept_peak: 0,
                 collected: Collected::Absent,
+                spare: Vec::new(),
+                largest: setup.largest as usize,
             };
             cells.push(Box::new(part));
         }
@@ -4216,6 +4243,7 @@ pub(crate) fn run(
                     hasher: crate::index::KeyHasher::with_key_pair(0, 0),
                     incarnation: 0,
                     attach: shape.attach,
+                    largest: shape.largest(),
                 })
                 .collect();
             (topology, setups, Some(refusal))
