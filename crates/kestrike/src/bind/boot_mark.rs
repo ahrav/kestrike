@@ -85,8 +85,10 @@
 //!   is the removal's file still, and the rename takes what stands at the name then. The look at the
 //!   process's name reads it. Where the entry it pinned is the removal's file and that file has no link left,
 //!   no entry at the process's name is the removal's file: the removal unlinks nothing there and renames
-//!   nothing back, looks at the name once more, counts a name that links nothing as removed behind the
-//!   directory's sync, and refuses where an entry stands there, which stays.
+//!   nothing back, and looks at the name once more. It counts as removed, behind the directory's sync, a
+//!   name that links nothing and one at which it finds its file once more with no link left, as while that
+//!   file's unlink is under way, and it refuses in the process's name where another file stands there,
+//!   which stays.
 //!
 //! Each of the three acts in the locked state directory, through the lock's held descriptor of it. The cell's
 //! commands write the same record by the directory's path, and a removal does not rest on every writer of the
@@ -178,18 +180,21 @@ pub enum BootMarkRefusal {
     /// The mark's name links an entry at a lay, which stands as it stood.
     Taken,
     /// The mark's name links another file than the one a removal names or a lay laid; what stands there
-    /// stays.
+    /// stays. Inside [`Self::Aside`] the name is the removing process's own, and what stands there stays.
     Displaced,
     /// The file a lay laid has no link left at the lay's look behind the directory's sync: the entry that
     /// the look pinned at the mark's name is that file, and its entry was unlinked behind the pin.
     Unlinked,
     /// The named step on the mark's entry or on its directory failed.
     Step(&'static str, io::Error),
-    /// The entry at the name given, a listed name of the form a removal sets the mark aside to, is refused
-    /// by the refusal beside the name, the one that judging the entry at that name gave. The name stands
-    /// in its listed spelling and shows nothing of who put the entry there. It holds `Unread`, `Current`,
-    /// `Malformed`, `Unbooted` or `Step`, and no other refusal; a `Step` can stand ahead of the entry's
-    /// bytes and then says nothing of the boot the entry holds.
+    /// The entry at the name given, a name of the form a removal sets the mark aside to, is refused by the
+    /// refusal beside the name. An admission gives it for a listed name, in its listed spelling, which
+    /// shows nothing of who put the entry there, with the refusal that judging the entry at that name gave:
+    /// `Unread`, `Current`, `Malformed`, `Unbooted` or `Step`; a `Step` can stand ahead of the entry's
+    /// bytes and then says nothing of the boot the entry holds. A removal gives it with `Displaced` and the
+    /// name of its own process, the one it renamed the mark's entry to, where its look at that name finds
+    /// its file with no link left and another file stands there at the look behind it, which stays. It
+    /// holds no other refusal.
     Aside(OsString, Box<BootMarkRefusal>),
 }
 
@@ -201,7 +206,7 @@ impl fmt::Display for BootMarkRefusal {
 
 impl BootMarkRefusal {
     /// Writes the refusal as one of the entry named `entry`: the mark's name, or for [`Self::Aside`] the
-    /// listed name the entry stands at.
+    /// name it holds, which the entry stands at.
     fn told(&self, entry: &dyn fmt::Display, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let reboot = "reboot the host before the next start";
         match self {
@@ -361,8 +366,10 @@ fn judged<'b>(
 /// unlinked: it goes back to the mark's name, as behind every other look that fails there. Where the look
 /// at the process's name finds that the removal's
 /// file has no link left, the removal unlinks nothing and renames nothing back: it looks at that name once
-/// more, counts a name that links nothing as removed behind the directory's sync, and refuses as
-/// [`BootMarkRefusal::Displaced`] where an entry stands there, which stays.
+/// more. A name that links nothing counts as removed behind the directory's sync, and so does one at which
+/// that look finds the removal's file once more with no link left, as it does while the file's unlink is
+/// under way. Where another file stands there, it stays, and the removal refuses as
+/// [`BootMarkRefusal::Aside`] around [`BootMarkRefusal::Displaced`], in the process's name.
 fn removed(
     directory: &HeldDirectory,
     file: &File,
@@ -391,13 +398,21 @@ fn removed(
             Ok(held) => refused(MarkedBoot::of(&held, boot)),
             Err(error) => Some(BootMarkRefusal::Step("read", error)),
         }),
-        // The removal's file has no link left, so no entry at the process's name is that file: the name is
-        // not unlinked, and what stands there is no entry this removal's rename brought, so nothing goes
-        // back. A name that links nothing by then counts as removed behind the directory's sync.
+        // The removal's file has no link left: the name is not unlinked and nothing goes back, and the
+        // removal looks at the name once more.
         Ok(Some(PlacedLink::Unlinked)) => {
             return match links(directory, &aside, file).map_err(at("look"))? {
-                None => synced(),
-                Some(_) => Err(BootMarkRefusal::Displaced),
+                // A name that links nothing counts as removed behind the directory's sync. So does one that
+                // resolves to the removal's file once more with no link left, as a name does while its
+                // unlink is under way: the name is going, and no entry of the file stays.
+                None | Some(PlacedLink::Unlinked) => synced(),
+                // Another file stands at the name and stays, and the refusal is told in that name, where an
+                // admission judges the entry. `Linked` is refused with it, and nothing is unlinked: the
+                // kernel links no file again whose link count fell to 0, so it gives no such answer here.
+                Some(PlacedLink::Another | PlacedLink::Linked) => Err(BootMarkRefusal::Aside(
+                    aside,
+                    Box::new(BootMarkRefusal::Displaced),
+                )),
             };
         }
         Ok(_) => Some(BootMarkRefusal::Displaced),
@@ -439,8 +454,9 @@ impl OwnerLock {
     /// mark's [`MarkedBoot`]; and [`BootMarkRefusal::Step`] for an entry that is no regular file, does not
     /// read or is not held by the directory's mount. For a stale mark, the refusals of its removal:
     /// [`BootMarkRefusal::Displaced`] where the name
-    /// links another file than the one read, which stays, and where the file read has no link left at the
-    /// removal's look at the process's name and an entry stands at that name, which stays; `Current` or
+    /// links another file than the one read, which stays; [`BootMarkRefusal::Aside`] with this process's
+    /// name and `Displaced` where the file read has no link left at the
+    /// removal's look at the process's name and another file stands at that name, which stays; `Current` or
     /// `Malformed` where the file, read a
     /// second time at the process's name, is stale no longer, with the entry back at the mark's name; and
     /// `Step` for a step that failed, behind which the stale mark stands at its name, stands at the
@@ -564,9 +580,10 @@ impl OwnerLock {
     ///
     /// # Errors
     ///
-    /// [`BootMarkRefusal::Displaced`] where the name links another file, which stays, and where the laid
-    /// file has no link left at the removal's look at the process's name and an entry stands at that name,
-    /// which stays;
+    /// [`BootMarkRefusal::Displaced`] where the name links another file, which stays;
+    /// [`BootMarkRefusal::Aside`] with this process's name and `Displaced` where the laid
+    /// file has no link left at the removal's look at the process's name and another file stands at that
+    /// name, which stays;
     /// [`BootMarkRefusal::Step`] for a step that failed, behind which the mark stands at its name, stands
     /// at the process's name or is gone. A look of the removal is such a step: it fails, by an error of
     /// invalid data that names the entry, for an entry that the directory's mount does not hold, as a file

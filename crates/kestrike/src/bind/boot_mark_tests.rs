@@ -2027,9 +2027,9 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 /// - The removal's file loses its link behind the pin of the look at the process's name. The look finds the
 ///   removal's file with no link left, and the removal makes no unlink and no return and looks at that name
 ///   once more. Where the name links nothing, it ends behind a directory sync with `ok`. Where another
-///   writer's mark of the running boot stands there, it refuses as `Displaced`, that mark stands at the
-///   process's name by its inode and its bytes, and the boot's next admission is refused by it in that
-///   name. Each row holds that the action behind the pin ran.
+///   writer's mark of the running boot stands there, it refuses as `Displaced` in the process's name, by
+///   its printed words, that mark stands at the process's name by its inode and its bytes, and the boot's
+///   next admission is refused by it in that name. Each row holds that the action behind the pin ran.
 /// - A look finds the entry on another mount, by the comparison's scripted answer of two mount IDs. The
 ///   rows bind no file: the case of a removal under a mount holds the kernel's part. At the mark's name the
 ///   removal ends at that look, with the look's words in the mark's name, and the mark stands at its name.
@@ -2042,7 +2042,9 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 /// failed sync, a removal that goes on behind a failed first look, and a dropped error of the sync behind a
 /// return each fail it. So does a removal that unlinks the process's name behind a look that found its
 /// file with no link left: it reaches an `Unlink` step in the first of those two rows, and in the second it
-/// answers `ok` with the other writer's mark gone. A removal whose look at either name reads no mount fails
+/// answers `ok` with the other writer's mark gone. A removal that answers `Displaced` bare in the second of
+/// them fails it too: its line names the mark's name, and the entry that stays stands at the process's. A
+/// removal whose look at either name reads no mount fails
 /// the rows of the scripted answer, in a run that mounts nothing: it leaves that answer unspent, and it
 /// unlinks its file or answers `Displaced`. So does one that unlinks an entry behind a look that found it
 /// on another mount, one that leaves it at the process's name, and one whose second look answers by a
@@ -2172,18 +2174,21 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
             let left = PINNED.take().is_some();
             let row = format!("lift: {lift}; replaced: {replaced}");
             let looked = [RecordStep::Probe, RecordStep::Rename, RecordStep::Probe];
-            let (told_as, behind, stands) = match &other {
-                None => ("ok", &REMOVAL[4..], vec![]),
+            let (said_as, behind, stands) = match &other {
+                None => ("ok".to_owned(), &REMOVAL[4..], vec![]),
                 Some(other) => {
                     let mark = Some(BOOT.as_bytes().to_vec());
                     (
-                        "Displaced",
+                        format!(
+                            "{set_aside}: its name links another file than the one this process laid or \
+                             read, which stays as it stands"
+                        ),
                         &[][..],
                         vec![(set_aside.clone(), other.inode, mark)],
                     )
                 }
             };
-            assert_eq!((told(answer).as_str(), left), (told_as, false), "{row}");
+            assert_eq!((said(answer), left), (said_as, false), "{row}");
             let reached = steps(&reached);
             assert_eq!(
                 reached,
