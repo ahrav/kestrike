@@ -6469,30 +6469,27 @@ fn a_working_directory_the_process_searches_and_cannot_read_runs_a_relative_name
             .current_dir(&closed)
             .output()
             .expect("the binary starts");
+        (run, names)
+    };
+    let runs = [("near", "a.img"), ("rooted", device)];
+    let runs = runs.map(|(name, device)| (name, device, ran(name, device)));
+    mode(0o700);
+    fs::remove_file(device).expect("the device's file is removed");
+    fs::remove_dir(&closed).expect("the directory is removed");
+    for (name, device, (run, [job, output, published])) in runs {
+        assert_eq!(run.status.code(), Some(0), "{name}: {}", stderr(&run));
         let [word, ..] = handed(&dir, name);
-        let vector = invoked(&fio, &word, &names[1], &names[0]);
         let receipt = receipt_text(
             &read(&golden("job.fio")),
-            &vector,
+            &invoked(&fio, &word, &output, &job),
             [device, &word],
             named_output(&word).as_bytes(),
             (stat.dev(), stat.ino(), SPAN),
         );
-        (run, fs::read(&names[2]), receipt.into_bytes())
-    };
-    let runs = (ran("near", "a.img"), ran("rooted", device));
-    mode(0o700);
-    fs::remove_file(device).expect("the device's file is removed");
-    fs::remove_dir(&closed).expect("the directory is removed");
-    for (row, (run, published, receipt)) in [
-        ("a relative --device", runs.0),
-        ("every name absolute", runs.1),
-    ] {
-        assert_eq!(run.status.code(), Some(0), "{row}: {}", stderr(&run));
         assert_eq!(
-            published.ok(),
-            Some(receipt),
-            "{row}: the receipt is published"
+            fs::read(published).ok(),
+            Some(receipt.into_bytes()),
+            "{name}: the receipt is published"
         );
     }
     if readable {
