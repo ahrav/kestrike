@@ -2086,6 +2086,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
          or four {}, by its own commands alone. An owner whose neighbours rest keeps its count until it starts again.",
         pairs[0].1, pairs[1].1
     ));
+    page.states(
+        "With its count out and fewer than three, such an owner keeps the newest command open until it holds four pages \
+         or 25 us have passed since it opened, and then sends it, so one slow write does not hold the owner's later \
+         pages back.",
+    );
     let caps = &local.owner;
     page.states(&format!(
         "It holds {} gets and {} puts, {} request slots, gives each of two clients {} slots of its own, {} of \

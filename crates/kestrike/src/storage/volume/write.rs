@@ -43,6 +43,8 @@ pub(super) const HOLD_WRITES: u32 = 2;
 /// JOIN-WAIT: With `hold_full` enabled and write room available, a run remains eligible for a hold for this many microseconds on the owner's clock, measured from its opening turn.
 pub(super) const HOLD_WAIT_US: u64 = 25;
 
+const HOLD_PAGES: u32 = 4;
+
 pub(crate) const ENDED_SETS: usize = 256;
 
 const UNTAGGED: u16 = u16::MAX;
@@ -1365,7 +1367,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         !self.storage.hold_full && self.pages_out.is_none()
     }
 
-    /// The newest run stays open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, and the row's threshold holds. With `hold_full`, the device must have at least one outstanding write, `adjoining` must be true, and either [`write_room`](Self::write_room) returns zero or the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`, the owner turn's time when the newest run opened (JOIN-WAIT). With `pages_out` set, more than `pages_out` run records must be in use.
+    /// The newest run stays open if its state is `RunState::Open`, it holds fewer bytes than its JOIN-CLASS bound, and the row's threshold holds. With `hold_full`, the device must have at least one outstanding write, `adjoining` must be true, and either [`write_room`](Self::write_room) returns zero or the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`, the owner turn's time when the newest run opened (JOIN-WAIT). With `pages_out` set, more than `pages_out` run records must be in use, or more than `pages_part` while the run holds fewer than [`HOLD_PAGES`] pages and the owner turn's time is less than [`HOLD_WAIT_US`] past `run_opened_us`.
     fn held_run(&self) -> Option<u32> {
         let &index = self.open_runs.back()?;
         let run = &self.runs[index as usize];
@@ -1373,8 +1375,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             (self.turn_us, self.run_opened_us),
             (Some(now), Some(opened)) if now.saturating_sub(opened) < HOLD_WAIT_US
         );
+        let used = (self.runs.len() - self.idle_runs.len()) as u32;
         let stands = match self.pages_out {
-            Some(out) => self.runs.len() - self.idle_runs.len() > out as usize,
+            Some(most) => {
+                let gathers = waits && run.len < HOLD_PAGES * IO_UNIT as u32;
+                used > most || used > self.pages_part && gathers
+            }
             None => self.adjoining && self.at_device() >= 1 && (waits || self.write_room() == 0),
         };
         let join = self.class_join(run.small);

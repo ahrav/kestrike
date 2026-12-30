@@ -1407,6 +1407,9 @@ fragment and go in the turn that takes it, where the table has room for two.
 The count of three is that of an owner alone on its drive: each
 of two owners keeps 2 out and each of three or four 1, by its own commands alone.
 An owner whose neighbours rest keeps its count until it starts again.
+With its count out and fewer than three, such an owner keeps the newest command
+open until it holds four pages or 25 us have passed since it opened, and then
+sends it, so one slow write does not hold the owner's later pages back.
 
 The gets of this kind are counted by bytes. A get reads once its record's
 bytes fit under the 7,300,000 bytes of records that the owner's reads hold out

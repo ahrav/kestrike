@@ -132,6 +132,7 @@ pub(super) struct Plan {
     one_copy: bool,
     small_join: Option<u32>,
     pages_out: Option<u32>,
+    pages_part: u32,
     lends_large: bool,
     order: super::write::ReadOrder,
     following: Option<super::following::Following>,
@@ -443,6 +444,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) pair_paid: bool,
     pub(super) small_join: Option<u32>,
     pub(super) pages_out: Option<u32>,
+    pub(super) pages_part: u32,
     pub(super) lends_large: bool,
     pub(super) order: super::write::ReadOrder,
     /// Write commands charged against the write share, the unclaimed metadata slots and the lent read slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
@@ -667,6 +669,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 one_copy,
                 small_join,
                 pages_out,
+                pages_part,
                 lends_large,
                 order,
                 following,
@@ -807,6 +810,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             touches: None,
             small_join,
             pages_out,
+            pages_part,
             lends_large,
             order,
             write_held: 0,
@@ -1097,10 +1101,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let unit_copy = run_units * UNIT_LEN;
         let row = AttachShape::facts(facts.kind);
         let lends_large = row.lends_large;
-        let pages_out = row.pages_out.map(|most| match composed.pages_out {
-            0 => most,
-            asked => asked.min(most),
-        });
+        let pages_out = row.pages_out;
+        let pages_part = match (pages_out, composed.pages_out) {
+            (Some(most), 0) => most,
+            (Some(most), asked) => asked.min(most),
+            (None, _) => 0,
+        };
         let listed = write_join == 0 || lends_large || pages_out.is_some();
         let lending = (
             composed.fill_records,
@@ -1224,6 +1230,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             one_copy: AttachShape::facts(facts.kind).one_copy,
             small_join: AttachShape::facts(facts.kind).small_join,
             pages_out,
+            pages_part,
             lends_large,
             order: super::write::ReadOrder::of(facts),
             following: super::following::Following::on(facts, read.limit()),
