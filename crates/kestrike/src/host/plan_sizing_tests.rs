@@ -5059,6 +5059,21 @@ fn the_sizing_page_states_the_plan_s_figures() {
          past the {} of the reach.",
         grouped(2 * half - half / 2)
     ));
+    let shares = AttachShape::shares(DeviceKind::Hdd, 48).expect("a queue of 64 entries");
+    page.states(&format!(
+        "A queue pair of 64 entries holds 48 commands: {} for reads, {} for the writes of fills, and {} for the \
+         journal's longest command and one checkpoint unit.",
+        shares.reads,
+        shares.writes,
+        48 - shares.reads - shares.writes
+    ));
+    let cut = |entries: u32| AttachShape::shares(DeviceKind::Hdd, entries - entries / 4).is_some();
+    assert_eq!((38..=40).map(cut).collect::<Vec<_>>(), [false, true, true]);
+    page.states("A queue pair of 38 entries or fewer cuts no read.");
+    page.states(
+        "in one pair of a trial on an `st1` volume of 12,800 GiB, at nine tenths of its rate, 90 of 100 gets of four \
+         sizes ended within 22.8 ms, where raw reads in 4 parts ended within 9.6 ms.",
+    );
     page.states(
         "A second one, asked 15, 20 or 30 s behind the first under the same load or 120,000 fills a second, ended \
          planned in 6.4 s at the most.",
