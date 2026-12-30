@@ -227,7 +227,7 @@ fn loaded(
             lsn,
         };
         plant_suffix(store, &WIDE_LAYOUT, 0, &[sealed_bodies(block, &bodies)]);
-        let (start, certified, end) = (0, 1, 1);
+        let (start, certified, end) = (0, 1, 2);
         ancestry.push(Suffix {
             session,
             start,
@@ -550,4 +550,34 @@ fn a_removal_behind_a_move_takes_the_move_out_and_leaves_both_of_its_units_free(
             },
         );
     }
+}
+
+#[test]
+fn a_member_whose_later_move_was_lost_is_at_the_unit_of_the_move_that_landed_and_its_row_s_unit_stays_taken()
+ {
+    let (store, buffers) = (media(MEDIA), arena_maintaining(2, maintenance_len()));
+    let storage = sharing();
+    let mut dev = attached(&storage, &buffers, &store);
+    let second = open_page(&storage, 1);
+    publish(&storage, &mut dev, (1, MEMBER), Some(second));
+    publish(&storage, &mut dev, (2, PLAIN), None);
+    end_page(&storage, second, 0);
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    let (cut, walked) = walk(&storage, counter);
+    let named = written(&mut dev, &cut);
+    let session = dev.volume.authority.session().get();
+    let member = walked.iter().find(|entry| entry.key == wide_key(1));
+    let first = TailPlace::new(701).unwrap();
+    let landed = (6, move_body(member.unwrap(), 700, first.unit()));
+    let journal = (vec![landed], &[][..]);
+    loaded((&store, named, session), journal, |storage, volume, _| {
+        assert_eq!(volume.recovery_report().warm.installed, 2);
+        assert_eq!(volume.recovery_report().warm.suffix_tails, 1, "premise");
+        let read = || [first, second].map(|unit| counted(storage, unit));
+        assert_eq!(read(), [(1, false), (0, true)], "ahead of the Publish");
+        live(storage, volume);
+        serve(storage);
+        assert_eq!(read(), [(1, false), (0, false)], "behind it");
+        assert_eq!(hit(storage, 1), Some((TAIL, Some(first))));
+    });
 }
