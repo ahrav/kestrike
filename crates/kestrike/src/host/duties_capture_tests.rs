@@ -3976,6 +3976,121 @@ fn a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles() {
     });
 }
 
+/// The duties ask by time whether a publication is due ahead of the log: of a hundred turns a microsecond apart the
+/// first reads the log, and then every twentieth does, which is the one that ends the rest.
+#[test]
+fn turns_a_microsecond_apart_read_the_log_for_a_publication_ahead_in_every_twentieth() {
+    use super::step_tests::idle;
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(5_000_000));
+        duties.margin_only = false;
+        let storage = stage.storage;
+        let (asked, mut read) = (Cell::new(false), Vec::new());
+        let (served, _) = crate::host::serve::tests::inline(|| {
+            stage.serve_until(
+                |_, _, stop| {
+                    if asked.get() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    let settled = published(&duties) > 0 && idle(&duties) && log_open(storage);
+                    if exit.is_some() || !settled || asked.replace(true) {
+                        return exit;
+                    }
+                    ahead_turns();
+                    for at in 1..=100 {
+                        assert_eq!(duties.turn(owner, now + at), None, "turn {at}");
+                        let (kept, ran, _) = ahead_turns();
+                        read.extend((kept + ran > 0).then_some(at));
+                    }
+                    None
+                },
+            )
+        });
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(read, [1, 21, 41, 61, 81]);
+    });
+}
+
+/// The projection of a pass prices a turn by the time between two turns, which is a microsecond here, and the turns
+/// that rest from reading the log count in it: a price from the turns that read alone is 20.
+#[test]
+fn a_turn_of_a_microsecond_is_priced_at_one_where_nineteen_of_twenty_turns_read_no_log() {
+    use super::step_tests::{Churn, idle};
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(5_000_000));
+        duties.margin_only = false;
+        duties.periods.view_us = 500;
+        let storage = stage.storage;
+        let (mut churn, mut prices, mut last) = (Churn::new(), Vec::new(), 0);
+        let (served, _) = crate::host::serve::tests::inline(|| {
+            stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    let settled = published(&duties) > 0 && idle(&duties) && log_open(storage);
+                    let from = if settled { last + 1 } else { now };
+                    last = now;
+                    for at in from..=now {
+                        if let Some(exit) = duties.turn(owner, at) {
+                            return Some(exit);
+                        }
+                    }
+                    if settled {
+                        churn.step(owner, storage, now);
+                        let price = duties.capture.as_ref().unwrap().turn_us;
+                        prices.extend((price > 0).then_some(price));
+                    }
+                    (prices.len() == 100).then_some(Exit::Stopped)
+                },
+            )
+        });
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(prices, [1; 100]);
+    });
+}
+
+/// A roll that waits for its tenure's age holds back the pass that an owed publication asks for while the tenure's own
+/// checkpoint stands within the log's reach. It does so a microsecond behind a reading of the log too, where a turn
+/// that rests would start the pass, as the last turn shows with no roll due.
+#[test]
+fn a_roll_that_waits_holds_an_owed_pass_a_microsecond_behind_a_reading_of_the_log() {
+    use super::step_tests::idle;
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(5_000_000))
+            .rolling(super::roll_tests::deadline(), u64::MAX);
+        duties.margin_only = false;
+        let storage = stage.storage;
+        let mut idles = Vec::new();
+        let (served, _) = crate::host::serve::tests::inline(|| {
+            stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    let settled = published(&duties) > 0 && idle(&duties) && log_open(storage);
+                    if exit.is_some() || !settled || !idles.is_empty() {
+                        return exit.or((!idles.is_empty()).then_some(Exit::Stopped));
+                    }
+                    ahead_turns();
+                    assert_eq!(duties.turn(owner, now + 20), None);
+                    let (kept, ran, _) = ahead_turns();
+                    assert_eq!(kept + ran, 1, "the turn reads the log");
+                    duties.capture.as_mut().unwrap().publish_due = true;
+                    for (at, due) in [(21, true), (22, false)] {
+                        duties.roll_due = due;
+                        assert_eq!(duties.turn(owner, now + at), None);
+                        idles.push(idle(&duties));
+                    }
+                    None
+                },
+            )
+        });
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(idles, [true, false]);
+    });
+}
+
 /// A cold open under a time ceiling that is already due as the open settles, and shorter than one view period,
 /// sets the first publication due all the same: the pass that starts on that turn serves it, where the ceiling
 /// alone would start a pass that serves none, and the owner's entry reads the publication owed on each turn until

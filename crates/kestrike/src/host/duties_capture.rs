@@ -190,6 +190,8 @@ pub(super) struct Capture {
     /// publication due ahead of the log, and `lets` holds the same run's count.
     asked: Option<Asked>,
     due_ahead: bool,
+    /// The time from which [`Duties::publish_ahead`] reads the log again.
+    ahead_at: u64,
     pub(super) slow: bool,
     pub(super) paced_lets: u64,
     pub(super) apart: bool,
@@ -197,7 +199,7 @@ pub(super) struct Capture {
     pass_ns: u64,
     pub(super) took_us: u64,
     turns: u64,
-    turn_us: u64,
+    pub(super) turn_us: u64,
     capacity_from: Option<Option<u64>>,
     ended: u64,
     /// The suffix LSN that the running pass sealed at its start, the members that its walk has copied, and how it ends
@@ -682,6 +684,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             lets: 0,
             asked: None,
             due_ahead: false,
+            ahead_at: 0,
             slow,
             paced_lets: 0,
             apart: false,
@@ -1084,6 +1087,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if self.counts().publish_due && !rolls {
             return Ok(false);
         }
+        let capture = self.counts();
+        if !rolls && now < capture.ahead_at {
+            capture.turns += 1;
+            return Ok(false);
+        }
         let storage = owner.storage();
         let read = storage.with_suffix_counted(|log| Ahead::read(log));
         let log = match read {
@@ -1102,6 +1110,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let record = (self.read.is_some(), cut);
         let margin = self.bounds.margin;
         let capture = self.counts();
+        capture.ahead_at = now.saturating_add(AHEAD_REST_US);
         let capacity = log.room.map(|(left, _)| head.saturating_add(left));
         let seen = capture.capacity_from.replace(capacity).unwrap_or(capacity);
         if capacity > seen {
@@ -2246,6 +2255,9 @@ impl Ahead {
         }
     }
 }
+
+/// The least time between two readings of the log by [`Duties::publish_ahead`]. The projection that a reading feeds leads the log by the blocks of one whole pass and the margin, and a log takes a few blocks in this time.
+const AHEAD_REST_US: u64 = 20;
 
 /// The windows over which a tenure samples the growth of its log's head. Each window holds blocks and a span in
 /// microseconds; `paced` and `spanned` hold a window's start as a time and a head.
