@@ -1831,7 +1831,10 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
             #[cfg(test)]
             shell.peered(driver.peers().next());
             between(until_us);
-            shell.lock.idle(until_us);
+            // A turn that asks for the next one at once has no wait to measure.
+            if until_us > polling.turned_us {
+                shell.lock.idle(until_us);
+            }
         }
     }));
     if let Err(payload) = served {
@@ -2052,6 +2055,8 @@ pub(crate) struct Polling {
     work: Vec<Work>,
     reports: Vec<Report>,
     idle_sleep_us: u64,
+    /// The last turn's own time.
+    turned_us: u64,
 }
 
 impl Polling {
@@ -2092,6 +2097,7 @@ impl Polling {
             work: Vec::with_capacity(2 * entries),
             reports: Vec::with_capacity(3 * entries),
             idle_sleep_us,
+            turned_us: 0,
         })
     }
 
@@ -2115,6 +2121,7 @@ impl Polling {
         rekey: &mut dyn FnMut(&mut Driver<'m, D>, Rekey) -> Decided,
     ) -> Option<u64> {
         let (now_us, closed) = shell.lock.drain(&mut self.work);
+        self.turned_us = now_us;
         if closed {
             #[cfg(test)]
             if planted(Plant::StopNotStarted) {
