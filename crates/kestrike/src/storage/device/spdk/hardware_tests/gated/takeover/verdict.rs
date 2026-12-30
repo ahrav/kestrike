@@ -21,10 +21,12 @@
 //! refused withholds nothing. The arm is the word that the check was given, and no rule holds it to the starts of the
 //! cycle.
 //!
-//! A record is evidence for the start at whose name it stands only where it is of the session that this start's accepted
-//! open states, states the digest of this start's own record and states the four named extents. A record that is none, or
-//! that left its name behind the listing, is refused by name: it proves no extent equal, and it hides no other record's
-//! finding.
+//! A record is evidence for the start at whose name it stands only where it is of the session that this start's
+//! accepted open states, states the digest of this start's own record and states the four named extents. A record that
+//! is none, or that left its name behind the listing, is refused by name: it proves no extent equal. It hides no
+//! unequal extent that another record of the kinds `overwrite` and `readback` proves. In the arm `event` that holds
+//! behind the three prerequisites alone ([`Taken::placed`]): ahead of them the verdict is withheld whatever a record
+//! proves.
 
 use serde::Serialize;
 use serde_json::{Value, json};

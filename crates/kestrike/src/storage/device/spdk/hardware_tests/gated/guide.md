@@ -524,7 +524,8 @@ that reads clean, so nothing was taken over. For `foreign` and `refused` it exit
 host.
 
 On this cell the restart binds behind the host's reboot, so no write of the former is on its way at the own
-preempt. A cycle of `self` shows the fence's commands in their order, and no end of a command by that preempt. Where
+preempt. That reboot between the two starts is a condition that the cell supplies: the check does not read it. A
+cycle of `self` shows the fence's commands in their order, and no end of a command by that preempt. Where
 its `overwrite` and `readback` records hold every extent equal, it also shows that no pending byte stood in the four
 named extents at those reads, the later of them no sooner behind the overwrite's time than the readback's asked wait,
 `asked_wait_us`.
@@ -567,7 +568,9 @@ The standing rules judge the keys. Behind them, in the arm `event`:
 - a readback record of any start whose `waited_us` is below its `asked_wait_us` gives no pass: exit 1 with no `RESULT`,
   where no extent of a record differs.
 - a readback record of any start gives no pass in the same way where no overwrite record of that start and tenure stands
-  under the `ask` that its `overwrite_ask` names: behind a further `overwrite`, a further `readback` mends the cycle.
+  under the `ask` that its `overwrite_ask` names. Behind a further `overwrite`, a further `readback` mends the cycle
+  only while that start serves: a readback of an ended start whose overwrite record was replaced withholds every later
+  check of the cycle.
 - an overwrite record with an unequal extent fails a verdict that holds as `check:overwrite`, and a readback
   record with one as `check:readback`, also beside another record of the two kinds that is no evidence. The records of
   every start up to the judged one count, so a later start
