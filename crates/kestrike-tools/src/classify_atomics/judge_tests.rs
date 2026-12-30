@@ -29,25 +29,39 @@ static JUDGE: LazyLock<Census> = LazyLock::new(|| {
 });
 static READ: LazyLock<Mutex<Sources>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// The texts of the committed census's witnesses by their test and job, each read once.
-static TEXTS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
-
-/// `witness` over the committed catalog, inventory and registry.
-fn committed_witness(test: &Value, job: Option<&Value>) -> Result<Witness, End> {
-    let key = format!("{test:?} {job:?}");
-    if let Some(text) = TEXTS.lock().unwrap().get(&key) {
-        return Ok(Witness::Text(text.clone()));
-    }
+/// The texts of the committed census's witnesses by their test and job, which one judgment of
+/// that census asks one reader for.
+static TEXTS: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
     let catalog = committed("verification/obligations.json");
     let inventory = committed("scripts/test-inventory.json");
-    let inventory = declared(&top(), &catalog, &inventory)?;
-    let read = cited(&top(), &catalog, &inventory, |cited| {
-        witness(cited, &catalog, test, job)
-    })??;
-    if let Witness::Text(text) = &read {
-        TEXTS.lock().unwrap().insert(key, text.clone());
+    let inventory = declared(&top(), &catalog, &inventory).unwrap();
+    let texts = cited(&top(), &catalog, &inventory, |cited| {
+        let mut texts = HashMap::new();
+        let mut source = |test: &Value, job: Option<&Value>| {
+            let read = witness(cited, &catalog, test, job)?;
+            if let Witness::Text(text) = &read {
+                texts.insert(format!("{test:?} {job:?}"), text.clone());
+            }
+            Ok(read)
+        };
+        let judged = JUDGE.judge(&mut Store::new(&top()), &CENSUS, &mut source);
+        assert!(judged.unwrap().refusals.is_empty());
+        texts
+    });
+    texts.unwrap()
+});
+
+/// `witness` for the witnesses of the committed census, over the committed catalog, inventory and
+/// registry. Any other test of a job that the check reads is an end.
+fn committed_witness(test: &Value, job: Option<&Value>) -> Result<Witness, End> {
+    if let Some(text) = TEXTS.get(&format!("{test:?} {job:?}")) {
+        return Ok(Witness::Text(text.clone()));
     }
-    Ok(read)
+    let mut unread = |test: &Text, _: &Text, _: Option<&Text>| {
+        Err(format!("{test} is no witness of the committed census"))
+    };
+    let catalog = parsed(r#"{"records": []}"#);
+    witness(&mut unread, &catalog, test, job)
 }
 
 fn raw(path: &str) -> String {
