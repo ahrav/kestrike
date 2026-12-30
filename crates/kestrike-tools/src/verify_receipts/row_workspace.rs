@@ -267,11 +267,12 @@ fn settled(copy: &Scratch<'_>, name: &str, held: Held) -> Result<Ended, Fault> {
 /// so a link or a second name that an earlier child left there would empty a file outside the
 /// copy. The temporary
 /// directory is the copy's own, so what a child leaves there goes with the copy, and the
-/// lane's evidence lies beside it and not below it.
+/// lane's evidence lies beside it and not below it. Behind a child that ended, the copy's own
+/// names are held to its directories, by [`Scratch::stands`], ahead of every later step.
 ///
 /// # Errors
 ///
-/// The temporary directory cannot be made, an entry stands at the name of a stream's file, or the child cannot start. Where the child was not
+/// The temporary directory cannot be made, an entry stands at the name of a stream's file, or the child cannot start; and the refusal of [`Scratch::stands`]. Where the child was not
 /// seen to stop, as [`held`] reads the supervisor's outcome and the state of the child's
 /// leader behind it, the copy is kept, through [`Scratch::kept`], and the refusal names it.
 fn child(
@@ -300,7 +301,9 @@ fn child(
         &mut |child| started = Some(child.id()),
     );
     let leader = started.map(process::leader);
-    settled(copy, name, held(outcome, INTERRUPT.recorded(), leader))
+    let ended = settled(copy, name, held(outcome, INTERRUPT.recorded(), leader))?;
+    copy.stands()?;
+    Ok(ended)
 }
 
 /// One test of a selection as the reproducer takes it.

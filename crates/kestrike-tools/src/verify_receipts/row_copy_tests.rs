@@ -162,6 +162,13 @@ fn a_copy_with_an_entry_of_another_device_is_refused_with_nothing_removed() {
     closed("closed-behind");
     let reason = refused(&copy);
     assert!(reason.contains("File name too long"), "{reason}");
+    // The copy's own directory may be entered and not listed: Git's removal names the worktree in
+    // it and goes there without a listing.
+    let mode = |mode| fs::set_permissions(&copy.path, fs::Permissions::from_mode(mode));
+    mode(0o300).expect("the copy's directory is closed to a listing");
+    let reason = refused(&copy);
+    assert!(reason.contains("Permission denied"), "{reason}");
+    mode(0o700).expect("its mode is set back");
     fs::remove_dir_all(unread).expect("the entry that cannot be read is taken away");
     removal(&top, &environ, &copy, &tree).expect("the copy is removed");
     assert_eq!((copy.path.exists(), stands(&top, &copy).1), (false, 1));

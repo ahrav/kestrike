@@ -1518,7 +1518,7 @@ pub(super) fn removals<'a>(
     let whole = Rc::new(Cell::new(false));
     let stays = Rc::clone(&whole);
     let first = move || {
-        let since = match strayed(made, &[]) {
+        let since = match strayed(&[made]) {
             Ok(None) => return remove(environ, tree),
             Ok(Some(Stray::Crossed(entry))) => format!(
                 "{} stands on another file system, whose files the removal would take; once that \

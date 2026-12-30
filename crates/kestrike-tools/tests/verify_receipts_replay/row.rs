@@ -706,7 +706,9 @@ exec "$git" "$@"
 /// under `link-output` a link to the checkout's lane script at the standard output of the
 /// lane's first build, under `second-output` a second name of that script at the standard error
 /// of the first rerun, under `link-run` a link to the evidence at that rerun's directory, and
-/// under `link-build` a link to the caller's home directory at the build directory.
+/// under `link-build` a link to the caller's home directory at the build directory. Under
+/// `link-tree` the second such listing of a run, the one in the mutant's own copy, moves the
+/// worktree it runs in out of the copy and leaves a link to it at its name.
 /// A build is asked over the workspace's packages, with `--workspace` and no `-p`, and fails
 /// otherwise. It names two test executables of the target's kind and name, each by the
 /// identity of its package as the metadata states it: first that of a sibling package
@@ -824,6 +826,10 @@ case "$1" in
         ln "${PWD%/tmp/verify-receipts-row-*/tree}/checkout/scripts/rust-lane.sh" ../reproduce-0.stderr || exit 9 ;;
       link-run:*" --no-deps "*)
         ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/work/e" ../reproduce-0 || exit 9 ;;
+      link-tree:*" --no-deps "*)
+        base="${PWD%/tmp/verify-receipts-row-*/tree}"
+        mkdir "$base/listed" 2> /dev/null \
+          || { mv "$PWD" "$base/moved" && ln -s "$base/moved" "$PWD"; } || exit 9 ;;
       link-build:*" --no-deps "*)
         rmdir ../target 2> /dev/null
         ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/home" ../target || exit 9 ;;
@@ -1977,12 +1983,19 @@ fn row_over(case: &Case, laid: &Laid) -> Ran {
         "{}: the run changed the checkout, its index, the evidence or the home directory",
         case.name
     );
-    // The lane of `move-copy` moved the copy's worktree out of the copy and left a link at its
-    // name. The run leaves both as they stand, with the files of the moved worktree, and the case
-    // clears the copy as the run's refusal says.
-    if case.standin == "move-copy" {
+    // Under `move-copy` and `link-tree` a child moved the copy's worktree out of the copy and
+    // left a link at its name. The run leaves both as they stand, with the files of the moved
+    // worktree, and the case clears the copy as the run's refusal says.
+    if ["move-copy", "link-tree"].contains(&case.standin) {
         let target = scratch.join("moved").join(TARGET);
-        assert!(target.is_file(), "{}: the run took {target:?}", case.name);
+        let held = fs::read_to_string(&target).ok();
+        let committed = text(member(&recorded("checkout"), TARGET));
+        assert_eq!(
+            held,
+            Some(committed),
+            "{}: the run took {target:?}",
+            case.name
+        );
         let copy = fs::read_dir(&tmp).expect("the temporary directory lists");
         let copy = copy.last().expect("the copy stays").expect("it reads");
         let tree = copy.path().join("tree");
@@ -2076,8 +2089,8 @@ const OUTCOMES: [&str; 4] = ["credited", "mismatch", "tool-failure", "incomplete
 /// and leaves the case's receipt: the row, the run's mode, the judge's words, the digests of
 /// the row's statement file and mutant target at the commit, the verifier's name with a
 /// digest, the report's outcome and detail, the head as the judged commit, the report's word
-/// for the lane run, and a digest of the lane's saved receipt, which an incomplete run can
-/// lack. A report's
+/// for the lane run, and a digest of the lane's saved receipt, which is `null` for a lane that a
+/// signal stopped ahead of its receipt step and for no other run. A report's
 /// detail holds one line and no word that opens with `/`. A report of a tool failure or of
 /// an incomplete run ends its detail at the code, as `<subject>: <job> <code>`, and says the
 /// case's text in that detail with what the run says beside it.
@@ -2118,6 +2131,11 @@ fn difference(case: &Case, run: &Ran) -> Option<String> {
         let tool = member(key, "tool");
         let run_of = member(&receipt, "run");
         let identity = text(member(run_of, "lane_receipt_sha256"));
+        let stopped = [" stopped the lane's run", " ended the lane's step "];
+        let identified = match stopped.iter().any(|stopped| case.said.contains(stopped)) {
+            true => identity == "null",
+            false => identity.len() == 64,
+        };
         let mode = if case.mutated { "mutant" } else { "live" };
         holds &= named("outcome") == case.leaves
             && case.leaves == outcome
@@ -2131,7 +2149,7 @@ fn difference(case: &Case, run: &Ran) -> Option<String> {
             && text(member(tool, "sha256")).len() == 64
             && text(member(run_of, "commit")) == run.head
             && text(member(run_of, "evidence")) == evidence
-            && (identity.len() == 64 || case.exit == 3 && identity == "null")
+            && identified
             && text(member(&report, "receipt")).ends_with("/out/r.json");
     }
     (!holds).then(|| format!("{} ({}): {run:?}", case.name, case.shows))
@@ -2908,6 +2926,9 @@ const SCRATCH: &[Case] = &[
     Case { name: "a child of the copy that leaves a link at the name of a rerun's directory",
         shows: "the receipt is the one write: the reproducer's files written into the evidence through a link: the command makes the directory that it names to the reproducer itself and takes no entry that stands there; exit 2 ahead of the rerun",
         standin: "link-run", said: "/reproduce-0'", ..UNJUDGED },
+    Case { name: "a child of the copy that moves the worktree and leaves a link at its name",
+        shows: "the receipt is the one write: the mutant's text written outside the copy: a comparison with the judged commit passes through the link to any worktree that stands at the commit, so the command holds the worktree's name, behind each child, to the directory that it made; exit 2 ahead of the mutant's line, with the moved file as the commit has it, and no receipt",
+        standin: "link-tree", said: "/tree is not the directory that the run made there", ..UNJUDGED },
     Case { name: "a child of the copy that leaves a link at the name of the build directory",
         shows: "the receipt is the one write: a build written into the caller's home directory through a link: the command holds the build directory beside the copy, as it holds the home directory there, to a directory of the caller's alone; exit 2 ahead of the next build",
         standin: "link-build", said: "the entry target of the scratch copy is no directory of the caller's alone", ..UNJUDGED },

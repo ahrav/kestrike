@@ -132,7 +132,7 @@ pub(crate) use cancel::tests::serial as unsignalled;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use devices::tests::unread;
 #[cfg(target_os = "linux")]
-pub(crate) use devices::{Made, Stray, strayed};
+pub(crate) use devices::{Made, Stray, moved, strayed};
 #[cfg(target_os = "linux")]
 pub(crate) use worktree::{filesystem as held_on_procfs, scratch_refusal, statx};
 

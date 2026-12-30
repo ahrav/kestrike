@@ -93,7 +93,7 @@ use crate::red_green::tree::{
 };
 use crate::temp_dir::make_temp_dir;
 use crate::text::Text;
-use crate::tools::pre_push_checks::{Made, Stray, scratch_refusal, strayed};
+use crate::tools::pre_push_checks::{Made, Stray, moved, scratch_refusal, strayed};
 
 /// `git` is the standard output of `git -C <top> <words>` in `environ` as text, less the white
 /// space at its end, and a refusal that names the words where Git exits other than 0. Git is
@@ -453,9 +453,10 @@ impl<'a> Scratch<'a> {
         let scratch = make_temp_dir("verify-receipts-row-", &root).map_err(|e| unmade(&e))?;
         let tree = scratch.join("tree");
         let made = fs::create_dir(&tree)
-            .and_then(|()| Ok((Made::at(scratch.clone())?, Made::at(tree)?)))
+            .and_then(|()| Ok((Made::at(scratch.clone())?, Made::at(tree.clone())?)))
             .map_err(|error| {
-                let _ = fs::remove_dir_all(&scratch);
+                let _ = fs::remove_dir(&tree);
+                let _ = fs::remove_dir(&scratch);
                 unmade(&error)
             });
         let (scratch, worktree) = made?;
@@ -549,6 +550,24 @@ impl<'a> Scratch<'a> {
             true => Ok(path),
             false => Err(refusal(format!(
                 "the entry {name} of the scratch copy is no directory of the caller's alone: a child of the copy left it there, and no later child takes it"
+            ))),
+        }
+    }
+
+    /// `stands` holds the scratch directory's name and the worktree's, behind a child's run in
+    /// the copy, to the two directories that the copy's making made. A child can move either and
+    /// leave a link at its name to another worktree of the commit: every comparison of the copy
+    /// passes through that link, and a later write by the name goes outside the copy.
+    ///
+    /// # Errors
+    ///
+    /// Another entry stands at one of the two names, or its status cannot be read.
+    pub(super) fn stands(&self) -> Result<(), Fault> {
+        match moved(&[&self.scratch, &self.worktree])? {
+            None => Ok(()),
+            Some(path) => Err(refusal(format!(
+                "{} is not the directory that the run made there: a child of the copy moved it, and no later step goes by that name",
+                path.display()
             ))),
         }
     }
@@ -684,7 +703,7 @@ pub(super) fn removal(
     scratch: &Made,
     worktree: &Made,
 ) -> Result<(), Fault> {
-    let stray = strayed(scratch, &[worktree])?.map(|stray| match stray {
+    let stray = strayed(&[scratch, worktree])?.map(|stray| match stray {
         Stray::Crossed(entry) => (
             entry,
             "stands on another file system than the scratch copy, whose removal would take that file system's files",

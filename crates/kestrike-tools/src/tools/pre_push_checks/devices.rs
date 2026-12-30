@@ -9,18 +9,20 @@
 //! an entry.
 //!
 //! Its callers are the worktrees of the pre-push checks and the scratch copy of the receipt
-//! verifier's command `row`. Each asks behind the end of the children that it started in the
-//! tree: their leaders are reaped and their groups stopped, and a tree in which a child was not
-//! seen to stop is kept with no question asked.
+//! verifier's command `row`. Each asks once the leaders of the children that it started in the
+//! tree have ended, and keeps a tree in which it did not see that, with no question asked. The
+//! row judge has also stopped the group of each. The pre-push checks stop a group on a signal
+//! alone, and else probe their Cargo rows' groups behind the removal.
 //!
-//! Limits: the answer rests on that end. A process that still runs, as one that left its group,
+//! Limits: a process that still runs then, one that left its group or one of a check's own group,
 //! can mount a file system or move a name between the question and the removals, which is not
 //! seen. A bind mount of the tree's own file system has the tree's device and passes. A stacking
 //! file system can give a file another device than the directory that holds it, and names an
 //! entry of every tree on it. A directory that was moved with nothing left at its name is gone
-//! by that name: it is no fault, and stays where it was moved.
+//! by that name: it is no fault, and stays where it was moved. The directory that Git keeps for
+//! a worktree in the repository's own, which its removal takes as well, is not read.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Error, ErrorKind};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -33,16 +35,20 @@ pub(crate) struct Made {
     pub(crate) path: PathBuf,
     pub(crate) device: u64,
     inode: u64,
+    /// The directory itself, open: its inode number names no later entry while it is held.
+    _held: File,
 }
 
 impl Made {
-    /// `at` reads the directory that the caller has just made at `path`, with no link followed.
+    /// `at` opens the directory that the caller has just made at `path`.
     pub(crate) fn at(path: PathBuf) -> io::Result<Self> {
-        let made = fs::symlink_metadata(&path)?;
+        let held = File::open(&path)?;
+        let made = held.metadata()?;
         Ok(Self {
             path,
             device: made.dev(),
             inode: made.ino(),
+            _held: held,
         })
     }
 }
@@ -55,22 +61,33 @@ pub(crate) enum Stray {
     Moved(PathBuf),
 }
 
-/// `strayed` asks the question for `directory` and for `below`, the directories in it that its
-/// removal names to Git: the first entry of another device at or below `directory`, by
-/// [`crossed`], and else the first of them at whose name another entry stands than the one made
-/// there. A name at which nothing stands is passed over.
+/// `strayed` asks the question for `made`, the directory that a removal takes and behind it each
+/// one in it that the removal names to Git: the first entry of another device at or below the
+/// first, by [`crossed`], and else the first of them that [`moved`] names.
 ///
 /// # Errors
 ///
-/// The refusals of [`crossed`], and a directory's status that cannot be read.
-pub(crate) fn strayed(directory: &Made, below: &[&Made]) -> Result<Option<Stray>, PathError> {
-    if let Some(entry) = crossed(&directory.path, directory.device)? {
+/// The refusals of [`crossed`] and of [`moved`].
+pub(crate) fn strayed(made: &[&Made]) -> Result<Option<Stray>, PathError> {
+    if let Some(directory) = made.first()
+        && let Some(entry) = crossed(&directory.path, directory.device)?
+    {
         return Ok(Some(Stray::Crossed(entry)));
     }
-    for made in [directory].iter().chain(below) {
+    Ok(moved(made)?.map(|path| Stray::Moved(path.to_owned())))
+}
+
+/// `moved` is the path of the first of `made` at which another entry stands than the directory
+/// that was made there, a link to it among them. A name at which nothing stands is passed over.
+///
+/// # Errors
+///
+/// The status of an entry cannot be read.
+pub(crate) fn moved<'a>(made: &[&'a Made]) -> Result<Option<&'a Path>, PathError> {
+    for made in made {
         match fs::symlink_metadata(&made.path) {
             Ok(found) if (found.dev(), found.ino()) == (made.device, made.inode) => {}
-            Ok(_) => return Ok(Some(Stray::Moved(made.path.clone()))),
+            Ok(_) => return Ok(Some(&made.path)),
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(PathError::new(&made.path, error)),
         }
@@ -81,13 +98,16 @@ pub(crate) fn strayed(directory: &Made, below: &[&Made]) -> Result<Option<Stray>
 /// `crossed` is the first entry at or below `directory` that stands on another device than
 /// `device`, and `None` where none does. The entries of a directory are read ahead of a step
 /// into any of them, no link is followed, and no directory of another device is listed. An
-/// entry that is gone, or that this process may not read or list, is passed over: a removal by
+/// entry that is gone, or one below `directory` that this process may not read or list, is
+/// passed over: a removal by
 /// this process lists a directory ahead of what it removes in it, so it reaches nothing below
-/// such an entry either.
+/// such an entry either. `directory` itself is no such entry, since a removal can name one
+/// below it.
 ///
 /// # Errors
 ///
-/// The status of an entry cannot be read or a directory cannot be listed for another reason.
+/// `directory` may not be listed, or the status of an entry cannot be read or a directory cannot
+/// be listed for another reason.
 fn crossed(directory: &Path, device: u64) -> Result<Option<PathBuf>, PathError> {
     let unreached = |error: &Error| {
         matches!(
@@ -119,7 +139,8 @@ fn crossed(directory: &Path, device: u64) -> Result<Option<PathBuf>, PathError> 
                 .collect()
         });
         entries = match listed {
-            Err(error) if unreached(&error) => Vec::new(),
+            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(error) if next != directory && unreached(&error) => Vec::new(),
             listed => listed.map_err(|error| PathError::new(&next, error))?,
         };
     }
