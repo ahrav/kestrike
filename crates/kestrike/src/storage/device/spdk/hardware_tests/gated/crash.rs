@@ -389,7 +389,7 @@ impl<C: Call> Call for Relay<'_, C> {
         let mut written = false;
         if let Some((limit, now, limit_s)) = self.ends {
             let end = window(&mut || now(), limit_s).unwrap_or(0);
-            *limit.lock().unwrap() = Some(end);
+            *limit.lock().unwrap_or_else(PoisonError::into_inner) = Some(end);
         }
         let reply = call.called(request, &mut || {
             written = true;
@@ -419,7 +419,7 @@ impl<C: Call> Call for Relay<'_, C> {
             }
         }
         if let Some((limit, ..)) = self.ends {
-            *limit.lock().unwrap() = None;
+            *limit.lock().unwrap_or_else(PoisonError::into_inner) = None;
         }
         reply
     }
@@ -440,19 +440,28 @@ fn unanswered(error: &str) -> bool {
 
 /// `InTurn` is one output that the fill and its watcher share: each writes a whole line under the lock and holds it
 /// for that line alone.
+/// A write that finds the lock poisoned by a panic returns an I/O error ([`InTurn::turn`]).
 struct InTurn<'o, W>(&'o Mutex<W>);
+
+impl<W> InTurn<'_, W> {
+    /// `turn` returns an I/O error on mutex poisoning because a panic may have interrupted an output line.
+    fn turn(&self) -> std::io::Result<std::sync::MutexGuard<'_, W>> {
+        let torn = |_| std::io::Error::other("a panic left the fill's output inside a line");
+        self.0.lock().map_err(torn)
+    }
+}
 
 impl<W: Write> Write for InTurn<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().write(bytes)
+        self.turn()?.write(bytes)
     }
 
     fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        self.0.lock().unwrap().write_all(bytes)
+        self.turn()?.write_all(bytes)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.0.lock().unwrap().flush()
+        self.turn()?.flush()
     }
 }
 
@@ -1259,7 +1268,7 @@ fn relaying<C: Call>(
         };
         if let (0, Ok(()), Some(watcher)) = (standing, &behind, &watcher) {
             let end = {
-                let mut limit = limit.lock().unwrap();
+                let mut limit = limit.lock().unwrap_or_else(PoisonError::into_inner);
                 *limit.insert(window(&mut || now(), base.limit_s).unwrap_or(0))
             };
             while !watcher.is_finished() && inside(now(), end) {

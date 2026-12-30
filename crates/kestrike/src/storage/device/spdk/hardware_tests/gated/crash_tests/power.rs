@@ -441,8 +441,15 @@ struct Ended {
     looked: Arc<AtomicBool>,
     /// Raised as the thread that looked ends: the fill's watcher has then decided.
     left: Arc<AtomicBool>,
-    /// The words of a look that fails.
-    failure: Option<&'static str>,
+    look: Looks,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Looks {
+    #[default]
+    Reads,
+    Fails(&'static str),
+    Panics,
 }
 
 impl<P: FnOnce()> Call for Planting<'_, P> {
@@ -461,14 +468,15 @@ impl<P: FnOnce()> Call for Planting<'_, P> {
             gone,
             looked,
             left,
-            failure,
+            look,
         } = self.ended.clone()?;
         Some(Box::new(move || {
             looked.store(true, Ordering::Release);
             raised_at_the_thread_s_end(&left);
-            match failure {
-                Some(why) => Err(why.to_owned()),
-                None => Ok(gone.load(Ordering::Acquire)),
+            match look {
+                Looks::Reads => Ok(gone.load(Ordering::Acquire)),
+                Looks::Fails(why) => Err(why.to_owned()),
+                Looks::Panics => panic!("the look of a case panics"),
             }
         }))
     }
@@ -484,19 +492,34 @@ fn planted(
     (now, ended): (Option<Shared<'_>>, Option<Ended>),
     plant: impl FnOnce((&Path, &Base), &AtomicBool) + Send,
 ) -> (i32, String) {
+    let seen = AtomicBool::new(false);
+    let mut out = Lined::of(name, &seen);
+    let exit = planted_to(
+        ((state, name), acks),
+        (now, ended),
+        (&mut out, &seen),
+        plant,
+    );
+    (exit, String::from_utf8(out.text).unwrap())
+}
+
+fn planted_to(
+    ((state, name), acks): ((State, &str), bool),
+    (now, ended): (Option<Shared<'_>>, Option<Ended>),
+    (out, seen): (&mut (impl Write + Send), &AtomicBool),
+    plant: impl FnOnce((&Path, &Base), &AtomicBool) + Send,
+) -> i32 {
     let cycle = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let exercise = &cycle.exercise;
-    let (_, filled, parks) = held(&cycle, &mut rig, (state, false), |kill, _| {
-        let seen = AtomicBool::new(false);
-        let mut out = Lined::of(name, &seen);
+    let (_, exit, parks) = held(&cycle, &mut rig, (state, false), |kill, _| {
         let at = (exercise.base.state.as_path(), &exercise.base);
         let sent = Cell::new(0);
         let connect = |_: &Exercise, _: &Acts, opening: &Opening| {
             let session = opening.session.ok_or("the open record names no session")?;
             Ok(Planting {
-                plant: Some(|| plant(at, &seen)),
+                plant: Some(|| plant(at, seen)),
                 acks: acks.then_some(Counting(&sent, session)),
                 ended,
             })
@@ -505,17 +528,17 @@ fn planted(
         let var = words(&exercise.base.state, &word);
         let fill = (exercise, own_euid());
         let exit = match now {
-            None => commands::filled_on(&var, fill, connect, &mut out),
+            None => commands::filled_on(&var, fill, connect, out),
             Some(now) => {
-                let relayed = held_fill_at(&var, fill, connect, &mut out, now);
+                let relayed = held_fill_at(&var, fill, connect, out, now);
                 relayed.map_err(drop).expect("the relay's fill")
             }
         };
         kill.store(true, Ordering::Release);
-        (exit, String::from_utf8(out.text).unwrap())
+        exit
     });
     assert_eq!(parks, 0, "the owner took no act and held nothing");
-    filled
+    exit
 }
 
 thread_local! {
@@ -758,7 +781,7 @@ fn a_fill_prints_no_line_behind_a_look_at_its_owner_s_end_that_failed_and_exits_
             ] {
                 let words = format!("the fill's look at its owner's end: {failure}");
                 let ended = Ended {
-                    failure: Some(failure),
+                    look: Looks::Fails(failure),
                     ..Ended::default()
                 };
                 let looked = Arc::clone(&ended.looked);
@@ -793,6 +816,118 @@ fn a_fill_prints_no_line_behind_a_look_at_its_owner_s_end_that_failed_and_exits_
                     (Err(words), String::new(), true),
                     "{failure}: the watcher's turn"
                 );
+            }
+        },
+    );
+}
+
+/// If the watcher's look panics, the fill observes the panic at `watcher.join()` and exits with status 1.
+#[test]
+fn a_fill_whose_watcher_panics_in_its_look_exits_1_behind_its_join_with_the_watcher_s_words_and_no_instant_line()
+ {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::crash_tests::power::a_fill_whose_watcher_panics_in_its_look_exits_1_behind_its_join_with_the_watcher_s_words_and_no_instant_line",
+        Duration::from_secs(120),
+        || {
+            let at = FILLS[0];
+            for acks in [false, true] {
+                let ended = Ended {
+                    look: Looks::Panics,
+                    ..Ended::default()
+                };
+                let looked = Arc::clone(&ended.looked);
+                let fill = || {
+                    planted((at, acks), (None, Some(ended)), |(dir, base), _| {
+                        let trip = trip_of((dir, base), (1, at.0));
+                        state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+                        let begun = Reading::now();
+                        while !looked.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    })
+                };
+                let (filled, told) = heard(fill);
+                let (exit, out) = filled.unwrap_or_else(|| {
+                    panic!(
+                        "acknowledged {acks}: the fill ended in a panic of its own thread: {told}"
+                    )
+                });
+                assert!(
+                    looked.load(Ordering::Acquire),
+                    "acknowledged {acks}: the watcher looked at the connection's end"
+                );
+                assert_eq!(exit, 1, "acknowledged {acks}: {out}: {told}");
+                match acks {
+                    false => assert_eq!(out, "", "acknowledged {acks}: nothing written"),
+                    true => assert_filled(&out, ACTS as u64),
+                }
+                let line = "cell: the fill's watcher ended in a panic";
+                let lines = told.lines().filter(|told| *told == line);
+                assert_eq!(lines.count(), 1, "acknowledged {acks}: {told}");
+            }
+        },
+    );
+}
+
+struct Tearing<'e> {
+    text: Vec<u8>,
+    entered: &'e AtomicBool,
+}
+
+impl Write for Tearing<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if !self.entered.swap(true, Ordering::AcqRel) {
+            panic!("the output of a case panics");
+        }
+        self.text.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_fill_whose_output_panics_inside_its_watcher_s_line_exits_1_behind_its_join_with_nothing_written_and_its_own_line_s_failure_told()
+ {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::crash_tests::power::a_fill_whose_output_panics_inside_its_watcher_s_line_exits_1_behind_its_join_with_nothing_written_and_its_own_line_s_failure_told",
+        Duration::from_secs(120),
+        || {
+            let at = FILLS[0];
+            let entered = AtomicBool::new(false);
+            let mut out = Tearing {
+                text: Vec::new(),
+                entered: &entered,
+            };
+            let fill = || {
+                let plant = |(dir, base): (&Path, &Base), entered: &AtomicBool| {
+                    let trip = trip_of((dir, base), (1, at.0));
+                    state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+                    let begun = Reading::now();
+                    while !entered.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                };
+                planted_to((at, true), (None, None), (&mut out, &entered), plant)
+            };
+            let (exit, told) = heard(fill);
+            let exit = exit
+                .unwrap_or_else(|| panic!("the fill ended in a panic of its own thread: {told}"));
+            assert!(
+                entered.load(Ordering::Acquire),
+                "the watcher entered its write of the line"
+            );
+            assert_eq!(exit, 1, "{told}");
+            let written = String::from_utf8(out.text).unwrap();
+            assert_eq!(written, "", "nothing written behind the panic");
+            for line in [
+                "cell: standard output: Other; the fill's acts stand in the ledger",
+                "cell: the fill's watcher ended in a panic",
+            ] {
+                let lines = told.lines().filter(|told| *told == line);
+                assert_eq!(lines.count(), 1, "{line}: {told}");
             }
         },
     );
