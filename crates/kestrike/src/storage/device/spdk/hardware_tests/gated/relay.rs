@@ -11,7 +11,8 @@ use crate::storage::{
     ReservationLimits, SingleReach, SubmitRefusal,
 };
 
-/// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns, and at each `geometry` and `drained` call.
+/// `Sampled` updates its loss cell after each `&mut self` call to the inner driver returns, behind a pick that unwinds
+/// under an armed ring, and at each `geometry` and `drained` call.
 pub(crate) struct Sampled<D> {
     disk: D,
     lost: Rc<Cell<bool>>,
@@ -150,7 +151,14 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
             return;
         };
         picked.clear();
-        (self.disk).pick_completions(&mut CompletionSink::new(&mut picked, sink.remaining()));
+        // An unwind of the inner pick waits until the ring has looked at what that pick pushed and the caller's sink
+        // holds it: the inner driver counts each completion it pushed as reported.
+        let unwound = {
+            let mut inner = CompletionSink::new(&mut picked, sink.remaining());
+            let disk = &mut self.disk;
+            let pick = std::panic::AssertUnwindSafe(|| disk.pick_completions(&mut inner));
+            std::panic::catch_unwind(pick).err()
+        };
         let at_ns = now_ns();
         self.sample();
         ring.looked(at_ns, &picked, self.lost.get());
@@ -159,6 +167,9 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
             let _ = sink.push(completion);
         }
         self.ring = Some((ring, picked));
+        if let Some(payload) = unwound {
+            std::panic::resume_unwind(payload);
+        }
     }
 
     fn drained(&self) -> bool {
