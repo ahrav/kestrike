@@ -1680,7 +1680,7 @@ impl loads::Peer for Peer<'_> {
         let begin = begins(now.saturating_add(LEAD_NS));
         let until = span_ns.map(|span| from.unwrap_or(begin).saturating_add(span));
         #[cfg(test)]
-        loads::turns::idle_until(begin);
+        loads::turns::idle_until(begin.saturating_add(sends.first().map_or(0, |send| send.at)));
         let mut mails: Vec<_> = (self.threads.iter())
             .map(|(shared, _)| shared.mail())
             .collect();
