@@ -389,6 +389,12 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.rewrites,
         ];
         assert_eq!(phased.map(Vec::len), [asks.len(); 11], "{report:?}");
+        for (seconds, commands) in report.drive_seconds.iter().zip(&report.commands) {
+            let listed = seconds.as_array().expect("a list of seconds").iter();
+            let sizes = listed.flat_map(|second| (4..8).map(|at| second[at].as_u64()));
+            let written = sizes.sum::<Option<u64>>();
+            assert_eq!(written, commands["writes"]["count"].as_u64(), "{start}: {seconds}");
+        }
         for phase in &report.phase_work {
             let of = |path: &str| phase.pointer(path).and_then(serde_json::Value::as_u64);
             let of = |path: &str| of(path).unwrap_or_else(|| panic!("{path}: {phase}"));

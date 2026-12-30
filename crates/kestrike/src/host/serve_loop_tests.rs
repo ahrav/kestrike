@@ -10,6 +10,7 @@ use super::tests::{
 use super::{Attachment, Served, Teardown, Unbrought, bring_up, recovery_line, serve, teardown};
 use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, ShardRecord, VolumeRecord, delta_blocks};
+use crate::failover::report::{Exceeded, Observed};
 use crate::failover::restart::tests::{own, shard_now, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Deposing, Event, State};
@@ -1488,6 +1489,26 @@ fn admin_calls() -> [usize; 3] {
         .map(|wanted| calls.iter().filter(|&&call| call == wanted).count())
 }
 
+fn exceeded_of(step: u64) -> Exceeded {
+    Exceeded {
+        volume_iops_us: 7 * step,
+        volume_throughput_us: 8 * step,
+        instance_iops_us: 9 * step,
+        instance_throughput_us: 10 * step,
+    }
+}
+
+fn device_part(
+    store: &Shared,
+    owner: &mut TestOwner<'_>,
+    now: u64,
+) -> (Option<Exceeded>, Option<u64>) {
+    observe(store, owner, now);
+    let entry = owner.report_entry(now, &Observed::UNAVAILABLE);
+    let entry = entry.expect("an owner that observed its records states an entry");
+    (entry.exceeded, entry.grown_bytes)
+}
+
 fn a_millisecond_a_round(rounds: &Rounds<'_>) {
     rounds.skip.set(rounds.skip.get() + 1_000 - ROUND_US);
 }
@@ -1510,6 +1531,7 @@ fn a_namespace_that_shrinks_under_a_serving_owner_ends_the_tenure_and_one_that_g
             let start = stage.rounds.turn.get();
             let (changed, last) = (Cell::new(None), Cell::new(0));
             let notes = Cell::new(DeviceNotes::default());
+            let (store, stated) = (stage.store.clone(), Cell::new(None));
             let served = stage.serve(
                 |rounds, turn, stop| {
                     a_millisecond_a_round(rounds);
@@ -1524,6 +1546,9 @@ fn a_namespace_that_shrinks_under_a_serving_owner_ends_the_tenure_and_one_that_g
                 |owner, now| {
                     last.set(now);
                     notes.set(owner.volume_report().notes);
+                    if now % 100_000 < 1_000 {
+                        stated.set(device_part(&store, owner, now).1);
+                    }
                 },
             );
             assert_eq!(served.exit, exit, "{name}");
@@ -1535,6 +1560,7 @@ fn a_namespace_that_shrinks_under_a_serving_owner_ends_the_tenure_and_one_that_g
                 now: 2 * bound,
             });
             assert_eq!(notes.get().grown, grown, "{name}");
+            assert_eq!(stated.get(), grown.map(|grown| grown.now), "{name}");
             if grown.is_none() {
                 assert!(
                     waited <= 1_010_000,
@@ -1551,9 +1577,10 @@ fn a_statistics_page_that_fails_or_never_comes_leaves_the_tenure_serving() {
     let mut instance = statistics_page(3, &[]);
     instance[..4].copy_from_slice(&0xEC2C_0D7E_u32.to_le_bytes());
     type Case = (&'static str, Option<[u8; 4096]>, fn());
-    let cases: [Case; 6] = [
+    let cases: [Case; 7] = [
         ("never", None, || {}),
         ("failed", answered, || ScriptedAdmin::fail_next_page(0x0004)),
+        ("failed-behind-a-good-one", answered, || {}),
         ("refused", answered, || {
             ScriptedAdmin::refuse_next_page(-libc::ENOMEM)
         }),
@@ -1569,9 +1596,13 @@ fn a_statistics_page_that_fails_or_never_comes_leaves_the_tenure_serving() {
             plant();
             let start = stage.rounds.turn.get();
             let (mut get, mut outcome) = (None, None);
+            let (store, stated) = (stage.store.clone(), RefCell::new(Vec::new()));
             let served = stage.serve(
                 |rounds, turn, stop| {
                     a_millisecond_a_round(rounds);
+                    if name == "failed-behind-a-good-one" && turn == start + 1_500 {
+                        ScriptedAdmin::fail_next_page(0x0004);
+                    }
                     if turn == start + 4_500 {
                         get = Some((rounds.get(1), Vec::new()));
                     }
@@ -1582,8 +1613,21 @@ fn a_statistics_page_that_fails_or_never_comes_leaves_the_tenure_serving() {
                         stop.store(true, Ordering::Release);
                     }
                 },
-                idle,
+                |owner, now| {
+                    if now % 100_000 < 1_000 {
+                        stated.borrow_mut().push(device_part(&store, owner, now).0);
+                    }
+                },
             );
+            let mut stated = stated.into_inner();
+            stated.dedup();
+            let page = Some(exceeded_of(3));
+            let expected = match name {
+                "failed" | "refused" | "listless" => vec![None, page],
+                "failed-behind-a-good-one" => vec![None, page, None, page],
+                _ => vec![None],
+            };
+            assert_eq!(stated, expected, "{name}");
             assert_eq!(served.exit, Exit::Stopped, "{name}");
             assert!(served.teardown.is_ok(), "{name}");
             assert_eq!(outcome, Some(Fetched::Complete), "{name}");
@@ -1614,6 +1658,7 @@ fn a_serving_owner_reads_its_device_s_statistics_once_a_second_and_none_behind_i
         let start = stage.rounds.turn.get();
         let turn_of = Cell::new(0);
         let serving = Cell::new(None);
+        let store = stage.store.clone();
         let mut asked: Vec<u64> = Vec::new();
         let served = stage.serve(
             |rounds, turn, stop| {
@@ -1629,6 +1674,8 @@ fn a_serving_owner_reads_its_device_s_statistics_once_a_second_and_none_behind_i
                 }
                 if turn_of.get() == 5_000 {
                     let counters = owner.volume_report().statistics;
+                    let stated = device_part(&store, owner, now);
+                    assert_eq!(stated, (Some(exceeded_of(3)), None));
                     serving.set(Some((admin_calls(), services() - before, counters)));
                     owner.authority_event(Event::Withdraw(Cause::Unheld), now);
                 }

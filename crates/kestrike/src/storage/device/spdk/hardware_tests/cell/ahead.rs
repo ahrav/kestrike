@@ -20,6 +20,7 @@ const OWNER: PeerId = PeerId(0);
 const GROUP: usize = 4;
 const TAKES: usize = 4;
 const RETRY_NS: u64 = 3_000_000;
+const GREET_NS: u64 = 1_000_000_000;
 /// The product's client waits this long for a fragment that a receipt leaves out before it sends it again.
 const GAP_NS: u64 = 500_000;
 /// The flag of a PUT PREPARE that leaves ahead of its AUTHORITY, as the product's frames state it.
@@ -349,7 +350,7 @@ impl<'e> Ahead<'e> {
         let mut budget = EngineBudget::new(usize::MAX);
         let ring = KeyRing::load(&[*principal], &entry, wire.epoch, &mut budget)
             .map_err(|refused| format!("the peer's key: {refused:?}"))?;
-        let slots = wire.config.caps.slots.min(wire.requests()).max(1);
+        let slots = wire.config.caps.slots.min(wire.config.peer_requests).max(1);
         let caps = Caps {
             slots,
             window: wire.config.caps.window.clamp(1, 64),
@@ -424,7 +425,7 @@ impl<'e> Ahead<'e> {
     }
 
     pub(super) fn greet(&mut self, now: u64) {
-        if self.active() || now.saturating_sub(self.greeted) < 5_000_000 {
+        if self.active() || now.saturating_sub(self.greeted) < GREET_NS {
             return;
         }
         self.greeted = now;

@@ -1593,3 +1593,131 @@ fn a_filled_run_ends_at_the_bound_of_the_records_it_holds_and_its_source_keeps_t
         }
     }
 }
+
+#[test]
+fn the_rest_of_a_cut_segment_waits_as_a_segment_of_its_own_and_goes_out_alone_where_nothing_follows()
+ {
+    let sent = |cut: bool| {
+        let storage = deep_storage(JOIN);
+        let arena = deep_arena();
+        let (mut volume, control) = deep(&storage, &arena);
+        let mut units = vec![1; CASE];
+        units.extend(if cut { [3, 2] } else { [4, 1] });
+        let sets = adjacent(&storage, &mut volume, &units);
+        occupy(&mut volume, &arena, &control, &sets, HOLD);
+        let first = start(&storage, &sets, CASE);
+        for index in [CASE, CASE + 1] {
+            assert_eq!(
+                segment(&mut volume, &arena, sets[index].1, 0, units[index]),
+                Ok(())
+            );
+        }
+        let mut steps = Vec::new();
+        let mut out = Vec::with_capacity(8);
+        volume.flush_writes();
+        for _ in 0..HOLD + 2 {
+            let writes: Vec<_> = (accepted_writes(&control)[HOLD..].iter())
+                .map(|&(at, len)| ((at - first) / u64::from(UNIT), len / UNIT))
+                .collect();
+            steps.push((writes, volume.waiting_runs()));
+            control.tick(1);
+            poll(&mut volume, &mut out);
+            volume.flush_writes();
+        }
+        for index in [CASE, CASE + 1] {
+            let progress = volume.write_progress(sets[index].1).expect("live");
+            assert!(progress.is_ready(), "cut {cut}, set {index}: {progress:?}");
+        }
+        steps
+    };
+    let whole = (vec![(0, 4)], 1);
+    let both = (vec![(0, 4), (4, 1)], 0);
+    let mut expected = vec![whole; HOLD];
+    expected.extend([both.clone(), both]);
+    assert_eq!(
+        [sent(true), sent(false)],
+        [expected.clone(), expected],
+        "the full run goes at the first flush, and what lies behind it, one unit, stays while two writes stand at \
+         the device and is a command of its own at the first flush below two"
+    );
+}
+
+#[test]
+fn an_ebs_and_an_nvme_volume_send_the_commands_of_their_own_rows_for_one_order_of_arrivals() {
+    let commands = |storage: &Storage<TestPlatform>| {
+        let arena = deep_arena();
+        let (mut volume, control) = wide(storage, &arena);
+        let units = [1, 3, 2, 1, 1, 4, 1, 2, 3, 1, 1, 1];
+        let sets = adjacent(storage, &mut volume, &units);
+        let first = start(storage, &sets, 0);
+        let mut out = Vec::with_capacity(8);
+        control.clear_capture();
+        for (step, index) in [0, 1, 2, 3, 5, 4, 6, 7, 8, 10, 9, 11]
+            .into_iter()
+            .enumerate()
+        {
+            volume.begin_write_turn(8, 10 * step as u64);
+            assert_eq!(
+                segment(&mut volume, &arena, sets[index].1, 0, units[index]),
+                Ok(())
+            );
+            volume.flush_writes();
+            if step % 4 == 3 {
+                control.tick(1);
+                poll(&mut volume, &mut out);
+            }
+        }
+        for step in 0..16 {
+            volume.begin_write_turn(8, 1_000 + 40 * step);
+            control.tick(1);
+            poll(&mut volume, &mut out);
+            volume.flush_writes();
+        }
+        for (index, (_, set)) in sets.iter().enumerate() {
+            let progress = volume.write_progress(*set).expect("live");
+            assert!(progress.is_ready(), "set {index}: {progress:?}");
+        }
+        let writes = accepted_writes(&control).into_iter();
+        writes
+            .map(|(at, len)| ((at - first) / u64::from(UNIT), len / UNIT))
+            .collect::<Vec<_>>()
+    };
+    let ebs = commands(&full_storage(JOIN));
+    let nvme = {
+        let _nvme = super::super::super::failed_read_leaves_tests::held(DeviceKind::Nvme);
+        commands(&deep_storage(JOIN))
+    };
+    assert_eq!(
+        ebs,
+        [
+            (0, 1),
+            (1, 4),
+            (5, 2),
+            (8, 4),
+            (7, 1),
+            (12, 1),
+            (13, 4),
+            (17, 1),
+            (19, 1),
+            (18, 1),
+            (20, 1)
+        ],
+        "ebs: the place and the length of each command, in units"
+    );
+    assert_eq!(
+        nvme,
+        [
+            (0, 1),
+            (1, 3),
+            (4, 2),
+            (6, 1),
+            (8, 4),
+            (7, 1),
+            (13, 2),
+            (15, 3),
+            (12, 1),
+            (18, 3)
+        ],
+        "nvme: the place and the length of each command, in units"
+    );
+}

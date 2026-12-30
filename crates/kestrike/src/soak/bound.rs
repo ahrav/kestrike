@@ -879,7 +879,7 @@ pub(super) fn bound_run<W: Write>(
     receipt: W,
     guard: &mut Option<Serving>,
 ) -> Outcome {
-    parks_behind(&Ok(None), PARK_ACT);
+    parks_behind(&Ok(None), false, PARK_ACT);
     // A host clock reading before UNIX_EPOCH yields None for wall_clock.
     let wall_clock = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1197,7 +1197,7 @@ pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
     receipt: W,
 ) -> Result<(Outcome, Watchdog, BufferArena<P>), String> {
     let mut registration = steps.register(env, &arena)?;
-    parks_behind(&Ok(None), park_act(&arena));
+    parks_behind(&Ok(None), false, park_act(&arena));
     unasked()?;
     let disk = steps.attach(&mut registration, spdk_for(&first_shape))?;
     let selected = match AttachShape::granted(&disk, CHUNK) {
@@ -1939,16 +1939,14 @@ fn drive_under<'c, N: Native, P: Platform, W: Write>(
         }
         Err(error) => (Err(error), disk),
     };
-    parks_behind(&outcome, park_act(arena));
     let shared = disk.reservation_limits().is_some();
+    parks_behind(&outcome, shared, park_act(arena));
     let watchdog = stop(disk, registration, config.patience).map_err(|error| match &outcome {
         Ok(Some(failure)) => {
             format!("{error}; ahead of this stop the run recorded the failure {failure:?}")
         }
         Err(earlier) => format!("{error}; ahead of this stop the run ended with: {earlier}"),
-        Ok(None) if shared => {
-            format!("{error}; ahead of this stop a Report showed the run's registration removed")
-        }
+        Ok(None) if shared => format!("{error}; ahead of this stop {REMOVED}"),
         Ok(None) => error,
     })?;
     let drained = drain(storage);
@@ -2145,6 +2143,8 @@ fn run<'l, N: Native, P: Platform, W: Write>(
 
 const NO_FAILURE: &str = "kestrike-soak: the soak recorded no failure ahead of this park";
 
+const REMOVED: &str = "a Report showed the run's registration removed";
+
 const PARK_ACT: &str = "this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, keep the receipt as it stands, and escalate with these lines and the receipt";
 
 const HELD_ACT: &str = "this process is parked and still holds the device's commands, and files under the mark of the boot keep its device memory once it has ended: start no run, release, bind or zeroing on this host, keep a soak's receipt as it stands, end this process with SIGKILL, then start this state directory's owner once, whose proofs lift the mark, or reboot the host where no owner is set up here or that start is refused, and escalate with these lines";
@@ -2167,12 +2167,18 @@ pub(super) fn park_lines(failure: Option<SoakFailure>, act: &str) -> String {
     }
 }
 
-pub(super) fn parks_behind(outcome: &Outcome, act: &str) {
-    let lines = match outcome {
-        Ok(failure) => park_lines(*failure, act),
-        Err(error) => format!("kestrike-soak: {error}\nkestrike-soak: remedy: {act}"),
+/// Leaves the lines that a later park prints ahead of its notice. `removed` says that an `outcome` with no failure
+/// stands behind a release whose last Report lacked the run's registration.
+pub(super) fn parks_behind(outcome: &Outcome, removed: bool, act: &str) {
+    let line = match outcome {
+        Ok(None) if removed => format!("{NO_FAILURE}, and {REMOVED}"),
+        Ok(failure) => {
+            connect::ahead_of_a_park(Some(park_lines(*failure, act)));
+            return;
+        }
+        Err(error) => format!("kestrike-soak: {error}"),
     };
-    connect::ahead_of_a_park(Some(lines));
+    connect::ahead_of_a_park(Some(format!("{line}\nkestrike-soak: remedy: {act}")));
 }
 
 fn parked(failure: Option<SoakFailure>, why: &str, act: &str) -> ! {

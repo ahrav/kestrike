@@ -195,6 +195,7 @@ pub(super) struct Capture {
     pub(super) apart: bool,
     takes_ns: u64,
     pass_ns: u64,
+    pub(super) took_us: u64,
     turns: u64,
     turn_us: u64,
     capacity_from: Option<Option<u64>>,
@@ -204,6 +205,19 @@ pub(super) struct Capture {
     /// The thread that ran the last encode.
     #[cfg(test)]
     pub(super) encoded_on: Option<String>,
+}
+
+impl Capture {
+    pub(super) fn lets(&self, head: u64) -> u64 {
+        let lets = match self.slow {
+            true => self.paced_lets,
+            false => self.lets,
+        };
+        match lets {
+            0 => 0,
+            lets => lets.max(self.pace.let_in(head)),
+        }
+    }
 }
 
 /// A checkpoint that a shard record names, with the checkpoint family version of its slot.
@@ -563,6 +577,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             apart: false,
             takes_ns: 0,
             pass_ns: 0,
+            took_us: 0,
             turns: 0,
             turn_us: 0,
             capacity_from: None,
@@ -1798,6 +1813,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 false => written,
             };
             capture.measured = Some((run_us.div_ceil(runs.max(1)), beside));
+            capture.took_us = beside.saturating_add(run_us);
             capture.measured_units = units;
             let evicted = owner.storage().maintain_totals().evicted;
             let began_calm = capture.began_evicted == capture.calm.unwrap_or(0);
@@ -2099,6 +2115,11 @@ impl Pace {
     /// start.
     pub(crate) fn pass_starts(&mut self) {
         self.spanned = self.paced.take();
+    }
+
+    fn let_in(&self, head: u64) -> u64 {
+        self.spanned
+            .map_or(0, |(_, from)| head.saturating_sub(from))
     }
 
     /// `seen[0]` holds the running window's blocks over its age once that age reaches `view_us.div_ceil(4)`, and

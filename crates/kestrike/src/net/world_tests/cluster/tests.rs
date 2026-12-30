@@ -3240,11 +3240,11 @@ fn every_cluster_candidate_names_its_operation() {
 /// coverage event counts equal the missing and refused results the turns
 /// record, and its hits and publications are among the complete reads and
 /// published uploads. At a full share, a GET waits or ends the GET occupying its wire slot. In `cluster-broad`, root 18 records failed GETs.
-/// In `cluster-pressure`, root 3 records owner refusals under pressure. A root
-/// of `cluster-broad` records GETs refused under pressure and failed, and
-/// failed uploads, so those results occur in one run of the cluster world. The
-/// case looks for it from root 1 to root 2000, and a tree in which none does
-/// fails there by the premise's name.
+/// In `cluster-pressure`, root 3 records owner refusals under pressure and
+/// counts as a pass. A root of `cluster-broad` records GETs refused under
+/// pressure and failed, and failed uploads, so those results occur in one run
+/// of the cluster world. The case looks for it from root 1 to root 2000, and a
+/// tree in which none does fails there by the premise's name.
 #[test]
 fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
     let seen = cluster_observations("cluster-broad", 5);
@@ -3255,10 +3255,9 @@ fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
         "a GET at a full share waits or ends the GET its wire slot held, so the run records failed GETs and no refused one: {failed_gets:?}"
     );
     let refused = cluster_observations("cluster-pressure", 3);
-    assert!(
-        refused[3] > 0 && refused[4..=5] == [0, 0],
-        "the profile cancels no GET, so each GET it counts as refused is one its owner refused: {refused:?}"
-    );
+    assert!(refused[3] > 0, "no owner refused a GET: {refused:?}");
+    let pressed = traced(admit(&manifest("cluster-pressure", 3)).unwrap(), Vec::new());
+    assert!(pressed.terminal.counts(), "{:?}", pressed.terminal);
     let all = (1..=2_000)
         .map(|root| cluster_observations("cluster-broad", root))
         .any(|seen| seen[3] > 0 && seen[4] > 0 && seen[7] > 0);

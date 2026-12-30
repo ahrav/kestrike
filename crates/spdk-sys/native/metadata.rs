@@ -8,8 +8,7 @@
 //! install if the NVMe archive contains an undefined reference to
 //! `nvme_ctrlr_cmd_doorbell_buffer_config`, and requires that archive to
 //! define `spdk_nvme_kept_ctrlr_count`. It reads the ENA driver
-//! archive's symbols for the three marks that patches of the driver define, and
-//! refuses no install for them.
+//! archive's symbols for the three marks that patches of the driver define.
 //!
 //! The plan links every SPDK and DPDK archive whole, from libdpdk's libdir,
 //! in the order the metadata reports, and links only system libraries
@@ -410,10 +409,10 @@ pub const ENA_STATISTICS_MARK: &str = "ena_xstats_return_failed_command";
 pub const ENA_PROBE_MARK: &str = "ena_probe_reset_before_free";
 
 /// A patch in `native/patches` defines this symbol in the ENA driver object.
-pub const ENA_START_MARK: &str = "ena_start_keeps_held_queues";
+pub const ENA_START_MARK: &str = "ena_start_and_stop_keep_held_queues";
 
-/// Whether `symbols`, the `nm --format=posix` listing of the install's `librte_net_ena.a`, holds
-/// a record that defines `mark`, one of the three marks above: the name alone in the first field,
+/// Whether `symbols`, an `nm --format=posix` listing, holds
+/// a record that defines `mark`: the name alone in the first field,
 /// with the type of a symbol a member defines. `U` is a member's reference to a symbol it does
 /// not define, and `w` and `v` are its weak references to one, which no member need define.
 pub fn ena_marked(symbols: &str, mark: &str) -> bool {
@@ -424,6 +423,73 @@ pub fn ena_marked(symbols: &str, mark: &str) -> bool {
                 .next()
                 .is_some_and(|kind| !["U", "w", "v"].contains(&kind))
     })
+}
+
+/// `EAL_ARCHIVE` identifies `librte_eal.a`.
+pub const EAL_ARCHIVE: &str = "rte_eal";
+
+/// `0011-eal-hold-each-page-ahead-of-its-frame-read.patch` defines
+/// `eal_memalloc_set_page_hold` in `librte_eal.a`.
+pub const PAGE_HOLD: &str = "eal_memalloc_set_page_hold";
+
+/// Each row of `MARKED_PATCHES` is a patch file of `native/patches`, an archive, and the symbol
+/// that the patch defines in a member of that archive.
+pub const MARKED_PATCHES: [(&str, &str, &str); 4] = [
+    (
+        "0008-ena-return-failed-statistics-command.patch",
+        ENA_ARCHIVE,
+        ENA_STATISTICS_MARK,
+    ),
+    (
+        "0009-ena-reset-before-freeing-admin-queues.patch",
+        ENA_ARCHIVE,
+        ENA_PROBE_MARK,
+    ),
+    (
+        "0010-ena-keep-queues-of-a-failed-start.patch",
+        ENA_ARCHIVE,
+        ENA_START_MARK,
+    ),
+    (
+        "0011-eal-hold-each-page-ahead-of-its-frame-read.patch",
+        EAL_ARCHIVE,
+        PAGE_HOLD,
+    ),
+];
+
+/// `listings` pairs an archive's name with its `nm --format=posix` listing. A row of
+/// [`MARKED_PATCHES`] whose archive has no listing counts as absent.
+pub fn absent_patches(listings: &[(&str, &str)]) -> Vec<&'static str> {
+    let defined = |archive: &str, symbol: &str| {
+        let defines =
+            |(listed, symbols): &(&str, &str)| *listed == archive && ena_marked(symbols, symbol);
+        listings.iter().any(defines)
+    };
+    let absent = |(_, archive, symbol): &&(&str, &str, &str)| !defined(archive, symbol);
+    let patch = |(patch, _, _): &(&'static str, &str, &str)| *patch;
+    MARKED_PATCHES.iter().filter(absent).map(patch).collect()
+}
+
+/// Cargo's `PROFILE` value for the profile `dev` and for each profile that inherits `dev`.
+const DEBUG: &str = "debug";
+
+/// `absent` lists missing patch files. For a nonempty `absent`, only a build-script `PROFILE`
+/// of [`DEBUG`] yields `Ok`.
+pub fn lacking(absent: &[&str], profile: &str, prefix: &str) -> Result<Option<String>, String> {
+    if absent.is_empty() {
+        return Ok(None);
+    }
+    let line = std::format!(
+        "the install under {prefix} lacks {} of this checkout's native/patches; a release build \
+         stops on an absent patch and a debug build goes on; build the install from this \
+         checkout with crates/spdk-sys/native/install.sh build PREFIX, and name it by \
+         SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig",
+        absent.join(", ")
+    );
+    match profile {
+        DEBUG => Ok(Some(line)),
+        _ => Err(line),
+    }
 }
 
 /// The patch file that defines `sigbus_range_add` in SPDK's environment layer.

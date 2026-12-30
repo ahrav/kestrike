@@ -32,14 +32,9 @@ pub(crate) struct Wire {
 }
 
 impl Wire {
-    /// The most requests one peer asks: its own share, and an even part of the gets that the peers hold in common.
-    pub(super) fn requests(&self) -> u32 {
-        self.config.peer_requests + self.config.common_gets / PEERS as u32
-    }
-
     /// One session's request slots, then its shares of gets, large PUTs and small PUTs.
     pub(super) fn bounds(&self) -> (u32, [u32; 3]) {
-        let requests = self.requests();
+        let requests = self.config.peer_requests;
         let slots = self.config.caps.slots.min(requests).max(1);
         let puts = &self.config.put;
         let bounds = [
@@ -677,7 +672,7 @@ impl Phase {
         self.answers[at].is_some_and(|answer| answer.end_kind == End::Unsent)
     }
 
-    /// Starts each send that is due at `until` and finds a place; `now` is the clock's reading. A closed phase keeps the sends' order; in a paced one a send without a place holds back its own kind alone.
+    /// Starts each send that is due at `until` and finds a place; `now` is the clock's reading. A fill that waits for its get's miss holds back no send. A closed phase keeps the order of all others; in a paced one a send without a place holds back its own kind alone.
     pub(super) fn admit(
         &mut self,
         (now, until): (u64, u64),
@@ -689,10 +684,11 @@ impl Phase {
             let (at, planned) = (self.next, self.send(self.next));
             let kind = kind_of(&planned)?;
             match self.stand(at) {
+                Stand::Wait => self.waiting[kind].push_back(at),
                 _ if !self.closed => self.waiting[kind].push_back(at),
                 Stand::Start if start(at, planned, kind) => admitted = true,
                 Stand::Leave => self.answers[at] = Some(UNSENT),
-                Stand::Start | Stand::Wait => break,
+                Stand::Start => break,
             }
             self.next += 1;
         }
@@ -779,7 +775,7 @@ enum Stand {
     Leave,
 }
 
-const UNSENT: Answer = Answer {
+pub(super) const UNSENT: Answer = Answer {
     sent: 0,
     wrote: 0,
     first_data: 0,
