@@ -1224,6 +1224,10 @@ runner of the lane is measured.
 
 ### A landing gate outside the workflow
 
+Before landing, follow [Source pushes](#source-pushes) even if the branch
+has stayed at its reviewed commit. The current base can require checks
+that the gate omits.
+
 A gate that lands branches on `main` from outside this workflow takes its
 verdict on a joined tree from `cargo test --workspace --no-fail-fast` and from
 the script commands of the `comment-policy` job. The `lane-script`,
@@ -5715,6 +5719,32 @@ is a control whose declared outcome is no violation of an invariant or
 of an action property. Exit 1 names that control
 with its declared outcome, where the row's expected text ends that line
 and holds the outcome whole; with another expected text it is exit 2.
+
+## Source pushes
+
+Keep the reviewed head when only `main` advances. Update the source branch
+for a fix, a dependency, a conflict or an explicit base or stack requirement.
+Combine updates that can wait for the same push.
+
+A [pre-push hook](#pre-push-checks) run satisfies a rule to run a check
+before pushing when it runs the required command on the same tip with the
+required inputs and base. Run it separately if the rule explicitly asks for
+a manual run or the hook lacks a matching run. Also run it separately
+to test the hook or diagnose a failure. Keep the hook enabled on the push.
+Resolve failures before retrying.
+
+Before landing, select the required checks again. Use the rules and
+registries on the combined tree and compare that tree with the current
+base. A new row in `verification/models/links.json` on `main` can cite a
+file the branch edits and require a check the push never selected.
+
+For each required check the [landing gate](#a-landing-gate-outside-the-workflow)
+omits, run it on the combined tree if it is newly required or any of its
+inputs changed. This applies to `model-links check`, `chaos-validate-contract`
+and `chaos-receipt-replay`, among others. Follow each check's own comparison
+rules and require a pass. If the base moves, repeat the selection and
+recheck any new or affected results before landing.
+Verify review of the final head under [Landing](../DECISIONS.md#landing).
 
 ## Pre-push checks
 
