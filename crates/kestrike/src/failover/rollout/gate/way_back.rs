@@ -75,6 +75,31 @@ impl<'a> WayBack<'a> {
             && self.spells.owner_ran_us(record) >= Some(progress_us)
     }
 
+    #[cfg(test)]
+    pub(super) fn frees(&self, action: &Action, observation: &Observation<'_>) -> bool {
+        action.release() == Some(self.release) && self.leaves(action.host, observation)
+    }
+
+    #[cfg(test)]
+    pub(super) fn why(
+        &self,
+        standby: Host,
+        fact: &ShardFact<'_>,
+        record: &ShardRecord,
+        observation: &Observation<'_>,
+    ) -> String {
+        format!(
+            "t={} leaves={} left={} serving={:?} flips={} ran_us={:?} state={:?}",
+            observation.now_us / 10_000_000,
+            self.leaves(standby, observation),
+            self.left.contains(&standby),
+            owner_serving(record, observation).err(),
+            flips(fact, record, observation),
+            self.spells.owner_ran_us(record),
+            fact.state,
+        )
+    }
+
     pub(super) fn passes(
         &self,
         row: &Admitted,
