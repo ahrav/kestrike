@@ -1466,7 +1466,7 @@ fn a_block_that_fails_past_its_budget_under_a_capture_and_duties_that_step_by_ne
         };
         let (mut met, mut swept) = (0_u64, 0_u64);
         for from in 1..=40 {
-            let mut world = World::seeded(28);
+            let mut world = World::seeded(1);
             let warm = world.held.clone();
             let plan = capturing.failing(Class::Journal, from, Span::Block { results: 3 });
             let ran = world.run(Identity::owner(), plan);
