@@ -2196,13 +2196,15 @@ const PLAYED_LINE: &str = concat!(
 );
 
 /// The record of a start with no form is one fixed text, byte for byte. A start armed `foreign` or `refused` parts from
-/// it in two members alone: the sentence on its mark, held here by its count of bytes and its digest, and `detach` with
-/// its one value. Rejected: a writer that states the played mark for such a start, and one that leaves the member out.
+/// it in three members alone: the sentence on its mark, held here by its count of bytes and its digest, the sentence on
+/// the store's writers, held here by its text, and `detach` with its one value. Rejected: a writer that states the
+/// played mark for such a start, one that states the played mark's writers for it, and one that leaves the member out.
 #[test]
-fn a_made_mark_s_record_parts_from_a_played_one_in_its_sentence_and_the_member_detach_alone() {
+fn a_made_mark_s_record_parts_from_a_played_one_in_its_two_sentences_and_the_member_detach_alone() {
     assert_eq!(successor::MADE.len(), 456);
     let digest = super::super::cell::tools::sha256_of(successor::MADE.as_bytes());
     assert_eq!(&digest[..12], "80fd482372dc");
+    let writers = "no two hosts wrote one store: the former owner's directory was copied while the former served";
     let open = ("refused", "mark");
     let taking = |form| self::taking(Some(words((1 << 32) | 2))).armed(form);
     let unarmed = self::taking(Some(words((1 << 32) | 2)));
@@ -2212,10 +2214,12 @@ fn a_made_mark_s_record_parts_from_a_played_one_in_its_sentence_and_the_member_d
         let line = lined(&taking(Some(form)), open);
         let mut value: serde_json::Value = serde_json::from_str(PLAYED_LINE.trim_end()).unwrap();
         value["zone_loop"] = successor::MADE.into();
+        value["writers"] = writers.into();
         value["detach"] = "none".into();
         assert_eq!(line, format!("{value}\n"), "{form:?}");
         assert!(Record::parse(&line).unwrap().made, "{form:?}");
         assert!(!line.contains(successor::PLAYED), "{form:?}");
+        assert!(!line.contains(successor::WRITERS), "{form:?}");
         let restart: serde_json::Value =
             serde_json::from_str(&lined(&self::taking(None).armed(Some(form)), open)).unwrap();
         assert_eq!(restart["start"], "restart");
@@ -2223,28 +2227,35 @@ fn a_made_mark_s_record_parts_from_a_played_one_in_its_sentence_and_the_member_d
     }
 }
 
-/// The reader takes each of the two pairings whole and says which one it read. It refuses each crossing of them,
-/// another value of the member, and the member in a restart's record.
+/// The reader takes each of the two pairings whole and says which one it read: the sentence on the mark and the sentence
+/// on the store's writers of one kind, with the member or without it. It refuses each crossing of them, a sentence on
+/// the writers beside the other kind's mark among them, another value of the member, and the member in a restart's
+/// record.
 #[test]
-fn the_reader_admits_the_two_whole_pairings_of_the_mark_s_sentence_and_the_member_detach_alone() {
+fn the_reader_admits_the_two_whole_pairings_of_the_two_sentences_and_the_member_detach_alone() {
     let open = ("refused", "mark");
     let line = lined(&taking(Some(words((1 << 32) | 2))), open);
     let value: serde_json::Value = serde_json::from_str(&line).unwrap();
-    let read = |sentence: &str, detach: Option<serde_json::Value>| {
+    let read = |(mark, writers): (&str, &str), detach: Option<serde_json::Value>| {
         let mut value = value.clone();
-        value["zone_loop"] = sentence.into();
+        value["zone_loop"] = mark.into();
+        value["writers"] = writers.into();
         if let Some(detach) = detach {
             value["detach"] = detach;
         }
         Record::parse(&format!("{value}\n")).map(|record| record.made)
     };
-    let (played, made) = (successor::PLAYED, successor::MADE);
+    let played = (successor::PLAYED, successor::WRITERS);
+    let made = (successor::MADE, successor::MADE_WRITERS);
     let none = || Some("none".into());
     assert_eq!(read(played, None), Ok(false));
     assert_eq!(read(made, none()), Ok(true));
     let crossed = Err("zone_loop states another sentence".to_owned());
     assert_eq!(read(played, none()), crossed);
     assert_eq!(read(made, None), crossed);
+    let crossed = Err("writers states another sentence".to_owned());
+    assert_eq!(read((played.0, made.1), None), crossed);
+    assert_eq!(read((made.0, played.1), none()), crossed);
     let another = Err("detach states another word than none".to_owned());
     assert_eq!(read(made, Some("".into())), another);
     assert_eq!(read(made, Some("provider".into())), another);

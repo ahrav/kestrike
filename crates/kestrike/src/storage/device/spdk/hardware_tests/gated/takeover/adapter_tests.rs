@@ -212,7 +212,7 @@ fn a_pick_that_unwinds_at_the_hand_back_hands_the_rig_its_driver_and_ends_the_te
                     "{:?}",
                     left.told
                 );
-                let beside = "cell: takeover-pick: the tenure ended with \"another cause\", and its driver unwound in a pick of the hand-back\n";
+                let beside = "cell: takeover-pick: the tenure ended with \"another cause\", and its driver unwound in a pick or a submit of the hand-back\n";
                 assert_eq!(
                     left.told.contains(beside),
                     cause.is_some(),

@@ -26,7 +26,7 @@ use crate::storage::{BufferArena, DeviceGeometry, Disk, ReservationLimits, conta
 
 /// The cause of a tenure's end whose disk could not confirm a record.
 const UNCONFIRMED: &str = "takeover-record";
-/// The cause of a tenure's end whose driver unwound in a pick of the hand-back.
+/// The cause of a tenure's end whose driver unwound in a pick or a submit of the hand-back.
 const UNWOUND: &str = "takeover-pick";
 
 /// The text of an unwind's payload, which is dropped here: a drop that unwinds in its turn is contained, so the driver
@@ -217,7 +217,10 @@ where
     };
     if let Some(words) = desk.borrow_mut().unwound.take() {
         told(format_args!("{UNWOUND}: {words}"));
-        fails(UNWOUND, "its driver unwound in a pick of the hand-back");
+        fails(
+            UNWOUND,
+            "its driver unwound in a pick or a submit of the hand-back",
+        );
     }
     if desk.borrow().unconfirmed {
         fails(UNCONFIRMED, "its disk could not confirm a record");

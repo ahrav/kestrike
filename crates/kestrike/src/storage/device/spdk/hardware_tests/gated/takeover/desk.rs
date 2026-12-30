@@ -77,8 +77,8 @@ pub(crate) fn turned() {
 /// `asked` is what the last look found, until the disk's next pick takes it or leaves it for a later look, and
 /// `answered` is the number of the last ask the disk took. `looked_us` is the reading at which the last look was handed
 /// over. `denied` is set once an ask that the disk does not take was told. `waits` holds at most one record of a kind.
-/// `unconfirmed` is set once a record's publication failed. `unwound` holds what a pick of the driver said that unwound
-/// at the hand-back.
+/// `unconfirmed` is set once a record's publication failed. `unwound` holds what a pick or a submit of the driver said
+/// that unwound at the hand-back.
 pub(super) struct Desk {
     pub(super) form: Form,
     pub(super) clock: fn() -> Option<u64>,
