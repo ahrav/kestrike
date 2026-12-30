@@ -2714,7 +2714,8 @@ type Taken = (
 /// tenure at or below the former owner's, one pair on both hosts, or a former owner that never ended, ended
 /// under another label or served again, fails its row; so does one that took an unread file for a pass.
 /// A tenure stands above another by its generation first: the row of a later generation at a lower epoch
-/// than the former owner's passes, and a check that compared the two members each by itself fails it.
+/// than the former owner's, a serving 4.4 behind a former 3.8, two tenures an owner prints, passes, and
+/// a check that compared the two members each by itself fails it.
 /// A pass is of one run's files: the two open files name one volume, each registrant file names the
 /// volume and the incarnation of its own owner's open file, and a carried record holds a start of the
 /// former open's volume and incarnation. Each row that carries a file of another volume or of another
@@ -2738,8 +2739,11 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
         ("a cold open", (Opened::Cold, (3, 6)), former(), None),
         (
             "a later generation at a lower epoch",
-            (Opened::Warm, (4, 3)),
-            former(),
+            (Opened::Warm, (4, 4)),
+            Former {
+                line: Some(OpenLine::Accepted(Opened::Warm, (3, 8))),
+                ..former()
+            },
             None,
         ),
         (
