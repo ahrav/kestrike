@@ -161,11 +161,16 @@
 //!   build script sets the cfg, which the closed-gates rule holds
 //!   (`gates_closed_tests`). `kestrike-aws`'s `tests/owner_cli.rs` reads the
 //!   default build's executable and finds no name of the table's client.
-//! - Types: a `HostGate` closes every entry point that drives a device or
-//!   a store write for an owner's tenure, and `run` builds its gate, and its
-//!   `StandbyGate`, from the qualification of the verified assignment of
-//!   its state directory (`HostGate::lab`, `StandbyGate::lab`).
-//! - Call path: `reset --config FILE fresh` seeds a fresh volume's records
+//! - Types: a `HostGate` closes every entry point of the `host` module
+//!   that drives a device or a store write for an owner's tenure, and `run`
+//!   builds its gate, and its `StandbyGate`, from the qualification of the
+//!   verified assignment of its state directory (`HostGate::lab`,
+//!   `StandbyGate::lab`). The type closes those entry points and no write
+//!   of the store's client below them.
+//! - Call path: the client that `lab_store` hands `run` has public writes
+//!   that take no gate, `Client::bump` and `Client::replace` among them,
+//!   and `run` hands it to the host module's entry point alone.
+//!   `reset --config FILE fresh` seeds a fresh volume's records
 //!   through the store client's ungated writes, the create of a shard's
 //!   first records (`Reconciler::create_first` under the lab door's
 //!   `lab_seed`), and `retire` and `abandon` run `Reconciler::retire` and,
