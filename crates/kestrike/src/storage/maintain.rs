@@ -11,11 +11,13 @@
 //! shard the allowance funds beyond the minima of the stages still to run
 //! in the call, at most once around the shards, so a call funded for the
 //! whole run covers every shard and a smaller allowance covers a prefix and
-//! leaves the cursor on the next shard. A call that reaches Headroom with
-//! no Expiry stage behind it, as one that began at Headroom does, runs the
-//! Expiry stage's steps first where its allowance holds that stage's minimum
-//! above Headroom's, so an ended resident leaves ahead of a living one
-//! whichever stage the cursor stands in.
+//! leaves the cursor on the next shard. Behind an earlier stage of the call
+//! the Expiry stage's steps leave Headroom, the stage behind it, its
+//! minimum, as far as the allowance holds it above the stage's own: a sweep
+//! that finds no victim then does not stop the call in front of Headroom. A
+//! call that stops there leaves the cursor there, and every later call
+//! begins at Headroom and evicts ahead of its own Expiry stage, while ended
+//! residents stand.
 //! Certification precedes Reclaim, so a
 //! certificate completed in a cycle makes its retired records eligible for
 //! that cycle's Reclaim. Reclaim is the slot service, whose two pass
@@ -871,23 +873,6 @@ impl<P: Platform> Storage<P> {
                 whole = false;
                 break;
             }
-            // An ended resident leaves ahead of a living one whichever stage the call began in. A call
-            // begins at Headroom once an earlier one stopped there for its allowance, as behind a sweep
-            // that spent it, and each later call then ends where it began. So a call that reaches
-            // Headroom with no Expiry stage behind it runs that stage's steps here, on the allowance above
-            // Headroom's minimum, and the deferral below reads what they removed.
-            if matches!(stage, MaintainStage::Headroom)
-                && !report.expiry.ran
-                && !self.readiness.attach_unfinished()
-                && !self.pool.fills_stopped()
-            {
-                let minimum = minima[MaintainStage::Expiry as usize];
-                let keep = minima[stage as usize];
-                if budget.remaining() >= minimum + keep {
-                    (pressed, sampled) =
-                        self.expiry_stage((minimum, keep), budget, report, removed);
-                }
-            }
             let deferred =
                 matches!(stage, MaintainStage::Headroom) && report.expired != 0 && !pressed;
             // A stage's operation and byte minima are zero, so only CPU can
@@ -913,8 +898,21 @@ impl<P: Platform> Storage<P> {
                 MaintainStage::Certify => self.certify_stage(budget, report),
                 MaintainStage::Reclaim => whole &= self.reclaim_stage(budget, report),
                 MaintainStage::Expiry => {
+                    // Behind an earlier stage of the call the steps leave Headroom, the next stage, its
+                    // minimum, as far as the allowance holds it above this stage's own: a sweep that found
+                    // no victim and spent it would stop the call in front of Headroom, and every later
+                    // call would begin there and evict ahead of its own Expiry stage. A call that begins
+                    // here gives the sweep its whole allowance, and one that ends here has no stage to
+                    // keep for.
+                    let minimum = minima[stage as usize];
+                    let keep = match position {
+                        0 => 0,
+                        last if last + 1 == MaintainStage::ALL.len() => 0,
+                        _ => minima[MaintainStage::Headroom as usize]
+                            .min(budget.remaining().saturating_sub(minimum)),
+                    };
                     (pressed, sampled) =
-                        self.expiry_stage((minima[stage as usize], 0), budget, report, removed);
+                        self.expiry_stage((minimum, keep), budget, report, removed);
                 }
                 // Headroom evicts to preserve capacity for new fills only while the pool accepts them.
                 MaintainStage::Headroom if self.pool.fills_stopped() => {}
@@ -1380,8 +1378,8 @@ impl<P: Platform> Storage<P> {
 
     /// The Expiry stage's steps: one, and one more behind each recorded removal while the storage is open, no
     /// window is chosen, the journal's queue admits a repeat and the steps' allowance holds `minimum` steps.
-    /// The steps spend from the allowance above `keep`, the steps the stage leaves to the Headroom stage it
-    /// runs ahead of, and the stage then debits `budget` what its steps spent, kind by kind.
+    /// The steps spend from the allowance above `keep`, the steps the stage leaves to the Headroom stage
+    /// behind it, and the stage then debits `budget` what its steps spent, kind by kind.
     #[inline(never)]
     fn expiry_stage(
         &self,
