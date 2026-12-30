@@ -195,6 +195,20 @@ mod reading;
 mod spells;
 mod way_back;
 
+#[cfg(test)]
+pub(crate) type Fenced = BTreeMap<(u64, u32), (u64, u64, u64, u64)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FENCED: std::cell::RefCell<Fenced> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+    pub(crate) static RULE_H: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static WHY: std::cell::RefCell<BTreeMap<(u64, u32), String>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+    pub(crate) static BUSY: std::cell::RefCell<BTreeMap<(u64, u32), String>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
 pub use reading::{ABANDONED_MAX, Abandoned, GateReading, Installed, published};
 use spells::Spells;
 use way_back::WayBack;
@@ -5755,6 +5769,14 @@ impl Gate {
             }
         }
         let fact = observation.host(host).ok_or(Reason::Stale)?;
+        #[cfg(test)]
+        if let Some(detail) = self.busy(action, fact, observation) {
+            let told = format!("t={} {detail:?}", observation.now_us / 10_000_000);
+            BUSY.with(|busy| {
+                busy.borrow_mut()
+                    .insert((host.get(), action.shard.0.get()), told)
+            });
+        }
         if self.busy(action, fact, observation).is_some() {
             return Err(Reason::Busy);
         }
@@ -5830,12 +5852,50 @@ impl Gate {
         let record = acted.and_then(|fact| fact.record);
         let entry = record.and_then(|record| owner_entry(report, record));
         if acted.is_some_and(|fact| fact.fencing) {
+            #[cfg(test)]
+            {
+                let told = format!("t={} fencing", observation.now_us / 10_000_000);
+                WHY.with(|why| {
+                    why.borrow_mut()
+                        .insert((host.get(), action.shard.0.get()), told)
+                });
+                FENCED.with(|fenced| {
+                    let tick = observation.now_us / 10_000_000;
+                    let mut fenced = fenced.borrow_mut();
+                    let row = fenced
+                        .entry((host.get(), action.shard.0.get()))
+                        .or_insert((tick, tick, 0, 0));
+                    (row.1, row.2) = (tick, row.2 + 1);
+                    row.3 += u64::from(entry.is_some_and(usable));
+                });
+            }
             return Err(Reason::OwnerNotServing);
+        }
+        #[cfg(test)]
+        if !entry.is_some_and(usable) {
+            let read = entry.map(|entry| (entry.phase, entry.serving, entry.role, entry.tenure));
+            let exits = entry.is_some_and(|entry| entry.exit.is_some());
+            let tenure =
+                record.map(|record| (record.generation.get(), record.attempts, record.owner.get()));
+            let told = format!(
+                "t={} own entry short: record={tenure:?} action={:?} entry={read:?} exit={exits}",
+                observation.now_us / 10_000_000,
+                (action.shard.1.get(), action.shard.2),
+            );
+            WHY.with(|why| {
+                why.borrow_mut()
+                    .insert((host.get(), action.shard.0.get()), told)
+            });
         }
         if !entry.is_some_and(usable) {
             return Err(Reason::OwnerNotServing);
         }
-        if target(action).is_none() && report.host.health == Some(Health::Unhealthy) {
+        #[cfg(test)]
+        let freed =
+            RULE_H.get() && (self.way_back()).is_some_and(|back| back.frees(action, observation));
+        #[cfg(not(test))]
+        let freed = false;
+        if target(action).is_none() && report.host.health == Some(Health::Unhealthy) && !freed {
             return Err(Reason::HostUnhealthy);
         }
         if self.unwritten(action, observation).is_some() {
@@ -5862,6 +5922,14 @@ impl Gate {
                 let progress_us = self.bounds.progress_us;
                 back.is_some_and(|back| back.admits(host, fact, record, observation, progress_us))
             };
+            #[cfg(test)]
+            if let Some(back) = back.filter(|_| record.standby == Some(host) && !passed()) {
+                let told = back.why(host, fact, record, observation);
+                WHY.with(|why| {
+                    why.borrow_mut()
+                        .insert((host.get(), record.shard.get()), told)
+                });
+            }
             if record.standby == Some(host) && !passed() {
                 owner_ready(record, observation)?;
             }

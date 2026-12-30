@@ -194,6 +194,12 @@ pub enum OpenRefusal {
     Queued,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WITHHELD: std::cell::RefCell<BTreeMap<(u64, u32), Reason>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
 /// The caller's reading of the preceding gate (PREDECESSOR).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Predecessor {
@@ -606,6 +612,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|action| deploy.resend(action, view, now_us))
             .copied()
             .collect();
+        #[cfg(test)]
+        WITHHELD.with(|withheld| {
+            let mut withheld = withheld.borrow_mut();
+            for action in &waiting {
+                let key = (action.host.get(), action.shard.0.get());
+                match deploy.gate.deliverable(action.id, &observation) {
+                    Ok(()) => withheld.remove(&key),
+                    Err(reason) => withheld.insert(key, reason),
+                };
+            }
+        });
         waiting.retain(|action| deploy.gate.deliverable(action.id, &observation).is_ok());
         let next_us = budget.next_entry_us(tick_us);
         let resent = |action: &Action| deploy.sent.contains_key(&action.id.bytes());
