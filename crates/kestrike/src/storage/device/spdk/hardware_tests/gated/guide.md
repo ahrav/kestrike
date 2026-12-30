@@ -560,14 +560,14 @@ start behind the last such one entered its tenure and left no open record; or th
 that reads clean, so nothing was taken over.
 
 In the forms `foreign` and `refused` the successor is the second host's owner, and `successor` runs on that host behind
-`successor_start`. It takes both pairs from `cell-successor.<start>`: its own, which it holds to the pair that this host
-issues its commands as, and the former's, as the carried records state it. It prints `SUCCESSOR <record>` where the
-fence holds a Preempt-and-Abort of its own pair that names the former's key and succeeded, the nearest Report ahead of
+`successor_start`. That host issues its commands as its one fixed pair, and the former's pair comes from
+`cell-successor.<start>`, as the carried records state it. `successor` prints `SUCCESSOR <record>` where the
+fence holds a Preempt-and-Abort of the host's own pair that names the former's key and succeeded, the nearest Report ahead of
 it shows the former's pair alone holding, and the last Report behind it shows its own pair alone holding with no
 registration of the former left. Else it exits 1 with no line, and the reason names what is missing and the first
-command that did not succeed. It is exit 1 as well where the record does not read, does not hold beside the start's open
-or states a played mark. Where no such record stands it exits 2: the former's host took nothing over. `overwrite` and
-`readback` run on the second host as they run behind a restart.
+command that did not succeed. It is exit 1 as well where the record does not read, does not hold beside the start's open,
+is of another start, states a played mark or states no pair of the former. Where no such record stands it exits 2: the
+former's host took nothing over. `overwrite` and `readback` run on the second host as they run behind a restart.
 
 A former that the preempt deposed ends by itself. Its stream ends with the first status that deposes it, its next Report
 shows another pair holding and its tenure ends with a cause. The owner drains nothing behind that, so its driver's stop
