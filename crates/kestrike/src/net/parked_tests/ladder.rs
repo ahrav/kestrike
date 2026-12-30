@@ -361,10 +361,13 @@ fn an_answered_get_ends_at_its_deadline() {
 /// count of retries: a GET whose retries since its last progress stand at
 /// the field's end, `u32::MAX`, draws one answer and then resends three
 /// times with none, and the retry behind the third ends it by its own wait.
-/// At that count every wait has the capped length, 8,000: the case steps
-/// its own clock, as a run does, and reads the three resends at 8,000,
-/// 16,000 and 24,000 and the end, with its CANCEL, at 32,000, each of the
-/// four times stated from that wait and none read from the core's timer.
+/// At that count every wait has the capped length, 8,000. The case drives
+/// its own clock from the four times it states, 8,000, 16,000, 24,000 and
+/// 32,000: ahead of the step at each it holds the core's timer to that
+/// time, and the steps send the three resends and, at the last, end the GET
+/// with its CANCEL. A step at 40,000 sends nothing more. No step's time is
+/// read from the core's timer, so a wait that a saturated count shortened
+/// by a microsecond fails at the timer of its step.
 #[test]
 fn a_get_at_the_retry_counts_end_ends_three_resends_behind_its_last_answer() {
     let releases =
@@ -380,9 +383,9 @@ fn a_get_at_the_retry_counts_end_ends_three_resends_behind_its_last_answer() {
         .seed_attempts(&mut client.requests, id, u32::MAX);
     client.parked(SESSION, &parked(wire, KEY));
     let mut sent = Vec::new();
-    let mut now = 0;
-    while now < 40_000 {
-        now += STEP;
+    let mut timers = Vec::new();
+    for now in [8_000, 16_000, 24_000, 32_000, 40_000] {
+        timers.push(client.deadline());
         client.tick(now);
         client.check_timers();
         client.poll(now, 8, |ask| {
@@ -390,6 +393,11 @@ fn a_get_at_the_retry_counts_end_ends_three_resends_behind_its_last_answer() {
             true
         });
     }
+    assert_eq!(
+        timers[..4],
+        [Some(8_000), Some(16_000), Some(24_000), Some(32_000)],
+        "the core's timer ahead of each of the four steps: the time of that step"
+    );
     let ended = (client.core.terminal(&client.requests, id))
         .map(|ended| (ended.decided_us, ended.outcome, ended.decided_by));
     assert_eq!(
