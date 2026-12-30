@@ -7545,12 +7545,18 @@ generation. Each action is one namespace call:
 - `replace` retires the session: the watermark, the row and the refused
   generation clear and the binding stays.
 - `route` classifies a generation as `Older`, `Same` or `Fresh`.
+- `supersede` is a fresh generation on a slot whose binding a request holds,
+  `Namespace::supersede`: the request ends and its record drains unbound, and
+  the binding frees as `unbind` frees it, behind a replacement as well, where
+  the slot holds no watermark and every generation is fresh.
 
 Abstractions:
 
 - One peer, one wire slot and one operation: bindings across slots and
   peers, table generations and wrong-operation routing are
-  [identity.qnt](identity.qnt)'s.
+  [identity.qnt](identity.qnt)'s. The namespace frees a binding for a fresh
+  generation only where a GET holds it, and the model's one operation stands
+  for that GET: it says nothing of a slot that binds an upload.
 - A row is present or absent; its epoch, expiry and outcome are not modeled.
 - `answered` and `readmitted` are history the invariants read: the
   identities admitted, settled or refused in each session, and whether an
@@ -7570,14 +7576,16 @@ Abstractions:
 The settle cases, which [the settle family](../crates/kestrike-tools/src/quint_check/settle.rs) declares and the tool
 `quint-check` runs from `crates/kestrike-tools/src/quint_check/settle.rs`, check
 `safety`, the conjunction of the
-three, with the free scheduler at `BOUND = 8` steps. Twenty-two reachability
+three, with the free scheduler at `BOUND = 8` steps. Twenty-five reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach
 every outcome of every action: an admission and each refusal, a stale
 refusal of the generation a freed binding raised from its recorded refusal
 (`witnessStaleAfterRefusal`, which reads `raised`), a settle on a free
 binding with and without a row, a recorded refusal, an ignored settle and
 one below a higher recorded refusal, an end with and without a row, an
-unbind and a release each with and without a raise of the watermark, a
+unbind, a release and a supersede each with and without a raise of the
+watermark, a supersede of a request that a replaced session admitted
+(`witnessSupersededReplaced`, a slot with no watermark), a
 replacement plain and over a recorded refusal, and the three routes. Three
 directed runs are checked with `BOUND` set to the recipe's length, each with
 its reachability case: `settle-run-refused-order` (a higher and then a lower
@@ -7586,17 +7594,20 @@ both are stale once the binding unbinds), `settle-run-free-slot` (a
 settled generation keeps its row, refuses its own admission, and the next
 generation admits) and `settle-run-rowless-settle` (a generation settled
 without a row on a free binding is stale and leaves
-`witnessStaleAfterRefusal` false). Three mutations each break the property
-that names the
-case: an admission that skips the watermark check (`AnsweredOnce`), a settle
-that ignores the recorded refusal and so lowers it
-(`WatermarkCoversAnswered`) and a release that keeps the refused generation
-after the binding frees (`RefusedOnlyWhileBound`). These are finite checks
+`witnessStaleAfterRefusal` false). Four mutations each break the property
+their case names: an admission that skips the watermark check
+(`AnsweredOnce`), a settle that ignores the recorded refusal and so lowers it
+(`WatermarkCoversAnswered`), a release that keeps the refused generation
+after the binding frees (`RefusedOnlyWhileBound`) and, as
+`settle-mutant-supersede-keeps-the-refusal`, a supersede that clears the
+binding and leaves the refused generation recorded, so that the generation
+could be admitted (`RefusedOnlyWhileBound`). These are finite checks
 at the stated bounds; no refinement mapping to the implementation is
-claimed. The 33 cases took 174 seconds at eight workers, one case at a time,
-on a shared 128-core development host.
+claimed. The 43 cases took 183 seconds at eight workers, one case at a time,
+on an aarch64 host of 32 vCPUs, where the 37 cases of the model without
+`supersede` took 154 seconds.
 
-Two more directed runs check the recipes of the committed replay traces
+Three more directed runs check the recipes of the committed replay traces
 that the first two leave out, each with its reachability case, so every
 directed fixture recipe of `net::settle_replay_tests` is also a TLC-checked
 run with a stated end. `settle-run-pressure` fills the table with two
@@ -7606,13 +7617,17 @@ watermark at the second generation and no record. `settle-run-replaced`
 records a refusal, replaces the session, which forgets it, records a lower
 one that the old request's release raises, and ends after the next
 request's unbind raised its own refusal, with five identities answered over
-the two sessions. `settle.qnt` is unchanged, so the fixtures' digests stand.
+the two sessions. `settle-run-superseded` replaces the session under a bound
+request, frees the slot by a fresh generation and admits that generation
+beside the draining record, records a refusal under the new request, frees
+the slot again by a generation below that refusal, which the raised
+watermark then refuses as stale, and releases both records.
 
 ### Replay against `Namespace` with settle
 
-`bash scripts/tool.sh settle_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes eight
-traces with `quint run --mbt`: four directed recipes (`refused_order`,
-`free_slot`, `pressure`, `replaced`) and four traces of 24 steps of the
+`bash scripts/tool.sh settle_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes nine
+traces with `quint run --mbt`: five directed recipes (`refused_order`,
+`free_slot`, `pressure`, `replaced`, `superseded`) and four traces of 24 steps of the
 model's own `step` under pinned seeds. They are committed under
 `crates/kestrike/src/net/settle_replay_fixtures`, each naming the model's
 sha256, its recipe, its seed and its step count, and
@@ -7627,7 +7642,8 @@ its recipe entry. Each action is the namespace call it names; `settle`
 returns nothing, so its outcome is judged by the state after it. At an `end`
 the replay reads the slot before the call and retains a row exactly when the
 slot holds a watermark, and it requires the recorded result to be `Ended`
-then and `EndedReplaced` otherwise. After every action the replay
+then and `EndedReplaced` otherwise. At a `supersede` the call must return
+the handle of the request that held the binding. After every action the replay
 compares the slot's
 watermark, binding, row and refused generation, each record's draining
 state and the census with the model's state, and it counts admissions
