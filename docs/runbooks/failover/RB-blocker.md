@@ -916,7 +916,9 @@ are the only signal: follow [RB-route-telemetry](RB-route-telemetry.md) from the
     `absent` or `codec` it parked, so go on to [a coverage fencing refusal](#a-coverage-fencing-refusal).
 - **Expected invariant:** no write by the operator.
 - **Timeout:** `{store_wait}`.
-- **Deviation:** the store answers and the hold recurs on every rerun: escalate to `{escalation_store}`.
+- **Deviation:** the store answers and the hold recurs on every rerun: escalate to `{escalation_store}`. The next
+  report holds no entry of the owner: that is no evidence that the hold ended. Read the entry of the owner that the
+  shard record names on each following report until it reads `serving`, and leave the step open until then.
 - **Retry or reconcile:** the supervisor reruns a process that ended held; nothing for the operator. A parked
   coverage refusal has no rerun and ends at the escalation of
   [a coverage fencing refusal](#a-coverage-fencing-refusal).
