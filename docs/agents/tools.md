@@ -4846,7 +4846,7 @@ ignored still stops its build at SIGINT and SIGHUP, and its supervisor takes the
 sends it when the tool's process ends. The tool reads the record of signals behind the lay and behind
 each step ahead of the build, the reads of the Cargo configuration and of the host, the install's
 reads and the lock, and starts nothing further behind a signal. A child of such a step, a read of
-Cargo's, a digest script or `cargo metadata`, is ended by SIGKILL at a recorded signal and reaped
+Cargo's, a digest script, a query of the install or `cargo metadata`, is ended by SIGKILL at a recorded signal and reaped
 ahead of the removal; a process that an ended child started is not waited for. The lay's Git calls,
 and the Git read of `HEAD`'s lock, run to their end. A SIGKILL of the tool takes none of this way out: the
 directory stays, and the kernel sends the supervisor SIGTERM when the tool's process ends. That

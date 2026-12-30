@@ -33,7 +33,8 @@
 //! build at the tool's own SIGTERM is sent the same signal again. The tool reads the record of
 //! signals behind the lay and behind each step ahead of the build, the reads of the Cargo
 //! configuration and of the host, the install's reads and the lock, and starts nothing further
-//! behind a signal. A child of such a step, a read of Cargo's, a digest script or `cargo
+//! behind a signal. A child of such a step, a read of Cargo's, a digest script, a query of the
+//! install or `cargo
 //! metadata`, is waited for under the record: a signal ends it by SIGKILL, and the tool reaps it
 //! ahead of the removal; a process that child started is not waited for. The lay's Git calls,
 //! and the Git read of `HEAD`'s lock, run to their end. Ahead of the build a SIGKILL of the tool
@@ -91,7 +92,8 @@ pub(super) struct Run<'a> {
     pub(super) top: &'a Path,
     /// The environment the tool was started in.
     pub(super) caller: &'a Environ,
-    /// The executable image the build's supervisor is started from.
+    /// The executable image that the build's supervisor and the install's queries are started
+    /// from.
     pub(super) image: &'a OsStr,
     /// The limit of one pass of a row's build, in the supervisor's form.
     pub(super) limit: &'a str,
