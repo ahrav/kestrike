@@ -31,6 +31,8 @@ struct Full {
 
 #[derive(Debug, Clone, Copy)]
 struct Stands {
+    slots: usize,
+    members: usize,
     evicted: u64,
     free_units: u64,
     low_units: u64,
@@ -73,6 +75,8 @@ impl Full {
             stands.get_or_insert_with(|| {
                 let domain = round.storage.domain_report().expect("the domain reads");
                 Stands {
+                    slots: plan.storage.volume().slot_count,
+                    members: domain.members,
                     evicted: round.storage.maintain_totals().evicted,
                     free_units: domain.free_units,
                     low_units: domain.low_units,
@@ -337,4 +341,64 @@ fn one_large_put_evicts_what_one_span_holds_and_the_quiet_seconds_behind_a_burst
     assert!((1..=RUN).contains(&alone), "{stated}");
     assert!(stretch[0] <= lacks + 22 * RUN, "{stated}");
     assert_eq!(stretch[1..], [0; QUIET - 1], "{stated}");
+}
+
+const FOUR_SIZES: [usize; 4] = [8_076, 8_192, 15_743, 241_011];
+
+const SMALL: Full = Full {
+    keys: 270_000,
+    units: 550_000,
+    resident: 8_076,
+    read: 66,
+    store_us: 4_000,
+    sources: 64,
+};
+
+fn refuses_at_most_one_in_a_hundred(full: &Full, sizes: &[usize]) {
+    let (stands, seconds) = turned::<2>(full, SECOND / 5, sizes);
+    let stated = format!("{stands:?}, second by second: {seconds:?}");
+    println!("{stated}");
+    assert!(
+        stands.slots >= 262_144 && stands.members >= 250_000,
+        "premise: {stated}"
+    );
+    for second in &seconds {
+        assert!(
+            second.waited >= 16,
+            "premise: half of the uploads wait for a run at once: {stated}"
+        );
+        for (published, refused, otherwise) in &second.ended[..sizes.len()] {
+            let refused = refused + otherwise;
+            assert!(
+                *published >= 1_000 && 100 * refused <= published + refused,
+                "{stated}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_volume_of_262_144_slots_full_of_small_objects_and_turned_to_four_sizes_refuses_at_most_one_put_in_a_hundred()
+ {
+    let _memory = holding_mib(1_950);
+    refuses_at_most_one_in_a_hundred(&SMALL, &FOUR_SIZES);
+}
+
+#[test]
+fn a_volume_of_262_144_slots_full_of_small_objects_and_turned_to_bodies_of_15_743_bytes_refuses_at_most_one_put_in_a_hundred()
+ {
+    let _memory = holding_mib(1_400);
+    refuses_at_most_one_in_a_hundred(&SMALL, &[15_743]);
+}
+
+#[test]
+fn a_volume_of_262_144_slots_full_of_objects_of_20_000_bytes_and_turned_to_four_sizes_refuses_at_most_one_put_in_a_hundred()
+ {
+    let _memory = holding_mib(2_400);
+    let full = Full {
+        units: 1_370_000,
+        resident: 20_000,
+        ..SMALL
+    };
+    refuses_at_most_one_in_a_hundred(&full, &FOUR_SIZES);
 }
