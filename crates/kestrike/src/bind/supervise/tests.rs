@@ -97,8 +97,8 @@ case $act in
   registrants)
     echo "registrant volume=vol-0a incarnation=$n local=0a own=none holder=none"
     echo "open volume=vol-0a incarnation=$n opened-fresh tenure=1.1"
-    echo "registrant volume=vol-0a incarnation=$n local=0a own=0a holder=0a"
     echo "open volume=vol-0a incarnation=$n opened-cold tenure=2.1"
+    echo "registrant volume=vol-0a incarnation=$n local=0a own=0a holder=0a"
     serve 'exit 0' ;;
   parked) echo "retirement volume=vol-0a request=flip target=3.7.2"; serve 'exit 0' ;;
   held) echo "open volume=vol-0a incarnation=$n refused LoadRefusal::Unreadable unread_units=1"; began; exit 4 ;;
@@ -1265,8 +1265,10 @@ fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_
 /// holds the newest open line and no registrant line: a registrant line is no open. Each registrant line
 /// goes into the record as well, as every line of another tag than the open's does. An entry that stands at
 /// the registrant file's staging name ahead of the supervision does not keep the file from being replaced,
-/// and the state directory holds the record, the open file and the registrant file alone behind it. A shell
-/// that read a registrant line as an open line would leave one in the open file, one that kept the first
+/// and the state directory holds the record, the open file and the registrant file alone behind it. The
+/// child's last line is a registrant line, so no open line behind it replaces what a shell put into the
+/// open file for it. A shell
+/// that read a registrant line as an open line, or wrote it to both files, would leave one in the open file, one that kept the first
 /// registrant line or appended each would leave another text in the registrant file, and one that kept the
 /// line out of the record would leave the record with no line between its start and its end.
 #[test]
