@@ -296,7 +296,9 @@
 //!   ends it by an ending of its own.
 //! - The reader's own endings name another decider: its deadline
 //!   (`TimedOut`, with a CANCEL), its caller's cancel (`Cancelled`, with a
-//!   CANCEL), its session's end (`SessionMismatch`, with none), and a spent
+//!   CANCEL), its session's end, which a shard's route that no longer
+//!   admits the session's tenure brings as well (`SessionMismatch`, with
+//!   none), and a spent
 //!   ladder (with a CANCEL). The ladder is spent
 //!   once `attempts` retries of its GET in a row fell due with no answer
 //!   that the reader accepts and the wait behind the last of them passed:
@@ -305,11 +307,15 @@
 //!   ([`Decider::Wait`](super::Decider::Wait)). The reader accepts a PARKED
 //!   frame as an answer where its session and its shard's route admit the
 //!   frame and it names the undecided GET by its session, its wire request
-//!   and its key; any other PARKED frame counts as none. An owner whose
+//!   and its key; any other PARKED frame counts as none. A frame that the
+//!   shard's route refuses counts as none too, and the poll that refuses it
+//!   ends the undecided GETs of the session that the route withholds, that
+//!   GET among them, as the session's end ends them: `SessionMismatch`,
+//!   with no CANCEL, ahead of the poll's retries. An owner whose
 //!   answers the reader accepts keeps
 //!   the ladder open, so the reader's own `OwnerUnavailable` means an owner
 //!   whose answers the reader did not accept, lost on the way or refused at
-//!   its session or its route among them, and its decider tells it from the
+//!   its session among them, and its decider tells it from the
 //!   status of an owner that answered.
 
 use crate::index::ShardIndex;
