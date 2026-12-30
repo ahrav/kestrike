@@ -11798,7 +11798,7 @@ mod tests {
     /// and one that judged the unseen source as released early would end them in a violation.
     #[test]
     fn a_lost_fragment_freed_before_its_first_custody_turn_ends_unsuccessful_under_the_premise() {
-        for root in [19, 193, 477] {
+        for root in [43, 104, 162] {
             assert_eq!(
                 ended_under_at("i3-put-hole", &I3_HOLE_SEEN_LATE, root).1,
                 Some(Failure::Unsuccessful(super::LOST_SOURCE_SEEN)),
@@ -11827,7 +11827,7 @@ mod tests {
     /// read ran.
     #[test]
     fn a_later_judgment_s_violation_is_recorded_ahead_of_the_unseen_hold() {
-        for root in [193, 477] {
+        for root in [43, 104] {
             assert_eq!(
                 ended_under_at("i3-put-hole", &I3_HOLE_READ_OTHER, root).1,
                 Some(Failure::Violation(
