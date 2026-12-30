@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use super::{Readied, Site, Unreadied, readied};
 use crate::bind::authority_tests::Setup;
-use crate::bind::fixture::owner_dir;
+use crate::bind::fixture::{acquired_once_free, once_free, owner_dir};
 use crate::bind::mappings_tests::{eni, sample};
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{
@@ -478,7 +478,7 @@ fn every_refusal_behind_the_second_try_says_what_went_back_and_what_stays() {
         let world = World::new(true);
         let two = std::num::NonZeroU32::new(2).unwrap();
         let left = |stays: bool| {
-            let lock = OwnerLock::acquire(&world.root).unwrap();
+            let lock = acquired_once_free(&world.root).unwrap();
             let left = lock.held_ranges(&world.pool, two).unwrap();
             let range = left.range(0).unwrap().made().unwrap();
             let laid = match stays {
@@ -494,7 +494,9 @@ fn every_refusal_behind_the_second_try_says_what_went_back_and_what_stays() {
         plant(&world);
         let fault = (RecordStep::Create, Scripted::Errno(libc::EIO));
         let faults: &[_] = if step == 0 { &[fault] } else { &[] };
-        let started = || world.started(|_| Ok(())).map(drop);
+        // A child that another case of this process forks holds a copy of each open lock until its exec.
+        let held = |ended: &Result<(), Unreadied>| matches!(ended, Err(Unreadied::Failed(line)) if line.contains("lock is held") || line.contains(": its lock: "));
+        let started = || once_free(|| world.started(|_| Ok(())).map(drop), held);
         let (refused, _) = scripted_run(faults, |_| {}, started);
         let Err(Unreadied::Failed(line)) = refused else {
             panic!("step {step} fails: {refused:?}");
