@@ -69,9 +69,12 @@
 //!   or a later one. As a limit, the
 //!   supervisor takes a status as written also where its
 //!   line's write failed and writes no line for that phase again, so the record can lack a child's change
-//!   of phase for good, and the words read the phase of the last line that was written. A child that
-//!   served before the word began and still runs is one that serves, unless the record holds its custody
-//!   line. A further limit: `start` and
+//!   of phase for good, and the words read the phase of the last line that was written. The `Serving`
+//!   line that the rule asks for can stand in the record from before the word began, and its age rules
+//!   no child out: the rule's conditions hold for such a child as for any other, a last `status` line
+//!   that this build reads of the phase `Serving`, no end, no custody line and a process that runs at
+//!   the look. The restart's line behind a kill whose note names a child of the record is no such
+//!   reading: it takes the record's history (TIMES-OF-THE-RECORD). A further limit: `start` and
 //!   `supervised-restart` hold the record to no rule of its owner and its mode, which `kill` alone does,
 //!   so they read, and end at 0 over, a record that `kill` refuses; they act on nothing.
 //!   An owner that keeps its custody and parks prints a line under the kernel crate's custody tag
