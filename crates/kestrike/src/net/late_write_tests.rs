@@ -7,7 +7,12 @@ use super::geometry::FRAGMENT_LEN;
 use super::owner::OwnerConfig;
 use super::owner_tests::{OWNER, PRINCIPALS, payload};
 use super::put::PutConfig;
-use super::put_tests::{Scene, ready_upload_from, request, scene_with};
+use super::put_ahead_tests::set_of;
+use super::put_ebs_checks_tests::check_on;
+use super::put_tests::{
+    Scene, error, lending_storage, ready_upload_from, request, scene_roomy_over, scene_with,
+};
+use super::put_turn_tests::THREE;
 
 const PEER: usize = 1;
 const NAME: u8 = 5;
@@ -103,6 +108,50 @@ fn a_byte_that_changes_ahead_of_its_part_s_copy_ends_the_upload() {
         ] {
             upload(&object, late, replaces);
         }
+    }
+}
+
+#[test]
+fn a_byte_of_a_small_fill_that_changes_between_its_check_and_its_copy_ends_that_fill_alone() {
+    let narrow = OwnerConfig {
+        put: PutConfig {
+            ahead: 1,
+            commands: 1,
+            ..THREE.put
+        },
+        ..THREE
+    };
+    for (threads, late) in [(0, false), (0, true), (1, false), (1, true)] {
+        let storage = lending_storage(6, 4, 6);
+        scene_roomy_over(storage, narrow, &PRINCIPALS, |mut scene| {
+            check_on(&mut scene, threads);
+            let object = payload(1_000, 33);
+            let fill = |scene: &mut Scene<'_, '_>, peer: usize, slot, name| {
+                let (begin, lengths, data, body) =
+                    set_of(scene, (peer, name), request(slot, 1), &object);
+                scene.inject(peer, &begin);
+                scene.inject(peer, &lengths);
+                scene.inject_edited(peer, &data, &body, |_| {});
+            };
+            fill(&mut scene, 0, 0, 5);
+            fill(&mut scene, PEER, 0, 6);
+            scene.polls(1);
+            let waits = scene.owner.put_report().command_waits;
+            assert!(waits > 0, "premise: the second fill waits for a command");
+            if late {
+                let at = HEADER_LEN + HEADER_TAG_LEN + 10;
+                // SAFETY: The lane's ring holds the packet, and the owner keeps no borrow of its bytes between polls.
+                unsafe { scene.nets[PEER].borrow_mut().write_late(1, at) };
+            }
+            fill(&mut scene, 0, 1, 7);
+            scene.turns(20);
+            let what = format!("{threads} threads, late {late}");
+            let shown = [5, 6, 7].map(|name| scene.visible(name));
+            assert_eq!(shown, [true, !late, true], "{what}");
+            let errors: Vec<_> = scene.replies(PEER).iter().filter_map(error).collect();
+            let refused = [Status::IntegrityError];
+            assert_eq!(errors, refused[..usize::from(late)], "{what}");
+        });
     }
 }
 
