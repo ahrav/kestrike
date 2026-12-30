@@ -1536,7 +1536,8 @@ fn a_fill_prints_no_line_for_a_trip_record_of_another_run_cycle_start_state_or_s
         let why = refused.expect_err(name);
         assert!(why.starts_with(TRIP) || why.starts_with(WRITES), "{why}");
         assert_eq!((out.as_str(), open), ("", true), "{name}");
-        let (exit, out) = planted((FILLS[0], true), (None, None), |(dir, base), _| {
+        let look = (None, Some(Ended::default()));
+        let (exit, out) = planted((FILLS[0], true), look, |(dir, base), _| {
             let trip = foreign((dir, base), state)[row].clone();
             state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
         });
@@ -2578,8 +2579,9 @@ fn waited(
 }
 
 /// The base of `cycle` as a command's start holds it: with a launch over the cycle's state directory. The wait of
-/// a start takes a hold for such a base alone, so the cases that expect a hold hand it to [`waited_at`]; the
-/// cases through [`waited`] keep the cycle's base, under which the open records they lay read.
+/// a start takes a hold for such a base alone, so each case whose wait reads a hold, to take it or to pass it
+/// over, hands this base to [`waited_at`]; the cases through [`waited`] keep the cycle's base, under which the
+/// open records they lay read.
 fn launched_base(cycle: &Cycle) -> Base {
     use super::super::super::cell::inputs::Launch;
     use std::os::unix::fs::MetadataExt;
@@ -2780,7 +2782,8 @@ fn a_first_start_whose_hold_does_not_stand_inside_its_limit_prints_no_line_unwin
         };
         let mut out = Vec::new();
         let armed = hold::Armed::First(state);
-        let waited = waited(&cycle, (1, armed), lingering(&cycle, 1), &clock, &mut out);
+        let at = (cycle.dir(), &launched_base(&cycle));
+        let waited = waited_at(at, (1, armed), lingering(&cycle, 1), &clock, &mut out);
         assert_eq!(String::from_utf8(out).unwrap(), "", "{row}: no line");
         assert_eq!(waited.exit, 1, "{row}");
         let late = |why: &String| why.contains("did not stand inside the limit");
@@ -2932,7 +2935,8 @@ fn a_first_start_prints_no_line_for_a_confirmed_trip_record_beside_a_unit_that_e
     };
     let mut out = Vec::new();
     let armed = hold::Armed::First(state);
-    let waited = waited(&cycle, (1, armed), ended, &stepping(), &mut out);
+    let at = (dir, &launched_base(&cycle));
+    let waited = waited_at(at, (1, armed), ended, &stepping(), &mut out);
     assert_eq!(String::from_utf8(out).unwrap(), "", "no line");
     let ended = "the unit ended with no open record".to_owned();
     assert_eq!((waited.exit, waited.reasons.first()), (1, Some(&ended)));
