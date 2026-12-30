@@ -100,7 +100,7 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let thirteen = sealed_as::<ENTRY_13>(13, id, &counted, &[counting], (1, 0));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let fourteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
-    let fifteen = sealed_as::<ENTRY_13>(15, id, &counted, &[counting], (1, 0));
+    let fifteen = sealed_as::<ENTRY_15>(15, id, &counted, &[counting], (1, 0));
     assert_eq!(
         (
             nine.len(),
@@ -118,7 +118,7 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
             354 + 573,
             354 + 611,
             354 + 611,
-            363 + 611
+            363 + 620
         )
     );
     let sixth = Reader::default().accept(&fourteen, key).unwrap();
@@ -130,7 +130,7 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     assert_eq!(fifteen[6..behind], fourteen[6..behind]);
     assert_eq!(fifteen[behind..behind + 9], [0; 9]);
     assert_eq!(
-        fifteen[behind + 9..fifteen.len() - TAG_LEN],
+        fifteen[behind + 9..behind + 9 + 611],
         fourteen[behind..fourteen.len() - TAG_LEN]
     );
     // A schema-13 report has the bytes of a schema-14 one between its schema field and its tag.
@@ -234,7 +234,7 @@ fn a_schema_15_report_states_the_unstarted_owners_in_the_last_9_bytes_of_its_hos
             unstarted_owners: stated,
             ..state()
         };
-        let sealed = sealed_as::<ENTRY_13>(15, id, &state, &[entry], (1, 0));
+        let sealed = sealed_as::<ENTRY_15>(15, id, &state, &[entry], (1, 0));
         assert_eq!(sealed[count.clone()], bytes, "{stated:?}");
         let report = Reader::default().accept(&sealed, key).unwrap();
         assert_eq!((report.host, report.entries), (state, vec![entry]));
@@ -243,7 +243,7 @@ fn a_schema_15_report_states_the_unstarted_owners_in_the_last_9_bytes_of_its_hos
             assert_eq!(read(&sealed), Ok((schema, None, vec![entry])));
         }
     }
-    let sealed = sealed_as::<ENTRY_13>(15, id, &state(), &[entry], (1, 0));
+    let sealed = sealed_as::<ENTRY_15>(15, id, &state(), &[entry], (1, 0));
     for (at, value) in [(0, 2), (8, 1)] {
         let mut body = sealed[..sealed.len() - TAG_LEN].to_vec();
         body[count.start + at] = value;
@@ -747,7 +747,7 @@ fn a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_
     );
     assert_eq!(
         (20 * 4_096 - bytes.len(), 20 * 4_096 - MAX_LEN),
-        (8_222, 3_349),
+        (8_222, 2_197),
         "REPORT-BOUNDED's 81,920 bytes"
     );
     let report = Reader::default().accept(&bytes, key).unwrap();
@@ -1067,6 +1067,53 @@ fn a_schema_13_entry_carries_three_wide_counts_and_the_volume_s_holdings_in_its_
         sealed[48..tag],
         "the writer seals the entry whole"
     );
+}
+
+#[test]
+fn an_entry_carries_the_connect_time_in_the_9_bytes_behind_the_611_of_schema_14_and_the_earlier_forms_carry_none()
+ {
+    let plain = kept(Some(5), Some(3), Some(3));
+    let waited = VolumeEntry {
+        connect_us: Some(0x0102_0304_0506_0708),
+        ..plain
+    };
+    let bytes = waited.encode_as::<ENTRY_15>().unwrap();
+    assert_eq!(bytes[611..620], [1, 1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(VolumeEntry::decode_as(&bytes), Ok(waited));
+    let fourteen = waited.encode_as::<ENTRY_13>().unwrap();
+    assert_eq!(bytes[..611], fourteen);
+    assert_eq!(VolumeEntry::decode_as(&fourteen), Ok(plain));
+    let absent = plain.encode_as::<ENTRY_15>().unwrap();
+    assert_eq!(absent[611..620], [0; 9]);
+    assert_eq!(VolumeEntry::decode_as(&absent), Ok(plain));
+    for count in [0, 118_000, 2_000_001, u64::MAX] {
+        let entry = VolumeEntry {
+            connect_us: Some(count),
+            ..plain
+        };
+        let bytes = entry.encode_as::<ENTRY_15>().unwrap();
+        assert_eq!(bytes[611], 1, "{count}");
+        assert_eq!(bytes[612..620], count.to_be_bytes(), "{count}");
+        assert_eq!(VolumeEntry::decode_as(&bytes), Ok(entry), "{count}");
+    }
+    for (at, value) in [(611, 2), (612, 1), (619, 1)] {
+        let mut edited = absent;
+        edited[at] = value;
+        let read = VolumeEntry::decode_as(&edited);
+        assert_eq!(read, Err(ReportError::Flag), "byte {at} at {value}");
+    }
+    let id = (host(1), &KEY, [9; 16]);
+    let read = |sealed: &[u8]| {
+        let report = Reader::default().accept(sealed, key).unwrap();
+        (report.schema, report.entries)
+    };
+    let fifteen = sealed_as::<ENTRY_15>(15, id, &state(), &[waited], (1, 0));
+    assert_eq!(read(&fifteen), (15, vec![waited]));
+    let thirteen = sealed_as::<ENTRY_13>(13, id, &state(), &[waited], (1, 0));
+    assert_eq!(read(&thirteen), (13, vec![plain]));
+    let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+    let written = writer.seal(&state(), &[waited], 0, 0).unwrap();
+    assert_eq!(read(&written), (14, vec![plain]));
 }
 
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");
