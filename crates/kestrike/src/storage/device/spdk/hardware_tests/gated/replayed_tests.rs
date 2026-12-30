@@ -6,7 +6,8 @@ use crate::storage::device::BlockWrite;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::delta::{Block, Cause, Record, room, seal};
 use crate::storage::recovery::delta_tests::{
-    SESSION, block, packed_as, packed_at, packed_sectored, remove, shard, wide,
+    SESSION, block, packed_as, packed_at, packed_sectored, packed_sectored_from, remove, shard,
+    wide,
 };
 use crate::storage::{DeviceRange, IO_UNIT};
 
@@ -113,6 +114,10 @@ fn fill_no_record_fill(session: u64, lsn: u64) -> Unit {
 /// a replay from the cut reads ahead of each suffix's first hole. Each block is read twice, as a recovery that confirms
 /// its tail reads one. A row that names a block twice reads zeros at it and then the block, so the count holds the
 /// later read's bytes.
+///
+/// The count opens each block in the one encoding it is given, the attach's. A whole block of the other encoding,
+/// whose record continues the sequence, ends its suffix as a hole does: a count that tried both encodings on each
+/// block would hold its record.
 #[test]
 fn the_count_holds_each_whole_record_behind_the_cut_and_ahead_of_its_suffix_s_first_hole() {
     let one = |session, start, certified, end| vec![suffix(session, start, certified, end)];
@@ -125,7 +130,10 @@ fn the_count_holds_each_whole_record_behind_the_cut_and_ahead_of_its_suffix_s_fi
     let (wrapped, wrapped_gone) = own(5);
     let closed = [suffix(SESSION, 0, 1, 2), suffix(LATER, 2, 2, 3)];
     let no_record = fill_no_record_fill(SESSION, 0);
-    let rows: [Row<'_>; 10] = [
+    let third = Record::Insert(wide(2, 16, 1));
+    let sealed_behind = packed_sectored_from(1, 2, std::slice::from_ref(&third)).remove(0);
+    let atomic_behind = packed_at(block(1), [(1, &third)]).remove(0);
+    let rows: [Row<'_>; 12] = [
         (
             "two blocks",
             0,
@@ -196,6 +204,20 @@ fn the_count_holds_each_whole_record_behind_the_cut_and_ahead_of_its_suffix_s_fi
             vec![(0, &no_record)],
             1,
         ),
+        (
+            "a sealed block behind an atomic one",
+            0,
+            one(SESSION, 0, 2, 2),
+            vec![(0, &fills), (1, &sealed_behind)],
+            2,
+        ),
+        (
+            "an atomic block behind a sealed one",
+            0,
+            one(SESSION, 0, 2, 2),
+            vec![(0, &sealed), (1, &atomic_behind)],
+            1,
+        ),
     ];
     for (name, cut, suffixes, blocks, expected) in rows {
         let record = loaded(cut, &suffixes);
@@ -205,7 +227,7 @@ fn the_count_holds_each_whole_record_behind_the_cut_and_ahead_of_its_suffix_s_fi
             replayed.read(at(*lsn), &unit[..]);
         }
         let write = match name {
-            "a sealed block" => BlockWrite::Sealed,
+            "a sealed block" | "an atomic block behind a sealed one" => BlockWrite::Sealed,
             _ => BlockWrite::Atomic,
         };
         let count = replayed.counted((&record, &LAYOUT), (Crc32c::detect(), write));
