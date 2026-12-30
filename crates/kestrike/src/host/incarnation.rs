@@ -240,8 +240,8 @@ use crate::storage::checkpoint::{Cut, SuffixBounds};
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
     BufferArena, CaptureConfig, CaptureError, CapturePolicy, CommandTable, Disk, EngineBudget,
-    OpenReason, Platform, QuiesceProgress, ServingClock, SpdkAttachError, Volume, WarmSource,
-    contain,
+    OpenReason, Platform, QuiesceProgress, ServingClock, SpdkAttachError, Volume, VolumeReport,
+    WarmSource, contain,
 };
 
 pub use super::serve::{turn, unwound};
@@ -1695,6 +1695,9 @@ pub struct Ending<S, L, Z, T> {
     /// status, and its caller reruns the process as it does behind a park that ended [`Rerun::Records`].
     pub left: Option<Exit>,
     pub open: Opening,
+    /// The counters of a tenure's volume and of its PUTs, read by its owner's shutdown, behind the last publication and
+    /// the last RESULT. `None` where no owner served and where one did not shut down.
+    pub counted: Option<(VolumeReport, crate::net::PutReport)>,
     /// The class of the sequence's own refusal, as the volume's recovery status took it ([`Ended::refusal`]);
     /// `None` for an end no sequence's refusal made.
     pub refusal: Option<RecoveryRefusal>,
@@ -2015,6 +2018,7 @@ where
     // restart, and the request to retire of a restart whose own sequence ends on one (RETIRE-HANDED).
     let observed = Cell::new(None);
     let mut retiring = None;
+    let mut counted = None;
     // The client stands here for the lane's start, which takes it once its lane stands: a start that fails or
     // unwinds ahead of that leaves the client here, for the result. A client that a start left here beside the
     // lane it returned drops as the incarnation returns.
@@ -2450,7 +2454,10 @@ where
         let sample = || (*clock.borrow_mut())();
         let served = contain(|| serve(gate, owner, &stops, sample, turns, record, patience_us));
         let (exit, held) = match served {
-            Ok(Served::Ended { exit, shutdown }) => (exit, Held::shut(*shutdown)),
+            Ok(Served::Ended { exit, shutdown }) => {
+                counted = Some((shutdown.volume, shutdown.puts));
+                (exit, Held::shut(*shutdown))
+            }
             Ok(Served::Kept { ending, kept }) => (ending, Held::Owner(kept)),
             Err(_) => (Exit::Rerun(Rerun::Unwound), Held::Unwound(None)),
         };
@@ -2546,6 +2553,7 @@ where
         role: read,
         left,
         open,
+        counted,
         refusal,
         fallback,
         unpublished,

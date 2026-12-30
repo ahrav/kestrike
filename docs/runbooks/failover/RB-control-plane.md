@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 104 |
+| Revision | 106 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -114,7 +114,7 @@
   build declares, under the SHA-256 of the file the kernel started, which is the program's executable where it is started by its path, and in the form
   `kestrike-inspect format-set` prints its own, and, once the program's startup is done, exits 0, or 2 where it could not read its executable, with no
   set, where it could not write its set, and for a word behind `format-set`, with no set, except `--version` and
-  `-V`, which answer the version; where the startup cannot set the core limit or the file size signal's action, the program first writes that step's line to standard error, exits 1 once that write returns and prints no set, for this word as for every command. No step
+  `-V`, which answer the version; where the startup's step for the core limit or for the file size signal's action fails, the program first writes that step's line to standard error, exits 1 once that write returns and prints no set, for this word as for every command. No step
   of this runbook runs it
   ([the reconciler guide](../../agents/reconciler.md#commands)).
 - A restarted service forgets its process memory: exposure clocks, dwells, the warm-up hold and the directory
@@ -2281,7 +2281,10 @@ statuses more than 60 s apart: between the ended run's last accepted status and 
 lie the time from that publish to the exit, the 75 s, the start, the first tick and the new status's collection
 delay, less the old status's collection delay. A restart by hand leaves the 75 s out of that sum. What is left is the time from the last publish to the exit, up to one tick period where no tick runs over, the start, whose open of the store table ends inside 1.5 s ([the reconciler guide](../../agents/reconciler.md#credential-read)), the first tick and the new status's collection delay, less the old status's. Leaving the two collection delays aside, in a zone whose ticks keep their period that stays inside this window; it passes the 20 s of `status-late`, which then fires once, where the start and the first tick take longer than 20 s less the time from the last publish to the exit. A last status that reached the evaluator more than 15 s later
 than the first status of the next run does can keep the two inside the window, and the row then stays quiet. The
-row stops at the next accepted status. A run that ends before its first publish adds its time to the gap of
+row stops at the next accepted status. An evaluator that starts again with no kept boots accepts the first seal it
+reads, whatever its age, so behind its start a quiet row shows a running reconciler only once `run.invocation` of
+`status.json` equals the running unit's `InvocationID` (step 1). A run that ends before its first publish adds its
+time to the gap of
 the run before it. The delay counts on the service manager's `CLOCK_MONOTONIC`, which leaves out the time the
 host is suspended, and the window on the evaluator's receive clock. A run seals no lower than one microsecond
 above the stamp of the `status.sealed` it read in `{state_dir}` at its start, so a wall-clock step back across a

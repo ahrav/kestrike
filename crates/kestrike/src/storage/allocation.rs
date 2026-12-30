@@ -678,6 +678,11 @@ pub(crate) fn retire_held(
     // A slot that waits for a block stands in the order of those blocks, behind every slot retired before it.
     if held.is_some() {
         tables.order(slot);
+        // An eviction that found the anchor alone leaves nothing for a visit to do ahead of the block: the visit at
+        // the order's head drops the anchor under the certificate and judges the count that this leaves.
+        if cause == Departure::Evicted && word::refs(previous) == 1 {
+            tables.mark_waiting(slot);
+        }
     }
     if word::checked(previous) & ABANDONED != 0 {
         pool.telemetry()

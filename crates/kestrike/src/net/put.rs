@@ -22,9 +22,9 @@ use crate::storage::page_coverage::Fencing;
 use crate::storage::record_header_bytes;
 use crate::storage::{
     BeginError, Decision, Disk, EngineBudget, EngineBudgetExceeded, FillAttempt, FillFailure,
-    FillPublishError, FillReserveError, IO_UNIT, Ineligible, Kept, NicHold, PlacingFill, Platform,
-    PutClass, ReceiveError, SMALL_EXTENT, SuffixShort, Volume, WorkBudget, WorkKind, WritableFill,
-    expired,
+    FillPublishError, FillReserveError, IO_UNIT, Ineligible, Kept, NicHold, Part, PlacingFill,
+    Platform, PutClass, ReceiveError, SMALL_EXTENT, SuffixShort, Volume, WorkBudget, WorkKind,
+    WritableFill, expired,
 };
 
 use super::data_hash::DataHash;
@@ -375,6 +375,20 @@ impl<P: Platform> Put<'_, '_, P> {
         asked_until.min(self.deadline_us.saturating_sub(ANSWER_WAY_US))
     }
 
+    pub(super) fn peer(&self) -> PeerId {
+        self.peer
+    }
+
+    /// Whether the fragment that claimed `place` settles under `header`, whose session this end admitted. With `further` set, a header that agrees with this one in every field of the upload settled in the same call, and what is the fragment's own is left to ask: its index, below the grant and, for a fragment sent ahead of READY, below the count that the owner takes so.
+    #[inline(always)]
+    pub(super) fn settles(&self, place: Place, header: &Header, further: bool) -> bool {
+        header.index == place.index
+            && match further {
+                true => header.index < self.granted && self.names(header),
+                false => header.request == self.request && self.takes(header.epoch, header),
+            }
+    }
+
     #[inline(always)]
     fn takes(&self, epoch: u64, header: &Header) -> bool {
         let manifest = self.fingerprint.manifest();
@@ -635,11 +649,17 @@ struct Lane<'m> {
 pub(super) struct Place {
     table: RequestId,
     index: u32,
+    /// Whether the upload copies its fragments, so the fragment's write waits for its check. A lent fragment is written ahead of it.
+    copied: bool,
 }
 
 impl Place {
     pub(super) fn table(self) -> RequestId {
         self.table
+    }
+
+    pub(super) fn copied(self) -> bool {
+        self.copied
     }
 }
 
@@ -697,9 +717,8 @@ impl<'m> Lane<'m> {
     }
 }
 
-/// `Copied` carries a CRC32C when the caller has verified it against the offered bytes. `Lent` carries a whole fragment and its verified CRC32C.
 enum Piece<'b, 'm, 'a> {
-    Copied(&'b [u8], Option<u32>),
+    Copied(&'b [u8], Option<Part>),
     Lent(NicHold<'a>, u32),
     Offered(Offer<'b, 'm, 'a>, &'b mut usize),
 }
@@ -1019,6 +1038,8 @@ pub(super) struct PutCore<'m> {
     acks_pending: u32,
     ends_seen: u64,
     counted_whole: bool,
+    /// The units of the uploads made ready since the owner's last maintenance call.
+    taken_units: u64,
     ahead_floor_us: u64,
     ahead_ready: Vec<Place>,
     /// Validated fragments in validation order.
@@ -1224,6 +1245,7 @@ impl<'m> PutCore<'m> {
             acks_pending: 0,
             ends_seen: 0,
             counted_whole: false,
+            taken_units: 0,
             ahead_floor_us: u64::MAX,
             ahead_ready: Vec::with_capacity(config.puts as usize * usize::from(config.ahead != 0)),
             #[cfg(test)]
@@ -1318,7 +1340,12 @@ impl<'m> PutCore<'m> {
         &mut self,
         requests: &Requests<C, Put<'_, '_, P>>,
     ) -> Option<Place> {
-        while let Some(&Place { table, index }) = self.ahead_ready.last() {
+        while let Some(&Place {
+            table,
+            index,
+            copied,
+        }) = self.ahead_ready.last()
+        {
             let most = match requests.table().get(table) {
                 Some(Request::Put(put)) => u32::from(put.ahead_most),
                 _ => 0,
@@ -1327,6 +1354,7 @@ impl<'m> PutCore<'m> {
                 let place = Place {
                     table,
                     index: *index,
+                    copied,
                 };
                 self.placed(requests, place).is_some()
             };
@@ -1334,7 +1362,11 @@ impl<'m> PutCore<'m> {
                 && let Some(next) = self.ahead_ready.last_mut()
             {
                 next.index = index + 1;
-                return Some(Place { table, index });
+                return Some(Place {
+                    table,
+                    index,
+                    copied,
+                });
             }
             self.ahead_ready.pop();
         }
@@ -1537,6 +1569,14 @@ impl<'m> PutCore<'m> {
 
     pub(super) fn live(&self) -> u32 {
         self.live
+    }
+
+    pub(super) fn taken_units(&self) -> u64 {
+        self.taken_units
+    }
+
+    pub(super) fn maintained(&mut self) {
+        self.taken_units = 0;
     }
 
     pub(super) fn take_released(&mut self) -> bool {
@@ -2882,6 +2922,7 @@ impl<'m> PutCore<'m> {
                         .filter(|&first| {
                             FragmentGeometry::cut_fragments(first, total) <= u64::from(LENT)
                         });
+                    self.taken_units += u64::from(fill.progress(volume).len_units);
                     *filling = Filling::Ready;
                     if put.ahead == Ahead::Unasked
                         && let Some(first) = lent
@@ -2903,7 +2944,11 @@ impl<'m> PutCore<'m> {
                                 self.ahead_floor_us = self.ahead_floor_us.min(answer_us);
                             }
                             if put.held > 0 {
-                                self.ahead_ready.push(Place { table, index: 0 });
+                                self.ahead_ready.push(Place {
+                                    table,
+                                    index: 0,
+                                    copied: !put.lends(),
+                                });
                             }
                         } else {
                             self.report.ahead_returned += u64::from(put.held);
@@ -3062,6 +3107,7 @@ impl<'m> PutCore<'m> {
         let place = Place {
             table,
             index: header.index,
+            copied: !put.lends(),
         };
         let body = put_body_at(lease.bytes())..lease.len();
         let hold = receive.hold_inner(lease, body);
@@ -3116,6 +3162,7 @@ impl<'m> PutCore<'m> {
             _ => put.granted,
         };
         let (window, open) = (self.config.window, put.consumed..granted);
+        let copied = !put.lends();
         let Lane { ring, owed, .. } = &mut self.lanes[usize::from(put.lane)];
         let mut claimed = 0;
         for (received, keep) in run.iter_mut().zip(keep) {
@@ -3139,7 +3186,12 @@ impl<'m> PutCore<'m> {
             debug_assert!(retained.is_ok());
             // `keep` and `slot` are empty here. `forget` lets each write skip the drop code of a hold and a lease.
             debug_assert!(keep.is_none() && slot.is_none());
-            std::mem::forget(keep.replace((Place { table, index }, hold, peer)));
+            let place = Place {
+                table,
+                index,
+                copied,
+            };
+            std::mem::forget(keep.replace((place, hold, peer)));
             std::mem::forget(slot.replace(packet));
             owed[at / 64] |= 1 << (at % 64);
             claimed += 1;
@@ -3162,6 +3214,27 @@ impl<'m> PutCore<'m> {
         let Some(Request::Put(put)) = requests.table().get(place.table) else {
             return None;
         };
+        self.placed_of(put, place).map(|held| (held, put.peer))
+    }
+
+    /// [`placed`](Self::placed) with the upload that owes the check.
+    #[inline]
+    pub(super) fn placed_mut<'r, 's, 'a, C, P: Platform>(
+        &self,
+        requests: &'r mut Requests<C, Put<'s, 'a, P>>,
+        place: Place,
+    ) -> Option<(&'r mut Put<'s, 'a, P>, &PacketLease<'m>)> {
+        let put = requests.put_mut(place.table)?;
+        let held = self.placed_of(put, place)?;
+        Some((put, held))
+    }
+
+    #[inline]
+    fn placed_of<P: Platform>(
+        &self,
+        put: &Put<'_, '_, P>,
+        place: Place,
+    ) -> Option<&PacketLease<'m>> {
         let lane = &self.lanes[usize::from(put.lane)];
         let at = (place.index % self.config.window) as usize;
         if !lane.owes(at) {
@@ -3174,7 +3247,7 @@ impl<'m> PutCore<'m> {
             let kept = lane.kept.get(place.index as usize).and_then(Option::as_ref);
             kept.filter(|_| (put.base..put.consumed).contains(&place.index))
         };
-        waiting.or_else(lent).map(|held| (held, put.peer))
+        waiting.or_else(lent)
     }
 
     pub(super) fn settle_place<C, P: Platform>(
@@ -3209,7 +3282,7 @@ impl<'m> PutCore<'m> {
         true
     }
 
-    fn pass_place<P: Platform>(&mut self, put: &mut Put<'_, '_, P>, place: Place) {
+    pub(super) fn pass_place<P: Platform>(&mut self, put: &mut Put<'_, '_, P>, place: Place) {
         let window = self.config.window;
         let lane = &mut self.lanes[usize::from(put.lane)];
         let at = (place.index % window) as usize;
@@ -3317,6 +3390,7 @@ impl<'m> PutCore<'m> {
             let place = Place {
                 table,
                 index: header.index,
+                copied: !put.lends(),
             };
             lane.ring[at] = None;
             let mut lease = lease;
@@ -4193,9 +4267,7 @@ impl<'m> PutCore<'m> {
         let joined = volume.joined_segments();
         let offered = piece.len();
         let result = self.funded(commands, |call| match piece {
-            Piece::Copied(bytes, Some(checksum)) => {
-                fill.receive_verified(volume, bytes, checksum, call)
-            }
+            Piece::Copied(bytes, Some(part)) => fill.receive_verified(volume, bytes, part, call),
             Piece::Copied(bytes, None) => fill.receive(volume, bytes, call),
             Piece::Offered(mut pieces, taken) => match fill.lend_offer(volume, &mut pieces, call) {
                 Ok(count) => {
@@ -4451,9 +4523,12 @@ impl<'m> PutCore<'m> {
                 self.receive(put, volume, commands, Piece::Lent(piece, checksum))
             } else {
                 let rest = &held.bytes()[body_at + put.offset as usize..][..room];
-                // The ring holds only frames whose body passed its crc check, and a lease holds its buffer alone from that check to this copy, so the header's field is the checksum of the payload as it stands; it covers the whole payload, so it serves only a fragment the copy budget takes whole.
-                let checksum = (room == len).then(|| raw_body_crc(held.bytes()));
-                self.receive(put, volume, commands, Piece::Copied(rest, checksum))
+                let part = Part {
+                    checksum: raw_body_crc(held.bytes()),
+                    taken: put.offset as usize,
+                    behind: charged - room,
+                };
+                self.receive(put, volume, commands, Piece::Copied(rest, Some(part)))
             };
             match result {
                 Ok((taken, wait)) if put.offset as usize + taken == len => {

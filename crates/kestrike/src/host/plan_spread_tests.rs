@@ -24,14 +24,6 @@ const REGION: u64 = 65_539;
 /// The time of one command at which a pass over 480,000 objects at 64 MiB a second takes 8 s in place of 1.4.
 const LOADED_US: u64 = 86_800;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Meets {
-    /// The request finds a pass under way.
-    Pass,
-    /// The request finds none, so the exit runs its own.
-    Rest,
-}
-
 #[derive(Debug, Clone, Copy)]
 struct Scene {
     members: u64,
@@ -40,7 +32,7 @@ struct Scene {
     /// The time of each command of a pass behind the tenure's first publication.
     unit_us: u64,
     /// A restart is asked once the head stands more than this many blocks above the cut.
-    stop: Option<(Meets, u64)>,
+    stop: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -111,8 +103,7 @@ fn ran(scene: Scene) -> Ran {
         least_left = least_left.min(left);
         let running = WHOLE_SLOT.get().is_some_and(|(_, run)| run.running);
         let above = head - volume.shard().cut;
-        let met = (scene.stop)
-            .is_some_and(|(meets, blocks)| running == (meets == Meets::Pass) && above > blocks);
+        let met = (scene.stop).is_some_and(|blocks| running && above > blocks);
         if asked.is_none() && met {
             let deadline = NonZeroU32::new(u32::MAX).expect("a deadline above zero");
             let request = transfer_tests::sealed_by(&volume.shard(), Kind::Restart, 1, deadline);
@@ -235,7 +226,7 @@ fn a_restart_asked_inside_a_slow_pass_on_a_rotating_disk_drops_it_past_half_the_
         members,
         span_us: 300_000_000,
         unit_us: LOADED_US,
-        stop: Some((Meets::Pass, above)),
+        stop: Some(above),
         ..LARGE
     };
     let runs = each([
@@ -259,28 +250,21 @@ fn a_restart_asked_inside_a_slow_pass_on_a_rotating_disk_drops_it_past_half_the_
 }
 
 #[test]
-fn a_restart_past_half_the_region_waits_for_a_pass_at_the_paced_interval_and_runs_its_own_at_it_on_a_rotating_disk()
- {
-    let row = |members, fills, meets| Scene {
-        members,
-        fills,
-        stop: Some((meets, REGION / 2)),
+fn a_restart_past_half_the_region_waits_for_a_pass_at_the_paced_interval_on_a_rotating_disk() {
+    let runs = each([Scene {
+        fills: &[(0, 20_000)],
+        stop: Some(REGION / 2),
         ..LARGE
-    };
-    let runs = each([
-        row(480_000, &[(0, 20_000)], Meets::Pass),
-        row(200_000, &[(0, 23_400)], Meets::Rest),
-    ]);
+    }]);
     for (scene, run) in runs {
         assert_eq!(
             (&run.exit, run.resumed, run.published),
             (&Exit::Rerun(Rerun::Planned), 0, true),
             "{scene:?}: the exit takes the checkpoint of a pass that ends behind the request: {run:?}"
         );
-        let stopped_us = run.stopped_us.expect("premise: the restart was asked");
         assert!(
-            stopped_us < 9_000_000,
-            "{scene:?}: at the long interval the pass that the exit runs takes 19 s, past the cap of 10: {run:?}"
+            run.stopped_us.is_some_and(|us| us < 9_000_000),
+            "{scene:?}: {run:?}"
         );
     }
 }

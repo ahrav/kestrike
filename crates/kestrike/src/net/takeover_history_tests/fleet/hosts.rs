@@ -441,9 +441,10 @@ pub(crate) const HANDOFF_CELL: usize = 5;
 /// The cell [`Scenario::PlannedHandoff`] hands over: shard 3, one of the three shards H0 owns, with H5 its named
 /// standby.
 pub(crate) const HANDED: usize = 2;
-/// The rounds the cases of the fleet's rerun arm state ([`Fleet::held_rerun_rounds`]): eight to the ten of a report
-/// period ([`REPORT_ROUNDS`]), as the cap of the production backoff, 8 s, stands to a report period of
-/// 10 s. The figure states rounds of the harness and no seconds.
+/// The rounds the cases of the fleet's rerun arm state ([`Fleet::held_rerun_rounds`]), the lost-alone case apart,
+/// which adds a report period to them: eight to the ten of a report period ([`REPORT_ROUNDS`]), as the cap of the
+/// production backoff, 8 s, stands to a report period of 10 s. The figure states rounds of the harness and no
+/// seconds.
 pub(crate) const HELD_RERUN_ROUNDS: u64 = 8;
 pub(crate) const STALL_ROUNDS: u64 = 159;
 pub(crate) const BRIEF_ROUNDS: u64 = 2;
@@ -4647,6 +4648,7 @@ impl<'c> Fleet<'c> {
         let inputs = AgentInputs {
             statuses: &statuses,
             other_version_statuses: 0,
+            unstarted_owners: None,
             heartbeats: &heartbeat_bytes,
             probes: &probe_bytes,
             sync,

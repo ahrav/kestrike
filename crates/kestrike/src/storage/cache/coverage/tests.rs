@@ -898,7 +898,7 @@ fn a_move_releases_the_draining_slots_where_they_stand() {
         }
         if capacities.last() != Some(&coverage.old.slots.capacity()) {
             capacities.push(coverage.old.slots.capacity());
-            if cfg!(kestrike_asan) {
+            if cfg!(any(kestrike_asan, kestrike_tsan)) {
                 at = coverage.old.slots.as_ptr();
             }
         }

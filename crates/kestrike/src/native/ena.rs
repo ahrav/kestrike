@@ -582,7 +582,7 @@ pub(crate) fn unkept(marked: bool, mark: &str) -> Option<String> {
     lacking(
         marked,
         mark,
-        "its start, which on a failure may free queue memory the device still holds",
+        "its start and its stop, which may free queue memory the device still holds",
     )
 }
 

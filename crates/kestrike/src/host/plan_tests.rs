@@ -131,6 +131,7 @@ pub(in crate::host) fn configured() -> Config {
         object_bytes: 253_888,
         engine_bytes: ENGINE_BYTES,
         clock: ClockSource::Fixture,
+        store_call_us: 0,
         volume_iops: None,
         volume_bytes_per_sec: None,
         owners: 1,
@@ -1979,6 +1980,7 @@ fn the_delta_region_holds_four_blocks_a_key_between_its_floor_and_its_ceiling() 
 fn a_new_volume_s_region_follows_its_keys_its_stated_rates_and_its_bytes() {
     const GIB: u64 = 1 << 30;
     let both = (Some(256_000), Some(4_000_000_000));
+    let most = (Some(400_000), Some(12_500_000_000));
     let (ebs, nvme, hdd) = (DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd);
     let rows = [
         (ebs, (None, None), 16 * GIB, 1_566_914, 16_387),
@@ -1988,10 +1990,10 @@ fn a_new_volume_s_region_follows_its_keys_its_stated_rates_and_its_bytes() {
         (ebs, (Some(3_000), None), 16 * GIB, 1_915_122, 65_539),
         (ebs, both, 64 * GIB, 90_000, 16_387),
         (ebs, both, 64 * GIB, 300_000, 65_539),
-        (ebs, both, 64 * GIB, 600_000, 262_147),
-        (ebs, both, 64 * GIB - 4_096, 600_000, 65_539),
-        (nvme, (None, None), 64 * GIB, 1_437_355, 65_539),
-        (nvme, (None, None), 64 * GIB, 1_437_356, 262_147),
+        (ebs, both, 64 * GIB, 600_000, 65_539),
+        (ebs, both, 1_024 * GIB, 12_000_000, 65_539),
+        (ebs, most, 1_024 * GIB, 12_000_000, 65_539),
+        (nvme, (None, None), 1_024 * GIB, 17_000_000, 65_539),
         (hdd, (None, None), 64 * GIB, 7_300_000, 65_539),
     ];
     for (kind, (volume_iops, volume_bytes_per_sec), volume_bytes, keys_max, blocks) in rows {
@@ -2001,7 +2003,7 @@ fn a_new_volume_s_region_follows_its_keys_its_stated_rates_and_its_bytes() {
             volume_iops,
             volume_bytes_per_sec,
             object_bytes: 1 << 10,
-            engine_bytes: 8 * ENGINE_BYTES,
+            engine_bytes: 16 * ENGINE_BYTES,
             ..configured()
         };
         let plan = planned_on(&config, kind).expect("the sizing plans");
@@ -5268,6 +5270,9 @@ mod small_first;
 #[path = "plan_get_window_tests.rs"]
 mod get_window;
 
+#[path = "plan_bytes_back_tests.rs"]
+mod bytes_back;
+
 #[path = "plan_clients_tests.rs"]
 mod clients;
 
@@ -5821,6 +5826,191 @@ fn a_capture_of_this_build_states_in_unit_0_the_parts_of_the_version_its_row_dec
         (parts, written),
         (3, (3, 3)),
         "bit 0 of unit 0's word at payload byte 24 states the pair and bit 1 the hand"
+    );
+}
+
+#[test]
+fn a_unit_0_zeroed_at_rest_in_one_read_with_its_data_unit_opens_warm_and_the_hand_takes_the_unread_members_first()
+ {
+    const KEYS: u8 = 22;
+    const ROOM: u8 = 2;
+    const FRESH: u8 = ROOM + KEYS / 2;
+    const HOUR_MS: u32 = 3_600_000;
+    let config = Config {
+        keys_max: u64::from(KEYS + ROOM),
+        ..six_keys()
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = |key: u8| {
+        let mut bytes = vec![0x5A_u8; 1024];
+        bytes[0] = key;
+        bytes
+    };
+    let deferred = delta_blocks(&plan.layout()) / u64::from(plan.layout().slots);
+    let (mut upload, mut fetch) = (None, None);
+    let (mut published, mut read, mut version) = (0_u8, Vec::new(), 0_u64);
+    let (mut rounds, mut first, mut cut) = (0_u64, None, None::<Volume>);
+    let (mut read_by, mut cut_at) = (0_u64, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if cut.is_some() {
+            return;
+        }
+        if rounds == CEILING_ROUNDS + 2_000 {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+        if first.is_none() {
+            if rounds % 50 == 0 && opened(&volume) {
+                first = volume.shard().checkpoint;
+            }
+            return;
+        }
+        if published < KEYS {
+            let key = published + 1;
+            let client = &mut round.clients[0];
+            let (named, bytes) = ((object_key(key), 0), object(key));
+            match put_for(client, &mut upload, named, (&bytes, HOUR_MS), round.now).0 {
+                None => {}
+                Some(UploadOutcome::Published) => published += 1,
+                Some(other) => panic!("the PUT of key {key} ended {other:?}"),
+            }
+            return;
+        }
+        if read.len() < usize::from(KEYS / 2) {
+            let key = 2 * read.len() as u8 + 1;
+            let got = get(
+                &mut round.clients[0],
+                &mut fetch,
+                object_key(key),
+                round.now,
+            );
+            read.extend(got.map(|(outcome, bytes)| (outcome, bytes == object(key))));
+            read_by = rounds;
+            return;
+        }
+        let from = volume.shard().cut;
+        let behind = round.storage.with_suffix(|log| log.blocks_from(from));
+        if upload.is_some() || matches!(behind, Ok(Some(blocks)) if blocks <= deferred) {
+            let client = &mut round.clients[0];
+            let (named, bytes) = ((object_key(2), version + 1), object(2));
+            match put_for(client, &mut upload, named, (&bytes, HOUR_MS), round.now).0 {
+                None => {}
+                Some(UploadOutcome::Published) => version += 1,
+                Some(other) => panic!("version {} of key 2 ended {other:?}", version + 1),
+            }
+            return;
+        }
+        if rounds % 100 == 0 && volume.shard().checkpoint != first && journal_at_rest(round) {
+            round.control.cut(7);
+            (cut, cut_at) = (Some(volume.copied()), rounds);
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    assert_eq!(
+        read,
+        vec![(Fetched::Complete, true); usize::from(KEYS / 2)],
+        "premise: the tenure holds its {KEYS} members under its key count and serves a GET of each odd key"
+    );
+    let cut = cut.expect("the power was cut behind the tenure's second checkpoint");
+    assert!(
+        read_by < 1_000 && cut_at >= CEILING_ROUNDS,
+        "premise: the GETs end by round 1,000 and the pass of the named checkpoint starts at the time ceiling \
+         behind them: the GETs ended at round {read_by} and the cut came at round {cut_at}"
+    );
+    let named = cut.shard().checkpoint.expect("a named checkpoint");
+    let unit = (plan.layout().prefix_unit(named.slot, 0)).expect("the named slot's unit 0");
+    let at = usize::try_from(unit).unwrap() * IO_UNIT;
+    cut.media.borrow_mut()[at..at + IO_UNIT].fill(0);
+
+    let (mut upload, mut fetch) = (None, None);
+    let (mut filled, mut served) = (0_u8, Vec::new());
+    let (mut rounds, mut loaded, mut evicted) = (0_u64, None, None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if loaded.is_none() {
+            let capture = round.control.capture();
+            let slot = unit..unit + u64::from(named.units);
+            let reads = capture.events.iter().filter_map(|event| match event {
+                Captured::Submitted {
+                    operation: Operation::Read,
+                    device,
+                    ..
+                } => Some((
+                    device.start() / IO_UNIT as u64,
+                    device.end() / IO_UNIT as u64,
+                )),
+                _ => None,
+            });
+            let reads: Vec<_> = reads
+                .filter(|read| read.0 < slot.end && slot.start < read.1)
+                .collect();
+            loaded = Some((round.installed, reads, capture.overflow));
+        }
+        if rounds == CEILING_ROUNDS + 2_000 {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+        if filled < FRESH {
+            if !matches!(round.storage.with_suffix(|log| log.is_open()), Ok(true)) {
+                return;
+            }
+            let key = 100 + filled + 1;
+            let client = &mut round.clients[0];
+            let (named, bytes) = ((object_key(key), 0), object(key));
+            match put_for(client, &mut upload, named, (&bytes, HOUR_MS), round.now).0 {
+                None | Some(UploadOutcome::Failed(Status::ObjectPressure)) => {}
+                Some(UploadOutcome::Published) => filled += 1,
+                Some(other) => panic!("the PUT of key {key} ended {other:?}"),
+            }
+            return;
+        }
+        evicted.get_or_insert_with(|| round.storage.maintain_totals().evicted);
+        if served.len() < usize::from(KEYS) {
+            let key = served.len() as u8 + 1;
+            let got = get(
+                &mut round.clients[0],
+                &mut fetch,
+                object_key(key),
+                round.now,
+            );
+            served.extend(got.map(|(outcome, bytes)| (outcome, bytes == object(key))));
+            return;
+        }
+        round.stop.store(true, Ordering::Relaxed);
+    };
+    let restart = (Role::Restart, &cut);
+    let (exit, warm) = tenure(&plan, config.volume_bytes, restart, (1, true), script);
+    assert_eq!((exit, warm), (Exit::Stopped, true));
+    let (installed, reads, overflow) = loaded.expect("the restart ran a round");
+    assert!(
+        named.units == 2 && !overflow && reads.contains(&(unit, unit + 2)),
+        "premise: a read command carries unit 0 of the named slot with its one data unit: units {}, reads {reads:?}",
+        named.units
+    );
+    assert_eq!(
+        installed,
+        u64::from(KEYS),
+        "the load installs every member of the slot whose unit 0 is zero"
+    );
+    assert_eq!(
+        evicted,
+        Some(u64::from(KEYS / 2)),
+        "premise: the pool holds {} members, so {FRESH} PUTs of new keys evict {} members",
+        KEYS + ROOM,
+        KEYS / 2
+    );
+    let kept = |key: u8| match key % 2 {
+        1 => (Fetched::Complete, true),
+        _ => (Fetched::Missing, false),
+    };
+    assert_eq!(
+        served,
+        (1..=KEYS).map(kept).collect::<Vec<_>>(),
+        "the {} evictions take the {} members no GET read before the capture, and no member a GET read",
+        KEYS / 2,
+        KEYS / 2
     );
 }
 
@@ -11601,6 +11791,9 @@ mod first_pass;
 #[path = "plan_pace_tests.rs"]
 mod pace;
 
+#[path = "plan_four_sizes_tests.rs"]
+mod four_sizes;
+
 #[path = "plan_spread_tests.rs"]
 mod spread;
 
@@ -13198,8 +13391,10 @@ fn full_table_passes() {
     let step = writes
         .step
         .expect("premise: turns with no pass running step for the storage");
+    let faults_hold_sanitizer_shadow = cfg!(kestrike_asan);
     assert!(
-        writes.reserved < CHUNK + writes.stepped * step && writes.faults * 8 < pages as i64,
+        writes.reserved < CHUNK + writes.stepped * step
+            && (faults_hold_sanitizer_shadow || writes.faults * 8 < pages as i64),
         "three passes reserve less than one chunk of a copy beyond the {step} bytes of each turn that steps for a certified end, which a turn with no pass reserves as well, and first write fewer than one in eight of the {pages} pages their copy and side lists fill: {writes:?}"
     );
     let stage = (1 + KEYS.div_ceil(UNIT_ENTRIES)) as usize * IO_UNIT;

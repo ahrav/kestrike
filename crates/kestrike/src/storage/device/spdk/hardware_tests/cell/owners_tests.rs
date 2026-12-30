@@ -30,11 +30,14 @@ use crate::failover::records::Reach;
 use crate::failover::restart::LocalSource;
 use crate::host::fencer::Kept;
 use crate::host::owners::Holding;
+use crate::host::plan::tests::{SharedMemory, holding_mib};
 use crate::native::{ArenaRegistration, DeviceStopped, Environment, Watchdog, registration_tests};
+use crate::net::{HOLD_VERDICTS, LEAVES_HITS, VERDICT_HELD};
 use crate::storage::device::connect::{Compared, ConnectError, FreshAdmission, SingleConnected};
 use crate::storage::device::sim::{SimDisk, media};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
+use crate::storage::test_platform::Log;
 use crate::storage::volume_fixture::facts_for;
 use crate::storage::{
     AttachFacts, AttachShape, BufferArena, CpuSet, FormatId, HeadSlots, IO_UNIT, QueueGrant,
@@ -70,6 +73,12 @@ fn facts(capacity: u64) -> Option<AttachFacts> {
     Some(facts)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Body,
+    Hit,
+}
+
 /// One planted fault of a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Plant {
@@ -80,10 +89,12 @@ enum Plant {
     Killed(usize, u32),
     /// Each turn of this owner unwinds from the phase of this number on, so its teardown unwinds as well.
     Unwinds(usize, u32),
+    UnwindsOut(usize, Check),
     /// The first undo's watchdog panics, outside every tenure.
     Outside,
     /// Every owner's commands go to the first range from the phase of this number on: the range's offset is dropped.
     OffsetDropped(u32),
+    LateUntilAsked(Duration),
 }
 
 /// A simulated drive: a medium for each range, under the loop's own holder.
@@ -94,6 +105,8 @@ struct Simulated {
     head: Arc<Mutex<Option<HeadSlots>>>,
     seats: Arc<Held>,
     plant: Plant,
+    hit_waits: Arc<AtomicBool>,
+    logs: Mutex<Vec<Log>>,
 }
 
 /// The seats that the holder has out, and the events of the run in their order.
@@ -178,6 +191,7 @@ struct Range<'x> {
     platform: &'x TestPlatform,
     control: &'x super::shipped::Control,
     seat: Seat,
+    asked: bool,
 }
 
 impl<'a> Device<'a, TestPlatform> for Range<'_> {
@@ -220,12 +234,26 @@ impl<'a> Device<'a, TestPlatform> for Range<'_> {
 
     fn turn(&mut self, ticks_ns: u64) {
         let index = self.control.phase.load(Ordering::Acquire);
+        self.asked |= index > 0;
         match self.ranges.plant {
             Plant::Killed(at, phase) if (at, phase) == (self.at, index) => {
                 self.control.fault.store(true, Ordering::Release);
             }
             Plant::Unwinds(at, phase) if at == self.at && index >= phase => {
                 panic!("planted in a turn of the owner");
+            }
+            Plant::UnwindsOut(at, check) if at == self.at => {
+                let out = match check {
+                    Check::Body => {
+                        HOLD_VERDICTS.set(true);
+                        VERDICT_HELD.get()
+                    }
+                    Check::Hit => self.ranges.hit_waits.load(Ordering::Acquire),
+                };
+                assert!(!out, "planted in a turn of the owner with a check out");
+            }
+            Plant::LateUntilAsked(by) if !self.asked && self.control.live.load(Ordering::Acquire) => {
+                std::thread::sleep(by);
             }
             _ => {}
         }
@@ -298,6 +326,8 @@ impl Simulated {
             head: Arc::default(),
             seats: Arc::default(),
             plant,
+            hit_waits: Arc::default(),
+            logs: Mutex::default(),
         }
     }
 
@@ -337,7 +367,9 @@ impl Ranges for Simulated {
     type Env = Environment;
 
     fn platform(&self) -> TestPlatform {
-        TestPlatform::heap(4096)
+        let platform = TestPlatform::heap(4096);
+        self.logs.lock().unwrap().push(platform.log());
+        platform
     }
 
     fn env(&self) -> Environment {
@@ -369,6 +401,9 @@ impl Ranges for Simulated {
         let setup = self.setups[at]
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if self.plant == Plant::UnwindsOut(at, Check::Hit) {
+            LEAVES_HITS.set(Some(Arc::clone(&self.hit_waits)));
+        }
         let mapped = owner.plan.mapped().clone();
         let mut local = FreshRecords {
             lock: lease.lock,
@@ -389,6 +424,7 @@ impl Ranges for Simulated {
             platform: &lease.storage.platform,
             control: &owner.control,
             seat: lease.seat,
+            asked: false,
         };
         let mut clocks = || Ok(ScriptedClock::trusted());
         let (lived, _) = lived(
@@ -427,16 +463,16 @@ struct Told {
     stands: bool,
     record: serde_json::Value,
     /// Held until the simulated owners' memory is freed.
-    _memory: crate::host::plan::tests::SharedMemory,
+    _memory: SharedMemory,
 }
 
 /// `told` runs the command with `owners` simulated owners and pairs each owner's termination details with the command-generated tenure record.
 fn told(owners: u8, plant: Plant) -> Told {
-    told_of(Simulated::new(owners, plant))
+    let memory = holding_mib(170 * u32::from(owners));
+    told_of(memory, Simulated::new(owners, plant))
 }
 
-fn told_of(simulated: Simulated) -> Told {
-    let memory = crate::host::plan::tests::holding_mib(170 * simulated.setups.len() as u32);
+fn told_of(memory: SharedMemory, simulated: Simulated) -> Told {
     let (owners, plant) = (simulated.setups.len() as u64, simulated.plant);
     let (run_of, laid) = simulated.owners();
     let mut loads: Vec<Load> = (0..owners).map(load).collect();
@@ -489,13 +525,13 @@ fn told_of(simulated: Simulated) -> Told {
     }
 }
 
-fn owners_are_served(owners: u8) {
+fn owners_are_served(owners: u8, plant: Plant) {
     let Told {
         _memory,
         simulated,
         stands,
         record,
-    } = told(owners, Plant::Nothing);
+    } = told(owners, plant);
     assert!(
         stands && record["exit"] == 0 && record["closed_cleanly"] == true,
         "{record:#}"
@@ -576,12 +612,17 @@ fn owners_are_served(owners: u8) {
 
 #[test]
 fn two_owners_of_a_drive_serve_their_own_keys_and_miss_the_sibling_s_and_stop_in_order() {
-    owners_are_served(2);
+    owners_are_served(2, Plant::Nothing);
 }
 
 #[test]
 fn eight_owners_of_a_drive_serve_their_own_keys_and_miss_the_siblings_and_stop_in_order() {
-    owners_are_served(8);
+    owners_are_served(8, Plant::Nothing);
+}
+
+#[test]
+fn owners_whose_turns_each_end_40_ms_late_open_every_session_and_serve_their_own_keys() {
+    owners_are_served(2, Plant::LateUntilAsked(Duration::from_millis(40)));
 }
 
 /// A process that waited for the refused owner, or served on without it, fails here: the sibling's seat is back, and
@@ -606,10 +647,11 @@ fn a_start_in_which_one_owner_s_attach_is_refused_gives_the_sibling_s_seat_back_
 /// behind the controller's disable would owe a boot for a lock that another process holds.
 #[test]
 fn an_owner_refused_ahead_of_its_registration_ends_the_run_by_name_and_owes_no_boot() {
+    let memory = holding_mib(340);
     let simulated = Simulated::new(2, Plant::Nothing);
     let state = simulated.setups[1].lock().unwrap().state.clone();
     let _held = OwnerLock::acquire(&state).unwrap();
-    let told = told_of(simulated);
+    let told = told_of(memory, simulated);
     assert!(!told.stands && told.record["closed_cleanly"] == false);
     assert_eq!(told.record["ended_early"]["owner"], 1, "{:#}", told.record);
     let why = told.record["ended_early"]["why"].as_str().unwrap();
@@ -655,6 +697,38 @@ fn an_owner_whose_life_unwinds_is_named_and_its_sibling_ends_clean_behind_it() {
         "{:#}",
         told.record
     );
+}
+
+fn arena_stays_mapped(check: Check) {
+    let told = told(2, Plant::UnwindsOut(1, check));
+    let logs = told.simulated.logs.lock().unwrap();
+    let standing: Vec<_> = (logs.iter().map(Log::live_bytes))
+        .filter(|&bytes| bytes > 0)
+        .collect();
+    let said = told.record["said"].to_string();
+    let [arena] = standing[..] else {
+        panic!("{check:?}: the arena of the forgotten owner alone stays mapped: {standing:?}, {said}");
+    };
+    assert!(
+        said.contains(&format!("arena: {arena} ")),
+        "{check:?}: the owner's end counts what stays mapped: {arena}, {said}"
+    );
+    assert_eq!(told.record["ended_early"]["owner"], 1, "{:#}", told.record);
+    assert_eq!(
+        told.record["owners"][0]["life"]["clean"], true,
+        "{:#}",
+        told.record
+    );
+}
+
+#[test]
+fn an_owner_that_unwinds_with_a_body_s_check_out_leaves_its_arena_mapped_beside_a_clean_sibling() {
+    arena_stays_mapped(Check::Body);
+}
+
+#[test]
+fn an_owner_that_unwinds_with_a_hit_s_check_out_leaves_its_arena_mapped_beside_a_clean_sibling() {
+    arena_stays_mapped(Check::Hit);
 }
 
 /// A panic of an owner's body outside its tenure is held by the process's loop: the owner is named as held, its arena
@@ -818,6 +892,7 @@ fn answered(sent: u64, end: u64, end_kind: End) -> Answer {
         ahead: [0; 3],
         changed: None,
         with_prepare: false,
+        with_data: false,
     }
 }
 
@@ -1162,7 +1237,7 @@ fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_reco
 /// On a full range the oldest laid keys are evicted, and a get of one is a miss that the drive never answers.
 #[test]
 fn the_gets_of_each_of_two_owners_ask_its_youngest_laid_keys_alone() {
-    let _memory = crate::host::plan::tests::holding_mib(2_080);
+    let _memory = holding_mib(2_080);
     let product = [
         ("OWNER", "product"),
         ("SINCE_TRIM_BYTES", "0"),
@@ -1263,7 +1338,7 @@ fn each_owner_s_watcher_stands_on_the_processor_its_part_names_and_the_run_s_wor
 /// A load of several owners that compared every hit whole, whatever the run's word, spends the peers' processors on it.
 #[test]
 fn the_load_of_each_owner_takes_the_run_s_compare_and_reads_its_own_keys_whole() {
-    let _memory = crate::host::plan::tests::holding_mib(2_080);
+    let _memory = holding_mib(2_080);
     let compared = |word: Option<&'static str>| {
         let mut words = vec![
             ("OWNER", "product"),

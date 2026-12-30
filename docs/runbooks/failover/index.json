@@ -807,6 +807,11 @@
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1431,6 +1436,7 @@
     }
    ],
    "alarms": [
+    "connect-slow",
     "hold-device",
     "hold-recorded-holder"
    ],
@@ -1670,6 +1676,11 @@
     {
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
      "sha256": null
     }
    ],
@@ -1912,6 +1923,11 @@
     {
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
      "sha256": null
     }
    ],
@@ -2592,6 +2608,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/link.rs",
+     "symbol": "pub fn unstarted",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/bounds.rs",
      "symbol": "pub struct Bounds",
      "sha256": null
@@ -2616,6 +2637,7 @@
     "block-disputed",
     "holds-refused",
     "owner-report-stale",
+    "owner-unstarted",
     "read-defect",
     "read-failed",
     "read-failed-byte",
@@ -3567,6 +3589,11 @@
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3809,6 +3836,11 @@
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -4050,6 +4082,11 @@
     {
      "path": "crates/kestrike/src/failover/rollout/gate.rs",
      "symbol": "fn handoff",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "fn outlasts",
      "sha256": null
     }
    ],

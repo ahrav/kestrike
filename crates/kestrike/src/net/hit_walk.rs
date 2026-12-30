@@ -274,6 +274,13 @@ impl DataKeys for BodyKeys {
 pub(crate) struct Hits {
     taker: HitTaker,
     walk: ThreadWalk,
+    #[cfg(test)]
+    left: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static LEAVES_HITS: std::cell::RefCell<Option<Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Hits {
@@ -281,6 +288,8 @@ impl Hits {
         Self {
             taker,
             walk: ThreadWalk::new(crc),
+            #[cfg(test)]
+            left: LEAVES_HITS.with_borrow(Clone::clone),
         }
     }
 
@@ -291,6 +300,11 @@ impl Hits {
 
 impl Source for Hits {
     fn take_one(&mut self, keys: &BodyKeys) -> bool {
+        #[cfg(test)]
+        if let Some(left) = &self.left {
+            left.fetch_or(self.taker.waits(), std::sync::atomic::Ordering::AcqRel);
+            return false;
+        }
         let walk = &mut self.walk;
         self.taker.take_one_with(&mut Keyed { walk, keys })
     }

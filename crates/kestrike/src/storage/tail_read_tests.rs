@@ -100,7 +100,7 @@ fn locator(storage: &Storage<TestPlatform>, id: AllocationId) -> ExtentLocator {
     storage.live_pool().unwrap().records()[id.slot_index()].locator()
 }
 
-fn page_of(place: TailPlace, session: u64, rows: &[(u64, &[u8])]) -> Vec<u8> {
+pub(super) fn page_of(place: TailPlace, session: u64, rows: &[(u64, &[u8])]) -> Vec<u8> {
     let mut payload = (rows.len() as u16).to_le_bytes().to_vec();
     for (word, tail) in rows {
         payload.extend_from_slice(&word.to_le_bytes());

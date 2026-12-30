@@ -440,8 +440,15 @@ fn at_record(entry: &VolumeEntry, record: &ShardRecord) -> bool {
 }
 
 pub(crate) fn at_tenure(entry: &VolumeEntry, generation: ShardGeneration, attempts: u32) -> bool {
-    entry
-        .tenure
+    tenure_at(entry.tenure, generation, attempts)
+}
+
+pub(crate) fn tenure_at(
+    tenure: Option<(ShardGeneration, ActivatedEpoch)>,
+    generation: ShardGeneration,
+    attempts: u32,
+) -> bool {
+    tenure
         .is_some_and(|(at, epoch)| at == generation && Some(epoch.get()) == attempts.checked_mul(2))
 }
 
@@ -549,6 +556,18 @@ pub(crate) fn exiting_entry<'a, 'r>(
 
 pub(crate) fn rolling(entry: &VolumeEntry) -> bool {
     entry.roll_active == Some(true)
+}
+
+/// Whether `entry` states the role that a waiting process's entry states ([`RecordedRole`]).
+pub(crate) fn waits_by_role(entry: &VolumeEntry) -> bool {
+    matches!(
+        entry.role,
+        Some(RecordedRole::Standby | RecordedRole::Unrecorded)
+    )
+}
+
+pub(crate) fn owner_rolls(entry: &VolumeEntry) -> bool {
+    rolling(entry) && !waits_by_role(entry)
 }
 
 /// Whether `report` shows an exit in progress or an active roll on any entry.

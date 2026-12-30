@@ -213,7 +213,7 @@ use std::num::NonZeroU64;
 use super::exit::{Exit, Rerun};
 use super::gate::HostGate;
 use super::inputs;
-use super::lane::{Done, Job, Lane, Listing, Plane};
+use super::lane::{Done, Job, Lane, Listing, Monitors, Plane};
 use crate::failover::attachments::{InstanceId, Mismatch, Peer};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, ReservationType};
@@ -235,9 +235,7 @@ use crate::storage::checkpoint::{
 use crate::storage::page_coverage::{
     Cover, Entry as CoverageEntry, PageReply, PageRequest, Withdraw,
 };
-use crate::storage::store::{
-    AT_ONCE, Read, Refusal, Store, StoreError, Tally, Version, WatermarkLog,
-};
+use crate::storage::store::{AT_ONCE, Read, Refusal, Store, StoreError, Version, WatermarkLog};
 use crate::storage::{CaptureError, Disk, Platform, PolledRefusal, PolledReport, Readiness};
 
 /// `Viewing`, `Confirming` and `Opening` each cover both an outstanding job and the wait before its retry.
@@ -518,8 +516,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// The listing result of the last poll, unavailable when the poll left a listed record unjudged and found no
     /// foreign or duplicate record.
     enumeration: Enumeration,
-    /// The lane's tally when the tenure open started.
-    baseline: Option<Tally>,
+    /// The lane's monitors when the tenure open started.
+    baseline: Option<Monitors>,
     unobserved: u64,
     paging: bool,
     dropping: bool,
@@ -924,7 +922,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 true => Open::Viewing,
                 false => Open::Stopped,
             };
-            self.baseline = Some(self.lane.tally());
+            self.baseline = Some(self.lane.standing());
             self.open_from = Some(now);
         }
         if matches!(self.open, Open::Viewing | Open::Confirming | Open::Opening)

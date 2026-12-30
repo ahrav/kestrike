@@ -117,7 +117,7 @@ const SHARED_PAGE_READ: bool = true;
 const SHARED_PAGE_WRITTEN: bool = false;
 
 const MOVED_PAGE_RECORD: u32 = 6;
-const MOVED_PAGE_READ: bool = false;
+const MOVED_PAGE_READ: bool = true;
 const MOVED_PAGE_WRITTEN: bool = false;
 
 const _: () = assert!(

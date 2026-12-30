@@ -205,7 +205,7 @@ fn a_crowd_behind_one_power_cut(clients: usize, asks: bool) -> Crowded {
         nets.push(net);
         let memory = DriverMemory {
             receive: &receives[at],
-            endpoint: shape.validate(packets[at].config()).unwrap(),
+            endpoint: shape.validate(packets[at].config(), 0).unwrap(),
             peers: vec![PeerMemory {
                 releases: &boards[at],
                 sources: sources(&sourcing[at], 4, &mut budget).unwrap(),

@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::sim::round::{Act, Actor, afresh, push_each, round};
 use crate::storage::device::sim::{Event, Fault, Unwind};
@@ -17,8 +18,13 @@ use crate::storage::{
 };
 
 use super::auth::{KeyEntry, KeyRing};
+use super::client::route::ShardRoutes;
 use super::client::{Client, ClientConfig, SessionState};
 use super::datagram::{HEADER_LEN, MAX_DATAGRAM, PeerId};
+use super::driver::{
+    Driver, DriverConfig, DriverMemory, KeyFunction, Limits, PeerMemory, SessionPolicy, Slot,
+    routes_needed,
+};
 use super::fetch::Releases;
 use super::frame::{
     Direction, FrameError, Header, Kind, Status, encode, mac_input_for, parse, seal,
@@ -26,12 +32,14 @@ use super::frame::{
 use super::frame_tests::{put_frame, reseal};
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::link::{Faults, LinkEnd, Net, network};
+use super::memory::EndpointConfig;
 use super::observe::Media;
 use super::owner::{Bundle, Keys, Owner, OwnerConfig, OwnerError, OwnerRekeyError, Refused};
 use super::owner_tests::{
     FOUR_SLOTS, Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, RECLAIM_RECOVERS, TestOwner, client_config,
     configured_client, drive, entries, key, open, payload, pool, wide_key,
 };
+use super::ownership::Shard;
 use super::packet::PacketPool;
 use super::put::{
     Deadlines, Occupancy, PutConfig, PutCore, PutLimits, PutReport, ReserveRefusal, next_set,
@@ -303,11 +311,13 @@ pub(super) struct Drawn<'d> {
 
 /// Source slots client 0 of [`scene_drawn`], [`scene_unformatted`] and a
 /// [`scenes_drawn`] scene on the fixture's geometry holds, and its spare as
-/// well; client 1 holds none, except in a [`scene_relaunching`] scene that
-/// gives it a count.
+/// well, and driver 0 of [`stands_drawn`] at an endpoint on the fixture's
+/// geometry; client 1 holds none, except in a [`scene_relaunching`] scene
+/// that gives it a count.
 pub(crate) const SOURCES: u32 = 4;
 
-/// Source slots client 0 of a [`scenes_drawn`] scene and its spare hold:
+/// Source slots client 0 of a [`scenes_drawn`] scene and its spare hold,
+/// and driver 0 of a [`stands_drawn`] call at the endpoint of a cell:
 /// [`SOURCES`] on the fixture's geometry and, on an attach shape, one for
 /// each whole fragment of the shape's buffer: 32 on `ebs`, whose buffer
 /// holds a whole extent, so an upload of one extent holds a slot for each
@@ -601,6 +611,221 @@ pub(super) fn scenes_drawn(
     recorded(&links);
 }
 
+/// The owner side of one cell of a [`stands_drawn`] call: the owner, its
+/// device's control, its two links, of which link `c` carries logical
+/// client `c`, and its storage. No client stands beside it: the call's two
+/// drivers hold the clients' ends of every cell's links.
+pub(crate) struct Stand<'s, 'm> {
+    pub(crate) owner: TestOwner<'s, 'm, 'm>,
+    pub(crate) control: SimControl,
+    pub(super) nets: [Rc<RefCell<Net<'m>>>; 2],
+    pub(super) storage: &'s Storage<TestPlatform>,
+}
+
+impl<'s> Stand<'s, '_> {
+    /// The owner's datagram accounts against what the links delivered
+    /// toward it, end 1 of each link.
+    pub(super) fn accounts(&self) -> Result<(), super::observe::Failure> {
+        accounts_of(&self.owner, &self.nets)
+    }
+
+    pub(super) fn media(&self) -> Media<'s> {
+        media_of(self.storage, &self.control, &self.owner)
+    }
+}
+
+/// `owner`'s datagram accounts against what `nets` delivered toward it,
+/// end 1 of each link.
+fn accounts_of(
+    owner: &TestOwner<'_, '_, '_>,
+    nets: &[Rc<RefCell<Net<'_>>>; 2],
+) -> Result<(), super::observe::Failure> {
+    let links = nets.iter().map(|net| net.borrow().report(1));
+    super::observe::accounts(&owner.report(), owner.poisoned(), links)
+}
+
+/// The media of `owner`'s volume over `storage`, read through `control`.
+fn media_of<'s>(
+    storage: &'s Storage<TestPlatform>,
+    control: &SimControl,
+    owner: &TestOwner<'s, '_, '_>,
+) -> Media<'s> {
+    Media::new(storage, control.clone(), owner.record_session())
+}
+
+/// What [`stands_drawn`] builds each logical client's request driver from,
+/// beside the slot each cell declares: the one key function every client
+/// of the shard set is given, the table's entries, the caps and the
+/// session policy.
+#[derive(Clone, Copy)]
+pub(super) struct Routing {
+    pub(super) key_function: KeyFunction,
+    pub(super) entries: u32,
+    pub(super) limits: Limits,
+    pub(super) policy: SessionPolicy,
+}
+
+/// One cell of a [`stands_drawn`] call: its storage, what its stand is
+/// built on, the shard its slot declares and the shard its owner
+/// announces, and its draws.
+pub(super) type CellDrawn<'d> = (
+    Storage<TestPlatform>,
+    Option<AttachShape>,
+    [Shard; 2],
+    Drawn<'d>,
+);
+
+/// One [`Stand`] for each entry of `cells`, its storage, its two shards
+/// and its draws, every owner under `config` with PUT granted to `put`,
+/// and the two logical clients' request drivers. Driver `c` holds one
+/// engine client for each cell, in the order of `cells`, over a [`Mux`] of
+/// the clients' ends of every cell's link `c`, so its endpoint `i` is the
+/// owner of cell `i`; it runs the fixtures' client `c` at every endpoint,
+/// under that client's drawn boot nonce of each cell, and routes by
+/// `routing` over one slot for each cell. A cell's first shard is the one
+/// its slot declares, and those rise in the order of `cells`; its second
+/// is the one its owner announces: the owner's volume attaches under a
+/// session of it. A cell names one shard twice unless its case builds a
+/// slot's fault. Both drivers share one shard route table. The
+/// call opens no session: each driver opens its own at its first turn.
+///
+/// Every stand's arenas and pools and both drivers' memory live in this
+/// one scope, so the stands and the drivers share one pair of lifetimes.
+/// The cells are built in order, each whole, its links' launch and its
+/// owner's start, ahead of the next cell's links, and the drivers behind
+/// the last cell. The maintenance buffer of each owner's buffer arena is
+/// sized from the thread's device unit, which each device reads as its cell
+/// is built. At its end, on return and on unwind, the call drops the
+/// pending commands of every stand's device, running none, ahead of the
+/// arenas they name; a control `body` keeps past the call then holds no
+/// pending command.
+///
+/// Each cell names what its stand is built on: `None` for the fixture's
+/// buffers, device and table depth, or an attach shape, whose buffer
+/// length, queue and table depth the stand's arena and device then hold
+/// and whose admission the stand asks ahead of its attach
+/// ([`Device::announcing`]). Driver 0 holds, at each endpoint, the source
+/// slots [`sources_on`] gives the cell's shape, and driver 1 holds none.
+///
+/// # Panics
+///
+/// Where a cell names an attach shape that its storage, arena or device
+/// departs from, or a driver's build is refused: declared shards that do
+/// not rise, or two endpoints of one driver under one drawn nonce. If `body`
+/// returns with a link still holding a draw the chooser refused. A body
+/// that reports the refusal as its run's defect takes it from the link
+/// first.
+pub(super) fn stands_drawn(
+    cells: Vec<CellDrawn<'_>>,
+    (config, put): (OwnerConfig, &[u32]),
+    routing: Routing,
+    body: impl for<'s, 'm> FnOnce(Vec<Stand<'s, 'm>>, [Driver<'m, Mux<'m>>; 2]),
+) {
+    let owners = cells.len();
+    let arenas: Vec<_> = cells
+        .iter()
+        .map(|(storage, attach, ..)| {
+            Arenas::new(storage, &config, [sources_on(*attach), 0], *attach)
+        })
+        .collect();
+    let pools: Vec<_> = arenas
+        .iter()
+        .map(|arenas| Pools::over(arenas, client_config(0), config.batch))
+        .collect();
+    // Each driver's one receive view holds, above its reserve, the room a scene's client holds for one owner, once for each owner: the clients' fetch boxes are held together to its data capacity.
+    let packets = [0, 1].map(|_| super::packet::test_arena(8 + 24 * owners as u32, 16384));
+    let receive = packets.each_ref().map(view);
+    let boards = [0, 1].map(|client| -> Vec<_> {
+        let slots = client_config(client).caps.slots;
+        (0..owners)
+            .map(|_| Releases::new(slots, &mut EngineBudget::new(1 << 20)).unwrap())
+            .collect()
+    });
+    let capacity = std::num::NonZeroU32::new(routes_needed(owners, owners) as u32)
+        .expect("a cell for the drivers to route to");
+    let routes = Arc::new(ShardRoutes::new(capacity, &mut EngineBudget::new(1 << 20)).unwrap());
+    let places: Vec<[u32; 1]> = (0..owners as u32).map(|at| [at]).collect();
+    let slots: Vec<_> = (cells.iter().zip(&places))
+        .map(|((_, _, [declared, _], _), endpoints)| Slot {
+            shard: *declared,
+            endpoints,
+        })
+        .collect();
+    let controls = Controls::default();
+    let mut links = Vec::new();
+    let mut ends = [Vec::new(), Vec::new()];
+    let stands: Vec<_> = (cells.iter().zip(&pools))
+        .map(|((storage, attach, [_, announced], drawn), pools)| {
+            let (stand, [first, second], _) = stood(
+                storage,
+                pools,
+                &controls,
+                (config, put),
+                Some(drawn),
+                |buffers| {
+                    published(
+                        storage,
+                        buffers.device_announcing(storage, *attach, *announced),
+                    )
+                },
+            );
+            links.extend(stand.nets.iter().map(Rc::clone));
+            ends[0].push(first);
+            ends[1].push(second);
+            stand
+        })
+        .collect();
+    let mut ends = ends.into_iter();
+    let drivers = [0, 1].map(|client| {
+        let configured = client_config(client);
+        let shape = EndpointConfig {
+            peers: 1,
+            request_slots: configured.caps.slots,
+            peer_requests: configured.caps.slots,
+            receive_reserve: 8,
+            batch: configured.batch,
+        };
+        let mut budget = EngineBudget::new(1 << 26);
+        let memory = DriverMemory {
+            receive: &receive[client],
+            endpoint: shape.validate(packets[client].config(), 0).unwrap(),
+            peers: (boards[client].iter().zip(&arenas))
+                .map(|(releases, arenas)| PeerMemory {
+                    releases,
+                    sources: match client {
+                        0 => {
+                            super::memory::sources(&arenas.sourcing, arenas.sources[0], &mut budget)
+                                .unwrap()
+                        }
+                        _ => Box::default(),
+                    },
+                })
+                .collect(),
+            routes: routes.clone(),
+        };
+        let clients = vec![configured; owners];
+        let config = DriverConfig {
+            clients: &clients,
+            entries: routing.entries,
+            limits: routing.limits,
+            slots: &slots,
+            key_function: routing.key_function,
+            policy: routing.policy,
+        };
+        let mut nonces = cells.iter().map(|(.., drawn)| drawn.nonces[1 + client]);
+        let nonce = |filled: &mut [u8; 16]| {
+            *filled = nonces.next().expect("one nonce for each endpoint");
+            Ok(())
+        };
+        let transport = Mux::new(ends.next().expect("the ends of each client's links"));
+        let keys = &entries()[client..=client];
+        Driver::new(config, memory, transport, keys, 1, &mut budget, nonce)
+            .expect("the driver builds")
+    });
+    body(stands, drivers);
+    recorded(&links);
+}
+
 /// Asserts that no link of `links` still holds a draw the chooser refused.
 fn recorded(links: &[Rc<RefCell<Net<'_>>>]) {
     for net in links {
@@ -729,6 +954,16 @@ mod scope {
             shape: AttachShape,
         ) -> Device<'s, 'm> {
             self.registered(Device::shaped(storage, self.arena, shape))
+        }
+
+        /// [`Device::announcing`] over the arena on `shape` under `shard`, its control registered.
+        pub(crate) fn device_announcing<'s>(
+            self,
+            storage: &'s Storage<TestPlatform>,
+            shape: Option<AttachShape>,
+            shard: crate::net::ownership::Shard,
+        ) -> Device<'s, 'm> {
+            self.registered(Device::announcing(storage, self.arena, shape, shard))
         }
 
         /// [`Device::over`] the arena, its control registered.
@@ -952,6 +1187,43 @@ impl<'m> Pools<'m> {
     }
 }
 
+/// The owner half of one scene over `storage` and its own `memory`: its two links launch, drawing from the run's chooser when `drawn` is given, and its owner starts under `config`, with PUT granted to `put`, over the device `device` makes over the owner's buffer arena as `controls` scope it, from the drawn owner nonce or, with no draw, the operating system's entropy. Returns the stand, the clients' ends of its two links in link order, and the scoped buffer arena.
+fn stood<'s, 'm, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    memory: &'m Pools<'a>,
+    controls: &'m Controls<'a>,
+    (config, put): (OwnerConfig, &[u32]),
+    drawn: Option<&Drawn<'_>>,
+    device: impl FnOnce(Scoped<'m>) -> Device<'s, 'm>,
+) -> (Stand<'s, 'm>, [LinkEnd<'m>; 2], Scoped<'m>) {
+    let clean = [Faults::default(); 2];
+    let ((end0, owner0, net0), (end1, owner1, net1)) = match drawn {
+        Some(drawn) => (
+            super::link::network_drawn(64, 8400, clean, (drawn.draws, drawn.links[0])),
+            super::link::network_drawn(64, 8400, clean, (drawn.draws, drawn.links[1])),
+        ),
+        None => (network(64, 8400, 102, clean), network(64, 8400, 103, clean)),
+    };
+    let ends = vec![owner0, owner1];
+    let buffers = controls.scope(&memory.arenas.buffers);
+    let device = device(buffers);
+    let mut drawn_owner = drawn.map(|drawn| crate::entropy::fixed_draws(drawn.nonces[0]));
+    let owner_draws = |bytes: &mut [u8; 16]| match &mut drawn_owner {
+        Some(fixed) => fixed(bytes),
+        None => super::auth::os_entropy(bytes),
+    };
+    let started = (config, put);
+    let (owner, control) =
+        start_on(device, storage, &memory.receive, ends, started, owner_draws).unwrap();
+    let stand = Stand {
+        owner,
+        control,
+        nets: [net0, net1],
+        storage,
+    };
+    (stand, [end0, end1], buffers)
+}
+
 /// One scene over `storage` and its own `memory`, built whole: its two links launch, drawing from the run's chooser when `drawn` is given, its owner starts over a formatted volume when `formatted`, its two clients open their sessions from turn 0 when the owner is live, and the spare joins client 0's link. The clients run under the configuration and hold the source slots `memory` was made for; `storage` and `config` are those its arenas were made from. The scene holds its owner's buffer arena and client 0's source arena scoped by `controls`, which its device registers with.
 fn built<'s, 'm, 'a>(
     storage: &'s Storage<TestPlatform>,
@@ -974,44 +1246,32 @@ fn built<'s, 'm, 'a>(
     let (first, [sources, second_sources]) = (memory.first, memory.arenas.sources);
     let Pools {
         arenas,
-        receive,
         clients: pools,
         releases,
         ..
     } = memory;
     let Arenas {
-        buffers,
         sourcing,
         spare_sourcing,
         second_sourcing,
         attach,
         ..
     } = arenas;
-    let clean = [Faults::default(); 2];
-    let ((end0, owner0, net0), (end1, owner1, net1)) = match drawn {
-        Some(drawn) => (
-            super::link::network_drawn(64, 8400, clean, (drawn.draws, drawn.links[0])),
-            super::link::network_drawn(64, 8400, clean, (drawn.draws, drawn.links[1])),
-        ),
-        None => (network(64, 8400, 102, clean), network(64, 8400, 103, clean)),
-    };
-    let ends = vec![owner0, owner1];
-    let buffers = controls.scope(buffers);
-    let device = match (formatted, attach) {
+    let device = |buffers: Scoped<'m>| match (formatted, attach) {
         (true, None) => published(storage, buffers.device(storage)),
         (true, Some(shape)) => published(storage, buffers.device_shaped(storage, *shape)),
         (false, None) => buffers.device_unformatted(storage),
         // `scenes_drawn` alone passes a shape, and it builds formatted scenes.
         (false, Some(_)) => unreachable!("an unformatted scene stands on the fixture"),
     };
-    let mut drawn_owner = nonces.map(|drawn| crate::entropy::fixed_draws(drawn[0]));
-    let owner_draws = |bytes: &mut [u8; 16]| match &mut drawn_owner {
-        Some(fixed) => fixed(bytes),
-        None => super::auth::os_entropy(bytes),
-    };
-    let (owner, control) =
-        start_on(device, storage, receive, ends, (config, put), owner_draws).unwrap();
-    let nets = [net0, net1];
+    let (stand, [end0, end1], buffers) =
+        stood(storage, memory, controls, (config, put), drawn, device);
+    let Stand {
+        owner,
+        control,
+        nets,
+        ..
+    } = stand;
     let spare_end = end0.rejoin();
     let routes = super::client_tests::routes();
     let clients = [
@@ -1174,8 +1434,7 @@ impl<'s, 'm> Scene<'s, 'm> {
     /// The owner's datagram accounts against what the scene's links
     /// delivered toward it, end 1 of each link.
     pub(super) fn accounts(&self) -> Result<(), super::observe::Failure> {
-        let links = self.nets.iter().map(|net| net.borrow().report(1));
-        super::observe::accounts(&self.owner.report(), self.owner.poisoned(), links)
+        accounts_of(&self.owner, &self.nets)
     }
 
     pub(super) fn template(&self, peer: usize) -> Header {
@@ -1272,11 +1531,7 @@ impl<'s, 'm> Scene<'s, 'm> {
     }
 
     pub(super) fn media(&self) -> Media<'s> {
-        Media::new(
-            self.storage,
-            self.control.clone(),
-            self.owner.record_session(),
-        )
+        media_of(self.storage, &self.control, &self.owner)
     }
 
     pub(super) fn turns(&mut self, turns: u64) {
@@ -5355,8 +5610,14 @@ fn fits_holds_each_bound_of_a_put_s_data_phase_at_its_edge() {
             false,
         ),
         (
-            "ahead_large of two beside a share of one",
-            with(|put| (put.ahead, put.ahead_large) = (2, 2)),
+            "ahead_large of the window beside a share of one",
+            with(|put| (put.ahead, put.ahead_large) = (2, put.window)),
+            (data_cap, writes),
+            true,
+        ),
+        (
+            "ahead_large one above the window beside a share of one",
+            with(|put| (put.ahead, put.ahead_large) = (2, put.window + 1)),
             (data_cap, writes),
             false,
         ),
@@ -15878,6 +16139,317 @@ fn a_scene_on_an_attach_shape_holds_a_source_slot_for_each_fragment_of_its_buffe
     });
 }
 
+/// Two cells for [`stands_drawn`] over the link actors 5 to 8, under the
+/// shards 7 and 8 and with fixed nonces. Their links are clean and draw at
+/// no site of `draws`.
+pub(super) fn two_declared_cells(draws: &super::link::Draws) -> Vec<CellDrawn<'_>> {
+    [([5, 6], 16, 7), ([7, 8], 32, 8)]
+        .map(|(links, cell, shard)| {
+            let drawn = Drawn {
+                nonces: [1, 2, 3].map(|actor| [cell + actor; 16]),
+                draws,
+                links,
+            };
+            (storage(8), None, [Shard::new(shard).unwrap(); 2], drawn)
+        })
+        .into()
+}
+
+/// The routing two cells' drivers are built from: the cluster profiles' key
+/// function, a table of eight operations, the caps of a get of one
+/// fragment and the fixtures' session policy.
+pub(super) const TWO_CELLS: Routing = Routing {
+    key_function: super::driver::key_number,
+    entries: 8,
+    limits: Limits {
+        metadata_cap: 0,
+        body_cap: FRAGMENT_LEN,
+    },
+    policy: SessionPolicy {
+        backoff_ceiling_us: 100_000,
+        silence_floor_us: 3_000,
+    },
+};
+
+/// Leaves a command pending at the device of stand `cell` of `stands`:
+/// driver 0 puts one fragment under a key of slot `cell`, and the driver
+/// and that stand's owner take turns from `turn` on, the device ticking
+/// behind each of the owner's, until a poll of the owner under the
+/// driver's active session leaves a command of its volume there,
+/// unexecuted. No other stand's owner or device takes a turn, so a command
+/// an earlier call left pending at another stand stays pending. Returns
+/// the device's control and the count of events the device has logged by
+/// then, as [`pending_at_the_scenes_end`] does, and leaves `turn` at the
+/// next turn.
+fn pending_at_the_stands_end<'m>(
+    stands: &mut [Stand<'_, 'm>],
+    drivers: &mut [Driver<'m, Mux<'m>>; 2],
+    cell: u8,
+    turn: &mut u64,
+) -> (SimControl, u64) {
+    use super::driver::{KEY_NUMBER_BASE, Request, Submit};
+    let object = payload(FRAGMENT_LEN as usize, 47);
+    let put = |now| Submit {
+        key: key(KEY_NUMBER_BASE + cell),
+        request: Request::Put {
+            version: crate::storage::CacheVersion(0),
+            metadata_len: 0,
+            body_len: FRAGMENT_LEN,
+            ttl_ms: 60_000,
+        },
+        intended_us: now,
+        attempted_us: now,
+        deadline_us: now + 10_000_000,
+        buffer: object.clone().into(),
+    };
+    let stand = &mut stands[usize::from(cell)];
+    let mut submitted = false;
+    for _ in 0..10_000 {
+        let now = *turn * 100;
+        stand.nets[0].borrow_mut().advance(*turn);
+        drivers[0].turn(now);
+        stand.owner.poll(now);
+        *turn += 1;
+        let row = drivers[0].peers().nth(usize::from(cell));
+        let serving = row.is_some_and(|row| row.session.active.is_some());
+        // A put ahead of the slot's session ends with no owner to take it.
+        if serving && !submitted {
+            let taken = drivers[0].submit(put(now), now);
+            assert!(taken.is_ok(), "the table takes the put");
+            submitted = true;
+        }
+        if submitted && stand.control.pending() > 0 {
+            return (stand.control.clone(), stand.control.logged());
+        }
+        stand.control.tick(64);
+    }
+    panic!("the put left no command pending at the device of stand {cell}");
+}
+
+/// The controls of two stands of one [`stands_drawn`] call, kept past the
+/// call, hold no pending command: the call drops the pending commands of
+/// every stand's device before it unmaps the stands' arenas. Each stand's
+/// device holds a pending command as the body ends, so each kept control
+/// has one to lose.
+#[test]
+fn controls_kept_past_stands_drawn_hold_no_pending_command() {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let mut kept = Vec::new();
+    let cells = two_declared_cells(&draws);
+    stands_drawn(
+        cells,
+        (OWNER, &PRINCIPALS),
+        TWO_CELLS,
+        |mut stands, mut drivers| {
+            let mut turn = 0;
+            for cell in [0, 1] {
+                let pending = pending_at_the_stands_end(&mut stands, &mut drivers, cell, &mut turn);
+                kept.push(pending);
+            }
+            assert!(
+                kept.iter().all(|(control, _)| {
+                    let ready = control.ready(crate::storage::device::sim::Stage::Execute);
+                    control.pending() > 0 && !ready.is_empty()
+                }),
+                "the premise: each stand's device holds a pending command, free to run, at the body's end"
+            );
+        },
+    );
+    assert_eq!(kept.len(), 2);
+    kept.iter().for_each(dropped_unrun);
+}
+
+/// The control of a stand of a [`stands_drawn`] call whose body unwound
+/// holds no pending command either: the call drops the pending commands of
+/// every stand's device as its frame unwinds, ahead of the arenas.
+#[test]
+fn a_control_kept_past_an_unwound_stands_drawn_holds_no_pending_command() {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let mut kept = None;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let cells = two_declared_cells(&draws);
+        stands_drawn(
+            cells,
+            (OWNER, &PRINCIPALS),
+            TWO_CELLS,
+            |mut stands, mut drivers| {
+                kept = Some(pending_at_the_stands_end(
+                    &mut stands,
+                    &mut drivers,
+                    0,
+                    &mut 0,
+                ));
+                panic!("a body that unwinds with a command pending at a stand's device");
+            },
+        );
+    }));
+    assert!(unwound.is_err(), "the body unwound through its builder");
+    dropped_unrun(&kept.unwrap());
+}
+
+/// A cell that names an attach shape over a storage that departs from it
+/// is refused as its stand is built: the shape's admission, asked ahead of
+/// the attach, names the fixture storage's four read operations against
+/// the shape's eight.
+#[test]
+#[should_panic(expected = "Departs { member: ReadOps, held: 4, shape: 8 }")]
+fn a_stand_whose_storage_departs_from_its_attach_shape_is_refused_ahead_of_its_attach() {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let mut cells = two_declared_cells(&draws);
+    cells.truncate(1);
+    cells[0].1 = Some(AttachShape::EBS);
+    stands_drawn(cells, (OWNER, &PRINCIPALS), TWO_CELLS, |_, _| {});
+}
+
+/// A cell that names an attach shape over a storage on it builds, its
+/// stand passing the shape's admission, and driver 0 holds at that
+/// endpoint a source slot for each fragment of the shape's buffer; at the
+/// endpoint of the cell beside it, on the fixture's geometry, it holds
+/// [`SOURCES`], and driver 1 holds none at either.
+#[test]
+fn a_driver_holds_a_source_slot_for_each_fragment_of_its_cells_attach_shape() {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let mut cells = two_declared_cells(&draws);
+    let shape = AttachShape {
+        write_join: 262_144,
+        ..AttachShape::EBS
+    };
+    cells[0].0 = crate::storage::owner_fixture::storage_of_extents(shape);
+    cells[0].1 = Some(shape);
+    stands_drawn(cells, (OWNER, &PRINCIPALS), TWO_CELLS, |_, drivers| {
+        let slots = drivers
+            .each_ref()
+            .map(|driver| [0, 1].map(|endpoint| driver.client_of(endpoint).sources().len()));
+        assert_eq!(slots, [[32, SOURCES as usize], [0, 0]]);
+    });
+}
+
+/// One round of every stand and both drivers at turn `turn`: each link's
+/// advance, each driver's turn, then each owner's device tick and poll.
+/// Returns whether a datagram that asks something of an owner, a GET, a
+/// PUT BEGIN or an INVALIDATE, stood on a link toward one behind the
+/// drivers' turns.
+fn round_of_stands<'m>(
+    stands: &mut [Stand<'_, 'm>],
+    drivers: &mut [Driver<'m, Mux<'m>>; 2],
+    turn: u64,
+) -> bool {
+    let now = turn * 100;
+    let nets = || stands.iter().flat_map(|stand| &stand.nets);
+    nets().for_each(|net| net.borrow_mut().advance(turn));
+    for driver in drivers.iter_mut() {
+        driver.turn(now);
+    }
+    let mut asked = false;
+    for net in nets() {
+        net.borrow_mut().retain(1, |bytes| {
+            let kind = super::rules::Message::decode(0, 1, 0, bytes).header;
+            let asks = |kind| matches!(kind, Kind::Get | Kind::PutBegin | Kind::Invalidate);
+            asked |= kind.is_some_and(|header| asks(header.kind));
+            true
+        });
+    }
+    for stand in stands.iter_mut() {
+        stand.control.tick(64);
+        stand.owner.poll(now);
+    }
+    asked
+}
+
+/// Driver 0's row of endpoint 1, the endpoint of slot 1.
+fn faulted_row<'m>(drivers: &[Driver<'m, Mux<'m>>; 2]) -> super::driver::PeerRow {
+    drivers[0].peers().nth(1).expect("two endpoints")
+}
+
+/// A slot whose owner announces another shard than the slot declares is a
+/// fault named by its slot, and its requests leave for no owner: with the
+/// owner of cell 1 announcing a shard no slot declares, and then the shard
+/// of slot 0, driver 0's row of endpoint 1 holds the announced shard as
+/// slot 1's fault, a get and a put of a key of slot 1 end
+/// `OwnerUnavailable` with no deciding endpoint, and no datagram that asks
+/// something of an owner stands on a link toward either owner, the owner
+/// of slot 0 among them. A router that offered a faulted slot's request to
+/// its own endpoint, or to the next slot's, would put such a datagram on a
+/// link.
+#[test]
+fn a_slot_whose_owner_announces_another_shard_is_sent_nothing() {
+    use super::driver::{KEY_NUMBER_BASE, Outcome, Request, Submit, Taken};
+    for announced in [9, 7] {
+        let announced = Shard::new(announced).unwrap();
+        let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+        let mut cells = two_declared_cells(&draws);
+        cells[1].2[1] = announced;
+        let mut ended = Vec::new();
+        stands_drawn(
+            cells,
+            (OWNER, &PRINCIPALS),
+            TWO_CELLS,
+            |mut stands, mut drivers| {
+                let (mut turn, mut asked) = (0, false);
+                while faulted_row(&drivers).fault.is_none() {
+                    assert!(turn < 5_000, "the owner of cell 1 announced its shard");
+                    asked |= round_of_stands(&mut stands, &mut drivers, turn);
+                    turn += 1;
+                }
+                let faulted = faulted_row(&drivers);
+                assert_eq!(
+                    (faulted.slot, faulted.admitted, faulted.fault),
+                    (1, false, Some(announced))
+                );
+                let now = turn * 100;
+                let asks = |request, buffer: Vec<u8>| Submit {
+                    key: key(KEY_NUMBER_BASE + 1),
+                    request,
+                    intended_us: now,
+                    attempted_us: now,
+                    deadline_us: now + 200_000,
+                    buffer: buffer.into(),
+                };
+                let put = Request::Put {
+                    version: crate::storage::CacheVersion(0),
+                    metadata_len: 0,
+                    body_len: FRAGMENT_LEN,
+                    ttl_ms: 60_000,
+                };
+                let fragment = FRAGMENT_LEN as usize;
+                let ids = [
+                    asks(Request::Get, vec![0; fragment]),
+                    asks(put, payload(fragment, 47)),
+                ]
+                .map(|submit| drivers[0].submit(submit, now).expect("a free entry"));
+                for id in ids {
+                    let terminal = loop {
+                        assert!(turn < 10_000, "the operation ended");
+                        asked |= round_of_stands(&mut stands, &mut drivers, turn);
+                        turn += 1;
+                        if let Taken::Done(terminal) = drivers[0].take(id) {
+                            break terminal;
+                        }
+                    };
+                    ended.push((terminal.outcome, terminal.endpoint));
+                }
+                assert!(!asked, "no request left for an owner");
+            },
+        );
+        assert_eq!(
+            ended,
+            [(Outcome::OwnerUnavailable, None); 2],
+            "{announced:?}"
+        );
+    }
+}
+
+/// Two slots cannot declare one shard: the drivers' build refuses the
+/// slot list ahead of any turn.
+#[test]
+#[should_panic(expected = "the driver builds: Slots")]
+fn two_cells_that_declare_one_shard_are_refused_at_the_drivers_build() {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let mut cells = two_declared_cells(&draws);
+    cells[1].2[0] = cells[0].2[0];
+    stands_drawn(cells, (OWNER, &PRINCIPALS), TWO_CELLS, |_, _| {});
+}
+
 /// Runs `body` over the resources of one successor over `later`, built
 /// beside a first scene whose owner runs under `config` over `first` and
 /// whose client 0 runs under `client` and holds `sources` source slots.
@@ -17469,7 +18041,6 @@ fn waiting_first_segment(borrower_first: bool, freed: fn(usize) -> Vec<usize>) -
     let mut shown = None;
     let storage = lending_storage(4, PUTS, 5);
     scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
-        scene.owner.turns_pay_a_pair(false);
         let (room, share) = (
             scene.owner.volume_write_room(),
             scene.owner.put_peer_share(),
@@ -17487,13 +18058,15 @@ fn waiting_first_segment(borrower_first: bool, freed: fn(usize) -> Vec<usize>) -
             let waiter = ready_upload_from(&mut scene, 0, at, 6, &waiting);
             (ready_upload_from(&mut scene, 1, at, 5, &lent), waiter)
         };
-        Feeding::new(1, at, (borrower, 5), &lent).fill_to(&mut scene, room);
+        let mut feeding = Feeding::new(1, at, (borrower, 5), &lent);
+        feeding.fill_to(&mut scene, room - 1);
+        feeding.feed(&mut scene, 6);
         let held = written_by(&scene, borrower);
         let carried: usize = held.iter().map(|command| command.len as usize).sum();
         assert_eq!(
             (held.len(), carried, scene.owner.volume_write_room()),
-            (room, (4 * room - 1) * crate::storage::IO_UNIT, 0),
-            "peer 1 holds every write command the idle volume admits, beyond its share of {share}, and they carry every unit of its record but the four of its first segment, which finds no command"
+            (room - 1, 4 * (room - 1) * crate::storage::IO_UNIT, 1),
+            "peer 1 holds all but one of the write commands the idle volume admits, beyond its share of {share}, and its record's last two commands wait for a second place"
         );
         let idle = scene.owner.put_report().command_waits;
         scene.polls(1);
@@ -17617,38 +18190,23 @@ fn a_freed_write_command_goes_to_the_peer_below_its_share_while_a_borrower_s_fir
             run.idle_command_waits, 0,
             "borrower first {borrower_first}: peer 1's upload, with every fragment taken, holds no fragment that waits for a command"
         );
-        assert!(
-            run.turns[0].command_waits > 0 && run.turns[1].command_waits == 0,
-            "borrower first {borrower_first}: peer 0's upload ends turn 0 holding a fragment and no command for it, and turn 1 with every fragment taken into its segments"
-        );
         let shown: Vec<(bool, [usize; 2])> = run
             .turns
             .iter()
             .map(|turn| (turn.lent, turn.submitted))
             .collect();
+        let own = room - 1;
         assert_eq!(
-            shown[..3],
-            [(true, [room, 0]), (false, [room, 1]), (false, [room, 2])],
-            "borrower first {borrower_first}: the turn after each turn in which peer 0's upload, below its share, found no command lends nothing, and the one command peer 1's upload frees in it goes to peer 0's upload while the first segment of peer 1's upload waits: {shown:?}"
-        );
-        let lending = if borrower_first {
+            shown,
             [
-                (true, [room + 1, 2]),
-                (true, [room + 1, 3]),
-                (true, [room + 1, 3]),
-            ]
-        } else {
-            [
-                (true, [room, 3]),
-                (true, [room + 1, 3]),
-                (true, [room + 1, 3]),
-            ]
-        };
-        assert_eq!(
-            shown[3..],
-            lending,
-            "borrower first {borrower_first}: the turns after peer 0's upload holds its share lend, and each freed command goes to the upload admitted first that has a unit to submit, so the first segment of peer 1's upload goes in turn {}: {shown:?}",
-            if borrower_first { 3 } else { 4 }
+                (true, [own, 0]),
+                (false, [own, 1]),
+                (false, [own, 3]),
+                (true, [own, 3]),
+                (true, [own + 2, 3]),
+                (true, [own + 2, 3]),
+            ],
+            "borrower first {borrower_first}: peer 0's upload, below its share, takes one command and then its last two in the turns that lend nothing, while the last two of peer 1's upload wait; these leave at the second end behind them"
         );
         assert_the_first_segment_went_last_and_both_uploads_published(&run, borrower_first);
     }
@@ -17657,12 +18215,8 @@ fn a_freed_write_command_goes_to_the_peer_below_its_share_while_a_borrower_s_fir
 #[test]
 fn a_borrower_below_its_share_submits_its_first_segment_in_a_turn_that_lends_nothing() {
     for borrower_first in [true, false] {
-        let run = waiting_first_segment(borrower_first, |room| vec![0, room - 1, 0]);
-        let room = run.room;
-        assert!(
-            run.turns[0].command_waits > 0,
-            "borrower first {borrower_first}: peer 0's upload ends turn 0 holding a fragment and no command for it"
-        );
+        let run = waiting_first_segment(borrower_first, |room| vec![0, room - 2, 0]);
+        let own = run.room - 1;
         let shown: Vec<(bool, [usize; 2])> = run
             .turns
             .iter()
@@ -17671,11 +18225,11 @@ fn a_borrower_below_its_share_submits_its_first_segment_in_a_turn_that_lends_not
         assert_eq!(
             shown,
             [
-                (true, [room, 0]),
-                (false, [room + 1, 2]),
-                (true, [room + 1, 3])
+                (true, [own, 0]),
+                (false, [own + 2, 3]),
+                (false, [own + 2, 3])
             ],
-            "borrower first {borrower_first}: in the turn that lends nothing, peer 1's upload, left with one command of its share of two, submits its first segment and peer 0's upload takes its share"
+            "borrower first {borrower_first}: in the turn that lends nothing, peer 1's upload, left with one command of its share of two, sends its last two, and peer 0's upload all three of its own; the last two of these waited inside that turn, so the next one lends nothing as well"
         );
         assert_the_first_segment_went_last_and_both_uploads_published(&run, borrower_first);
     }
