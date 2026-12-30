@@ -115,8 +115,9 @@ fn stream(setup: &Setup) -> (String, Value) {
 }
 
 /// A listing's rows take half of a record file at the most. 2,048 names of 168 bytes, each a row of 256 bytes with its
-/// digest and its comma, are that half: the record states them, and with one file more it states none and still reads.
-/// So a further ask gets the listing again once the store is smaller.
+/// digest and its comma, are that half: the record states them, and with one file more, with a name one byte longer or
+/// with one that takes an escape it states none and still reads. So a further ask gets the listing again once the store
+/// is smaller.
 #[test]
 fn a_listing_past_half_a_record_is_none_and_leaves_a_record_that_a_further_ask_replaces() {
     let setup = owner_setup();
@@ -141,7 +142,15 @@ fn a_listing_past_half_a_record_is_none_and_leaves_a_record_that_a_further_ask_r
     };
     assert_eq!(listed(1), None);
     std::fs::remove_file(file(2048)).unwrap();
-    assert_eq!(listed(2), Some(2048));
+    let whole = file(0);
+    let mut ask = 1;
+    for name in ["a".repeat(169), format!("\"{}", "a".repeat(167))] {
+        std::fs::rename(&whole, dir.join(&name)).unwrap();
+        ask += 1;
+        assert_eq!(listed(ask), None, "{name}");
+        std::fs::rename(dir.join(&name), &whole).unwrap();
+    }
+    assert_eq!(listed(ask + 1), Some(2048));
 }
 
 /// On a made mark the stream's record states the store as it stands ahead of each publication: at the answer to an ask,

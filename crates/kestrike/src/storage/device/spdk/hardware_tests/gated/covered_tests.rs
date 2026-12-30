@@ -645,8 +645,8 @@ fn the_command_runs_the_cell_s_check_and_the_step_through_one_composition() {
         let body = &source[source.find(&opens).unwrap()..];
         &body[..body.find("\n}\n").unwrap()]
     };
-    let runs = "\n    checked_for(var, (0, (own_euid(), &Host::system())), &mut Printed)";
-    assert!(body("check_command").ends_with(runs));
+    let runs = "\npub(crate) fn check_command(var: Var<'_>) -> i32 {\n    checked_for(var, (0, (own_euid(), &Host::system())), &mut Printed)";
+    assert_eq!(body("check_command"), runs);
     let command = body("checked_for");
     let call = "super::covered::checked(var, caller, seams, remote, &mut clock_us, printed)";
     assert_eq!(command.matches("let seams = (answers, calls);").count(), 1);

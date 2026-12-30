@@ -263,6 +263,9 @@ pub(super) fn filed(last: &str, (name, sha256): (&str, &str)) -> Result<(), Stri
 /// the order of the names. It opens the store directory once, with no link followed, and reads each file through that
 /// one. Its rows take [`LISTED`] bytes of a record at the most, so the record that states them stays one that a reader
 /// takes.
+///
+/// Limit: it reads the directory that stands at the store's name then. The store's client opens that name by itself, and
+/// nothing here holds the two to one directory.
 pub(super) fn digests(state: &Path) -> Result<Digests, String> {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = std::fs::OpenOptions::new()

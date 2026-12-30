@@ -893,7 +893,7 @@ fn left(text: &str, terminals: &[(DeviceStatus, u64)], outstanding: u64) -> Opti
 fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_extents_that_differ()
 {
     // The rows below that the arm `event` withholds. It judges the last five.
-    const WITHHELD: usize = 32;
+    const WITHHELD: usize = 33;
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -1066,6 +1066,11 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             record.of.ask += 2;
             Some(line(&record))
         };
+        let undigested = |text: &str| {
+            let mut record: Overwrite = serde_json::from_str(text).unwrap();
+            record.extents[2].sha256 = record.extents[1].sha256.clone();
+            Some(line(&record))
+        };
         let relaunched = |text: &str| {
             let stated = digests.iter().find(|digest| text.contains(*digest));
             let zeros = format!("\"started\":\"{}\"", "0".repeat(64));
@@ -1077,6 +1082,7 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             Some(start_record(&exercise.base, 1, FIRST_BOOT, clock, true))
         };
         let rows: [((&str, u64), Change<'_>); WITHHELD + 5] = [
+            (("overwrite", 2), &undigested),
             (("pending", 1), &stored),
             (("fence", 2), &gone),
             (("fence", 2), &conflict),
@@ -1302,6 +1308,7 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     let gone = vanished.2["no_result"].as_str().unwrap();
     assert!(gone.starts_with("cell-readback.2 was listed"), "{gone}");
     let named: [&str; WITHHELD] = [
+        "cell-overwrite.2 does not state the four named extents",
         "cell-pending.1 states store_files",
         "cell-fence.2 does not stand",
         "PreemptAndAbort",

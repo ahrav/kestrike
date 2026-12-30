@@ -373,7 +373,9 @@ zone loop's acts `end` and `mark` on them. The made words are a false word of th
 - Made words go to a start armed `foreign` or `refused` and to no other. A start with no form gets the provider's
   readings, with one exception: the cut's `takeover` ([The two exercises](#the-two-exercises)) gives made words to a
   start with no form, since a form gives a tenure another shape. So a record with no `detach`
-  names a detach by its caller's word alone, and the cut's is no evidence of one.
+  names a detach by its caller's word alone, and the cut's is no evidence of one. Ahead of any other start with no
+  form the caller holds the end time and both listings to the provider's own answers. A cycle that gave it other words
+  is no result, and the wipe takes the second host's directory.
 - An armed start never stands behind a detach of the former.
 - The mark is made by this test build alone, into the carried copy of the store alone, for the cell's dedicated volume
   and its four named extents.
@@ -401,8 +403,9 @@ names: `store_files` of `cell-pending.<start>` as `pending` prints it, `carried`
 `store_files` of `cell-pending.<start>` once that record states the stream's end. The caller keeps the printed line,
 since the record of the stream's end takes its record's name. It compares the three, and a
 cycle whose listings differ in a name or a digest, or of which one is null, is no result. No command here compares them.
-A listing reads one file behind the other while the former serves, so it is of no one instant. Equal listings show the
-same names and bytes as those three readings found them and no more. The former ends by itself behind the preempt, and
+A listing reads one file behind the other while the former serves, so it is of no one instant. It reads the directory
+that stands at the store's name then, and no command holds that to the one that the owner has open. Equal listings show
+the same names and bytes as those three readings found them and no more. The former ends by itself behind the preempt, and
 its record then states an end, which the caller waits for inside `KESTRIKE_CELL_LIMIT_S`: a cycle whose record states
 none by then is no result. The line `LATE none` shows nothing of that end.
 
@@ -710,8 +713,9 @@ comes, where its Report lists a registration of this host's pair or has no time,
 holding though each command was refused, where a write or a read of an extent is
 absent, was not sent, was submitted ahead of that Report or has no terminal inside the limit, where a status is a count of
 no byte or of more than the extent, and where the record is of
-another session, start record or extent or states a read submitted ahead of a write. A record that stands only behind
-the limit is none. A write or a read that the device accepted, whole or in part, is exit 1 with the
+another session, start record or extent or states a read submitted ahead of a write or of an extent whose write has no
+terminal. A record that stands only behind
+the limit is none. A printed record can still be gone after a power cut, as at `pending`. A write or a read that the device accepted, whole or in part, is exit 1 with the
 line, whatever became of the others: the registration was gone and the device still took its command. The kind of a
 refusal stands in the record and is not judged. In the forms `self` and `foreign` a former tries nothing behind its
 tenure, and `late` prints `LATE none` with exit 0. It exits 2 where `pending` does, and in the form `refused` on the

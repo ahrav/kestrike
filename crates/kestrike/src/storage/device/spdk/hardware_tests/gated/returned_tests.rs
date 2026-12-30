@@ -1472,6 +1472,13 @@ fn the_reader_passes_a_whole_record_beside_the_peer_s_two_records_and_refuses_ea
     }));
     let restart = successor.replace("\"takeover\"", "\"restart\"");
     let refused_open = successor.replace("\"warm\"", "\"refused\"");
+    let crossed = |sentence: (&str, &str)| {
+        let mut value: Value = serde_json::from_str(successor.trim_end()).unwrap();
+        value[sentence.0] = json!(sentence.1);
+        line(&value)
+    };
+    let made = crossed(("zone_loop", super::successor::MADE));
+    let served = crossed(("writers", super::successor::MADE_WRITERS));
     assert_ne!(
         refused_open, successor,
         "premise: the fixture states its open"
@@ -1517,6 +1524,14 @@ fn the_reader_passes_a_whole_record_beside_the_peer_s_two_records_and_refuses_ea
         },
         Given {
             successor: Some(&refused_open),
+            ..whole
+        },
+        Given {
+            successor: Some(&made),
+            ..whole
+        },
+        Given {
+            successor: Some(&served),
             ..whole
         },
         Given {
