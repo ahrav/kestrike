@@ -13951,6 +13951,7 @@ fn placed_writes(supply: u32) -> Placed {
 fn an_hdd_owner_writes_32_large_and_224_small_uploads_at_once_in_the_order_of_their_places() {
     on_threads([1, 4], |supply| {
         let _memory = holding_mib(730);
+        let _rate = crate::storage::volume_fixture::RateOf::hold(12_800 << 30);
         let placed = placed_writes(supply);
         assert!(
             placed.follow * 10 >= placed.commands * 6 && placed.mean >= 160 << 10,
