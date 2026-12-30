@@ -67,6 +67,8 @@ pub(crate) fn published(
         Err(error) if error.kind() != io::ErrorKind::NotFound => return (None, Err(error)),
         _ => {}
     }
+    // An `AlreadyExists` that follows the rename would read as a staging conflict as well. No open or sync of a
+    // directory is known to return it.
     let refused = |error: io::Error| {
         if binding::install_refused(&error) {
             return io::Error::other(Replaced(target.clone()));
