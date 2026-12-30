@@ -52,7 +52,7 @@ use kestrike::net::FetchConfig;
 use languages::{LANGUAGES, STRICT, compiled, include, uncommented};
 
 /// The names of the probe's lines, in the order it prints them.
-const LINES: [&str; 35] = [
+const LINES: [&str; 32] = [
     "version",
     "initializer-size",
     "initializer-version",
@@ -84,9 +84,6 @@ const LINES: [&str; 35] = [
     "written",
     "count",
     "ended",
-    "start-no-descriptors",
-    "start-no-batch",
-    "start-no-mappings",
     "start-few-fetch-boxes",
 ];
 
@@ -541,11 +538,7 @@ mod interface {
     /// defect is its null credential and each call of a token that names
     /// nothing are refused, a record the hosted client refuses for its
     /// empty list of nodes returns that field's number, and no refused
-    /// start wrote its result. A record that passes the checks ahead of its
-    /// descriptors and its batch and leaves both at the initializer's zero
-    /// returns the descriptors' number, with the descriptors corrected the
-    /// batch's, and with both corrected the number of the mappings path,
-    /// the next refusal. A record that passes every check ahead of its
+    /// start wrote its result. A record that passes every check ahead of its
     /// client's fetch boxes, which are one below the fetch window, returns
     /// the boxes' number. A caller's
     /// first program, built the same two ways, starts from a whole record

@@ -554,8 +554,7 @@ const VALUES: &[Value] = values! {
     KESTRIKE_START_CONFIG_DATAPLANE_ENGINE_BYTES = 123,
         field(Field::EngineBytes { exceeded: SHORT, part: "entries" });
     KESTRIKE_START_CONFIG_SLOTS = 124, field(Field::Slots);
-    KESTRIKE_START_CONFIG_DATAPLANE_DESCRIPTORS = 125, field(Field::Descriptors);
-    KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES = 126,
+    KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES = 125,
         field(Field::FetchBoxes(FetchBoxesError { found: 0, window: 1 }));
     KESTRIKE_START_STAGE_THREAD = 200, stage(Stage::Thread);
     KESTRIKE_START_STAGE_ARENA = 201, up(Up::Arena);

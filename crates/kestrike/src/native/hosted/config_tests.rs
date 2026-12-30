@@ -208,16 +208,6 @@ pub(super) const ROWS: &[Row] = &[
         change: |config| config.dataplane.batch = usize::MAX,
     },
     Row {
-        bound: "a dataplane batch of no datagram",
-        field: "dataplane.batch",
-        change: |config| config.dataplane.batch = 0,
-    },
-    Row {
-        bound: "no payload descriptor",
-        field: "dataplane.descriptors",
-        change: |config| config.dataplane.descriptors = 0,
-    },
-    Row {
         bound: "no pool",
         field: "dataplane.pools",
         change: |config| config.dataplane.pools.clear(),
@@ -934,6 +924,11 @@ fn a_refusal_s_line_states_its_bound_with_its_constant_s_number_and_names_both_f
             ),
         ),
         (
+            "fetch boxes one below the fetch window",
+            "clients.fetch.boxes: 3 boxes are below the client's fetch window as the fetch core clamps it, 4 fragments, so a get granted its full window could never start"
+                .to_owned(),
+        ),
+        (
             "a controller's endpoint of no byte",
             "supervisor: the controller's endpoint id is empty, so a request of the containment channel would name nothing"
                 .to_owned(),
@@ -1498,7 +1493,10 @@ fn a_debit_whose_sum_overflows_names_entries_though_its_product_can_be_formed() 
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_payload_pool_of_no_descriptor_has_no_size_and_is_refused_ahead_of_the_sum() {
+fn a_payload_pool_of_no_descriptor_is_counted_at_no_byte_and_passes_the_checks() {
+    let fixture = config();
+    let payload = PacketMempool::payload_charge(fixture.dataplane.descriptors);
+    let payload = payload.expect("the fixture's payload pool has a size");
     assert_eq!(PacketMempool::payload_charge(0), None);
     let mut config = config();
     config.dataplane.descriptors = 0;
@@ -1866,13 +1864,13 @@ fn a_hugepage_directory_s_form_is_refused_at_load_and_its_encoding_by_the_initia
     );
 }
 
-/// The dataplane's batch is refused at load at zero and where the burst cannot form its retained state, by the burst's own judgment of a batch over the count of read-response buffers its payload descriptors reference, the peers and the batch. A batch of zero is refused naming `dataplane.batch` and a batch of one passes. The largest batch the burst's charge sizes passes the batch's own check and the next is refused naming `dataplane.batch`. That largest batch is refused behind it for the budget alone: its retained state takes the sum of the start's parts past the largest count, so the refusal names `dataplane.engine_bytes` and the burst, and never the batch. No width is judged: batches at and above the port's call width pass the load.
+/// The dataplane's batch is refused at load only where the burst cannot form its retained state, by the burst's own charge over the count of read-response buffers its payload descriptors reference, the peers and the batch. The largest batch that charge sizes passes the batch's own check and the next is refused naming `dataplane.batch`. That largest batch is refused behind it for the budget alone: its retained state takes the sum of the start's parts past the largest count, so the refusal names `dataplane.engine_bytes` and the burst, and never the batch. No width is judged: a batch of zero and batches at and above the port's call width pass the load, and stay the burst's and the native validator's to refuse.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_batch_is_refused_at_load_at_zero_and_where_the_burst_cannot_size_its_retained_state() {
+fn a_batch_is_refused_at_load_only_where_the_burst_cannot_size_its_retained_state() {
     let fixture = config().dataplane;
     let sources = |pool: &&PoolSpec| pool.kind == PoolKind::ReadResponse;
     let pool = fixture.pools.iter().find(sources);
@@ -1906,10 +1904,7 @@ fn a_batch_is_refused_at_load_at_zero_and_where_the_burst_cannot_size_its_retain
     let refused = loaded(past).expect_err("the first batch the burst cannot size");
     assert_eq!(refused, ConfigError::DataplaneBatch);
     assert_eq!(refused.field(), "dataplane.batch");
-    let zero = loaded(0).expect_err("a batch of no datagram is refused at load");
-    assert_eq!(zero, ConfigError::DataplaneBatch);
-    assert_eq!(zero.field(), "dataplane.batch");
-    for batch in [1, 65_535, 65_536] {
+    for batch in [0, 65_535, 65_536] {
         assert_eq!(loaded(batch), Ok(()), "a batch of {batch}");
     }
 }
@@ -1988,47 +1983,6 @@ fn fetch_boxes_are_refused_at_load_below_the_clamped_fetch_window_alone() {
         loaded(window, data_cap + 1),
         Ok(()),
         "boxes above the receive pool's data capacity pass the load"
-    );
-}
-
-/// The payload pool's descriptor count is refused at load at zero alone, naming `dataplane.descriptors`: one descriptor passes, and so do 1,024, a count whose bytes the sum of the start's parts holds under the fixture's limit. The largest count passes the count's own check and is refused behind it for the budget alone: its descriptors take the sum of the start's parts past the limit, so the refusal names `dataplane.engine_bytes` and the payload pool, and never the descriptors. A check that bound the count's width would name the descriptors there. With the batch at zero as well the refusal names the descriptors, the first failing check, as the payload pool's stage stands ahead of the burst's.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_descriptor_count_is_refused_at_load_at_zero_alone() {
-    let loaded = |descriptors: u32, batch: usize| {
-        let mut config = config();
-        (config.dataplane.descriptors, config.dataplane.batch) = (descriptors, batch);
-        config.validate().map(drop)
-    };
-    let batch = config().dataplane.batch;
-    assert!(batch > 0, "premise: the fixture's batch passes");
-    let zero = loaded(0, batch).expect_err("no payload descriptor is refused at load");
-    assert_eq!(zero.field(), "dataplane.descriptors");
-    for descriptors in [1, 1_024] {
-        assert_eq!(
-            loaded(descriptors, batch),
-            Ok(()),
-            "{descriptors} descriptors"
-        );
-    }
-    let budget_s = loaded(u32::MAX, batch).expect_err("the largest count's bytes pass the limit");
-    let named = matches!(
-        budget_s,
-        ConfigError::EngineBytes {
-            part: "payload pool",
-            ..
-        }
-    );
-    assert!(named, "the count's own check passes: {budget_s:?}");
-    assert_eq!(budget_s.field(), "dataplane.engine_bytes");
-    let both = loaded(0, 0).expect_err("both members at zero are refused at load");
-    assert_eq!(
-        both.field(),
-        "dataplane.descriptors",
-        "the first failing check decides"
     );
 }
 

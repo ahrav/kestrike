@@ -741,7 +741,7 @@ fn a_contained_start_returns_the_guard_s_value_and_writes_nothing() {
     assert!(result.untouched());
 }
 
-/// Each start error has a number of its own. Every refusal of the handle's own table of bounds, and every kind of a validator's refusal that the handle groups under a name, takes the number of the field name the handle's `field` gives it: each of the 26 names has one number and no two names the same one. Each of the nineteen stages has one, and none of them is another kind's number or a result every call returns.
+/// Each start error has a number of its own. Every refusal of the handle's own table of bounds, and every kind of a validator's refusal that the handle groups under a name, takes the number of the field name the handle's `field` gives it: each of the 25 names has one number and no two names the same one. Each of the nineteen stages has one, and none of them is another kind's number or a result every call returns.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -767,7 +767,7 @@ fn each_start_error_has_a_number_of_its_own() {
         let numbered = *names.entry(name).or_insert(number);
         assert_eq!(numbered, number, "{refused:?}: two numbers for {name}");
     }
-    assert_eq!(names.len(), 26, "the field names the handle gives");
+    assert_eq!(names.len(), 25, "the field names the handle gives");
     let up = UP.map(Stage::Dataplane);
     let stages = [Stage::Thread, Stage::Memory, Stage::Driver];
     for stage in stages.into_iter().chain(up) {
@@ -785,7 +785,7 @@ fn each_start_error_has_a_number_of_its_own() {
     assert_eq!(abi::start_error(&StartError::Started), START_STARTED);
     let contained = StartError::Contained { held: Vec::new() };
     assert_eq!(abi::start_error(&contained), PANICKED);
-    assert_eq!(numbers.len(), 26 + 19 + 5);
+    assert_eq!(numbers.len(), 25 + 19 + 5);
 }
 
 /// A cause no number reads: the boundary gives a refused stage alone.
@@ -1252,18 +1252,12 @@ fn a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_s
     });
 }
 
-/// The number of `batch` among the start errors, as `kestrike.h` writes it.
-const DATAPLANE_BATCH: i32 = 108;
-
-/// The number of `descriptors` among the start errors, as `kestrike.h` writes it. The cases of the two zeros write both numbers themselves: a start refused for one of the two members is to return that member's number and no other.
-const DATAPLANE_DESCRIPTORS: i32 = 125;
-
 /// The number of a client's `fetch_boxes` among the start errors, as `kestrike.h` writes it.
-const CLIENTS_FETCH_BOXES: i32 = 126;
+const CLIENTS_FETCH_BOXES: i32 = 125;
 
 /// A complete record with the library's own head words and one refused value, which `change` sets, returns `number` ahead of the start's reservation, and the corrected record starts in the same process. On a scripted process of its own, the record goes through the boundary's start over the hosted start's first half, under the scene's counted reserve: the reserve is not called, no place is prepared and nothing is launched, the answer is `number`, which the calling case writes itself, and the result stands byte for byte as it stood. The corrected record then starts through the boundary over the scripted stages under the same latch: the start returns `OK` behind one call of the reserve and one arrival at the stages, its token's handle answers, and its stop reports the whole release.
 ///
-/// The cases that call this reject a load that does not judge their member, a refusal made behind the reservation, a refusal under another member's number or under a stage's, and a refused start that writes its result.
+/// The case that calls this rejects a load that does not judge its member, a refusal made behind the reservation, a refusal under another member's number or under a stage's, and a refused start that writes its result.
 fn returned_ahead_of_the_reservation(member: &str, number: i32, change: fn(&mut Config)) {
     use std::cell::Cell;
 
@@ -1322,32 +1316,6 @@ fn returned_ahead_of_the_reservation(member: &str, number: i32, change: fn(&mut 
         report, whole,
         "`{member}` corrected: the release ran to its end"
     );
-}
-
-/// A record whose dataplane batch is zero returns the number of `batch` ahead of the start's reservation, and the corrected record starts and stops under the same latch.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_zero_dataplane_batch_returns_its_number_ahead_of_the_reservation_and_the_corrected_record_starts()
- {
-    returned_ahead_of_the_reservation("batch", DATAPLANE_BATCH, |config| {
-        config.dataplane.batch = 0;
-    });
-}
-
-/// A record whose payload descriptor count is zero returns the number of `descriptors` ahead of the start's reservation, and the corrected record starts and stops under the same latch.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_zero_descriptor_count_returns_its_number_ahead_of_the_reservation_and_the_corrected_record_starts()
- {
-    returned_ahead_of_the_reservation("descriptors", DATAPLANE_DESCRIPTORS, |config| {
-        config.dataplane.descriptors = 0;
-    });
 }
 
 /// A record whose client's fetch boxes are one below its fetch window returns the number of `fetch_boxes` ahead of the start's reservation, and the corrected record starts and stops under the same latch.

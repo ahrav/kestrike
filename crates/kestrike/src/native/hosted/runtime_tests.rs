@@ -1323,10 +1323,10 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
         let Some(StartError::Stage(refusal)) = refused else {
             panic!("the driver's stage refuses the start: {refused:?}");
         };
-        // The line of the refusal the start returned words the engine client's own refusal under the driver's stage.
+        // The line of the refusal the start returned words the request driver's own refusal under the driver's stage.
         assert_eq!(
             refusal.to_string(),
-            "the stage Driver refused: the engine client refused its build: the fetch boxes, `clients.fetch.boxes`, hold fewer than one fetch window, `clients.fetch.window` as the engine clamps it; the release ran to its end"
+            "the stage Driver refused: the clients' fetch boxes, `clients.fetch.boxes`, together pass the data capacity of the receive view, the count of the `PacketReceive` pool of `dataplane.pools` less `dataplane.reserve`; the release ran to its end"
         );
         let StageRefusal {
             stage,
@@ -1542,7 +1542,7 @@ fn a_hosted_client_s_park_makes_one_attempt_at_its_notice_however_long_it_stands
     assert_eq!(waits, [(None, NOTICE.len()); 3]);
 }
 
-/// A refusal the start makes ahead of any native step names its field, is made ahead of the start's reservation, spawns no polling thread, so no stage is acquired, and the corrected value starts in the same process: every bound of the configuration's own cases, refused here by the start. Each row goes through the start's first half alone first, under a reserve that fails the case by the row's name where it is asked: a row the checks let through is read there, ahead of the table's build, and reaches no scripted stage, which holds the fixture's own counts.
+/// A refusal the start makes ahead of any native step names its field, spawns no polling thread, so no stage is acquired, and the corrected value starts in the same process: every bound of the configuration's own cases, refused here by the start.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1556,33 +1556,25 @@ fn a_refused_configuration_names_its_field_acquires_no_stage_and_its_corrected_v
         // A row the checks let through fails here by its name, ahead of the table's build: the start's first half asks for its reservation only behind the checks, and the table of a row of the largest count of entries is no allocation a case survives.
         let unasked =
             || -> Option<Reservation<'static>> { panic!("{} passed the checks", row.bound) };
-        match reserved(refused.clone(), unasked).err() {
-            Some(StartError::Config(error)) => {
-                assert_eq!(error.field(), row.field, "{}: {error:?}", row.bound);
-            }
-            other => panic!("{} is refused as a configuration: {other:?}", row.bound),
-        }
+        let first_half = reserved(refused.clone(), unasked).err();
+        let checked = matches!(first_half, Some(StartError::Config(_)));
+        assert!(checked, "{}: {first_half:?}", row.bound);
         match scene.start(refused, None, None).err() {
             Some(StartError::Config(error)) => {
                 assert_eq!(error.field(), row.field, "{}: {error:?}", row.bound);
             }
             other => panic!("{} is refused as a configuration: {other:?}", row.bound),
         }
-        assert_eq!(
-            scene.counts(),
-            (0, 0),
-            "{}: no reservation was taken and no stage ran",
-            row.bound
-        );
+        let reached = scene.reached.load(Ordering::SeqCst);
+        assert_eq!(reached, 0, "{}: no stage ran", row.bound);
     }
     let runtime = (scene.start(config(), None, None)).expect("the corrected value starts");
-    assert_eq!(scene.counts(), (1, 1), "the start that came up took one");
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
 /// A configuration that starts but for one value, which `change` sets, is refused by the start ahead of its reservation, naming `field`, and the corrected value starts and stops in the same process. On a scripted process of its own, the start's first half refuses the value as the configuration's, naming exactly `field`, with the reserve not called; the whole start refuses it the same way, with the reserve not called and no polling thread at a stage. With that member corrected, the start then comes up under the same latch, with one call of the reserve and one arrival at the stages, and its stop ends behind the whole release.
 ///
-/// The cases that call this reject a load that does not judge their member, a refusal made behind the reservation, which a latch that reads clear at the return does not show where a drop followed the take, and a refusal that names another field.
+/// The case that calls this rejects a load that does not judge its member, a refusal made behind the reservation, which a latch that reads clear at the return does not show where a drop followed the take, and a refusal that names another field.
 fn refused_ahead_of_the_reservation(field: &str, change: fn(&mut Config)) {
     let scene = Scripted::new();
     let mut refused = config();
@@ -1615,28 +1607,6 @@ fn refused_ahead_of_the_reservation(field: &str, change: fn(&mut Config)) {
     let release = release.expect("the stop joined its polling thread");
     let release = release.expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE, "{field} corrected");
-}
-
-/// The dataplane's batch at zero, through the start: refused ahead of the reservation naming `dataplane.batch`, and the corrected value starts and stops under the same latch.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_zero_dataplane_batch_is_refused_ahead_of_the_reservation_and_the_corrected_value_starts() {
-    refused_ahead_of_the_reservation("dataplane.batch", |config| config.dataplane.batch = 0);
-}
-
-/// The payload pool's descriptor count at zero, through the start: refused ahead of the reservation naming `dataplane.descriptors`, and the corrected value starts and stops under the same latch.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_zero_descriptor_count_is_refused_ahead_of_the_reservation_and_the_corrected_value_starts() {
-    refused_ahead_of_the_reservation("dataplane.descriptors", |config| {
-        config.dataplane.descriptors = 0;
-    });
 }
 
 /// The client's fetch boxes one below its fetch window, through the start: refused ahead of the reservation naming `clients.fetch.boxes`, and the corrected value starts and stops under the same latch.

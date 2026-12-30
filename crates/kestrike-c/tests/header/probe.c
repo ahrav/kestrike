@@ -12,11 +12,9 @@
  * it stood. It reads
  * nothing of the take's record and no other member of those two; the
  * boundary's own cases hold every out-parameter of every refused call.
- * Last come four starts the library refuses behind its checks of the
- * arena, the deadlines and the hugepage directory: one for no payload
- * descriptor, one for a batch of no datagram, one for no mappings path,
- * and one for a record that passes every check ahead of its client's
- * fetch boxes, which are one below the fetch window.
+ * Last comes one start the library refuses at load: a record that passes
+ * every check ahead of its client's fetch boxes, which are one below the
+ * fetch window.
  *
  * Each line it prints is a name, the number the call or the initializer
  * gave, and the number the header states for it. The test holds the two
@@ -67,9 +65,6 @@ int main(void)
 {
 	static const uint8_t credential[32] = { 0 };
 	static const uint32_t nodes[1] = { 0 };
-	static const kestrike_pool pools[1] = {
-		{ KESTRIKE_POOL_READ_RESPONSE, 1, 4096 },
-	};
 	static const uint8_t hugepages[] = "/dev/hugepages";
 	static const kestrike_pool whole[3] = {
 		{ KESTRIKE_POOL_READ_RESPONSE, 8, 16384 },
@@ -189,32 +184,18 @@ int main(void)
 	line("count", count, 7);
 	line("ended", ended, 7);
 	/*
-	 * The record as the initializer left its descriptors and its batch,
-	 * with what the checks ahead of them take: each zero returns its own
-	 * member's number, and with both corrected the next refusal is the
-	 * mappings path's.
-	 */
-	config.nodes = nodes;
-	config.nodes_count = 1;
-	config.pools = pools;
-	config.pools_count = 1;
-	config.recovery_us = 1;
-	config.teardown_us = 1;
-	config.hugepage_dir = hugepages;
-	config.hugepage_dir_len = (uint32_t)(sizeof(hugepages) - 1);
-	line("start-no-descriptors", (uint64_t)kestrike_start(&config, &result),
-	     KESTRIKE_START_CONFIG_DATAPLANE_DESCRIPTORS);
-	config.descriptors = 1;
-	line("start-no-batch", (uint64_t)kestrike_start(&config, &result),
-	     KESTRIKE_START_CONFIG_DATAPLANE_BATCH);
-	config.batch = 1;
-	line("start-no-mappings", (uint64_t)kestrike_start(&config, &result),
-	     KESTRIKE_START_CONFIG_MAPPINGS);
-	/*
 	 * A record that passes every check ahead of its client's fetch boxes.
 	 * Each of those checks reads the record alone, the mappings path by
 	 * its form, so the start is refused at load with the boxes' number.
 	 */
+	config.nodes = nodes;
+	config.nodes_count = 1;
+	config.recovery_us = 1;
+	config.teardown_us = 1;
+	config.hugepage_dir = hugepages;
+	config.hugepage_dir_len = (uint32_t)(sizeof(hugepages) - 1);
+	config.descriptors = 1;
+	config.batch = 1;
 	config.pools = whole;
 	config.pools_count = 3;
 	config.peers = peers;

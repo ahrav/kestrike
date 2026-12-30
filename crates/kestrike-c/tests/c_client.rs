@@ -812,7 +812,7 @@ mod program {
             ("--pool", "read-response:0x16384", 102),
             ("--port", "65535", 105),
             ("--hugepage-dir", "dev/hugepages", 107),
-            ("--batch", "0", 108),
+            ("--batch", "0", 112),
             ("--reserve", "1024", 113),
             ("--slots", "0", 114),
             ("--engine-bytes", "0", 123),

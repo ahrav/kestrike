@@ -249,10 +249,8 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_DATAPLANE_ENGINE_BYTES 123
 /* `slots` */
 #define KESTRIKE_START_CONFIG_SLOTS 124
-/* `descriptors` */
-#define KESTRIKE_START_CONFIG_DATAPLANE_DESCRIPTORS 125
 /* a client's `fetch_boxes` */
-#define KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES 126
+#define KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES 125
 /*
  * The polling thread: the operating system refused it, or refused it the
  * block of its three write signals, its core is unreadable, it is allowed
