@@ -72,6 +72,7 @@ pub(super) fn answered(send: &Planned, late: u64, took: u64) -> Answer {
         copied: false,
         waited: false,
         again: 0,
+        asked_again: 0,
         written_ahead: 0,
         ahead: [0; 3],
         end_kind: if fill { End::Stored } else { End::Hit },
@@ -562,6 +563,48 @@ fn a_refused_fill_or_get_counts_under_its_reason_is_no_end_and_fails_a_counted_p
         stated.failed.as_deref(),
         Some("send 0 was refused IntegrityError")
     );
+}
+
+/// The wait of a get that was asked again stands in its time, each refusal stands in the client's sum, which the owner's has
+/// to equal, and one get in 1,000 is the most that a phase of 10,000 gets or more takes.
+#[test]
+fn a_get_asked_again_is_counted_with_its_wait_and_more_than_one_in_a_thousand_fail_the_phase() {
+    let mut laid = load(4, Compare::Whole);
+    laid.phase(Ask::Standing).unwrap();
+    let pace = Pace::Half(2_000);
+    let asked = Ask::Hits {
+        pace,
+        sends: 10_000,
+    };
+    let sends = laid.phase(asked).unwrap().sends;
+    let phase = |gets: usize, again: usize| {
+        let answer = |(at, send): (usize, &Planned)| match at < again {
+            true => Answer {
+                asked_again: 3,
+                ..answered(send, 0, 700_000)
+            },
+            false => answered(send, 0, 40_000),
+        };
+        let answers: Vec<Answer> = sends[..gets].iter().enumerate().map(answer).collect();
+        counted(pace, &sends[..gets], &answers)
+    };
+    let mut ten = phase(10_000, 10);
+    let counts = (ten.offered, ten.ended, ten.turned_away);
+    assert_eq!(
+        (counts, ten.failed.as_deref()),
+        ((10_000, 10_000, 30), None)
+    );
+    let said = ten.json(told());
+    assert_eq!(said["gets_asked_again"], 10);
+    let longest = said["gets"].as_array().unwrap().iter();
+    let longest = longest.filter_map(|class| class["max_ns"].as_u64()).max();
+    assert_eq!(longest, Some(700_000));
+    assert_eq!(
+        phase(10_000, 11).failed.as_deref(),
+        Some("11 of 10000 gets were refused under pressure and asked again, more than 1 in 1000")
+    );
+    let few = phase(1_500, 47);
+    assert_eq!((few.gets_asked_again, few.failed), (47, None));
 }
 
 #[test]
@@ -1599,6 +1642,21 @@ fn a_phase_of_fills_on_a_full_volume_evicts_or_gives_no_figure() {
     assert_eq!(run(Life::Full, [9, 0]), json!(nothing));
     assert_eq!(run(Life::Full, [9, 1]), Value::Null);
     assert_eq!(run(Life::Asked, [9, 0]), Value::Null);
+}
+
+#[test]
+fn a_refusal_behind_a_get_that_still_drains_counts_once_in_the_owner_s_sum() {
+    // One get of the phase finds its key absent, and one is refused for want of a place.
+    let edit = |report: &mut Value| {
+        let mut counts = refusals(1);
+        counts["serve_refused_peer"] = json!(1);
+        counts["serve_refused_draining"] = json!(1);
+        report["owner_refused"][1] = counts;
+    };
+    let refused = Some((2, End::Refused(STORAGE_PRESSURE)));
+    let ended = judged(Life::Asked, json!([0, 0]), refused, &edit).unwrap();
+    let sums = json!({"client": 2, "owner": 2, "given_up": 0});
+    assert_eq!(ended["phases"][1]["turned_away"], sums);
 }
 
 #[test]

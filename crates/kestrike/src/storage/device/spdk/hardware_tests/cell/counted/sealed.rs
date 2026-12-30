@@ -44,6 +44,7 @@ pub(in super::super) struct Order<'t> {
     saturation_ns: u64,
     restart_ns: u64,
     refill_ns: u64,
+    ttl_ms: u32,
 }
 
 impl<'t> Order<'t> {
@@ -51,6 +52,7 @@ impl<'t> Order<'t> {
         phases: &Phases,
         tape: &'t Tape,
         gets_a_second: u64,
+        ttl_ms: u32,
     ) -> Result<Self, String> {
         if phases.full {
             return Err("the sealed order: the workload holds a member composition".to_owned());
@@ -81,6 +83,7 @@ impl<'t> Order<'t> {
             saturation_ns,
             restart_ns,
             refill_ns,
+            ttl_ms,
         })
     }
 
@@ -224,15 +227,15 @@ fn lives(
         records.push(record);
         fault.map_or(Ok(()), Err)?;
         if first == RESTART {
-            aged(kept)?;
+            aged(kept, order.ttl_ms)?;
         }
     }
     Ok(())
 }
 
-/// To rule out key expiry during `RESTART`, `aged` requires the last restart answer to end strictly less than `TTL_MS` after the first round begins.
-fn aged(kept: &[Kept]) -> Result<(), String> {
-    let ttl_ns = u64::from(super::super::ahead::TTL_MS) * 1_000_000;
+/// To rule out key expiry during `RESTART`, `aged` requires the last restart answer to end strictly less than `ttl_ms` after the first round begins.
+fn aged(kept: &[Kept], ttl_ms: u32) -> Result<(), String> {
+    let ttl_ns = u64::from(ttl_ms) * 1_000_000;
     let laid = kept.first().and_then(|life| life.rounds.first());
     let last = (kept.last().into_iter()).flat_map(|life| &life.rounds);
     let end = last

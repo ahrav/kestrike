@@ -10,7 +10,8 @@ use super::loads::{self, Answer, End, Pace, Peer as _, Planned, Stated, Told};
 use super::memory::{Far, Memory, Rings};
 use super::ops::{Class, Compare, Op};
 use super::peer::{
-    Form, GETS, LARGE as LARGE_PUTS, LaidLines, Peer, Phase, Prepares, Setup, Watch, Wire,
+    ASK_AGAIN_US, Form, GETS, LARGE as LARGE_PUTS, LaidLines, Peer, Phase, Prepares, Setup, TTL_MS,
+    Watch, Wire,
 };
 use crate::net::owner_tests::{OWNER, PRINCIPALS, entries, packet_arena};
 use crate::net::put_tests::fenced_coverage;
@@ -192,8 +193,11 @@ struct Asked {
     lines: LaidLines,
     changes: bool,
     prepares: Prepares,
+    ttl_ms: u32,
     /// `PutConfig::ahead` and `PutConfig::ahead_large` of the owner.
     ahead: (u32, u32),
+    /// Whether the owner holds one place fewer for each peer's gets than the peer is told.
+    short: bool,
 }
 
 const PLAIN: Asked = Asked {
@@ -206,7 +210,9 @@ const PLAIN: Asked = Asked {
     lines: LaidLines::Cache,
     changes: false,
     prepares: Prepares::Authority,
+    ttl_ms: TTL_MS,
     ahead: (0, 0),
+    short: false,
 };
 
 /// Runs `body` under each form of the peers, and under the laid one with a thread that hands its datagrams over.
@@ -259,6 +265,8 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
     let mut budget = EngineBudget::new(1 << 26);
     let mut config = OWNER;
     (config.put.ahead, config.put.ahead_large) = asked.ahead;
+    let told = config;
+    config.peer_put_reserve += u32::from(asked.short);
     let mut owner = Owner::start(config, bundle, keys, transport, &receive, &mut budget)
         .map_err(|refused| refused.error)
         .expect("the owner starts over the rings");
@@ -284,7 +292,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
                 endpoint: OWNER.endpoint,
                 peers,
                 epoch: 1,
-                config,
+                config: told,
             },
             bodies: &bodies,
             classes: &CLASSES,
@@ -297,6 +305,7 @@ fn scene<R>(asked: Asked, body: impl FnOnce(Scene<'_, '_, '_, '_>) -> R) -> R {
             lines: asked.lines,
             changes: asked.changes,
             prepares: asked.prepares,
+            ttl_ms: asked.ttl_ms,
         };
         body(Scene {
             owner,
@@ -606,6 +615,27 @@ fn all_forms_send_the_same_frames_for_the_same_requests() {
     assert_eq!((&sent[1], &sent[2]), (&sent[0], &sent[0]));
 }
 
+#[test]
+fn each_form_puts_an_object_for_the_life_that_the_run_names() {
+    for ttl_ms in [TTL_MS, 21_600_000] {
+        each(Asked { ttl_ms, ..PLAIN }, |mut scene| {
+            ready(&mut scene);
+            scene.seen.borrow_mut().clear();
+            scene.answered(&[send(Op::Fill, 1, 0), send(Op::Fill, 2, 1)]);
+            let seen = scene.seen.borrow();
+            let prepares = seen
+                .iter()
+                .filter(|(sent, _)| sent.kind == Kind::PutPrepare);
+            let lives: Vec<u32> = prepares.map(|(sent, _)| sent.remaining_ms).collect();
+            assert!(lives.len() >= 2, "{lives:?}");
+            assert!(
+                lives.iter().all(|life| *life == ttl_ms),
+                "{ttl_ms}: {lives:?}"
+            );
+        });
+    }
+}
+
 /// The sends begin 5 ms behind the phase, which leaves the peer time to lay their bodies. The first fill of a class tells
 /// each session how the owner cuts such a body, so the case reads the second ones. The rings hold more buffers than the
 /// peer leaves to its other frames.
@@ -754,6 +784,47 @@ fn a_get_is_asked_once_however_long_the_owner_stands_still() {
         let gets = seen.iter().filter(|(head, _)| head.kind == Kind::Get);
         assert_eq!(gets.count(), 1);
     });
+}
+
+/// Of the two gets that each session asks at once the owner refuses the second for as long as it holds the first. The owner
+/// takes no frame ahead of `turned`, so an answer whose `sent` lies behind it has the instant of a later request. A first
+/// frame of a thread that stood still can lie there as well, so the case draws again.
+#[test]
+fn a_get_refused_for_want_of_a_place_is_asked_again_and_keeps_its_first_instant() {
+    each(
+        Asked {
+            short: true,
+            ..PLAIN
+        },
+        |mut scene| {
+            ready(&mut scene);
+            scene.answered(&[send(Op::Fill, 1, 0)]);
+            let mut drawn = Vec::new();
+            for _ in 0..20 {
+                let begin = scene.peer.offer(&[send(Op::Get, 1, 0); 4]);
+                let begin = begin.expect("the peer takes the phase");
+                let clock = || loads::clock().expect("the monotonic clock reads");
+                while clock() < begin + 5_000_000 {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let turned = clock();
+                drawn.clear();
+                scene.turn_until(|scene| scene.peer.take(&mut drawn).expect("the peer stands"));
+                for answer in &drawn {
+                    assert_eq!(answer.end_kind, End::Hit, "{answer:?}");
+                    let waited = answer.end.saturating_sub(turned) / 1_000 >= ASK_AGAIN_US - 1;
+                    assert!(answer.asked_again == 0 || waited, "{answer:?}");
+                }
+                let again = drawn.iter().filter(|answer| answer.asked_again > 0);
+                if again.count() == 2 && drawn.iter().all(|answer| answer.sent < turned) {
+                    return;
+                }
+            }
+            panic!(
+                "in no round one get of each session was asked again under its first instant: {drawn:?}"
+            );
+        },
+    );
 }
 
 /// Fills whose fragment `index` the owner loses `times` times, one behind the other, until one gives what `wanted`

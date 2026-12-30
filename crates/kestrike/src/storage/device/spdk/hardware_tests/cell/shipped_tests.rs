@@ -834,6 +834,9 @@ fn each_wrong_word_of_the_shipped_owner_is_refused_by_its_name_ahead_of_any_file
         ("BESIDE_RELEASE", "{", "a JSON value"),
         ("COMPARE", "half", "whole or edges"),
         ("LISTING_MS", "1001", "0 to 1000"),
+        ("TTL_S", "0", "1 to 4294967"),
+        ("TTL_S", "4294968", "1 to 4294967"),
+        ("TTL_S", "6h", digits),
     ];
     for (name, word, rule) in words {
         let refused = format!("KESTRIKE_CELL_{name}: {word}: {rule}");

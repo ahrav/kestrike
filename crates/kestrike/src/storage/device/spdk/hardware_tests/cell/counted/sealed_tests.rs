@@ -6,6 +6,7 @@ use super::super::loads_tape::{Road, Round, Section, taken as converted, written
 use super::super::loads_tests::{STORAGE_PRESSURE, answered};
 use super::super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, key_bytes};
 use super::super::owner::Shape;
+use super::super::peer::TTL_MS;
 use super::super::phases::{PHASES, Plan as Phases};
 use super::super::samples::{FILE_LIMIT, Samples};
 use super::super::shipped::{Report, uncheckpointed};
@@ -102,6 +103,7 @@ struct Scripted {
     cleared_behind: Option<usize>,
     judged: Option<String>,
     restart_end: u64,
+    ttl_ms: u32,
 }
 
 impl Scripted {
@@ -115,6 +117,7 @@ impl Scripted {
             cleared_behind: None,
             judged: None,
             restart_end: 3 * SECOND_NS,
+            ttl_ms: TTL_MS,
         }
     }
 }
@@ -214,7 +217,7 @@ impl Cell for Scripted {
 fn scripted(cell: &mut Scripted) -> Played {
     let (tape, classes) = (tape("ebs"), drive::CLASSES);
     let phases = phases(&classes);
-    let order = Order::of(&phases, &tape, GETS).expect("the order");
+    let order = Order::of(&phases, &tape, GETS, cell.ttl_ms).expect("the order");
     let to = ("one", FILE_LIMIT, &classes[..]);
     played(&order, to, (json!({"seed": 7}), &targets("ebs")), cell)
 }
@@ -302,7 +305,7 @@ fn the_order_takes_its_words_its_spans_and_its_one_count_from_the_workload() {
     let refused = |change: fn(&mut Phases)| {
         let mut phases = phases(&classes);
         change(&mut phases);
-        Order::of(&phases, &tape, GETS).err()
+        Order::of(&phases, &tape, GETS, TTL_MS).err()
     };
     assert_eq!(refused(|_| {}), None);
     assert!(
@@ -593,7 +596,7 @@ fn plays_whole(kind: DeviceKind) {
         },
     );
     let phases = phases(&classes);
-    let order = Order::of(&phases, &tape, GETS).expect("the order");
+    let order = Order::of(&phases, &tape, GETS, TTL_MS).expect("the order");
     let mut cell = Simulated::over(kind, &tape, &classes);
     let to = ("one", FILE_LIMIT, &classes[..]);
     let read = played(&order, to, (json!({}), &targets(kind.name())), &mut cell);
@@ -904,17 +907,19 @@ fn a_life_that_never_ran_and_a_name_that_stays_fail_the_run_by_the_phase_that_ne
 }
 
 #[test]
-fn a_restart_that_outlives_the_first_key_s_hour_is_no_restart() {
-    const HOUR_NS: u64 = 3_600 * SECOND_NS;
-    for (end, failed) in [(HOUR_NS - 1, false), (HOUR_NS, true)] {
-        let mut cell = Scripted::new((0, unfaulted));
-        cell.restart_end = SECOND_NS + end;
-        let records = scripted(&mut cell).records;
-        let read = &records.last().unwrap()["failed"];
-        let named = read
-            .as_str()
-            .is_some_and(|read| read.starts_with("restart: the first key laid"));
-        assert_eq!(named, failed, "{read}");
+fn a_restart_that_outlives_its_first_key_is_no_restart() {
+    for (ttl_ms, life_s) in [(TTL_MS, 3_600), (21_600_000, 21_600)] {
+        let life = life_s * SECOND_NS;
+        for (end, failed) in [(life - 1, false), (life, true)] {
+            let mut cell = Scripted::new((0, unfaulted));
+            (cell.restart_end, cell.ttl_ms) = (SECOND_NS + end, ttl_ms);
+            let records = scripted(&mut cell).records;
+            let read = &records.last().unwrap()["failed"];
+            let named = read
+                .as_str()
+                .is_some_and(|read| read.starts_with("restart: the first key laid"));
+            assert_eq!(named, failed, "{read}");
+        }
     }
 }
 

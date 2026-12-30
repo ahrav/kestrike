@@ -53,7 +53,7 @@ measure from it.
 
 Read `failed` of the last record first. It opens with the name of the phase that fell short, and every measure is then absent.
 The run also fails where an owner starts otherwise than the table says, where the cold owner holds or loads an object, where a
-stop is unclean, and where the restart ends an hour or more behind the first fill, since a key lives one hour.
+stop is unclean, and where the restart outlives the first key laid. A key lives one hour, or the seconds of `KESTRIKE_CELL_TTL_S`.
 
 ## How its load stands
 
