@@ -2563,6 +2563,9 @@ when the step's test selection or the nightly pin changes.
   cases at a time beside builds, on a 32-vCPU share of a Graviton4 host under the
   same versions, `payload-safety` 1,008 seconds for 19,733,651 distinct states and
   `payload-beside-safety` 520 for 10,684,597,
+  the 17 cases of `quint/tails.qnt`, which took 313 case-seconds at eight workers,
+  three cases at a time beside other runs, on that host, `tails-safety` 181 seconds
+  for 4,801,111 distinct states,
   the 58 coverage cases beside their replay, which took 1,535 case-seconds at eight
   workers, two cases at a time beside builds, on that host, each of the seven
   safety searches 152 to 185 seconds for 11,093,232 distinct states,
