@@ -1053,7 +1053,9 @@ impl Provision {
     /// the key file under another name, so
     /// a refusal there removes and empties nothing. Last it records the empty watermark of the store
     /// session, the log's first record ([`first_log`](super::owner_store::first_log)), so a session's
-    /// first open stands behind a reset that ran to its end. The reset takes no lock of a supervisor,
+    /// first open stands behind every removal and emptying of a reset. The log is renamed into its place
+    /// ahead of its directory's sync: a reset that ends between the two, or whose sync fails, leaves a log
+    /// that opens. The reset takes no lock of a supervisor,
     /// which is the state directory's: it runs under the owner lock, so with no owner over the directory.
     /// Returns the count of entries removed, which counts none of those record files.
     ///
@@ -1063,8 +1065,8 @@ impl Provision {
     /// path, or a kept file that cannot be read, with nothing removed; a record file of the supervisor that
     /// is no regular file, stands on another mount, has more than one link or is a kept file under another
     /// name, with nothing removed; then the failures of [`emptied`], behind them a record file that did not
-    /// empty, and last
-    /// the watermark log's first record that was not written.
+    /// empty, and last the watermark log's first record, which was not written or whose write was not
+    /// confirmed.
     fn reset(&self, lock: &mut OwnerLock) -> Result<usize, String> {
         self.locked(lock).map_err(|other| other.to_string())?;
         self.stored(lock).map_err(|other| other.to_string())?;
@@ -1426,7 +1428,8 @@ impl LabProvision {
     /// longer stands at its path, with nothing removed; a record file of the supervisor that is no regular
     /// file with one link, or is a kept file under another name, with nothing removed; then
     /// the failures of [`emptied`], behind them a record file that did not empty, and last the watermark
-    /// log's first record that was not written.
+    /// log's first record, which was not written or whose write was not confirmed: a log can stand behind
+    /// that error, and what it shows is that every removal and emptying was done ahead of it.
     pub fn reset(self, lock: &mut OwnerLock) -> Result<usize, String> {
         self.0.reset(lock)
     }

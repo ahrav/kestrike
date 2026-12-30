@@ -2756,8 +2756,8 @@ fn unguarded(
 /// tells the entry that stands last; the entries of the owner's store session's watermark log in the state
 /// directory (`host::owner_store::log_entry`), the log first, each with a sync of the state directory: the
 /// records of the store that session reads are none of a reset's to remove, so behind a cut of the reset
-/// the absent log is what the session's next open refuses, until a reset has run to its end and recorded a
-/// new log as its last act, behind these removals; the records of the store directory but
+/// the absent log is what the session's next open refuses, until a reset has recorded a new log as its
+/// last act, behind these removals and its emptying in place; the records of the store directory but
 /// the last of [`reset_order`], with a sync of the store directory behind the first; the authority record and
 /// its staging entry ([`authority`]), each with a sync of the state directory; a look at the authority
 /// record's name, behind which the reset goes on only where the name links nothing; the refusals and holds
@@ -2987,7 +2987,7 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
     };
     // The session's watermark log goes ahead of every other entry: a reset does not remove the records of
     // the store two hosts read, so behind a cut of it the absent log is what the session's next open
-    // refuses, until a reset has run to its end and recorded a new log as its last act.
+    // refuses, until a reset has recorded a new log as its last act.
     for name in &logs {
         gone(name)?;
     }
