@@ -11,8 +11,8 @@
 //!   volume of
 //!   its mappings, under the incarnation its `host.<n>` lines give the host: one above the count of owner hosts
 //!   the configuration lists below the host's own number, so 1 on the lowest-numbered owner host, which a
-//!   cycle's seed names owner, and 2 on the next, a pair's standby. An assignment that stands under another
-//!   incarnation is not kept. The instance and the boot are read as the binder stamps its record and as a start compares
+//!   cycle's seed names owner, and 2 on the next, a pair's standby. Over an assignment that stands under another
+//!   incarnation `init` ends short and writes nothing. The instance and the boot are read as the binder stamps its record and as a start compares
 //!   it (`Host::shown_instance_and_boot`): each is the kernel's text only where no mount covers its file, so a
 //!   host on which a mount shows another text there is refused as one whose identity cannot be read, ahead
 //!   of the lock. A host whose zone cannot be read is refused ahead of the lock, and nothing is written. A
