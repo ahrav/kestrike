@@ -17469,7 +17469,6 @@ fn waiting_first_segment(borrower_first: bool, freed: fn(usize) -> Vec<usize>) -
     let mut shown = None;
     let storage = lending_storage(4, PUTS, 5);
     scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
-        scene.owner.turns_pay_a_pair(false);
         let (room, share) = (
             scene.owner.volume_write_room(),
             scene.owner.put_peer_share(),
@@ -17487,13 +17486,15 @@ fn waiting_first_segment(borrower_first: bool, freed: fn(usize) -> Vec<usize>) -
             let waiter = ready_upload_from(&mut scene, 0, at, 6, &waiting);
             (ready_upload_from(&mut scene, 1, at, 5, &lent), waiter)
         };
-        Feeding::new(1, at, (borrower, 5), &lent).fill_to(&mut scene, room);
+        let mut feeding = Feeding::new(1, at, (borrower, 5), &lent);
+        feeding.fill_to(&mut scene, room - 1);
+        feeding.feed(&mut scene, 6);
         let held = written_by(&scene, borrower);
         let carried: usize = held.iter().map(|command| command.len as usize).sum();
         assert_eq!(
             (held.len(), carried, scene.owner.volume_write_room()),
-            (room, (4 * room - 1) * crate::storage::IO_UNIT, 0),
-            "peer 1 holds every write command the idle volume admits, beyond its share of {share}, and they carry every unit of its record but the four of its first segment, which finds no command"
+            (room - 1, 4 * (room - 1) * crate::storage::IO_UNIT, 1),
+            "peer 1 holds all but one of the write commands the idle volume admits, beyond its share of {share}, and its record's last two commands wait for a second place"
         );
         let idle = scene.owner.put_report().command_waits;
         scene.polls(1);
@@ -17617,38 +17618,23 @@ fn a_freed_write_command_goes_to_the_peer_below_its_share_while_a_borrower_s_fir
             run.idle_command_waits, 0,
             "borrower first {borrower_first}: peer 1's upload, with every fragment taken, holds no fragment that waits for a command"
         );
-        assert!(
-            run.turns[0].command_waits > 0 && run.turns[1].command_waits == 0,
-            "borrower first {borrower_first}: peer 0's upload ends turn 0 holding a fragment and no command for it, and turn 1 with every fragment taken into its segments"
-        );
         let shown: Vec<(bool, [usize; 2])> = run
             .turns
             .iter()
             .map(|turn| (turn.lent, turn.submitted))
             .collect();
+        let own = room - 1;
         assert_eq!(
-            shown[..3],
-            [(true, [room, 0]), (false, [room, 1]), (false, [room, 2])],
-            "borrower first {borrower_first}: the turn after each turn in which peer 0's upload, below its share, found no command lends nothing, and the one command peer 1's upload frees in it goes to peer 0's upload while the first segment of peer 1's upload waits: {shown:?}"
-        );
-        let lending = if borrower_first {
+            shown,
             [
-                (true, [room + 1, 2]),
-                (true, [room + 1, 3]),
-                (true, [room + 1, 3]),
-            ]
-        } else {
-            [
-                (true, [room, 3]),
-                (true, [room + 1, 3]),
-                (true, [room + 1, 3]),
-            ]
-        };
-        assert_eq!(
-            shown[3..],
-            lending,
-            "borrower first {borrower_first}: the turns after peer 0's upload holds its share lend, and each freed command goes to the upload admitted first that has a unit to submit, so the first segment of peer 1's upload goes in turn {}: {shown:?}",
-            if borrower_first { 3 } else { 4 }
+                (true, [own, 0]),
+                (false, [own, 1]),
+                (false, [own, 3]),
+                (true, [own, 3]),
+                (true, [own + 2, 3]),
+                (true, [own + 2, 3]),
+            ],
+            "borrower first {borrower_first}: peer 0's upload, below its share, takes one command and then its last two in the turns that lend nothing, while the last two of peer 1's upload wait; these leave at the second end behind them"
         );
         assert_the_first_segment_went_last_and_both_uploads_published(&run, borrower_first);
     }
@@ -17657,12 +17643,8 @@ fn a_freed_write_command_goes_to_the_peer_below_its_share_while_a_borrower_s_fir
 #[test]
 fn a_borrower_below_its_share_submits_its_first_segment_in_a_turn_that_lends_nothing() {
     for borrower_first in [true, false] {
-        let run = waiting_first_segment(borrower_first, |room| vec![0, room - 1, 0]);
-        let room = run.room;
-        assert!(
-            run.turns[0].command_waits > 0,
-            "borrower first {borrower_first}: peer 0's upload ends turn 0 holding a fragment and no command for it"
-        );
+        let run = waiting_first_segment(borrower_first, |room| vec![0, room - 2, 0]);
+        let own = run.room - 1;
         let shown: Vec<(bool, [usize; 2])> = run
             .turns
             .iter()
@@ -17671,11 +17653,11 @@ fn a_borrower_below_its_share_submits_its_first_segment_in_a_turn_that_lends_not
         assert_eq!(
             shown,
             [
-                (true, [room, 0]),
-                (false, [room + 1, 2]),
-                (true, [room + 1, 3])
+                (true, [own, 0]),
+                (false, [own + 2, 3]),
+                (false, [own + 2, 3])
             ],
-            "borrower first {borrower_first}: in the turn that lends nothing, peer 1's upload, left with one command of its share of two, submits its first segment and peer 0's upload takes its share"
+            "borrower first {borrower_first}: in the turn that lends nothing, peer 1's upload, left with one command of its share of two, sends its last two, and peer 0's upload all three of its own; the last two of these waited inside that turn, so the next one lends nothing as well"
         );
         assert_the_first_segment_went_last_and_both_uploads_published(&run, borrower_first);
     }

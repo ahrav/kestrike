@@ -2568,11 +2568,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     #[cfg(test)]
-    pub(crate) fn turns_pay_a_pair(&mut self, pays: bool) {
-        self.volume.turns_pay_a_pair(pays);
-    }
-
-    #[cfg(test)]
     pub(crate) fn volume_write_room(&self) -> usize {
         self.volume.write_room() as usize
     }
