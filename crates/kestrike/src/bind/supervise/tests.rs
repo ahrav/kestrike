@@ -40,7 +40,7 @@ use super::super::descriptor;
 use super::super::fixture::{make_fifo, temp_base};
 use super::super::held_directory::PINNED;
 use super::super::mappings::STAGING_SUFFIX;
-use super::super::tool_tests::refuse;
+use super::super::tool_tests::{forbid, refuse};
 use super::super::walk::leader_start_tick;
 use super::child::{Child, HELD, Launch, file_sha256, launch};
 use super::reader::Exposed;
@@ -3466,10 +3466,14 @@ fn a_candidate_that_is_no_regular_file_gives_no_digest_and_is_opened_for_no_data
 /// line, which names a process that runs with its tick and its command line. Where the record is one
 /// that its group can write, the kill refuses the record by the state directory's rule, with the
 /// record's path, owner and mode, in a line that names the supervisor's record, and an earlier kill's
-/// note stands as it stood: a kill that read such
+/// note, one of the kill's own form, reads through [`killed`](super::killed) behind the refusal as it
+/// read ahead of it: a kill that read such
 /// a record would send its signal. Where the record passes that rule and a directory stands at the kill
 /// file's name, the kill is refused at its removal of the earlier kill file and the directory stands: a
 /// kill that sent its signal ahead of that removal would end the child. The child runs behind both.
+/// Each of the two refused calls runs on a thread on which the kernel ends the process at a `kill` or a
+/// `pidfd_send_signal`, so a kill that came as far as its signal fails the case at that call; the kills
+/// that send run outside it.
 /// Each record the case writes stands at a stated mode, 0600 but for the one its group can write,
 /// whatever the caller's umask leaves a new file: under a umask that leaves the group its write, a
 /// record at the umask's mode would be refused by the rule in every row.
@@ -3586,19 +3590,40 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 let ready = [(Some(process.as_raw_fd()), libc::POLLIN)];
                 let [gone] = descriptor::poll(ready, Duration::ZERO).unwrap();
                 assert!(!gone, "the refused kills left the first child running");
-                // Behind each of the two refusals below the child is read for a tenth of a second: a signal
-                // that was sent ends it inside that span.
+                // Each of the two refusals below is of the first child's own line, which names a process
+                // that runs. The refused call runs on a thread of its own on which the kernel ends this
+                // process at a `kill` or a `pidfd_send_signal`, so a kill that came as far as its signal
+                // fails the case at that call. Behind each the child is read for a tenth of a second as
+                // well: a signal sent by another call ends it inside that span.
+                let refused_with_no_signal = |cause: &str| {
+                    std::thread::scope(|scope| {
+                        let refusing = scope.spawn(|| {
+                            forbid(libc::SYS_kill);
+                            forbid(libc::SYS_pidfd_send_signal);
+                            super::kill(&other).expect_err(cause)
+                        });
+                        refusing.join().expect("the refused kill's thread")
+                    })
+                };
                 let still_runs = |refusal: &str| {
                     let ready = [(Some(process.as_raw_fd()), libc::POLLIN)];
                     let [gone] = descriptor::poll(ready, Duration::from_millis(100)).unwrap();
                     assert!(!gone, "{refusal}: the first child has ended");
                 };
                 // The first child's own line in a record that its group can write is refused unread, and an
-                // earlier kill's note stands as it stood.
-                let earlier = "an earlier kill's note\n";
+                // earlier kill's note, one of the kill's own form, reads as it read ahead of the refusal.
+                let earlier = super::Killed {
+                    volume: VolumeId::new("vol-0a").unwrap(),
+                    incarnation: Incarnation::new(7).unwrap(),
+                    pid: 41,
+                    start_us: 9,
+                    before_us: 20,
+                    after_us: 21,
+                };
                 wrote(format!("{line}\n"), 0o660);
-                fs::write(other.join(KILL_NAME), earlier).unwrap();
-                let refused = super::kill(&other).expect_err("a record that its group can write");
+                fs::write(other.join(KILL_NAME), format!("{earlier}\n")).unwrap();
+                assert_eq!(super::killed(&other).unwrap(), Some(earlier));
+                let refused = refused_with_no_signal("a record that its group can write");
                 let Unkilled::Record(exposed) = &refused else {
                     panic!("{refused}");
                 };
@@ -3621,7 +3646,11 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                         record.display()
                     )
                 );
-                assert_eq!(fs::read_to_string(other.join(KILL_NAME)).unwrap(), earlier);
+                assert_eq!(
+                    super::killed(&other).unwrap(),
+                    Some(earlier),
+                    "behind the refusal"
+                );
                 still_runs("a record that its group can write");
                 fs::remove_file(other.join(RECORD_NAME)).unwrap();
                 fs::remove_file(other.join(KILL_NAME)).unwrap();
@@ -3629,7 +3658,7 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 // name: the kill is refused at its removal of the earlier kill file, ahead of its signal.
                 wrote(format!("{line}\n"), 0o600);
                 DirBuilder::new().create(other.join(KILL_NAME)).unwrap();
-                let refused = super::kill(&other).expect_err("a kill file that does not unlink");
+                let refused = refused_with_no_signal("a kill file that does not unlink");
                 assert!(matches!(refused, Unkilled::Earlier(_)), "{refused}");
                 assert!(other.join(KILL_NAME).is_dir(), "the entry stands");
                 still_runs("a kill file that does not unlink");
