@@ -4396,7 +4396,8 @@ mutant of the table to its last state, and for those it remains open;
 the takeover record lists it among the activation blockers. The
 [replay through the restarts of a chain](#replay-through-the-restarts-of-a-chain)
 takes the table's two suffix runs, `tombLost` and `wrapRefused`, to their last
-state. In a hand-written history a tenure
+state; the refused append that ends `wrapRefused` reaches no call of the code
+there. In a hand-written history a tenure
 writes its payloads and its checkpoint through the volume, the takeover
 sequence runs over the store double, the reconciler's steps designate a fresh
 host, the successor attaches the same simulated media warm, and a client reads
@@ -4580,17 +4581,23 @@ write land and fails the ownership monitor's O1. Neither test establishes END
 for a command queued before the fence, and neither witnesses
 `run-deposedWrites`.
 
-The suffix model's `run-removeLostInsertRetained`, `run-sameLevelDamage` and
-`run-crossLevelDamage` have their outcomes unreached, and no conformance to the
-model is claimed for them. The model's `Retained` loses to a damaged certified
+No takeover history reaches the outcomes of the suffix model's
+`run-removeLostInsertRetained`, `run-sameLevelDamage` and
+`run-crossLevelDamage`. The
+[replay through the restarts of a chain](#replay-through-the-restarts-of-a-chain)
+takes each to its last state, a load refused for the damage: the model installs
+nothing there, the Rust warm load refuses, and the replay compares that refusal.
+It does not compare the set that the model's load computed, and no conformance
+to the model is claimed for that set. The model's `Retained` reads it, and loses
+to a damaged certified
 block only the entries that depend on it, which is more than the ruled bound
 keeps: by the entry of 2026-12-16 of `docs/DECISIONS.md` that opens "A recovery
 that meets damage keeps the behavior that the code had on 2026-12-15", a
 damaged journal history refuses the load. The Rust warm load refuses the whole
 slot on any damaged suffix history. Its replay reads past the damaged block,
-and the load then installs nothing of what the replay found. The first two runs
-recover the entry that the damaged REMOVE removed, and the third the successor's
-entry on the reused unit; the refused load installs neither. The test
+and the load then installs nothing of what the replay found. In the first two
+runs that set holds the entry that the damaged REMOVE removed, and in the third
+the successor's entry on the reused unit; the refused load installs neither. The test
 `a_damaged_certified_suffix_block_refuses_the_whole_load_and_excuses_every_member_of_the_cut`
 builds none of the three schedules. It damages one lone removal block, or the
 replacement block: the successor
@@ -4639,7 +4646,7 @@ the mutant has none:
 | `frontierBehindHole` | Needs a hole inside a landed suffix, which no takeover history builds. |
 | `midRegion`, `logFull`, `chainABC`, `ringReuse`, `exhaustedSuccessor`, `staleUnit` | Each needs a checkpoint publish, an extension or a successor's own suffix appends, which belong to the owner's capture and suffix writer. |
 | `mutant-release-before-durable` | Varies a rule of that writer. The test `a_payload_unit_reused_before_its_removal_record_landed_leaves_a_retained_entry_unserved` writes the state it reaches as an injected end state. |
-| `removeLostInsertRetained`, `sameLevelDamage`, `crossLevelDamage` | Outcomes unreached, as stated above. |
+| `removeLostInsertRetained`, `sameLevelDamage`, `crossLevelDamage` | No takeover history reaches their outcomes, as stated above. |
 
 The other mutants have no witness: each varies the provider premise `END`, the
 model's own property, ghost or recipe guard, or a model rule (the barrier, the
@@ -6004,7 +6011,8 @@ capacity leaves. A split record's block is filled with removals of an entry that
 no trace holds, so that the record spans two blocks. A refused append reaches no
 call, so neither replay compares one behind a recovery: the replay against the
 suffix log compares the two that `logFull` and `uncertifiedCap` hold, and the one
-at the end of `wrapRefused` stands behind its stop.
+at the end of `wrapRefused` and the one at step 16 of `exhaustedSuccessor` stand
+behind its stop.
 
 A replay with the plant `OpenTail`, which reads a followed suffix whole, fails
 `removedAgain` at state 14 and `splitAtClosedEnd` at state 10 on the installed
