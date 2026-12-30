@@ -2537,6 +2537,7 @@ thread_local! {
     static WHOLE_SLOT: Cell<Option<(u32, SlotRun)>> = const { Cell::new(None) };
     static BEGUN: RefCell<Vec<(u64, u64)>> = const { RefCell::new(Vec::new()) };
     static STORE_US: Cell<Option<u64>> = const { Cell::new(None) };
+    static PLANE: RefCell<Option<Plane>> = const { RefCell::new(None) };
     static LISTING_US: Cell<Option<u64>> = const { Cell::new(None) };
     static LISTED: Cell<u32> = const { Cell::new(0) };
     /// The PUT report of the owner of the thread's last tenure, as its last turn left it.
@@ -2740,6 +2741,7 @@ fn tenure_by_margin(
 #[derive(Clone, Copy)]
 struct Stepping {
     view_us: u64,
+    listing_us: u64,
     period_only: bool,
     margin_only: bool,
     store_us: u64,
@@ -2758,6 +2760,7 @@ struct Stepping {
 
 const LAB: Stepping = Stepping {
     view_us: 50_000,
+    listing_us: 1_000_000,
     period_only: false,
     margin_only: false,
     store_us: 0,
@@ -3319,7 +3322,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             let periods = Periods::new(
                 &configured().bounds,
                 stepping.view_us,
-                1_000_000,
+                stepping.listing_us,
                 (5_000, 6_000),
             );
             let Serving {
@@ -3331,7 +3334,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                 next_start,
                 ..
             } = plan.serving(
-                Plane(Box::new(fresh_tests::plane())),
+                (PLANE.take()).unwrap_or_else(|| Plane(Box::new(fresh_tests::plane()))),
                 periods.expect("periods the lab's bounds admit"),
                 hosted(plan, &time),
             );
@@ -11174,6 +11177,9 @@ mod pace;
 
 #[path = "plan_limit_tests.rs"]
 mod limit;
+
+#[path = "plan_refill_tests.rs"]
+mod refill;
 
 #[test]
 fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass() {
