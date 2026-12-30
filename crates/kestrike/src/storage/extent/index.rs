@@ -157,7 +157,9 @@ pub(crate) struct IndexHeads {
     longest: u64,
     spare: u32,
     /// On a multipart volume, `next` is the part index following the last placement, modulo the part count. [`ExtentAllocator::index_part_fit`] breaks ties in records-out counts by scanning in ascending index order from `next`, wrapping to zero.
-    pub(super) next: u16,
+    pub(super) next: u8,
+    /// Bit `b` is the half of the device-address period that held the first unit of part `b`'s last placement, set for the upper half. A part with no placement since the root was set reads as the lower half.
+    pub(super) fronts: u8,
     /// When run ranking uses both counts, the half count breaks ties in the part count.
     pub(super) halves: [u8; 2],
 }
@@ -176,6 +178,7 @@ impl Default for IndexHeads {
             longest: 0,
             spare: NONE,
             next: 0,
+            fronts: 0,
             halves: [0; 2],
         }
     }
@@ -393,7 +396,7 @@ impl ExtentAllocator<'_> {
 
     /// The lookup gives part priority over run length and starts each part's search at `tree`.
     ///
-    /// The lookup prefers fewer records out and breaks ties by forward cyclic distance from `next`. Within a part, it returns the lowest run start in the first exact tree at or above `tree` that has a run starting in that part.
+    /// The lookup prefers fewer records out, then a part whose last placement lies in the half with fewer records out, and breaks ties by forward cyclic distance from `next`. Within a part, it returns the lowest run start in the first exact tree at or above `tree` that has a run starting in that part.
     ///
     /// The lookup budgets `3 * index_height(capacity)` work units beyond the entry value of `self.work`. It returns `None` before a descent if fewer than `3 * height + 1` units remain.
     #[inline(never)]
@@ -432,14 +435,17 @@ impl ExtentAllocator<'_> {
         None
     }
 
-    /// The first `root.parts` entries order parts by increasing records-out count (high byte), breaking ties by forward cyclic distance from `from` (bits 4 to 7). The low four bits identify the part.
+    /// The first `root.parts` entries order parts by increasing records-out count (high byte), then by whether the half of the part's last placement has more records out than the other half (bit 7), breaking ties by forward cyclic distance from `from` (bits 4 to 6). The low four bits identify the part. The half comes from `fronts`, so the order reads the root alone.
     fn parts_in_turn(&self, from: usize) -> [u16; PARTS as usize] {
         let parts = self.root.parts as usize;
         let out = self.root.cursor.to_le_bytes();
+        let IndexHeads { fronts, halves, .. } = self.root.index;
         let mut order = [u16::MAX; PARTS as usize];
         for (place, entry) in order.iter_mut().enumerate().take(parts) {
             let part = (from + place) % parts;
-            *entry = u16::from(out[part]) << 8 | (place as u16) << 4 | part as u16;
+            let half = usize::from(fronts >> part & 1);
+            let fuller = u16::from(halves[half] > halves[1 - half]);
+            *entry = u16::from(out[part]) << 8 | fuller << 7 | (place as u16) << 4 | part as u16;
         }
         order[..parts].sort_unstable();
         order

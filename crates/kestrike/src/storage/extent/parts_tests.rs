@@ -802,6 +802,53 @@ fn a_record_that_fits_a_short_run_takes_the_run_of_its_length_in_the_part_with_t
     assert_eq!(fresh(&[50, 3 * STRIDE, 5 * STRIDE]), Some(runs[0]));
 }
 
+/// A full volume whose free runs are all short, four of 59 units in each part. The runs of part 0 lie 1.25 GiB behind
+/// its first unit, in the upper half of the period, and those of part 4 behind its own, in the lower, so parts 0, 5, 6
+/// and 7 take their records in the upper half and parts 1 to 4 in the lower. Eight records go round the parts and end.
+///
+/// With one record out in part 5 the upper half is the fuller, so the next record passes part 0, whose turn it is, and
+/// goes to part 1. With the one out in part 2 the lower half is the fuller, and the turn, at part 2, passes parts 3 and
+/// 4 for part 5. The count of the part comes first: with one record out in each of parts 1 to 4 and two in each of
+/// parts 5 to 7 the next goes to part 0, the one part with none, into the fuller half.
+///
+/// The record that passes a part takes as many visits as the one ahead of it, which passed none.
+///
+/// A lookup that asks no half gives parts 0 and 3 for the first two, and one that takes a part's half from its first
+/// unit gives parts 0 and 4.
+#[test]
+fn on_a_full_volume_of_short_runs_a_record_goes_to_the_half_with_the_fewer_records_out() {
+    let begins = begins(UNITS, 8);
+    let first = |part: usize| match part {
+        0 | 4 => begins[part] + 5 * GIB / 4,
+        _ => begins[part] + 100,
+    };
+    let free: Vec<(u64, u64)> = (0..8)
+        .flat_map(|part| (0..4).map(move |run| (first(part) + 100 * run, 59)))
+        .collect();
+    let mut tables = Tables::new(UNITS, 4096);
+    tables.parted(8);
+    let mut allocator = tables.restored(&held_around(UNITS, &free));
+    for part in 0..8 {
+        assert_eq!(reserve(&mut allocator, 59), Some(first(part)), "premise");
+    }
+
+    let by_turn = allocator.visits();
+    allocator.record_out(first(5));
+    assert_eq!(reserve(&mut allocator, 59), Some(first(1) + 100));
+    assert_eq!(allocator.visits(), by_turn);
+
+    allocator.record_in(first(5));
+    allocator.record_out(first(2));
+    assert_eq!(reserve(&mut allocator, 59), Some(first(5) + 100));
+
+    for part in [1, 3, 4, 5, 5, 6, 6, 7, 7] {
+        allocator.record_out(first(part));
+    }
+    assert_eq!(allocator.records_out(), [0, 1, 1, 1, 1, 2, 2, 2]);
+    assert_eq!(reserve(&mut allocator, 59), Some(first(0) + 100));
+    allocator.check(METADATA_UNITS);
+}
+
 /// Part 2 holds a free run of 1,000 units with three records out, and part 4 one of 300 units with none. A
 /// request of 400 units takes part 2's run, the one run of the leaf that holds it, and a request longer than
 /// both is refused as before. A request of 59 units then takes part 4's run, the shorter one, since its part

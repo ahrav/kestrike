@@ -879,8 +879,10 @@ impl<'t> ExtentAllocator<'t> {
         };
         self.root.ledger = ledger;
         if self.root.parts > 1 {
-            let next = (self.part_of_unit()(start) as u32 + 1) % self.root.parts;
-            self.root.index.next = next as u16;
+            let (part, half) = (self.part_of_unit()(start), self.half_of_unit()(start));
+            let heads = &mut self.root.index;
+            heads.next = ((part as u32 + 1) % self.root.parts) as u8;
+            heads.fronts = heads.fronts & !(1 << part) | (half as u8) << part;
         }
         if self.grouped {
             self.root.group = match fit {
