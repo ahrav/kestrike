@@ -121,6 +121,8 @@ const BEHIND: &[(&str, &str)] = &[
     ("join", "saturation.qnt"),
     ("settle", "settle.qnt"),
     ("window", "window.qnt"),
+    ("suffix", "suffix.qnt"),
+    ("join", "suffix.qnt"),
     ("prefix", "prefix.qnt"),
     ("join", "prefix.qnt"),
     ("join", "joins.qnt"),

@@ -171,7 +171,7 @@ fn the_replay_declares_a_trace_for_each_run_of_the_unchanged_model() {
     let declared = DISPATCH.replay_traces(&replay()).unwrap().unwrap();
     let place = (declared.directory(), declared.key());
     assert_eq!(place, (FIXTURES, "prefix"));
-    let (mut left, mut drained) = (Vec::new(), Vec::new());
+    let mut left = Vec::new();
     let mut traces = declared.traces().iter();
     for case in cases(None).unwrap() {
         let f = case.fields();
@@ -180,11 +180,6 @@ fn the_replay_declares_a_trace_for_each_run_of_the_unchanged_model() {
         };
         if !f.mutations.is_empty() {
             left.push(name.to_owned());
-            continue;
-        }
-        // The replay builds its set without `drained`, so a run that opens with `drain` has no trace.
-        if f.recipe.first().is_some_and(|step| step == "drain") {
-            drained.push(name.to_owned());
             continue;
         }
         let trace = traces.next().unwrap();
@@ -200,10 +195,6 @@ fn the_replay_declares_a_trace_for_each_run_of_the_unchanged_model() {
     }
     assert!(traces.next().is_none(), "each trace is a run's");
     assert_eq!(left, ["cxA2field", "confirmField"]);
-    assert_eq!(
-        drained,
-        ["reusedBehindSuccess", "strayedKeepsTheQuarantine"]
-    );
 }
 
 #[test]
@@ -254,10 +245,10 @@ fn a_replay_of_the_committed_traces_refuses_a_setting_a_declared_outcome_and_a_n
  {
     let clean = replay().fields().clone();
     let zero = Value::Integer(Integer::from(0u64));
-    let log = "core replay: traces=8 actions=56 agreement=all\ntest result: ok. 1 passed;\n";
+    let log = "core replay: traces=10 actions=78 agreement=all\ntest result: ok. 1 passed;\n";
     let judged = |case: &Case| judge(&DISPATCH, case, log, &zero, &SessionModel::no_session());
     let facts = judged(&replay()).unwrap();
-    assert_eq!(facts.get("traces"), Some(&Value::Integer(8u64.into())));
+    assert_eq!(facts.get("traces"), Some(&Value::Integer(10u64.into())));
     let refused = |fields: CaseFields| {
         let case = Case::try_from(fields).unwrap();
         let refusal = DISPATCH.inputs(&case, &source()).unwrap_err();

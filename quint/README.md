@@ -3229,7 +3229,8 @@ every earlier attempt.
 A capture places into a quarantined slot while `reuses` stands. `drain` sets
 the flag ahead of the tenure's first write: the host builds every tenure's
 set to take a quarantined slot again (`PossiblyNamed::drained`), and a set
-built without it, as the replay's is, publishes at most `SLOTS` captures. A
+built without it, as eight of the replay's traces build theirs, publishes at
+most `SLOTS` captures. A
 unit command of a capture that ends in another way than a posted success
 clears the flag (`placed` with `strays`, which `capture` draws while the flag
 stands), and the attempt of that command joins `loose`. A stale unit attempt
@@ -3253,7 +3254,10 @@ no success between a capture's placement and its Publish's submission. The
 model has no state between those two events, so it checks no schedule that
 interleaves a success or a second placement there. The Rust reservation, which
 holds a capture's slot from placement to its Publish, is checked by the tests
-of `storage::checkpoint`.
+of `storage::checkpoint`. The code's pass does interleave: a suffix step's
+success lands between two unit writes of one pass. The saturation model holds
+the slot half of that (`StepKeepsReservation`, `WriteMissesNamed`,
+`SecondUseIsSettled`), and no model joins it to what the slot holds.
 
 | Property | Guarantee |
 |---|---|
@@ -3325,10 +3329,11 @@ checked by the Rust tests of `storage::checkpoint`, outside the model.
 
 ### Replay against the checkpoint
 
-`crates/kestrike/src/storage/prefix_replay_fixtures` holds eight directed
-traces, 56 steps and 64 states in all: `slotsExhausted` (3 steps),
+`crates/kestrike/src/storage/prefix_replay_fixtures` holds ten directed
+traces, 78 steps and 88 states in all: `slotsExhausted` (3 steps),
 `entriesAboveCap` (2), `cxA2` (7), `cxA2f` (8), `confirmExact` (10), `ceWarm`
-(4), `ceE4` (11) and `unknownLands` (11). `cxA2field` and `confirmField` run the recipes of `cxA2f`
+(4), `ceE4` (11), `unknownLands` (11), `reusedBehindSuccess` (11) and
+`strayedKeepsTheQuarantine` (11). `cxA2field` and `confirmField` run the recipes of `cxA2f`
 and `confirmExact` under the field-scoped condition, so neither is a trace of
 the unchanged model. Each trace carries its recipe, its step count and the
 model's SHA-256. `prefix_fixtures` writes them.
@@ -3363,7 +3368,7 @@ their count; and `ev`, which tells a staged capture from each refusal. At
 `recover` the slot reader's load must be warm with no damage, withhold nothing,
 read as installable by the reader's own report, and hold the rows the named
 capture staged. The replay installs no load. The set's slots and its
-quarantine are compared at the 44 states outside a `publish` or `confirm`
+quarantine are compared at the 56 states outside a `publish` or `confirm`
 call. A mismatch names the state and the variable.
 
 The successes, the count of stages and each stage's capture number are the
@@ -3379,10 +3384,16 @@ setup's, and the model's cap of two entries is the layout's cap of 82 rows.
 The write of a call not yet made is compared as the slot, the capture and the
 version the driver is about to hand it. The stored record's chain is empty at
 every state, so the reader replays no suffix block. The model's `nextId`,
-`prior`, `priorSubmits`, `turn`, `pending`, `reuses` and `loose` are compared
-nowhere. The replay's set is built without `drained`, and no trace takes
-`drain`, so `reuses` is down in every recorded state: the eight traces state
-a tenure that uses each slot once, and `loose` holds each unit they write.
+`prior`, `priorSubmits`, `turn`, `pending` and `loose` are compared nowhere.
+`reuses` is compared with `PossiblyNamed::reuses` at every state. Eight traces
+take no `drain`: the replay builds their set without `drained`, `reuses` is
+down in each of their states, they state a tenure that uses each slot once,
+and `loose` holds each unit they write. `reusedBehindSuccess` and
+`strayedKeepsTheQuarantine` open with `drain`, at which the driver builds the
+set again by `drained`. In the first the constructor places the third stage
+into slot 1, which the second capture's success quarantined. In the second
+the driver calls `PossiblyNamed::stray` behind the first stage, as the owner
+does behind a unit command's bad end, and the third stage goes into slot 2.
 
 The difference that is ruled reads: "The model's `pending` holds the own
 writes whose reply the host awaits and drops a write at `unresolved`;
@@ -3395,7 +3406,7 @@ invariant of the model reads `pending`." That
 comparison is made at each state outside a `publish` or `confirm` call: a call
 borrows the set until it returns, and the driver makes it whole at the
 `apply`, so the set has not taken the write at the submission and has settled
-at the `apply`. At 20 of the 64 states the submission or its `apply` is inside
+at the `apply`. At 32 of the 88 states the submission or its `apply` is inside
 such a call. At state 2 of `cxA2`
 the model counts no pending write and the set one, and at state 10 of
 `confirmExact` the model two and the set one, which one case holds. For the
@@ -3410,11 +3421,11 @@ the set. The next Publish reuses the initial slot and quarantines the slot the
 late write named. The replay ends at the slot reader's report. It assumes the
 store double's exact-version semantics and intact unit writes.
 
-No trace takes `stale` or `drain`, submits a write at a version the record has
-passed, has a success that leaves the set unshrunk, recovers cold or meets a
-damaged slot.
+No trace takes `stale`, submits a write at a version the record has passed,
+has a success that leaves the set unshrunk, recovers cold or meets a damaged
+slot.
 A set that settles on a success while a later own write is unresolved therefore
-passes all eight; the unit test
+passes all ten; the unit test
 `a_success_settles_the_set_only_after_every_earlier_write` holds that rule.
 
 A driver that makes no Confirm fails `cxA2` at state 5 on `ver` and
@@ -3438,7 +3449,7 @@ entry included, is refused ahead of the replay.
 The `prefix-replay` case makes the traces again with
 `prefix_fixtures`, requires each to equal its committed fixture byte for byte
 and replays them, so a changed model fails it. The replay is a simulation
-result. It shows agreement on these eight schedules.
+result. It shows agreement on these ten schedules.
 
 ## Coverage model
 
@@ -4016,6 +4027,32 @@ unbounded, or an independent copy that no earlier attempt can reach.
   write that never completes blocks every barrier; its terminal outcome is
   the next takeover, whose fence ends the attempt and whose recovery keeps
   the entry eligible unless the tombstone landed.
+
+The model speaks of a tenure that uses each journal block and each checkpoint
+slot once between two starts, or again behind a barrier. The code runs no
+barrier inside a tenure: it takes a journal unit and a slot a second time
+behind the posted success of each of its metadata writes
+(COMPLETED-LANDS-NO-LATER). `Preserved`, `Retained` and `NoResurrection` say
+nothing of that second use, since an attempt of this model can land behind
+its completion. [The suffix model](#the-ring-of-a-tenure-of-single-reach),
+[the saturation model](#second-uses-inside-a-tenure) and
+[the displaced writer model](#displaced-writer-model) carry it.
+
+The model's load excludes an entry by each tombstone that stands on the
+journal at or above the cut (`tombVisible`), whatever block is missing ahead
+of it. The code's load cuts the tombstones behind a tail hole
+(`storage/recovery/delta_replay.rs`), as the suffix model does (`counted`,
+`cutBehind`): where a command of two blocks tears and its second block alone
+landed with the removal of a checkpoint's row, this model leaves the entry out
+and the code installs it. So `NoResurrection` here says more than the code
+does of an eviction's tombstone behind a hole. The rule is not taken into
+this model, whose tombstones complete each by itself: a completed tombstone
+can stand behind one that never landed, which no journal of the code holds,
+and the rule over that history names a loss that no fault made. An
+acknowledged INVALIDATE does not rest on a tombstone: its coverage page
+excludes the entry in the model's load and in the code's (`excludedAt` reads
+`acked` ahead of any tombstone), and `InvalidationNotReinstated` and
+`ExclusionCovered` of the `coveragePreserve` projection hold it.
 
 ### Properties
 
@@ -4799,7 +4836,9 @@ record may be split across two blocks. One journal command is outstanding at
 a time, starts at the durable end and carries at most `RUN = 2` blocks, so a
 block lands only below the durable end plus `RUN`, and a host loss leaves any
 subset of one command's blocks on the medium. Each block names its command by
-the command's first LSN. A
+the command's first LSN. One terminal ends a command: `complete` that of a
+command of one block, and `completeRun` that of a command of several, which
+the ring's scheduler offers. A
 block below the certified end may be damaged. So may a landed block above
 it. Host loss keeps the open block
 and every unlanded attempt from the successor; the successor's fence ends the
@@ -4910,14 +4949,16 @@ behind it. Nothing on the medium tells it from a torn command, so the load
 takes the hole for the tail, installs, and drops the acknowledged records from
 that block on (`run-lostBlockInsideItsCommand`, which stands behind the ring's
 cases in the family's order). The certified end bounds the loss: a hole below
-it is damage whatever stands behind it.
+it is damage whatever stands behind it. The blocks of a command that one
+terminal ended are lost the same way, durable as they were:
+`run-completedRunLosesItsFirstBlock` of the ring's section holds that state.
 
 | Property | Guarantee |
 |---|---|
 | `OneOwner` | No two recovered entries own one payload unit or one key (P6). |
 | `ReplayReflectsCut` | A recovery loads only acknowledged entries, and every checkpoint entry it does not load is excluded by a whole tombstone or superseded by a later level (P5). |
 | `NoResurrection` | No recovered entry has a whole tombstone on the medium (FRONTIER), apart from one that a closed end hides from every load and one that stands behind the first hole of the record's last suffix where the load took that hole for the tail and cut it. Neither this property nor `ClosedEndExact` speaks of an INVALIDATE that was answered: its answer rests on its coverage page, which this model does not hold. |
-| `ClosedEndExact` | A load puts into its inserted and its excluded set, from each suffix that a later one follows, exactly the ids that the load which established the suffix's end put there, and it finds no hole below that end. Where a fault damaged a block below a certified end, the load is refused. A refused load installs nothing and hands on no end (CLOSED-TAIL). The property speaks of the earlier suffix's records on a load that installs, and of no entry that the load leaves out for another cause. |
+| `ClosedEndExact` | A load puts into its inserted and its excluded set, from each suffix that a later one follows, exactly the ids that the load which established the suffix's end put there, and it finds no hole below that end. Where a block below a certified end stands damaged by a fault, the load is refused; a damaged copy that a late landing of the same block replaced is no damaged block. A refused load installs nothing and hands on no end (CLOSED-TAIL). The property speaks of the earlier suffix's records on a load that installs, and of no entry that the load leaves out for another cause. |
 | `RecoveredIntact` | A recovered entry's unit holds its own payload, unless the first or last block of its newest open tombstone was damaged, or a fault damaged a block ahead of that tombstone which the load took for the tail. The second exception is the loss that stays unreported: the tombstone may have been durable and its unit released. An INVALIDATE that was answered keeps the entry from its readers there as well, by the store's coverage page, which this model does not hold. The ghost `tombAt` keeps the first and last block LSNs of that tombstone, and forgets one that a closed end hides, unless a fault had damaged it; damage to another record's block grants no exception. The ghost `damagedLsns` keeps the LSN of every block a fault damaged, so the exception survives a later landing that replaces the damaged block. The exception records damage and not its effect: it holds from the first damage to one of those two blocks, a split tombstone that never became whole included. No invariant checks the hold in `evict` and `replace` apart from `RecoveredIntact`. |
 | `Retained` | Every entry live at the last durable block recovers unless a whole tombstone excludes it, a later level superseded it after its removal, a block of its suffix before its insert is not intact on the medium, or a block of its own insert is not intact (R2, R3). A tombstone that a closed end hides excuses no entry. |
 | `DroppedNeverReturns` | A recovery behind a fallback, the cold open first, loads no entry acknowledged before that fallback, so the cold open loads none at all (G3). `fallback-keeps-chain`, whose drop clears the checkpoint's entries and keeps its name, the cut and the chain, breaks it at the next open, which replays X's INSERT. `fallback-keeps-base`, whose drop keeps the checkpoint with its name and clears the chain, breaks `NoResurrection` at the next open, which loads X under its whole REMOVE: a removed key hits. |
@@ -4939,7 +4980,7 @@ it is damage whatever stands behind it.
 | `TransferNamesOwnCheckpoint` | At every planned transfer the record names a checkpoint cut at the tenure's start or above, so the recovery replays the tenure's own suffix alone, and no pass is under way whose publish would name another cut. `transfer-before-publish`, a second tenure that hands over its predecessor's checkpoint with none of its own, and `standing-leaves-pass`, whose pass is still under way over an earlier checkpoint, break it at the transfer. |
 | `TransferKeepsRecord` | In the phases `sealed` and `transferred` the record's cut, checkpoint and chain, and whether it names a checkpoint, are as the stop of all mutations left them, which the ghost `sealedRecord` holds: the certify behind the stop and the transfer's write change none of the four, and the recovery reads them all. The tenure's own suffix, whose certified end can rise in that interval, is no part of it. The property holds of the schedules of `drainStep`: `landAsked`, which that scheduler leaves out, writes the record in `sealed` where a Publish stands asked and not landed at the stop. `transfer-moves-cut-at-transfer`, `transfer-drops-checkpoint-at-transfer`, `transfer-lowers-standing-cut` and `transfer-drops-chain` break it at the transfer. `certify-moves-sealed-cut` breaks it at the certify behind the stop. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 247 cases, twelve of them
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 252 cases, twelve of them
 over the second module, `suffixClosed`, and seventeen over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
@@ -5215,10 +5256,40 @@ of the closed end, that a later block on the unit ends a pending attempt, so
 `displaced` meets a unit that holds the landing block already only at a
 `complete` and at the two late landings.
 
+One terminal ends a command of several blocks. `completeRun(n)`, for `n` from
+2 to `RUN`, takes the first `n` pending blocks from the durable end, lands
+them and moves the durable end over all of them in one step, as `written` of
+`storage/recovery/suffix.rs` does for the blocks that `take_within` sent. Each
+block takes the command's first LSN as its name, by the `sent` that `land`
+uses. The command ends ahead of the region's first unit, where `take_within`
+ends it (`turns`), so no block behind its first lies there. The completion
+ends each hidden attempt of the command (COMPLETED-LANDS-NO-LATER), and the
+room follows the durable end as at a `complete`: the room is taken over a
+posted success and never over a sent block. The step stands in `ringStep`
+alone. The free scheduler `step`, `drainStep` and every recorded recipe end
+one block a terminal, so their states and counts stand as they were.
+
+What a completed command says of a load: a hole inside it is the tail. The
+blocks behind the hole name the hole's own command, so nothing on the medium
+shows that the hole's block was durable, and the load leaves them out with no
+report, durable and acknowledged as they were. What is left out lies at or
+above the certified end: below it a hole is damage and the load is refused
+(`LostBlockReported`), and `UncertifiedBounded` bounds the blocks above it.
+`completed-safety` searches `safety` under `ringStep` for seven free turns
+behind a root of eighteen steps on the tenure's second lap: a turning tenure
+has published at cut 2 with a capacity of 6, certified through 4 and reserved
+through 6, so a command of blocks 4 and 5 takes the units of blocks 0 and 1:
+429,514 distinct states. Six of the seven turns take a split fill, its seal,
+the terminal of its two blocks, a fault, the loss of the host and the load.
+Its witness `witnessRunTurned` reaches a `completeRun` of a turning tenure on
+units that the tenure wrote. The search of `ring-safety` reaches such a
+terminal in a successor's tenure alone: behind its root the turning tenure's
+next two blocks are 3 and 4, which one command does not carry.
+
 `AttemptsApart` joins `safety`. `ring-safety` searches `safety` under
 `ringStep` for seven free turns behind a root of fourteen steps, at which a
 turning tenure has published at cut 1, completed blocks 0 to 2 and reserved
-through its capacity of 5: 167,350 distinct states. Its two witnesses, each
+through its capacity of 5: 167,407 distinct states. Its two witnesses, each
 behind that root, reach a `complete` of a turning tenure on a unit that the
 tenure wrote (`witnessTurned`) and a `settle` that raises the capacity past
 the tenure's first `J` blocks (`witnessSettledRaise`). No case searches the
@@ -5263,6 +5334,21 @@ behind the publish, and the next takeover does not load the entry.
 | `mutant-ended-ring-raises-at-a-publication` | Breaks `HistoryNotReused`: an ended ring gets room as a turning one does, block 4 takes the unit of block 0, and the stray attempt of block 0 lands over it. |
 | `mutant-room-over-a-pending-block` | Breaks `HistoryNotReused`: the publish at cut 1 gives the room over block 0 while its write is out, the write then ends with a made-up completion, block 4 takes that unit, and the stray attempt lands over it. |
 | `mutant-lap-block-is-damage` | Breaks `DamageFromFault`: a load that takes a block of the suffix's session on the hole's unit for a checked block of that suffix reports damage on `tornRunInTheSecondTurn`, where the unit holds the lap before and no fault damaged a block. |
+| `run-completedRunLosesItsFirstBlock` | A turning tenure on its second lap seals blocks 4 and 5, a fill each, and one terminal ends their command: both are durable under the name 4, on the units of blocks 0 and 1, and the certified end is 4. A fault damages block 4. The load takes the hole at 4 for the tail, reports no damage, leaves the durable fill of block 5 out and serves, and the certified end of the lost suffix stays 4. |
+| `run-healedBlockIsRead` | On the second lap the write of block 4 ends with a made-up completion, its retry's attempt lands unseen, a fault damages that copy, and the stray first attempt then lands a whole copy on the same unit. The load reads block 4, installs its fill, reports no damage and raises the certified end from 4 to 5. `ClosedEndExact` holds: the block below that end stands whole. |
+| `mutant-load-reads-a-damaged-block` | Breaks `ClosedEndExact`: the same history with no late landing, under a load that takes a damaged block for a valid one. It goes past block 4, which stands damaged, raises the certified end over it and is not refused. |
+| `mutant-terminal-counts-an-uncarried-block` | Breaks `DamageFromFault`: a terminal that counts two blocks where its command carried block 4 alone moves the durable end over block 5, which no command wrote. The certified end follows it, and the load after the host's loss finds a hole below that end where no fault damaged a block. A writer whose terminal counts the run's limit and not the blocks that it sent does this. |
+
+What the ring's cases do not say:
+
+- A command of several blocks that ends in another way than a posted success
+  strays its first block alone: `abandon` takes the lowest pending block, and
+  the other blocks of that command stay pending with no stray attempt of
+  their own. [The displaced writer model](#displaced-writer-model) ends each
+  block of a command by one end.
+- `RUN` is 2, so a command of three blocks or more, up to the 16 or 256 that
+  a writer sends, is no state.
+- No search behind a root of the ring runs eight free turns.
 
 ### Closed end of an earlier suffix
 
@@ -5513,7 +5599,13 @@ version, a failed terminal, a refused or unwound submission, commands joined int
 one, reader leases and objects of several extents are absent. One tenure fills and
 one recovery runs, and only reads run behind it. Replacements, split records,
 capture passes, certification and block damage stay with the suffix model's own
-cases. No trace ties the module to the code.
+cases. No trace ties the module to the code. The code sends segments of
+several live fills in one write command and ends every member by one terminal
+(`end_run` of `storage/volume/write.rs`). With one open fill and one fill a
+command, the module says of each fill by itself that its right stands until a
+terminal and that it publishes behind its own success. It does not say that
+one bad or short terminal ends every member, or that a member that was revoked
+and freed keeps its place until the shared terminal.
 
 ### Replay of the suffix manifest
 
@@ -5579,7 +5671,8 @@ crash timing, installation into a live owner or the sealed encoding.
 495 steps in all. Thirty-six traces of 429 steps use the replay below: the recipe of each
 run of the two tables ahead of the ring's section, four planned-exit
 runs among them. The other four use the manifest replay above. The
-ring's thirteen runs and `lostBlockInsideItsCommand` have no trace. The
+ring's thirteen runs, `lostBlockInsideItsCommand` and
+`completedRunLosesItsFirstBlock` have no trace. The
 mutants, which run on an altered model text, have no trace,
 `suffix-mutant-release-before-durable` and every other one whose recipe is
 its own among them. Each trace carries its recipe, its step count, the
@@ -9198,7 +9291,15 @@ forgets its remainder (`NoDropsMeansWholeFreeSet`), a full offer that keeps its
 smallest entry beside a larger offered run (`IndexWithinCapacity`), an
 indexed fit chosen by start (`PlacementFollowsFit`) and a reservation that leaves its units free
 (`HeldDisjoint`). These are finite checks at the stated bounds; no
-refinement mapping to the implementation is claimed.
+refinement mapping to the implementation is claimed. The allocator of the code
+no longer takes the best fit alone: it holds an index for each part of the
+payload, walks in address order from a cursor, groups units by 32 and
+reserves a run of several extents with a tail (`search`, `part_fit`,
+`next_fit`, `reserve_run` of `storage/extent/allocator.rs`). An index of a
+part names the segment of a free run on one side of the part's edge, so
+`IndexNamesMaximalRuns`, `NoDropsMeansWholeFreeSet` and `PlacementFollowsFit`
+state the earlier rule and say nothing of those modes. `HeldDisjoint`, that
+no unit goes to two holders, is checked for the earlier rule alone.
 
 ### Replay of the extent allocator model
 
@@ -16088,7 +16189,20 @@ the place ended in a success that the device posted.
   Behind an end that the driver made up, a deadline or an abort among them, the
   device can still take bytes from the command's buffer. The model lets such an
   attempt land torn and sends nothing again. A reservation conflict ends the
-  tenure. A slot unit goes out once.
+  tenure. A slot unit goes out once. The code asks a slot unit again, with the
+  same bytes and up to three times in a row, where its write ended in an error
+  or it read back unequal, and the pass then goes on and can publish. The
+  model ends the pass at a slot unit's first bad end (`fails`), so it says
+  nothing of a published slot on which an attempt of a failed unit command can
+  still land. The journal here sends one block, waits for its posted success
+  and sends the next (`sendNext`), where the code has up to 16 or 256 blocks
+  of one command out under one terminal. So the model says nothing of a failed
+  command whose blocks landed in part, of a resend of several blocks, or of
+  several blocks of a displaced owner that land behind a start, and its load
+  (`holed`) calls each good block behind a hole damage, where the code takes
+  the hole of a torn command for the tail.
+  [The suffix model](#the-ring-of-a-tenure-of-single-reach) holds a command
+  of two blocks, its one terminal and its load.
 - **A payload unit** is taken again within a tenure on every kind of volume,
   shared volumes too, once its object's REMOVE is durable and no command on it
   is open, and it needs no settled cut. The code's wait behind that REMOVE for the
