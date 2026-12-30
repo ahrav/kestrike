@@ -19,6 +19,8 @@
 //!   process ID and sent nothing unless the process's start tick and command line are the record's
 //!   ([`kill`]), the note of it ([`killed`]), whether a recorded child runs ([`running`]) and the run of
 //!   a bind command ([`ran`]).
+//! - `witness` is the witness file of a lab nomination: the write of one witness for a standby's owner by a
+//!   command beside it ([`witnessed`]), and that owner's take of it into its link's inbox ([`delivered`]).
 //!
 //! What the shell keeps to: it constructs no gate (the closed-gates rule of `gates_closed_tests`); it numbers
 //! no incarnation and decides no backoff, which are the core's (CORE-DECIDES of `shell`); it persists
@@ -38,6 +40,9 @@ mod record;
 mod shell;
 #[cfg(test)]
 mod tests;
+mod witness;
+#[cfg(test)]
+mod witness_tests;
 
 pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran, running};
 pub use reader::{
@@ -51,3 +56,4 @@ pub(crate) use record::{emptied_in_place, reset_files};
 pub use shell::{
     Exited, Failed, POLICY, Program, RUN_BEHIND_US, START_US, Stopped, Supervision, supervise,
 };
+pub use witness::{WITNESS_NAME, delivered, witnessed};
