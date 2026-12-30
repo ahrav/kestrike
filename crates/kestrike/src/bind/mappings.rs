@@ -6,7 +6,7 @@
 //! record means to it. The replacing form ([`Mappings::write`], [`Mappings::write_bytes`],
 //! [`Mappings::write_kept`], [`Mappings::write_bytes_in`]) renames the staging file over whatever the record's
 //! name links: the form of a caller that owns the record and writes its next state. The create-only form
-//! (`Mappings::create_bytes`, `Mappings::create_bytes_in`, in the module `record_create` beside this one)
+//! (`Mappings::create_bytes_in`, in the module `record_create` beside this one)
 //! renames it only where the name links nothing
 //! and refuses with the cause `Taken` where an entry stands there, which is left as it stood: the form of a
 //! caller that writes a record only when it is absent and must replace no file, whoever put it there. The
