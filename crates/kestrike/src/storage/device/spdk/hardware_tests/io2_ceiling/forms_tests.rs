@@ -135,7 +135,7 @@ const CURED: [(&str, &str); 26] = [
         r#""a path that the check reads to an entry other than the owner lock's file in the state directory""#,
         r#""a path that the check reads to an entry apart from the owner lock's file and from each entry of the state directory that the lock's acquisition can remove or move""#,
     ),
-    // The admission's read of the stop mark opens it for data only behind a read of its type. The cell's own reads in the run do not.
+    // The stop mark's type is read by its name ahead of the cell's read of the mark for the start tree alone, whose cell opens the mark for data ahead of a read of its type. This tree's cell reads the type on a pin.
     (
         "marked(&binding::held_state(lock), &boot)?;",
         r#"let held = binding::held_state(lock);
