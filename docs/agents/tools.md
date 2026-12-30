@@ -2716,8 +2716,9 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   the `PATH`, a string literal that spells the name as an argument of a function of another name
   than `new`, as in `Command::new("sh").arg("-c").arg("python3")` and `host_program("python3")`,
   a line of a script's text that the shell itself joins with the next, the code of a
-  doctest, which stands in a comment, a start by `Command::new` with its literal in parentheses, and
-  a start through an alias of `Command`. Among the texts that are refused though they may start
+  doctest, which stands in a comment, a start by `Command::new` with its literal in parentheses, a
+  `Command::new` in parentheses that close ahead of its call, as in `(Command::new)("python3")`,
+  and a start through an alias of `Command`. Among the texts that are refused though they may start
   nothing are: an `exec` of such a path in a comment of a script's text; a word behind an `exec`
   that is such a path by one of its two readings alone, as `exec '/usr/bin/python3'x`; a start by
   a constant where another constant of the source under the same name holds the interpreter's

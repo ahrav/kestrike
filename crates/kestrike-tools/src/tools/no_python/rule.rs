@@ -848,8 +848,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// program that a function looks up on the `PATH`, a string literal that spells the name as an
 /// argument of a function of another name than `new`, as in
 /// `Command::new("sh").arg("-c").arg("python3")` and `host_program("python3")`, a line of a
-/// script's text that the shell itself joins with the next, a literal in parentheses, and the
-/// code of a doctest, which stands in a comment. As cases pin, three starts by the `new` of
+/// script's text that the shell itself joins with the next, a literal in parentheses, a
+/// `Command::new` in parentheses that close ahead of its call, as in
+/// `(Command::new)("python3")`, and the code of a doctest, which stands in a comment. As cases
+/// pin, three starts by the `new` of
 /// another type pass, `Pair::<Command, u8>::new("python3")`,
 /// `<Factory<Command>>::new("python3")` and `(<&Command>::new)("python3")`, and two draw their
 /// lines: `Factory::<Command>::new("python3")` and `<&Command>::new("python3")`, whose type in
