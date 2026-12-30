@@ -206,13 +206,18 @@
 //!   else the live owner with attachment and recovery headroom, else the active, live, reporting host of fewest roles
 //!   below `host_roles_max` with that headroom, a standby role a shard record names with no census entry counted, and
 //!   one role and one attachment charged to the same tally for each earlier `Reserve` of the plan and for each
-//!   host the plan chose for an earlier shard's replacement that holds no attach event. A replacement with no attach
+//!   host the plan chose for an earlier shard's replacement that holds no retained event. A replacement with no such
 //!   event whose shard record names another spare keeps its host and charges that tally nothing: its step raises
 //!   `Spare` and writes no attach record (ATTACH-ENTRY in `zone_loop::replace`). The host of the first retained
 //!   event of a pending replacement's record, whatever that event's kind, holds a role, while that record reads
 //!   short of retired and the host does not own
-//!   the shard, until the flip makes that host the owner, and owes one attachment slot where ATTACH-DEBT sets the
-//!   volume's debt on it.
+//!   the shard, and owes one attachment slot where ATTACH-DEBT sets the volume's debt on it.
+//!   The step sends the replacement's attach request for that host, names the replacement spare under that host and
+//!   flips to the replacement only where the event is the replacement's attach and `reconcile::unused` admits the
+//!   record under that host. The flip then names that host the shard's owner. Over any other record short of
+//!   retired that retains an event, a step that holds that host raises `Conflict` at its check of the record,
+//!   ahead of those three effects (VERIFY-BEFORE-NAMING in `zone_loop::replace`). The step reaches that check
+//!   only after admitting the loss and finding the replacement listed as `Health::Available`.
 //!   A created replacement whose surveyed record reads `Retired` or `Deleted` (`retired`) keeps its step and its
 //!   host, and the step attaches, names and flips nothing. It raises `Foreign` where it reaches its read of that
 //!   record (VERIFY-BEFORE-NAMING in `zone_loop::replace`). Ahead of that read it goes to the abandon where the
@@ -455,10 +460,14 @@ pub enum Step {
         host: Host,
     },
     /// One effect of the replacement of the shard's lost active volume at `target`. `host` is `None` until the
-    /// receipt records a created volume; from then on it is the host that volume's attach event names, else the
+    /// receipt records a created volume; from then on it is the host of that volume's record's first retained
+    /// event, whatever that event's kind (`attacher`), else the
     /// host the plan chose to attach it, else `None` when no host qualifies. It is `None` as well for a created
     /// receipt whose volume's row of the listing refuses its layout (`listed_layout`), with or without an attach
     /// event; a failed listing and one with no row of the volume refuse nothing and leave the host as above.
+    /// For a `host` taken from the first retained event, the step sends the replacement's attach request, names the
+    /// replacement spare under `host` and flips to the replacement only where that event is an attach and
+    /// `reconcile::unused` admits the record under `host`.
     /// For a shard of `Instance` or `Attached` reach, `host` is the picked disk's host at `Open` and `Issued` and the
     /// created disk's host at `Created`, and `None` for a claim and for a receipt that waits.
     Replace {
@@ -3696,21 +3705,21 @@ impl<'a> Zone<'a> {
         })
     }
 
-    /// The host that attaches `records`' replacement volume: the host of its record's first retained event
-    /// (`attacher`), else the shard
+    /// The host the plan gives the step of `records`' created replacement: the host of its record's first
+    /// retained event, whatever that event's kind (`attacher`), else the shard
     /// record's owner while it reads live, is active in the directory, stands under no move outside the deploy gate
     /// (MOVE-EXCLUDED), reports an era of `MIN_ERA` or later, holds no device-failure hold of the shard and shows
     /// attachment and recovery headroom, else the host of fewest roles that meets the same conditions and that
     /// `fits_owner` admits, lowest first among equals. A host the census or a shard record names standby holds that
     /// role in the count (`Zone::roles`). `picked` tallies the hosts this plan chose for earlier replacements and the
-    /// hosts of its reservations; a chosen host that has no attach event yet joins it, unless the shard record names
+    /// hosts of its reservations; a host chosen with no retained event joins `picked`, unless the shard record names
     /// a spare other than the created volume under that host (`names_other_spare`). The step of such a replacement
     /// raises `Spare` and writes no attach record (ATTACH-ENTRY in `zone_loop::replace`), so its choice takes no
     /// attachment and no role of the host from a later shard of this plan.
     /// A host's attachment headroom counts the debts of the other volumes alone (`Zone::owing_beside`): the
     /// debt of the replacement's own attach record write counts the attachment the plan places.
     /// `Zone::owing_beside` counts debts marked `Debt::retried`.
-    /// A retired replacement record makes the chosen host `inert`.
+    /// A retired replacement record makes the chosen host `inert`, and an `inert` choice leaves `picked` unchanged.
     fn replacement_host(
         &self,
         records: &ShardRecords,
