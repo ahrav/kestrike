@@ -348,6 +348,103 @@ fn a_stale_target_is_retried_from_a_new_read() {
     assert_eq!(shard_now(&store).standby, Some(d_host()));
 }
 
+/// STALE-RETRIES inside the fence. At the 450th wait behind the end of the owner's entry, in the second
+/// settle time, the owner's `E` rises from 4 to 5. The mark's step finds another target and the
+/// nomination starts again at the read of the target: it writes a second witness, which names `E = 5`,
+/// waits for that witness's expiry, and waits both settle times again from a reading behind the second
+/// end's return before it writes the mark. The seven listings stand at the end of the first round, 300 s
+/// and 600 s behind its return, at the end of the second round, 300 s and 600 s behind that, and at the
+/// mark. A nomination that kept the first witness for the new target, or that marked on the first
+/// round's listings and waits, fails the witnesses or the readings.
+#[test]
+fn a_target_that_moves_inside_the_fence_asks_a_second_witness_and_both_settle_times_again() {
+    let store = served();
+    let waits = Cell::new(0_usize);
+    let bump = |point: &'static str| {
+        waits.set(waits.get() + usize::from(point == "wait"));
+        if point == "wait" && waits.get() == 1 + 4 + 450 {
+            let mut owner = client(&store);
+            let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            owner.bump(&read).expect("the owner's next attempt");
+        }
+    };
+    let (ended, beheld) = nominated(&store, store.clone(), None, bump);
+    let second = Revalidated {
+        shard: shard(),
+        target: target(ATTEMPTS + 1),
+        until_us: 616_001_000,
+    };
+    assert_eq!(ended.ok(), Some(Some(second)));
+    assert_eq!(beheld.witnesses, [witness(ATTEMPTS), second]);
+    let listed = [
+        5_001_000,
+        312_001_000,
+        612_001_000,
+        616_001_000,
+        916_001_000,
+        1_216_001_000,
+        1_216_001_000,
+    ];
+    assert_eq!(beheld.listed_us, listed);
+    assert_eq!(beheld.waits, 1 + 4 + 600 + 4 + 600 + 1);
+    assert!(volume_now(&store).deposed(owner_host()).is_some());
+}
+
+/// FENCE-ENDS-THE-WITNESSES in mid-run. At the 450th wait behind the end of the owner's entry the
+/// shard's record comes to name the standby's host owner, as the takeover's write leaves it. The mark's
+/// step finds another target, the nomination reads the record again and looks for the service alone: it
+/// ends with the witness it wrote, writes no second one and no mark, and asks for no further listing. A
+/// nomination that went on to reserve and designate for the record it found, or that ended on the moved
+/// target, fails.
+#[test]
+fn a_record_that_names_the_standby_owner_in_mid_run_ends_with_the_earlier_witness_and_no_mark() {
+    use crate::failover::takeover::tests::{rewrite, taken};
+    let store = served();
+    let waits = Cell::new(0_usize);
+    let take = |point: &'static str| {
+        waits.set(waits.get() + usize::from(point == "wait"));
+        if point == "wait" && waits.get() == 1 + 4 + 450 {
+            rewrite(&store, |record| taken(&record, d_host()));
+        }
+    };
+    let (ended, beheld) = nominated(&store, store.clone(), None, take);
+    assert_eq!(ended.ok(), Some(Some(witness(ATTEMPTS))));
+    assert_eq!(beheld.witnesses, [witness(ATTEMPTS)]);
+    assert_eq!(beheld.listed_us, [5_001_000, 312_001_000, 612_001_000]);
+    assert_eq!((beheld.waits, beheld.looks), (1 + 4 + 600 + 1, 2));
+    assert_eq!(volume_now(&store).deposed(owner_host()), None);
+}
+
+/// FENCE-STATED over a mark that stands. A second nomination over the records a first one left finds
+/// the owner's mark: it writes its witness, waits for that witness's expiry, and then writes no mark,
+/// states no listing and waits no settle time, so its waits are the four of the expiry and the one
+/// between its two looks for the service. It writes nothing behind its witness, and the volume's record
+/// stands as the first nomination left it. A nomination that wrote the end or the mark again, or that
+/// waited a settle time for a mark that stood, fails.
+#[test]
+fn a_nomination_over_a_standing_mark_writes_no_mark_and_waits_no_settle_time() {
+    let store = served();
+    let (first, _) = nominated(&store, store.clone(), None, |_| {});
+    assert!(first.is_ok(), "{first:?}");
+    let marked = volume_now(&store);
+    assert!(
+        marked.deposed(owner_host()).is_some(),
+        "the first nomination's mark"
+    );
+    let traced = Recorder::new(&store);
+    let (ended, beheld) = nominated(&store, traced.clone(), Some(&traced), |_| {});
+    let again = Revalidated {
+        until_us: 4_001_000,
+        ..witness(ATTEMPTS)
+    };
+    assert_eq!(ended.ok(), Some(Some(again)));
+    assert_eq!((beheld.waits, beheld.listed_us.len()), (4 + 1, 0));
+    let wrote = writes(&traced);
+    let witnessed = wrote.iter().position(|write| *write == Wrote::Witness);
+    assert_eq!(witnessed.map(|at| &wrote[at + 1..]), Some(&[][..]));
+    assert_eq!(volume_now(&store), marked);
+}
+
 /// A census that refuses the candidate ends the nomination with the census's error and no further write:
 /// the census lists the shard's slot for host C, which the nomination does not call lost, so the
 /// reservation refuses `Taken`. Behind the attach record and the standby's enrollment the nomination
