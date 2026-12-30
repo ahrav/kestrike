@@ -1696,7 +1696,11 @@
     (`sudo stat -c %h {state_dir}/watermark`) and the file's mount point
     (`findmnt -n -o TARGET -T {state_dir}`),
     and list the file's names: `sudo find <mount point> -xdev -samefile {state_dir}/watermark`. For each listed
-    name other than `{state_dir}/watermark`, establish what made it and what reads it. A name that nothing reads,
+    name other than `{state_dir}/watermark`, first read its directory beside the state directory:
+    `sudo stat -L -c '%d:%i' -- <directory of the name> {state_dir}`. Where the two lines are equal and the last
+    part of the name is `watermark`, the name is the live entry by a second path, as a bind mount gives one:
+    remove nothing, keep the unit stopped and escalate to `{escalation_owner}` with the listing. For every other
+    name, establish what made it and what reads it. A name that nothing reads,
     such as a backup: with `{approver}`, who checks the name against the listing, remove it (`sudo rm -- <name>`).
     At count 1, start only with the file shown unchanged and, after an exit 3, the three conditions above met too.
     After exit 3, keep the unit stopped if any of the three fails. Escalate that reading to `{escalation_owner}`.
