@@ -986,8 +986,12 @@ fn a_stale_claim_whose_reports_stop_inside_its_first_fresh_window_counts_nothing
         (quiet, true, 1_500),
         (quiet, true, 2_500),
         (quiet, true, 9_000),
+        (Heard::Claim, true, 10_000),
+        (Heard::Claim, true, 11_500),
     ];
-    assert_eq!(stale_over(&dwelling), [(0, None); 4]);
+    let mut counts = [(0, None); 6];
+    counts[5] = (1, Some(1_500));
+    assert_eq!(stale_over(&dwelling), counts);
 }
 
 #[test]
