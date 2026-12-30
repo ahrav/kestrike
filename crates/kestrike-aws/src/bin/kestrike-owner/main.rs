@@ -62,8 +62,9 @@
 //! was started from the same file and the file was not replaced since, which the word does not show.
 //! The last four words are the module `exercise`, the commands of the exercise on a lab host pair. `start`
 //! runs the bind command its words give it, asks the supervisor's unit to start behind a bind that ended at
-//! status 0, and ends once the supervisor's record shows its newest child serving and that child's process
-//! runs. `kill` sends `SIGKILL`
+//! status 0, and ends at 0 once the supervisor's record shows its newest child serving, with no end and no
+//! custody line of it, and that child's process runs; it ends at status 1, behind one line that names the
+//! child, where that child has no end, keeps its custody and its process runs. `kill` sends `SIGKILL`
 //! to the record's newest child alone, through a descriptor held to the identity the record states of it.
 //! `supervised-restart` starts nothing and prints, from the record, the times of the restart behind a
 //! kill. `stop` asks the unit to stop and ends once it reads inactive. None of the four starts an owner.
