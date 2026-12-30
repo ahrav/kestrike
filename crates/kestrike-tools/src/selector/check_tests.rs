@@ -3235,11 +3235,8 @@ fn with_net(scratch: &Top) -> PathBuf {
     fs::create_dir(net.join("takeover_history_tests")).expect("the directory is made");
     for leaf in ["preserve_replay.rs", "join_replay.rs"] {
         let kept = Path::new("takeover_history_tests").join(leaf);
-        fs::copy(
-            top().join("crates/kestrike/src/net").join(&kept),
-            net.join(&kept),
-        )
-        .expect("the file is copied");
+        let from = top().join("crates/kestrike/src/net").join(&kept);
+        fs::copy(from, net.join(&kept)).expect("the file is copied");
     }
     write_plants(
         scratch,
@@ -4187,6 +4184,7 @@ fn a_path_the_check_cannot_resolve_beside_the_keepers_of_net_refuses_them() {
             "net::client::",
             "net::owner::",
             "net::takeover_history_tests::preserve_replay::",
+            "net::takeover_history_tests::join_replay::",
         ];
         let cited = [
             vec![
