@@ -900,7 +900,15 @@ higher than each of the five allows on the host:
   and runs its helpers on the permitted CPUs that running owners poll on,
   and a start that finds none is refused. With a role for each CPU the last
   role's helpers share polled CPUs, so keep one CPU more than roles;
-- the volume attachments of the instance type;
+- the volume attachments of the instance type, at three for each two roles. A
+  shard's volume holds one attachment for its owner and one for its standby,
+  and a planned handoff off a host that stays `active` can leave a third: the
+  zone loop ends that host's attach only where the host reads lost, is
+  `active` in the directory no longer, or is stuck. In simulated zones of 10
+  and of 50 hosts at 10 roles a host, a handoff of every shard left up to 14
+  and 15 attachments on one host. The drain of a host
+  ([RB-handoff](runbooks/failover/RB-handoff.md#step-5-drain-a-host)) leaves
+  none;
 - its memory, at what the list above gives one role;
 - the device commands and the bytes a second that the instance type passes
   to its volumes, over what one owner asks of its volume.
@@ -3595,9 +3603,10 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
   interfaces, 11 CPUs, 10 volume attachments, 25,269,975,980 bytes of memory
-  and 210 hugepages of 2 MiB, beside what the native environment takes. Where
-  the owners' files state 64,000 operations and 4,000,000,000 bytes a second,
-  the 10 roles take about 44,855 MB of memory
+  and 210 hugepages of 2 MiB, beside what the native environment takes. Keep
+  15 attachments free for it where its shards are handed off without a drain.
+  Where the owners' files state 64,000 operations and 4,000,000,000 bytes a
+  second, the 10 roles take about 44,855 MB of memory
   ([The delta region of a volume](#the-delta-region-of-a-volume)). The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.
