@@ -186,6 +186,8 @@ pub(super) enum Plant {
     /// The poll touched the request slot and left it unread.
     TouchedUnread,
     RestedUndrained,
+    /// The rekey asks and commits each client ahead of the next one's check.
+    ClientByClient,
 }
 
 thread_local! {
@@ -621,6 +623,24 @@ impl OwnerSide<'_, '_> {
         let (owner, control, coverage) =
             owners::launched(home, tenured, self.receive, &self.address, nonce);
         (self.owner, self.control, self.coverage) = (Some(owner), control, coverage);
+    }
+
+    /// Rekeys the owner in place to `key` at `key_epoch` for the fixtures' first principal, by the owner's own rekey, and returns whether it did: false while the owner still holds a request, where its caller asks again behind a later turn.
+    pub(crate) fn rekey(&mut self, key: &[u8; 32], key_epoch: u32, now_us: u64) -> bool {
+        let entries = [super::auth::KeyEntry {
+            principal: PRINCIPALS[0],
+            key,
+        }];
+        let owner = self.owner.as_mut().expect("an owner stands");
+        let moved = owner.rekey_with_nonce(&entries, key_epoch, now_us, fixed(0xAF));
+        let busy = matches!(
+            moved,
+            Err(super::OwnerRekeyError::Rekey(
+                super::session::RekeyError::Busy { .. }
+            ))
+        );
+        assert!(moved.is_ok() || busy, "the owner's own rekey: {moved:?}");
+        moved.is_ok()
     }
 
     /// Queues toward the driver a HOLDER of shard `number` that the owner's key seals and no session carries, as [`sealed_holder`] makes it. The driver's client takes it in its next poll, whether or not the owner takes a turn.

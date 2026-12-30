@@ -1145,8 +1145,10 @@
   `fall_back`, module `host::fallback`), each condition of its drop holds
   ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load) lists them) and the drop's one
   exact-version write commits. The shard record's checkpoint, cut and ancestry are then cleared, which a read of the
-  record shows: the refusing incarnation ends held, or as a rerun where it unwound behind the commit. Where the
-  target's next incarnation reaches its bootstrap, that bootstrap is cold: at
+  record shows: the refusing incarnation ends held. Where it unwound behind the commit it ends `Rerun(Unwound)`, and on
+  a lab host no next start follows by itself: the `run` ends with status 9, behind which the supervisor starts no
+  child and the unit stays down until an operator has made the `reset` ([RB-activation](RB-activation.md) states what
+  follows status 9). Where the target's next incarnation reaches its bootstrap, that bootstrap is cold: at
   a higher `E`, on the same volume, with an empty index that refills from the origin. It can still refuse, ahead
   of its bootstrap or at it: the clear does not ensure that it opens. A cold open over the cleared record gives
   up what the refused checkpoint held and also the entries that only the suffixes of that checkpoint's replay

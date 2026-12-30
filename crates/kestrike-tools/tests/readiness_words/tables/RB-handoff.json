@@ -1784,6 +1784,7 @@
    "in": ["With no such request the target holds where the refused load's entry (`entries.metadata` `unloadable`) reads `entries.load_cause` `clock`, or names no cause, as it does for a slot of a later version than the build reads:",
           "with `entries.serving` `serving`, `entries.phase` neither `held` nor `parked`, nothing withheld, no refusal, no withdrawal and `entries.served` above 0;",
           "A cold open over the cleared record gives up what the refused checkpoint held and also the entries that only the suffixes of that checkpoint's replay ancestry would recover, which the refused checkpoint did not hold.",
+          "Where it unwound behind the commit it ends `Rerun(Unwound)`, and on a lab host no next start follows by itself: the `run` ends with status 9, behind which the supervisor starts no child and the unit stays down until an operator has made the `reset`",
           "Read the fields of the readings above with condition 4"],
-   "out": ["`clock` or `later`", "Read those nine fields", "gives up only what the refused checkpoint held"]}
+   "out": ["or as a rerun where it unwound behind the commit", "`clock` or `later`", "Read those nine fields", "gives up only what the refused checkpoint held"]}
 ]}
