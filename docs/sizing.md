@@ -3113,7 +3113,11 @@ of 10 ms was 41 ms on 16 pages, 80 ms on 64, 179 ms on 430, 334 ms on 1,024
 and 680 ms on 2,400. At a store call of 20 ms it was 81, 141, 565, 1,282 and
 2,831 ms. A shard that takes storms of purges above those rates wants the
 fewest pages that hold its room, and a client's deadline for a purge stands
-above the longest wait of its page count.
+above the longest wait of its page count. The store's bill goes the other
+way. While purges arrive, each store call writes every page that holds a new
+one, whole, so a burst writes few pages many times: in the same double, 4,000
+purges sent at once wrote each of 16 pages 20 to 21 times at a store call of
+5 ms, and each of 430 pages 2 to 3 times.
 
 **How long a room lasts.** At `D` new entries a second on one shard, one for
 each invalidation of a new key and one for each interval that lies apart

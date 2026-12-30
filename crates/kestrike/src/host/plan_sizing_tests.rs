@@ -3895,6 +3895,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
          1,282 and 2,831 ms.",
     );
     page.states(
+        "4,000 purges sent at once wrote each of 16 pages 20 to 21 times at a store call of 5 ms, and each of 430 \
+         pages 2 to 3 times.",
+    );
+    page.states(
         "a list of 97 in 100 of the first count kept room for 369 objects of 57,700 at the least",
     );
     page.states(
