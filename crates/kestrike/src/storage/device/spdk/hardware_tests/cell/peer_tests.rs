@@ -431,8 +431,8 @@ fn two_gets_that_miss_one_key_send_one_fill() {
             let sends = [asked(), asked()].concat();
             scene.peer.offer(&sends).expect("the peer takes the phase");
             let begun = Instant::now();
-            while split && scene.peer.most().0 < 2 {
-                assert!(begun.elapsed() < PATIENCE, "each thread holds its get");
+            while scene.peer.most().0 < 2 {
+                assert!(begun.elapsed() < PATIENCE, "both gets are out");
                 std::thread::yield_now();
             }
             let mut answers = Vec::new();
