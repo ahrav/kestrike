@@ -864,10 +864,13 @@ sudo -u {reconciler_user} /usr/bin/dd if={state_dir}/status.json iflag=nofollow 
 A host report entry carries the fields of
 `crates/kestrike/src/failover/report/contract.json` (`entries.recovery.*`,
 `entries.flip`, `entries.withdrawal`, `entries.registrants`, `entries.exit.status`
-and the rest), one entry for each volume: the reading of its one owner, or, on
-a drive that two owners serve, of the owner of range 0. The reading of the
-second owner stands in `second_owners`, which no alarm row reads. A report has
-no place for the owner of a third range. An alarm
+and the rest), one entry for each volume. On a drive that several owners share,
+each owner has an entry of its own, under its range's name and its own shard,
+and each alarm row reads it
+([RB-hold-device](RB-hold-device.md#one-owner-of-several-that-share-a-drive)).
+The contract also holds `second_owners`, for a volume that two owners serve
+under one name: no alarm row reads it, and no program of this tree writes one,
+so the word `report` prints it empty. An alarm
 names the series (writer host, shard, volume) whose entry fired. The tool that shows an
 operator a host report (`{report_viewer}`) is the word `report` of the
 reconciler's program
