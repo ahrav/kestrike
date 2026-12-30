@@ -892,10 +892,10 @@ It takes every exit of the library as eligible for a next start. The tree's
 owner program, `kestrike-owner`, starts fewer. A store request that ended
 unknown or unavailable ends its run with status 9; its supervision then ends,
 its unit does not restart it, and a person makes the next start. On a host
-that its configuration lists as one without an IOMMU, a killed run leaves the
-mark of the boot, which refuses each start until a reboot. The model covers
-neither, so `Reopens` says nothing of that program until such a start or
-reboot.
+with no IOMMU, which its configuration lists as such, a killed run leaves the
+mark of the boot, which refuses each start until a start's proofs lift it or
+the host reboots. The model covers neither, so `Reopens` says nothing of that
+program until such a start or reboot.
 
 `Advance` models the usable child taking its next recovery step: acquisition
 returns, polling and completions advance bootstrap, and the feed completes
@@ -1633,7 +1633,8 @@ The model abstracts these things, and each bounds what a pass shows:
     loop's origin stands a tick behind its first survey past its read of the
     barrier's version (`ZoneLoop::fence`, `Fencing::stamp`), so its first
     listing stands a tick and a settle period or more behind the barrier, and
-    its flip a further settle period: 310 and 610 seconds at the defaults
+    its flip a further settle period behind the survey that follows that
+    listing: 310 and 620 seconds at the defaults
     (`TICK_US`, `DETACH_SETTLE_US`).
   - The pause stays below a tick up to the loop's last read of its clock.
     `ZoneLoop::promote` reads the loop's clock (`Budget::in_tick`) ahead of the

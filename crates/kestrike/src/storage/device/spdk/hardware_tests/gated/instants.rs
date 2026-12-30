@@ -52,6 +52,7 @@ use super::super::cell::state;
 use super::instant::Instant as State;
 use super::late_completion::{self, Keeping, Late};
 use super::ops::Counts;
+use super::takeover::{Form, TAKEOVER};
 use crate::storage::checkpoint::LostTries;
 use crate::storage::lenses::{HeldExtent, SlotFact};
 use crate::storage::owner_fixture::TestPlatform;
@@ -151,13 +152,15 @@ impl From<Instant> for String {
 
 /// What a gated command is given of its cycle's crash: the instant, the stream's rounds and pace, and, for a
 /// `start` and its owner, the driver's I/O timeout where the variable of [`late_completion::TIMEOUT`] sets one.
-/// Beside them it holds whether the start's words arm the record of the owner's endings.
+/// Beside them it holds whether the start's words arm the record of the owner's endings, and the form of a
+/// takeover's cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Given {
     pub(crate) instant: Option<Instant>,
     pub(crate) rounds: u64,
     pub(crate) pace_ms: u64,
     pub(crate) endings: bool,
+    pub(crate) takeover: Option<Form>,
     pub(crate) timeout_us: Option<u64>,
 }
 
@@ -168,6 +171,7 @@ impl Default for Given {
             rounds: DEFAULT_ROUNDS,
             pace_ms: DEFAULT_PACE_MS,
             endings: false,
+            takeover: None,
             timeout_us: None,
         }
     }
@@ -291,6 +295,17 @@ impl Given {
         Ok(Self { endings, ..self })
     }
 
+    /// `taking` is `self` with the form of the takeover that `var` names. A gated start and a gated owner read the
+    /// word here.
+    ///
+    /// # Errors
+    ///
+    /// As [`Form::read`].
+    pub(crate) fn taking(self, var: Var<'_>) -> Result<Self, String> {
+        let takeover = Form::read(var)?;
+        Ok(Self { takeover, ..self })
+    }
+
     /// `launching` is what a `start` and its owner are given: what [`Given::read`] takes, with the timeout of
     /// [`late_completion::TIMEOUT`], held to [`Given::launched`]'s rule. No other command reads the timeout.
     ///
@@ -330,7 +345,8 @@ impl Given {
 
     /// `passed` is what `start` hands its owner's unit: the point's word, or the instant's word and beside
     /// `streaming` the stream's rounds, which size the tenure, and its pace; the endings record's word where
-    /// the start's words arm that record; and the timeout where one is given.
+    /// the start's words arm that record; the word of a takeover's form where the start was given one; and the
+    /// timeout where one is given.
     pub(crate) fn passed(&self) -> Vec<(String, String)> {
         let mut passed = Vec::new();
         match self.instant {
@@ -348,6 +364,9 @@ impl Given {
         }
         if self.endings {
             passed.push((Reader::name(ENDINGS), RECORD.to_owned()));
+        }
+        if let Some(form) = self.takeover {
+            passed.push((Reader::name(TAKEOVER), form.word().to_owned()));
         }
         if let Some(timeout_us) = self.timeout_us {
             passed.push((late_completion::TIMEOUT.to_owned(), timeout_us.to_string()));
@@ -453,7 +472,8 @@ type Listed = Box<dyn FnMut(&str)>;
 thread_local! {
     /// `LISTED` runs in a reader of the open records between its listing of them and its read of the first, with
     /// the reader's name: `earlier` in [`earlier`], and `interruptions` in the crash commands' list of a cycle's
-    /// interrupted starts. It holds nothing unless a case installed a hook on the reading thread.
+    /// interrupted starts. The armed check of a takeover runs it between its listing of the records of one kind and its
+    /// read of the first, with the kind's name. It holds nothing unless a case installed a hook on the reading thread.
     pub(super) static LISTED: RefCell<Option<Listed>> = const { RefCell::new(None) };
 
     /// `BETWEEN` runs in [`earlier`] between its two listings of the state directory, with the reader's name,
@@ -659,17 +679,41 @@ impl Armed {
             && (self.instant != Instant::Streaming || (self.rounds, self.pace_ms) == stream)
     }
 
+    /// `unopposed` looks at the armed record's name of start `ordinal` and writes nothing. It passes a name with no
+    /// entry, and an entry that reads as the record of `given`.
+    ///
+    /// # Errors
+    ///
+    /// `unopposed` returns [`recorded`]'s error, and an error that names the record: for the record of another
+    /// instant or stream, and for each record where the start was given no instant.
+    pub(super) fn unopposed(
+        dir: &Path,
+        base: &Base,
+        ordinal: u64,
+        given: &Given,
+    ) -> Result<(), String> {
+        let own = Self::of((base, ordinal), given);
+        let name = record_name("armed", ordinal);
+        match recorded::<Self>(dir, "armed", ordinal, base)? {
+            None => Ok(()),
+            standing if standing == own => Ok(()),
+            _ if own.is_none() => Err(format!("{name} stands, and its start is given no instant")),
+            _ => Err(format!("{name} holds another record than this start's")),
+        }
+    }
+
     /// `lodged` publishes the armed record of start `ordinal` that was given `given`, and none for a start that
     /// was given no instant. It is the record's first write: an entry that stands at the record's name stays, and
-    /// counts as written only where it reads as the record this start writes. The owner's command lodges the
-    /// record ahead of its tenure, so an accepted open of a start with an instant stands beside its armed record,
-    /// and the start lodges it again behind its launch.
+    /// counts as written only where it reads as the record this start writes. The owner's entry lodges the record
+    /// under the owner lock and ahead of its tenure record, so an accepted open of a start with an instant stands
+    /// beside its armed record, and an owner that is refused ahead of that step leaves none. The start lodges it again
+    /// behind its launch.
     ///
     /// # Errors
     ///
     /// `lodged` returns an error that names the record: for a stream outside the domain that [`Given::streams`]
-    /// holds, with nothing written; for an entry that reads as another record than this start's; and the kind of
-    /// the publication's failure.
+    /// holds, with nothing written; for an entry that reads as another record than this start's; for an entry that
+    /// stands where the start was given no instant; and the kind of the publication's failure.
     pub(crate) fn lodged(
         dir: &Path,
         base: &Base,
@@ -677,7 +721,7 @@ impl Armed {
         given: &Given,
     ) -> Result<(), String> {
         let Some(record) = Self::of((base, ordinal), given) else {
-            return Ok(());
+            return Self::unopposed(dir, base, ordinal, given);
         };
         let name = record_name("armed", ordinal);
         if let Err(why) = given.streams() {
@@ -685,14 +729,31 @@ impl Armed {
                 "{name} is not written for a stream that no start admits: {why}"
             ));
         }
-        match state::lodged_first(dir, &name, line(&record).as_bytes()) {
-            Ok(()) => Ok(()),
-            Err(error) if state::replaced(&error) => match Self::read(dir, base, ordinal) {
-                Ok(Some(standing)) if standing == record => Ok(()),
-                _ => Err(format!("{name} holds another record than this start's")),
-            },
-            Err(error) => Err(format!("{name}: {:?}", error.kind())),
-        }
+        lodged_once(dir, "armed", (base, ordinal), &record)
+    }
+}
+
+/// `lodged_once` publishes `record` as `cell-<kind>.<ordinal>` where no entry stands at that name. An entry that
+/// stands there stays, and counts as written only where it reads as `record`.
+///
+/// # Errors
+///
+/// `lodged_once` returns an error that names the record: for an entry that reads as another record or as none, and
+/// with the kind of the publication's failure.
+pub(super) fn lodged_once<T: DeserializeOwned + Serialize + PartialEq>(
+    dir: &Path,
+    kind: &str,
+    (base, ordinal): (&Base, u64),
+    record: &T,
+) -> Result<(), String> {
+    let name = record_name(kind, ordinal);
+    match state::lodged_first(dir, &name, line(record).as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(error) if state::replaced(&error) => match recorded::<T>(dir, kind, ordinal, base) {
+            Ok(Some(standing)) if standing == *record => Ok(()),
+            _ => Err(format!("{name} holds another record than this start's")),
+        },
+        Err(error) => Err(format!("{name}: {:?}", error.kind())),
     }
 }
 
@@ -812,13 +873,16 @@ impl Outstanding {
 }
 
 /// The journal's words at the record's turn. `persisted` is the LSN below which every block's write reached its
-/// written terminal; it is not the certified end.
+/// written terminal; it is not the certified end. `head` is the open block's LSN, and `end` the LSN behind the last
+/// record: one above the head where the open block holds a record. A record from before the member `end` states none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Journal {
     pub(crate) certified: u64,
     pub(crate) persisted: u64,
     pub(crate) head: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) end: Option<u64>,
 }
 
 /// The storage's counts of failed and lost lock tries at the record's turn. `pool_gate` is the pool gate's failed
@@ -1458,12 +1522,14 @@ pub(super) fn sampled(
     acked: u64,
 ) -> Option<(Journal, bool)> {
     let read = storage.with_suffix(|log| {
+        let end = end(log);
         let words = Journal {
             certified: log.recorded().certified,
             persisted: log.durable(),
             head: log.head(),
+            end: Some(end),
         };
-        (words, log.pending(), end(log))
+        (words, log.pending(), end)
     });
     let (words, pending, end) = read.ok()?;
     late(ends, acked, end);

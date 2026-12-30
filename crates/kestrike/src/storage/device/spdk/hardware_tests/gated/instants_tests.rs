@@ -1158,15 +1158,21 @@ fn the_lookup_of_an_earlier_start_at_the_last_ordinal_reads_the_open_records_tha
 /// wrote to its standard error meanwhile, read before the deferred lines are written. Its caller is a child that
 /// writes the cell's lines to its own descriptors.
 fn captured<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
+    let deferred = super::super::cell::said::Deferred::begin();
+    let captured = captured_undeferred(body);
+    drop(deferred);
+    captured
+}
+
+/// `captured_undeferred` is [`captured`] with no deferral, so what the calling thread tells is in the text too.
+pub(super) fn captured_undeferred<T>(body: impl FnOnce() -> T) -> (Option<T>, String) {
     use std::io::{Read, Seek};
     use std::os::fd::AsFd;
     let mut sink = super::instant_tests::unnamed_sink();
-    let deferred = super::super::cell::said::Deferred::begin();
     let ran = crate::exact_child::on_standard_error(sink.as_fd(), body);
     let mut written = String::new();
     sink.rewind().unwrap();
     sink.read_to_string(&mut written).unwrap();
-    drop(deferred);
     (ran.ok(), written)
 }
 
@@ -2441,16 +2447,19 @@ fn a_publisher_s_sample_gives_each_acknowledgment_with_no_end_yet_the_journal_en
     });
     assert_eq!(appended.ok(), Some(true));
     // Two acts are acknowledged and neither has an end yet: each acknowledgment's own try found the mutex held.
+    // The open block holds a record, so the sample states the journal's end one block past the head: a sample that
+    // stated the head there would show a reader of the record an idle journal over an unwritten record.
     let mut ends = Vec::new();
     let (unwritten, pending) = sampled(&storage, &mut ends, 2).expect("the try succeeds");
     assert_eq!(
         (
             unwritten.persisted,
             unwritten.head,
+            unwritten.end,
             pending,
             ends.as_slice()
         ),
-        (0, 0, false, &[1, 1][..]),
+        (0, 0, Some(1), false, &[1, 1][..]),
         "each late acknowledgment takes the end of the publisher's own try, one block past the head"
     );
     assert_eq!(
@@ -2468,8 +2477,13 @@ fn a_publisher_s_sample_gives_each_acknowledgment_with_no_end_yet_the_journal_en
     let mut ends = vec![1];
     let (journal, _) = sampled(&storage, &mut ends, 3).expect("the try succeeds");
     assert_eq!(
-        (journal.persisted, journal.head, ends.as_slice()),
-        (1, 1, &[1, 1, 1][..])
+        (
+            journal.persisted,
+            journal.head,
+            journal.end,
+            ends.as_slice()
+        ),
+        (1, 1, Some(1), &[1, 1, 1][..])
     );
     assert_eq!(
         owed(&ends, journal.persisted),

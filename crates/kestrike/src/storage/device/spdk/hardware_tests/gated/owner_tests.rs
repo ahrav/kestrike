@@ -137,6 +137,23 @@ impl Doubled {
             ..Self::new()
         }
     }
+
+    /// The double of a rig whose driver's stop is never proven.
+    pub(super) fn unproven_at_stop() -> Self {
+        Self {
+            unstopped: Unstopped::AtStop,
+            ..Self::new()
+        }
+    }
+
+    /// A double over this one's registry whose stop reads as this one's.
+    pub(super) fn again(&self) -> Self {
+        Self {
+            registry: Rc::clone(&self.registry),
+            unstopped: self.unstopped,
+            ..Self::new()
+        }
+    }
 }
 
 pub(super) trait Made: for<'a> Inside<'a, Sim<'a>> + Sized {
@@ -1605,6 +1622,8 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     let read = tree.iter().find(|(path, _)| path == "owner.rs");
     assert_eq!(read.map(|(_, text)| text.as_str()), Some(owner));
     let forward = "fngated(&mutself,rig:&mutR)->Result<R::Disk,Refused>{self.inner.gated(rig)}";
+    // The takeover's adapter hands on its inner adapter's driver behind a look at the driver's queue and cap.
+    let roomed = "{letdisk=self.inner.gated(rig)?;roomy(rig,disk,self.ends)}";
     let (mut starts, mut forwards) = (0, 0);
     let (mut restarts, mut inner_restarts) = (0, 0);
     let (mut freshes, mut inner_freshes) = (0, 0);
@@ -1614,7 +1633,7 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
         let text = tokens(source).concat();
         assert_eq!(text.matches(".start_by(").count(), 0, "{path}");
         starts += text.matches("fngated(").count();
-        forwards += text.matches(forward).count();
+        forwards += text.matches(forward).count() + text.matches(roomed).count();
         restarts += text.matches("fnrestart(").count();
         inner_restarts += text
             .matches("{self.inner.restart(rig,local,held,storage)}")
@@ -1626,22 +1645,22 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     }
     assert_eq!(
         (freshes, inner_freshes),
-        (8, 5),
-        "the fresh start: the trait's, the device adapter's, the timed start's refusal, and the five adapters \
+        (9, 6),
+        "the fresh start: the trait's, the device adapter's, the timed start's refusal, and the six adapters \
          that hand on their inner adapter's"
     );
     assert_eq!(
         (restarts, inner_restarts),
-        (8, 5),
-        "the restart's start: the trait's, the device adapter's, the timed start's refusal, and the five \
+        (9, 6),
+        "the restart's start: the trait's, the device adapter's, the timed start's refusal, and the six \
          adapters that hand on their inner adapter's"
     );
     assert_eq!(
         (starts, forwards),
-        (8, 5),
+        (9, 6),
         "the trait's method, the device adapter's, the late start's own start of a tenure under a timeout, \
-         and the recording, the reading, the returned owner's, the held history's and the counting \
-         adapters', which hand on their inner adapter's"
+         and the recording, the reading, the returned owner's, the held history's, the takeover's and the \
+         counting adapters', which hand on their inner adapter's"
     );
     let direct = body(
         owner,
@@ -1649,7 +1668,8 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
         "\n}\n",
     );
     let adapted = "fngated(&mutself,rig:&mutSpdk<'a,'l>)->Result<Capped<SpdkDisk<'l>>,Refused>{\
-                   rig.start_gated()}";
+                   letdepth=rig.depth;rig.depth=depth.saturating_add(self.spare);\
+                   letstarted=rig.start_gated();rig.depth=depth;started}";
     assert_eq!(direct.matches(adapted).count(), 1, "{direct}");
     let admission = "letmappings=(rig.lock.0.mappings()).map_err(|error|format!(\"\"))?;\
                      letalone=|mapped:&crate::bind::NvmeBinding|{\

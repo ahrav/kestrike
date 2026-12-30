@@ -4230,7 +4230,14 @@ fn check_through<C: Call>(
     let mut out = Vec::new();
     let seams = (commands::answering, connect);
     let held = exercise.clone();
-    let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+    let exit = checking(
+        held,
+        (own_euid(), None),
+        &seen,
+        seams,
+        &mut clock_us,
+        &mut out,
+    );
     let result = tagged(&String::from_utf8(out).unwrap(), "RESULT");
     (exit, result.unwrap_or(Value::Null))
 }

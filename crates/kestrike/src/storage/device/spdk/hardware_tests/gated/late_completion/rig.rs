@@ -226,6 +226,10 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Start {
     ) -> Result<(Capped<SpdkDisk<'l>>, Attacher), Refused> {
         Err(single_reach())
     }
+
+    fn laid(&mut self, layout: &Layout) {
+        Inside::<Spdk<'a, 'l>>::laid(&mut self.inner, layout);
+    }
 }
 
 /// `Kept` is the adapter of a tenure that keeps the counts: it hands the cache the driver its inner adapter

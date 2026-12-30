@@ -502,18 +502,20 @@ fn a_word_neither_reader_takes_ends_the_start_and_the_owner_with_2_at_their_firs
     }
 }
 
-/// A timeout beside a word or a point that arms the writes record, the one pair of a start's settings that no
-/// tenure is specified for. Under the event arm, each name that arms the record on this kind ends a start that
-/// was given the timeout with 2 ahead of its bind, and so does each point under any arm's word. The start reads
-/// the instant's variable, the point's, the timeout's, the endings record's, the count of bytes, the arm's word
-/// and the clock's word, and no other: it reads neither the state directory's path nor the device's, makes
+/// A timeout beside a word or a point that arms the writes record, or beside a takeover's form: the pairs of a
+/// start's settings that no tenure is specified for. Under the event arm, each name that arms the record on this
+/// kind ends a start that was given the timeout with 2 ahead of its bind, and so does each point under any arm's
+/// word and each of the three forms of a takeover. The start reads
+/// the instant's variable, the point's, the timeout's, the endings record's, the takeover's, the count of bytes,
+/// the arm's word and the clock's word, and no other: it reads neither the state directory's path nor the
+/// device's, makes
 /// no units and no launch, and leaves the state directory as it stood. It tells one line, which names the
-/// timeout's variable, the word and the instant's variable, or the point and the point's variable, and the
-/// cell's usage text once. `root-slot-landed`
+/// timeout's variable, the word and the instant's variable, or the point and the point's variable, or the form
+/// and the takeover's variable, and the cell's usage text once. `root-slot-landed`
 /// keeps the kind's own refusal. Each row beside the pair differs from it in one setting and is told no such
 /// line: the word with no timeout, the timeout with no word, the pair under the control arm, where the word
-/// names no state, the point with no timeout, and the timeout beside a crash's instant. In the host's PID
-/// namespace the first three of those rows reach their launch.
+/// names no state, the point with no timeout, the timeout beside a crash's instant, and a form with no timeout.
+/// In the host's PID namespace the first three of those rows reach their launch.
 #[test]
 fn a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahead_of_its_bind() {
     // The child writes the cell's lines to its own descriptors, so its standard error holds what was told.
@@ -539,7 +541,8 @@ fn a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahe
             // One start over a cycle that can launch: its exit, the units it made and the launches it ran, the
             // variables it read, what it told, and whether the state directory stands as it stood.
             let started = |words: (Option<&str>, Option<&str>, Option<&str>),
-                           micros: Option<&str>| {
+                           micros: Option<&str>,
+                           form: Option<&str>| {
                 let (arm, word, point) = words;
                 let mut cycle = Cycle::new();
                 cycle.manifested();
@@ -550,6 +553,10 @@ fn a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahe
                 }
                 if let Some(micros) = micros {
                     cycle.vars.insert(timeout.to_owned(), micros.to_owned());
+                }
+                if let Some(form) = form {
+                    let name = "KESTRIKE_CELL_TAKEOVER".to_owned();
+                    cycle.vars.insert(name, form.to_owned());
                 }
                 let stood = entries(&cycle.state);
                 let (made, launched) = (Cell::new(0), Cell::new(0));
@@ -580,12 +587,14 @@ fn a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahe
             };
             let pair = "a start takes no timeout beside the word";
             let pointed = "a start takes no timeout beside the point";
+            let formed = "a start takes no timeout beside the form";
             let usage = super::super::cell::exercise::USAGE;
             let observed = [
                 "KESTRIKE_CELL_INSTANT",
                 "KESTRIKE_CELL_POINT",
                 timeout,
                 "KESTRIKE_CELL_ENDINGS",
+                "KESTRIKE_CELL_TAKEOVER",
                 "KESTRIKE_CELL_BYTES",
                 "KESTRIKE_CELL_ARM",
                 "KESTRIKE_CELL_CLOCK",
@@ -594,7 +603,7 @@ fn a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahe
                 let name = state.name();
                 for arm in [None, Some("event")] {
                     let words = (arm, Some(name), None);
-                    let (exit, counts, read, told, kept) = started(words, Some("200000"));
+                    let (exit, counts, read, told, kept) = started(words, Some("200000"), None);
                     let row = format!("{name} {arm:?}");
                     assert_eq!((exit, counts), (Some(2), (0, 0)), "{row}: {told}");
                     if state == Instant::RootSlotLanded {
@@ -625,7 +634,7 @@ fn a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahe
                 let name = point.name();
                 for arm in [None, Some("event"), Some("control")] {
                     let words = (arm, None, Some(name));
-                    let (exit, counts, read, told, kept) = started(words, Some("200000"));
+                    let (exit, counts, read, told, kept) = started(words, Some("200000"), None);
                     let row = format!("the point {name} {arm:?}");
                     assert_eq!((exit, counts), (Some(2), (0, 0)), "{row}: {told}");
                     assert!(kept, "{row}: the state directory stands as it stood");
@@ -645,6 +654,33 @@ fn a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahe
                     assert_eq!(told.matches(usage).count(), 1, "{row}: {told}");
                 }
             }
+            // A takeover's tenure runs over its recording disk, for which no tenure under the timeout is
+            // specified, so the timeout beside a form is refused as well: the start ends with 2 on a line that
+            // names the form and the takeover's variable.
+            for form in ["self", "foreign", "refused"] {
+                let (exit, counts, read, told, kept) =
+                    started((None, None, None), Some("200000"), Some(form));
+                let row = format!("the form {form}");
+                assert_eq!((exit, counts), (Some(2), (0, 0)), "{row}: {told}");
+                assert!(kept, "{row}: the state directory stands as it stood");
+                assert_eq!(read, observed, "{row}: the start reads no other variable");
+                let line = format!(
+                    "{timeout}: {formed} {form} of KESTRIKE_CELL_TAKEOVER: the takeover's tenure runs over its \
+                     recording disk, for which no tenure under the timeout is specified\n"
+                );
+                let told_as = |lead: &str| told.matches(&format!("cell: {lead}{line}")).count();
+                let named = (
+                    told.matches(timeout).count(),
+                    told_as(""),
+                    told_as("refused with 2: "),
+                );
+                assert_eq!(
+                    named,
+                    (2, 1, 1),
+                    "{row}: one line that names the timeout's variable and the form: {told}"
+                );
+                assert_eq!(told.matches(usage).count(), 1, "{row}: {told}");
+            }
             let beside = [
                 ((Some("event"), Some("segment-write"), None), None, true),
                 ((None, None, None), Some("200000"), true),
@@ -661,7 +697,7 @@ fn a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahe
                 ),
             ];
             for (words, micros, launches) in beside {
-                let (exit, (_, launched), _, told, _) = started(words, micros);
+                let (exit, (_, launched), _, told, _) = started(words, micros, None);
                 let row = format!("{words:?} {micros:?}");
                 assert!(
                     !told.contains(pair) && !told.contains(pointed),
@@ -671,6 +707,12 @@ fn a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahe
                     assert_eq!((exit, launched), (Some(7), 1), "{row}: {told}");
                 }
             }
+            // A form with no timeout is no such pair.
+            let (_, _, _, told, _) = started((None, None, None), None, Some("self"));
+            assert!(
+                !told.contains(formed),
+                "the form self with no timeout: no refusal of the pair: {told}"
+            );
         },
     );
 }
@@ -1163,7 +1205,7 @@ fn started(cycle: &Cycle, host: &Host) -> (i32, Handed) {
 /// the control arm or with no instant. It exits 2 ahead of its launch for a word that neither reader of the
 /// instant's variable takes, under either arm, for `root-slot-landed`, and beside a writes record of another
 /// cycle. The unit unsets each name that a reader of the start reads: the crash reader's three, the endings
-/// record's, the arm's and the clock's.
+/// record's, the takeover's, the arm's and the clock's.
 #[test]
 fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_otherwise() {
     let host = Host::system();
@@ -1175,6 +1217,7 @@ fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_othe
     cycle.manifested();
     let mut names = Given::names();
     names.push(Reader::name(instants::ENDINGS));
+    names.push(Reader::name(super::takeover::TAKEOVER));
     names.push(Reader::name(ARM));
     names.push(Reader::name(super::clock::CLOCK));
     let rows = [
