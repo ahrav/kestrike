@@ -12,7 +12,7 @@ use super::observed::{made, quoted, snapshot, started};
 /// Each model under `quint/` with the names `properties` prints for it: the property of each
 /// passing, unmutated check or simulation of the model's family, and each name of the model that
 /// such a property reaches through its conjuncts.
-const MODELS: [(&str, &[&str]); 58] = [
+const MODELS: [(&str, &[&str]); 59] = [
     (
         "allowance.qnt",
         &[
@@ -29,6 +29,8 @@ const MODELS: [(&str, &[&str]); 58] = [
             "OneLiveRecordPerVfioDevice",
             "RecordBeforeDriverExit",
             "ReleaseRestoresOwnRecordOnly",
+            "RollbackKeepsEarlierRecord",
+            "WritesUnderOwnRecordOnly",
             "safety",
         ],
     ),
@@ -490,6 +492,7 @@ const MODELS: [(&str, &[&str]); 58] = [
             "HitReturnsItsOwnBytes",
             "HitWaitsForOneRewrite",
             "ListedObjectLiesWhole",
+            "NoCommandIsLeftBehind",
             "NoHitWaitsForASlot",
             "NoReadStartsBehindTheDecision",
             "OpenPlaceGoesToNobody",
@@ -501,6 +504,7 @@ const MODELS: [(&str, &[&str]); 58] = [
             "RewritesAreFew",
             "SlotGoesBack",
             "SuccessorIsUntouched",
+            "UnsentCostsNoRecord",
             "anyDrive",
             "holdEnds",
             "progress",
@@ -542,6 +546,15 @@ const MODELS: [(&str, &[&str]); 58] = [
             "AnsweredOnce",
             "RefusedOnlyWhileBound",
             "WatermarkCoversAnswered",
+            "safety",
+        ],
+    ),
+    (
+        "shell.qnt",
+        &[
+            "deadlineEnabled",
+            "noWaiterAfterStop",
+            "oneTerminal",
             "safety",
         ],
     ),
@@ -671,7 +684,10 @@ const MODELS: [(&str, &[&str]); 58] = [
             "BoundManifest",
             "ClosedOwesOneAck",
             "CompleteNeedsAll",
+            "CopiedHoldsItsManifest",
+            "DroppedLeavesZeros",
             "ExposedIsIncomplete",
+            "GoodRangeStays",
             "InOrder",
             "InWindow",
             "RecordEndsInBound",

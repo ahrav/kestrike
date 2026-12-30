@@ -115,11 +115,14 @@ pub(super) fn noticed(line: &str) {
 
 /// `BEHIND` lists `(family, model)` pairs whose recorded model text differs from the checkout's.
 const BEHIND: &[(&str, &str)] = &[
+    ("identity", "identity.qnt"),
     ("tenure", "tenure.qnt"),
     ("saturation", "saturation.qnt"),
     ("join", "saturation.qnt"),
     ("suffix", "suffix.qnt"),
     ("join", "suffix.qnt"),
+    ("settle", "settle.qnt"),
+    ("window", "window.qnt"),
     ("prefix", "prefix.qnt"),
     ("join", "prefix.qnt"),
     ("join", "joins.qnt"),

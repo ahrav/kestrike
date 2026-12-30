@@ -923,10 +923,10 @@ fn tenure_or_cut(
                                         target = None;
                                     }
                                     Some(Err(
-                                        refusal @ (FillPublishError::History | FillPublishError::Superseded),
+                                        refusal @ (FillPublishError::History(_) | FillPublishError::Superseded),
                                     )) => {
                                         last.replace(format!("fill of {n}: {refusal:?}"));
-                                        if refusal == FillPublishError::History {
+                                        if matches!(refusal, FillPublishError::History(_)) {
                                             histories.set(histories.get() + 1);
                                         }
                                         target = None;
@@ -4778,6 +4778,7 @@ pub(crate) use replacement_tests::single_reach_replacements;
 #[test]
 fn an_older_block_unit_and_payload_planted_over_the_later_one_on_a_shared_volume_are_refused_behind_a_takeover()
  {
+    let _memory = crate::host::plan::tests::holding_mib(660);
     // The draws of this seed end with the later block certified, which about one seed in twelve gives.
     older_images_planted(35, true, 31);
     older_images_planted(30, false, 3);

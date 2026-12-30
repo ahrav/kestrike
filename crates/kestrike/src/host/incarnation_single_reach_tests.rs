@@ -40,7 +40,7 @@ use crate::host::duties::tests::fill_bytes_until;
 use crate::host::fencer::{Admitted, Connect, Connected, Release};
 use crate::host::lane::Lane;
 use crate::host::link::tests::run;
-use crate::host::link::{Link, Status};
+use crate::host::link::{Link, Run, Status};
 use crate::host::recover::{Role, Sources, survey};
 use crate::host::recover_reach_tests::{admission_of, admitted, compared, lent, mapped_at};
 use crate::host::recover_tests::{Watch, WatchedClock, inputs, role_pair};
@@ -99,6 +99,7 @@ fn mapped(reach: Reach) -> NvmeBinding {
 pub(crate) struct Ran {
     pub(crate) exit: Exit,
     left: Option<Exit>,
+    counted: Option<(crate::storage::VolumeReport, crate::net::PutReport)>,
     pub(crate) open: Opening,
     connects: u32,
     admits: u32,
@@ -400,6 +401,22 @@ impl Getting {
 pub(crate) fn started<'x, D, C, R>(
     store: &Shared,
     local: &mut R,
+    device: (C, Option<Single<'x>>, &'x BufferArena<TestPlatform>),
+    drive: Drive,
+    rig: &impl Rig<D>,
+) -> Ran
+where
+    D: Disk,
+    C: Connect<D>,
+    R: HoldSource + HoldRecords,
+{
+    started_as(run(2), store, local, device, drive, rig)
+}
+
+pub(crate) fn started_as<'x, D, C, R>(
+    run: Run,
+    store: &Shared,
+    local: &mut R,
     (connect, single, arena): (C, Option<Single<'x>>, &'x BufferArena<TestPlatform>),
     drive: Drive,
     rig: &impl Rig<D>,
@@ -447,7 +464,7 @@ where
     let composition = Composition {
         announce: Announce {
             link,
-            run: run(2),
+            run,
             ended: None,
             unsettled: false,
             tries: std::num::NonZeroU32::MIN,
@@ -455,7 +472,7 @@ where
         },
         inputs: &fixed,
         instance: &unbound,
-        execution: execution_bytes(),
+        execution: run.1.execution(),
         client,
         local,
         state: std::path::Path::new("/srv/state"),
@@ -660,7 +677,7 @@ where
             (&gate, StandbyGate::qualified()),
             composition,
             now,
-            (vetting(drive == Drive::Unvetted), lane, told),
+            (vetting(drive == Drive::Unvetted), lane, told, |_| false),
             hook,
             stopped,
             park,
@@ -672,6 +689,7 @@ where
     Ran {
         exit: ending.exit,
         left: ending.left,
+        counted: ending.counted,
         open: ending.open,
         connects: 0,
         admits: 0,
@@ -2142,4 +2160,22 @@ fn an_owner_over_another_or_a_blank_device_parks_at_one_attempt_and_the_recorded
             &arm,
         );
     }
+}
+
+/// The incarnation's end carries the volume's counters from the owner's shutdown: the root that a fresh tenure wrote is
+/// counted and each metadata command that it sent has ended. An end that carried none, or a fresh count, says nothing
+/// of the tenure. An incarnation that never served carries none.
+#[test]
+fn an_incarnation_s_end_carries_the_counters_that_its_owner_s_shutdown_read() {
+    let (store, mut local) = fresh_at(attached());
+    let device = media(MEDIA);
+    let handed = (Handed::Single(attached()), false);
+    let served = incarnation((&store, &device), &mut local, handed, Drive::Stops);
+    assert_eq!(served.exit, Exit::Stopped, "{:?}", served.open);
+    let (counted, _) = served.counted.expect("the owner shut down");
+    assert!(counted.metadata_done > 0, "{counted:?}");
+    let ended = counted.metadata_done + counted.metadata_failed;
+    assert_eq!(counted.metadata_submitted, ended, "{counted:?}");
+    let refused = incarnation((&store, &device), &mut local, handed, Drive::Unvetted);
+    assert_eq!(refused.counted, None, "{:?}", refused.open);
 }

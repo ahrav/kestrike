@@ -14,7 +14,9 @@ use crate::rust_lane_hosts::AARCH64_CPUINFO;
 fn inspect(lane: &'static str, machine: &str, objdump: &str) -> (Scan, Run) {
     let scan = Scan::tag_comparison(lane, machine, objdump);
     let mut command = scan.command(&scan.root);
-    command.env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1");
+    command
+        .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1")
+        .env("CARGO_PROFILE_RELEASE_LTO", "fat");
     let step = scan.lane.run(command);
     (scan, step)
 }
@@ -52,6 +54,7 @@ fn the_tag_compare_lane_binds_the_release_build_and_refuses_another_host_or_objd
         let env = build_env(&scan);
         assert_eq!(env["RUSTFLAGS"], flags);
         assert!(!env.contains_key("CARGO_ENCODED_RUSTFLAGS"));
+        assert_eq!(env["CARGO_PROFILE_RELEASE_LTO"], "false", "{lane}");
         if machine == "aarch64" {
             assert_eq!(field(&identity, "profile"), Some(&string("release")));
             assert_eq!(field(&identity, "lto"), Some(&string("false")));

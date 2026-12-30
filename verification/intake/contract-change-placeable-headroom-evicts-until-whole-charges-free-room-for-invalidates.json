@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-placeable-headroom-evicts-until-whole-charges-free-room-for-invalidates",
+  "kind": "contract-change",
+  "changed": "The invariant states 32,700 fills in each of two tenures of 16,387 journal blocks, two in each of 16,350 blocks, where it stated 16,382 and its case held twice that. The last 37 blocks take no PUT, where the last five took none: ahead of the capacity the journal keeps 32 blocks for the REMOVE records of INVALIDATEs beside one widest record for each PUT that holds a grant, and an eviction or an expiry is refused where it would take one of them.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "placeable-headroom-evicts-until-whole-charges-free",
+    "reason": "Without the kept blocks the eviction records of granted uploads fill the journal to its capacity, and the owner refuses each INVALIDATE of a resident until a checkpoint pass publishes. The case of the two tenures holds the new count."
+  }
+}

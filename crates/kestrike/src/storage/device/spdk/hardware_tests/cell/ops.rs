@@ -1418,7 +1418,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 self.settling_records += 1;
                 super::holds::published(id);
             }
-            Err(FillPublishError::History) => {
+            Err(FillPublishError::History(_)) => {
                 if let Some(outcome) = self.declined(Some((id, request))) {
                     ended.push((id, outcome));
                 }

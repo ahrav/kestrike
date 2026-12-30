@@ -50,7 +50,7 @@ use super::super::super::record::Crc32c;
 use super::super::super::recovery::capture_tests::drain;
 use super::super::super::recovery::checkpoint::Checkpoint;
 use super::super::super::recovery::delta::{Cause, Record};
-use super::super::super::recovery::suffix::{SuffixBacklog, SuffixLog};
+use super::super::super::recovery::suffix::{SuffixBacklog, SuffixLog, SuffixShort};
 use super::super::super::recovery::suffix_tests::take;
 use super::super::super::recovery::{LSN_SHIFT, position};
 use super::super::super::store_tests::{client, shard};
@@ -305,7 +305,7 @@ fn a_refused_append_refuses_the_fill_or_removal_before_acknowledgment_and_change
     let slot = super::super::super::writable_tests::next_slot(&storage, &key(2));
     assert_eq!(
         publish(&storage, &mut dev, &key(2), &[2; 40]).err(),
-        Some(FillPublishError::History)
+        Some(FillPublishError::History(SuffixShort::Room))
     );
     assert_eq!(words(), before, "the refused fill changed nothing");
     conserved_at(&storage, slot, RETIRED);
@@ -2113,6 +2113,48 @@ fn an_open_block_wakes_the_tick_once_its_flush_interval_passes_and_no_earlier_ca
     storage.platform.ticks(&[Some(60)]);
     settle(&storage, &mut dev.volume, &dev.control);
     assert_eq!(delta_units(&dev.control), [DELTA, DELTA + 1]);
+}
+
+/// The sample of the tick's wake test serves the writer's own test behind it, and a further call of the writer takes one of its own.
+#[test]
+fn a_tick_that_finds_an_open_block_waiting_samples_the_clock_once_for_its_wake_and_its_writer() {
+    let _kind = of_nvme();
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let limits = SuffixLimits {
+        flush_ns: 10,
+        ..SUFFIX_LIMITS
+    };
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let mut log = super::super::super::recovery::suffix::SuffixLog::default();
+    assert!(log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+    storage.with_suffix(|current| *current = log).unwrap();
+    storage.platform.ticks(&[Some(1)]);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    let samples = || storage.platform.samples_taken();
+    let before = samples();
+    assert!(!dev.volume.metadata_ready(), "premise: the block waits");
+    dev.volume.stage_delta();
+    assert_eq!(samples() - before, 1, "the wake test and the writer");
+    dev.volume.stage_delta();
+    assert_eq!(samples() - before, 2, "the writer alone");
+    storage.platform.ticks(&[Some(20)]);
+    assert!(dev.volume.metadata_ready(), "premise: the block is due");
+    let woken = samples();
+    dev.volume.stage_delta();
+    assert_eq!(
+        samples(),
+        woken,
+        "the block leaves on the sample that woke it"
+    );
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(delta_units(&dev.control), [DELTA]);
 }
 
 fn open_flushing(storage: &Storage<TestPlatform>) {
@@ -4489,7 +4531,7 @@ fn a_poisoned_capture_drains_its_blocks_and_then_admits_checkpoint_units() {
         "the tick published the drained prefix"
     );
     // The closed log stays required: a fill and a removal refuse `History` and change nothing.
-    refused(&storage, &mut dev);
+    refused(&storage, &mut dev, SuffixShort::Room);
     let session = predecessor_session().get();
     let mut possible = PossiblyNamed::new((shard(), session), layout(), None);
     let checkpoint = Checkpoint {
@@ -4752,7 +4794,7 @@ fn a_required_suffix_refuses_every_change_until_it_opens() {
     let mut dev = cold(&storage, &buffers);
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
     storage.require_suffix().unwrap();
-    refused(&storage, &mut dev);
+    refused(&storage, &mut dev, SuffixShort::Unopened);
     let own = Suffix {
         session: predecessor_session().get(),
         start: 0,
@@ -4768,7 +4810,7 @@ fn a_required_suffix_refuses_every_change_until_it_opens() {
         ..SUFFIX_LIMITS
     };
     assert!(!open(invalid));
-    refused(&storage, &mut dev);
+    refused(&storage, &mut dev, SuffixShort::Unopened);
     assert!(open(SUFFIX_LIMITS));
     drop(publish(&storage, &mut dev, &key(2), &[2; 40]).unwrap());
     let mut budget = WorkBudget::new(1 << 20);
@@ -4790,9 +4832,46 @@ fn a_required_suffix_refuses_every_change_until_it_opens() {
     );
 }
 
+/// A copy of the candidate's extents that finds no memory is no state of the log. The tenure requires a log that
+/// never opened, and the publication's interposition ahead of its capture hold arms the allocator's one refusal:
+/// behind it the publication asks the allocator for nothing ahead of the room of that copy, so the refusal meets
+/// the copy's reservation, which the case reads from the count of fired refusals. The fill is refused
+/// `History(Room)`, the refusal a PUT answers with `ObjectPressure`, and not by the log's state: the same fill
+/// with memory, behind it, is refused `Unopened` by the log, whose open would clear that refusal and would supply
+/// no memory. A refusal that read the log's state at the failed copy would give `Unopened` for the first fill.
+/// The refusing allocator stands in a test build with debug assertions on, and so does the case.
+#[cfg(debug_assertions)]
+#[test]
+fn a_fill_whose_entry_finds_no_memory_is_refused_as_room_under_a_required_log_that_never_opened() {
+    use super::super::super::publication::INTERPOSE_BEFORE_INHIBITION;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = cold(&storage, &buffers);
+    storage.require_suffix().unwrap();
+    let fired = crate::instrument::refusals();
+    INTERPOSE_BEFORE_INHIBITION.with(|hook| hook.set(Some(|_| crate::instrument::refuse_next())));
+    let roomless = publish(&storage, &mut dev, &key(2), &[2; 40]).err();
+    assert_eq!(
+        crate::instrument::refusals() - fired,
+        1,
+        "premise: the copy's reservation met the one refusal"
+    );
+    assert_eq!(
+        roomless,
+        Some(FillPublishError::History(SuffixShort::Room)),
+        "memory is no state of the log"
+    );
+    assert_eq!(
+        publish(&storage, &mut dev, &key(2), &[2; 40]).err(),
+        Some(FillPublishError::History(SuffixShort::Unopened)),
+        "with memory the log refuses the same fill by its state"
+    );
+}
+
 /// A fill and a removal of `key(1)`'s entry each refuse `History` and change no membership word or log state, and
-/// the entry still serves.
-fn refused<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
+/// the entry still serves. The fill's refusal carries `short`, how the log the caller built stands: `Unopened` for
+/// a required log that never opened and `Room` for one closed behind its open.
+fn refused<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>, short: SuffixShort) {
     let pool = storage.pool();
     let words = || {
         (
@@ -4805,7 +4884,7 @@ fn refused<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
     let before = words();
     assert_eq!(
         publish(storage, dev, &key(2), &[2; 40]).err(),
-        Some(FillPublishError::History)
+        Some(FillPublishError::History(short))
     );
     let mut budget = WorkBudget::new(1 << 20);
     assert_eq!(

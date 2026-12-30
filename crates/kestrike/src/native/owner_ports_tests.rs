@@ -404,3 +404,47 @@ fn a_port_beside_a_lost_one_starts_nothing_more_by_that_port_s_name_and_its_own_
     second.device_stopped(proof).unwrap();
     let _undone = undone(second);
 }
+
+#[test]
+fn an_attach_behind_a_stop_resets_the_function_and_re_initializes_the_driver_ahead_of_its_configuration()
+ {
+    let env = Environment::detached();
+    let absent = PortError::Native("configure", -libc::ENODEV);
+    let rows = [
+        (OFF, PROBED, vec![(ON, "1".to_owned())], absent, OFF),
+        (
+            OFF,
+            "ENA_DRIVER: another placement\n",
+            vec![(ON, "1".to_owned())],
+            PortError::Llq,
+            OFF,
+        ),
+        (ON, PROBED, Vec::new(), absent, ON),
+    ];
+    for (command, log, expected, refused, left) in rows {
+        let arena = new_arena();
+        let mut registration = ready(&env, &arena);
+        let dir = Rc::new(Dir::new(command, Some(true)));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (at, noted) = (Rc::clone(&dir), Rc::clone(&seen));
+        let supervisor = Arc::new(Recorder::new());
+        let mut port = restartable(&dir, &mut registration, false, supervisor).reinitializing(
+            ATTACHED,
+            move || {
+                noted.borrow_mut().push((at.command(), at.reset_written()));
+                (0, log.to_owned())
+            },
+        );
+        assert_eq!(
+            port.prepare(),
+            Err(refused),
+            "premise: no native port stands behind the case"
+        );
+        assert_eq!(
+            *seen.borrow(),
+            expected,
+            "the driver starts over a function that was reset and may master the bus"
+        );
+        assert_eq!(dir.command(), left);
+    }
+}

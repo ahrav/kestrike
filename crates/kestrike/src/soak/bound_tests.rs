@@ -3651,14 +3651,16 @@ fn a_registration_refused_for_the_host_s_dma_mode_names_the_approval_and_the_act
         assert_eq!(
             refused(RegistrationStep::Mode, allowed),
             format!(
-                "registration: Mode\nkestrike-soak: cause: one of these holds: the IOMMU class \
-                 /sys/class/iommu, the mount table or /sys/module/vfio/parameters/enable_unsafe_noiommu_mode \
-                 could not be read; the host has no guest IOMMU, and that parameter is not Y or the command \
-                 gives no KESTRIKE_ALLOW_NO_IOMMU=1; the host has a guest IOMMU and the parameter reads Y; the \
-                 vfio-pci driver is not loaded. The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1\n\
+                "registration: Mode\nkestrike-soak: cause: one of these holds: the mount table cannot be read \
+                 or fails its check; the IOMMU class /sys/class/iommu or \
+                 /sys/module/vfio/parameters/enable_unsafe_noiommu_mode could not be read; the host has no \
+                 guest IOMMU, and that parameter is not Y or the command gives no KESTRIKE_ALLOW_NO_IOMMU=1; \
+                 the host has a guest IOMMU and the parameter reads Y; the vfio-pci driver is not loaded. \
+                 The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1\n\
                  kestrike-soak: remedy: where a mount covers one of those entries or the mount table cannot \
-                 be read, run kestrike-soak in the host's own mount namespace; otherwise load vfio-pci where \
-                 it is not loaded; a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
+                 be read or fails its check, run kestrike-soak in the host's own mount namespace; otherwise \
+                 load vfio-pci where it is not loaded; a change of \
+                 /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
                  until every binding of this host is released: on a host with a guest IOMMU whose parameter \
                  reads Y, set it to N; on a host without one, set it to Y and give KESTRIKE_ALLOW_NO_IOMMU=1 \
                  only where the host stands on the no-IOMMU allowlist, and bind nothing on any other such \

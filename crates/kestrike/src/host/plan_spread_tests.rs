@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 
 use super::pace::{Projected, Steps, UnitCommands, sum};
 use super::{
-    BEGUN, LAB, REQUESTS, ROUND_US, Round, SlotRun, Stepping, WHOLE_SLOT, configured, hdd_facts,
-    opened, planned_on, rotating, single_reach_served,
+    BEGUN, LAB, REQUESTS, ROUND_US, Round, SlotRun, Stepping, TURN_ROUNDS, WHOLE_SLOT, configured,
+    hdd_facts, holding_mib, opened, planned_on, rotating, single_reach_served,
 };
 use crate::bind::DeviceKind;
 use crate::failover::planned::Kind;
@@ -58,6 +58,8 @@ struct Ran {
 }
 
 fn ran(scene: Scene) -> Ran {
+    // An owner of a million objects holds 480 MiB, and one of 630,000 or fewer 375.
+    let _memory = holding_mib(if scene.members > 630_000 { 490 } else { 380 });
     let config = Config {
         endpoint: OWNER.endpoint,
         keys_max: scene.members,
@@ -96,6 +98,9 @@ fn ran(scene: Scene) -> Ran {
         rounds += 1;
         if !open {
             open = rounds.is_multiple_of(50) && opened(&volume);
+            if open {
+                TURN_ROUNDS.set(4);
+            }
             return;
         }
         let read = (round.storage).with_suffix(|log| (log.head(), log.headroom()));

@@ -8,6 +8,7 @@ use super::{
 #[test]
 fn of_224_small_puts_in_flight_each_that_meets_a_full_journal_waits_for_the_pass_and_none_is_refused_for_it()
  {
+    let _memory = super::holding_mib(670);
     const LOAD_US: u64 = 3_500_000;
     let classed = classed(Classed::Ebs, CLASSED_KEYS);
     let each = classed.2.owner.put.peer_small_puts as usize;
@@ -40,13 +41,15 @@ fn of_224_small_puts_in_flight_each_that_meets_a_full_journal_waits_for_the_pass
     };
     let report = classed_serving(&classed, Some(stepping), script);
     assert!(
-        report.journal_waits >= 224 && published >= 100_000,
-        "premise: every PUT in flight waits for the journal, and the pass gives its room back inside the load: \
-         {published} published, {report:?}"
+        report.journal_waits + report.record_waits >= 224 && published >= 100_000,
+        "premise: every PUT in flight waits for the journal, ahead of its grant or behind its bytes, and the pass \
+         gives its room back inside the load: {published} published, {report:?}"
     );
     assert_eq!(
-        report.refused_journal, 0,
+        (report.refused_journal, report.failed_publish),
+        (0, 0),
         "a wait that ends with the run wait of 60 ms refuses each waiting PUT ahead of the pass that frees its \
-         room, again and again: {report:?}"
+         room, again and again, and a journal that has not opened, read as a closed one, refuses each PUT that was \
+         granted ahead of the tenure's first pass: {report:?}"
     );
 }

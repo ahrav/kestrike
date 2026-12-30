@@ -23,7 +23,7 @@ const INTERVAL_US: u64 = 2_000;
 const STALL_US: u64 = 3_000;
 const CUTS: u64 = 40;
 /// One cut holds 102 MiB.
-const AT_ONCE: usize = 5;
+const AT_ONCE: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Beside {
@@ -286,7 +286,7 @@ fn arm_of(arm: Arm) -> Vec<Lost> {
 /// judge finds a fill 7.9 ms old at 1.0 ms a write.
 #[test]
 fn no_cut_loses_a_change_older_than_the_interval_and_two_writes_at_16_blocks() {
-    let _memory = holding_mib(740);
+    let _memory = holding_mib(1_110);
     let mut oldest = Vec::new();
     for write_us in [400, 1_000] {
         for beside in [Beside::Load, Beside::Pass, Beside::Stall, Beside::Wrap] {
@@ -535,6 +535,7 @@ struct Behind {
 /// write of its units and half for their read-back. The power is cut at the fraction `at` of [`CUTS`] of the pass, and the
 /// owner restarts and reads each key.
 fn cut_beside_a_pass(write_us: u64, pass_us: u64, at: u64) -> Behind {
+    let _memory = holding_mib(70);
     use super::{get, put};
     use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
     let config = Config {
@@ -739,15 +740,20 @@ fn cut_beside_a_pass(write_us: u64, pass_us: u64, at: u64) -> Behind {
 #[test]
 fn no_cut_beside_a_pass_of_1_s_or_of_9_s_takes_a_put_older_than_the_claim_or_brings_back_an_invalidated_version()
  {
+    // Sixteen cuts hold 60 MiB each.
+    let _memory = holding_mib(970);
+    let ats: Vec<_> = (0..CUTS).collect();
     for (write_us, pass_us) in [(400, 1_000_000), (1_000, 9_000_000)] {
-        let cuts: Vec<_> = std::thread::scope(|scope| {
-            let cuts: Vec<_> = (0..CUTS)
-                .map(|at| scope.spawn(move || cut_beside_a_pass(write_us, pass_us, at)))
-                .collect();
-            cuts.into_iter()
-                .map(|cut| cut.join().expect("the cut"))
-                .collect()
+        let cuts = ats.chunks(16).flat_map(|ats| {
+            std::thread::scope(|scope| {
+                let cuts: Vec<_> = (ats.iter())
+                    .map(|&at| scope.spawn(move || cut_beside_a_pass(write_us, pass_us, at)))
+                    .collect();
+                let ended = cuts.into_iter().map(|cut| cut.join().expect("the cut"));
+                ended.collect::<Vec<_>>()
+            })
         });
+        let cuts: Vec<_> = cuts.collect();
         let bad = cuts.iter().filter(|cut| {
             !cut.older.is_empty() || !cut.revived.is_empty() || !cut.missed.is_empty()
         });

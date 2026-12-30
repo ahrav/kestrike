@@ -403,7 +403,7 @@ fn the_reader_refuses_a_link_a_directory_a_fifo_and_a_record_past_its_bound_and_
 }
 
 /// The road of the word on a cell, which no case without hardware runs to its end, held as text: the start
-/// and the owner keep the given words that `Given::recording` returns, the start hands them to its owner
+/// and the owner keep the given words that `Given::recording` and `Given::taking` return, the start hands them to its owner
 /// object and the owner to its tenure, and the unit's `Gated` takes the record's creator where those words
 /// arm it. This holds the wiring as written and shows no tenure that wrote a file.
 #[test]
@@ -413,7 +413,10 @@ fn the_start_and_the_owner_carry_the_word_they_read_to_the_unit_s_gated_owner() 
         let (_, body) = unit.split_once(from).unwrap();
         body.split_once("\n}\n").unwrap().0
     };
-    let kept = "    let crash = match crash.recording(var) {\n        Ok(crash) => crash,\n";
+    let kept = concat!(
+        "    let crash = match crash.recording(var).and_then(|crash| crash.taking(var)) {\n",
+        "        Ok(crash) => crash,\n",
+    );
     let (start, owner) = (
         body("pub(crate) fn start_kinded<"),
         body("pub(crate) fn owner_under("),
@@ -479,6 +482,7 @@ fn the_word_record_arms_the_record_and_reaches_the_unit_only_where_set_and_anoth
         "KESTRIKE_CELL_STREAM_PACE_MS",
         "KESTRIKE_CELL_POINT",
         "KESTRIKE_CELL_ENDINGS",
+        "KESTRIKE_CELL_TAKEOVER",
         "KESTRIKE_CELL_ARM",
         "KESTRIKE_CELL_CLOCK",
     ];

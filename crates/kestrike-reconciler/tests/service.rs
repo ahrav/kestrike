@@ -1302,7 +1302,9 @@ mod init {
         kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
         --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... \
         [--uncompared]\n       \
-        kestrike-reconciler format-set\n";
+        kestrike-reconciler format-set\n       \
+        kestrike-reconciler sealed --config <file> [--field <name>]\n       \
+        kestrike-reconciler report --config <file> <report file>\n";
 
     #[test]
     fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
@@ -1441,7 +1443,7 @@ mod init {
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names the seven operational commands, each on a line of its own.
+    /// usage names the nine operational commands, each on a line of its own.
     #[test]
     fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
@@ -1467,6 +1469,7 @@ mod init {
             version::reads(Family::Receipt),
             version::both(Family::Watermark),
             version::reads(Family::AttachmentEra),
+            "family=Report reads=9-15".to_owned(),
             format!("family=configuration reads={0}-{0}", config::FORMAT),
             "family=directory reads=2-3".to_owned(),
             format!(
@@ -1700,7 +1703,9 @@ mod format_set {
              kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
              --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
              [--lost <host>]... [--uncompared]\n       \
-             kestrike-reconciler format-set\n"
+             kestrike-reconciler format-set\n       \
+             kestrike-reconciler sealed --config <file> [--field <name>]\n       \
+             kestrike-reconciler report --config <file> <report file>\n"
         );
         let unknown = binary(&["build".as_ref()]);
         assert_eq!(unknown.status.code(), Some(2));
@@ -2164,7 +2169,9 @@ mod check {
                      kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock \
                      <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
                      [--lost <host>]... [--uncompared]\n       \
-                     kestrike-reconciler format-set\n";
+                     kestrike-reconciler format-set\n       \
+                     kestrike-reconciler sealed --config <file> [--field <name>]\n       \
+                     kestrike-reconciler report --config <file> <report file>\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
@@ -6583,10 +6590,6 @@ mod unread_shards {
         "zones.flags.store",
     ];
 
-    /// `History` configures one child run. Each `shown` entry specifies a shard, first tick, optional inclusive last
-    /// tick, and `Shown` value. The first matching entry applies. `unlisted` specifies the inclusive tick ranges when
-    /// volume listing fails. `unread` specifies a shard and the inclusive tick range when reads of that shard's
-    /// record fail.
     #[derive(Clone, serde::Serialize, serde::Deserialize)]
     pub(super) struct History {
         pub(super) ticks: usize,
@@ -6596,16 +6599,11 @@ mod unread_shards {
         pub(super) bound: Option<u64>,
     }
 
-    /// `Shown` selects the row that the volume listing returns for a shard's volume.
     #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
     pub(super) enum Shown {
-        /// The row reads state `error` and status `impaired`.
         Error,
-        /// The row reads state `error` and status `insufficient-data`.
         ErrorUnvalued,
-        /// The row reads state `in-use` and status `insufficient-data`.
         Unvalued,
-        /// The listing returns no row for the volume.
         Omitted,
     }
 
@@ -7112,3 +7110,6 @@ mod unjudged_volumes {
 
 #[path = "service/listed_disks.rs"]
 mod listed_disks;
+
+#[path = "service/viewers.rs"]
+mod viewers;
