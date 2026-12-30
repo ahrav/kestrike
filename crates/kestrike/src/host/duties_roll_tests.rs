@@ -25,7 +25,7 @@ use crate::storage::next_start_fixture::Composition;
 use crate::storage::owner_fixture::set_clock;
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::volume_fixture::{BUFFER, specs_with};
-use crate::storage::{FillPublishError, InvalidateError, NextStart};
+use crate::storage::{FillPublishError, InvalidateError, NextStart, SuffixShort};
 
 thread_local! {
     static STARTED: Cell<Option<ExitKind>> = const { Cell::new(None) };
@@ -538,7 +538,7 @@ fn successor_tenure(
                         let removed = owner.invalidate(&object_key(key), 4, &mut budget);
                         Some(removed.map(drop))
                     }
-                    Some(Err(FillPublishError::History)) => Some(Err(InvalidateError::History)),
+                    Some(Err(FillPublishError::History(_))) => Some(Err(InvalidateError::History)),
                     Some(Err(other)) => {
                         let line = format!("a FILL of {key} refused {other:?}");
                         wrong.borrow_mut().push(line);
@@ -1452,7 +1452,7 @@ fn rolled_behind_a_late_pass(
 /// behind the deadline.
 #[test]
 fn a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_try() {
-    use FillPublishError::History as Unfilled;
+    let unfilled = FillPublishError::History(SuffixShort::Room);
     use InvalidateError::History as Kept;
     let [captures, takes] = [true, false].map(|publish| ExitKind::Roll { publish });
     let margin = super::step_tests::wide().margin;
@@ -1473,7 +1473,7 @@ fn a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_t
         let (kinds, resumed, passes, window, suffixed) = match late {
             LatePass::Published => (vec![captures, takes], late_resume, 1, (taken, kept), true),
             LatePass::PublishedAtTheBound => {
-                let refused = (Some(Err(Unfilled)), Some(Err(Kept)));
+                let refused = (Some(Err(unfilled)), Some(Err(Kept)));
                 (vec![captures, takes], late_resume, 1, refused, false)
             }
             LatePass::StandingAtTheBound => (vec![takes], None, 0, (None, None), true),
