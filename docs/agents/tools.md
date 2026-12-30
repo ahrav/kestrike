@@ -899,7 +899,10 @@ place, the name and the witness of `join-coverage-preserve-reach-witnessLostRepl
 other part of each row stands as recorded.
 The `quint/joins.qnt` that also holds the module `passPublication` was laid this way under the two join
 recordings: the model's pin and the typecheck row of `join_recorded.json`, and the three rows of
-`join_cli_recorded.json` that start `join-typecheck`, took the SHA-256 of its copy.
+`join_cli_recorded.json` that start `join-typecheck`, took the SHA-256 of its copy. Those rows took it once
+more over the text whose two joins of the prefix model keep `reuses` and `loose` in their frames, and in
+`join_recorded.json` the seven case rows of the join of prefix with saturation took the digest of their
+`case.qnt` over it.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in
