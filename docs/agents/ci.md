@@ -3046,11 +3046,12 @@ output, so the step reads the run's reports under `evidence/tsan/tsan-run/`
 and the control's under `evidence/tsan/tsan-control/`.
 
 Four things the runtime does at a process's start, at a thread's start and
-at a process's exit, and two calls it answers itself, change what a test
+at a process's exit, two calls it answers itself, and the locks it takes
+change what a test
 reads, and the tests carry their fit to it, with no skip added beside the
 filters. The entry of 2026-12-24 on
 the cases that ThreadSanitizer's runtime ended, failed or reported on, and
-the entry of 2026-12-30 on the two calls, under
+the entries of 2026-12-30 on the two calls and on the locks, under
 "Tests" in `docs/DECISIONS.md` give each reason.
 
 - At each thread's start the runtime reads the thread's attributes with
@@ -3092,8 +3093,19 @@ the entry of 2026-12-30 on the two calls, under
   `crates/kestrike/src/storage/os/program_tests.rs` requires that the
   program's own range reads unlocked, and leaves the count of locked bytes
   unread.
+- The runtime takes locks of its own in the calls and the code it
+  instruments, and a child inherits each lock as another thread of its parent
+  held it. The launch of a one-case child (`crates/kept-threads`) creates it
+  with a raw `clone3`, which the runtime does not see. Under
+  `cfg(kestrike_tsan)`, which that crate's `build.rs` sets as well, the launch
+  makes that call between the runtime's two fork hooks,
+  `__sanitizer_syscall_pre_impl_fork` and `__sanitizer_syscall_post_impl_fork`:
+  the first waits for the runtime's locks and takes them, and the second
+  releases them in both processes. Without them a child created while another
+  thread held one waits for it for ever ahead of its `execve`, and the case
+  ends at the launch's 60 seconds.
 
-One case reads nothing in the step for a reason that is none of the four:
+One case reads nothing in the step for a reason that is none of these:
 the runtime's allocator stands in the C library's place, so `mallinfo2`
 counts none of a thread's blocks. Under `cfg(kestrike_tsan)` the case
 `a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle`
