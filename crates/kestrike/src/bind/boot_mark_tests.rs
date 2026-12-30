@@ -14,8 +14,10 @@
 //!   put back an entry of another writer that reached the name behind their look, and leave that entry at the
 //!   process's name where the mark's name is taken again ahead of the return. Each of their two looks holds
 //!   the entry it reads to the directory's mount: an entry that a look finds under a file mounted at the
-//!   mark's name or at the process's name is neither unlinked nor renamed behind that look, for a thread in
-//!   the mount namespace of the directory's descriptor and for one in another.
+//!   mark's name or at the process's name is never unlinked, and is renamed only back to the mark's name
+//!   from the process's, for a thread in
+//!   the mount namespace of the directory's descriptor and for one in another. Where the look at the
+//!   process's name finds their file with no link left, they unlink nothing there.
 //!
 //! The ids are written out here and the expected standings are worked by hand from the kernel's form of a boot
 //! id: five groups of 8, 4, 4, 4 and 12 lowercase hexadecimal digits, joined by hyphens.
@@ -2349,11 +2351,12 @@ fn removed_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
 ///
 /// Each removal refuses at a look, by an error of invalid data that names the entry as one on another mount
 /// than its directory, with the two mount IDs the kernel states in the namespace of the bind: at the first
-/// look, with no rename, where the writer acted ahead of it, and at the look at the process's name, with
-/// neither an unlink nor a rename back, where the writer acted behind the first look and the removal's
-/// rename carried the entry under the mount there. Read outside every namespace of the copy, where no mount
-/// covers them, the other writer's mark stands by its inode and its bytes, at the mark's name or, in the
-/// third directory, at the process's name, and the removal's file stands at the name the writer moved it
+/// look, with no rename, where the writer acted ahead of it, and at the look at the process's name where
+/// the writer acted behind the first look and the removal's rename carried the entry under the mount there.
+/// That removal makes no unlink and renames the entry back to the mark's name, by the steps of a return.
+/// Read outside every namespace of the copy, where no mount covers them, the other writer's mark stands at
+/// the mark's name by its inode and its bytes in each directory, and the removal's file stands at the name
+/// the writer moved it
 /// to. The case mounts in a user namespace and a mount namespace of a copy's own: where its host refuses
 /// the user namespace, the wait for the copy fails with that refusal. Where the host refuses the copy's
 /// first bind, of a scratch file over itself and ahead of every lock, lay and removal, the case is not run,
@@ -2363,9 +2366,9 @@ fn removed_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
 /// the mount, the kernel refuses neither the rename nor the unlink to a thread of another mount namespace,
 /// and the other writer's mark is unlinked and reported removed; in the fourth it answers with the kernel's
 /// refusal of its rename. A removal that holds its first look alone to the directory's mount fails the
-/// third directory, where it unlinks the mark at the process's name, and so does one that renames the
-/// entry back behind a look that found it on another mount, by the steps and by the name the mark stands
-/// at.
+/// third directory, where it unlinks the mark at the process's name, and so does one that leaves the
+/// entry at the process's name behind a look that found it on another mount, by the steps and by the name
+/// the mark stands at.
 #[test]
 fn a_removal_unlinks_no_entry_under_a_mount_from_another_mount_namespace() {
     run_body(
@@ -2418,7 +2421,7 @@ fn a_removal_unlinks_no_entry_under_a_mount_from_another_mount_namespace() {
                     false => "is refused: ResourceBusy",
                 };
                 let reached = match carried {
-                    true => &REMOVAL[..3],
+                    true => &RETURN[..],
                     false => &REMOVAL[..1],
                 };
                 expected.extend([
@@ -2436,7 +2439,7 @@ fn a_removal_unlinks_no_entry_under_a_mount_from_another_mount_namespace() {
                 ]);
                 // Read outside every namespace of the copy: the names and the bytes, whether each entry is
                 // the file the other writer left, by its inode, and the entry the refusing look names.
-                let stands = if carried { aside } else { MARK };
+                let looked = if carried { aside } else { MARK };
                 let named = mounts
                     .strip_prefix("the file ")
                     .and_then(|rest| rest.split(' ').next());
@@ -2445,23 +2448,17 @@ fn a_removal_unlinks_no_entry_under_a_mount_from_another_mount_namespace() {
                         (name.as_str(), bytes.as_deref().map(String::from_utf8_lossy))
                     })
                     .collect();
-                let back: Vec<_> = (after[at].iter().cloned())
-                    .map(|(name, inode, bytes)| match name == aside {
-                        true => (MARK.to_owned(), inode, bytes),
-                        false => (name, inode, bytes),
-                    })
-                    .collect();
                 outside.push(format!(
                     "{state}: the look names {named:?}; the entries are {held:?}; each is the file the \
                      other writer left: {}",
-                    format!("{back:?}") == left
+                    format!("{:?}", after[at]) == left
                 ));
                 let own = if lift { BOOT } else { EARLIER };
                 standing.push(format!(
                     "{state}: the look names {:?}; the entries are {:?}; each is the file the other \
                      writer left: true",
-                    Some(stands),
-                    [(stands, Some(BOOT)), (MOVED, Some(own))]
+                    Some(looked),
+                    [(MARK, Some(BOOT)), (MOVED, Some(own))]
                 ));
             }
             let outside: Vec<&str> = outside.iter().map(String::as_str).collect();
@@ -2469,8 +2466,8 @@ fn a_removal_unlinks_no_entry_under_a_mount_from_another_mount_namespace() {
             expected.extend(standing);
             assert_eq!(
                 seen, expected,
-                "each removal is refused at a look, the other writer's mark is not unlinked, and no entry \
-                 is renamed behind a look that found it on another mount"
+                "each removal is refused at a look, the other writer's mark is not unlinked, and it stands \
+                 at the mark's name behind each refusal"
             );
         },
     );
