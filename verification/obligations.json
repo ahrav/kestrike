@@ -40204,6 +40204,7 @@
         "failover::zone_loop::tests::replace::barrier::a_loop_whose_surveys_lie_more_than_three_ticks_apart_leaves_the_flip_between_them_to_commit",
         "failover::zone_loop::tests::replace::barrier::a_barrier_is_dated_by_the_reading_ahead_of_its_write",
         "failover::zone_loop::tests::replace::barrier::a_barrier_dated_behind_its_survey_counts_its_span_from_that_survey_as_well",
+        "failover::zone_loop::tests::replace::barrier::a_barrier_s_span_counts_the_time_that_the_loop_decides_behind_its_survey",
         "failover::zone_loop::tests::replace::barrier::a_write_back_that_finds_its_barrier_standing_judges_the_span_again_behind_its_shard_read",
         "failover::zone_loop::tests::replace::barrier::a_step_whose_provider_read_returns_behind_the_span_writes_the_barrier_again",
         "failover::zone_loop::tests::replace::barrier::a_fresh_mixed_listing_read_behind_the_span_writes_the_barrier_again",
