@@ -287,6 +287,42 @@ fn entries(locks: &Path) -> Vec<String> {
     names.filter(|name| name != "budgets.lock").collect()
 }
 
+/// Each byte of the root's name takes four in the entry's line, which is above the entry's 4,096 bytes and below the
+/// kernel's bound on a path.
+#[test]
+fn a_process_whose_owners_names_exceed_an_entry_s_line_is_refused_ahead_of_the_host_s_table() {
+    let setup = Setup::new();
+    let config = crate::host::config::Config {
+        state: PathBuf::from(format!("/{}", "\u{e9}".repeat(600))),
+        ..shared_by(2)
+    };
+    let two = match road(&config, cpus(), &entry(DeviceKind::Nvme, DRIVE)) {
+        Ok(Road::Ranges(several)) => several,
+        other => panic!("two owners plan the ranges of the drive: {other:?}"),
+    };
+    let cost = two.cost().unwrap();
+    let permitted: Vec<u32> = (0..cost.processors() as u32).collect();
+    let locks = stated(setup.host(), cost.memory(), cost.hugepages() + 8);
+    let seating = Seating {
+        permitted: &permitted,
+        standing: 64,
+        controller: None,
+        arena: 0,
+        checks: 0,
+        bind: &unbound,
+    };
+    let long = two.admitted(setup.host(), &locks, &seating, Ok(()));
+    let long = long.map(drop).expect_err("the second owner's own entry");
+    assert_eq!(
+        long.to_string(),
+        format!(
+            "the host's table of owner budgets in {}: the owner's name is empty or its line exceeds 4096 bytes",
+            locks.display()
+        )
+    );
+    assert!(!locks.join("budgets.lock").exists());
+}
+
 #[test]
 fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refused_by_name_with_no_entry()
  {

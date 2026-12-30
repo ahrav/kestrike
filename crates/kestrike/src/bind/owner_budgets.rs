@@ -804,15 +804,8 @@ impl OwnerBudgets {
         wait: Duration,
     ) -> Result<Self, BudgetsRefusal> {
         let total = host.total_memory().map_err(BudgetsRefusal::Memory)?;
-        let name = owner.as_os_str().as_bytes().escape_ascii().to_string();
-        let longest = format!("{bytes} \"{}\" {name}\n", u32::MAX);
+        let name = Self::nameable(locks, owner, bytes)?;
         let at = refused(locks);
-        if name.is_empty() || !u64::try_from(longest.len()).is_ok_and(|len| len <= ENTRY_BYTES) {
-            let refused =
-                format!("the owner's name is empty or its line exceeds {ENTRY_BYTES} bytes");
-            let refused = io::Error::new(io::ErrorKind::InvalidInput, refused);
-            return Err(at((None, refused)));
-        }
         if let Some(address) = seating.controller.filter(|address| !canonical_bdf(address)) {
             let refused =
                 format!("the controller's address {address:?} is no canonical PCI address");
