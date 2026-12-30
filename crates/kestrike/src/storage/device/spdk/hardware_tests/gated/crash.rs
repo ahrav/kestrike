@@ -100,7 +100,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -1099,6 +1099,7 @@ where
 /// [`Lines::Both`] it writes it to the process's standard output, and the watcher reads no limit while a call is
 /// outstanding and takes no such look. `now` and
 /// `spawn` are those of [`filling_with`].
+/// Under [`Lines::Instant`] the fill drops the look's copy of the connection once it has closed the word.
 fn relaying<C: Call>(
     (exercise, hold, last): (&Exercise, std::fs::File, u64),
     (given, lines): (&Given, Lines),
@@ -1266,6 +1267,8 @@ fn relaying<C: Call>(
             }
         }
         drop(ended);
+        // The watcher needs the look's copy of the connection only while the word is open, and `ended` closed it.
+        drop(gone.lock().unwrap_or_else(PoisonError::into_inner).take());
         drop(held);
         let relayed = watcher.map_or(Ok(false), |watcher| {
             let joined = watcher.join();

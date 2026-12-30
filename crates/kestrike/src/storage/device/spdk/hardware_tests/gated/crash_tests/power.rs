@@ -3,7 +3,8 @@
 //! states of the open.
 
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 
 use super::super::super::cell::binding::{Binder, Host};
 use super::super::super::cell::commands::{Owner, exit_told, opened_by, submitted};
@@ -633,6 +634,107 @@ fn a_fill_prints_no_line_for_an_owner_that_ended_behind_its_confirmed_record_and
             "the owner ended: {ends}: the call stayed outstanding until the watcher had decided"
         );
     }
+}
+
+/// `Dropping` models a failed call while the `ending()` probe holds a clone of the socket endpoint.
+/// The first call runs `plant`, drops the connection's own endpoint, and reports channel closure.
+struct Dropping<P> {
+    stream: Option<UnixStream>,
+    plant: Option<P>,
+}
+
+impl<P: FnOnce()> Call for Dropping<P> {
+    fn call(&mut self, _: Request) -> Result<Reply, String> {
+        if let Some(plant) = self.plant.take() {
+            plant();
+        }
+        self.stream = None;
+        Err("the channel ended".to_owned())
+    }
+
+    fn ending(&self) -> Option<Box<dyn Fn() -> Result<bool, String> + Send>> {
+        let copy = self.stream.as_ref()?.try_clone();
+        let copy = copy.expect("a copy of the connection's end");
+        Some(Box::new(move || {
+            let _held = &copy;
+            Ok(false)
+        }))
+    }
+}
+
+/// During its first write, `Hearing` uses EOF on `far` to detect that the fill closed its endpoint.
+struct Hearing<'f> {
+    text: Vec<u8>,
+    far: &'f UnixStream,
+    entered: &'f AtomicBool,
+    ended: Option<bool>,
+}
+
+impl Write for Hearing<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.ended.is_none() {
+            self.entered.store(true, Ordering::Release);
+            let mut far = self.far;
+            self.ended = Some(matches!(far.read(&mut [0]), Ok(0)));
+        }
+        self.text.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `Dropping` closes its own endpoint at the failed call, and the look's copy then keeps the socket open.
+#[test]
+fn a_fill_whose_call_failed_closes_its_look_s_copy_of_the_connection_ahead_of_its_join_of_the_watcher()
+ {
+    let (state, name) = FILLS[0];
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let exercise = &cycle.exercise;
+    let (near, far) = UnixStream::pair().unwrap();
+    far.set_read_timeout(Some(SPAN)).unwrap();
+    let entered = AtomicBool::new(false);
+    let (_, (exit, out, ended), parks) = held(&cycle, &mut rig, (state, false), |kill, _| {
+        let mut out = Hearing {
+            text: Vec::new(),
+            far: &far,
+            entered: &entered,
+            ended: None,
+        };
+        let at = (exercise.base.state.as_path(), &exercise.base);
+        let plant = || {
+            let trip = trip_of(at, (1, state));
+            state::publish(at.0, TRIP, trip.line().as_bytes()).unwrap();
+            let begun = Reading::now();
+            while !entered.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let connect = |_: &Exercise, _: &Acts, _: &Opening| {
+            Ok(Dropping {
+                stream: Some(near),
+                plant: Some(plant),
+            })
+        };
+        let word = [("INSTANT", name)];
+        let var = words(&exercise.base.state, &word);
+        let fill = (exercise, own_euid());
+        let exit = held_fill_at(&var, fill, connect, &mut out, &clock_us).map_err(drop);
+        kill.store(true, Ordering::Release);
+        (exit, String::from_utf8(out.text).unwrap(), out.ended)
+    });
+    assert_eq!(
+        ended,
+        Some(true),
+        "the far end read the connection's end inside the watcher's write of the line, which the fill's join \
+         waits for: the fill dropped its look's copy of the connection ahead of that join"
+    );
+    assert_eq!((exit, parks), (Ok(0), 0), "a cut behind the line");
+    assert_eq!(out, "\nINSTANT segment-write\n");
 }
 
 /// A look at the owner's end that fails is no knowledge that the owner stands. Behind a confirmed record the fill
