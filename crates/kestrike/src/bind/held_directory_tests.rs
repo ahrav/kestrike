@@ -1180,7 +1180,10 @@ fn a_placement_refusal_prints_the_mount_id_of_the_entry_and_then_its_directory_s
 /// answers `Linked`, and one that tells the two apart no further answers `Another` for a name that links
 /// nothing. `links_placed` answers `true` for `Linked` alone, and a name that links nothing is `NotFound`
 /// under both. Over stated identities, with no file, an equal inode on another device is another file, with
-/// a link and with none: a look that compares the inode alone answers `Linked` and `Unlinked` there.
+/// a link and with none: a look that compares the inode alone answers `Linked` and `Unlinked` there. Where
+/// the caller's file loses its last link behind the pin and the comparison answers two mount IDs at that
+/// same look, the look answers the mount's error: one that answers by the link count ahead of its mount
+/// comparison answers `Unlinked` there.
 ///
 /// Each `fstat` of the look names its descriptor where it fails, under `link_placed` and under
 /// `links_placed` alike: the entry's name for the pinned entry and
@@ -1194,11 +1197,11 @@ fn a_placed_look_tells_a_file_that_lost_its_link_from_another_file_and_names_the
     use std::os::fd::AsRawFd;
 
     use super::behind_open::{BehindOpen, STAND_IN_READ};
-    use super::held_directory::{PINNED, PlacedLink};
+    use super::held_directory::{MOUNTED, PINNED, PlacedLink};
     let dir = scratch("placed-link");
     let held = HeldDirectory::open(&dir).unwrap();
-    let [named, other, second] = ["named", "other", "second"].map(OsStr::new);
-    for name in [named, other, second] {
+    let [named, other, second, apart] = ["named", "other", "second", "apart"].map(OsStr::new);
+    for name in [named, other, second, apart] {
         fs::write(dir.join(name), name.as_bytes()).unwrap();
     }
     let file = fs::File::open(dir.join(named)).unwrap();
@@ -1294,6 +1297,26 @@ fn a_placed_look_tells_a_file_that_lost_its_link_from_another_file_and_names_the
             .map_err(|error| error.kind()),
         Ok(false),
         "a file whose name is unlinked behind the pin is not linked at the name"
+    );
+
+    // The caller's file loses its last link behind the look's pin, and the comparison answers two mount IDs
+    // at that same look: the answer is the mount's error, and no link count.
+    let file = fs::File::open(dir.join(apart)).unwrap();
+    let at = dir.join(apart);
+    PINNED.set(Some(Box::new(move || fs::remove_file(&at).unwrap())));
+    MOUNTED.set(Some((7, 3)));
+    let misplaced =
+        (held.link_placed(apart, &file)).map_err(|error| (error.kind(), error.to_string()));
+    let left = (PINNED.take().is_some(), MOUNTED.take().is_some());
+    let elsewhere =
+        "the file apart stands on another mount (mount ID 7) than its directory (mount ID 3)";
+    assert_eq!(
+        (misplaced, left),
+        (
+            Err((ErrorKind::InvalidData, elsewhere.to_owned())),
+            (false, false)
+        ),
+        "(a file with no link left on another mount than its directory, whether a seam was left unspent)"
     );
     fs::remove_dir_all(dir).unwrap();
 }
