@@ -37,22 +37,27 @@ struct Row {
     mutants: &'static [(&'static str, &'static str, &'static str, Changes)],
 }
 
+/// The root and the reduction that `capture-suffix` and `pass-publication` share: two published entries whose INSERT
+/// blocks are durable, under a capture whose walk saves one removed entry at most.
+const TWO_PUBLISHED: &[&str] = &[
+    "bind(0, 1)",
+    "publish(0)",
+    "seal",
+    "blockDone",
+    "bind(1, 2)",
+    "publish(1)",
+    "seal",
+    "blockDone",
+];
+const CAP_ONE: &[(&str, &str, &str)] = &[("capture.qnt", "pure val CAP = 2", "pure val CAP = 1")];
+
 const PROJECTIONS: &[Row] = &[
     Row {
         name: "capture-suffix",
         module: "captureSuffix",
         sources: &["capture.qnt", "suffix.qnt"],
-        reductions: &[("capture.qnt", "pure val CAP = 2", "pure val CAP = 1")],
-        prefix: &[
-            "bind(0, 1)",
-            "publish(0)",
-            "seal",
-            "blockDone",
-            "bind(1, 2)",
-            "publish(1)",
-            "seal",
-            "blockDone",
-        ],
+        reductions: CAP_ONE,
+        prefix: TWO_PUBLISHED,
         step: "step",
         bound: "24",
         witnesses: &[
@@ -276,17 +281,8 @@ const PROJECTIONS: &[Row] = &[
         name: "pass-publication",
         module: "passPublication",
         sources: &["capture.qnt", "suffix.qnt", "prefix.qnt"],
-        reductions: &[("capture.qnt", "pure val CAP = 2", "pure val CAP = 1")],
-        prefix: &[
-            "bind(0, 1)",
-            "publish(0)",
-            "seal",
-            "blockDone",
-            "bind(1, 2)",
-            "publish(1)",
-            "seal",
-            "blockDone",
-        ],
+        reductions: CAP_ONE,
+        prefix: TWO_PUBLISHED,
         step: "step",
         bound: "27",
         witnesses: &[

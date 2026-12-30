@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use super::handoff::{HANDOFF_FB, ISSUED, REFUSED, TRANSFERRED, UNKNOWN_UNCOMMITTED, acts};
+use super::reclaim::position;
 use super::{RECLAIM_INIT, arm, r_cas, r_takeover};
 use crate::fixtures::{self, case};
 use crate::json::{Integer, Object, Value};
@@ -202,6 +203,8 @@ fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>,
     let unknown: Vec<_> = UNKNOWN_UNCOMMITTED.iter().map(String::as_str).collect();
     let refused: Vec<_> = REFUSED.iter().map(String::as_str).collect();
     let target_ends = [r#"nameStandby("h3")"#, r#"fenceEnd("h2")"#];
+    let reread = position("handoff_target_reread_refused", &HANDOFF_FB, "restartReread(2)");
+    let report2 = position("handoff_target_report2_refused", &HANDOFF_FB, "restartReport2(2)");
     let rows = [
         recipe("fresh_activates", "fresh", &[&fresh, &["command(1)", r#"observe(1, "newerFence")"#]]),
         recipe("fresh_reply_lost", "fresh", &[&[fresh[0], "decideAny", "timeout(1)"]]),
@@ -231,8 +234,8 @@ fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>,
         recipe("handoff_unknown_then_restart", "serving", &[&unknown]),
         recipe("handoff_refused_then_restart", "serving", &[&refused]),
         recipe("handoff_refused_restart_commands", "serving", &[&refused, &["command(2)"]]),
-        recipe("handoff_target_reread_refused", "serving", &[&handed[..11], &target_ends, &["restartReread(2)"]]),
-        recipe("handoff_target_report2_refused", "serving", &[&handed[..13], &target_ends, &["restartReport2(2)"]]),
+        recipe("handoff_target_reread_refused", "serving", &[&handed[..reread], &target_ends, &handed[reread..=reread]]),
+        recipe("handoff_target_report2_refused", "serving", &[&handed[..report2], &target_ends, &handed[report2..=report2]]),
     ];
     rows.into_iter().map(|row| make(row?)).collect()
 }
