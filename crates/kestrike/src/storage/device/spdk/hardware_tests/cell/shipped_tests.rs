@@ -20,7 +20,7 @@ use super::phases::Ran;
 use super::record::{Attached, Provenance, cell_ended};
 use super::shipped::{
     Behind, Card, Control, Device, KILLED, LeftOut, Marks, Parts, Passed, Plan, Report, STORE_MS,
-    Seats, Sign, Sizes, counts, life,
+    Seats, Sign, Sizes, counts, life, near,
 };
 use super::sim::Sim;
 use super::timed::Row;
@@ -1451,4 +1451,21 @@ fn no_file_of_a_counted_run_takes_a_step_of_the_product_s_turn() {
         "// owner.poll(now)\nconst NOTE: &str = \"owner.poll(now)\"; seats.owner.is_some();";
     assert_eq!(reaches(quiet), std::collections::BTreeSet::new());
 }
+}
+
+/// Checks on the other node would read each body across the link between the two, so a set that spans both keeps them on
+/// the owner's. No set is refused for its nodes: one with nothing on the owner's keeps the product's choice.
+#[test]
+fn the_checks_stand_on_the_owner_s_node_where_its_set_spans_two() {
+    let node_of = |cpu: usize| Some(u32::from(cpu >= 96));
+    let checks = |picked: &[usize], set: &[usize], node: Option<u32>| {
+        near(picked, CpuSet::from_cpus(set).unwrap(), node, node_of)
+    };
+    let (far, both) = ([97, 98, 99], [4, 5, 6, 7, 97, 98, 99]);
+    assert_eq!(checks(&far, &both, Some(0)), [5, 6, 7]);
+    assert_eq!(checks(&far, &[5, 97, 98, 99], Some(0)), [5]);
+    assert_eq!(checks(&far, &both, Some(1)), far);
+    assert_eq!(checks(&[4, 5, 6], &both, Some(0)), [4, 5, 6]);
+    assert_eq!(checks(&far, &[96, 97, 98, 99], Some(0)), far);
+    assert_eq!(checks(&far, &both, None), far);
 }
