@@ -1,5 +1,3 @@
-//! [`Late`] delays the Report completions that its [`Plan`] selects.
-
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
