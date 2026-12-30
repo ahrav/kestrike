@@ -352,6 +352,18 @@ fn a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer() {
             1,
             false,
         ),
+        (
+            "owner lock: kept the staging entry x in /run/s: y; see RB-bind-volume step 3\n\
+             kestrike-bind: identity: in-use device=drive0",
+            1,
+            false,
+        ),
+        (
+            "owner lock: kept the staging entry x in /run/s: y; see RB-bind-volume step 3\n\
+             kestrike-bind: identity: namespaces count=2",
+            1,
+            true,
+        ),
     ] {
         let cell = seated("measure-raw-refuses");
         let behavior = format!("echo 'kestrike-bind: {said}' >&2; exit {status}\n");
@@ -378,6 +390,36 @@ fn a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer() {
         assert!(asks <= 56, "{asks} asks in 11 s");
         assert!(!in_use || took >= Duration::from_secs(11), "{took:?}");
         assert_eq!(state_dirs(&cell), 0);
+    }
+}
+
+#[test]
+fn a_binder_s_answer_is_read_from_lines_that_a_line_feed_ends() {
+    let refusal = "kestrike-bind: identity: namespaces count=2";
+    for (said, told, refuses) in [
+        (
+            "kestrike-bind: identity: namespaces count=".to_owned(),
+            "kestrike-bind: identity: namespaces count=".to_owned(),
+            false,
+        ),
+        (
+            format!("{refusal}\\nkestrike-bind: cause: a con"),
+            format!("{refusal}; kestrike-bind: cause: a con"),
+            true,
+        ),
+    ] {
+        let cell = seated("measure-raw-cut-answer");
+        let behavior = format!("printf '{said}' >&2; exit 1\n");
+        cell.write("binder-behavior", &behavior);
+        let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+        let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err(&said);
+        let reason = format!("exit status: 1: {told}");
+        let (word, refused) = match refuses {
+            true => ("refuses the drive", text(&reason)),
+            false => ("gives no answer on the drive", Value::Null),
+        };
+        assert_eq!(refusal, format!("kestrike-bind {word}: {reason}"));
+        assert_eq!(*of(&cell.record(), "drives.0.spdk.refused"), refused);
     }
 }
 

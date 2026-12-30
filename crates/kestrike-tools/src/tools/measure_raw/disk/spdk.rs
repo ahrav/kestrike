@@ -203,6 +203,16 @@ impl Started {
         Ok(Started { child, out, err })
     }
 
+    /// `answers` returns the lines of standard error that a line feed ends. A line can hold the mark by
+    /// which `log` joins them.
+    fn answers(&self) -> Vec<String> {
+        let log = input::file(Path::new(&pinned(&self.err)), RECORD_MAX_BYTES);
+        let log = String::from_utf8_lossy(&log.unwrap_or_default()).into_owned();
+        let whole = log.split_inclusive('\n');
+        let whole = whole.filter_map(|line| line.strip_suffix('\n'));
+        whole.map(str::to_owned).collect()
+    }
+
     fn log(&self) -> Result<String, String> {
         let log = input::file(Path::new(&pinned(&self.err)), RECORD_MAX_BYTES)?;
         Ok(String::from_utf8_lossy(&log).trim().replace('\n', "; "))
@@ -298,7 +308,9 @@ impl Seat {
             }
             Ok(Some(status)) => {
                 let said = binder.log().unwrap_or_else(|unread| unread);
-                let own = said.split("; ").find(|line| !opens(line, &NOTICES));
+                let answers = binder.answers();
+                let mut answers = answers.iter().map(String::as_str);
+                let own = answers.find(|line| !opens(line, &NOTICES));
                 let own = own.filter(|line| {
                     !line.ends_with("unreadable") && !line.ends_with("namespaces count=0")
                 });
