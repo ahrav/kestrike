@@ -1943,7 +1943,8 @@ impl Host {
         // The address listing is a plain listing run, read once.
         // The three finishes follow one another, so the three
         // end within the latest program's deadline, one cleanup bound for
-        // each of the three, the starts of their further runs, the last
+        // each of the three, the starts of their further runs and of each
+        // process of the IPv4 program, the last
         // pass of each run's capture (`capture` in `tool.rs`) and the
         // readings of the census, which run on this thread under no bound
         // of the runs'. The IPv6
