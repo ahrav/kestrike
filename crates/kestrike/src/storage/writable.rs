@@ -20,7 +20,7 @@
 //!
 //! [`WritableFill::receive`] takes the payload, metadata then body, as a stream, in pieces of any size.
 //! An object of several extents streams each extent's record in order, each extent's locator read from its sequence's block under a quiet pool gate try, a later extent's once the previous extent's header segment was accepted; a busy gate refuses `TableFull`.
-//! Each record is its header's bytes, then the extent's part of the payload, padded to the unit, cut into segments of `S` bytes, the length of the volume's write command, or its `write_cut` where a record of one extent leaves as lists: segment `k` is record bytes `[k * S, (k + 1) * S)`, the last one ending at the extent's end.
+//! Each record is its header's bytes, then the extent's part of the payload, padded to the unit, cut into segments of `S` bytes, the length of the volume's write command, or the length its read commands meet (READ-EDGES in the volume's `read` module) where a record of one extent leaves as lists: segment `k` is record bytes `[k * S, (k + 1) * S)`, the last one ending at the extent's end.
 //! The first segment's buffer holds the header's bytes and the extent's first payload bytes and stays staged until the extent's last payload byte arrives; each later segment's buffer submits once it is full or the record is complete, so the fill holds at most two buffers outside the table.
 //! [`Owner::start`](crate::net::Owner::start) refuses a receive-write pool that the first segments of its fills can occupy whole, because a later segment takes its buffer from that pool.
 //! Copying folds each chunk's crc32c, over its record-aligned window, with the volume's mechanism, and stores it in the first buffer's chunk table.
@@ -909,6 +909,13 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             })
     }
 
+    pub(crate) fn holds_staged<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool {
+        (self.staging.as_ref())
+            .filter(|_| volume.serves(self.storage))
+            .and_then(|staging| volume.write_unsent(staging.set))
+            .unwrap_or(self.object.units() > 0)
+    }
+
     /// The cause a flush saved on this fill's write set when it ended a run of the set unwritten, classified as the receive path classifies a refused submit: `Closed` for closed admission, `Lost` on a lost volume, and otherwise `Refused`. `None` for a set that no flush refused, before staging or on another volume.
     pub fn flush_refusal<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> Option<ReceiveError> {
         let staging = (self.staging.as_ref()).filter(|_| volume.serves(self.storage))?;
@@ -953,7 +960,11 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     /// Submitting a staged segment issues its write; the recovery owner decides whether completion establishes persistence.
     /// [`completion_is_durable`](super::device::completion_is_durable) decides from Identify evidence only whether a device is eligible for a profile in which completion may stand for persistence.
     pub fn is_ready<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool {
-        self.stated == self.checked && !self.refuted && self.progress(volume).is_ready()
+        self.stated == self.checked
+            && !self.refuted
+            && (self.staging.as_ref())
+                .filter(|_| volume.serves(self.storage))
+                .is_some_and(|staging| volume.write_ready(staging.set))
     }
 
     /// Copies the next `input` bytes of the payload into staged buffers and submits every segment that became full, each extent's header segment last, once that extent's payload arrived; returns the bytes taken.
