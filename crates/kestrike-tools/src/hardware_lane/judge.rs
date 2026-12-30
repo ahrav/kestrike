@@ -529,7 +529,8 @@ fn judged<E: fmt::Display, R: fmt::Display>(
 
 /// `read_receipt` resolves `path` once, opens the file at that place through the opener of the
 /// run's other files, `regular` of `run_files`, which does not wait on a FIFO's writer and takes a
-/// regular file alone, reads it whole with [`read_open`] and decodes its bytes as strict UTF-8
+/// regular file alone, reads at most one byte past `most` of it with [`read_open`] and decodes its
+/// bytes as strict UTF-8
 /// holding one JSON document. It returns the place beside the document: the pure POSIX spelling of
 /// `path`, made canonical, so that it names the receipt's file behind every link, or
 /// that spelling as it stands where it does not resolve, as the path of no file and a pipe under

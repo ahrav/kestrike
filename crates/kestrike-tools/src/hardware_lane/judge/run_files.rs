@@ -401,7 +401,8 @@ struct Events {
 ///    identity of the receipt's directory with the stem. A case that names a pair another case of
 ///    the judgment has claimed, of this receipt or of one read ahead of it, has a defect. Two
 ///    stems in one directory are two claims, and so is one stem in two directories.
-/// 3. What the two transcripts print. Each is read to its end, and a read that fails is a defect.
+/// 3. What the two transcripts print. Each is read to its end or to one byte past
+///    [`TRANSCRIPT_BYTES`], and a read that fails is a defect.
 ///    Each is decoded as the lane's writer decodes it, as UTF-8 with each invalid sequence
 ///    replaced, `\r\n` and `\r` read as `\n` and white space stripped at both ends, and the two are
 ///    joined by one line feed, standard output first. The lines of that text that start with
