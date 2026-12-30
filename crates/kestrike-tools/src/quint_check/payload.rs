@@ -90,6 +90,8 @@ const SENT_LAST: &[&str] = &["receive(sentFrame(1, 1))"];
 const ALTERED: &[&str] = &["receive(alteredBody(1, 0))"];
 const ALTERED_LAST: &[&str] = &["receive(alteredBody(1, 1))"];
 const MISWORDED: &[&str] = &["receive(wrongWord(1, 0))"];
+const SENT_AGAIN: &[&str] = &["resend(sentFrame(1, 0))"];
+const REFUTED: &[&str] = &["settle(1, 0, false)"];
 const CHECKED: &[&str] = &["settle(1, 0, true)"];
 const CHECKED_LAST: &[&str] = &["settle(1, 1, true)"];
 const LOGGED: &[&str] = &["writeBlock", "flushLog"];
@@ -183,7 +185,7 @@ const UNNAMED_OVER_OLD: &str = "st.tenure == 3 and st.index == Set() and pageOf(
     and ownBytes(OLD, 0) and pageOf(OLD, 1).body == bodyOf(1, 1)";
 
 #[rustfmt::skip]
-const RUNS: [(&str, Settings, &[Parts], &str); 16] = [
+const RUNS: [(&str, Settings, &[Parts], &str); 19] = [
     ("fill-ends-well", &[], &[&[CERTIFIED], FILLED, &[LOGGED]],
         "st.index == Set(1) and st.flushed == 2 and hit(1)"),
     ("fill-recovered", &[],
@@ -193,6 +195,18 @@ const RUNS: [(&str, Settings, &[Parts], &str); 16] = [
         &[&[CERTIFIED, ONE, SENT, written!("1", "0"), SENT_LAST, written!("1", "1"),
             &["firstPage(1)", "end(1)", "land(1, FIRST, false)"]]],
         "upload(1).stage == \"ended\" and st.pages.get(at(1, FIRST)).id == 1 and not(listings.contains(1))"),
+    ("place-freed-by-a-false-tag-taken-again", &[],
+        &[&[CERTIFIED, ONE, ALTERED, REFUTED, SENT, written!("1", "0"), SENT_LAST, written!("1", "1"), headed!("1"),
+            PUBLISHED]],
+        "st.index == Set(1) and hit(1) and st.refuted == Set()"),
+    ("second-copy-passes-ahead-of-the-first", &[],
+        &[&[CERTIFIED, ONE, ALTERED, SENT_AGAIN, landed!("0"), &["terminal(1, 0)"], SENT_LAST, written!("1", "1"),
+            headed!("1"), PUBLISHED]],
+        "st.index == Set(1) and hit(1) and st.refuted == Set()"),
+    ("piece-passes-behind-a-revocation", BESIDE,
+        &[&[CERTIFIED, ONE, SENT, CHECKED, landed!("0"), &["terminal(1, 0)"], SENT_LAST, landed!("1"), PAGE_ENDED,
+            &["revoke"], CHECKED_LAST, &["acknowledge(1, 1)"]]],
+        "isOpen(1) and FRAGS.forall(f => piece(1, f).passed) and not(stands(1)) and not(listings.contains(1))"),
     ("altered-body-landed", &[], &[REFUSED],
         "st.holders == Set() and upload(1).stage == \"gone\" and st.pages.get(at(1, 0)).body == ALTERED"),
     ("places-of-a-refused-upload-filled", REUSED, &[REFUSED, REFILLED], "st.index == Set(2) and hit(2)"),
@@ -246,7 +260,7 @@ const ENDED_ALONE: forms::Mutation = (
 );
 
 #[rustfmt::skip]
-const CONTROLS: [Control; 51] = [
+const CONTROLS: [Control; 54] = [
     ("acknowledged-behind-the-header-alone", ACK, &[],
         &[CERTIFIED, ONE, ALTERED, &["acknowledge(1, 0)"]],
         &[("val checked = piece(u, f).passed", "val checked = piece(u, f).claimed")]),
@@ -278,8 +292,18 @@ const CONTROLS: [Control; 51] = [
         &[CERTIFIED, ONE, ALTERED, &["submit(1, 0)", "settle(1, 0, false)"], SENT_LAST],
         &[("else ended(read, t)", "else tidy(read)")]),
     ("failed-upload-begins-again", FAILED, &[],
-        &[CERTIFIED, ONE, ALTERED, &["settle(1, 0, false)", "giveBack(1)"], ONE, SENT],
+        &[CERTIFIED, ONE, ALTERED, landed!("0"), &["settle(1, 0, false)", "terminal(1, 0)", "giveBack(1)"], ONE, SENT],
         &[("upload(u).stage == \"none\", current", "Set(\"none\", \"gone\").contains(upload(u).stage), current")]),
+    ("place-of-a-taken-piece-freed", FAILED, &[],
+        &[CERTIFIED, ONE, ALTERED, &["submit(1, 0)"], REFUTED, SENT],
+        &[("else if (not(tag) and untaken) tidy(", "else if (not(tag)) tidy(")]),
+    ("second-copy-taken-unchecked", ACK, &[],
+        &[CERTIFIED, ONE, SENT, &["resend(alteredBody(1, 0))", "acknowledge(1, 0)"]],
+        &[("unread, untaken, sound,", "unread, untaken,")]),
+    ("second-copy-over-a-taken-piece", HIT, &[],
+        &[CERTIFIED, ONE, ALTERED, landed!("0"), SENT_AGAIN, &["terminal(1, 0)"], SENT_LAST, written!("1", "1"),
+            headed!("1"), PUBLISHED],
+        &[("unread, untaken, sound,", "unread, sound,")]),
     ("header-s-tag-unread", ONCE, &[],
         &[CERTIFIED, ONE, &["receive(alteredHeader(1, 0))", "submit(1, 1)"]],
         &[("val tagged = m.whole and upload(m.id).moved != \"key\"", "val tagged = upload(m.id).moved != \"key\"")]),
@@ -307,15 +331,17 @@ const CONTROLS: [Control; 51] = [
     ("listing-asks-no-authority", "AuthorityAtListing", &[],
         &[CERTIFIED, ONE, SENT, written!("1", "0"), SENT_LAST, written!("1", "1"), headed!("1"), &["rekey"], PUBLISHED],
         &[("val listed = stands(u)", "val listed = true")]),
+    ("listing-asks-no-revocation", "AuthorityAtListing", BESIDE,
+        &[CERTIFIED, ONE, SENT, CHECKED, landed!("0"), &["terminal(1, 0)"], SENT_LAST, landed!("1"), PAGE_ENDED,
+            &["revoke"], CHECKED_LAST, PUBLISHED],
+        &[("val listed = stands(u)", "val listed = upload(u).moved != \"key\" and st.owned")]),
+    ("listing-asks-no-ownership", "AuthorityAtListing", BESIDE,
+        &[CERTIFIED, ONE, SENT, CHECKED, landed!("0"), &["terminal(1, 0)"], SENT_LAST, landed!("1"), PAGE_ENDED,
+            &["lose"], CHECKED_LAST, PUBLISHED],
+        &[("val listed = stands(u)", "val listed = upload(u).moved == \"none\"")]),
     ("second-read-asks-no-session", MOVED, &[],
         &[CERTIFIED, ONE, SENT, &["submit(1, 0)", "rekey"], CHECKED],
         &[("val keyed = upload(t).moved != \"key\"", "val keyed = true")]),
-    ("second-read-asks-no-revocation", MOVED, &[],
-        &[CERTIFIED, ONE, SENT, &["submit(1, 0)", "revoke"], CHECKED],
-        &[("val unrevoked = upload(t).moved != \"record\"", "val unrevoked = true")]),
-    ("second-read-asks-no-ownership", MOVED, &[],
-        &[CERTIFIED, ONE, SENT, &["submit(1, 0)", "lose"], CHECKED],
-        &[("val held = st.owned", "val held = true")]),
     ("places-back-at-a-deadline", PLACE, &[],
         &[CERTIFIED, ONE, SENT, &["submit(1, 0)", "end(1)", "giveBack(1)"]],
         &[("val quiet = PARTS.forall(p => not(pending(command(u, p))))", "val quiet = true")]),

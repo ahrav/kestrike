@@ -2,8 +2,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::super::MetadataOutcome;
-use super::super::device::sim::{Attempt, Fault, Media};
-use super::super::device::{BufferArena, Operation};
+use super::super::device::sim::{Attempt, Fault, Media, QuiesceMode};
+use super::super::device::{BufferArena, Operation, QuiesceProgress, Quiesced};
 use super::super::failed_read_leaves_tests::{UNRECOVERED, held};
 use super::super::kept::kept_len;
 use super::super::lease::ExtentLease;
@@ -498,6 +498,84 @@ fn a_hit_that_times_out_under_its_rewrite_quarantines_the_write_and_its_record_l
         (1, 0, 1),
         "a write that landed behind its quarantine counts as abandoned and as no rewrite"
     );
+}
+
+#[test]
+fn a_rewrite_whose_hit_was_cancelled_is_quarantined_at_the_hit_s_deadline_and_its_record_leaves() {
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
+    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    primed(&mut dev, &lease);
+    let sent = writes(&dev);
+    let hit = dev.volume.read(lease.duplicate(), 50).unwrap();
+    let mut ends = Ends::default();
+    let rewrite = until_rewrite_out(&mut dev, sent, &mut ends);
+    dev.control.hold(rewrite);
+    dev.volume.cancel_read(hit).unwrap();
+    poll(&mut dev, 49, &mut ends);
+    assert_eq!(ends.status(hit), Some(ReadStatus::Cancelled));
+    assert_eq!(report(&dev).rewrites_abandoned, 0);
+    let later = dev.volume.read(lease.duplicate(), 80).unwrap();
+    poll(&mut dev, 50, &mut ends);
+    assert_eq!(
+        report(&dev).rewrites_abandoned,
+        1,
+        "the write that never ends is given up at the deadline of the hit that asked for it"
+    );
+    poll(&mut dev, 80, &mut ends);
+    assert_eq!(ends.status(later), Some(ReadStatus::TimedOut));
+    drop(lease);
+    let _ = storage.maintain(&mut generous());
+    assert!(
+        missing(&storage, 1),
+        "the record leaves, so a later GET misses and waits for no write"
+    );
+    dev.control.release(rewrite);
+    settle(&mut dev.volume, &dev.control);
+}
+
+#[test]
+fn a_stop_beside_a_rewrite_that_never_ends_asks_the_driver_s_stop_at_its_bound_and_frees_the_hit() {
+    const BOUND_US: u64 = 500_000;
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
+    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    primed(&mut dev, &lease);
+    let sent = writes(&dev);
+    let hit = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    let mut ends = Ends::default();
+    let rewrite = until_rewrite_out(&mut dev, sent, &mut ends);
+    dev.control.hold(rewrite);
+    dev.control.set_quiesce(QuiesceMode::Reset);
+    dev.volume.take_terminals_at_close(BOUND_US);
+    let first = 9_000_000;
+    for behind in [0, BOUND_US - 1] {
+        (storage.platform).ticks(&[Some((first + behind) * 1_000)]);
+        assert_eq!(
+            dev.volume.close_for_terminals(),
+            QuiesceProgress::Draining { outstanding: 1 },
+            "{behind} microseconds behind the first close"
+        );
+        assert!(!dev.control.stopped());
+        poll(&mut dev, first + behind, &mut ends);
+    }
+    (storage.platform).ticks(&[Some((first + BOUND_US) * 1_000)]);
+    assert_eq!(
+        dev.volume.close_for_terminals(),
+        QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
+    );
+    steps(&mut dev, 4, &mut ends);
+    assert_eq!(ends.status(hit), Some(ReadStatus::Quiesced));
+    assert!(ends.bytes.is_empty(), "no byte of the record leaves");
+    assert_eq!(dev.volume.read_shape().read_live, 0);
+    drop(lease);
+    assert_eq!(dev.volume.release().ok(), Some(Quiesced::DeviceStopped));
 }
 
 #[test]
