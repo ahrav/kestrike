@@ -2394,3 +2394,6 @@ fn runs_named_for_four_uploads_stay_out_until_the_give_back_has_returned_their_s
          residents: {back:?}"
     );
 }
+
+#[path = "outside_drive_scale_tests.rs"]
+mod outside_drive_scale;

@@ -901,6 +901,10 @@ impl TestPlatform {
             let code = std::io::Error::last_os_error().raw_os_error();
             return Err(OsCode(code.unwrap_or(libc::ENOMEM)));
         }
+        if std::env::var_os("OUTSIDE_HUGE_PAGES").is_some() {
+            // SAFETY: `reservation` is the start of the `reserved` bytes that the `mmap` above returned.
+            unsafe { libc::madvise(reservation, reserved, libc::MADV_HUGEPAGE) };
+        }
         let reservation = NonNull::new(reservation.cast::<u8>()).ok_or(OsCode(libc::ENOMEM))?;
         let address = reservation.as_ptr() as usize;
         let pad = address.next_multiple_of(align) - address;
