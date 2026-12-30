@@ -18,6 +18,8 @@
 //!   stop was not shown.
 //! - FILES-UNDER-THE-MARK: the ranges' directories are laid behind the records, while the mark stands.
 //! - UNDONE-AHEAD-OF-A-DEVICE: a refusal behind the lay leaves no directory and no mark. No device is taken by then.
+//! - SPENT-ONCE: one bring-up takes the parts of a [`Readied`]. Behind that nothing of this module gives a file back or
+//!   lifts the mark.
 
 use std::cell::Cell;
 use std::fmt::Display;
@@ -59,6 +61,8 @@ pub struct Readied {
     cards: Cards,
     /// The mark that the process laid, on a host that may run without an IOMMU. The bring-up takes it.
     laid: Cell<Option<BootMark>>,
+    /// A bring-up took the parts, so what stands of the mark and of the files is that one's end's to judge.
+    spent: Cell<bool>,
     held: Option<HeldRanges>,
     earlier: Option<String>,
 }
@@ -96,19 +100,26 @@ impl Readied {
         self.earlier.as_deref()
     }
 
-    pub(crate) fn given(&self) -> Given<'_> {
-        Given {
+    /// The parts, once. A device can write the files behind an end that showed no stop, so a second call gets none
+    /// and has nothing that it could give back.
+    pub(crate) fn given(&self) -> Option<Given<'_>> {
+        (!self.spent.replace(true)).then(|| Given {
             lock: &self.lock,
             admitted: &self.admitted,
             drive: &self.drive,
             cards: &self.cards,
             held: self.held.as_ref(),
             laid: self.laid.take(),
-        }
+        })
     }
 
-    /// Gives the directories back and lifts the mark of a process that takes no device. Returns the refusals.
+    /// Gives the directories back and lifts the mark of a process that takes no device. Returns the refusals. A start
+    /// that a bring-up took gives nothing back, and the one line says so.
     pub fn undone(self) -> Vec<String> {
+        if self.spent.get() {
+            let taken = "a bring-up took this start, so its files and its mark stay as that one's end left them";
+            return vec![taken.to_owned()];
+        }
         let files = self.held.map_or(Ok(None), |held| held.clear_behind(true));
         let files = files
             .err()
@@ -334,6 +345,7 @@ pub fn readied(
             drive,
             cards,
             laid: Cell::new(laid),
+            spent: Cell::new(false),
             held,
             earlier,
         }),

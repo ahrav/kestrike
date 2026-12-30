@@ -9,7 +9,9 @@ use crate::bind::{HeldRanges, ScratchStart};
 use crate::host::owners::{Over, Ran};
 use crate::host::several::{self, tests::admitted};
 use crate::host::several_start::{self, Cards, tests::World};
-use crate::native::bringup::several::{DriveStage, LentDrive, SeveralEnded, Stays, run};
+use crate::native::bringup::several::{
+    DriveStage, LentDrive, SeveralEnded, Stays, bring_up_several, run,
+};
 use crate::storage::Drive;
 use crate::storage::device::held::{HeldRefusal, tests as drives};
 use crate::storage::device::{Call, Scripted as Driver};
@@ -676,7 +678,7 @@ fn a_bring_up_takes_one_start_s_mark_records_locks_and_directories_and_gives_the
         let ended = run(
             &mut process.stages,
             &admitting(),
-            ready.given(),
+            ready.given().unwrap(),
             process.supervisor.clone(),
             &lines,
             TestPlatform::heap(4096),
@@ -709,4 +711,69 @@ fn a_bring_up_takes_one_start_s_mark_records_locks_and_directories_and_gives_the
             "{named}: a directory that stays is stated"
         );
     }
+}
+
+/// One function of the first bring-up is not shown stopped, so the start's files hold memory that it may still write.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_a_bring_up_took_gives_nothing_back_at_a_second_one_or_when_it_is_undone() {
+    let _live = Live::enter();
+    let [first, second] = &owners(&drive())[..] else {
+        unreachable!("two owners")
+    };
+    let world = World::over(true, [first.clone(), second.clone()]);
+    let mut process = Process::new();
+    let controller_at = world.drive.nvme.as_ref().unwrap().bdf.clone();
+    listed(&process, &controller_at)[1].resets.set(false);
+    process.script.fail.set(Some(Stage::CallerAttach));
+    let ready = world.ready();
+    let mut controller = Controller::of(&process);
+    let (_, lines) = handoff();
+    let ended = run(
+        &mut process.stages,
+        &admitting(),
+        ready.given().unwrap(),
+        process.supervisor.clone(),
+        &lines,
+        TestPlatform::heap(4096),
+        &mut EngineBudget::new(usize::MAX),
+        &mut controller,
+        unreached::<()>,
+    );
+    let stand = |at: &str| {
+        let stands = (world.mark().exists(), world.starts());
+        assert_eq!(stands, (true, 1), "{at}: the mark and the files stand");
+    };
+    assert!(!ended.stopped, "premise: a function is not shown stopped");
+    stand("the first bring-up's end");
+    let again = bring_up_several(
+        &admitting(),
+        &ready,
+        process.supervisor.clone(),
+        &lines,
+        TestPlatform::heap(4096),
+        &mut EngineBudget::new(usize::MAX),
+        &mut controller,
+        unreached::<()>,
+    );
+    stand("a second bring-up");
+    assert!(
+        !again.stopped,
+        "it shows no stop of what the first one left"
+    );
+    let taken =
+        "a bring-up took this start already, so this one takes no device and gives nothing back";
+    assert_eq!(
+        again.body.err(),
+        Some(StartError::BootMark(taken.to_owned()))
+    );
+    let said = ready.undone();
+    stand("the start undone");
+    assert_eq!(
+        said,
+        ["a bring-up took this start, so its files and its mark stay as that one's end left them"]
+    );
 }
