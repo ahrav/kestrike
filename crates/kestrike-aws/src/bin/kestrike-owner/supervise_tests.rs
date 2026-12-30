@@ -2189,6 +2189,13 @@ fn slept(record: &Path, incarnation: u64) -> std::process::Child {
     sleep.arg("60").stdin(null()).stdout(null()).stderr(null());
     let slept = sleep.spawn().expect("a process the record names");
     let pid = slept.id();
+    // The start returns while the kernel still lays the new image, and until then the command line reads empty.
+    let line = || std::fs::read(format!("/proc/{pid}/cmdline")).expect("the command line");
+    let until = Instant::now() + Duration::from_secs(60);
+    while line() != b"/bin/sleep\x0060\0" {
+        assert!(Instant::now() < until, "the command line of process {pid}");
+        std::thread::yield_now();
+    }
     let stat = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/stat")).expect("the stat");
     let (_, behind) = stat.rsplit_once(')').expect("the command name");
     let tick = behind.split_whitespace().nth(19).expect("the start tick");
