@@ -260,7 +260,9 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// and the create's bounds ([`paged`]); no
 /// watermark log, since a seed follows a reset (RESET-RECORDS-THE-LOG), and a log that `Client::open`
 /// refuses; the refusal of the create: a record of the shard that names another owner or volume is
-/// refused `Conflict`; and, with nothing changed, a volume's record that is absent or does not read, that
+/// refused `Conflict`, and a volume's record that stands with no record of the shard, as a seed that
+/// ended between its two creates leaves it, is refused `VolumeRecorded` by every later seed, until the
+/// table's records of the volume are emptied; and, with nothing changed, a volume's record that is absent or does not read, that
 /// names another shard or layout, or that binds an attach of the seed's host to another instance, each of
 /// which a seed over a standing shard record would otherwise pass.
 pub(crate) fn seeded<S: Store>(

@@ -50,7 +50,11 @@
 //!   line names. Its line states the entries removed and the seed's line. A table that already holds the
 //!   shard's record under the same owner, volume and pages is left as it is and the seed's line states that
 //!   record's version; one that holds it under another owner or volume refuses the seed, with the reset
-//!   done and the log recorded. No other word seeds: `init` and `reset` write no record of the table.
+//!   done and the log recorded, and so does one that holds the volume's record and no record of the shard,
+//!   as a seed that ended between its two creates leaves it: the word then ends `VolumeRecorded` each time,
+//!   and the cell's emptying of the table's records of the volume stands ahead of the next seed. A `run`
+//!   over such a table passes its read of the layout and then reruns, since its role read finds no record
+//!   of the shard. No other word seeds: `init` and `reset` write no record of the table.
 //! - `format-set`, with no word behind it: it prints the format set this build declares, under the SHA-256 of
 //!   the regular file at `/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel started,
 //!   the program's executable where the program is started by that executable's path, and in the form
