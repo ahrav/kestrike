@@ -6948,8 +6948,9 @@ fn hashed(
     })
 }
 
-/// The results of `hashed` page writes beside a record write: page `refused` is refused by the page's successor
-/// rule with no request and stands at its first version, and every other page and the record commit.
+/// The results of `hashed` page writes beside a record write, one for each page offered: page `refused` is refused
+/// by the page's successor rule with no request and stands at its first version, and every other page and the
+/// record commit.
 fn refused_alone(store: &Shared, held: Beside, refused: usize) {
     let (mut owner, keys, reads, record, calls, _) = held;
     let sent = store.0.borrow().requests(&keys[refused]);
@@ -6957,6 +6958,7 @@ fn refused_alone(store: &Shared, held: Beside, refused: usize) {
         client.replace(&record, *record.value()).map(drop)
     });
     let blocked = StoreError::Successor(SuccessorRule::Blocked);
+    assert_eq!(pages.len(), reads.len(), "one result for each page offered");
     for (page, written) in pages.into_iter().enumerate() {
         let written = written.map(|read| read.value().fence);
         let expected = if page == refused { Err(blocked) } else { Ok(5) };
