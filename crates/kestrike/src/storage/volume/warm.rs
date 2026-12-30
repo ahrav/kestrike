@@ -712,7 +712,10 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
             let (start, units) = (locator.start_unit(), locator.len_units());
             let len = record_len(units, entry.tail());
             let payload = fits_largest(units, job.max_units)
-                .then(|| job.record.payload_of(len))
+                .then(|| match member {
+                    true => job.record.compact_payload_of(len),
+                    false => job.record.payload_of(len),
+                })
                 .flatten();
             let admitted = reads(&named, &named, job.writer);
             let (Some(payload), true) = (payload, admitted) else {
@@ -2845,6 +2848,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         storage.readiness.leave_out(warm.left_units > 0);
         let committed = storage.readiness.apply(Event::LoadComplete) == Ok(State::Loaded);
         if committed {
+            if self.recovery.report().warm.slot_version
+                == Some(super::super::recovery::checkpoint::PLACED_VERSION)
+            {
+                pool.tail_units().formed();
+            }
             pool.commit_warm();
             pool.list_places();
             let clock = pool.insert_step.load(std::sync::atomic::Ordering::Relaxed);

@@ -5,6 +5,7 @@ use super::capture::CaptureEntry;
 use super::checkpoint::*;
 use crate::index::KeyHasher;
 use crate::net::ownership::Shard;
+use crate::storage::device::BlockWrite;
 use crate::storage::extent::ExtentLocator;
 use crate::storage::record::Crc32c;
 
@@ -3025,6 +3026,45 @@ pub(crate) fn reseal_of(checkpoint: Checkpoint, unit: &mut [u8; UNIT_LEN], at: u
         unit,
     )
     .unwrap();
+}
+
+/// The payload of `unit`, a checkpoint unit in the form `write`, with the bytes from one row to the next.
+pub(crate) fn payload_of(write: BlockWrite, unit: &[u8; UNIT_LEN]) -> (Vec<u8>, usize) {
+    let mut unit = *unit;
+    if write == BlockWrite::Sealed {
+        super::sector::gather(&mut unit);
+    }
+    let start = layout().1.header_bytes();
+    (unit[start..].to_vec(), row_stride(write))
+}
+
+/// Encodes `payload` as unit `at` of `checkpoint` in the form `write`. `payload` is as long as [`payload_of`] gives it.
+pub(crate) fn unit_with(
+    (checkpoint, at): (Checkpoint, usize),
+    write: BlockWrite,
+    payload: &[u8],
+    unit: &mut [u8; UNIT_LEN],
+) {
+    use super::super::record::{ExtentPosition, RecordIdentity, encode_header};
+    let (_, layout) = layout();
+    unit[layout.header_bytes()..].copy_from_slice(payload);
+    if write == BlockWrite::Atomic {
+        return reseal_of(checkpoint, unit, at);
+    }
+    let named = super::sector::WriteId {
+        session: checkpoint.session,
+        sequence: u64::from(checkpoint.capture) << 32 | at as u64,
+    };
+    super::sector::spread(unit);
+    super::sector::stamp(unit, named);
+    let identity = RecordIdentity {
+        key: sectored_key(checkpoint.shard),
+        allocation: named.sequence,
+        session: named.session,
+        version: u64::from(checkpoint.capture),
+    };
+    let (crc, first) = (Crc32c::detect(), ExtentPosition::FIRST);
+    encode_header(crc, &layout, &identity, first, unit).unwrap();
 }
 
 pub(crate) fn unit_0_parts(unit: &[u8]) -> u64 {

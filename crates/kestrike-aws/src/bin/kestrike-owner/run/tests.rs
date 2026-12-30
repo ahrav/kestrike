@@ -73,7 +73,8 @@ use super::clock::{Clocks, clocks};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{
-    Counted, Last, Lines, Under, kept_panic, offered, panicked, quiet_panics, tell, tell_passes,
+    Counted, Last, Lines, Under, kept_panic, kept_places, offered, panicked, quiet_panics, tell,
+    tell_passes,
 };
 use super::start::{
     Built, Seated, Start, Words, cleaned, closed, finished, first_records, guarded, held_under,
@@ -3573,6 +3574,22 @@ fn the_shape_line_states_the_bounds_the_checking_threads_and_each_rate_or_that_i
     assert_eq!(rated, format!("{shape} {stated}\n"));
 }
 
+#[test]
+fn the_line_of_the_kept_places_names_the_engine_bytes_that_give_each_slot_one_where_a_slot_has_none()
+ {
+    let held = "the engine budget holds the last bytes of a record for";
+    assert_eq!(
+        kept_places((595_099, 985_549), 321_536_600),
+        format!(
+            "{held} 595099 of the storage's 985549 slots, and an engine_bytes of 321536600 holds them for each"
+        )
+    );
+    assert_eq!(
+        kept_places((985_549, 985_549), 321_536_600),
+        format!("{held} 985549 of the storage's 985549 slots")
+    );
+}
+
 /// A tenure's one line gives the views of its last sample, the greatest view age of all of them, and the counts of
 /// its owner's shutdown, each `none` where nothing gave it: an owner that did not shut down has no zero to say. A
 /// line that gave the last age, or whose age fell back to `none` at a sample with no reading of the clock, hides
@@ -3580,7 +3597,8 @@ fn the_shape_line_states_the_bounds_the_checking_threads_and_each_rate_or_that_i
 #[test]
 fn the_tenure_s_line_gives_its_last_counts_and_the_greatest_age_that_its_view_reached() {
     let mut counted = Counted::default();
-    let unread = "following_reads=none kept_reads=none undated_fills=none journal_waits=none";
+    let unread = "following_reads=none kept_reads=none undated_fills=none journal_waits=none \
+                  page_waits=none";
     let bare = format!("tenure: views=0 view_age_most_us=none {unread}");
     assert_eq!(counted.to_string(), bare);
     for (views, age) in [
@@ -3598,10 +3616,13 @@ fn the_tenure_s_line_gives_its_last_counts_and_the_greatest_age_that_its_view_re
         kept_reads: 700,
         undated_fills: 0,
         journal_waits: 3,
+        page_waits: 5,
     });
     assert_eq!(
         counted.to_string(),
-        format!("{sampled} following_reads=70 kept_reads=700 undated_fills=0 journal_waits=3")
+        format!(
+            "{sampled} following_reads=70 kept_reads=700 undated_fills=0 journal_waits=3 page_waits=5"
+        )
     );
 }
 
