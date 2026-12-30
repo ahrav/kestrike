@@ -27,7 +27,8 @@
 //! - `exercise` is what a lab exercise's commands do beside a running supervisor, in another process: the
 //!   kill of the process that the record's newest child names, through a descriptor opened for its
 //!   process ID and sent nothing unless the process's start tick and command line are the record's
-//!   ([`kill`]), the note of it ([`killed`]) and the run of a bind command ([`ran`]).
+//!   ([`kill`]), the note of it ([`killed`]), whether a recorded child runs ([`running`]) and the run of
+//!   a bind command ([`ran`]).
 //!
 //! What the shell keeps to: it holds, takes and returns no gate, since the one gate of its agent is a local
 //! of the function of the binder's module file that calls the agent's constructor (ONE-AGENT of `agent`;
@@ -60,7 +61,7 @@ mod shell;
 mod tests;
 
 pub use child::file_sha256;
-pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran};
+pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran, running};
 pub use reader::{
     CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, newest, read,
     recorded, runs,

@@ -1778,7 +1778,7 @@ pub fn fills_wait<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 /// zero:
 ///
 /// ```text
-/// get-refusals g <g> a <a> busy <n> peer <n> table <n> reads <n> deadline <n>
+/// get-refusals g <g> a <a> busy <n> peer <n> table <n> reads <n> deadline <n> volume <volume>
 /// ```
 ///
 /// `g` and `a` identify the tenure's generation and epoch. `busy`, `peer`, `table` and `reads` are the fields
@@ -1799,9 +1799,11 @@ pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
     let (generation, epoch) = owner.authority_report().tenure;
     let (generation, epoch) = (generation.get(), epoch.get());
+    let volume = owner.tenure().active();
     Some(format!(
         "get-refusals g {generation} a {epoch} busy {busy} peer {peer} table {table} reads {reads} deadline \
-         {deadline}"
+         {deadline} volume {}",
+        volume.as_str()
     ))
 }
 

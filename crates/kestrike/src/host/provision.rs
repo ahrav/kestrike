@@ -1211,7 +1211,7 @@ impl Provision {
         // rule the host key is read under: the file whose bytes are decoded is one the state directory's
         // owner or root owns and neither group nor others can write. A mappings file another user can write
         // names no volume to sign for.
-        let mappings = lock.mappings().map_err(|_| Unprovisioned::Mappings)?;
+        let mappings = lock.entered().map_err(|_| Unprovisioned::Mappings)?;
         let nvme = (mappings.nvme.as_ref()).ok_or(Unprovisioned::Mappings)?;
         let volume = nvme.volume.clone();
         // The reach a start's admission judges the assignment under: the one the mapping's kind and PCI
