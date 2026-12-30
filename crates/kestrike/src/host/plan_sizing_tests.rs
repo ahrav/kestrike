@@ -450,15 +450,22 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let (objects, volumes) = page.table();
     assert_eq!(objects, [4096, 20_000, 65_536, EXTENT_PAYLOAD - 64]);
     let entry = crate::host::recover_reach_tests::mapped(DeviceKind::Nvme);
-    let config = configured(64 * GIB, 978_469, 4_096, ENGINE_BYTES).expect("the values");
-    let absent = Plan::of(&config, CpuSet::empty(), Some(&entry)).expect("a local drive's plan");
-    let (kept, slots) = absent.kept_tails().expect("the plan keeps tails");
+    let places = |engine_bytes: Option<u64>| {
+        let config = configured(64 * GIB, 978_469, 4_096, engine_bytes).expect("the values");
+        let plan = Plan::of(&config, CpuSet::empty(), Some(&entry)).expect("a drive's plan");
+        let (kept, slots) = plan.kept_tails().expect("the plan keeps tails");
+        ([kept as u64, slots as u64], plan.every_place())
+    };
+    let ([kept, slots], _) = places(None);
+    let ([stated, _], every) = places(Some(ENGINE_BYTES));
     page.states(&format!(
-        "At 978,469 keys of 4,096 bytes on 64 GiB the absent `engine_bytes` gives {} of {} slots a place, and an \
-         `engine_bytes` of {} gives each slot one.",
-        grouped(kept as u64),
-        grouped(slots as u64),
-        grouped(absent.every_place())
+        "At 978,469 keys of 4,096 bytes on 64 GiB an owner on `nvme` with the absent key keeps a place for {} of {} \
+         slots. A stated {} gives {} slots one, and a stated {} gives each slot one.",
+        grouped(kept),
+        grouped(slots),
+        grouped(ENGINE_BYTES),
+        grouped(stated),
+        grouped(every)
     ));
     let delta = sized(GIB, 4096, 4096).delta_blocks;
     assert_eq!(sized(GIB, 1 << 20, 4096).delta_blocks, delta);
@@ -4568,8 +4575,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     // The delta region of a local volume: a new volume's plan on each local kind beside the plan by a record of
     // the region every volume held before.
     let local = |keys: u64, kind: DeviceKind, earlier: bool| {
-        let config =
-            configured(64 * GIB, keys, 1_024, ENGINE_BYTES).expect("the sizing configures");
+        let config = configured(64 * GIB, keys, 1_024, None::<u64>).expect("the sizing configures");
         let mapped = crate::host::recover_reach_tests::mapped(kind);
         let plan = match earlier {
             true => {

@@ -164,6 +164,7 @@ fn configured(attachment: &str) -> Config {
         keys_max: 1024,
         object_bytes: 1 << 20,
         engine_bytes: 1 << 28,
+        engine_absent: false,
         clock: ClockSource::Fixture,
         store_call_us: 0,
         volume_iops: None,

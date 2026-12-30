@@ -135,6 +135,7 @@ pub(in crate::host) fn configured() -> Config {
         keys_max: 1024,
         object_bytes: 253_888,
         engine_bytes: ENGINE_BYTES,
+        engine_absent: false,
         clock: ClockSource::Fixture,
         store_call_us: 0,
         volume_iops: None,
@@ -14137,6 +14138,103 @@ fn the_plan_of_a_local_drive_and_of_a_rotating_disk_reads_shared_tail_pages_and_
             (tables, plan.writes_tails()),
             ((reads, reads), false),
             "{kind}"
+        );
+    }
+}
+
+/// The places are the counts that `kestrike-inspect plan` printed for a file with no `engine_bytes` ahead of the
+/// tables.
+#[test]
+fn an_absent_engine_budget_grows_by_the_tables_of_shared_pages_and_keeps_each_place() {
+    let absent = |kind, gib: u64, keys_max| {
+        let config = Config {
+            volume_bytes: gib << 30,
+            keys_max,
+            object_bytes: 4 * KIB,
+            engine_absent: true,
+            ..configured()
+        };
+        let stated = Config {
+            engine_absent: false,
+            ..config.clone()
+        };
+        let plan = |config: &Config| planned_on(config, kind).expect("the sizing plans");
+        (plan(&config), plan(&stated))
+    };
+    let rows = [
+        (64, 480_000, None),
+        (64, 978_469, Some(775_474)),
+        (128, 1_000_000, Some(737_796)),
+        (256, 1_000_000, Some(702_529)),
+        (512, 1_000_000, Some(632_053)),
+        (1_024, 1_000_000, Some(491_073)),
+    ];
+    for (gib, keys_max, places) in rows {
+        let case = format!("{gib} GiB, {keys_max} keys");
+        let (plan, _) = absent(DeviceKind::Nvme, gib, keys_max);
+        let (kept, slots) = plan.kept_tails().expect("a drive's plan keeps places");
+        assert_eq!(kept, places.unwrap_or(slots), "{case}");
+        assert_eq!(
+            (plan.shares_tails(), plan.tails_lack()),
+            (true, None),
+            "{case}"
+        );
+        let limit = plan.storage.engine_budget().limit();
+        let units = plan.storage.geometry().payload_units();
+        let tables = 8 * slots as u64 + units.min(64 * slots as u64);
+        let grown = limit as u64 - ENGINE_BYTES;
+        assert!(
+            grown.abs_diff(tables) < 4_096 + 64,
+            "{case}: {grown} for {tables}"
+        );
+        let (disk, _) = absent(DeviceKind::Hdd, gib, keys_max);
+        assert_eq!(
+            (disk.shares_tails(), disk.tails_lack()),
+            (true, None),
+            "{case}"
+        );
+    }
+    let (plan, stated) = absent(DeviceKind::Ebs, 256, 1_000_000);
+    let figures = |plan: &Plan| {
+        let limit = plan.storage.engine_budget().limit();
+        (limit, plan.budgets, plan.kept_tails(), plan.layout())
+    };
+    assert_eq!(figures(&plan), figures(&stated), "an owner on ebs");
+}
+
+#[test]
+fn one_raise_by_the_stated_lack_gives_a_plan_the_tables_of_shared_pages() {
+    let keyed = |kind, engine_bytes| {
+        let config = Config {
+            volume_bytes: 16 << 30,
+            keys_max: 1_000_000,
+            object_bytes: 4 * KIB,
+            engine_bytes,
+            ..configured()
+        };
+        planned_on(&config, kind)
+    };
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let ample = keyed(kind, 1 << 40).expect("an ample budget plans");
+        assert_eq!(ample.tails_lack(), None);
+        let without = keyed(kind, ample.charged - 1).expect("a plan with no tables");
+        let mut fewer = [0, 0];
+        for step in 0..120 {
+            let engine_bytes = without.charged + (1 << 18) - (step << 14);
+            let Ok(plan) = keyed(kind, engine_bytes) else {
+                break;
+            };
+            let lacks = plan.tails_lack().expect("a budget under the charge");
+            let raised = keyed(kind, engine_bytes + lacks).expect("a raise plans");
+            let case = format!("{kind} {engine_bytes} and {lacks}");
+            assert_eq!(raised.tails_lack(), None, "{case}");
+            assert_eq!(raised.layout(), ample.layout(), "{case}");
+            fewer[usize::from(plan.charged < without.charged)] += 1;
+        }
+        println!("{kind}: {fewer:?}");
+        assert!(
+            fewer.iter().all(|&plans| plans > 0),
+            "premise: both sides of the edge: {fewer:?}"
         );
     }
 }
