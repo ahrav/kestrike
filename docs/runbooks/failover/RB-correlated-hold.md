@@ -999,8 +999,8 @@ at all; the row reads the count that each status carries, and step W1 names the 
 - **Action:** record `part.receipts.created` and `part.receipts.held` with the document's `tick` and
   `status_schema`. A document below format 13 prints no `status_schema`: read the schema of its run as
   [the reconciler guide](../../agents/reconciler.md#the-sealed-statuss-schema) states, and where it stays unread,
-  record it as unread. Under schema 11 or 12 the count leaves out a receipt that a correlated hold keeps, which
-  counts under `held` alone; under an earlier schema or an unread one a held receipt at `Created` can stand in the
+  record it as unread. Under schema 11 or a later one the count leaves out a receipt that a correlated hold keeps,
+  which counts under `held` alone; under an earlier schema or an unread one a held receipt at `Created` can stand in the
   count. The count takes the receipt of a shard that the document lists under `shards`, on a tick that read the
   shard's records, where the receipt's generation is above its shard record's (`Builder::shard` in
   `failover/report/status/build.rs`). A row of `shards` whose `state` reads `Replacing` with `phase` `Created`
@@ -1012,7 +1012,7 @@ at all; the row reads the count that each status carries, and step W1 names the 
   So read the receipt `replacement#<shard>` and the shard record `shard#<shard>` of each shard the document lists,
   as step 2 reads them ([reading a store record](README.md#reading-a-store-record)). Leave out a receipt whose
   `generation:` is at or below its shard record's, one whose `phase:` does not read `created` and, under schema 11
-  or 12, one whose `held:` line reads `true`: the count takes none of them. Name each receipt that is left by its
+  or a later one, one whose `held:` line reads `true`: the count takes none of them. Name each receipt that is left by its
   shard, its row's `state`, its `attempt:`, its `phase:` with the volume, `held:`, `released:` and `cause:`, and
   its shard record's `reach:`. Read each named receipt and its shard record a second time once the row's window
   of ticks has passed behind the first read, 940 s at the default tick, with a document of that later tick.

@@ -402,7 +402,7 @@
   {"case": "the_committed_hold_runbook_names_the_receipts_its_created_row_counts_and_writes_nothing",
    "document": "docs/runbooks/failover/RB-correlated-hold.md",
    "region": [{"step": "W1", "field": "Action"}],
-   "in": ["Under schema 11 or 12 the count leaves out a receipt that a correlated hold keeps, which counts under `held` alone;",
+   "in": ["Under schema 11 or a later one the count leaves out a receipt that a correlated hold keeps, which counts under `held` alone;",
           "an unheld one whose shard's active volume reads available with no flip awaited (`resumes` in `failover/zone_loop/plan.rs`), which is the receipt of a loss that the listing took back.",
           "So read the receipt `replacement#<shard>` and the shard record `shard#<shard>` of each shard the document lists,",
           "Name each receipt that is left by its shard, its row's `state`, its `attempt:`, its `phase:` with the volume, `held:`, `released:` and `cause:`, and its shard record's `reach:`.",
