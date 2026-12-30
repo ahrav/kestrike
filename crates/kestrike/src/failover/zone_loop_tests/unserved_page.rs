@@ -8,6 +8,8 @@ use crate::failover::report::{Hold, Phase, Refusal, VolumeEntry};
 use crate::failover::serving::State;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::Tick;
+use crate::failover::zone_loop::directory::DirectoryState;
+use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::status::{Blocker, ShardState, Unserved};
 use crate::net::ownership::ShardGeneration;
 use crate::storage::store::Key;
@@ -825,6 +827,128 @@ fn a_shard_whose_owner_the_directory_leaves_out_pages_at_the_bound() {
     }
     let warmed = parts.iter().position(|part| !part.flags.warm_up);
     fires_first_at(UNSERVED, &parts, warmed.unwrap() + BOUND_TICKS);
+}
+
+#[test]
+fn a_zone_whose_every_host_is_lost_pages_for_each_shard_at_the_bound() {
+    let mut cell = served_cell(2);
+    for number in 1..=cell.fixture.hosts {
+        cell.lose(number);
+    }
+    let lost = |tick: &Tick| {
+        let hosts = &tick.survey.observation().zone.as_ref().unwrap().hosts;
+        hosts.iter().all(|held| held.verdict == HostEvidence::Lost)
+    };
+    let (mut parts, mut first) = (Vec::new(), None);
+    for at in 0..2 * BOUND_TICKS {
+        let tick = ticked(&mut cell, &[]);
+        first = first.or(lost(&tick).then_some(at));
+        parts.push(tick.part);
+    }
+    let first = first.expect("every host reads lost");
+    assert!(
+        (FRESH_TICKS..=2 * FRESH_TICKS + 1).contains(&first),
+        "{first}"
+    );
+    fires_first_at(UNSERVED, &parts, first + BOUND_TICKS);
+    assert_eq!(events(&parts[first + BOUND_TICKS], Alarmed::Unserved)[1], 2);
+}
+
+#[test]
+fn a_zone_whose_every_host_is_silent_beside_a_running_instance_runs_no_clock() {
+    let mut cell = served_cell(1);
+    cell.silent = (1..=cell.fixture.hosts).collect();
+    let mut parts = Vec::new();
+    for at in 0..250 {
+        let tick = ticked(&mut cell, &[]);
+        assert_eq!(clock(&tick), None, "tick {at}");
+        assert_eq!(events(&tick.part, Alarmed::Unserved), [0, 0], "tick {at}");
+        parts.push(tick.part);
+    }
+    assert_eq!(fired_on_parts(UNSERVED, &parts), 0);
+}
+
+fn served_by(cell: &Cell, number: u64, owner: Host) -> Vec<VolumeEntry> {
+    let own = stopping(cell, number, &[1]).into_iter();
+    let own = own.filter(|_| host(number) == owner);
+    own.map(|mut entry| {
+        (entry.phase, entry.serving) = (Some(Phase::Serving), Some(State::Serving));
+        entry
+    })
+    .collect()
+}
+
+#[test]
+fn a_shard_whose_volume_record_does_not_read_pages_at_the_bound_once_its_owner_s_host_is_gone() {
+    let mut cell = served_cell(1);
+    let record = cell.shard(1);
+    let unread = Some(Key::Volume(record.active));
+    let mut parts = Vec::new();
+    for at in 0..2 * BOUND_TICKS {
+        cell.faults.borrow_mut().unread = unread;
+        publish(&mut cell, |cell, number| {
+            served_by(cell, number, record.owner)
+        });
+        let tick = acted(&mut cell);
+        assert_eq!(clock(&tick), None, "tick {at}");
+        parts.push(tick.part);
+    }
+    cell.lose(record.owner.get());
+    let (lost, mut first) = (parts.len(), None);
+    for at in lost..lost + 2 * BOUND_TICKS {
+        cell.faults.borrow_mut().unread = unread;
+        publish(&mut cell, |_, _| Vec::new());
+        let tick = acted(&mut cell);
+        first = first.or(clock(&tick).map(|_| at));
+        parts.push(tick.part);
+    }
+    let first = first.expect("the clock behind the loss of the owner's host");
+    assert!((FRESH_TICKS..=2 * FRESH_TICKS + 1).contains(&(first - lost)));
+    fires_first_at(UNSERVED, &parts, first + BOUND_TICKS);
+}
+
+#[test]
+fn a_retired_owner_that_can_still_serve_pages_nobody_where_its_service_is_unread() {
+    for (silent, ended) in [(true, false), (false, false), (false, true)] {
+        let mut cell = served_cell(1);
+        let record = cell.shard(1);
+        let mut listing = super::directory::listing(6, 1);
+        listing.version = 9;
+        let mut hosts = listing.hosts.iter_mut();
+        let owner = hosts.find(|entry| entry.host == record.owner).unwrap();
+        owner.state = DirectoryState::Retired;
+        cell.fixture.listing = Some(listing);
+        if ended {
+            cell.lose(record.owner.get());
+            cell.silent.clear();
+        }
+        if silent {
+            cell.silent = (1..=cell.fixture.hosts).collect();
+        }
+        let mut parts = Vec::new();
+        for at in 0..2 * BOUND_TICKS {
+            cell.faults.borrow_mut().unread = (!silent).then_some(Key::Volume(record.active));
+            publish(&mut cell, |cell, number| {
+                served_by(cell, number, record.owner)
+            });
+            let tick = acted(&mut cell);
+            let hosts = &tick.survey.observation().zone.as_ref().unwrap().hosts;
+            let owner = hosts.iter().find(|held| held.entry.host == record.owner);
+            let owner = owner.unwrap();
+            assert_eq!(
+                (owner.verdict, owner.down),
+                (HostEvidence::Lost, ended),
+                "tick {at}"
+            );
+            assert_eq!(
+                clock(&tick),
+                None,
+                "silent {silent}, ended {ended}, tick {at}"
+            );
+            parts.push(tick.part);
+        }
+        assert_eq!(fired_on_parts(UNSERVED, &parts), 0);
+    }
 }
 
 #[test]
