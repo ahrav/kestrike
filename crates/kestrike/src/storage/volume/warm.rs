@@ -790,11 +790,28 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
             }
         }
     }
-    // A lane holds a range of slots, so ordering the late entries by lane, then by their place in the load, leaves
-    // each lane's as one range in the load's order.
-    let lane = |placed: &Placed| placed.slot as usize / split.lane;
-    (out.late).sort_unstable_by_key(|placed| (lane(placed), placed.chunk, placed.at));
+    by_lane(&mut out.late, &mut out.placed, split);
     out
+}
+
+fn by_lane(late: &mut [Placed], room: &mut Vec<Placed>, split: Split) {
+    let lane = |placed: &Placed| placed.slot as usize / split.lane;
+    let mut next = vec![0; split.lanes];
+    for placed in &*late {
+        next[lane(placed)] += 1;
+    }
+    let mut start = 0;
+    for next in &mut next {
+        start += std::mem::replace(next, start);
+    }
+    let kept = room.len();
+    room.extend_from_slice(late);
+    for placed in &room[kept..] {
+        let next = &mut next[lane(placed)];
+        late[*next] = *placed;
+        *next += 1;
+    }
+    room.truncate(kept);
 }
 
 /// Whether `pair` is [`PortableExpiry::ABSENT`], the pair of a binding published with no portable deadline, which
@@ -1194,6 +1211,7 @@ fn warm_estimate(
     let per_piece = bands(lanes, tail_slots as u64) * size_of::<Vec<u64>>()
         + lanes * 4 * run
         + size_of::<&[Chunk]>()
+        + lanes * size_of::<usize>()
         + 2 * size_of::<Converted>();
     let vectors = destinations
         .checked_mul(per_destination)?
