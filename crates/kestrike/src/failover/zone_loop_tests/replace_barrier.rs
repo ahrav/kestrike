@@ -4233,12 +4233,20 @@ fn a_loop_with_no_fence_that_reads_no_record_of_the_spare_writes_the_shard_recor
     a_second_loop_with_no_fence_writes_the_barrier(Behind::Unread);
 }
 
+#[test]
+fn a_hold_beside_an_unread_record_whose_write_back_loses_to_a_parked_flip_is_lost_by_name() {
+    a_second_loop_with_no_fence_writes_the_barrier(Behind::Lost);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Behind {
     Nothing,
     Spent,
     Hold,
     Unread,
+    /// The second loop reads no record of the spare, the receipt is held, and the parked flip commits ahead of the
+    /// hold's write-back.
+    Lost,
 }
 
 fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
@@ -4263,12 +4271,12 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
         if let Some((spare, _)) = stood {
             world.volume(spare, super::warning());
         }
-        if last.get() == Behind::Unread {
+        if matches!(last.get(), Behind::Unread | Behind::Lost) {
             quiet.borrow_mut().unread = spare.map(Key::Volume);
         }
         let directory = Ok(cell.fixture.directory());
         let theirs = second.survey(directory, &mut cell.fixture.world, cell.now_us);
-        if last.get() == Behind::Hold {
+        if matches!(last.get(), Behind::Hold | Behind::Lost) {
             latch_hold(cell.store().clone())();
         }
         let world = &mut cell.fixture.world;
@@ -4301,6 +4309,19 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
     cell.fixture.world.attach(lost.active, owner);
     let before = shard_commits(&cell);
     last.set(behind);
+    if behind == Behind::Lost {
+        let released = Rc::new(RefCell::new(Vec::new()));
+        let (seen, store) = (released.clone(), cell.store().clone());
+        let lands: Box<dyn FnOnce()> = Box::new(move || seen.borrow_mut().extend(store.release()));
+        *hook.borrow_mut() = Some((Key::Shard(shard(1)), lands));
+        let (waited, _) = second_turn(&mut cell);
+        assert!(matches!(released.borrow()[..], [Written::Committed(_)]));
+        assert!(flipped(&cell, &lost) && super::receipt(&cell, 1).unwrap().held);
+        let lost_hold = Some(Verdict::Alarm(Reason::Step(ReconcileError::HoldLost)));
+        assert_eq!(waited, lost_hold);
+        assert_ne!(second_turn(&mut cell).0, lost_hold, "stated once");
+        return;
+    }
     let (waited, fenced) = second_turn(&mut cell);
     let barred = shard_commits(&cell);
     assert_eq!(
@@ -4311,7 +4332,7 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
     let expected = match behind {
         Behind::Spent => Some(Verdict::Wait(Reason::Budget)),
         Behind::Nothing | Behind::Hold => Some(Verdict::Alarm(Reason::Fence)),
-        Behind::Unread => None,
+        Behind::Unread | Behind::Lost => None,
     };
     assert_eq!(
         waited, expected,
