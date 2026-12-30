@@ -77,7 +77,7 @@ use super::lines::{
 };
 use super::start::{
     Built, Seated, Start, Words, cleaned, closed, finished, guarded, held_under, left, mapped, on,
-    permits_format,
+    over, permits_format, settled,
 };
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
@@ -270,17 +270,17 @@ const BUDGETS: u64 = 2_415_919_104;
 const HELD_MEMINFO: &str = "MemTotal:       16000000 kB\nMemAvailable:    2359296 kB\n";
 
 /// Held across each run of this module: a run installs the process's one stop guard.
-static RUNS: Mutex<()> = Mutex::new(());
+pub(super) static RUNS: Mutex<()> = Mutex::new(());
 
 /// A sink that keeps what it is written, and the CPUs the thread of its last write was permitted.
 #[derive(Clone, Default)]
-struct Kept {
+pub(super) struct Kept {
     bytes: Arc<Mutex<Vec<u8>>>,
     cpus: Arc<Mutex<Option<CpuSet>>>,
 }
 
 impl Kept {
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         let bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
         String::from_utf8(bytes.clone()).expect("the lines are text")
     }
@@ -305,7 +305,7 @@ impl Write for Kept {
 }
 
 /// A metadata service that answers no read: no run of a case reaches one.
-struct Unread;
+pub(super) struct Unread;
 
 impl Metadata for Unread {
     fn get(&self, _: &str) -> io::Result<String> {
@@ -359,7 +359,7 @@ const fn posture(guest_iommu: Option<bool>, vfio_no_iommu: Option<bool>) -> DmaO
 }
 
 const CONTAINED: DmaObserved = posture(Some(true), Some(false));
-const UNCONTAINED: DmaObserved = posture(Some(false), Some(true));
+pub(super) const UNCONTAINED: DmaObserved = posture(Some(false), Some(true));
 const UNREAD: DmaObserved = posture(None, Some(false));
 
 fn ran_on(line: &[&str], boot: Option<&str>, observed: DmaObserved) -> Ran {
@@ -369,7 +369,7 @@ fn ran_on(line: &[&str], boot: Option<&str>, observed: DmaObserved) -> Ran {
         let (host, mut direct) = (Host::system(), Vec::new());
         let (out, err) = (Kept::default(), Kept::default());
         let identity = || boot.map(|boot| ("i-0123456789abcdef0".to_owned(), boot.to_owned()));
-        let handoffs = || patient(out.clone(), err.clone());
+        let handoffs = |_: usize| patient(out.clone(), err.clone());
         let readings = Cell::new(0);
         let start = Start {
             host: &host,
@@ -425,7 +425,7 @@ fn kept(dirs: [&Path; 2], line: &[&str]) -> (u8, String) {
 
 /// The command line that runs the configuration at `config` as incarnation `incarnation` behind the last end
 /// `ended`.
-fn line<'l>(config: &'l Path, incarnation: &'l str, ended: &'l str) -> [&'l str; 8] {
+pub(super) fn line<'l>(config: &'l Path, incarnation: &'l str, ended: &'l str) -> [&'l str; 8] {
     let config = config.to_str().expect("the configuration's path is text");
     [
         "--config",
@@ -535,7 +535,7 @@ fn a_status_descriptor_that_is_no_status_pipe_s_write_end_ends_the_run_with_stat
 
 /// The lab host of one case with a key file for both of its configuration's clients: its files' directory,
 /// its state directory and its configuration.
-fn keyed_host(row: &str) -> (PathBuf, PathBuf, PathBuf) {
+pub(super) fn keyed_host(row: &str) -> (PathBuf, PathBuf, PathBuf) {
     let (files, state, config) = lab_host(row, None);
     let keys = format!("11={}\n12={}\n", "1a".repeat(32), "2b".repeat(32));
     private(&files.join("principals.1"), &keys);
@@ -543,7 +543,7 @@ fn keyed_host(row: &str) -> (PathBuf, PathBuf, PathBuf) {
 }
 
 /// The configuration at `config` with `from` replaced by `to`, as the private file `name` beside it.
-fn changed(config: &Path, name: &str, from: &str, to: &str) -> PathBuf {
+pub(super) fn changed(config: &Path, name: &str, from: &str, to: &str) -> PathBuf {
     let text = std::fs::read_to_string(config).expect("the configuration's text");
     assert!(text.contains(from), "{from:?} stands in the configuration");
     let path = config.with_file_name(name);
@@ -754,7 +754,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
         one.apply_current().expect("the bind to the lowest CPU");
         let (host, mut direct) = (Host::system(), Vec::new());
         let (out, err) = (Kept::default(), Kept::default());
-        let handoffs = || match made {
+        let handoffs = |_: usize| match made {
             true => patient(out.clone(), err.clone()),
             false => Err(io::Error::other("no thread starts")),
         };
@@ -825,7 +825,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
                 readings.set(readings.get() + 1);
                 reading.clone()
             };
-            let handoffs = || {
+            let handoffs = |_: usize| {
                 made.set(made.get() + 1);
                 patient(out.clone(), err.clone())
             };
@@ -921,7 +921,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
         }
         let run = || {
             let mut direct = Vec::new();
-            let handoffs = || patient(Kept::default(), Kept::default());
+            let handoffs = |_: usize| patient(Kept::default(), Kept::default());
             let line = words(&line(&config, "1", "none"));
             let status = on(
                 (&host, &simulated),
@@ -988,7 +988,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
     };
     let run = || {
         let (mut direct, asked) = (Vec::<u8>::new(), Cell::new(None));
-        let handoffs = || {
+        let handoffs = |_: usize| {
             asked.set(Some(beside()));
             patient(Kept::default(), Kept::default())
         };
@@ -1032,7 +1032,7 @@ fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8,
             Some(entry) => Ok(entry.clone()),
             None => mapped(&config.state),
         };
-        let handoffs = || patient(out.clone(), err.clone());
+        let handoffs = |_: usize| patient(out.clone(), err.clone());
         let start = Start {
             host: &host,
             built: &simulated,
@@ -1080,7 +1080,7 @@ fn several_run_over(
     let run = || {
         let (host, mut direct) = (Host::system(), Vec::new());
         let (out, err) = (Kept::default(), Kept::default());
-        let handoffs = || patient(out.clone(), err.clone());
+        let handoffs = |_: usize| patient(out.clone(), err.clone());
         let start = Start {
             host: &host,
             built: &simulated,
@@ -1138,6 +1138,13 @@ fn a_file_of_several_owners_is_planned_costed_and_started_through_the_gate_the_l
     assert!(
         status == 1 && named && lines.lines().count() == 2,
         "a process of two owners on two permitted processors is refused by the host's table: {status}: {lines}"
+    );
+    assert!(
+        lines.ends_with(
+            "; the thread that holds the drive takes processor 0 for itself, so this start asks 11 permitted \
+             processors\n"
+        ),
+        "the refusal names the processor of the drive's thread: {lines}"
     );
     let listed: Vec<_> = std::fs::read_dir(&table)
         .expect("the table's directory")
@@ -1247,7 +1254,7 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
                 posture: &|| UNCONTAINED,
                 locks: Path::new(kestrike::bind::DEVICE_LOCKS),
                 err: &mut direct,
-                lines: &|| Err(io::Error::other("no handoff")),
+                lines: &|_| Err(io::Error::other("no handoff")),
                 rings: &|| Ok(()),
                 gate: &|_| Ok(()),
             };
@@ -1482,6 +1489,57 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     removed([files, state]);
 }
 
+/// The files of an ended start can stand behind a mark that a lift took away, as where that start's own lock was held.
+/// A start of one owner says that they stand and leaves them, whether the bit of a proof stands on their directory or
+/// not: they wait for the host's boot.
+#[test]
+fn a_run_of_one_owner_leaves_the_files_of_an_earlier_start_whatever_a_lift_noted_on_them() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let _locks = locking();
+    let (files, state, config) = keyed_host("run-files");
+    drop(OwnerLock::acquire(&state).expect("the lock's entry is made"));
+    let pool = files.join("pool");
+    let numbers = std::fs::metadata(&state).expect("the state directory's numbers");
+    let own = pool.join(format!(
+        "kestrike-held-{:x}-{:x}",
+        numbers.dev(),
+        numbers.ino()
+    ));
+    let pooled = format!("hugepages={}\n", pool.display());
+    let config = changed(&config, "pool.conf", "hugepages=/dev/hugepages\n", &pooled);
+    let run = || {
+        let ran = ran_in(&line(&config, "3", "stopped"), Some(BOOT));
+        (ran.status, ran.err)
+    };
+    std::fs::create_dir(&pool).expect("the pool");
+    let bare = run();
+    assert_eq!(bare.0, 1, "{}", bare.1);
+    let start = own.join("0");
+    let private = |of| std::fs::Permissions::from_mode(of);
+    for (made, of) in [(&own, 0o700), (&start, 0o1700)] {
+        std::fs::create_dir(made).expect("a directory of the pool");
+        std::fs::set_permissions(made, private(of)).expect("the directory's mode");
+    }
+    std::fs::write(start.join("arena"), [0; 4096]).expect("the ended start's file");
+    let behind = bare
+        .1
+        .strip_prefix(PLACED)
+        .expect("the plan's line is the first");
+    let stand = format!(
+        "{PLACED}kestrike-owner: run: 1 file of 4096 bytes in length stands in {} from an earlier start, and stay \
+         while the pool stays mounted and the files are left\n{behind}",
+        own.display()
+    );
+    for mode in [0o1700, 0o5700] {
+        std::fs::set_permissions(&start, private(mode)).expect("the start's mode");
+        let (status, lines) = run();
+        assert_eq!((status, &lines), (bare.0, &stand), "{mode:o}");
+        assert!(start.join("arena").exists(), "{mode:o}: {lines}");
+    }
+    removed([files, state]);
+}
+
 /// The process's own run reads its host's boot by the reader the binder stamps its record by. The case's
 /// host holds a well-formed boot id in a file that is no kernel's text, which the plain reader reads and the
 /// binder's does not, and its state directory holds a mark of another boot than that id. The run ends with
@@ -1504,7 +1562,7 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
         let mut direct = Vec::new();
         let (out, err) = (Kept::default(), Kept::default());
         let held = Cell::new(false);
-        let handoffs = || {
+        let handoffs = |_: usize| {
             let entry = std::fs::File::options()
                 .write(true)
                 .open(trees.join("locks/budgets.0"));
@@ -2659,11 +2717,11 @@ const WAIT: Duration = Duration::from_secs(60);
 
 /// The handoffs over `out` and `err` whose end waits [`WAIT`] for each drain thread, where a run's waits
 /// two seconds: a case reads its sinks behind the drain's end and never behind the bound.
-fn patient(
+pub(super) fn patient(
     out: impl Write + Send + 'static,
     err: impl Write + Send + 'static,
 ) -> io::Result<Lines> {
-    let mut lines = Lines::over(out, err)?;
+    let mut lines = Lines::over(out, err, 1)?;
     lines.drain = WAIT;
     Ok(lines)
 }
@@ -2937,7 +2995,7 @@ fn piped() {
     let lines = {
         let _piped = swapped(writer.as_fd(), io::stdout().as_fd());
         let _said = swapped(saying.as_fd(), io::stderr().as_fd());
-        Lines::standard().expect("the handoffs")
+        Lines::standard(1).expect("the handoffs")
     };
     drop((writer, saying));
     let stop = LabStop::install().expect("the stop guard");
@@ -3020,7 +3078,7 @@ fn limited() {
     let lines = {
         let _filed = swapped(file.as_fd(), io::stdout().as_fd());
         let _said = swapped(saying.as_fd(), io::stderr().as_fd());
-        Lines::standard().expect("the handoffs")
+        Lines::standard(1).expect("the handoffs")
     };
     drop(saying);
     (&lines.out)
@@ -3574,7 +3632,7 @@ fn termed() {
     let (files, state, config) = keyed_host("run-term");
     let (host, mut direct) = (Host::system(), Vec::new());
     let err = Kept::default();
-    let handoffs = || patient(io::sink(), Raising(err.clone(), false));
+    let handoffs = |_: usize| patient(io::sink(), Raising(err.clone(), false));
     let start = Start {
         host: &host,
         built: &simulated,
@@ -3798,7 +3856,7 @@ fn leaving() {
         .as_fd()
         .try_clone_to_owned()
         .expect("standard error");
-    let lines = Lines::over(io::sink(), Slow(std::fs::File::from(err))).expect("the handoffs");
+    let lines = Lines::over(io::sink(), Slow(std::fs::File::from(err)), 1).expect("the handoffs");
     let stop = LabStop::install().expect("the stop guard");
     let up = |lock: &mut OwnerLock| -> Custody<()> {
         let files = lock.held_memory(&pool).expect("the start's directory");
@@ -3893,6 +3951,74 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
             "{row}: {standing}"
         );
         drop(lock);
+        removed([files, state]);
+    }
+}
+
+const HANDLER_CASE: &str = "run::tests::no_exit_handler_runs_behind_a_device_that_was_left_and_each_runs_behind_a_proven_end";
+const HANDLER_RAN: &str = "an exit handler ran";
+
+/// A run's end in a process whose exit handler says that it ran.
+fn handled() {
+    extern "C" fn says() {
+        let _ = writeln!(std::fs::File::from(stderr()), "{HANDLER_RAN}");
+    }
+    fn stderr() -> OwnedFd {
+        io::stderr()
+            .as_fd()
+            .try_clone_to_owned()
+            .expect("standard error")
+    }
+    one_case_child();
+    // SAFETY: `says` is a function of the process and unwinds nowhere on an open standard error.
+    assert_eq!(unsafe { libc::atexit(says) }, 0);
+    let path = |name| PathBuf::from(std::env::var_os(name).expect("the case's directory"));
+    let (state, pool) = (path("LEFT_STATE"), path("LEFT_POOL"));
+    let leaves = std::env::var("LEFT_ROW").expect("the case's row") == "left";
+    let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let lines = Lines::over(io::sink(), std::fs::File::from(stderr()), 1).expect("the handoffs");
+    let ended = guarded(&mut lock, Some(BOOT), true, |lock| {
+        let files = lock.held_memory(&pool).expect("the start's directory");
+        std::fs::write(files.path().join("arena"), [7; 16]).expect("a file of the start");
+        match leaves {
+            true => left(true, || {
+                std::panic::resume_unwind(Box::new("a stage's panic"))
+            }),
+            false => Custody::Released(((End::Held, "a proven end".to_owned()), false)),
+        }
+    });
+    std::process::exit(over(settled(ended, lock), lines).into())
+}
+
+/// An exit handler of the native library's could close the device that the end left, or give its memory back.
+#[test]
+fn no_exit_handler_runs_behind_a_device_that_was_left_and_each_runs_behind_a_proven_end() {
+    if child::is_child(HANDLER_CASE) {
+        return handled();
+    }
+    for (row, status, words) in [("left", 13, LEFT_WORDS), ("proven", 4, "run: a proven end")] {
+        let (files, state, _) = lab_host(&format!("run-handler-{row}"), None);
+        let env = [
+            ("LEFT_ROW", std::ffi::OsStr::new(row)),
+            ("LEFT_STATE", state.as_os_str()),
+            ("LEFT_POOL", files.as_os_str()),
+        ];
+        let started = ExactChild::spawn_through(alone, HANDLER_CASE, &env).expect("the child");
+        let outcome = started.finish(Instant::now() + Duration::from_secs(60));
+        let child::Outcome::Failed {
+            status: ended,
+            stderr,
+            ..
+        } = &outcome
+        else {
+            panic!("{row}: {outcome:?}");
+        };
+        assert_eq!(ended.code(), Some(status), "{row}: {outcome:?}");
+        let said = stderr.iter().any(|line| line.ends_with(words));
+        assert!(said, "{row}: the run's line: {stderr:#?}");
+        let ran = stderr.iter().any(|line| line == HANDLER_RAN);
+        assert_eq!(ran, row == "proven", "{row}: {stderr:#?}");
+        assert_eq!(state.join(MARK).exists(), row == "left", "{row}");
         removed([files, state]);
     }
 }

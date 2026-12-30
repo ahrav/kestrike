@@ -1716,10 +1716,11 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let calls = calls.flatten();
     let _ = write!(
         line,
-        " silent-asks {} slow-store-calls {} longest-store-call-us {}",
+        " silent-asks {} slow-store-calls {} longest-store-call-us {} volume {}",
         count(silent),
         count(calls.map(|calls| calls.slow)),
-        count(calls.map(|calls| calls.longest_us))
+        count(calls.map(|calls| calls.longest_us)),
+        owner.tenure().active().as_str()
     );
     line
 }

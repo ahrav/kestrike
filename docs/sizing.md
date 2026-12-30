@@ -1696,7 +1696,7 @@ tree take for each owner of one `nvme` drive:
 | --- | --- | --- | --- |
 | Network interfaces, the host's own among them | 3 | 5 | 9 |
 | IPv4 addresses, the host's own among them | 3 | 5 | 9 |
-| Processors, one kept for the host | 11 | 21 | 41 |
+| Processors, one for the thread that holds the drive | 11 | 21 | 41 |
 | Pages of 2 MiB for the arenas | 82 | 164 | 328 |
 | Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap | 85 | 168 | 333 |
 | Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 7,147,547,830 | 16,030,572,108 | 33,796,588,608 |
@@ -1705,12 +1705,17 @@ tree take for each owner of one `nvme` drive:
   address, bound in a directory of its own
   ([the state root](runbooks/failover/RB-bind-volume.md#the-root-of-a-drive-that-several-owners-share)).
   The owners share one base UDP port, so a client tells them apart by
-  address.
+  address. Behind these binds one `init` of a lab build over the owners'
+  configuration writes the host key and the assignment of each owner's range
+  into each `owner.<k>`.
 - **Processors.** An owner of a local drive asks five: one to poll on, one for
   recovery and three for its body checks. The check of a process of several
   owners asks the same five of each owner's share (`OWNER_PROCESSORS` in
   `crates/kestrike/src/bind/owner_budgets.rs`), and no two owners of the
-  process share one.
+  process share one. The thread that holds the drive takes the processor that
+  the process stands on, by an entry in the host's table, and the threads of
+  the process's lines share it. A host that keeps a processor for its own
+  threads needs one more than the row states.
 - **Pages.** 41 for each arena, at the sizes this page gives for `nvme`. Each
   arena stands whole on one memory node. The thread that holds the drive maps
   one page more, on node 0. The native environment's heap takes
@@ -1720,15 +1725,28 @@ tree take for each owner of one `nvme` drive:
   (`crates/kestrike/src/host/owners_fit.rs`).
   A killed owner's files keep its pages until a start of that owner lifts its
   mark or the host boots, so each start of a neighbour asks its own of what
-  those files leave free.
+  those files leave free. Its budgets count for the host's memory as long, and
+  its processors are free at once.
 - **Memory.** The bytes are the plan's at the most keys that each range
   admits: the engine budget, the start's allowance and the capture's headroom
   of each owner. The allowance holds what a replay of the whole delta
   region can leave standing, and that region has its full length from 16,384
   keys on
   ([The delta region of a local volume](#the-delta-region-of-a-local-volume)).
+  The start of several owners holds the sum against the memory that the host has
+  in all, less what running owners entered. It does not read what other
+  processes hold (`MemAvailable`), so on a host that runs more than its owners
+  leave room for them.
 - **Queue pairs.** The owners share the pairs that the drive's controller grants
   in equal parts, and a drive that grants fewer than one an owner is refused.
+- **Restarts of one owner.** On a host with no IOMMU an owner starts once in
+  a process, since the file of its arena stands until the drive closes. Behind
+  its first end, a planned roll among them, its range serves nothing until the
+  process starts again, and that ends every owner of the drive
+  ([one owner of several](runbooks/failover/RB-hold-device.md#one-owner-of-several-that-share-a-drive)).
+- **An unanswered command.** One owner's command that the drive leaves
+  unanswered ends its neighbours' service too, 30 s behind that owner's end,
+  since only the disable of the drive's controller ends the command.
 - **Reads of the store at a start.** A first start reads the volume record of
   every other layout of the drive, one behind the other: 34 for a range of two,
   28 for a range of eight and 35 for a whole drive whose name has 14 digits. A

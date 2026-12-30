@@ -536,6 +536,12 @@ impl std::fmt::Debug for Plane {
     }
 }
 
+impl ControlPlane for Plane {
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        self.0.attachments(volume)
+    }
+}
+
 /// After a job, the lane thread snapshots the store client's monitors. `outcomes` covers the period since
 /// `Client::open`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -2997,7 +2997,7 @@ fn the_driver_binds_one_disconnect_as_its_only_reset() {
     );
     assert_eq!(disk.matches("Self::start_disable(").count(), 2);
     assert!(
-        within("    fn quiesce(&mut self) -> QuiesceStatus {\n")
+        within("    pub(super) fn quiesced(&mut self, frees: bool) -> QuiesceStatus {\n")
             .contains("Self::start_disable(self.ctrlr)"),
         "the quiesce starts its disable"
     );

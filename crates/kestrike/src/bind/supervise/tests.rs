@@ -5080,6 +5080,7 @@ fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone
         rows(&[
             ("crates/kestrike-aws/src/bin/kestrike-owner/run/exits.rs", 1),
             ("crates/kestrike/src/host/duties_roll.rs", 2),
+            ("crates/kestrike/src/host/range_serves.rs", 1),
             ("crates/kestrike/src/host/serve.rs", 1),
         ])
     );
