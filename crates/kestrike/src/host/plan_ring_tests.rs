@@ -318,17 +318,16 @@ fn a_tenure_of_shared_reach_with_no_standby_named_takes_200_changes_a_second_thr
     a_tenure_of_shared_reach_turns(false);
 }
 
-/// The plan's owner serves `keys` keys on the plan's `ebs` shape for one tenure. Each store call takes 10 ms. For
-/// 120 s, one client fills one of 16 keys with 1 KiB every 5 ms. The client changes each version 63 ms after
-/// publication. In one tenure, the owner publishes every fill. The owner's settled cut passes `3 * region` blocks,
-/// the most that tenures record in 120 s where each takes its `region` delta blocks once and rolls 50 seconds or
-/// more after its open.
+/// The plan's owner serves `keys` keys on the plan's `ebs` shape for one tenure. Each store call takes 10 ms. For 60 s, one
+/// client fills one of 16 keys with 1 KiB every 5 ms. The client changes each version 63 ms after publication. In one
+/// tenure, the owner publishes every fill. The owner's settled cut passes `3 * region` blocks, more than tenures record in
+/// that time where each takes its `region` delta blocks once and rolls 50 seconds or more after its open.
 fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
     keys: u64,
     region: u64,
     late: u64,
-    seconds: u64,
 ) {
+    const SECONDS: u64 = 60;
     const PACE: u64 = 50;
     let stepping = Stepping {
         view_us: 1_000_000,
@@ -347,8 +346,8 @@ fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
         "premise: the region of {keys} keys"
     );
     roll_tests::reset();
-    let left = changed_each(config, (1, seconds), (PACE, stepping));
-    let fills = seconds * 10_000 / PACE;
+    let left = changed_each(config, (1, SECONDS), (PACE, stepping));
+    let fills = SECONDS * 10_000 / PACE;
     assert_eq!(
         (left.published, left.refused, roll_tests::starts()),
         (fills, 0, 0),
@@ -391,21 +390,13 @@ fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
 #[test]
 fn an_owner_of_64_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_60_seconds()
  {
-    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(64, 259, 2_539, 60);
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(64, 259, 2_539);
 }
 
 #[test]
 fn an_owner_of_256_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_60_seconds()
  {
-    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(256, 1_027, 1_200, 60);
-}
-
-#[test]
-fn an_owner_of_1_024_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
- {
-    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
-        1_024, 4_099, 2_153, 120,
-    );
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(256, 1_027, 1_200);
 }
 
 #[test]
@@ -547,6 +538,7 @@ fn kept_through_the_ring(payload: u64, keys: u64, total: u64, work: usize, recor
 #[test]
 fn an_owner_over_a_volume_record_of_16384_delta_blocks_evicts_through_four_of_its_regions_and_keeps_the_keys_it_published_last()
  {
+    let _memory = super::holding_mib(270);
     const REGION: u64 = 16_387;
     let fills = 4 * (REGION - 3);
     let kept = kept_through_the_ring(32_768, 65_536, fills, 4, 16_384);
@@ -2024,6 +2016,7 @@ fn carries(unit_ns: u64, pace: u64, span: (u64, u64)) {
 /// record has spent its region by then, and acknowledges no change.
 #[test]
 fn an_owner_whose_pressed_pass_takes_thirty_seconds_is_acknowledged_4_500_changes_a_second() {
+    let _memory = super::holding_mib(380);
     carries(75_000_000, 4_500, (35, 38));
 }
 

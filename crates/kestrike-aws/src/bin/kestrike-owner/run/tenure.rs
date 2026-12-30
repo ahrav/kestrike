@@ -471,12 +471,13 @@ fn connected<'l, D, T>(
              keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}"
         ),
     );
-    if let Some((part, commands)) = pending.part_grant() {
+    if let Some(((read, write), commands)) = pending.part_grant() {
         said(
             err,
             format_args!(
-                "part_bytes={part}: a read or a write above {part} bytes leaves as equal parts of at most {part} \
-                 bytes, a write near the volume's full rate of at most twice that, and one queue pair holds {commands} commands"
+                "read_part_bytes={read} write_part_bytes={write}: a large read and a large write leave in parts of about \
+                 these lengths, a read as far as the queue's free commands hold them, and one queue pair holds \
+                 {commands} commands"
             ),
         );
     }

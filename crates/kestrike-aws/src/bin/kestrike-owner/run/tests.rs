@@ -39,7 +39,8 @@ use std::time::{Duration, Instant};
 use kept_threads::child::{self, ExactChild, Launch, Launched};
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
-    Custody, DeviceKind, HeldStart, Host, Metadata, NvmeBinding, OwnerBudgets, OwnerLock, Seating,
+    Custody, DeviceKind, HeldStart, Host, Mappings, Metadata, NvmeBinding, OwnerBudgets, OwnerLock,
+    Seating,
 };
 use kestrike::failover::assignment::Content;
 use kestrike::failover::records::{CoveragePage, Layout, NamedCheckpoint, Namespace, VolumeId};
@@ -586,7 +587,7 @@ fn a_run_on_a_host_that_did_not_build_it_ends_with_status_2_ahead_of_the_owner_l
     // The host's trees are no `sysfs` mount, so the binder's reader takes no instance from them.
     let (host, trees) = identity_host(Some(("i-0123456789abcdef0", BOOT)));
     let mut direct = Vec::new();
-    let handoffs = || patient(Kept::default(), Kept::default());
+    let handoffs = |_: usize| patient(Kept::default(), Kept::default());
     let line = words(&line(&config, "1", "none"));
     let asked = (&host, &BuiltHere::ask as &Built);
     let status = on(asked, &trees.join("locks"), &line, &mut direct, &handoffs);
@@ -1490,9 +1491,6 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     removed([files, state]);
 }
 
-/// The files of an ended start can stand behind a mark that a lift took away, as where that start's own lock was held.
-/// A start of one owner says that they stand and leaves them, whether the bit of a proof stands on their directory or
-/// not: they wait for the host's boot.
 #[test]
 fn a_first_start_of_one_owner_makes_its_two_records_behind_the_admission_and_makes_no_lost_one_again()
  {
@@ -1545,6 +1543,64 @@ fn a_first_start_of_one_owner_makes_its_two_records_behind_the_admission_and_mak
     removed([files, state]);
 }
 
+#[test]
+fn a_first_start_of_one_owner_that_its_client_would_refuse_makes_no_store() {
+    let _locks = locking();
+    let (files, state, _) = lab_host("run-records-refused", None);
+    let lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let own = lock.mappings().expect("the mappings");
+    let (shared, drive) = (
+        own.nvme.clone().expect("the volume"),
+        mapping(DeviceKind::Nvme, 0xcd01),
+    );
+    let unnamed = NvmeBinding {
+        nsid: 0,
+        ..shared.clone()
+    };
+    let other = NvmeBinding {
+        capacity: shared.capacity * 2,
+        ..shared
+    };
+    for (row, nvme, refused) in [
+        (
+            "the serving gate",
+            drive,
+            "the mappings record kind nvme on reach Instance, ",
+        ),
+        (
+            "the device's form",
+            unnamed,
+            "the mappings record namespace ID 0x0, ",
+        ),
+        (
+            "the record's binding",
+            other,
+            "soak store: the mappings of the locked state directory ",
+        ),
+    ] {
+        let volume = VolumeId::new(&nvme.volume).expect("the volume's name");
+        let mappings = Mappings {
+            nvme: Some(nvme),
+            ..own.clone()
+        };
+        let layout = Layout {
+            units: 64,
+            slots: 3,
+            slot_units: 3,
+            entries: 64,
+        };
+        let ended = first_records(&lock, &mappings, (&volume, layout), 0);
+        let ended = ended.expect_err(row);
+        assert!(ended.starts_with(refused), "{row}: {ended}");
+        assert!(!state.join("soak-store").exists(), "{row}: no store stands");
+    }
+    drop(lock);
+    removed([files, state]);
+}
+
+/// The files of an ended start can stand behind a mark that a lift took away, as where that start's own lock was held.
+/// A start of one owner says that they stand and leaves them, whether the bit of a proof stands on their directory or
+/// not: they wait for the host's boot.
 #[test]
 fn a_run_of_one_owner_leaves_the_files_of_an_earlier_start_whatever_a_lift_noted_on_them() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};

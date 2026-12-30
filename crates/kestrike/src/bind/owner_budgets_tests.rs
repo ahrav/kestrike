@@ -2412,3 +2412,40 @@ fn two_owners_of_fast_ebs_volumes_under_one_permitted_set_check_on_processors_ap
         ]
     );
 }
+
+/// The table's rule of names, which its scan and the lab provision's admission share. An entry's name is
+/// `budgets.` and a canonical decimal `u32`, the name of a file beside an entry is that name with `.held` or
+/// `.checks` behind it, and no other name is the table's: the table's lock, a number with a sign, a leading
+/// zero or one above `u32::MAX`, another suffix, two suffixes, another case and a name with a byte ahead
+/// of it or behind it. A rule that took a prefix alone would take the lock's name for an entry, and the
+/// scan would unlink it.
+#[test]
+fn the_table_s_rule_takes_an_entry_s_name_and_the_two_names_beside_it_and_no_other() {
+    let taken = [
+        "budgets.0",
+        "budgets.7",
+        "budgets.4294967295",
+        "budgets.7.held",
+        "budgets.7.checks",
+    ];
+    for name in taken {
+        assert!(OwnerBudgets::scans(name.as_bytes()), "{name}");
+    }
+    let left = [
+        TABLE_LOCK,
+        "budgets.",
+        "budgets.07",
+        "budgets.+7",
+        "budgets.4294967296",
+        "budgets.7.tmp",
+        "budgets.7.held.checks",
+        "budgets.7.HELD",
+        "Budgets.7",
+        "xbudgets.7",
+        "budgets.7 ",
+        "budgets.x",
+    ];
+    for name in left {
+        assert!(!OwnerBudgets::scans(name.as_bytes()), "{name:?}");
+    }
+}

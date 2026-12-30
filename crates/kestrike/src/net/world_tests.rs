@@ -1095,6 +1095,7 @@ fn poll_owner(
 ) {
     let before = owner.report();
     owner.poll(now);
+    owner.assert_writes_counted();
     let report = owner.report();
     let tried = report.maintained > before.maintained
         || report.maintenance_refused > before.maintenance_refused;

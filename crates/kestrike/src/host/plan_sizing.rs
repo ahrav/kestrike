@@ -34,6 +34,8 @@ pub struct Sizing {
     pub arena_bytes: u64,
     /// Bytes of one page of the arena.
     pub arena_page: u64,
+    pub open_writes: u32,
+    pub short_open_writes: Option<u32>,
 }
 
 impl Sizing {
@@ -123,6 +125,8 @@ impl Sizing {
             journal: [ebs, nvme, hdd],
             arena_bytes: plan.backing().map_err(unkeyed)?,
             arena_page: plan.arena().hugepage.bytes() as u64,
+            open_writes: plan.shaped().open_writes,
+            short_open_writes: plan.short_open_writes(),
         })
     }
 }

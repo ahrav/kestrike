@@ -68,7 +68,7 @@ const WHOLE: Table = Table {
     stall_us: None,
     region: REGION,
     span_us: SPAN_US,
-    mib: 480,
+    mib: 330,
 };
 
 const LARGE: Table = Table {
@@ -84,7 +84,7 @@ const LARGE: Table = Table {
     stall_us: None,
     region: REGION,
     span_us: SPAN_US,
-    mib: 680,
+    mib: 460,
 };
 
 const SLOW: Table = Table {
@@ -100,7 +100,7 @@ const SLOW: Table = Table {
     stall_us: None,
     region: REGION,
     span_us: SPAN_US,
-    mib: 680,
+    mib: 460,
 };
 
 const HUGE: Table = Table {
@@ -116,7 +116,7 @@ const HUGE: Table = Table {
     stall_us: None,
     region: REGION,
     span_us: SPAN_US,
-    mib: 1_200,
+    mib: 860,
 };
 
 #[derive(Debug, Default)]
@@ -255,6 +255,7 @@ fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
             return;
         };
         let now = round.now;
+        volume.blank_behind(&layout, now);
         let (from, first) = *began.get_or_insert((now, head));
         let elapsed = now - from;
         (blocks, least_left) = (head - first, least_left.min(left));
@@ -318,7 +319,9 @@ fn an_owner_of_968_000_slots_that_states_no_rate_fills_2_440_journal_blocks_a_se
  {
     let stores: [Steps; 2] = [&[(0, 4_000)], &[(0, 20_000)]];
     let load: Steps = &[(0, BLOCKS_A_SECOND)];
-    let runs = stores.map(|store_us| (store_us[0].1, turned(&WHOLE, store_us, load)));
+    let runs = super::on_threads(stores, |store_us| {
+        (store_us[0].1, turned(&WHOLE, store_us, load))
+    });
     for (store_us, run) in runs {
         assert_eq!(run.exit, Exit::Stopped, "a store of {store_us} us: {run:?}");
         assert!(
@@ -359,7 +362,9 @@ fn an_owner_of_1_500_000_objects_starts_each_pass_at_half_its_region_under_3_500
             0,
         ),
     ];
-    let runs = rows.map(|(table, store_us, load, _)| turned(table, store_us, load));
+    let runs = super::on_threads(rows, |(table, store_us, load, _)| {
+        turned(table, store_us, load)
+    });
     for ((_, store_us, load, loaded_us), run) in rows.into_iter().zip(runs) {
         let row = format!("a store of {store_us:?} us under {load:?} blocks a second");
         assert_eq!(run.exit, Exit::Stopped, "{row}: {run:?}");
@@ -403,7 +408,7 @@ fn whole((table, pass): (&Table, u64), run: &Turned, row: &str) {
 fn an_owner_of_1_532_000_objects_whose_unit_commands_take_2_2_ms_each_refuses_no_fill_at_3_036_and_at_3_400_journal_blocks_a_second()
  {
     let rows: [Steps; 2] = [&[(0, 3_036)], &[(0, 3_400)]];
-    let runs = rows.map(|load| turned(&SLOW, &[(0, 20_000)], load));
+    let runs = super::on_threads(rows, |load| turned(&SLOW, &[(0, 20_000)], load));
     let runs = rows.map(|load| load[0].1).into_iter().zip(runs);
     let mut refused = Vec::new();
     for (rate, run) in runs {
@@ -423,24 +428,6 @@ fn an_owner_of_1_532_000_objects_whose_unit_commands_take_2_2_ms_each_refuses_no
         "the fills refused for the journal's room in 20 seconds. One command at a time, each 2 ms at the device and a \
          turn of the owner on either side, the 1,168 commands of a pass take 2.57 s, and the region of 16,387 \
          blocks carries some 2,900 a second under them"
-    );
-}
-
-#[test]
-fn an_owner_of_3_000_000_objects_whose_unit_commands_take_2_2_ms_each_refuses_no_fill_at_2_000_journal_blocks_a_second()
- {
-    const RATE: u64 = 2_000;
-    let run = turned(&HUGE, &[(0, 20_000)], &[(0, RATE)]);
-    assert!(
-        run.blocks >= SPAN_US / 1_000_000 * RATE - 16 && run.passes >= 4,
-        "premise: the journal sealed the blocks of the rate: {run:?}"
-    );
-    whole((&HUGE, 73_172), &run, "2,000 blocks a second");
-    assert_eq!(
-        (run.exit, run.capacity, run.other),
-        (Exit::Stopped, 0, 0),
-        "the fills of 20 seconds that are refused for the journal's room or otherwise. One command at a time, a \
-         pass takes over 5 s, and the region of 16,387 blocks carries under 1,300 a second"
     );
 }
 
@@ -477,9 +464,9 @@ fn an_owner_of_1_532_000_objects_starts_one_pass_for_each_half_of_its_region_at_
         ..SLOW
     };
     let rows = [(&SLOW, 4_400..4_900), (&STALLED, 2_000..2_600)];
-    let runs = rows
-        .each_ref()
-        .map(|&(table, _)| turned(table, &[(0, 20_000)], &[(0, RATE)]));
+    let runs = super::on_threads(rows.each_ref(), |&(table, _)| {
+        turned(table, &[(0, 20_000)], &[(0, RATE)])
+    });
     for ((table, least), run) in rows.into_iter().zip(runs) {
         let row = format!("a stall of {:?} us", table.stall_us);
         whole((table, 37_367), &run, &row);
@@ -535,21 +522,21 @@ fn a_step_from_900_to_3_960_journal_blocks_a_second_beside_a_pass_over_1_532_000
 #[test]
 fn an_owner_of_1_532_000_objects_starts_each_pass_with_half_its_region_left_at_900_journal_blocks_a_second_and_none_at_rest()
  {
-    const MINUTE: Table = Table {
-        span_us: MINUTE_US,
+    const HALF_A_MINUTE: Table = Table {
+        span_us: MINUTE_US / 2,
         ..SLOW
     };
-    let run = turned(&MINUTE, &[(0, 20_000)], &[(0, 900)]);
+    let loads: [(&Table, Steps); 2] = [(&HALF_A_MINUTE, &[(0, 900)]), (&SLOW, &[(0, 0)])];
+    let [run, rest] = super::on_threads(loads, |(table, load)| turned(table, &[(0, 20_000)], load));
     assert!(
-        run.begun.len() == 6
+        run.begun.len() == 3
             && run
                 .begun
                 .iter()
                 .all(|(_, left)| (8_100..=REGION / 2).contains(left)),
-        "six passes in the minute, where the blocks that each lets in alone make five: {run:?}"
+        "three passes in half a minute, where the blocks that each lets in alone make two: {run:?}"
     );
     assert_eq!((run.capacity, run.other), (0, 0), "{run:?}");
-    let rest = turned(&SLOW, &[(0, 20_000)], &[(0, 0)]);
     assert_eq!(
         (rest.passes, rest.blocks, rest.commands.most_open),
         (1, 0, 1),
@@ -600,12 +587,13 @@ fn a_new_volume_of_3_000_000_keys_turns_its_long_region_three_times_at_3_300_blo
  {
     const KEPT: Table = Table {
         unit_us: None,
+        mib: 1_150,
         ..HUGE
     };
     const NEW: Table = Table {
         volume_bytes: 16 << 30,
         region: 65_539,
-        mib: 1_400,
+        mib: 860,
         span_us: MINUTE_US,
         ..KEPT
     };

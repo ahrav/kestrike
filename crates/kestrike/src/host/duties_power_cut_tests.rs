@@ -47,7 +47,7 @@ use crate::storage::device::Operation;
 use crate::storage::device::sim::Captured;
 use crate::storage::gate_fixture::Control;
 use crate::storage::volume_fixture::{MAINTENANCE_LEN, OneBlock, Unit};
-use crate::storage::warm_sim::ReplayPlant;
+use crate::storage::warm_sim::{ReplayPlant, on_case_threads};
 use crate::storage::{IO_UNIT, LoadRefusal, OpenReason, SECTOR};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4075,7 +4075,9 @@ fn a_maintained_single_reach_sweep_reaches_each_count_of_the_unmaintained_one_an
             .map(|(counts, _)| counts.to_owned());
         (counts.expect("the line ends in its identity"), pool)
     };
-    for kind in [INSTANCE, ATTACHED] {
+    let kinds = [INSTANCE, ATTACHED];
+    on_case_threads(kinds.len(), |at| {
+        let kind = kinds[at];
         let name = named(kind);
         let (maintained, (returned, again)) = swept(kind);
         let (unmaintained, idle) = {
@@ -4097,7 +4099,7 @@ fn a_maintained_single_reach_sweep_reaches_each_count_of_the_unmaintained_one_an
             (0, 0),
             "{name}unmaintained: slots returned, units written again"
         );
-    }
+    });
 }
 
 #[test]
@@ -5373,7 +5375,8 @@ fn run_of_nvme() -> u64 {
 
 fn timed_cuts(late: u64, arms: &[(bool, usize)], draws: u64) {
     let run = run_of_nvme();
-    for &(blocks, prior) in arms {
+    on_case_threads(arms.len(), |at| {
+        let (blocks, prior) = arms[at];
         let shape = Shape {
             late: Some(late),
             blocks,
@@ -5400,7 +5403,7 @@ fn timed_cuts(late: u64, arms: &[(bool, usize)], draws: u64) {
                 "{name}: each shape of a torn command is reached: {commands:?}"
             );
         }
-    }
+    });
 }
 
 const OWNERS: [(bool, usize); 3] = [(false, 1), (true, 1), (true, 0)];

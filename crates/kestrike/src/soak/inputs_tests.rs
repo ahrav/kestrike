@@ -226,7 +226,7 @@ fn the_help_text_states_each_input_s_bound_the_defaults_and_the_starting_values(
         "The attach also refuses a Report larger than the largest transfer the device grants.",
         "`kestrike-soak` reports the refusal on a line that starts `kestrike-soak: attach shape: ` and exits 2 once the controller's stop is proven and the teardown behind it has ended inside its 30 seconds. The process parks, and returns no exit status, where the stop stays unproven and where that teardown passes its 30 seconds. A stop error takes the refusal's place.",
         "Ahead of that check, the controller attach of a volume whose ownership is by NVMe reservations refuses a device whose effective limits do not hold the reservation share: a queue that grants 2 commands or fewer, or a largest transfer below the Report's bytes. That refusal reads `kestrike-soak: attach: SpdkAttachError::ReservationLimits` and exits 2 once the attach's rollback has disabled and detached the controller; where the rollback leaves the controller attached, the process parks.",
-        "The soak run maps its DMA arena from 2 MiB hugepages on NUMA node 0, three on kind `nvme`, six on `ebs` and eleven on `hdd`, at every `KESTRIKE_N_REG` it admits: its two reservation buffers hold 4 KiB each up to 62 registrants and at most 256 KiB each, at 4,094.",
+        "The soak run maps its DMA arena from 2 MiB hugepages on NUMA node 0, three on kind `nvme`, six on `ebs` and eleven on `hdd`. The count on `ebs` holds at every `KESTRIKE_N_REG` the run admits: the two reservation buffers of that arena hold 4 KiB each up to 62 registrants and at most 256 KiB each, at 4,094, and the arenas of `nvme` and `hdd` hold no reservation buffer.",
         "The limit is the soft `RLIMIT_MEMLOCK` of the running thread. A thread that holds `CAP_IPC_LOCK` effective in the initial user namespace has no such limit; the capability in a child user namespace keeps the soft limit.",
         "A proven stop can end the same way: the unregistration, the detach and the environment's finish run under one deadline of 30 seconds, and a teardown that passes it parks the process, which then returns no exit status either.",
         "KESTRIKE_N_RESV a count of reservation commands, exactly 2.",
@@ -412,7 +412,7 @@ fn the_help_text_states_the_span_of_the_shipped_run_and_each_witness_of_the_life
         "A run's storage spans the first {mebibytes} MiB of the volume and holds at most {} records of up to {},000 \
          bytes there at a time: a pass shows nothing of a byte that no record and no metadata of the run took, \
          inside that span or behind it, and of its speed only that each fill the run published took at most \
-         {seconds} seconds and that each read had ended by the first poll behind its {seconds} seconds.",
+         {seconds} seconds and that each read had its verdict by the end of the deadline collection behind its {seconds} seconds.",
         SMOKE.keys,
         body / 1000,
     );
@@ -430,4 +430,44 @@ fn the_help_text_states_the_span_of_the_shipped_run_and_each_witness_of_the_life
     for name in names {
         assert_eq!(whole.matches(&format!("`{name}`: ")).count(), 1, "{name}");
     }
+}
+
+/// The help names the three exits of a deadline's taking, what spends its bound, what the shipped driver's
+/// connect rules out, both results of a completion that the taking left at the device, and the act of
+/// `Stalled`, each in a sentence that stands in it once, word for word. It states an idle take by the whole
+/// predicate and names no driver that hands nothing over: a take whose pick took a completion that ends no
+/// command hands nothing over and is not idle.
+#[test]
+fn the_help_text_names_the_three_exits_of_a_deadline_s_taking_and_both_results_of_its_bound() {
+    let whole = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+    for sentence in [
+        "A take is idle where it takes no completion from the device, applies none and leaves no read it took \
+         waiting for its check.",
+        "The taking has three exits: an idle take, a ledger with no read left to judge, and a bound.",
+        "The bound: the soak makes at most one take more than the commands the volume held behind the poll, the \
+         cancelled ones among them.",
+        "A take spends one of that bound however many completions it takes, and a take that takes only \
+         completions which end no command spends one and ends none: a completion of no command, one part of a \
+         command that the driver's library split at the namespace's optimal I/O boundary, one part of a read \
+         or a write that the driver itself split, whose end pushes nothing until the command's last part, and a \
+         completion that the library answers by writing its command again, which it does on no controller \
+         the shipped driver connects, since that connect asks for no retry.",
+        "The bound leaves room for one such take, so two of them can end the taking while a read's completion \
+         still stands posted at the device, and a namespace that splits commands at its optimal I/O boundary \
+         is a sound device that can bring a run there, as is a device of kind `hdd` whose reads or writes the \
+         driver splits.",
+        "Two things leave at the device a completion that stood posted while the soak took: a taking that ends \
+         at its bound, and a driver whose take is idle while a completion waits, one that takes no completion \
+         from the device, applies none and leaves none waiting, which ends the taking as an idle device does.",
+        "The read then fails `Stalled` though its completion stood posted, or the close cancels it with its \
+         bytes unchecked, which records no failure, and the printed lines cannot tell such a read from a real \
+         stall.",
+        "`Stalled` keeps its act either way: keep the volume, start no run and escalate.",
+    ] {
+        assert_eq!(whole.matches(sentence).count(), 1, "{sentence}");
+    }
+    assert!(
+        !whole.contains("hands nothing over"),
+        "the help states an idle take by what it took, applied and left waiting"
+    );
 }

@@ -6,23 +6,26 @@
 //! - ZERO NAMES NOTHING: no enumeration and no presence member holds the number zero.
 //! - A NUMBER STAYS: each enumeration is numbered by a match with no catch-all arm, so a later member of the hosted client stops the build here until it takes the next free number of its range, and moves none. Where a caller passes an enumeration in, a second match reads the word back, and it is the cases, over every member, that hold it to the first: the compiler holds the numbering's direction alone. An outcome's number is the one its own enumeration gives it, and the match holds its members alone.
 
-use super::super::{ConfigError, KeyFunction, Outcome, Refusal, Stage, StartError, Taken as Found};
+use super::super::{
+    ConfigError, KeyFunction, Outcome, Refusal, Rekeyed, Stage, StartError, Supervision,
+    Taken as Found,
+};
 use crate::native::bringup::{self, ReleaseStage};
 use crate::net::{EndpointConfigError, FetchLadderError, PacketPoolError, SessionState};
 use crate::storage::{BufferConfigError, HugepageSize, PoolKind};
 
 /// The generation of the interface's ABI: the header's constant, the second head word its initializer writes, and the version call's answer.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// A call of the boundary that ran to its end and wrote its out-parameter, where it has one. What the handle answered, a refusal's cause among them, stands in that record.
 pub const OK: i32 = 0;
 /// A call the boundary refused for an argument: it wrote no out-parameter and changed nothing.
 pub const REFUSED: i32 = 1;
 /// A call whose body panicked, which the one guard caught.
 pub const PANICKED: i32 = 2;
-/// What a call returns where the hosted client answers with a value the header binds to no number: a contained start, for which the header names no start error, a stop that returned on a containment's notice, whose report has no member that says no release ran, and a configuration refused for its supervisor, which no record names. It is the library's one number for a failure inside it, [`PANICKED`], which tells its caller what a containment asks: the process stays alive until the host or the device is confirmed contained from outside. The call wrote nothing.
-pub(super) const UNBOUND: i32 = PANICKED;
-/// A start that found the process's one start taken: another start is under way, or an earlier one took it, whether it came up, was stopped since, or failed behind the point that spends it. It names no runtime and no token, and it is held for one loaded image of the library: a process that links the client directly and also loads this library is outside what the boundary promises. The number 4 is reserved and names no start error.
+/// A start that found the process's one start taken: another start is under way, or an earlier one took it, whether it came up, was stopped since, or failed behind the point that spends it. It names no runtime and no token, and it is held for one loaded image of the library: a process that links the client directly and also loads this library is outside what the boundary promises.
 pub const START_STARTED: i32 = 3;
+/// A start the hosted client returned as contained: the one start error whose call writes its out-parameter, the stages the start holds and no runtime's token. The process is to stay alive until the host or the device is confirmed contained from outside.
+pub const START_CONTAINED: i32 = 4;
 /// A start whose configuration record's head words differ from the library's own size and version: the configuration's start error, under a number no field of the handle's configuration holds.
 pub const START_CONFIG_RECORD: i32 = 100;
 /// A start whose count of entries is refused: by the handle's checks of `entries`, or by the boundary where it could not reserve its own places for that many entries. The two share the number, and neither spent the process's start.
@@ -33,8 +36,10 @@ pub const ABSENT: u32 = 1;
 pub const PRESENT: u32 = 2;
 /// The most elements a list of the configuration holds: the engine's own bound of its peers.
 pub const LIST_CAP: u32 = u16::MAX as u32;
-/// The most bytes a path of the configuration holds.
+/// The most bytes a path of the configuration holds, and the most a controller's endpoint id.
 pub const PATH_CAP: u32 = 4096;
+/// The stages of the bring-up, which bound the stages a contained start's result and a contained stop's report name as held.
+pub const STAGES: usize = 16;
 /// A take found no terminal yet, ahead of the request's deadline: the request still runs. A wait never answers so.
 pub const TAKEN_PENDING: u32 = 1;
 /// A take or a wait found the request's one completion, which the tables keep under its ticket until its release.
@@ -91,7 +96,7 @@ pub struct Client {
     pub batch: u32,
 }
 
-/// What a C caller starts from, a member for each leaf value of the handle's configuration behind the two head words, but for the supervisor, which the boundary's build fixes at the one that parks: `kestrike_config`. `key_function` is a number of [`key_function`]. A list is a pointer and a count, a path a pointer and a length in bytes, and the credential 32 bytes behind a pointer. `port`, the client's own base UDP port, is a number in the host's byte order, as a peer's is.
+/// What a C caller starts from, a member for each leaf value of the handle's configuration behind the two head words: `kestrike_config`. `key_function` is a number of [`key_function`] and `supervisor` one of [`supervisor`]. A list is a pointer and a count, a path a pointer and a length in bytes, and the credential 32 bytes behind a pointer. `port`, the client's own base UDP port, is a number in the host's byte order, as a peer's is. The four members `controller_*` are the controller supervisor's channel, read only where `supervisor` numbers that one: its endpoint's id, bytes behind a pointer under their length as a path's are, and the two open descriptors its request is written to and its acknowledgement is read from, of which the build keeps duplicates of its own.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -107,6 +112,7 @@ pub struct Config {
     pub key: *const u8,
     pub clients: *const Client,
     pub slots: *const Slot,
+    pub controller_endpoint: *const u8,
     pub batch: u64,
     pub recovery_us: u64,
     pub teardown_us: u64,
@@ -132,6 +138,11 @@ pub struct Config {
     pub body_cap: u32,
     /// The key function, a number of the closed set: [`key_function`].
     pub key_function: u32,
+    /// The supervisor, a number of the closed set: [`supervisor`].
+    pub supervisor: u32,
+    pub controller_endpoint_len: u32,
+    pub controller_requests: i32,
+    pub controller_acknowledgements: i32,
     pub port: u16,
 }
 
@@ -151,24 +162,30 @@ pub struct HandleToken {
     pub generation: u64,
 }
 
-/// What a start that came up writes: `kestrike_start_result`.
+/// What a start writes: `kestrike_start_result`. A start that came up writes its runtime's token, with `held_present` absent. A contained start writes the all-zero token, which names nothing, and under `held_present` the stages it holds: `held_count` numbers of the bring-up's stages in the start's order, each a stage's number among the start errors, in the first places of `held`. A place behind the count reads zero.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartResult {
     pub runtime: RuntimeToken,
+    pub held_present: u32,
+    pub held_count: u32,
+    pub held: [u32; STAGES],
 }
 
-/// What a stop left: `kestrike_stop_report`. `outcome` is the stop's outcome, under `outcome_present`, which reads present in every report: the stop's number behind the port's proven stop, the one the stop gave each request that had no terminal, but for a put that still waited in its entry, which ends as not started; and the containment's number where the release shows no proven stop, where the stop contained the runtime and those requests ended contained. `held` is the release stage the release is held at, under `held_present`, and nothing is held only where that reads absent.
+/// What a stop left: `kestrike_stop_report`. `outcome` is the stop's outcome, under `outcome_present`, which reads present in every report: the stop's number behind the port's proven stop, the one the stop gave each request that had no terminal, but for a put that still waited in its entry, which ends as not started; and the containment's number where the release shows no proven stop, where the stop contained the runtime and those requests ended contained. `held` is the release stage the release is held at, under `held_present`. `stages_present` reads present where the stop returned on a containment's notice, with no release read: `stages_count` numbers of the bring-up's stages the start completed stand in the first places of `stages`, each of which counts as held, and the process is to stay alive. Nothing is held only where both presence members read absent.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StopReport {
     pub outcome_present: u32,
     pub held_present: u32,
     pub held: u32,
+    pub stages_present: u32,
+    pub stages_count: u32,
+    pub stages: [u32; STAGES],
     pub outcome: u8,
 }
 
-/// One snapshot of the runtime's counters: `kestrike_counters_record`. The members `fetch_*` are the engine's fetch report, under `fetch_present`, and the members `refusals_*` are the request driver's counts of the gets the engine refused at admission, a get once for a cause, under `refusals_present`; an absent group's members read zero and say nothing. `strangers` counts the datagrams of no configured endpoint as the last finished turn left the count, and reads zero until a turn has finished.
+/// One snapshot of the runtime's counters: `kestrike_counters_record`. The members `fetch_*` are the engine's fetch report, under `fetch_present`, and the members `refusals_*` are the request driver's counts of the gets the engine refused at admission, a get once for a cause, under `refusals_present`; an absent group's members read zero and say nothing. `strangers` counts the datagrams of no configured endpoint as the last finished turn left the count, and reads zero until a turn has finished. `key_epoch` and `rekeys_decided` are the pair of the last rekey decision that was written: the key epoch in force and the count of the rekeys a turn claimed and decided.
 ///
 /// Three members of the fetch report are not plain counts of one event. `fetch_gets_per_datagram[k - 1]` counts the datagrams the transport took that carried `k` GET frames. `fetch_first_send_us` is a sum, in microseconds and saturating, of the time from each GET's admission to the poll in which the transport took its first GET frame. `fetch_first_sends` counts those times by size: bucket `k` starts at `2^k` microseconds, bucket 0 also counts zero, and the last bucket counts every time at or above its start.
 #[repr(C)]
@@ -200,8 +217,10 @@ pub struct CountersRecord {
     pub refusals_request_pressure: u64,
     pub refusals_unrouted: u64,
     pub strangers: u64,
+    pub rekeys_decided: u64,
     pub fetch_present: u32,
     pub refusals_present: u32,
+    pub key_epoch: u32,
 }
 
 /// One configured endpoint's row, as the last finished turn left it: `kestrike_peer_row`. `admitted` is a number of [`admitted`] and `state` one of [`session_state`]; `state` is where the client's latest opening stands and does not say whether a session serves, which `active_present` alone shows. `fault`, the shard the endpoint's last activating READY named in place of its slot's declared one, stands under `fault_present`. The active session's five members, `owner_nonce`, `shard`, `tenure_generation`, `tenure_epoch` and `tenure_host`, stand under `active_present` together; an absent member reads zero and says nothing.
@@ -301,17 +320,28 @@ pub struct Taken {
     pub state: u32,
 }
 
-/// The number `kestrike_start` returns for `error`: one for each kind, for a refused configuration one for each field name the handle gives, and for a refused stage the stage. A contained start is [`UNBOUND`].
+/// What a rekey answers: `kestrike_rekey_result`. `result` is a number of [`rekeyed`]. `cause`, under `cause_present`, is the refusal's cause of a refused rekey, a number of [`cause`], and reads zero beside every other result. `decision`, under `decision_present`, is the value the counters' `rekeys_decided` takes when this rekey's decision is finished: present for each result of a rekey that a turn claimed, and zero beside one no turn claimed.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RekeyResult {
+    pub decision: u64,
+    pub result: u32,
+    pub cause_present: u32,
+    pub decision_present: u32,
+    pub cause: u8,
+}
+
+/// The number `kestrike_start` returns for `error`: one for each kind, for a refused configuration one for each field name the handle gives, and for a refused stage the stage.
 pub fn start_error(error: &StartError) -> i32 {
     match error {
         StartError::Config(refused) => config_error(refused),
         StartError::Started => START_STARTED,
         StartError::Stage(refusal) => stage(refusal.stage),
-        StartError::Contained { .. } => UNBOUND,
+        StartError::Contained { .. } => START_CONTAINED,
     }
 }
 
-/// The number of the field `ConfigError::field` names for `error`, 101 to 124. A name keeps its number: 101 to 123 follow the order in which that function names those fields, and `slots`, which it names among them, holds the next free number, 124. One arm for each name, each kind of the handle's refusals and of the validators it calls written out.
+/// The number of the field `ConfigError::field` names for `error`, 101 to 125. A name keeps its number: 101 to 123 follow the order in which that function names those fields, and `slots` and `supervisor`, which it names among them, hold the next free numbers, 124 and 125. One arm for each name, each kind of the handle's refusals and of the validators it calls written out.
 fn config_error(error: &ConfigError) -> i32 {
     use BufferConfigError as Arena;
     use ConfigError as Refused;
@@ -365,8 +395,7 @@ fn config_error(error: &ConfigError) -> i32 {
         Refused::Slots => 124,             // `slots`
         // A later client's refusal has the number of its kind's field: the record has no member for the client's index.
         Refused::Client { refusal, .. } => config_error(refusal),
-        // `supervisor`: the record has no member for it and the boundary's build names the parking one, so no start through the boundary is refused for a controller's endpoint.
-        Refused::Supervisor(_) => UNBOUND,
+        Refused::Supervisor(_) => 125, // `supervisor`
     }
 }
 
@@ -394,6 +423,17 @@ fn stage(stage: Stage) -> i32 {
         Stage::Memory => 217,
         Stage::Driver => 218,
     }
+}
+
+/// The count and the numbers of `stages`, the bring-up's stages a contained start or a contained stop holds, as their two records state them: each stage's number among the start errors, in the order given, in the first places, and zero behind them. The bring-up has [`STAGES`] stages and completes each once, so a list of more names none of this build's starts, and the stages past the room are left out.
+pub(super) fn held(stages: impl Iterator<Item = bringup::Stage>) -> (u32, [u32; STAGES]) {
+    let (mut count, mut numbers) = (0, [0; STAGES]);
+    for (place, up) in numbers.iter_mut().zip(stages) {
+        // A stage's number is 201 to 216, which its word holds.
+        *place = stage(Stage::Dataplane(up)).unsigned_abs();
+        count += 1;
+    }
+    (count, numbers)
 }
 
 /// The number of a release stage, 1 to 12 in the order the one release path runs them.
@@ -498,6 +538,35 @@ pub fn key_function_of(word: u32) -> Option<KeyFunction> {
     }
 }
 
+/// The number of a supervisor of the closed set: 1 the parking one, 2 the controller one.
+pub fn supervisor(supervision: &Supervision) -> u32 {
+    match supervision {
+        Supervision::Parking => 1,
+        Supervision::Controller(_) => 2,
+    }
+}
+
+/// Whether `word` numbers the controller supervisor, whose channel the record then gives, or `None` for a word that numbers neither supervisor.
+pub fn supervisor_of(word: u32) -> Option<bool> {
+    match word {
+        1 => Some(false),
+        2 => Some(true),
+        0 | 3..=u32::MAX => None,
+    }
+}
+
+/// The number of a rekey's result, 1 to 6 in the order the handle states them.
+pub fn rekeyed(result: &Rekeyed) -> u32 {
+    match result {
+        Rekeyed::Done { .. } => 1,
+        Rekeyed::Refused { .. } => 2,
+        Rekeyed::SameEpoch { .. } => 3,
+        Rekeyed::Draw { .. } => 4,
+        Rekeyed::Expired => 5,
+        Rekeyed::Unknown { .. } => 6,
+    }
+}
+
 /// The number of an endpoint's admission: 1 where its last activating READY did not name its slot's declared shard, 2 where it did.
 pub fn admitted(admitted: bool) -> u32 {
     match admitted {
@@ -535,7 +604,7 @@ pub fn outcome(outcome: Outcome) -> u8 {
     }
 }
 
-/// The number of a refusal's cause: the one the contract gives it, which its own enumeration holds, 1 to 4. The match names every member and no catch-all arm, as [`outcome`]'s does. 4 is a contained runtime's, which a get, an invalidate, a lend and a put each write.
+/// The number of a refusal's cause: the one the contract gives it, which its own enumeration holds, 1 to 4. The match names every member and no catch-all arm, as [`outcome`]'s does. 4 is a contained runtime's, which a get, an invalidate, a lend, a put and a rekey each write.
 pub fn cause(cause: Refusal) -> u8 {
     match cause {
         Refusal::Busy | Refusal::Invalid | Refusal::Stopped | Refusal::Contained => cause as u8,

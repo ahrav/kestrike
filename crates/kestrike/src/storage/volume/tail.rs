@@ -183,7 +183,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 "a filling slot's count is nonzero or its word names another object"
             );
         }
-        record.progress.outstanding_commands += 1;
+        record.raise(&mut self.client_writes);
         record.progress.outstanding_units += 1;
         record.progress.submitted_units += 1;
         run.members.push(Member {
@@ -357,10 +357,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.tails.leaves = !waits;
     }
 
+    /// Each tick calls this, so the test for an ended upload or a page to settle stands ahead of both calls.
+    #[inline]
     pub(super) fn turn_of_tails(&mut self) {
         self.tails.refused = false;
-        self.settle_answered();
-        self.settle_tails(false);
+        if self.tails.ended != 0 || !self.tails.settles.is_empty() {
+            self.settle_answered();
+            self.settle_tails(false);
+        }
     }
 
     pub(super) fn cut_page(&mut self, index: u32) {
@@ -402,7 +406,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
             unreachable!("the set was read above")
         };
-        record.progress.outstanding_commands = 0;
+        record.lower(&mut self.client_writes, 1);
         record.progress.outstanding_units = 0;
         record.progress.submitted_units -= 1;
         record.progress.len_units -= 1;

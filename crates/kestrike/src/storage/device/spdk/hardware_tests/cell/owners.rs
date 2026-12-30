@@ -17,7 +17,7 @@ use super::loads_tape::{Marked, Played, Round};
 use super::memory::Far;
 use super::ops::Op;
 use super::peer::Wire;
-use super::shipped::{Behind, Card, Control, Device, Marks, Parts, Plan, Report, life};
+use super::shipped::{Behind, Card, Control, Device, Marks, Parts, Plan, Report, Seats, life};
 use crate::bind::supervise::POLICY;
 use crate::bind::{FreshRecords, OwnerLock};
 use crate::failover::report::Ended;
@@ -140,6 +140,14 @@ pub(super) trait Ranges: Sync {
 
 type Clocks<'c> = &'c mut dyn FnMut() -> Result<Box<dyn PhysicalClock>, String>;
 
+/// The wire as the peers of one of several owners on `seats` ask it. One thread that serves both clients gives their receipts by turns, so when it asks anew more ended gets than the common places that a peer leaves free can still hold their places. Each of its clients then asks its own places alone, and the common ones stay for what still waits for a receipt.
+pub(super) fn asked_from(mut wire: Wire, seats: &Seats) -> Wire {
+    if seats.watch.clients(seats.form, &seats.peers) > 1 {
+        wire.config.common_gets = 0;
+    }
+    wire
+}
+
 /// One life of the shipped owner over `device`, which comes back with what it holds of the stop.
 pub(super) fn lived<P, V>(
     owner: &Member,
@@ -157,7 +165,7 @@ where
     let device = RefCell::new(device);
     let lived = (|| {
         let view = plan.view(arena)?;
-        let wire = plan.wire(storage)?.asked_from(plan.seats());
+        let wire = asked_from(plan.wire(storage)?, plan.seats());
         let transport = owner.card.open(wire)?;
         let moved = || owner.card.moved();
         let lived = life(Parts {

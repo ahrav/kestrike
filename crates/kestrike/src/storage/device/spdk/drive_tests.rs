@@ -354,16 +354,27 @@ impl Owner {
     }
 
     fn pick(&mut self, room: usize) -> Vec<(u64, u16)> {
+        self.picked(false, room).1
+    }
+
+    /// One pick into an output of `room`, the reaping pick where `reaping` is true: the reaping pick's answer,
+    /// the count of the entries its polls took (`None` for the ordinary pick), and the terminals delivered.
+    fn picked(&mut self, reaping: bool, room: usize) -> (Option<usize>, Vec<(u64, u16)>) {
         let mut out: Vec<Completion> = Vec::with_capacity(room);
-        self.disk
-            .pick_completions(&mut CompletionSink::new(&mut out, room));
+        let mut sink = CompletionSink::new(&mut out, room);
+        let taken = match reaping {
+            true => Some(self.disk.pick_arrived(&mut sink)),
+            false => {
+                self.disk.pick_completions(&mut sink);
+                None
+            }
+        };
         let raw = |completion: &Completion| match completion.status {
             crate::storage::DeviceStatus::Nvme(raw) => raw,
             other => panic!("the driver reports NVMe status words: {other:?}"),
         };
-        out.iter()
-            .map(|done| (done.token.raw(), raw(done)))
-            .collect()
+        let delivered = out.iter().map(|done| (done.token.raw(), raw(done)));
+        (taken, delivered.collect())
     }
 
     fn phase(&self) -> SeatPhase {
@@ -1094,10 +1105,17 @@ fn negative_control_a_loss_that_one_range_keeps_to_itself_is_read() {
 }
 
 /// `private` withdraws the controller's flag behind the cause, as a loss latched by one range alone.
+///
+/// The case runs over both picks, which expand one body: each pick below is the ordinary pick in the first pass
+/// and the reaping pick in the second, whose answer counts the entries its polls took (one for the write whose
+/// poll read the failure flag, one for the write ended with an abort status, none for a pick that made no poll).
 fn loss_reaches(private: bool) {
     use Cause::{Abort, FailureFlag, QueueDeleted, Removal, SubmitGone};
-    for cause in [FailureFlag, Removal, SubmitGone, Abort, QueueDeleted] {
-        let mut drive = lender(&format!("loss-{cause:?}-{private}"));
+    let passes = [false, true].into_iter().flat_map(|reaping| {
+        [FailureFlag, Removal, SubmitGone, Abort, QueueDeleted].map(|cause| (reaping, cause))
+    });
+    for (reaping, cause) in passes {
+        let mut drive = lender(&format!("loss-{cause:?}-{private}-{reaping}"));
         let (mut seeing, mut sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
         let word = sibling.disk.loss_word().unwrap();
         assert!(
@@ -1108,15 +1126,20 @@ fn loss_reaches(private: bool) {
             FailureFlag => {
                 assert_eq!(seeing.submit(true, 0, 0), Ok(()));
                 SCRIPT.with_borrow_mut(|script| script.failed.push_back(true));
-                assert!(
-                    seeing.pick(4).is_empty(),
-                    "a poll with the flag set certifies nothing"
+                assert_eq!(
+                    seeing.picked(reaping, 4),
+                    (reaping.then_some(1), vec![]),
+                    "reaping {reaping}: a poll with the flag set certifies nothing"
                 );
             }
             Removal => {
                 SCRIPT.with_borrow_mut(|script| script.requested = true);
                 for _ in 0..super::super::PICKS_PER_REMOVAL_READ {
-                    seeing.pick(1);
+                    assert_eq!(
+                        seeing.picked(reaping, 1),
+                        (reaping.then_some(0), vec![]),
+                        "reaping {reaping}"
+                    );
                 }
             }
             SubmitGone => {
@@ -1127,7 +1150,11 @@ fn loss_reaches(private: bool) {
                 let status = if cause == Abort { ABORTED } else { SQ_DELETED };
                 SCRIPT.with_borrow_mut(|script| script.status.push_back(status));
                 assert_eq!(seeing.submit(true, 0, 0), Ok(()));
-                assert_eq!(seeing.pick(4), [(0, status)]);
+                assert_eq!(
+                    seeing.picked(reaping, 4),
+                    (reaping.then_some(1), vec![(0, status)]),
+                    "reaping {reaping}"
+                );
             }
         }
         assert!(seeing.disk.lost(), "{cause:?}");
@@ -1143,11 +1170,15 @@ fn loss_reaches(private: bool) {
             "{cause:?}: the sibling's loss word reads the flag"
         );
         let from = calls().len();
-        assert!(sibling.pick(0).is_empty());
+        assert_eq!(
+            sibling.picked(reaping, 0),
+            (reaping.then_some(0), vec![]),
+            "{cause:?}, reaping {reaping}"
+        );
         assert_eq!(
             sibling.submit(true, 0, 0),
             Err(RefusalReason::DeviceGone),
-            "{cause:?}: a pick with no room latched the loss"
+            "{cause:?}, reaping {reaping}: a pick with no room latched the loss"
         );
         assert_eq!(
             sibling.disk.controller_event(),

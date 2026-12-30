@@ -105,6 +105,7 @@ test_module! { mod deposition_tests; }
 #[cfg(test)]
 mod device_request_tests;
 mod disk;
+pub(crate) use disk::LONG_PARTS;
 #[cfg(test)]
 mod disk_tests;
 #[cfg(test)]
@@ -117,6 +118,7 @@ test_module! { mod host_id_tests; }
 #[cfg(test)]
 test_module! { mod inline_refusal_tests; }
 mod limits;
+pub(crate) use limits::completion_cap;
 #[cfg(test)]
 mod limits_tests;
 #[cfg(test)]
