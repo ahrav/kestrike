@@ -755,7 +755,7 @@ fn install<'s, P: Platform>(
     match admitted {
         Ok((mut capture, saved, recorded)) => {
             match saved {
-                Some((step, Ok(entry))) => capture.removed(step, entry),
+                Some((step, Ok((entry, captured)))) => capture.removed(step, entry, captured.place),
                 Some((_, Err(_))) => capture.abandon(),
                 None => {}
             }

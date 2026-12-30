@@ -104,7 +104,6 @@ pub struct PoolReport {
     /// its completions and are no part of this count.
     pub capture_lost: usize,
     /// The pool counts refused holds on failed-write extents.
-    /// The pool counts a refused hold on each `keep_unreadable` call whose resulting `unreadable_units` exceeds `hold_unit_limit(payload_units)`, including calls that start above the limit.
     pub holds_refused: u64,
     /// Each refused hold of a failed write's extent adds its units, one at least. A nonzero count stops pool fills.
     pub kept_units: u64,
@@ -174,7 +173,6 @@ pub(super) struct Pool {
     pub(super) holds_refused: AtomicU64,
     /// A nonzero count stops fills in the pool.
     pub(super) kept_units: AtomicU64,
-    /// `keep_unreadable` uses the cumulative `unreadable_units` total to decide when to increment `holds_refused`.
     pub(super) unreadable_units: AtomicU64,
     pub(super) place: super::place::PlaceLists,
 }
@@ -306,8 +304,7 @@ pub struct Storage<P: Platform> {
     pub(super) metadata_commands: u32,
     /// `write_join` limits bytes per joined write command; 0 disables joining.
     pub(super) write_join: u32,
-    /// `write_cut` bounds the bytes of one write command of a record that leaves as lists; 0 leaves the bound at the largest write command.
-    pub(super) write_cut: u32,
+    pub(super) pages_out: u32,
     pub(super) hold_full: bool,
     /// Resubmits of a failed metadata write before the volume records `MetadataFailed`.
     pub(super) metadata_retries: u32,
@@ -1020,6 +1017,18 @@ impl Pool {
         unsafe { self.image.tables.kept(&self.control) }
     }
 
+    #[inline(always)]
+    pub(super) fn tail_units(&self) -> super::tail_page::TailUnits<'_> {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        unsafe { self.image.tables.tail_units(&self.control) }
+    }
+
+    #[inline(always)]
+    pub(crate) fn tail_places(&self) -> super::tail_page::TailPlaces<'_> {
+        // SAFETY: as for `try_lock`; the table holds only atomics.
+        unsafe { self.image.tables.tail_places(&self.control) }
+    }
+
     /// Every slot's membership step word, in slot order.
     #[inline(always)]
     pub(super) fn steps(&self) -> &[AtomicU64] {
@@ -1138,7 +1147,9 @@ impl Pool {
         };
         let record_len = super::layout::record_len(locator.len_units(), tail);
         match self.image.record.payload_of(record_len) {
-            Some(payload) => payload as usize,
+            Some(payload) => {
+                (payload as usize).min(locator.len_units() as usize * super::layout::IO_UNIT)
+            }
             None => panic!("a held record's length names no payload"),
         }
     }
@@ -1156,7 +1167,15 @@ impl Pool {
             Some(Held::Sequence { count, .. }) => {
                 count as usize * (1 + bound) + BlockArena::FREE_STEPS
             }
-            Some(Held::Direct(_)) | None => bound,
+            Some(Held::Direct(_)) | None => bound + self.tail_work(),
+        }
+    }
+
+    #[inline(always)]
+    fn tail_work(&self) -> usize {
+        match self.image.tables.shares_tails() {
+            true => self.image.extent_bound,
+            false => 0,
         }
     }
 
@@ -1171,7 +1190,7 @@ impl Pool {
         } else {
             0
         };
-        self.image.extent_bound + sequence
+        self.image.extent_bound + sequence.max(self.tail_work())
     }
 
     /// The locator of extent `index` of the sequence object `id` holds, read
@@ -1349,6 +1368,14 @@ impl Pool {
                     .prefetch_claim_tables(&self.control, start)
             }
         }
+    }
+
+    /// The hints target the record and table entries that claim and bind will write for `slot`.
+    #[inline(always)]
+    pub(super) fn prefetch_slot_claim(&self, slot: usize) {
+        self.prefetch_record(slot);
+        // SAFETY: `self.control` is the control mapping `self.image` was laid out for, and the pool's construction initialized its tables.
+        unsafe { self.image.tables.prefetch_claim_tables(&self.control, slot) }
     }
 
     #[inline(always)]
