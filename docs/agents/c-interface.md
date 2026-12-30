@@ -244,7 +244,7 @@ One turn of the polling thread claims a rekey and decides it. `decision` stands 
 
 | `result` | Claimed | What it says |
 | --- | --- | --- |
-| `KESTRIKE_REKEY_DONE` | yes | Every endpoint's client holds the new key, and every session ended. The session policy opens again; until an owner's READY a request that is offered while no endpoint of its slot has a session ends `KESTRIKE_OUTCOME_OWNER_UNAVAILABLE`, a put that waits in its entry to its deadline ends `KESTRIKE_OUTCOME_NOT_STARTED`, and a cancel ends its request. |
+| `KESTRIKE_REKEY_DONE` | yes | Every endpoint's client holds the new key, and every session ended. The session policy opens again; until an owner's READY a request that is offered while no endpoint of its slot has a session ends `KESTRIKE_OUTCOME_OWNER_UNAVAILABLE`, unsent, a put that waits in its entry to its deadline ends `KESTRIKE_OUTCOME_NOT_STARTED`, and a cancel ends its request as at any time. |
 | `KESTRIKE_REKEY_REFUSED`, `KESTRIKE_CAUSE_BUSY`, a decision | yes | A request was live; no key and no session changed. Drain, and call again. |
 | `KESTRIKE_REKEY_SAME_EPOCH` | yes | `key_epoch` is the epoch in force; nothing changed. |
 | `KESTRIKE_REKEY_DRAW` | yes | A boot nonce was not drawn, or was zero or equal to another endpoint's; nothing changed. |

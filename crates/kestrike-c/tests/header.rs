@@ -548,7 +548,7 @@ mod interface {
     /// defect is its null credential and each call of a token that names
     /// nothing are refused, a record the hosted client refuses for its
     /// empty list of nodes returns that field's number, and no refused
-    /// start wrote its result. A caller's
+    /// start wrote its result's token. A caller's
     /// first program, built the same two ways, starts from a whole record
     /// that names a mappings' file that does not stand, and its start
     /// answers the header's number of a refused `mappings`. That number is

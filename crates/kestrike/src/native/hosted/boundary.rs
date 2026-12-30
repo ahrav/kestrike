@@ -88,6 +88,10 @@ mod verification {
         if abi::supervisor_of(word) == Some(true) && abi::supervisor_of(other) == Some(true) {
             assert!(word == other);
         }
+        kani::cover!(
+            abi::supervisor_of(word) == Some(true) && abi::supervisor_of(other) == Some(true),
+            "two words number the controller supervisor"
+        );
         for kind in PoolKind::ALL {
             assert!(abi::pool_kind_of(abi::pool_kind(kind)) == Some(kind));
         }
