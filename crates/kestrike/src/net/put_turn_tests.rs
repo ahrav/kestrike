@@ -27,9 +27,10 @@ use super::session::Caps;
 use crate::storage::Operation;
 use crate::storage::WorkBudget;
 use crate::storage::device::sim::Event;
+use crate::storage::maintain_tests::start_at_headroom;
 use crate::storage::owner_fixture::{
-    Shape, sequence_storage_for_puts, sequence_storage_retiring, storage_filling_allowed,
-    storage_filling_watched,
+    Shape, TestPlatform, ask_sweep, sequence_storage_for_puts, sequence_storage_retiring,
+    set_clock, storage_filling_allowed, storage_filling_watched, sweep_owed,
 };
 use crate::storage::seeded::SplitMix64;
 
@@ -3364,9 +3365,19 @@ const FULL_FREE: usize = 32;
 /// Runs `body` over a volume at its marks, whose retired allowance holds more than its passes can claim: uploads of one page publish until the owner has evicted three objects.
 fn full(body: impl FnOnce(Scene<'_, '_>)) {
     let storage = storage_filling_allowed(6, FULL_SLOTS, FULL_FREE, 16);
-    scene_roomy_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+    full_over(storage, OWNER, |_, _| {}, body);
+}
+
+fn full_over(
+    storage: crate::storage::Storage<TestPlatform>,
+    config: OwnerConfig,
+    behind: impl Fn(&Scene<'_, '_>, u8),
+    body: impl FnOnce(Scene<'_, '_>),
+) {
+    scene_roomy_over(storage, config, &PRINCIPALS, |mut scene| {
         for n in 1..=FULL_SLOTS as u8 {
             put_page(&mut scene, n.into(), 10 + n);
+            behind(&scene, n);
             if scene.owner.report().maintenance_evicted >= 3 {
                 return body(scene);
             }
@@ -3523,6 +3534,54 @@ fn an_invalidate_a_cancel_a_drain_and_a_withdrawal_each_reach_a_full_volume_s_ma
             }
             turn_at(&mut scene, now);
             assert_eq!(scene.owner.maintain_passed(), passed, "{of:?}");
+        });
+    }
+}
+
+#[test]
+fn the_turn_behind_a_full_volume_s_call_that_removed_an_expired_object_or_left_its_sweep_unfinished_calls_again()
+ {
+    const SECOND: u64 = 1_000_000_000;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Sweep {
+        NotAsked,
+        Unfinished,
+        Removes,
+    }
+    let rows = [
+        (Sweep::NotAsked, (0, false), 1),
+        (Sweep::Unfinished, (0, true), 0),
+        (Sweep::Removes, (1, false), 0),
+    ];
+    for (sweep, ended, passed) in rows {
+        let storage = storage_filling_allowed(6, 160, 128, 16);
+        let config = OwnerConfig {
+            maintain_work: storage.maintain_minimum() + 40,
+            ..OWNER
+        };
+        set_clock(&storage, &[Some(SECOND)]);
+        let behind = |scene: &Scene<'_, '_>, n: u8| {
+            if n == 3 {
+                set_clock(scene.storage, &[Some(31 * SECOND)]);
+            }
+        };
+        full_over(storage, config, behind, |mut scene| {
+            let seconds = if sweep == Sweep::Removes { 92 } else { 62 };
+            set_clock(scene.storage, &[Some(seconds * SECOND)]);
+            if sweep != Sweep::NotAsked {
+                ask_sweep(scene.storage);
+            }
+            start_at_headroom(scene.storage);
+            let mut now = scene.turn * 100 + MAINTAIN_REST_US;
+            let expired = scene.storage.maintain_totals().expired;
+            turn_at(&mut scene, now);
+            assert_eq!(scene.owner.maintain_passed(), 0, "premise, {sweep:?}");
+            let removed = scene.storage.maintain_totals().expired - expired;
+            let owes = sweep_owed(scene.storage) != 0;
+            assert_eq!((removed, owes), ended, "premise, {sweep:?}");
+            now += 1;
+            turn_at(&mut scene, now);
+            assert_eq!(scene.owner.maintain_passed(), passed, "{sweep:?}");
         });
     }
 }

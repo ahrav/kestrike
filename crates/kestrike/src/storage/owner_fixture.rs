@@ -672,6 +672,11 @@ pub(crate) fn ask_sweep(storage: &Storage<TestPlatform>) {
     storage.live_pool().unwrap().ask_sweep();
 }
 
+pub(crate) fn sweep_owed(storage: &Storage<TestPlatform>) -> usize {
+    let owed = &storage.live_pool().unwrap().sweep_owed;
+    owed.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Holds shard 0's gate until the guard drops, so its next try refuses `Contended`.
 pub(crate) fn hold_shard(storage: &Storage<TestPlatform>) -> impl Drop + '_ {
     super::attempt_tests::gate(storage).try_lock().unwrap()

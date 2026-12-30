@@ -730,10 +730,6 @@ impl MaintainReport {
         }
     }
 
-    /// Whether turns may pass behind this call without a next one while the volume stands at its marks: the call read
-    /// the domain, no stage ended on its funds or at a busy gate, no expired object, no certificate and no run is
-    /// still to be worked for. What is left is what each fill of a full volume takes, one slot and its units, and what
-    /// waits for the journal.
     pub(crate) fn lets_turns_pass(&self) -> bool {
         let stalled = matches!(
             self.certify_stall,

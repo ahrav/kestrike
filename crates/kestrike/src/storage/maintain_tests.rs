@@ -397,6 +397,12 @@ thread_local! {
 /// Bounds outside the storage module use this count because `MaintainStage::ALL` is private.
 pub(crate) const MAINTAIN_STAGES: usize = MaintainStage::ALL.len();
 
+/// The next maintenance call starts at `MaintainStage::Headroom`.
+pub(crate) fn start_at_headroom(storage: &Storage<TestPlatform>) {
+    let stage = MaintainStage::Headroom as usize;
+    (storage.maintain.stage).store(stage, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// While `f` runs, maintenance calls on this thread reset `storage`'s saved stage cursor to `MaintainStage::Expiry` before `MaintainStage::Reclaim`.
 /// The hook and the storage reference clear when `f` returns or unwinds.
 pub(crate) fn with_restarting_stage_cursor<T>(
