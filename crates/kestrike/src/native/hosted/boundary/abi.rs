@@ -301,7 +301,7 @@ pub struct Taken {
     pub state: u32,
 }
 
-/// The number `kestrike_start` returns for `error`: one for each kind, for a refused configuration one for each field name the handle gives, and for a refused stage the stage. A contained start is [`UNBOUND`].
+/// The number `kestrike_start` returns for `error`: one for each kind, for a refused configuration one for each field name the handle gives, and for a refused stage the stage. A contained start is `UNBOUND`, the number of [`PANICKED`].
 pub fn start_error(error: &StartError) -> i32 {
     match error {
         StartError::Config(refused) => config_error(refused),

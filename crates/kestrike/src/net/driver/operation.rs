@@ -51,9 +51,9 @@ pub enum Outcome {
     Expired = 10,
     /// A get or an invalidate the caller cancelled; an invalidate that was sent may have applied.
     Cancelled = 11,
-    /// A request that had no terminal when its runtime stopped; a put the engine admitted, or whose admission is not known, may be published, and an invalidate may have applied. The completion table of a hosted handle writes it in [`Table::stop`](super::table::Table::stop), which its caller calls behind a proven stop alone, and the driver writes it for no operation.
+    /// A request that had no terminal when its runtime stopped; a put the engine admitted, or whose admission is not known, may be published, and an invalidate may have applied. The completion table of a hosted handle writes it in `Table::stop`, which its caller calls behind a proven stop alone, and the driver writes it for no operation.
     Stopped = 12,
-    /// A request that had no terminal when its runtime was contained, a put that still waited in its entry among them; a put the engine admitted, or whose admission is not known, may be published, and an invalidate may have applied. The completion table of a hosted handle writes it in [`Table::contain`](super::table::Table::contain), and the driver writes it for no operation.
+    /// A request that had no terminal when its runtime was contained, a put that still waited in its entry among them; a put the engine admitted, or whose admission is not known, may be published, and an invalidate may have applied. The completion table of a hosted handle writes it in `Table::contain`, and the driver writes it for no operation.
     Contained = 13,
 }
 
@@ -156,7 +156,7 @@ impl Limits {
 pub enum Refusal {
     /// The table holds no free entry.
     Busy = 1,
-    /// [`Limits::admits`] refused the submit, or a caller around the driver refused it by a rule of its own: the completion table of a hosted handle, which takes a put through a lent buffer alone, refuses so a put offered to its [`submit`](super::table::Table::submit).
+    /// [`Limits::admits`] refused the submit, or a caller around the driver refused it by a rule of its own: the completion table of a hosted handle, which takes a put through a lent buffer alone, refuses so a put offered to its `submit`.
     Invalid = 2,
     /// Admission is closed: the runtime's stop began. The completion table of a hosted handle refuses so from its close on, while a request the polling side holds may still end as the engine decides it, and the driver's own submit never does.
     Stopped = 3,

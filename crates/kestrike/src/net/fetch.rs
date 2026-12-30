@@ -65,7 +65,7 @@ impl FetchConfig {
     /// The least resend count [`check_ladder`](Self::check_ladder) admits: [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS), the count at which the retry wait reaches its cap, so a ladder ends only after a wait of the capped length.
     pub const MIN_ATTEMPTS: u32 = RETRY_DOUBLINGS;
 
-    /// [`check_ladder`](Self::check_ladder) requires at least this many resends for `retry_us`. For a waiting read, a GET can trigger a PARKED answer once [`READ_ANSWER_US`] has elapsed since the later of `progress_us` and `answered_us`. The answer restarts the retry count. The last resend must fall due at least `READ_ANSWER_US + retry_us` after the turn that hands the get's first GET to the transport: losing the first GET delays the owner's first opportunity to receive it by `retry_us`. The minimum is 15 at 1,000 µs, 7 at 3,000 µs, and [`MIN_ATTEMPTS`](Self::MIN_ATTEMPTS) at 16,667 µs and above. A zero `retry_us` yields `u32::MAX`.
+    /// [`check_ladder`](Self::check_ladder) requires at least this many resends for `retry_us`. For a waiting read, a GET can trigger a PARKED answer once `READ_ANSWER_US`, 100,000 µs, has elapsed since the later of `progress_us` and `answered_us`. The answer restarts the retry count. The last resend must fall due at least `READ_ANSWER_US + retry_us` after the turn that hands the get's first GET to the transport: losing the first GET delays the owner's first opportunity to receive it by `retry_us`. The minimum is 15 at 1,000 µs, 7 at 3,000 µs, and [`MIN_ATTEMPTS`](Self::MIN_ATTEMPTS) at 16,667 µs and above. A zero `retry_us` yields `u32::MAX`.
     pub const fn least_attempts(retry_us: u64) -> u32 {
         if retry_us == 0 {
             return u32::MAX;
