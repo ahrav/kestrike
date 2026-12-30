@@ -454,25 +454,29 @@ impl RefusedReports {
     }
 }
 
-/// `UndecodedLookups` retains each key's latest `CodecError` until a complete lookup tick omits the key from
+/// `UndecodedLookups` retains the `CodecError` from the most recent call to [`UndecodedLookups::changes`] that
+/// returned the key among its first `named` entries, until a complete lookup tick omits the key from
 /// [`Observation::undecoded`].
 #[derive(Debug, Clone, Default)]
 pub struct UndecodedLookups(BTreeMap<Key, CodecError>);
 
 impl UndecodedLookups {
-    /// `changes` returns entries from `observation.undecoded` in read order when the key is new or its `CodecError`
-    /// has changed, and retains the latest `CodecError` for each key in `observation.undecoded`. An observation
-    /// with `complete.store` and `complete.volumes` set made every lookup of its tick, so `changes` first drops
-    /// each retained key that observation omits; `changes` returns the key and its `CodecError` on that key's next
-    /// decode failure.
-    pub fn changes(&mut self, observation: &Observation) -> Vec<(Key, CodecError)> {
+    /// `changes` returns, in key order, each entry of `observation.undecoded` whose key is not retained or whose
+    /// `CodecError` differs from the retained one, and retains the first `named` of them. With the same
+    /// `observation`, the next call returns the remaining entries. When `complete.store` and `complete.volumes`
+    /// are both set, `changes` first drops retained keys that `observation.undecoded` omits.
+    pub fn changes(&mut self, observation: &Observation, named: usize) -> Vec<(Key, CodecError)> {
         let read = &observation.undecoded;
         if observation.complete.store && observation.complete.volumes {
             self.0
-                .retain(|key, _| read.iter().any(|(named, _)| named == key));
+                .retain(|key, _| read.iter().any(|(listed, _)| listed == key));
         }
-        let fresh = |&&(key, error): &&(Key, CodecError)| self.0.insert(key, error) != Some(error);
-        read.iter().filter(fresh).copied().collect()
+        let retained = |(key, error): &(Key, CodecError)| self.0.get(key) == Some(error);
+        let unnamed: BTreeMap<Key, CodecError> = (read.iter().copied())
+            .filter(|entry| !retained(entry))
+            .collect();
+        self.0.extend(unnamed.iter().take(named));
+        unnamed.into_iter().collect()
     }
 }
 
