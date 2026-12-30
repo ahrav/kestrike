@@ -4,7 +4,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 
 use super::Sources;
 use super::test_support::{artifact, printed, shell_word};
@@ -219,6 +219,51 @@ pub(crate) fn commit(root: &Path, message: &str) -> String {
 
 pub(crate) fn sources(root: &Path) -> Sources {
     Sources::new(root.to_path_buf(), root.to_path_buf(), environ())
+}
+
+/// The whole path of the Git that the fixture's environment finds.
+pub(crate) fn real_git() -> String {
+    let real = String::from_utf8(
+        Command::new("/bin/sh")
+            .args(["-c", "command -v git"])
+            .env_clear()
+            .envs(environ())
+            .output()
+            .expect("the shell starts")
+            .stdout,
+    )
+    .expect("the path of Git is UTF-8");
+    let real = real.trim();
+    assert!(
+        real.starts_with('/'),
+        "Git is found by a whole path: {real}"
+    );
+    real.to_owned()
+}
+
+/// `git_stand_in` writes a `git` into `directory` and returns the fixture's environment with that
+/// directory first on its `PATH`. The stand-in appends its arguments as one line to `log`, ends as
+/// `answers`, the arms of a shell `case` over those arguments, say, and runs the real Git for a
+/// start that no arm ends.
+pub(crate) fn git_stand_in(directory: &Path, log: &Path, answers: &str) -> Environ {
+    let real = real_git();
+    script(
+        &directory.join("git"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncase \"$*\" in\n{answers}\nesac\nexec {} \"$@\"\n",
+            shell_word(log),
+            shell_word(&real)
+        ),
+    );
+    let mut environ = environ();
+    let path = crate::environ::get(&environ, "PATH")
+        .cloned()
+        .unwrap_or_default();
+    let mut joined = directory.as_os_str().to_owned();
+    joined.push(":");
+    joined.push(path);
+    crate::environ::set(&mut environ, "PATH", joined);
+    environ
 }
 
 pub(crate) struct StandIns {

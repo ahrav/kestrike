@@ -1007,9 +1007,12 @@ fn a_check_over_two_roots_is_a_fault() {
     laid(&one, named(&runbook_rows, arrangement));
     laid(&other, named(&runbook_rows, arrangement));
     let trace = one.scratch.0.join("git.trace");
+    let watch = one.scratch.0.join("watch");
+    std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700)
+        .create(&watch)
+        .expect("the directory of the logging Git is made");
     let traced = |planted: &Planted| {
-        let mut environ = tracked_tree::environ();
-        environ.push(("GIT_TRACE".into(), trace.clone().into_os_string()));
+        let environ = tracked_tree::git_stand_in(&watch, &trace, "");
         Sources::new(planted.root.clone(), planted.root.clone(), environ)
             .with_cargo(planted.tools.cargo.clone())
     };
@@ -1363,7 +1366,12 @@ fn a_check_starts_the_stand_ins_alone() {
         .create(&shims)
         .expect("the shims' directory is made");
     let shim = module_stand_ins(&shims);
-    let mut environ = tracked_tree::environ();
+    let trace = planted.scratch.0.join("git.trace");
+    let watch = planted.scratch.0.join("watch");
+    std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700)
+        .create(&watch)
+        .expect("the directory of the logging Git is made");
+    let mut environ = tracked_tree::git_stand_in(&watch, &trace, "");
     let path = std::env::join_paths(
         std::iter::once(shims.clone()).chain(
             environ
@@ -1375,8 +1383,6 @@ fn a_check_starts_the_stand_ins_alone() {
     .expect("the path joins");
     environ.retain(|(name, _)| name != "PATH");
     environ.push(("PATH".into(), path));
-    let trace = planted.scratch.0.join("git.trace");
-    environ.push(("GIT_TRACE".into(), trace.clone().into_os_string()));
     let by_name = || Sources::new(planted.root.clone(), planted.root.clone(), environ.clone());
     let by_path = || by_name().with_cargo(planted.tools.cargo.clone());
     holds(base, &whole(base, &planted.root, &mut by_path()));

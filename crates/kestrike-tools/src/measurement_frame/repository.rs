@@ -34,11 +34,15 @@ const LIMIT: Duration = Duration::from_secs(600);
 /// The pathspec magic that makes Git read the path behind it as a name.
 const LITERAL: &str = ":(literal)";
 
+/// The targets of Git's second tracing, which Git's configuration can set as well. The value `0`
+/// turns a target off and outranks the configured one.
+const UNTRACED: [&str; 3] = ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"];
+
 /// `Sources` configures reads from one checkout: the root Git lists and reads, the build directory
 /// where Cargo and the lister start, the environment of each child, the Cargo command, the timeout
-/// that `with_limit` sets and the limit of a blob. Each Git child starts in that environment
-/// without the variables of [`git::REPOSITORY_VARIABLES`], so Git reads the repository it finds
-/// from the root whatever those variables name; the lister child starts in it as it stands, and
+/// that `with_limit` sets and the limit of a blob. Each Git child starts in the environment that
+/// `unredirected` makes of it, so Git reads the repository it finds from the root, whatever a
+/// variable of [`git::REPOSITORY_VARIABLES`] names; the lister child starts in it as it stands, and
 /// the Cargo child in it with `CARGO_ENCODED_RUSTFLAGS` set empty. [`tracked`] and
 /// `rust_declarations` cache in it the first successful listing of tracked files, the lister's path
 /// and the rows of each distinct source.
@@ -487,10 +491,10 @@ pub fn prior_log(sources: &Sources, base: &Text) -> Result<Option<Value>, Refusa
 /// it on every later call. The listing is
 /// `git --no-replace-objects -c core.useReplaceRefs=false --no-optional-locks -C <root> ls-files -z`,
 /// run by [`command_within`] under the limit of `sources`, in the caller's working directory and in
-/// the environment of `sources` without the variables of [`git::REPOSITORY_VARIABLES`], so it lists
-/// the index of the repository Git finds from the root, and with `LC_ALL=C`, under which Git
-/// writes the words `error:` and `fatal:` in English. The flag and [`STORED`] make Git read each
-/// object as the repository stores it, as the reads of a blob do. Until
+/// the environment of [`unredirected`], so it lists the index of the repository Git finds from the
+/// root and a trace that the caller set writes nothing beside the listing, and with `LC_ALL=C`,
+/// under which Git writes the words `error:` and `fatal:` in English. The flag and [`STORED`]
+/// make Git read each object as the repository stores it, as the reads of a blob do. Until
 /// the call returns, the caller keeps the conditions of [`output_within`](super::child): the call is
 /// the child's only waiter, and SIGCHLD stays at its default disposition or at a handler, with
 /// `SA_NOCLDWAIT` clear in both cases.
@@ -614,15 +618,22 @@ pub(super) fn lossy(bytes: &[u8]) -> Text {
 }
 
 /// `unredirected` is the environment that each Git child of the frame starts from: that of
-/// `sources` without the variables of [`git::REPOSITORY_VARIABLES`]. A Git child that keeps one
-/// of them reads the repository, work tree, index or object store the variable names in place of
-/// the one it finds from its `-C` directory. The listing of a path's entry starts in it without
-/// the variables of [`git::PATHSPEC_MODES`], and the listing of the tracked files in it with
-/// `LC_ALL=C`.
+/// `sources` without the variables of [`git::REPOSITORY_VARIABLES`] and without each variable whose
+/// name opens with `GIT_TRACE`, and with the three targets of [`UNTRACED`] set to `0`. A Git child
+/// that keeps a variable of the first list reads the repository, work tree, index or object store
+/// it names in place of the one it finds from its `-C` directory. A trace that the caller set
+/// writes on the child's standard error, where the name of a directory can put a line that opens
+/// with `error:`, and the frame reads that stream for Git's errors. The listing of a path's entry
+/// starts in this environment without the variables of [`git::PATHSPEC_MODES`], and the listing of
+/// the tracked files in it with `LC_ALL=C`.
 fn unredirected(sources: &Sources) -> Environ {
     let mut own = sources.environ.clone();
     for name in git::REPOSITORY_VARIABLES {
         environ::remove(&mut own, name);
+    }
+    own.retain(|(name, _)| !name.as_bytes().starts_with(b"GIT_TRACE"));
+    for target in UNTRACED {
+        environ::set(&mut own, target, "0".into());
     }
     own
 }

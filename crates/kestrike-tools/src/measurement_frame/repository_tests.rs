@@ -12,8 +12,8 @@ use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
 use crate::measurement_frame::test_support::shell_word;
 use crate::measurement_frame::tracked_tree::{
-    annotated, answer, commit, environ, fed, git, isolated, output, refused, repository,
-    repository_in, sources, starts, unread,
+    annotated, answer, commit, environ, fed, git, git_stand_in, isolated, output, real_git,
+    refused, repository, repository_in, sources, starts, tracked_tree, unread,
 };
 use crate::paths::tests::Scratch;
 use crate::restart::{Start, started_again};
@@ -423,47 +423,6 @@ fn test_code_holds_for_each_test_form_of_a_component_and_faults_on_no_component(
             "a path of no component names no file".to_owned()
         )
     );
-}
-
-/// The whole path of the Git that the fixture's environment finds.
-fn real_git() -> String {
-    let real = String::from_utf8(
-        Command::new("/bin/sh")
-            .args(["-c", "command -v git"])
-            .env_clear()
-            .envs(environ())
-            .output()
-            .expect("the shell starts")
-            .stdout,
-    )
-    .expect("the path of Git is UTF-8");
-    let real = real.trim();
-    assert!(
-        real.starts_with('/'),
-        "Git is found by a whole path: {real}"
-    );
-    real.to_owned()
-}
-
-fn git_stand_in(directory: &Path, log: &Path, answers: &str) -> Environ {
-    let real = real_git();
-    script(
-        &directory.join("git"),
-        &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncase \"$*\" in\n{answers}\nesac\nexec {} \"$@\"\n",
-            shell_word(log),
-            shell_word(&real)
-        ),
-    );
-    let mut environ = environ();
-    let path = crate::environ::get(&environ, "PATH")
-        .cloned()
-        .unwrap_or_default();
-    let mut joined = directory.as_os_str().to_owned();
-    joined.push(":");
-    joined.push(path);
-    crate::environ::set(&mut environ, "PATH", joined);
-    environ
 }
 
 fn logged(log: &Path) -> Vec<String> {
@@ -2287,4 +2246,100 @@ fn a_replace_ref_under_the_repository_s_own_setting_changes_no_read_of_a_blob() 
     assert_eq!(own_commit(&reader, &id), Ok(()));
     assert_eq!(held_show(&reader, &id, &path), Ok(Some(b"two\n".to_vec())));
     assert_eq!(git_show(&reader, &id, &path), Ok(Some(b"two\n".to_vec())));
+}
+
+/// A trace that the caller set turns no complete listing into a refusal. The checkout's last path
+/// component is `line`, a line feed and `error: archive`, below a scratch parent whose path holds
+/// no colon. With `GIT_TRACE2=1` and with `GIT_TRACE_PERFORMANCE=1` in turn, the fixture's own
+/// Git lists the one file at exit 0 and writes, on its standard error, a line that opens with
+/// `error: archive'`, which `reported` gives. With each setting in the environment of the
+/// `Sources`, `tracked` gives the listing, and `own_commit` and `git_show` read the commit and
+/// the file. That rejects a Git child started with the caller's trace settings, whose trace
+/// refuses a complete listing and, where a lookup's standard error is read, a sound lookup.
+#[test]
+fn a_trace_that_the_caller_set_turns_no_complete_listing_into_a_refusal() {
+    let scratch = Scratch::new("traced-listing");
+    assert!(
+        !scratch.0.as_os_str().as_bytes().contains(&b':'),
+        "the scratch parent holds no colon: {}",
+        scratch.0.display()
+    );
+    let root = scratch.0.join("line\nerror: archive");
+    fs::create_dir(&root).expect("the checkout's directory is made");
+    written(&root, "one.py", b"one\n");
+    tracked_tree(&root);
+    let id = Text::from(commit(&root, "Hold one file"));
+    for setting in ["GIT_TRACE2", "GIT_TRACE_PERFORMANCE"] {
+        let mut traced = environ();
+        crate::environ::set(&mut traced, setting, "1".into());
+        let listing = output(&root, &traced, &["ls-files", "-z"]);
+        assert!(
+            listing.status.success() && listing.stdout == b"one.py\0",
+            "{setting}: {listing:?}"
+        );
+        let line = reported(&listing.stderr).unwrap_or_else(|| {
+            panic!("{setting}: the trace writes a line that reads as an error: {listing:?}")
+        });
+        assert!(line.starts_with("error: archive'"), "{setting}: {line}");
+        let mut reader = Sources::new(root.clone(), root.clone(), traced);
+        let listed = tracked(&mut reader).unwrap_or_else(|refusal| panic!("{setting}: {refusal}"));
+        assert_eq!(
+            names(&listed, ""),
+            BTreeSet::from([Text::from("one.py")]),
+            "{setting}"
+        );
+        assert_eq!(own_commit(&reader, &id), Ok(()), "{setting}");
+        assert_eq!(
+            git_show(&reader, &Text::from("HEAD"), &Text::from("one.py")),
+            Ok(Some(b"one\n".to_vec())),
+            "{setting}"
+        );
+    }
+}
+
+/// Each Git child of the frame starts without the caller's trace settings. The `Sources` hold
+/// `GIT_TRACE=1`, `GIT_TRACE_PERFORMANCE=1`, `GIT_TRACE2=1` and `GIT_TRACE2_EVENT=/dev/stderr`,
+/// and the reads run through a stand-in that records, at every start, those four and
+/// `GIT_TRACE2_PERF` as its own environment holds them, and then runs Git. Each of the six
+/// starts, the lookup, the listing, the three `cat-file` starts and `ls-files`, records the first
+/// two unset and the three targets of Git's second tracing as `0`, the value that outranks a
+/// target of Git's configuration. That rejects a reader whose Git children keep a trace variable,
+/// and one that unsets the three targets, which leaves a configured target in force.
+#[test]
+fn each_git_child_of_the_frame_starts_without_the_caller_s_trace_settings() {
+    let scratch = repository("untraced-child", &[("one.rs", b"one\n")]);
+    let own = Text::from(commit(&scratch.0, "Hold one file"));
+    let bin = Scratch::new("untraced-child-bin");
+    let (log, seen) = (bin.0.join("git.log"), bin.0.join("seen"));
+    let settings = [
+        "GIT_TRACE",
+        "GIT_TRACE_PERFORMANCE",
+        "GIT_TRACE2",
+        "GIT_TRACE2_EVENT",
+        "GIT_TRACE2_PERF",
+    ];
+    let held = settings.map(|name| format!("\"${{{name}-unset}}\""));
+    let answers = format!(
+        "*) printf '%s %s %s %s %s\\n' {} >> {};;",
+        held.join(" "),
+        shell_word(&seen)
+    );
+    let mut environ = git_stand_in(&bin.0, &log, &answers);
+    for (name, value) in [
+        ("GIT_TRACE", "1"),
+        ("GIT_TRACE_PERFORMANCE", "1"),
+        ("GIT_TRACE2", "1"),
+        ("GIT_TRACE2_EVENT", "/dev/stderr"),
+    ] {
+        crate::environ::set(&mut environ, name, value.into());
+    }
+    let mut reader = Sources::new(scratch.0.clone(), scratch.0.clone(), environ);
+    let read = held_show(&reader, &own, &Text::from("one.rs"));
+    let listed = tracked(&mut reader);
+    assert_eq!(starts(&seen), ["unset unset 0 0 0"; 6]);
+    assert_eq!(read, Ok(Some(b"one\n".to_vec())));
+    assert_eq!(
+        names(&listed.expect("the root's index is listed"), ""),
+        BTreeSet::from([Text::from("one.rs")])
+    );
 }
