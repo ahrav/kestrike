@@ -1742,7 +1742,7 @@ fn an_owner_whose_first_plan_is_refused_behind_its_entry_leaves_the_host_s_table
     let refused = "a recovery CPU is beyond the affinity mask";
     assert_eq!(ranged.place(0, none), Err(refused.to_owned()));
     let counted = crate::bind::OwnerBudgets::counted(&locks).unwrap();
-    let counted = counted.unwrap_or_default();
+    let counted = counted.expect("the table that held the owner's entry stands");
     assert_eq!(counted.len(), 0, "{counted:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }

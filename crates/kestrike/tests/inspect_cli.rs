@@ -2860,6 +2860,49 @@ fn help_as_the_one_argument_behind_a_command_word_prints_the_word_s_usage_and_en
             && said.lines().count() == 1,
         "a usage that /dev/full refuses: {unwritten:?}"
     );
+    // At the process's file size limit the write of a usage comes back as an error: a help that left the
+    // limit's signal at its default would end by that signal with no line.
+    let dir = scratch("help-limit");
+    let taken = dir.join("taken");
+    let created = || fs::File::create(&taken).unwrap();
+    assert_eq!(
+        limit_s_signal(created()),
+        Some(libc::SIGXFSZ),
+        "premise: a write at the limit ends a process by the limit's signal"
+    );
+    let mut capped = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+    capped
+        .args(["plan", "--help"])
+        .stdin(Stdio::null())
+        .stdout(created());
+    let at_limit = limited(&mut capped, 0);
+    assert_eq!(
+        (status(&at_limit), text(&at_limit.stderr)),
+        (
+            Some(2),
+            "kestrike-inspect: writing the usage: File too large (os error 27)\n".to_owned()
+        )
+    );
+    fs::remove_dir_all(dir).unwrap();
+    // A version word beside the help answers the version, and a help word of the scan beside another
+    // argument is the scan's unknown argument: a scan that took the word at any place would print its usage.
+    let versioned = inspect(&["plan", "--help", "--version"].map(OsStr::new));
+    assert!(
+        text(&versioned.stdout).starts_with("kestrike-inspect "),
+        "{versioned:?}"
+    );
+    let beside = inspect(&["--help", "--range", "0:0"].map(OsStr::new));
+    assert_eq!(
+        (status(&beside), text(&beside.stdout), text(&beside.stderr)),
+        (
+            Some(2),
+            String::new(),
+            format!(
+                "kestrike-inspect: unknown argument --help; {}",
+                form("", SCAN_USAGE, 2)
+            )
+        )
+    );
 }
 
 mod format_words {
@@ -3792,8 +3835,8 @@ mod plan_word {
         refused("File(Mode): the file's mode grants access to its group or to others");
         fs::remove_file(&file).unwrap();
         refused(
-            "File(Open): the file cannot be opened: it is absent, or the caller's user cannot read it, or a \
-             lease holds it",
+            "File(Open): the file cannot be opened, as where it is absent, where the caller's user cannot \
+             read it or where a lease holds it",
         );
     }
 

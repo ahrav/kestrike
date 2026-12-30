@@ -141,17 +141,22 @@ impl fmt::Display for FileError {
             ),
             Self::Link => f.write_str("the path ends in a symbolic link, which the loader does not follow"),
             Self::Open => f.write_str(
-                "the file cannot be opened: it is absent, or the caller's user cannot read it, or a lease \
-                 holds it",
+                "the file cannot be opened, as where it is absent, where the caller's user cannot read it or \
+                 where a lease holds it",
             ),
             Self::Kind => f.write_str("the path names no regular file"),
             Self::Owner => f.write_str(
-                "the file belongs to neither root nor the caller's user, or the caller's own user cannot \
-                 be read or told from an unmapped one",
+                "the file belongs to neither root nor the caller's user, or the caller's user or the \
+                 kernel's overflow user ID cannot be read, or that user or root cannot be told from a user \
+                 the caller's namespace leaves unmapped",
             ),
             Self::Mode => f.write_str("the file's mode grants access to its group or to others"),
             Self::Size => write!(f, "the file holds more than {FILE_BYTES} bytes"),
-            Self::Read => f.write_str("the read of the file failed or gave another length than the file's"),
+            Self::Read => write!(
+                f,
+                "the read of the file failed, or gave fewer bytes than the opened file held or more than \
+                 {FILE_BYTES}"
+            ),
         }
     }
 }
@@ -374,16 +379,15 @@ impl fmt::Display for ConfigError {
             ),
             Self::Repeated(key) => write!(f, "the key {key} has two lines"),
             Self::Missing(Key::Field("format")) => {
-                write!(
-                    f,
-                    "the first line is no line format={FORMAT}, as in an empty file"
-                )
+                f.write_str("the first line is no `format=` line, as in an empty file")
             }
             Self::Missing(key) => write!(f, "the key {key} has no line"),
-            // STORE-PACED: a build without the lab cfg refuses the key by its name, whatever its value.
+            // STORE-PACED: a lab build holds the value to the store's deadline, and a build without the lab cfg
+            // refuses the key by its name, whatever its value.
             Self::Value(key @ Key::Field("store_call_us")) => write!(
                 f,
-                "the value of {key} is outside the key's type, or the build holds no lab cfg and refuses the key"
+                "the value of {key} is outside the key's type or above store_deadline_us, or the build holds \
+                 no lab cfg and refuses the key"
             ),
             Self::Value(key) => write!(f, "the value of {key} is outside the key's type"),
             Self::Limits(keys, refused) => write!(
@@ -404,11 +408,12 @@ impl fmt::Display for ConfigError {
             ),
             Self::WindowSettle(key) => write!(
                 f,
-                "{key} reaches the detach settle floor of {DETACH_SETTLE_FLOOR_US} microseconds"
+                "{key}, counted on a clock at the slow end of the rate bound, lasts at least as long as the \
+                 detach settle floor of {DETACH_SETTLE_FLOOR_US} microseconds counted on one at the fast end"
             ),
             Self::Disagree(keys) => write!(
                 f,
-                "the reservation limits and the bounds disagree on {}",
+                "the reservation limits and the bounds disagree on one of {}",
                 listed(keys)
             ),
             Self::Periods(keys, refused) => {

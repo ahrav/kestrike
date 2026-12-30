@@ -34,9 +34,10 @@ are set; `format-set` as its one word prints the format set its build declares,
 clock, and every other word ends 2, except `--version` and `-V`, which answer
 the version at any place among the words. `kestrike-inspect` answers `--help`
 or `-h` as its one argument, or as the one argument behind a command word, with
-that command's usage on standard output and exits 0; a command line it refuses
-prints its cause and the first line of that usage and exits 2.
-Run the same way, `kestrike-client`, `kestrike-measure` and
+that command's usage on standard output and exits 0. A command line it refuses
+prints its cause and the head of that usage, with a line that names the help
+behind a usage of several lines, and exits 2.
+Run with `--help`, `kestrike-client`, `kestrike-measure` and
 `kestrike-owner` each print one line or their usage and exit 2. The header
 `crates/kestrike-c/include/kestrike.h` states the C interface's calls, and
 [docs/agents/c-interface.md](docs/agents/c-interface.md) states what else a
