@@ -1137,8 +1137,9 @@ impl Retained {
 /// another place than the record's first behind its header or under another instant than the header's,
 /// for a record whose last line states a hold and that states no regions its hold was armed by, and
 /// for a record whose last line states a hold behind a
-/// write, stated ahead of the hold's write with its completion, that the hold's state names ahead of it
-/// under those regions ([`preempted`]): the wrapper's hold takes the first write its state names.
+/// write, stated ahead of the hold's write, that the hold's state names ahead of it
+/// under those regions ([`preempted`]), a write with its completion for a landed hold and a write of any
+/// end for a kept one: the wrapper's hold takes the first write its state names.
 pub(crate) fn replay_within(
     record: &[u8],
     (pieces, attaches, writes): (usize, usize, usize),
@@ -1267,8 +1268,9 @@ pub(crate) fn replay_within(
     // A hold's write is the first its state names, by the regions the record states its hold was armed
     // by. A record of a hold that states no regions gives the rule nothing to hold the hold to, and does
     // not replay. A held write that lies elsewhere than its state names its write under those regions
-    // is none the wrapper's hold would have taken. A write stated ahead of the held one, with its
-    // completion's line, that the state names ahead of it is one the wrapper's hold would have taken.
+    // is none the wrapper's hold would have taken. A write stated ahead of the held one that the state
+    // names ahead of it is one the wrapper's hold would have taken: ahead of a landed hold a write with
+    // its completion's line, ahead of a kept hold a write of any end.
     // Either way the record is no history of a tenure's hold, and no trip record beside it is read as
     // one.
     let ahead = &writes[..landed.unwrap_or(writes.len())];
@@ -1291,7 +1293,7 @@ pub(crate) fn replay_within(
             }
         } else if preempted(&header, regions, hold, ahead) {
             let why = match placed(header.instant, regions, (hold.start, hold.len)) {
-                true => "a write stated ahead of it, with its completion, is one the state names",
+                true => "a write stated ahead of it is one the state names",
                 false => "it lies outside the region its state names its write in",
             };
             return Err(format!(
@@ -1401,17 +1403,48 @@ fn stood_under(ahead: &[Stated], held: &Stated) -> Vec<Beneath> {
 /// its hold was armed by ([`refuted`]): the held write lies elsewhere than the state of the record's
 /// tenure, `of`, names its write under them, or a write of `ahead`, the writes the record states ahead
 /// of it, is one that the state names ahead of that write. It is the selection rule of the wrapper's
-/// hold, applied
-/// in the record's order to the writes a driver took for sure: those with a completion's line, whole or
-/// failed, a failure that the status `unsent` states among them. A write the driver refused is none of
-/// them, and neither is a write with no terminal. For a kept hold, whose write has no line,
+/// hold, applied in the record's order. For a kept hold, whose write has no line,
 /// `ahead` is every write of the record; for a landed one, the writes ahead of the held write's line.
+///
+/// Ahead of a landed hold the rule is given the writes a driver took for sure: those with a completion's
+/// line, whole or failed, a failure that the status `unsent` states among them. A write the driver
+/// refused is none of them, and neither is a write with no terminal.
+///
+/// Ahead of a kept hold every write is asked, whatever its end. The wrapper asks its hold at each submit,
+/// ahead of the write's own line, and appends a kept hold's line behind the return of every earlier
+/// submit. Of that return the record states a refusal alone, so a write with no refusal's line there is
+/// one a driver took, with a completion's line or without. The rule is given those writes in their
+/// order, and asks and then counts each as the wrapper's hold did. A refused write was asked and counted
+/// for nothing, so it is given to the rule apart: behind the last write a driver took ahead of it that
+/// starts in the payload, and in no later question. That one write is all a kept hold's question reads
+/// of the writes ahead once none of them is named ([`refuted`]).
 fn preempted(of: &Header, regions: (u64, u64), hold: &Parked, ahead: &[Stated]) -> bool {
-    let completed = |write: &&Stated| matches!(write.fate, Fate::Completed(_));
     // `lined` admitted each write's length as a device range's, which fits.
     let range = |write: &Stated| (write.start, write.len as u32);
-    let ahead: Vec<_> = ahead.iter().filter(completed).map(range).collect();
-    refuted(of, regions, &ahead, (hold.start, hold.len))
+    let held = (hold.start, hold.len);
+    let took = |write: &&Stated| match write.fate {
+        Fate::Completed(_) => true,
+        Fate::Flying => hold.kept,
+        Fate::Refused => false,
+    };
+    let taken: Vec<_> = ahead.iter().filter(took).map(range).collect();
+    let named = refuted(of, regions, &taken, held);
+    if named || !hold.kept {
+        return named;
+    }
+    let (_, payload) = regions;
+    // The last payload write a driver took ahead of the write in hand.
+    let mut filled = None;
+    ahead.iter().any(|write| {
+        if matches!(write.fate, Fate::Refused) {
+            let asked: Vec<_> = filled.into_iter().chain([range(write)]).collect();
+            return refuted(of, regions, &asked, held);
+        }
+        if write.start >= payload {
+            filled = Some(range(write));
+        }
+        false
+    })
 }
 
 /// `ended` is the byte behind the last one that a write's line, a read's line, a hold's line or the line of

@@ -1631,10 +1631,17 @@ struct Behind {
 /// of the tenure `of`, armed by the regions `delta` and `payload` that the record states
 /// ([`Writes::regioned`]), did not take the write of `held`, its start and its length, as the first its
 /// state names. `ahead` holds,
-/// in the record's order, which is the order of the submits, the range of each write stated ahead of
-/// the held one with a completion's line. Only such a write is one a driver took for sure: a refused
-/// write reached no device and counts for nothing ([`Hold::passed`]), and a write's line alone does not
-/// show that a driver took it.
+/// in the record's order, which is the order of the submits, the ranges of writes stated ahead of
+/// the held one. The rule asks each of them and then counts it as a write a driver took, so every
+/// range but the last must be such a write. Ahead of a landed hold the replay hands in the writes with
+/// a completion's line: a write's line alone does not show that a driver took it. Ahead of a kept hold
+/// it hands in the writes with no refusal's line: the wrapper states a kept hold's line behind the
+/// return of each earlier submit, and of that return the record states a refusal alone. A refused
+/// write reached no device and counts for nothing ([`Hold::passed`]), and the wrapper's hold was asked
+/// of it all the same. The replay asks the rule of one as the last range of a list of its own, where
+/// its count reaches no question, behind the last payload write a driver took ahead of it: of the
+/// writes it counted and did not take, a kept hold's question reads the start of that one alone
+/// ([`Hold::takes`]).
 ///
 /// The rule is the wrapper's own. A hold armed by the record's regions is given each of those writes in
 /// its order, as the wrapper's hold is given each write a driver took: where it would have taken one
@@ -1643,15 +1650,17 @@ struct Behind {
 /// ([`Hold::passed`]). So an activation record's write and a first root slot's are the first of their
 /// shape; a segment's is the tenure's first payload write; a header's is the first payload write that
 /// starts below the payload write before it; and a suffix block's is the first write of one unit in
-/// the delta region behind a payload write. A write's line with no terminal counts for nothing here,
-/// so the writes given are a part, in their order, of the writes a driver took, and each of those
-/// rules, which a write ahead of the held one in that part meets, was met by it among them all.
+/// the delta region behind a payload write. Ahead of a landed hold a write's line with no terminal is
+/// not given, so the writes given are a part, in their order, of the writes a driver took, and each of
+/// those rules, which a write ahead of the held one in that part meets, was met by it among them all.
+/// Ahead of a kept hold the writes with no refusal's line are every write a driver took.
 ///
 /// The held write is itself held to the regions first: a write that lies elsewhere than its state names
 /// its write under them ([`placed`]) is none a hold armed by those regions takes, whatever stands
 /// ahead of it, and its hold is refuted. What the writes ahead must have been for the held write to be
-/// the state's, a payload write ahead of a suffix block or of a header, is not asked of them: a write
-/// a driver took may stand in the record with no terminal.
+/// the state's, a payload write ahead of a suffix block or of a header, is not asked of them: ahead of
+/// a landed hold a write a driver took may stand in the record with no terminal, and the rule asks it
+/// of no kept hold either.
 ///
 /// The other root slot's write is the one rule that names its write by the first write a driver took
 /// of a root slot's shape, which a line with no terminal may state. It is held by what the completed
