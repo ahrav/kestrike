@@ -11,8 +11,9 @@
 //!   configuration names and sends it one read of the volume's record (`lab_layout`), which writes nothing,
 //!   takes no lock and makes no client and no watermark. That read is the store's read of one key
 //!   (`Store::read`), which the table answers by a consistent read (`ConsistentRead` of its `GetItem`), so
-//!   a read that answers with no record tells of a table that holds none, and of no record that arrives
-//!   late. The two ends are told apart by what the read returned: a store that does not open, or a read
+//!   a read that answers with no record says that the table held none at one point inside the call: it
+//!   misses no record whose create was acknowledged ahead of the call, and a seed that overlaps the call or
+//!   follows it is not seen. The two ends are told apart by what the read returned: a store that does not open, or a read
 //!   that does not answer, ends the run with one line and the status of a start that ended short, and a
 //!   read that answers with no record of the volume with one line and the status of a refusal. So is the
 //!   endpoint's caps, which the plan gives over the storage it initialized (`Plan::owner`): the engine's

@@ -26,7 +26,8 @@ function at the recorded address to the mark that a record of mappings format
 5 states, and it is refused over a record of format 4, which states none. On
 one host of the kind `ebs` an owner of a lab build answered a client's
 requests this way, over first shard and volume records that a program outside
-this tree had made, since no program of this tree makes them. The takeover and
+this tree had made, since no program of this tree made them then; a lab build's
+`reset --config FILE fresh` now makes them. The takeover and
 the volume replacement that this page describes run in the crate's test builds
 alone, and the reconciler service observes and plans with no store write and
 no mutating provider call ([the reconciler guide](agents/reconciler.md)).
@@ -852,7 +853,9 @@ blocks that every volume held before a kind had a region of its own. On
 every kind it plans a record of 65,536 blocks as well, so a start on `ebs`
 opens a volume of the long region, which this build lays out on `nvme` and
 `hdd` alone. Where
-no record stands it plans a new volume. A record of another layout ends the
+no record stands the owner program's start ends refused ahead of its plan, and
+the seed of a lab build plans the new volume and records its layout. A record
+of another layout ends the
 start refused ahead of every write, with both layouts and the record's delta
 blocks in its words.
 

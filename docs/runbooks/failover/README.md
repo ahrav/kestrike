@@ -1776,16 +1776,19 @@ gate (`Reconciler::create_first`, `provision_first`, `create_shard`,
 and `retire_spare`), and the service calls none of them. So every step here that drives a reconciler
 write reads `TBD - BLOCKS EXECUTION` until a change adds its command. For a
 gated step that is the change that opens the production gate. A lab build of
-the owner's program has a word for two of these writes, runs only on the lab
+the owner's program has three words that run such writes, runs only on the lab
 host that built it ([RB-activation](RB-activation.md)), and a default build
-refuses both words with status 2:
+refuses each of the three with status 2:
+`kestrike-owner reset --config FILE fresh` runs `Reconciler::create_first`
+behind its reset, for the volume that FILE's state directory maps and with
+FILE's own host as the shard's owner,
 `kestrike-owner retire --config FILE --shard ID --volume ID` runs
 `Reconciler::retire`, and
 `kestrike-owner abandon --config FILE --shard ID --volume ID --others N` runs
 that retirement for the volume the shard's receipt records, where ID names
 it, and then `Reconciler::abandon`. Each works on the table that FILE names, under the
 watermark log of FILE's state directory and as the user that owns that
-directory. Neither is a production command, so the marks stand. Seven of the nine
+directory. None is a production command, so the marks stand. Seven of the nine
 writes that take no gate take a volume and a shard from their caller as
 separate inputs. `create_first`, the act that creates a shard's first records,
 takes both in the shard record it is given: it creates the volume's record
