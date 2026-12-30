@@ -378,21 +378,31 @@ fn another_tree_a_failed_step_another_patch_a_taken_name_and_a_name_with_a_blank
 }
 
 #[test]
-fn a_word_that_opens_with_a_hyphen_exits_2_with_the_usage_makes_no_directory_and_starts_nothing() {
+fn a_help_word_prints_the_help_another_hyphen_word_exits_2_and_both_start_nothing() {
     let case = Case::new();
+    let help = "usage: clock-daemon-build DIR\n\
+                Makes the directory DIR, fetches the clock daemon's source into it, builds the daemon there and\n\
+                checks the executable against the audited digest. DIR is a free name whose whole path holds no\n\
+                white space. crates/kestrike/clock-daemon/README.md states the recipe.\n";
     for word in ["-h", "--help", "-o"] {
-        let refused = case.tool(&top(), word, "refused.log", &[]);
-        assert_eq!(
-            (refused.code, refused.stdout.as_str(), refused.stderr),
+        let answered = case.tool(&top(), word, "answered.log", &[]);
+        let expected = if word == "-o" {
             (
                 Some(2),
                 "",
                 format!(
-                    "clock-daemon-build: usage: clock-daemon-build DIR\nclock-daemon-build: \"{word}\" is no DIR: the tool takes no option, and for a word that opens with a hyphen it makes nothing and starts nothing; a directory of that name is written \"./{word}\"\n"
-                )
+                    "clock-daemon-build: usage: clock-daemon-build DIR\nclock-daemon-build: \"{word}\" is no DIR: the tool takes no option but -h and --help, and for a word that opens with a hyphen it makes nothing and starts nothing; a directory of that name is written \"./{word}\"\n"
+                ),
             )
+        } else {
+            (Some(0), help, String::new())
+        };
+        assert_eq!(
+            (answered.code, answered.stdout.as_str(), answered.stderr),
+            expected,
+            "{word}"
         );
-        assert_eq!(refused.log, "", "no git and no cargo starts for {word}");
+        assert_eq!(answered.log, "", "no git and no cargo starts for {word}");
         assert_eq!(
             fs::symlink_metadata(case.root.join(word))
                 .map(|entry| entry.file_type())

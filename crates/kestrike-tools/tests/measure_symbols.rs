@@ -44,12 +44,16 @@ fn a_usage_or_a_read_that_yields_no_symbol_table_exits_2_with_one_line() {
             .to_owned();
     assert_eq!(ran(&[]), (Some(2), String::new(), usage.clone()));
     assert_eq!(ran(&["a", "b"]), (Some(2), String::new(), usage.clone()));
-    // A help word is no BINARY. The tool that opens a file of the word's name ends with
+    // A help word is no BINARY: it is answered with the usage on standard output. The tool that
+    // opens a file of the word's name ends 2 with
     // `measure-symbols: -h: No such file or directory (os error 2)` where none stands.
+    let help = "usage: measure-symbols BINARY; on the measurement road this tool stands behind \
+                measure-composed and ahead of kestrike-measure: docs/agents/tools.md, section \
+                The measurement road.\n";
     for word in ["-h", "--help"] {
         assert_eq!(
             ran(&[word]),
-            (Some(2), String::new(), usage.clone()),
+            (Some(0), help.to_owned(), String::new()),
             "{word}"
         );
     }

@@ -83,14 +83,18 @@ fn a_usage_fault_a_refused_workload_file_and_a_linked_input_exit_2_with_one_refu
         ran(&top, &[&workload]),
         (Some(2), String::new(), linked.to_owned())
     );
-    // A help word as the one word is a usage fault too. The tool that reads a workload file of
-    // the word's name ends with `workload-inputs: -h: No such file or directory (os error 2)`.
-    for args in [
-        &[][..],
-        &[workload.as_str(), workload.as_str()],
-        &["-h"],
-        &["--help"],
-    ] {
+    // A help word as the one word is answered with the usage text on standard output. The tool
+    // that reads a workload file of the word's name ends 2 with
+    // `workload-inputs: -h: No such file or directory (os error 2)`.
+    for word in ["-h", "--help"] {
+        let (code, out, err) = ran(&top, &[word]);
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{word}");
+        assert!(
+            out.starts_with("usage: workload-inputs WORKLOAD\n") && out.ends_with("names.\n"),
+            "{word}: {out}"
+        );
+    }
+    for args in [&[][..], &[workload.as_str(), workload.as_str()]] {
         let (code, out, err) = ran(&top, args);
         assert_eq!((code, out.as_str()), (Some(2), ""), "{args:?}");
         assert!(

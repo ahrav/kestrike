@@ -4775,8 +4775,8 @@ standard error for a top that is no directory, a workload file or a row it refus
 whose read fails. The second form also exits 2 for a listed object that Git states as no blob and
 for a path that Git's own lookup in the commit does not give the listed object for. A usage fault
 exits 2 with the whole usage text on standard error, which states
-the form of a row, the two lines and the bounds. `-h` or `--help` as the one word is such a
-fault, and a workload file of that name is written `./-h`.
+the form of a row, the two lines and the bounds. `-h` or `--help` as the one word prints that
+text on standard output and exits 0, and a workload file of that name is written `./-h`.
 
 A seal takes its rows at the commit it is made from, so a seal is checked with `--commit` and that
 commit: a pass of the first form holds for the working tree and shows nothing of a commit. Between

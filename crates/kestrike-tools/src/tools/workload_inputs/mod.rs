@@ -3,8 +3,8 @@
 //! refuses a symbolic link at a component of the row's `path`.
 //! `workload-inputs --commit COMMIT WORKLOAD` reads the workload file and each row's file from
 //! the tree of the commit `COMMIT`.
-//! `-h` or `--help` as the one word is a usage fault: the tool reads no file of that name, and a
-//! workload file so named is written `./-h`.
+//! `-h` or `--help` as the one word prints the usage text on standard output: the tool reads no
+//! file of that name, and a workload file so named is written `./-h`.
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -38,7 +38,8 @@ component of the row's path, and prints one line for each row whose file holds a
 or is absent:
   PATH: the file holds SHA256, and the row states SHA256
   PATH: no file stands at the path
-Exit 0 with no line where every row's file holds its digest. Exit 1 with the lines. Exit 2 with
+Exit 0 with no line where every row's file holds its digest. Exit 1 with the lines. Exit 0 with
+this text on standard output for -h or --help as the one word. Exit 2 with
 this text on standard error and nothing on standard output for a usage fault. Exit 2 with one
 line on standard error and nothing on standard output for a top that is no directory; for a
 workload file of more than 1048576 bytes or one that is no JSON object with an inputs array of
@@ -282,7 +283,12 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         return said(&format!("SIGXFSZ cannot be caught: {error}"));
     }
     let found = match args {
-        [word] if word == "-h" || word == "--help" => return said(USAGE),
+        [word] if word == "-h" || word == "--help" => {
+            return match emit(io::stdout().as_fd(), &format!("{USAGE}\n")) {
+                Ok(()) => 0,
+                Err(error) => said(&format!("standard output: {error}")),
+            };
+        }
         [workload] => judged(top, Path::new(workload)),
         [flag, id, workload] if flag == "--commit" => match (id.to_str(), workload.to_str()) {
             (Some(id), Some(workload)) => at_commit(top, id, workload),

@@ -18,6 +18,13 @@ pub const NAME: &str = "clock-daemon-build";
 
 pub const USAGE: &str = "usage: clock-daemon-build DIR";
 
+/// What `-h` or `--help` as the one word prints on standard output.
+const HELP: &str = "usage: clock-daemon-build DIR
+Makes the directory DIR, fetches the clock daemon's source into it, builds the daemon there and
+checks the executable against the audited digest. DIR is a free name whose whole path holds no
+white space. crates/kestrike/clock-daemon/README.md states the recipe.
+";
+
 pub const SOURCE: &str = "https://github.com/aws/clock-bound";
 pub const COMMIT: &str = "75b754b234c7001021300a3ee10876e98cdfbc71";
 pub const TREE: &str = "7184b75d617b3eedf9a40d804fe2a73bbaf0b25d";
@@ -124,14 +131,19 @@ pub fn build(top: &Path, args: &[OsString], environ: &Environ) -> Result<String,
     let [dir] = args else {
         return Err(Stop::exit(2, &format!("{NAME}: {USAGE}")));
     };
-    // The tool takes no option, and a word that opens with a hyphen is one a caller wrote as an option, as
-    // `-h`: it is refused ahead of every read and every write, so a request for help makes no directory
-    // and starts no fetch. A directory of such a name is named behind `./`.
+    // `-h` or `--help` asks what the tool takes: the answer is the help text, ahead of every read and
+    // every write.
+    if dir == "-h" || dir == "--help" {
+        return Ok(HELP.to_owned());
+    }
+    // The tool takes no other option, and a word that opens with a hyphen is one a caller wrote as an
+    // option: it is refused ahead of every read and every write, so it makes no directory and starts no
+    // fetch. A directory of such a name is named behind `./`.
     if dir.as_encoded_bytes().starts_with(b"-") {
         return Err(Stop::exit(
             2,
             &format!(
-                "{NAME}: {USAGE}\n{NAME}: {dir:?} is no DIR: the tool takes no option, and for a word that opens with a hyphen it makes nothing and starts nothing; a directory of that name is written {:?}",
+                "{NAME}: {USAGE}\n{NAME}: {dir:?} is no DIR: the tool takes no option but -h and --help, and for a word that opens with a hyphen it makes nothing and starts nothing; a directory of that name is written {:?}",
                 Path::new(".").join(dir)
             ),
         ));

@@ -1,5 +1,5 @@
 //! Prints the executable path of one bin target from Cargo's JSON messages on standard input.
-//! `-h` or `--help` as the one word is a usage fault that reads no input.
+//! `-h` or `--help` as the one word prints the help text and reads no input.
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, Read};
@@ -13,6 +13,13 @@ use crate::tools::json_field::document::{Stop, finish};
 pub const NAME: &str = "bin-executable";
 
 pub const USAGE: &str = "usage: bin-executable NAME";
+
+/// What `-h` or `--help` as the one word prints on standard output.
+const HELP: &str = "usage: bin-executable NAME
+Reads the JSON messages of a Cargo build on standard input and prints the executable path of
+the bin target NAME. Exit 1 unless exactly one message gives that target an absolute path that
+needs no escape.
+";
 
 const LINE_BYTES: u64 = 1 << 20;
 
@@ -94,7 +101,7 @@ fn executable(text: &str, number: u64, name: &Text) -> Result<Option<Text>, Stop
 }
 
 /// Returns the one executable path in `input` of the bin target that `args` names, with a line feed.
-/// A help word, `-h` or `--help`, names no bin target: it is a usage fault, answered ahead of the
+/// A help word, `-h` or `--help`, names no bin target: `answer` returns [`HELP`] for it ahead of the
 /// first read of `input`, so a start that asks for help at a terminal does not wait there.
 ///
 /// # Errors
@@ -106,7 +113,7 @@ pub fn answer(args: &[OsString], mut input: impl BufRead) -> Result<String, Stop
         return Err(Stop::exit(2, &format!("{NAME}: {USAGE}")));
     };
     if name == "-h" || name == "--help" {
-        return Err(Stop::exit(2, &format!("{NAME}: {USAGE}")));
+        return Ok(HELP.to_owned());
     }
     let name = Text::from_os(name);
     let mut found: Option<Text> = None;

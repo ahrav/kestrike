@@ -245,15 +245,19 @@ impl std::io::BufRead for Unread {
     fn consume(&mut self, _: usize) {}
 }
 
-/// A help word is a usage fault ahead of the first read. The case rejects the tool that takes the
-/// word as a bin target's name: it reads the input to its end, which a terminal does not give, and
-/// then counts no path of that target.
+/// A help word is answered with the help text ahead of the first read. The case rejects the tool
+/// that takes the word as a bin target's name: it reads the input to its end, which a terminal
+/// does not give, and then counts no path of that target.
 #[test]
-fn a_help_word_exits_2_with_the_usage_and_reads_no_input() {
+fn a_help_word_returns_the_help_text_and_reads_no_input() {
+    let help = "usage: bin-executable NAME\n\
+                Reads the JSON messages of a Cargo build on standard input and prints the executable path of\n\
+                the bin target NAME. Exit 1 unless exactly one message gives that target an absolute path that\n\
+                needs no escape.\n";
     for word in ["-h", "--help"] {
         assert_eq!(
             answer(&[OsString::from(word)], Unread),
-            Err(Stop::exit(2, "bin-executable: usage: bin-executable NAME")),
+            Ok(help.to_owned()),
             "{word}"
         );
     }
