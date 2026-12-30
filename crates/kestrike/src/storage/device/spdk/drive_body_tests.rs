@@ -2495,8 +2495,33 @@ fn a_lent_driver_s_stop_gives_its_proof_once_the_device_answered_and_none_past_f
     assert_eq!(
         (calls.get(), STOP_BOUND_US),
         (5, 4 * DRAIN_BOUND_US),
-        "the stop reads its clock at its start and behind each of four polls, one drain bound apart"
+        "the stop reads its clock at its start and ahead of each of four polls, one drain bound apart"
     );
+    finish();
+}
+
+#[test]
+fn an_owner_that_stands_past_its_bound_between_two_looks_finds_its_answered_driver_proven() {
+    use crate::host::several::{STOP_BOUND_US, stopped};
+
+    let mut drive = local_drive("several-stood");
+    let mut ending = owner(&mut drive, 0);
+    opened(&mut ending, 1);
+    finish();
+    stall();
+    let (clock, looked) = (Cell::new(0_u64), count(Call::Poll));
+    let now_us = || {
+        if clock.get() == 0 && count(Call::Poll) > looked {
+            answering();
+            clock.set(STOP_BOUND_US);
+        }
+        clock.get()
+    };
+    let proof = stopped(&mut ending.disk, now_us, || {});
+    assert_eq!(clock.get(), STOP_BOUND_US, "premise: the owner stood");
+    let proof = proof.expect("the device answered while the owner stood");
+    ending.registration.device_stopped(proof).unwrap();
+    assert_eq!(ending.registration.devices(), 0);
     finish();
 }
 
