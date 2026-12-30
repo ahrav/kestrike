@@ -1729,6 +1729,17 @@ tree take for each owner of one `nvme` drive:
   ([The delta region of a local volume](#the-delta-region-of-a-local-volume)).
 - **Queue pairs.** The owners share the pairs that the drive's controller grants
   in equal parts, and a drive that grants fewer than one an owner is refused.
+- **Room for its writing places.** An owner of a local drive lays new records at
+  eight places of its range by turns where the range holds 48 GiB of payload or
+  more, and at one place where it holds less (`part_count` in
+  `crates/kestrike/src/storage/extent/parts.rs`). The plan admits both. Give each
+  owner that fills hard the larger range: with three owners of 40 GiB on one
+  full drive of an i9g.24xlarge, at nine tenths of the fills that the drive
+  takes, the drive stood still 33 times in 80 s, for up to 9.6 ms each time, and
+  every owner's fills waited; with two owners of 60 GiB it stood still once.
+  Each is one run. At half of the drive's fills, three owners of 40 GiB on a new
+  drive of an i9g.48xlarge met 2 such waits of 1 to 2 ms in 50 s. A lower rate
+  was not read.
 - **Reads of the store at a start.** A first start reads the volume record of
   every other layout of the drive, one behind the other: 34 for a range of two,
   28 for a range of eight and 35 for a whole drive whose name has 14 digits. A
