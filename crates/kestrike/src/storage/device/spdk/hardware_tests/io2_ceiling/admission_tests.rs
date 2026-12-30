@@ -720,6 +720,20 @@ fn a_sticky_directory_keeps_the_entry_on_its_own_mount_alone() {
     assert!(!taken(level(caller, 0o755, "9"), level(0, 0o1777, "9")));
 }
 
+/// The mount rule holds at each level above a path's last entry. With the last entry on a local mount, a path is refused where the directory that holds the entry stands on a served mount, and where the root alone does. With each level on a local mount the same path is taken. Root owns every level and nobody else can write one, so only the mount can refuse. The levels are the case's own, from the entry up.
+#[test]
+fn a_path_with_a_level_above_its_entry_on_a_served_mount_is_refused() {
+    let list = "7 1 8:1 / / rw - ext4 /dev/a rw\n8 7 0:9 / /a rw - tmpfs tmpfs rw\n9 7 0:10 / /b rw - fuse.made made rw\n";
+    for (mounts, taken) in [
+        (["7", "8", "7"], true),
+        (["7", "9", "7"], false),
+        (["7", "8", "9"], false),
+    ] {
+        let levels = mounts.map(|mount| (0, 0o755, mount.to_owned()));
+        assert_eq!(alone(&levels, 1000, list), taken, "{mounts:?}");
+    }
+}
+
 /// A refusal of a path states its variable, the path and the rule it breaks: fio's for a path that `/usr/bin/env` reads as an assignment, and the state's for a state directory that does not resolve, with what the read gave.
 #[test]
 fn a_refused_path_is_stated_with_its_variable_its_value_and_its_rule() {
