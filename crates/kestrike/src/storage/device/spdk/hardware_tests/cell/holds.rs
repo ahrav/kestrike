@@ -330,6 +330,10 @@ impl Owner for Worded {
         self.0.stated_volume()
     }
 
+    fn hold(&self, at: (&Path, &Base, u64)) -> Result<super::units::Hold<&'static str>, String> {
+        self.0.hold(at)
+    }
+
     fn release_under(
         &self,
         lock: super::binding::OwnerLock,

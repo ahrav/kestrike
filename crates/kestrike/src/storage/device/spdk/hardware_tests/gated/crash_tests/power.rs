@@ -1234,6 +1234,35 @@ fn a_successor_s_start_reads_the_hold_that_the_start_it_wraps_arms() {
     assert_eq!(read(hold::Armed::Nothing), Ok(Hold::Unarmed));
 }
 
+/// The owner object of a fixture start wraps the kind's own and reads the hold that the wrapped one arms: over
+/// a gated owner whose confirmed trip record stands it reads that hold as standing. A wrapper that kept the
+/// trait's own answer would read no hold, and its start would wait for an open record that a parked owner
+/// never writes.
+#[test]
+fn a_fixture_start_s_owner_reads_the_hold_that_the_owner_it_wraps_arms() {
+    use super::super::super::cell::holds::owning;
+    let state = State::ActivationWrite;
+    let cycle = Cycle::new();
+    launched(&cycle, 1);
+    let (dir, at) = (cycle.dir(), (cycle.dir(), cycle.base(), 1));
+    let trip = trip_of((dir, cycle.base()), (1, state));
+    state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+    let armed = hold::Armed::First(state);
+    let standing: Result<_, String> = Ok(Hold::Standing("activation-write"));
+    assert_eq!(
+        armed_owner(dir, armed).hold(at),
+        standing,
+        "premise: the wrapped owner"
+    );
+    let kind = |_: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
+        Ok(Box::new(armed_owner(dir, armed)))
+    };
+    let var = words(dir, &[]);
+    let binder = Binder::new(Host::system(), dir.to_owned());
+    let wrapped = owning(&var, &kind)(binder, None).unwrap();
+    assert_eq!(wrapped.hold(at), standing, "the wrapper of a fixture start");
+}
+
 /// Records that leave open what the last start armed refuse the fill with exit 2, ahead of its connection and with
 /// no line: a writes record with no header, one whose arming line names another state than its header, one with no
 /// whole arming line, and one whose start record is another than the one that stands. The records as the tenure left
