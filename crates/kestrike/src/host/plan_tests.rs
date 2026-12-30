@@ -6062,7 +6062,7 @@ fn a_unit_0_zeroed_at_rest_in_one_read_with_its_data_unit_opens_warm_and_the_han
     );
 }
 
-/// The stream targets one owner. `payload` counts `IO_UNIT`s of payload capacity, and `requests` counts GETs.
+/// The stream targets one owner. `payload` counts `IO_UNIT`s of payload capacity, and `requests` counts lookups.
 struct Mix {
     payload: u64,
     keys: u32,
@@ -6106,11 +6106,10 @@ fn last_suffix(volume: &Volume) -> Option<u64> {
     last.map(|suffix| suffix.session)
 }
 
-/// The GETs that [`churned`] keeps in flight. A read that misses is filled ahead of the next read.
-const READS_AT_ONCE: usize = 4;
+/// The PUTs that [`churned`] keeps in flight, two to a client.
+const PUTS_AT_ONCE: usize = 4;
 
-/// Each tenure reads drawn keys and attempts one PUT per miss. After two refusals, the tenure waits for
-/// `journal_at_rest` before cutting power; exhausting the GET budget triggers an immediate cut.
+/// Each tenure looks up drawn keys in the owner's storage. Lanes share at most one pending PUT per missing key.
 fn churned(mix: &Mix) -> Churned {
     crate::storage::warm_sim::ONE_THREAD.set(true);
     let sized = |volume_bytes| Config {
@@ -6134,10 +6133,8 @@ fn churned(mix: &Mix) -> Churned {
         let counted = turn >= mix.settle;
         let before = last_suffix(&volume);
         let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
-        let (mut upload, mut cut) = (None, None::<Volume>);
-        let mut reads: [(_, Option<u32>); READS_AT_ONCE] = std::array::from_fn(|_| (None, None));
-        let mut missed = std::collections::VecDeque::new();
-        let (mut putting, mut rest) = (None::<u32>, 0_u32);
+        let (mut cut, mut rest) = (None::<Volume>, 0_u32);
+        let mut lanes: [(Upload, Option<u32>); PUTS_AT_ONCE] = [(None, None); PUTS_AT_ONCE];
         let (mut first, mut late, mut filled) = (None::<u64>, Vec::new(), 0_u32);
         let script = &mut |round: &mut Round<'_, '_>| {
             rounds += 1;
@@ -6158,7 +6155,7 @@ fn churned(mix: &Mix) -> Churned {
                     counts.kept.push(domain.kept_run);
                 }
             }
-            if refused == 2 || left == 0 || filled == 1_027 {
+            if refused >= 2 || left == 0 || filled >= 1_027 {
                 if left == 0 || journal_at_rest(round) {
                     round.control.cut(7);
                     cut = Some(volume.copied());
@@ -6170,42 +6167,38 @@ fn churned(mix: &Mix) -> Churned {
                 rest -= 1;
                 return;
             }
-            let client = &mut round.clients[0];
-            for (fetch, reading) in &mut reads {
-                if reading.is_none() {
-                    if left == 0 || putting.is_some() || !missed.is_empty() {
-                        continue;
+            let mut reader = round.storage.register().expect("a live storage");
+            for lane in 0..PUTS_AT_ONCE {
+                while lanes[lane].1.is_none() && left > 0 {
+                    left -= 1;
+                    let index = drawn_key(&mut stream, mix.keys);
+                    let mut work = crate::storage::WorkBudget::new(1 << 12);
+                    let hit = match reader.lookup(&turning_key(index), 4, &mut work) {
+                        Ok(_) => true,
+                        Err(crate::storage::LookupError::Missing) => false,
+                        Err(other) => panic!("a lookup of tenure {turn} ended {other:?}"),
+                    };
+                    let sent = lanes.iter().any(|(_, putting)| *putting == Some(index));
+                    lanes[lane].1 = (!hit && !sent).then_some(index);
+                    if counted {
+                        counts.reads += 1;
+                        counts.hits += u64::from(hit);
                     }
-                    (*reading, left) = (Some(drawn_key(&mut stream, mix.keys)), left - 1);
                 }
-                let index = reading.expect("a key drawn");
-                let hit = match get(client, fetch, turning_key(index), round.now) {
-                    None => continue,
-                    Some((Fetched::Complete, _)) => true,
-                    Some((Fetched::Missing, _)) => false,
-                    Some((other, _)) => panic!("a GET of tenure {turn} ended {other:?}"),
+                let (upload, putting) = &mut lanes[lane];
+                let Some(index) = *putting else {
+                    continue;
                 };
-                *reading = None;
-                if !hit && !missed.contains(&index) {
-                    missed.push_back(index);
-                }
-                if counted {
-                    counts.reads += 1;
-                    counts.hits += u64::from(hit);
-                }
-            }
-            putting = putting.or_else(|| missed.pop_front());
-            if let Some(index) = putting {
                 let body = (mix.body)(index);
                 let key = (turning_key(index), 0);
-                let Some(outcome) = put(client, &mut upload, key, &object[..body], round.now).0
-                else {
-                    return;
+                let client = &mut round.clients[lane / 2];
+                let Some(outcome) = put(client, upload, key, &object[..body], round.now).0 else {
+                    continue;
                 };
                 match outcome {
                     UploadOutcome::Failed(Status::ObjectPressure) => {
                         (refused, rest) = (refused + 1, 600);
-                        return;
+                        continue;
                     }
                     UploadOutcome::Published => {
                         filled += 1;
@@ -6226,7 +6219,7 @@ fn churned(mix: &Mix) -> Churned {
                 if body == LARGEST {
                     late.push((rounds, outcome != UploadOutcome::Published));
                 }
-                (refused, putting) = (0, None);
+                (refused, *putting) = (0, None);
             }
         };
         let role = match turn {
@@ -6237,7 +6230,7 @@ fn churned(mix: &Mix) -> Churned {
             &plan,
             config.volume_bytes,
             (role, &volume),
-            (1, true),
+            (PUTS_AT_ONCE / 2, true),
             script,
         );
         volume = cut.expect("the tenure ended at its journal's bound or at the stream's end");
