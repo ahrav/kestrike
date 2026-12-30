@@ -937,7 +937,8 @@ fn an_hdd_volume_takes_its_edge_from_the_length_of_its_device_and_an_ebs_volume_
         let _hdd = OfKind::hold(|facts| facts.kind = DeviceKind::Hdd);
         pace(&mut length)
     };
-    let of = |length| opened(Pace::of(DeviceKind::Hdd, length));
+    let near = |length| AttachShape::near_full_rate(DeviceKind::Hdd, length);
+    let of = |length| opened(Pace::of(near, length));
     assert_eq!(hdd, of(length));
     assert_ne!(hdd, of(4 * length));
 }
