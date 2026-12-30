@@ -2335,6 +2335,38 @@ fn an_invalidated_under_the_session_behind_the_invalidate_s_own(
     read.expect("the scene ran")
 }
 
+/// The counters tell a frame that came too late from one that never came. Of three frames of the active session, one far ahead of every other, the same once more and one of the numbers the first left behind, each adds to `received` and the last alone to `stale`.
+#[test]
+fn a_frame_that_came_too_late_counts_as_received_and_as_stale() {
+    scene(0x57A1, |mut scene| {
+        scene.open(1);
+        for _ in 0..20 {
+            scene.round();
+        }
+        let client = scene.driver.client();
+        let owner_nonce = client
+            .observe()
+            .active
+            .expect("an active session")
+            .owner_nonce;
+        let session = (
+            owner_nonce,
+            client.boot_nonce(),
+            client.session_epoch().unwrap(),
+        );
+        let before = scene.driver.counters();
+        for sequence in [1 << 20, 1 << 20, 1 << 10] {
+            let frame = sealed_invalidated(session, sequence, (1, key(1), 0, 9));
+            scene.net.borrow_mut().inject(0, &frame);
+        }
+        scene.round();
+        let after = scene.driver.counters();
+        assert_eq!(after.received - before.received, 3);
+        assert_eq!(after.stale - before.stale, 1);
+        scene.drain();
+    });
+}
+
 /// An acknowledgment completes an invalidate only under the session that admitted it. The INVALIDATED names the pending invalidate's request field, key and interval, and the engine admits it under the session that replaced the invalidate's own, of the next epoch of the same owner boot: the invalidate ends `Failed`, by no endpoint, in the turn that takes the replacing READY, and the INVALIDATED is dropped and counted late. A match on request field, key and interval alone ends the invalidate `Acknowledged`.
 #[test]
 fn an_invalidated_admitted_under_a_successor_session_completes_no_invalidate_of_the_session_before()
