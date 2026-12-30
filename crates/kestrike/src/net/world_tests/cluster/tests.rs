@@ -307,14 +307,7 @@ fn each_stored_plant_applies_to_the_checkout_and_has_its_row() {
     /// first byte is the key number's base, so the operations of key number
     /// 0 leave for the next slot's owner. It restores no fixed defect: it
     /// narrows the router's condition, a key's operations go to its slot's
-    /// endpoints alone. Under it root 3 of the broad profile
-    /// fails the routing rule, "a key
-    /// was served from an owner its routing contract does not name": the
-    /// next owner served a read of key 0. Runs of each live cluster profile
-    /// meet the plant, under that rule or, where a stopped boundary is
-    /// judged ahead of such a read, under "an unexpected binding": the next
-    /// owner holds a binding of key 0 that the checker's record of the
-    /// uploads sent to that owner does not hold.
+    /// endpoints alone.
     const PLANTS: [(&str, fn()); 1] = [(
         "i7-router-next-slot.patch",
         a_broad_cluster_run_crosses_owners_and_heals_on_one_world,
@@ -372,16 +365,8 @@ fn a_pressure_run_reuses_storage_and_heals() {
     assert!(closed.terminal.counts(), "{:?}", closed.terminal);
 }
 
-/// The extent profile at two owners and three: every
-/// partition stands on the `ebs` attach shape, whose admission its stand's
-/// attach requires, and every upload is one whole extent's payload. Each
-/// run passes every check and audit, heals after both phases and reaches
-/// the profile's minima within the declared `upload_attempts`, so whole
-/// extents were published and read back exactly, across owners. Admission
-/// holds the profile's manifest to at least the shape's device depth and,
-/// as source bytes, the source slots driver 0 holds at a cell on the
-/// shape, one buffer of the shape; it holds every other cluster profile's
-/// to the fixture's depth.
+/// With two or three owners, every partition in the extent profile uses the
+/// `ebs` attach shape.
 #[test]
 fn an_extent_run_publishes_and_reads_whole_extents_on_the_ebs_shape_and_heals() {
     let extent = shape("cluster-extent").unwrap();
@@ -3638,23 +3623,17 @@ fn a_partial_device_read_serves_nothing_and_the_owners_heal() {
     }
 }
 
-/// Swarm roots 21 to 40 each pass
-/// every check and audit and heal every phase of the member they select,
-/// while across them the devices admit torn writes, refuse torn hits on
-/// qualified ranges and apply partial reads. A zero rate counts zero,
+/// Swarm roots 21 to 40, and later ones up to 100 until `shown` holds, each
+/// pass every check and audit and heal every phase of the member they select,
+/// while across them the devices admit torn writes and apply partial reads.
+/// A device fault kind with a zero rate has an applied count of zero,
 /// among them a zero rate beside an applied kind of the same operation
 /// for each of the four kinds, and a run over a member whose device rates
 /// are all zero counts no device fault, as does the sound run of
-/// `a_torn_device_write_publishes_nothing_and_the_owners_heal`. The three
-/// counts that close the case assert each premise of the set by name.
+/// `a_torn_device_write_publishes_nothing_and_the_owners_heal`.
 ///
-/// A device refuses a torn hit only where
-/// the draw meets a write of one qualified block, and which run's draw
-/// does moves with the code of the owner and of the simulated device.
-/// The refusal itself is held by
-/// construction in
-/// `a_refused_torn_write_fails_its_command_and_the_owners_heal`, whose
-/// every write is one qualified block.
+/// A device refuses a torn hit only where the draw meets a write of one
+/// qualified block.
 #[test]
 fn swarm_roots_apply_torn_writes_and_partial_reads_and_pass() {
     let mut applied = super::Applied::default();
