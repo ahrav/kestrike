@@ -521,7 +521,7 @@ The rule has a price. A build whose owners show the roll flag for good reaches m
 | 4 | 2 | 2 before, 4 now | 2 of 96 before and now |
 | 4 | 4 | 4 before, 5 now | 2 of 96 before and now |
 
-Those owners serve. Of 66 simulated waves of a sound build 14 did not reach `Done` before this rule, and all do now. In those 14 zones 3.24 hosts had an owner out of service on a mean tick, for 3.07 before, which is 0.17 of a host more. Over the 44 zones in which this rule changed anything it is 0.10, and over all 66 it is 0.07. These figures are no zone's: no owner and no host agent ran.
+Those owners serve. Of 66 simulated waves of a sound build 14 did not reach `Done` before this rule, and all do now. In those 14 zones 3.24 hosts had an owner out of service on a mean tick, for 3.07 before, which is 0.17 of a host more. Over the 44 zones in which this rule changed anything it is 0.10, and over all 66 it is 0.07. A rolling host takes its place beside an owner that its report leaves out, as beside one whose entry reads null: with four owners a host and a flag of 10 s the 66 waves then took 31,476 ticks forward for 29,601, 6 in 100 more, and 27,237 back for 27,287, and at a flag of 0.1 s 4 ticks more each way. These figures are no zone's: no owner and no host agent ran.
 
 At a `{wave_hosts}` of 1 that build reaches the fewest shards. The read behind `Done` finds it: in the same zones it caught each of the 19 waves that read `Done`, and none of 5,280 such reads behind the 66 sound waves.
 
