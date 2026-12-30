@@ -612,12 +612,14 @@ fn an_incarnation_over_a_lent_driver_opens_its_part_and_with_no_part_ends_ahead_
     use crate::host::recover::Role;
     let world = World::new();
     let lead = world.lead(&Fuse::default()).expect("the holder's start");
+    let fuse = Fuse::default();
     let begun = |part: Option<crate::host::recover::split::Part>| {
         let link = crate::host::link::Link::default();
         let (disk, control) = world.disk(Some(1));
         let clock = Stepping::over(&control, &world.registry, &Fuse::default());
         let arena = arena_with(16, 9);
-        let mut client = Client::open(world.store.clone(), MemLog::default()).unwrap();
+        let store = Fused(world.store.clone(), fuse.clone());
+        let mut client = Client::open(store, MemLog::default()).unwrap();
         let mut status = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
         let stop = std::sync::atomic::AtomicBool::new(false);
         let own = fresh_tests::own();
@@ -639,7 +641,7 @@ fn an_incarnation_over_a_lent_driver_opens_its_part_and_with_no_part_ends_ahead_
                 &inputs().of_shard(shards()[1]),
                 &|_| None,
                 crate::failover::records::Execution::new([0; 8]),
-                |_: &mut Client<Shared, MemLog>, _, _: &VolumeRecord, _: &ShardRecord| Ok(()),
+                |_: &mut Client<Fused, MemLog>, _, _: &VolumeRecord, _: &ShardRecord| Ok(()),
             ),
             Sources {
                 client: &mut client,
@@ -672,9 +674,9 @@ fn an_incarnation_over_a_lent_driver_opens_its_part_and_with_no_part_ends_ahead_
             Begun::Ended(ended) => Err((ended.exit, ended.parking)),
         }
     };
-    let (commits, sent) = (world.commits(), world.sent().len());
+    let sent = world.sent().len();
     assert_eq!(begun(None), Err((Exit::Rerun(Rerun::Unactivated), None)));
-    assert_eq!((world.commits(), world.sent().len()), (commits, sent));
+    assert_eq!((fuse.steps.get(), world.sent().len()), (0, sent));
     assert_eq!(begun(lead.parts.part(1)), Ok((1, Role::Restart)));
     assert_eq!(
         begun(lead.parts.part(1)),

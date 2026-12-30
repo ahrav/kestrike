@@ -45,11 +45,13 @@ use crate::host::cause::Cause;
 use crate::host::duties::tests::periods;
 use crate::host::duties::{Open, Periods, Records, STATUS_US};
 use crate::host::fallback::Fallback;
+use crate::host::fencer::{Connect, Connected};
 use crate::host::fencer_tests::{Driving, behind_the_look, commands, shared_table};
 use crate::host::inputs::Inputs;
 use crate::host::lane::{Job, Lane, Plane};
 use crate::host::link::tests::run;
 use crate::host::link::{Incarnation, Link, Run, Status};
+use crate::host::recover::split::Part as SplitPart;
 use crate::host::recover::{Recovery, Role, Sources, survey};
 use crate::host::recover_tests::{
     BitterClock, CLOCK_THEN_CONNECTOR, SourClock, Watch, WatchedCapture, WatchedClock, fresh_own,
@@ -342,6 +344,7 @@ type Draining = Box<dyn FnMut(&SimControl, u32)>;
 
 /// How a case drives one incarnation.
 struct Drive<'d> {
+    part: Option<SplitPart>,
     /// The exit the caller's hook returns from the first serving turn; with `None` that turn sets the stop flag.
     exit: Option<Exit>,
     /// Sets the stop flag in the turn that returns `exit`, so a park behind it begins with the flag set.
@@ -572,6 +575,7 @@ impl Drive<'_> {
             faults: Vec::new(),
             word: None,
             arena: None,
+            part: None,
         }
     }
 }
@@ -827,6 +831,33 @@ fn incarnation_over(
     drive: Drive<'_>,
     volume: &Storage<TestPlatform>,
 ) -> Ran {
+    incarnation_by::<false>(world, link, drive, volume)
+}
+
+struct Seats<const SEATED: bool, F> {
+    part: Option<SplitPart>,
+    connect: F,
+}
+
+impl<const SEATED: bool, D, F: FnOnce() -> Connected<D>> Connect<D> for Seats<SEATED, F> {
+    const TAKES_ADMITTED: bool = false;
+    const SEATED: bool = SEATED;
+
+    fn part(&mut self) -> Option<SplitPart> {
+        self.part.take()
+    }
+
+    fn connect(self, _: Option<crate::host::fencer::Kept>) -> Connected<D> {
+        (self.connect)()
+    }
+}
+
+fn incarnation_by<const SEATED: bool>(
+    world: &World,
+    link: &Link,
+    drive: Drive<'_>,
+    volume: &Storage<TestPlatform>,
+) -> Ran {
     let Drive {
         exit,
         halted,
@@ -889,6 +920,7 @@ fn incarnation_over(
         faults,
         word,
         arena: lent,
+        part,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -1014,6 +1046,7 @@ fn incarnation_over(
             (None, None) => Ok((disk, pair)),
         }
     };
+    let connect = Seats::<SEATED, _> { part, connect };
     let incarnation = Composition {
         announce: Announce {
             link,
@@ -2434,6 +2467,69 @@ fn each_kind_of_exit_ends_its_incarnation_once_and_only_a_parking_exit_waits_for
                 assert_eq!(row.events, ["told", "turn", "stop", "lane"], "{exit:?}");
             }
         }
+    }
+}
+
+fn leading(world: &World) -> SplitPart {
+    use crate::failover::identity::Split;
+    use crate::failover::records::Follow;
+    use crate::host::fencer_tests::fencer_of;
+    use crate::host::recover::split::{Ranges, lead};
+    rewrite(&world.store, |record| ShardRecord {
+        standby: None,
+        spare: None,
+        follow: Some(Follow {
+            leader: record.shard,
+            range: Split::new(2, 0).unwrap(),
+            under: 0,
+        }),
+        ..record
+    });
+    let ((disk, _control), arena) = (world.driver(), arena_with(16, 9));
+    let (steps, mut status) = (Ticking::default(), RecoveryStatus::NO_ATTEMPT);
+    let led = lead(
+        (&HostGate::qualified(), &Source::INITIAL),
+        Ranges {
+            count: 2,
+            followers: &[crate::net::ownership::Shard::new(shard().get() + 1).unwrap()],
+        },
+        &inputs(),
+        |_, _, _, _| Ok(()),
+        Sources {
+            client: &mut Client::open(world.store.clone(), MemLog::default()).unwrap(),
+            local: &mut world.local(),
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut Refusals::default(),
+        },
+        fencer_of(disk, world.pair(), &arena, &steps),
+        (&mut status, 0),
+    );
+    let led = led.unwrap_or_else(|ended| panic!("the holder ended {:?}", ended.exit));
+    led.parts.part(0).expect("range 0 has its part")
+}
+
+#[test]
+fn an_incarnation_over_a_lent_driver_ends_through_each_exit_with_no_park() {
+    let _split = crate::host::plan::SplitVolumes::admitted();
+    for exit in exits() {
+        let (world, link) = (World::warm(false), Link::default());
+        let drive = Drive {
+            exit: Some(exit.clone()),
+            entered: true,
+            part: Some(leading(&world)),
+            ..Drive::plain()
+        };
+        let mut ran = incarnation_by::<true>(&world, &link, drive, &storage(1));
+        ran.events
+            .dedup_by(|event, before| (*event, *before) == ("turn", "turn"));
+        let ending = ran.ending.expect("range 0 opens");
+        assert_eq!((&ending.exit, &ending.left), (&exit, &None));
+        assert_eq!(ran.events, ["told", "turn", "stop", "lane"], "{exit:?}");
+        let parked = link
+            .status
+            .take()
+            .filter(|status| status.phase == Phase::Parked);
+        assert_eq!(parked, None, "{exit:?}");
     }
 }
 
