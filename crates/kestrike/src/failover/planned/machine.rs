@@ -20,7 +20,11 @@
 //! - W4: the newest coverage reading, fed after mutations stopped, shows no write that can still be acknowledged;
 //! - W5: a transfer's record names the transfer's target as standby. [`Planned::refusal`] checks W5 for a transfer
 //!   alone;
-//! - W6: the deadline has not passed.
+//! - W6: the deadline has not passed;
+//! - W7: the device ended each payload write and checkpoint-unit write of the tenure with success, for an exit that
+//!   moves the volume off this host ([`Planned::moves`]);
+//! - W8: the range that follows the tenure's shard is out ([`Follower::Out`]). [`Planned::leading`] starts a machine that
+//!   waits for it, and every other machine has none.
 //!
 //! A suffix that moved past the certified end while the certify ran certifies again at its settled end; the
 //! withdrawal waits for the acknowledgment of that later certify.
@@ -227,6 +231,17 @@ pub enum Writes {
     Strayed,
 }
 
+/// One reading of what the range that follows the tenure's shard said about this exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Follower {
+    /// It withdrew, drained and certified, and stays out. The tenure of an unsplit volume has no follower and reads this.
+    Out,
+    /// It has yet to answer.
+    Draining,
+    /// It failed its drain, whether it serves on or its tenure ended.
+    Failed,
+}
+
 /// A reading or an effect's outcome the driver feeds to [`Planned::step`].
 ///
 /// In each turn the driver feeds a `Clock`, a `Coverage` and a `Suffix` reading taken after it adopted the turn's
@@ -251,8 +266,11 @@ pub enum Input {
     Coverage {
         acknowledgeable: bool,
     },
-    /// Only a transfer uses the reading, retaining it until the next `Clock`.
+    /// A transfer uses the reading, and so does the drain of a range whose leading shard moves
+    /// ([`Planned::beside_a_move`]). Either retains it until the next `Clock`.
     Writes(Writes),
+    /// What the range that follows the tenure's shard said, for a machine built through [`Planned::leading`].
+    Follower(Follower),
     /// The outcome of the transfer write.
     Transfer(Transferred),
     /// A reading of the owner's suspend-aware clock in microseconds. A reading below an earlier one leaves the
@@ -339,6 +357,8 @@ pub struct Planned {
     confirming: bool,
     standing: bool,
     limits: Option<Limits>,
+    follower: Follower,
+    moves: bool,
 }
 
 impl Planned {
@@ -402,6 +422,8 @@ impl Planned {
             confirming: false,
             standing: false,
             limits: None,
+            follower: Follower::Out,
+            moves: false,
         }
     }
 
@@ -410,6 +432,35 @@ impl Planned {
             standing: true,
             ..self
         }
+    }
+
+    /// This machine for a tenure whose shard the other range of its volume follows: it withdraws behind
+    /// [`Follower::Out`].
+    pub fn leading(self) -> Self {
+        Self {
+            follower: Follower::Draining,
+            ..self
+        }
+    }
+
+    /// The restart of a range that stands down for an exit of its leading shard, bounded as a roll is.
+    pub fn beside(session: &Session, received_us: u64, deadline: Deadline) -> Self {
+        let deadline_us = deadline.of(None);
+        Self::start(ExitKind::Restart, session, received_us, deadline_us)
+    }
+
+    /// This restart or roll beside a transfer of the leading shard. The volume leaves the host behind this range's
+    /// withdrawal, so the machine judges the tenure's writes as a transfer does.
+    pub fn beside_a_move(self) -> Self {
+        Self {
+            moves: true,
+            ..self
+        }
+    }
+
+    /// Whether the exit ends the volume's tenure on this host, as a transfer or as a restart beside one.
+    pub fn moves(&self) -> bool {
+        self.moves || matches!(self.kind, ExitKind::Transfer { .. })
     }
 
     fn takes_standing(&self) -> bool {
@@ -531,6 +582,7 @@ impl Planned {
                 Step::Wait
             }
             (_, Input::Writes(writes)) => self.wrote(writes),
+            (_, Input::Follower(follower)) => self.said(follower),
             (State::Sealed, Input::Certified(certified)) => {
                 #[cfg(test)]
                 if tests::planted(tests::Plant::WaitOnBlockers)
@@ -664,15 +716,32 @@ impl Planned {
         let covered = own.map_or(cut == end && record.ancestry.as_slice().is_empty(), |own| {
             own.certified == end
         });
-        if floor.is_some() && named && covered && !self.acknowledgeable && self.wrote_out() {
+        let ended = self.wrote_out() && self.follower_out();
+        if floor.is_some() && named && covered && !self.acknowledgeable && ended {
             self.withdraw()
         } else {
             self.resume(Resume::Cut)
         }
     }
 
+    fn said(&mut self, follower: Follower) -> Step {
+        self.follower = follower;
+        match follower {
+            Follower::Failed => self.resume(Resume::Cut),
+            Follower::Out | Follower::Draining => Step::Wait,
+        }
+    }
+
+    fn follower_out(&self) -> bool {
+        #[cfg(test)]
+        if tests::planted(tests::Plant::FollowerIgnored) {
+            return true;
+        }
+        self.follower == Follower::Out
+    }
+
     fn wrote(&mut self, writes: Writes) -> Step {
-        if !matches!(self.kind, ExitKind::Transfer { .. }) {
+        if !self.moves() {
             return Step::Wait;
         }
         self.writes = writes;
@@ -687,7 +756,7 @@ impl Planned {
         if tests::planted(tests::Plant::OpenWriteIgnored) {
             return true;
         }
-        !matches!(self.kind, ExitKind::Transfer { .. }) || self.writes == Writes::Ended
+        !self.moves() || self.writes == Writes::Ended
     }
 
     /// Whether the drain has no suffix to seal or certify: a restart or roll with no Publish of its own, by a tenure
@@ -715,7 +784,8 @@ impl Planned {
         let own = (record.ancestry.as_slice().iter()).any(|suffix| suffix.session == self.session);
         #[cfg(test)]
         let own = own != tests::planted(tests::Plant::OwnSuffixRequired);
-        if floor.is_some() && named && !own && !self.acknowledgeable {
+        let ended = self.wrote_out() && self.follower_out();
+        if floor.is_some() && named && !own && !self.acknowledgeable && ended {
             self.withdraw()
         } else {
             self.resume(Resume::Cut)

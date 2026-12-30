@@ -23,6 +23,7 @@ pub(crate) enum Plant {
     TransferStandbyIgnored,
     OpenWriteIgnored,
     DeadlineIgnored,
+    FollowerIgnored,
 }
 
 thread_local! {
@@ -230,8 +231,11 @@ const SHORT: usize = 25;
 const WRITTEN: usize = 26;
 const WRITING: usize = 27;
 const STRAYED: usize = 28;
+const OUT: usize = 29;
+const DRAINING: usize = 30;
+const FAILED: usize = 31;
 
-fn columns() -> [Input; 29] {
+fn columns() -> [Input; 32] {
     let unnamed = ShardRecord {
         standby: None,
         ..receipt(0)
@@ -274,6 +278,9 @@ fn columns() -> [Input; 29] {
         Input::Writes(Writes::Ended),
         Input::Writes(Writes::Open),
         Input::Writes(Writes::Strayed),
+        Input::Follower(Follower::Out),
+        Input::Follower(Follower::Draining),
+        Input::Follower(Follower::Failed),
     ]
 }
 
@@ -328,6 +335,9 @@ fn each_named_column_holds_its_input() {
         (WRITTEN, Input::Writes(Writes::Ended)),
         (WRITING, Input::Writes(Writes::Open)),
         (STRAYED, Input::Writes(Writes::Strayed)),
+        (OUT, Input::Follower(Follower::Out)),
+        (DRAINING, Input::Follower(Follower::Draining)),
+        (FAILED, Input::Follower(Follower::Failed)),
     ];
     for (column, input) in named {
         assert_eq!(c[column], input, "column {column}");
@@ -369,92 +379,92 @@ fn rows() -> Vec<(&'static str, Planned, &'static str)> {
         (
             "received",
             at(transfer(), &[]),
-            "fSOwwwwwwwwwwwwwwwwwDwwwwwwwC",
+            "fSOwwwwwwwwwwwwwwwwwDwwwwwwwCwwC",
         ),
         (
             "fills stopped",
             at(transfer(), &inputs(&[RECORD])),
-            "wSOwwwwwwwwwwwwwwwwcDwcwwwwwC",
+            "wSOwwwwwwwwwwwwwwwwcDwcwwwwwCwwC",
         ),
         (
             "capturing",
             at(transfer(), &inputs(&[RECORD, TICK])),
-            "wSOmCCOCwwwwwwwwwwwwDwwwwwwwC",
+            "wSOmCCOCwwwwwwwwwwwwDwwwwwwwCwwC",
         ),
         (
             "capturing a restart",
             at(ExitKind::Restart, &inputs(&[RECORD, TICK])),
-            "wwOmmCOCwwwwwwwwwwwwDwwwwwwww",
+            "wwOmmCOCwwwwwwwwwwwwDwwwwwwwwwwC",
         ),
         (
             "roll without a slot",
             at(roll, &inputs(&[RECORD])),
-            "wwOwwwwwwwwwwwwwwwwmDwmwwwwww",
+            "wwOwwwwwwwwwwwwwwwwmDwmwwwwwwwwC",
         ),
         (
             "sealed",
             at(transfer(), &certifying[..3]),
-            "wSOwwwwwwwwwwwwwwwwsDwswwwwwC",
+            "wSOwwwwwwwwwwwwwwwwsDwswwwwwCwwC",
         ),
         (
             "sealed and closed",
             at(transfer(), &certifying[..5]),
-            "wSOwwwwwwwwkwKwwwwwwDwwwwwwwC",
+            "wSOwwwwwwwwkwKwwwwwwDwwwwwwwCwwC",
         ),
         (
             "certifying",
             at(transfer(), &certifying),
-            "wSOwwwwwTCOwwwwwwwwwDwwwwwwwC",
+            "wSOwwwwwTCOwwwwwwwwwDwwwwwwwCwwC",
         ),
         (
             "certifying a restart",
             at(ExitKind::Restart, &certifying),
-            "wwOwwwwwRCOwwwwwwwwwDwwwwwwww",
+            "wwOwwwwwRCOwwwwwwwwwDwwwwwwwwwwC",
         ),
         (
             "withdrawn",
             at(transfer(), &withdrawn),
-            "wwwwwwwwwwwwwwwwxwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwxwwwwwwwwwwwwwww",
         ),
         (
             "refused",
             at(transfer(), &refused),
-            "rrxwwwwwwwwwwwwwwwwwwwwwwwwww",
+            "rrxwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
         ),
         (
             "restart withdrawn",
             at(ExitKind::Restart, &restart_withdrawn),
-            "wwwwwwwwwwwwwwwwwwwppwpwwwwww",
+            "wwwwwwwwwwwwwwwwwwwppwpwwwwwwwww",
         ),
         (
             "transferred",
             at(transfer(), &transferred),
-            "wwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
         ),
         (
             "exited",
             at(transfer(), &exited),
-            "wwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
         ),
         (
             "resumed",
             at(transfer(), &inputs(&[UNNAMED])),
-            "wwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
         ),
         (
             "restarting",
             at(ExitKind::Restart, &restarting),
-            "wwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
         ),
         (
             "received with a short target",
             at(transfer(), &inputs(&[SHORT])),
-            "GSOwwwwwwwwwwwwwwwwwDwwwwwwwC",
+            "GSOwwwwwwwwwwwwwwwwwDwwwwwwwCwwC",
         ),
         (
             "certifying with a short target",
             at(transfer(), &[&certifying[..], &inputs(&[SHORT])].concat()),
-            "GSOwwwwwGCOwwwwwwwwwDwwwwwwwC",
+            "GSOwwwwwGCOwwwwwwwwwDwwwwwwwCwwC",
         ),
     ]
 }
@@ -631,6 +641,7 @@ fn latched(before: &Planned, input: Input) -> Planned {
     match input {
         Input::Clock(now) => after.now_us = before.now_us.max(now),
         Input::Writes(writes) if draining && transfers => after.writes = writes,
+        Input::Follower(follower) if draining => after.follower = follower,
         Input::Suffix(position) if draining => {
             if !before.suffix.is_some_and(|seen| stale(position, seen)) {
                 after.suffix = Some(position);
@@ -654,6 +665,7 @@ fn latched(before: &Planned, input: Input) -> Planned {
         | Input::Suffix(_)
         | Input::Coverage { .. }
         | Input::Writes(_)
+        | Input::Follower(_)
         | Input::Transfer(_)
         | Input::Limits(_)
         | Input::Unopened => {}
@@ -787,6 +799,7 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
     let mut requested = None;
     let mut acknowledgeable = true;
     let (mut writes, mut strayed) = (Writes::Open, false);
+    let mut follower = Follower::Out;
     let mut now = 0;
     let mut resumed = false;
     for (at, (input, step)) in trace.iter().enumerate() {
@@ -817,6 +830,10 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
             Input::Writes(reading) => {
                 writes = reading;
                 strayed |= reading == Writes::Strayed;
+                None
+            }
+            Input::Follower(reading) => {
+                follower = reading;
                 None
             }
             Input::Certified(_) => requested.take(),
@@ -888,6 +905,7 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
                     && floor.is_some()
                     && !acknowledgeable
                     && written
+                    && follower == Follower::Out
                     && now < DEADLINE
                     && closes(kind, &trace[at + 1..]);
             }
@@ -1565,6 +1583,7 @@ fn classify(input: &Input) {
         | Input::Suffix(_)
         | Input::Coverage { acknowledgeable: _ }
         | Input::Writes(_)
+        | Input::Follower(_)
         | Input::Transfer(_)
         | Input::Clock(_)
         | Input::Limits(_)
@@ -3038,16 +3057,27 @@ fn ends_by_the_deadline(trace: &[(Input, Step)]) -> bool {
 }
 
 fn orders(kind: ExitKind) -> Orders {
-    let c = columns();
-    let certify = acknowledged(cut_record(kind, END));
-    let [tick, record, clear, open, ended] =
-        [TICK, RECORD, CLEAR, OPEN, WRITTEN].map(|column| c[column]);
-    let [writing, strayed, settled] = [WRITING, STRAYED, SETTLED].map(|column| c[column]);
-    let late = c[LATE];
     let drawn = [
-        tick, late, record, clear, open, ended, writing, strayed, settled, certify,
+        TICK, LATE, RECORD, CLEAR, OPEN, WRITTEN, WRITING, STRAYED, SETTLED,
     ];
-    let mut sealed = machine(kind);
+    orders_from(machine(kind), &drawn, |trace| {
+        withdrawal_follows_the_cut(kind, trace)
+    })
+}
+
+/// Each order of [`ORDERED`] inputs, drawn from the columns `drawn` and the certify's acknowledgment, behind the
+/// first certify of `sealed`, with `holds` as the rule that each trace is judged by.
+fn orders_from(
+    mut sealed: Planned,
+    drawn: &[usize],
+    holds: impl Fn(&[(Input, Step)]) -> bool,
+) -> Orders {
+    let (c, kind) = (columns(), sealed.kind());
+    let certify = acknowledged(cut_record(kind, END));
+    let [writing, settled, late] = [WRITING, SETTLED, LATE].map(|column| c[column]);
+    let drawn: Vec<Input> = (drawn.iter().map(|&column| c[column]))
+        .chain([certify])
+        .collect();
     let mut prefix = Trace::new();
     for input in [&to_sealed(kind)[..], &[settled]].concat() {
         prefix.push((input, sealed.step(input)));
@@ -3068,7 +3098,7 @@ fn orders(kind: ExitKind) -> Orders {
             trace[at - 1].0 == writing && trace[at] == (late, Step::Resume(Resume::Deadline))
         });
         seen.held_to_the_deadline += u32::from(held);
-        if !withdrawal_follows_the_cut(kind, &trace) {
+        if !holds(&trace) {
             seen.broken.push(trace);
         } else if !ends_by_the_deadline(&trace) {
             seen.unended.push(trace);
@@ -3147,3 +3177,6 @@ fn a_restart_and_a_roll_step_alike_with_and_without_a_writes_reading() {
         }
     }
 }
+
+#[path = "machine_follower_tests.rs"]
+mod follower_tests;
