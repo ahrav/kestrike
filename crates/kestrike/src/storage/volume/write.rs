@@ -1915,6 +1915,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.company = company;
     }
 
+    /// Whether no write of an upload has an end to tell and no run waits for company.
+    #[cfg(test)]
+    pub(crate) fn rests_of_uploads(&self) -> bool {
+        self.ended.len == 0 && !self.ended.over && self.company == Company::Absent
+    }
+
     /// On a volume that no owner turn drives, `turn_write_room` returns `u32::MAX`.
     pub(crate) fn turn_write_room(&self) -> u32 {
         self.turn_writes

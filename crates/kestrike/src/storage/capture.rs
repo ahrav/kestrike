@@ -1262,6 +1262,12 @@ impl<P: Platform> Storage<P> {
         self.returns.fills.store(wait, Ordering::Relaxed);
     }
 
+    /// The last value [`fills_wait`](Self::fills_wait) stored.
+    #[cfg(test)]
+    pub(crate) fn told_fills_wait(&self) -> bool {
+        self.returns.fills.load(Ordering::Relaxed)
+    }
+
     /// Whether room came back to the pool since the last call that returned true; that call clears the word.
     pub(crate) fn take_room(&self) -> bool {
         self.live_pool().is_some_and(|pool| {

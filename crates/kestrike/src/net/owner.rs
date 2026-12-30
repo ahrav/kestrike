@@ -2914,7 +2914,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             );
         }
         self.serve.tick(&mut self.requests, now_us);
-        self.put.tick(&mut self.requests, &mut self.serve, now_us);
+        if self.put.owes_progress() {
+            self.put.tick(&mut self.requests, &mut self.serve, now_us);
+        }
         self.cancel_ended();
         self.wake(now_us);
         // Chunks whose last device reference returned drop before drain and grants read the retained counts; a holder's chunk becomes droppable only after such a return, which the pool's count records.
@@ -2977,19 +2979,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if self.held.unremoved() != 0 {
             self.remove_waiting();
         }
-        self.put.progress(
-            &mut self.requests,
-            &mut self.serve,
-            &mut self.volume,
-            self.receive,
-            self.coverage.as_ref(),
-            now_us,
-        );
-        if self.put.granted_ahead() {
-            self.take_granted_ahead(now_us);
-        }
-        // With no upload live no run waits for company: an upload that ended stays live until its last write has.
-        if self.put.live() != 0 {
+        if self.put.owes_progress() {
+            self.put.progress(
+                &mut self.requests,
+                &mut self.serve,
+                &mut self.volume,
+                self.receive,
+                self.coverage.as_ref(),
+                now_us,
+            );
+            if self.put.granted_ahead() {
+                self.take_granted_ahead(now_us);
+            }
             let company = self.put.take_company(self.volume.uploads_writing());
             self.volume.expect_company(company);
         }
@@ -3045,6 +3046,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.armed = false;
         #[cfg(test)]
         debug_assert_eq!(self.put.check_waits(&self.requests, &self.volume), Ok(()));
+        #[cfg(test)]
+        debug_assert_eq!(self.put.check_rest(&self.volume), Ok(()));
     }
 
     #[cold]
