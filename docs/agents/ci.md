@@ -2365,16 +2365,17 @@ when the step's test selection or the nightly pin changes.
   each (an m7i.8xlarge) both met the former 360-minute deadline with no
   failed case and 34 and 11 cases left, which are about 3 minutes and
   1 minute of work there by the seconds of the first host.
-  The registry of 3,717 cases comes to 39,729 case-seconds in shard 0, with
-  1,855 cases, and to 35,853 in shard 1, with 1,862, at eight workers on
-  32-vCPU Graviton4 hosts beside other runs. 2,728 of the cases ran there, and
-  two cases and the longer `siblings-safety` in a run of their own. The other
-  987 are reckoned, at 12,858 seconds in all, by the medians of 6.8 seconds a
-  case and 32.6 seconds a million distinct states. The 3,053 cases of
-  `b047608e677d` came to 27,239 and 24,877 by the seconds of an earlier registry
-  of 3,463 cases, so a minute there stands for 0.83 on the 16-core host, and the
-  shards come to about 553 and 498 minutes on it. The longer one ends at 92
-  percent of the deadline. No shard of this registry has run on that host.
+  The registry of 3,870 cases at `a856559db33e` ran whole on 30 December 2026,
+  both shards beside each other on one host of 64 cores with one thread each
+  (AMD EPYC 9R45), on two such hosts. Shard 0, with 1,934 cases, took 447 and
+  440 minutes, 26,700 case-seconds on the first host. Shard 1, with 1,936,
+  took 412 and 410 minutes, 24,452 case-seconds. The longer one ends at 75
+  percent of the deadline. The 16-core host took 360 minutes for 270 of the
+  64-core host at `b047608e677d`, and by that ratio the longer shard comes to
+  about 595 minutes there, 99 percent of the deadline. That figure is reckoned:
+  it takes the minutes of a host that two shards share for those of a host of
+  its own, and no shard of this registry has run on 16 cores. A registry with
+  more cases passes the deadline on that host by the same reckoning.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
   128-core AMD EPYC 9R14 workstation. Cases added since are outside that
@@ -2764,9 +2765,18 @@ x86-64, so they show the inputs and are no run of the lane.
    cd /root
    /usr/lib/kestrike/kestrike-tests --ignored --exact "$KESTRIKE_GUEST_TEST_ID" --test-threads=1 --nocapture
    echo "guest-binder: exit $?"
+   stty -echo <&1; sleep 1
    echo 1 > /proc/sys/kernel/sysrq; echo o > /proc/sysrq-trigger; sleep 30
    END
    ```
+
+   The line ahead of the power-off holds the exit line whole on the console:
+   `stty` sets the console's mode once its output has gone out, and the second
+   covers a console that refuses the call. Without that line the kernel's
+   power-off message fell into the exit line in two of three runs on one
+   x86-64 host, and the lane ended red on a guest case that passed. With it
+   the lane ended at 0 in three of three runs there, at `a856559db33e`. The
+   runs of 28 December above were of an init without it.
 
 3. Make the kernel image and the initrd. The initrd holds the packages, the
    modules, the kernel's configuration under `/boot` and the write-combining
