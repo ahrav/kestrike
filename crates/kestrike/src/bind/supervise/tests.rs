@@ -5166,15 +5166,19 @@ fn decided(
 
 /// Why a supervision of refusals at every start decided nothing of a run of reports that each carry a
 /// refusal's entry, and `None` for one that decided. The record gives each child's status line the time
-/// the shell reads right behind giving that status to the cell. The agent receives a status in a turn
-/// behind that reading and reads it fresh while it is at most `STALE_US` old (`fresh_at` of
+/// the shell reads right behind giving that status to the cell. The agent takes a status in a turn behind
+/// that reading and reads it fresh while that take is at most `STALE_US` old (`fresh_at` of
 /// `host::agent`). So where the lines of two successive children stand no more than that bound apart,
-/// every seal ahead of the later status reads the earlier refusal fresh, and so does every seal the script
-/// read behind the last status where its last look stands no further behind that line. Where two of the
-/// first three lines stand further apart, or the script's last look further behind the last of them, a
-/// refusal could age out ahead of its successor's status: the host, or a backoff that ran long, started a
-/// child too late. The fourth child stands 4 s behind the third by the backoff, and no case reads that
-/// far.
+/// each seal between the agent's take of the earlier refusal and the later status's line reads the
+/// earlier refusal fresh, and where the reading behind the script's last look stands no further behind the
+/// last of the lines, so does each seal the script read behind the take of that last refusal. Where two of
+/// the first three lines stand further apart, a refusal could age out ahead of its successor's status: a
+/// child started too late, whether the host held it or a backoff ran long. Where the last look stands
+/// further behind the last of them, the script read on to where the last refusal could age out, which
+/// does not show that a child started late. The fourth start stands a backoff of 4 s behind the third end,
+/// which stands behind the third line, so a supervision that meets the bound read no report of a fourth
+/// child, and no count of a fourth refusal stands in for the count of the third. The case's script stops
+/// two reports behind the third end, which holds it inside the bound where nothing stalled.
 fn lapsed(sealed: &Sealed) -> Option<String> {
     let at_us = |line: &String| field(line, "at_us=").parse::<u64>().expect("a line's time");
     let record = sealed.stage.record();
@@ -5363,8 +5367,9 @@ const REFUSES_AT_ONCE: &str = "f=final,b,x=3";
 /// then 2 s. So the agent's one row of the volume holds a refusal's entry from the first end on: the first
 /// child's until the second's replaces it, and the second's until the third's does, each while it is fresh.
 /// The script reads each change of the report file through one reader of the report, on past the row's
-/// firing, until the record holds the third end and a report behind the three that fire the row carries the
-/// count 3. The reports are one boot's from its first seal with no gap in their sequence, and from the first
+/// firing, until it has read two reports behind the third end in the record ([`two_reports_behind`]),
+/// whatever those reports carry, so no count the case asserts ends the supervision. The reports are one
+/// boot's from its first seal with no gap in their sequence, and from the first
 /// that carries an entry on each carries one refusal's entry, the builder's but for its count of attempts.
 /// That count, which the supervisor's agent sums over its boot and writes into whichever entry of the volume
 /// it seals, is read ([`refusal_count`]): over the reports it reads 1, 2 and 3 in that order, so the agent
@@ -5388,19 +5393,19 @@ fn a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_su
         "bind::supervise::tests::a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_supervised_host_sealed",
         CHILD_DEADLINE,
         || {
-            // The stop: the record holds the third end and a report behind the three that fire the row
-            // carries the third refusal's entry; or a report behind the first refusal carries none, on
-            // which the judgments below fail.
-            let past_the_third = |stage: &Stage, reports: &[HostReport]| {
-                let counts: Vec<Option<u32>> = reports.iter().map(refusal_count).collect();
-                let from = counts.iter().position(Option::is_some);
-                let run = from.map_or(&[][..], |from| &counts[from..]);
-                let third = run.len() > 3 && run.last() == Some(&Some(3));
-                run.contains(&None) || (third && three_ends(&stage.told()))
-            };
+            // The stop: two reports behind the third end in the record, whatever those reports carry; or
+            // a report behind the first refusal that carries none, on which the judgments below fail.
             let acts = [REFUSES_AT_ONCE.to_owned()];
             let sealed = decided("supervise-row-fresh", lapsed, |tag| {
-                sealed_run(tag, &acts, &refusal_frames, past_the_third)
+                let mut behind = two_reports_behind(three_ends);
+                let stop = move |stage: &Stage, reports: &[HostReport]| {
+                    let counts = reports.iter().map(refusal_count);
+                    let bare = counts
+                        .skip_while(Option::is_none)
+                        .any(|count| count.is_none());
+                    behind(stage, reports) || bare
+                };
+                sealed_run(tag, &acts, &refusal_frames, stop)
             });
             let reports = &sealed.reports;
             let first = run_of(&sealed.stage.starts()[0]);
