@@ -2974,8 +2974,8 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
     ] {
         assert!(page.contains(stated), "the page states: {stated}");
     }
-    // A session of an owner planned under a stated rate: 80 slots, as the sizing page's own case builds them
-    // from the plan. A receive pool of 3,592 less a reserve of 1,032 leaves 2,560 data buffers, 32 for each slot.
+    // A client that asks 80 slots of an owner planned under a stated rate. A receive pool of 3,592 less a reserve of
+    // 1,032 leaves 2,560 data buffers, 32 for each slot.
     let session = 80_u32;
     let sized = |(slots, reserve): (u32, u32), receive: u32, budget: usize| {
         let mut wide = Start {
@@ -3038,7 +3038,7 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
         (58_851_328, 16_777_216)
     );
     for stated in [
-        "on a driver that keeps 192 commands, 64 of them a client's gets. A client",
+        "on a driver that keeps 192 commands, 96 of them a client's gets. A client",
         "buffers, whatever the owner offers. So `--slots 80` takes 2,560, which",
         "`--pool packet-receive:3592x16384` holds beside a `--reserve` of 1032, and",
         "not an 81st slot: 58,851,328 bytes of receive buffers where the pools above",

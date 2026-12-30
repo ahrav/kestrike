@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use super::cap::Capped;
 use super::counted::{late_ns, logged, played, unattended};
 use super::inputs::Workload;
-use super::loads::{Ask, Load, Pace, Stated, Tenure};
+use super::loads::{Answer, Ask, End, Load, Pace, Stated, Tenure};
 use super::loads_tape::{Plays, Round, Sections, samples};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
@@ -476,22 +476,36 @@ fn a_first_start_surveys_its_region_ahead_of_ready_and_two_sessions_small_fills_
     assert!(early < 10 && held > 0, "{stood:?} {behind:?}");
 }
 
+/// A late send at or before the first refusal makes that refusal unreliable as a measure of `phase`'s requested pace.
+fn refused_off_pace(lived: &Lived, phase: u32) -> bool {
+    let round = lived.rounds.iter().find(|round| round.phase == phase);
+    let round = round.expect("the phase's round");
+    let refused = |answer: &Answer| matches!(answer.end_kind, End::Refused(_));
+    let first = round.answers.iter().position(refused);
+    first.is_some_and(|first| {
+        let mut sent = round.sends.iter().zip(&round.answers).take(first + 1);
+        sent.any(|(send, answer)| answer.sent > round.begin + send.at + late_ns(KIND))
+    })
+}
+
+/// If every earlier run has an off-pace refusal, run `RUNS` supplies the result for the assertions regardless of pace.
+const RUNS: u32 = 12;
+
 #[test]
 fn a_full_volume_turns_at_half_the_rate_and_serves_behind_a_warm_start() {
     let _memory = crate::host::plan::tests::holding_mib(390);
-    let mut ground = ground(NARROW);
-    let mut load = load(600, 1);
     let fills = Ask::Fills {
         pace: Pace::Half(WRITE_RATE / 253_888),
         sends: 1_600,
         passes: 0,
     };
-    let full = lived(
-        &mut ground,
-        &mut load,
-        &[Ask::Standing, fills],
-        (&[], false),
-    );
+    let paced = (1..=RUNS).find_map(|run| {
+        let (mut ground, mut load) = (ground(NARROW), load(600, 1));
+        let asks = [Ask::Standing, fills];
+        let full = lived(&mut ground, &mut load, &asks, (&[], false));
+        (run == RUNS || !refused_off_pace(&full, 2)).then_some((ground, load, full))
+    });
+    let (mut ground, mut load, full) = paced.expect("the last run is judged");
     assert!(timely(full.cut.as_deref()), "{:?}", full.cut);
     unrefused(&full.phases[1], 1_600);
     let rests = (NARROW.volume_bytes / 4096).div_ceil(63);
