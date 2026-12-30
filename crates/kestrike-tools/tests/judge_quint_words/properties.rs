@@ -593,6 +593,7 @@ const MODELS: [(&str, &[&str]); 57] = [
             "Retained",
             "TransferAtCertifiedHead",
             "TransferFollowsPublish",
+            "TransferKeepsRecord",
             "TransferNamesOwnCheckpoint",
             "UncertifiedBounded",
             "UnnamedHoldsNothing",
