@@ -31,7 +31,9 @@ pub(crate) const FLOWS: u32 = 8;
 /// The most backing buffers one fragment intersects, and so the whole response buffers a network read reserves while it holds one command; a read that reads ahead reserves one more per command ahead.
 pub const BUFFERS_PER_READ: u32 = AttachShape::BUFFERS_PER_READ;
 
-/// The response buffers one GET's read can hold: [`BUFFERS_PER_READ`] and one for each of the `read_ahead` commands the volume reads ahead, and no more than `commands`, the read commands of the largest object the owner admits where they are fewer (`ReadShape::record_commands`). A command holds one buffer, and the second look at a failed one takes the buffer that it gave back.
+/// The response buffers kept for one GET's read: [`BUFFERS_PER_READ`] and one for each of the `read_ahead` commands the volume reads ahead, and no more than `commands`, the read commands of the largest object the owner admits where they are fewer (`ReadShape::record_commands`).
+///
+/// A command holds one buffer. The second look at a failed command takes the buffer that it gave back where its first window failed. Where a later one failed, the windows ahead of it still hold that buffer: the look takes one more from the pool or, where none is free, is not made, and the end of the GET gives the other back in the same turn.
 pub(crate) fn buffers_a_read(read_ahead: u8, commands: u32) -> u32 {
     (BUFFERS_PER_READ + u32::from(read_ahead)).min(commands.max(1))
 }
