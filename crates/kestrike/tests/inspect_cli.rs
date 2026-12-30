@@ -22,7 +22,7 @@ const BODY: &[u8] = include_bytes!("../src/storage/record/fixtures/body.rec");
 /// The record unit and the chunk length the fixture was written under.
 const UNIT: usize = 4096;
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
-  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare, owners, plan or formats runs that command in place of the scan
+  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare, owners, plan or formats runs that command in place of the scan, and --help as the one argument behind it prints that command's usage
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
@@ -82,6 +82,35 @@ fn inspect(args: &[&OsStr]) -> Output {
 
 fn status(output: &Output) -> Option<i32> {
     output.status.code()
+}
+
+/// What a refused command line prints behind its cause, with the line's end: the first `kept` lines of
+/// `usage`, two for the scan and one for a command word, and the line that names the help of `word`, which
+/// is empty for the scan and holds a command word behind one space.
+fn form(word: &str, usage: &str, kept: usize) -> String {
+    let head: Vec<&str> = usage.lines().take(kept).collect();
+    format!(
+        "{}\n  kestrike-inspect{word} --help prints what the command reads, what it prints and what each exit \
+         status says\n",
+        head.join("\n")
+    )
+}
+
+/// `--help` and `-h` as the one argument behind `words` print `usage` whole on standard output and end 0
+/// with nothing on standard error: a word that the command takes as an unknown argument ends 2 and prints
+/// on standard error.
+fn assert_helps(words: &[&str], usage: &str) {
+    for asked in ["--help", "-h"] {
+        let args: Vec<&OsStr> = words.iter().chain([&asked]).map(OsStr::new).collect();
+        let helped = inspect(&args);
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let whole = format!("{}\n", usage.trim_end_matches('\n'));
+        assert_eq!(
+            (status(&helped), text(&helped.stdout), text(&helped.stderr)),
+            (Some(0), whole, String::new()),
+            "{words:?} {asked}"
+        );
+    }
 }
 
 /// The premise of a case at the file size limit: under a limit of zero, a write to `file` ends a process that
@@ -415,7 +444,7 @@ fn a_word_given_twice_is_refused_ahead_of_the_open_and_a_range_takes_one_spellin
         (status(&output), stderr, output.stdout.is_empty())
     };
     let refused = |sentence: &str| {
-        let line = format!("kestrike-inspect: {sentence}; {SCAN_USAGE}");
+        let line = format!("kestrike-inspect: {sentence}; {}", form("", SCAN_USAGE, 2));
         (Some(2), line, true)
     };
     let (first, second, absent) = (image.as_os_str(), other.as_os_str(), missing.as_os_str());
@@ -579,7 +608,10 @@ fn a_word_of_the_image_scan_given_twice_is_refused() {
         assert_eq!(status(&output), Some(2), "{args:?}: {output:?}");
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
-            format!("kestrike-inspect: {word} is given twice; {SCAN_USAGE}"),
+            format!(
+                "kestrike-inspect: {word} is given twice; {}",
+                form("", SCAN_USAGE, 2)
+            ),
             "{args:?}"
         );
         assert_eq!(
@@ -951,7 +983,9 @@ mod volume {
 
     use kestrike::storage::Crc32c;
 
-    use super::{BODY, SCAN_USAGE, UNIT, golden, inspect, scan, scratch, status};
+    use super::{
+        BODY, SCAN_USAGE, UNIT, assert_helps, form, golden, inspect, scan, scratch, status,
+    };
 
     const ROOT_A: &[u8] = include_bytes!("../src/sim/fixtures/root-empty-range-v8004.block");
     const ROOT_B: &[u8] = include_bytes!("../src/sim/fixtures/root-one-block-range-v8004.block");
@@ -1074,16 +1108,23 @@ mod volume {
         let refused = inspect(&[]);
         assert_eq!(
             String::from_utf8_lossy(&refused.stderr),
-            format!("kestrike-inspect: --image is required; {SCAN_USAGE}")
+            format!(
+                "kestrike-inspect: --image is required; {}",
+                form("", SCAN_USAGE, 2)
+            ),
+            "a refusal holds its cause, the scan's form, the command words and the line that names the \
+             help: the whole usage behind the cause puts the cause 23 rows above the prompt at 80 columns"
         );
         assert_eq!(refused.stdout, b"");
         assert_eq!(status(&refused), Some(2));
+        assert_helps(&[], SCAN_USAGE);
     }
 
     #[test]
     fn each_exit_the_usage_states_is_the_status_of_a_scan_it_describes() {
         let refused = inspect(&[]);
-        let usage = String::from_utf8_lossy(&refused.stderr);
+        let helped = inspect(&["--help".as_ref()]);
+        let usage = String::from_utf8_lossy(&helped.stdout);
         let stated: Vec<&str> = usage
             .lines()
             .filter(|line| line.starts_with("  exit "))
@@ -1448,7 +1489,10 @@ mod volume {
         assert_eq!(status(&refused), Some(2));
         assert_eq!(
             String::from_utf8_lossy(&refused.stderr),
-            format!("kestrike-inspect: unknown argument --chunk-len; {SCAN_USAGE}")
+            format!(
+                "kestrike-inspect: unknown argument --chunk-len; {}",
+                form("", SCAN_USAGE, 2)
+            )
         );
         assert_eq!(refused.stdout, b"");
         assert_eq!(
@@ -2753,6 +2797,71 @@ fn bind_record_reads_a_directory_with_no_record_and_refuses_an_argument_outside_
     fs::remove_dir(&dir).unwrap();
 }
 
+/// `--help` behind a command word asks for the word's usage and runs nothing of the word: the usage stands
+/// on standard output with status 0, where a pager and a pipe read it, and a usage that standard output
+/// refuses ends 2 with one line that names the write. A word that takes `--help` as an unknown argument
+/// prints the usage on standard error with status 2.
+#[test]
+fn help_as_the_one_argument_behind_a_command_word_prints_the_word_s_usage_and_ends_0() {
+    for (word, usage) in [
+        (
+            "bind-starts",
+            "give bind-starts --ran <seconds> [--span <seconds>]",
+        ),
+        (
+            "bind-record",
+            "give bind-record --state-dir <dir> --address <pci> with --volume <id> [--eni <id>], or with --eni <id> alone",
+        ),
+        (
+            "clock-writer",
+            "give clock-writer --pid <n> [--segment <path>]",
+        ),
+        (
+            "clock-probe",
+            "give clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped> --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>",
+        ),
+        (
+            "formats",
+            "give formats listed <file> or formats compare <listed file> <printed file>",
+        ),
+    ] {
+        assert_helps(&[word], usage);
+    }
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    for asked in ["--help", "-h"] {
+        let owners = inspect(&["owners".as_ref(), asked.as_ref()]);
+        let printed = text(&owners.stdout);
+        assert!(
+            status(&owners) == Some(0)
+                && owners.stderr.is_empty()
+                && printed.starts_with("give owners [--locks <dir>]\n  reads the host's table")
+                && printed.ends_with(
+                    "\n  exit 1: the table does not read\n  exit 2: an argument, a --locks with no path, or \
+                     an answer that cannot be written\n"
+                )
+                && printed.lines().count() == 7,
+            "the seven lines of the usage of owners behind {asked}: {printed}"
+        );
+    }
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("premise: /dev/full opens for writing");
+    let unwritten = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .args(["plan", "--help"])
+        .stdout(full)
+        .output()
+        .unwrap();
+    let said = text(&unwritten.stderr);
+    assert!(
+        status(&unwritten) == Some(2)
+            && said.starts_with("kestrike-inspect: writing the usage: ")
+            && said.lines().count() == 1,
+        "a usage that /dev/full refuses: {unwritten:?}"
+    );
+}
+
 mod format_words {
     use std::ffi::OsStr;
     use std::fs;
@@ -2763,7 +2872,9 @@ mod format_words {
     use kestrike::version::{Declared, SET_BYTES};
     use sha2::Digest;
 
-    use super::{ended, fifo, inspect, limit_s_signal, limited, scratch, status, version};
+    use super::{
+        assert_helps, ended, fifo, form, inspect, limit_s_signal, limited, scratch, status, version,
+    };
 
     const CENSUS: &str = "family=Census reads=1-1 writes=1-1\n";
     const PROBE: &str = "family=Probe reads=1-1 writes=1-1\n";
@@ -2861,8 +2972,12 @@ mod format_words {
         assert_eq!(refused.stdout, b"");
         assert_eq!(
             String::from_utf8_lossy(&refused.stderr),
-            format!("kestrike-inspect: format-set: unknown argument --digest; {SET}\n")
+            format!(
+                "kestrike-inspect: format-set: unknown argument --digest; {}",
+                form(" format-set", SET, 1)
+            )
         );
+        assert_helps(&["format-set"], SET);
     }
 
     #[test]
@@ -3157,9 +3272,13 @@ mod format_words {
             assert_eq!(refused.stdout, b"", "{words:?}");
             assert_eq!(
                 String::from_utf8_lossy(&refused.stderr),
-                format!("kestrike-inspect: format-compare: {said}; {COMPARE}\n")
+                format!(
+                    "kestrike-inspect: format-compare: {said}; {}",
+                    form(" format-compare", COMPARE, 1)
+                )
             );
         }
+        assert_helps(&["format-compare"], COMPARE);
     }
 
     #[test]
@@ -3294,7 +3413,7 @@ mod plan_word {
     use kestrike::bind::{DeviceKind, Mappings, Marks, NvmeBinding, WcManifest};
     use kestrike::host::plan::sizing::Sizing;
 
-    use super::{inspect, scratch, status};
+    use super::{assert_helps, form, inspect, scratch, status};
 
     const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
@@ -3799,12 +3918,22 @@ mod plan_word {
     #[test]
     fn plan_ends_2_for_a_command_line_outside_its_form_and_prints_no_line() {
         let refused = |sentence: &str| {
-            let said = format!("kestrike-inspect: plan: {sentence}; {PLAN}\n");
+            let said = format!(
+                "kestrike-inspect: plan: {sentence}; {}",
+                form(" plan", PLAN, 1)
+            );
             (Some(2), String::new(), said)
         };
         let required =
             "--volume-bytes, --keys-max and --object-bytes are required, or --config alone";
         assert_eq!(run(&[]), refused(required));
+        assert_helps(&["plan"], PLAN);
+        let beside = ["--help", "--kind"].map(OsStr::new);
+        assert_eq!(
+            run(&beside),
+            refused("unknown argument --help"),
+            "a help word that is not the one argument asks for no usage"
+        );
         let two = ["--volume-bytes", "1073741824", "--keys-max", "1024"];
         assert_eq!(run(&two.map(OsStr::new)), refused(required));
         let paired = "--volume-iops and --volume-bytes-per-sec are given together or not at all";
@@ -3945,7 +4074,7 @@ mod clock_probe {
     use std::process::{Command, Output};
 
     use super::{
-        SCAN_USAGE, ended, failing, fifo, inspect, limit_s_signal, limited, scratch, status,
+        SCAN_USAGE, ended, failing, fifo, form, inspect, limit_s_signal, limited, scratch, status,
     };
 
     const MARKER: u64 = 0xD15C;
@@ -4873,7 +5002,10 @@ mod clock_probe {
             assert_eq!(status(&output), Some(2), "{args:?}");
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr),
-                format!("kestrike-inspect: unknown argument {named}; {SCAN_USAGE}"),
+                format!(
+                    "kestrike-inspect: unknown argument {named}; {}",
+                    form("", SCAN_USAGE, 2)
+                ),
                 "{args:?}"
             );
             assert_eq!(output.stdout, b"", "{args:?}");
@@ -5110,9 +5242,10 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
     );
     drop((a, b));
     let (code, out, err) = owners(&["--bogus".as_ref()]);
-    let usage = "kestrike-inspect: owners: unknown argument --bogus; give owners [--locks <dir>]\n";
+    let usage = form(" owners", "give owners [--locks <dir>]", 1);
+    let refused = format!("kestrike-inspect: owners: unknown argument --bogus; {usage}");
     assert!(
-        code == Some(2) && out.is_empty() && err.starts_with(usage),
+        code == Some(2) && out.is_empty() && err == refused,
         "{code:?}: {out}{err}"
     );
     fs::remove_dir_all(dir).unwrap();
@@ -5127,7 +5260,10 @@ fn build_is_the_image_scan_s_unknown_argument() {
     assert_eq!(output.stdout, b"");
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        format!("kestrike-inspect: unknown argument build; {SCAN_USAGE}")
+        format!(
+            "kestrike-inspect: unknown argument build; {}",
+            form("", SCAN_USAGE, 2)
+        )
     );
 }
 

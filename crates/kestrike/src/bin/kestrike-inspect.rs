@@ -14,11 +14,14 @@
 //! kestrike-inspect plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
 //!     [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
 //! kestrike-inspect plan --config <file>
+//! kestrike-inspect [<command>] --help
 //! kestrike-inspect --version
 //! ```
 //!
 //! `main` answers `--version` or `-V` anywhere among the arguments through `version::answer` and returns its
-//! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
+//! status. `--help` or `-h` as the one argument behind a command word, or as the program's one argument for
+//! the image scan, prints that command's usage text on standard output and exits 0, and runs nothing of the
+//! command. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
 //! `plan` prints the start plan's figures for an owner's sizing values and its volume's two rates, or the bounds that
@@ -38,8 +41,9 @@
 //! name, its bytes passed through unchanged. Option names must be UTF-8,
 //! and `--range` is two decimal `u64` offsets with `start <= end <=` the
 //! image length. Each option is given once: a second `--image` or `--range`
-//! is refused. The usage behind a refused command line names the command
-//! words a first argument selects.
+//! is refused. A refused command line prints its cause and the usage's first line, and behind a usage of
+//! several lines one line that names the help, which prints them all. The scan's refusal keeps the usage's
+//! second line too, which names the command words a first argument selects.
 //! Messages quote the path with its non-UTF-8 bytes escaped, so they name it
 //! exactly. The image is only read.
 //!
@@ -161,7 +165,7 @@ mod clock_probe {
     };
     use kestrike::storage::{ClockScale, PhysicalClock, SegmentV2, Trust};
 
-    const USAGE: &str = "give clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped> --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>";
+    pub(super) const USAGE: &str = "give clock-probe [--segment <path>] [--marker <path>] --scale <utc-smeared|utc-stepped> --read-attempts <n> --bracket-limit-ns <n> --max-uncertainty-ns <n> <--wait-ms <n>|--no-wait-bound>";
 
     /// The time between two readings of a wait.
     pub(super) const PAUSE: Duration = Duration::from_millis(10);
@@ -689,7 +693,7 @@ mod clock_writer {
 
     use kestrike::storage::portable::{DEFAULT_SEGMENT, inspect_writer};
 
-    const USAGE: &str = "give clock-writer --pid <n> [--segment <path>]";
+    pub(super) const USAGE: &str = "give clock-writer --pid <n> [--segment <path>]";
 
     #[derive(Debug, PartialEq, Eq)]
     pub(super) struct Words {
@@ -821,7 +825,7 @@ mod formats {
     use kestrike::failover::zone_loop::directory::MAX_HOSTS;
     use kestrike::version;
 
-    const USAGE: &str =
+    pub(super) const USAGE: &str =
         "give formats listed <file> or formats compare <listed file> <printed file>";
 
     /// The most bytes of one file a word takes as text; it reads one byte more to tell a longer file. A release
@@ -989,8 +993,8 @@ mod bind_words {
         Asked, Host, LEAST_RAN, Lost, SysfsKernel, bounded, pause, record_reads, series,
     };
 
-    const STARTS: &str = "give bind-starts --ran <seconds> [--span <seconds>]";
-    const RECORD: &str = "give bind-record --state-dir <dir> --address <pci> with --volume <id> [--eni <id>], or with --eni <id> alone";
+    pub(super) const STARTS: &str = "give bind-starts --ran <seconds> [--span <seconds>]";
+    pub(super) const RECORD: &str = "give bind-record --state-dir <dir> --address <pci> with --volume <id> [--eni <id>], or with --eni <id> alone";
 
     pub(super) fn refused(word: &str, sentence: &str) -> ExitCode {
         let _ = writeln!(io::stderr(), "kestrike-inspect: {word}: {sentence}");
@@ -1158,13 +1162,13 @@ mod format_words {
 
     use super::bind_words::{options, refused};
 
-    const SET: &str = "give format-set
+    pub(super) const SET: &str = "give format-set
   prints format-set=<form>, then executable-sha256= with the SHA-256 of the regular file at /proc/self/exe, which on the kernel's own /proc is the file the kernel started, the kestrike-inspect executable where the program is started by its path, then one line for each format family of this build: family=<name> reads=<low>-<high> writes=<low>-<high>
   the digest is of that file alone: a release lists a set under the digest of the executable that seals a host's report
   exit 0: the set is printed
   exit 2: an argument, an executable that cannot be read or a set that cannot be written";
 
-    const COMPARE: &str = "give format-compare --present <file> --target <file> [--command start|rollback]
+    pub(super) const COMPARE: &str = "give format-compare --present <file> --target <file> [--command start|rollback]
   each file holds one set as format-set prints it, and each row is read by its family's name
   --command names the direction the answer is for, start where it is not given, and for a command that names a gate's installed release it is the word of the command that installed that release: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
   exit 0: compatible: in every other family each of the two builds reads every version the other writes, and the Link family reads as the command needs; the word compares neither TakeoverFence nor WaveGrade, which a gate compares with its own build
@@ -1186,7 +1190,11 @@ mod format_words {
             return ExitCode::from(2);
         }
         if let Some(arg) = args.next() {
-            let sentence = format!("unknown argument {}; {SET}", arg.display());
+            let sentence = format!(
+                "unknown argument {}; {}",
+                arg.display(),
+                super::form(Some("format-set"), SET)
+            );
             return refused("format-set", &sentence);
         }
         match BuildIdentity::running().digest {
@@ -1222,18 +1230,19 @@ mod format_words {
         if kestrike::soak::limits_as_errors().is_err() {
             return ExitCode::from(2);
         }
+        let form = super::form(Some("format-compare"), COMPARE);
         let [present, target, command] = match options(["--present", "--target", "--command"], args)
         {
             Ok(values) => values,
-            Err(message) => return refused(format!("{message}; {COMPARE}")),
+            Err(message) => return refused(format!("{message}; {form}")),
         };
         let (Some(present), Some(target)) = (present, target) else {
-            return refused(format!("--present and --target are required; {COMPARE}"));
+            return refused(format!("--present and --target are required; {form}"));
         };
         let rollback = match command.as_ref().map(|word| word.to_str()) {
             None | Some(Some("start")) => false,
             Some(Some("rollback")) => true,
-            Some(_) => return refused(format!("--command takes start or rollback; {COMPARE}")),
+            Some(_) => return refused(format!("--command takes start or rollback; {form}")),
         };
         let sets = read("--present", &present)
             .and_then(|present| Ok((present, read("--target", &target)?)));
@@ -1266,7 +1275,7 @@ mod plan_word {
     use super::bind_words::{options, refused, text};
     use super::format_words::put;
 
-    const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
+    pub(super) const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
   --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; with nvme or hdd it is the plan of an owner's start on that kind, which takes neither rate, so a rate beside it is refused by both keys, as at a start
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values and the kind where it is given
@@ -1357,6 +1366,7 @@ mod plan_word {
             return ExitCode::from(2);
         }
         let refused = |sentence: String| refused("plan", &sentence);
+        let form = super::form(Some("plan"), PLAN);
         let names = [
             "--volume-bytes",
             "--keys-max",
@@ -1369,7 +1379,7 @@ mod plan_word {
         ];
         let values = match options(names, args) {
             Ok(values) => values,
-            Err(message) => return refused(format!("{message}; {PLAN}")),
+            Err(message) => return refused(format!("{message}; {form}")),
         };
         if let [None, None, None, None, None, None, None, Some(path)] = &values {
             return match started(path) {
@@ -1390,7 +1400,7 @@ mod plan_word {
         ] = values
         else {
             return refused(format!(
-                "--volume-bytes, --keys-max and --object-bytes are required, or --config alone; {PLAN}"
+                "--volume-bytes, --keys-max and --object-bytes are required, or --config alone; {form}"
             ));
         };
         let rates = match (iops, bytes) {
@@ -1398,7 +1408,7 @@ mod plan_word {
             (None, None) => None,
             _ => {
                 return refused(format!(
-                    "--volume-iops and --volume-bytes-per-sec are given together or not at all; {PLAN}"
+                    "--volume-iops and --volume-bytes-per-sec are given together or not at all; {form}"
                 ));
             }
         };
@@ -1418,7 +1428,7 @@ mod plan_word {
         });
         let (volume, keys, object, engine, rates, kind) = match counts {
             Ok(counts) => counts,
-            Err(message) => return refused(format!("{message}; {PLAN}")),
+            Err(message) => return refused(format!("{message}; {form}")),
         };
         let stated = rates.map_or_else(String::new, |(iops, bytes)| {
             format!(" volume_iops={iops} volume_bytes_per_sec={bytes}")
@@ -1446,7 +1456,7 @@ mod owners_word {
     use super::bind_words::{options, refused};
     use super::format_words::put;
 
-    const OWNERS: &str = "give owners [--locks <dir>]
+    pub(super) const OWNERS: &str = "give owners [--locks <dir>]
   reads the host's table of owner budgets in <dir>, /run/kestrike-bind without --locks, under the table's lock, as a start of an owner does; run it as the owners' user
   prints one line for each running owner: owner, with bytes, the budgets its start entered, processor, the processor its start took, or unknown for an entry that names none, and name, its configuration's path as the entry holds it; one line for each ended owner whose start's files stand: ended, with the same keys, its name followed by where the files stand, and a processor that a start reads as free; then one line owners, with count and sum_bytes of the running owners and ended and ended_bytes of the ended ones, whose bytes a start counts for the node of their processor
   an entry whose owner ended with no file standing is removed, as a start removes it, and the table's lock is made where none stands; a directory that does not stand reads as no owner, none is made, and a line on standard error names the directory, since no table was read
@@ -1481,13 +1491,14 @@ mod owners_word {
         if kestrike::soak::limits_as_errors().is_err() {
             return ExitCode::from(2);
         }
+        let form = super::form(Some("owners"), OWNERS);
         let [locks] = match options(["--locks"], args) {
             Ok(values) => values,
-            Err(message) => return refused("owners", &format!("{message}; {OWNERS}")),
+            Err(message) => return refused("owners", &format!("{message}; {form}")),
         };
         // A value of no bytes names no directory: a shell gives it for a variable that is not set.
         if locks.as_ref().is_some_and(|locks| locks.is_empty()) {
-            return refused("owners", &format!("--locks needs a path; {OWNERS}"));
+            return refused("owners", &format!("--locks needs a path; {form}"));
         }
         let locks = locks.map_or_else(|| PathBuf::from(DEVICE_LOCKS), PathBuf::from);
         match OwnerBudgets::counted(&locks) {
@@ -1510,7 +1521,7 @@ mod owners_word {
 }
 
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
-  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare, owners, plan or formats runs that command in place of the scan
+  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare, owners, plan or formats runs that command in place of the scan, and --help as the one argument behind it prints that command's usage
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
@@ -1525,36 +1536,78 @@ fn refused(sentence: std::fmt::Arguments<'_>) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// The usage text of each command word, in the order of `main`'s arms. A first argument that is none of these
+/// words belongs to the image scan, whose text is [`SCAN_USAGE`].
+const USAGES: [(&str, &str); 9] = [
+    ("bind-record", bind_words::RECORD),
+    ("bind-starts", bind_words::STARTS),
+    ("clock-probe", clock_probe::USAGE),
+    ("format-compare", format_words::COMPARE),
+    ("format-set", format_words::SET),
+    ("clock-writer", clock_writer::USAGE),
+    ("owners", owners_word::OWNERS),
+    ("plan", plan_word::PLAN),
+    ("formats", formats::USAGE),
+];
+
+/// What a refused command line prints behind its cause: the head of `usage`, which gives the command's form,
+/// and, where the usage holds further lines, one line that names the command that prints them all. The head
+/// is the first line of a command word's usage and the first two of the scan's, whose second names the
+/// command words: a mistyped word is the scan's unknown argument. So a refusal's cause stands within a few
+/// rows of the prompt, whatever the usage's length, and [`help`] prints the whole text.
+fn form(word: Option<&str>, usage: &str) -> String {
+    let mut lines = usage.split_inclusive('\n');
+    let head: String = lines.by_ref().take(word.map_or(2, |_| 1)).collect();
+    if lines.next().is_none() {
+        return usage.to_owned();
+    }
+    let word = word.map_or_else(String::new, |word| format!(" {word}"));
+    format!(
+        "{head}  kestrike-inspect{word} --help prints what the command reads, what it prints and what each exit \
+         status says"
+    )
+}
+
+/// Writes `usage`, a command's whole usage text, on standard output: status 0, or 2 with one line on standard
+/// error where standard output takes no text, at the process's file size limit too.
+fn help(usage: &str) -> ExitCode {
+    if kestrike::soak::limits_as_errors().is_err() {
+        return ExitCode::from(2);
+    }
+    let line = format!("{}\n", usage.trim_end_matches('\n'));
+    match standard_output().and_then(|mut out| out.write_all(line.as_bytes())) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => refused(format_args!("writing the usage: {error}")),
+    }
+}
+
 fn standard_output() -> io::Result<File> {
     io::stdout().as_fd().try_clone_to_owned().map(File::from)
 }
 
 fn usage(message: &str) -> ExitCode {
-    refused(format_args!("{message}; {SCAN_USAGE}"))
+    refused(format_args!("{message}; {}", form(None, SCAN_USAGE)))
 }
 
 fn main() -> ExitCode {
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let scanning = !matches!(
-        words.first().and_then(|word| word.to_str()),
-        Some(
-            "bind-record"
-                | "bind-starts"
-                | "clock-probe"
-                | "clock-writer"
-                | "format-compare"
-                | "format-set"
-                | "formats"
-                | "owners"
-                | "plan"
-        )
-    );
+    let first = words.first().and_then(|word| word.to_str());
+    let word = first.and_then(|first| USAGES.iter().find(|(word, _)| *word == first));
+    let scanning = word.is_none();
     let image = match scanning.then(|| images(&words)).transpose() {
         Ok(image) => image.flatten(),
         Err(code) => return code,
     };
     if version::asked(&words) {
         return ExitCode::from(version::answer("kestrike-inspect", REVISION, &FORMATS));
+    }
+    // `--help` or `-h` as the one argument behind a command word, or as the program's one argument, asks for
+    // that command's usage and runs nothing of it. In any other place the word is an unknown argument.
+    let asks = |word: &OsString| word == "--help" || word == "-h";
+    match (word, words.as_slice()) {
+        (Some((_, usage)), [_, only]) if asks(only) => return help(usage),
+        (None, [only]) if asks(only) => return help(SCAN_USAGE),
+        _ => {}
     }
     let mut args = words.into_iter().peekable();
     // The command words, one arm each; a first argument that is none of them belongs to the image scan.
