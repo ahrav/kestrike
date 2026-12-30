@@ -351,7 +351,9 @@ refuses, with a reason that
 starts with hugepages, an arena above the share, fewer free pages than the share, fewer free pages on the
 arena's nodes than the arena takes, or a count it cannot read. RECORD states share, arena and free, the
 host-wide count, under hugepages, and null where the variable is unset. The share bounds the arena alone:
-the driver's own allocations draw on the same pool. The check holds that node's count to this unit's arena
+the driver's own allocations draw on the same pool. Beside KESTRIKE_CELL_OWNER the arenas of the product's owners
+count with the command's own against the share, and one owner's arena against the free pages of those nodes too.
+The check holds that node's count to this unit's arena
 alone: on a host of several nodes the starter gives the units it starts together shares that sum to no more
 than the free pages of the node their arenas lie on.
 Optional: KESTRIKE_CELL_ADMITTED_SERIAL, the serial the caller admitted for the volume: 1 to 20 printable

@@ -42,7 +42,9 @@ no run of this owner takes one. Where the words of the run stand in the environm
 rules of the measure and refuses a wrong one ahead of its first write.
 
 Pools of 2 MiB pages back two arenas, the command's own and the owner's. `arena_bytes` in the record states the
-second. The load holds the bodies twice in ordinary memory, some 4 GiB.
+second. `HUGEPAGES=<n>` is the run's share of the host's pages: the input check refuses a share or a node that holds
+fewer than both arenas take, ahead of the bind. The native library takes pages beside them, which no check counts. The
+load holds the bodies twice in ordinary memory, some 4 GiB.
 
 ## 3. Measure
 

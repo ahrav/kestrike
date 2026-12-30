@@ -896,6 +896,42 @@ fn a_word_that_the_product_s_plan_refuses_ends_the_check_ahead_of_the_state_dire
     assert!(!scratch.path().join("state").exists());
 }
 
+/// At these rates the command's arena takes 47 pages and the owner's 60, each by its own plan.
+#[test]
+fn a_share_of_huge_pages_holds_the_owner_s_arena_beside_the_command_s() {
+    let scratch = Scratch::new();
+    let whole = given(
+        &admitted(&scratch),
+        &[
+            ("OWNER", "product"),
+            ("SINCE_TRIM_BYTES", "0"),
+            ("CLASS", "characterization"),
+            ("ADMITTED_SERIAL", "vol0123456789abcdef0"),
+            ("CAPACITY_BYTES", "274877906944"),
+            ("ATTACHED_HOSTS", "1"),
+            ("VOLUME_IOPS", "64000"),
+            ("VOLUME_BYTES_PER_SEC", "4194304000"),
+        ],
+    );
+    let path = whole.get("KESTRIKE_CELL_WORKLOAD").unwrap();
+    let made = std::fs::read_to_string(path).unwrap();
+    let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"ebs\"");
+    std::fs::write(path, kinded.replace("1048576", "253888")).unwrap();
+    assert_eq!(refusal(&whole, &[]), None, "a run that states no share");
+    let above = |share: u64| {
+        format!(
+            "hugepages: the command's arena and its owners' take 107 pages of 2 MiB, above the share of {share}"
+        )
+    };
+    for share in [47, 60, 106] {
+        let refused = refusal(&whole, &[("HUGEPAGES", &share.to_string())]);
+        assert_eq!(refused, Some(above(share)));
+    }
+    let held = refusal(&whole, &[("HUGEPAGES", "107")]);
+    assert!(held.is_none_or(|why| !why.contains("above the share")));
+    assert!(!scratch.path().join("state").exists());
+}
+
 #[test]
 fn a_run_of_two_lives_ends_in_a_record_a_life_and_what_ends_behind_them_cuts_the_last() {
     let scratch = Scratch::new();

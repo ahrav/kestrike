@@ -572,7 +572,14 @@ impl Turned {
         })
     }
 
-    fn held(&self, phases: &Phases, volume_bytes: u64, kind: &str) -> Result<(), String> {
+    /// The pages of 2 MiB that the arenas of the run's owners take, and those of them on the node of the calling
+    /// thread's processor. Each of several owners binds its arena to the node of its own turn, so none is counted there.
+    fn held(
+        &self,
+        phases: &Phases,
+        volume_bytes: u64,
+        kind: &str,
+    ) -> Result<(u64, u64), String> {
         self.seated_on(phases)?;
         let rows = crate::bind::Host::system().identity_rows();
         let row = DeviceKind::parse(kind)
@@ -619,7 +626,12 @@ impl Turned {
         let sizes = self.sizes(phases, volume_bytes).map_err(refused)?;
         let at = (Path::new("/"), instance);
         let plan = self.plan(&sizes, &planned, at, seats, first);
-        plan.map(drop).map_err(refused)
+        let backing = plan.and_then(|plan| plan.product().backing());
+        let pages = backing.map_err(refused)?.div_ceil(2 << 20);
+        Ok(match first {
+            Some((owners, _)) => (pages.saturating_mul(u64::from(owners)), 0),
+            None => (pages, pages),
+        })
     }
 }
 
@@ -630,8 +642,8 @@ pub(crate) fn owner_worded(var: Var<'_>) -> Result<(), String> {
 pub(crate) fn owner_planned(
     var: Var<'_>,
     (phases, bytes, kind): (&Phases, u64, &str),
-) -> Result<(), String> {
-    asked(var)?.map_or(Ok(()), |turned| turned.held(phases, bytes, kind))
+) -> Result<(u64, u64), String> {
+    asked(var)?.map_or(Ok((0, 0)), |turned| turned.held(phases, bytes, kind))
 }
 
 struct Unanswered;
