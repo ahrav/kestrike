@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 108 |
+| Revision | 109 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1107,18 +1107,20 @@ An owner whose end gave no proof that its network function or its range of the d
 more in that process (`Ending::held` in `host/owners.rs`). Its function keeps bus mastering and can still write the
 owner's memory, which stays mapped and counted. The other owners of the drive serve on.
 
-- Leave the process running while the others serve. A restart ends every owner of the drive, and no start may follow it
-  in that boot: the start that proves a killed owner's devices quiet reads the record of one owner, and no shipped
-  start takes a root of several.
+- Leave the process running while the others serve. A restart ends every owner of the drive.
 - Release nothing and bind nothing in the root or in any `owner.<k>` while the process runs. The process holds each
   function's VFIO group, and a release ends `VfioInUse`.
 - Ask for the reboot as [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) does. It takes every owner of
   the drive down at once.
-- Behind the process's end, read the mark of the boot in the root and in each `owner.<k>`. A mark bars the binds and
-  the releases of its own directory alone. The root's record names the controller alone, so the proof of a quiet
-  controller can lift the root's mark: that shows nothing of a network function. Where an owner was held, release no
-  directory of the root inside that boot, whatever the marks read.
+- Behind the process's end, read the mark of the boot in the root and in each `owner.<k>`. A mark in the root bars the
+  binds and the releases of the root and of each `owner.<k>` below it, so the record of each owner names the function
+  that it was served with until a start's proofs lift the mark or the host boots again. A mark in an `owner.<k>` bars
+  that directory alone. Where an owner was held, release no directory of the root inside that boot, whatever the marks
+  read.
 - Behind the reboot bind the drive and then each `owner.<k>`, each with `--earlier-boot`.
+- Behind the reboot and ahead of the start, release each `owner.<k>` that the process does not serve, and remove any
+  other entry of such a name: a record of an earlier boot there, a link or a file refuses the lift behind each later
+  kill, so each kill would cost a boot.
 
 ### What an ended owner leaves in the pool
 
@@ -1202,6 +1204,8 @@ release held behind one, and a start or an incarnation that unwound print a line
   | The line | What it asks |
   | --- | --- |
   | `cell-unstopped holds this boot's id: ... no proof of a quiet controller lifts the mark: <what refused>; [<n> files of <bytes> bytes in length stand in <directory> and stay while the pool stays mounted and the files are left;] reboot the host before the next start` | A reboot of the owner's host. `<what refused>` is the entry with no instance mark, the mappings, the bound claim of the volume or of the network function, a step of the controller's proof by its number and name, the same of the network function's proof behind `the network function at <address>:`, or the mark's removal. The part in brackets stands where files of an earlier start do ([above](#what-an-ended-owner-leaves-in-the-pool)); leave them. |
+  | The first line above with `lifts the mark: owner <k> of the earlier process: <what refused>` | The same reboot. The part names owner k of [a drive that several owners share](#one-owner-of-several-that-share-a-drive): the lock of its state directory, its mappings, the bound claim of its network function or a step of that function's proof. Where it holds `release <directory>`, release that directory behind the reboot and ahead of the start, if the start serves no owner k. |
+  | The first line above with `lifts the mark: the owners' records below this state directory did not list: <directory>: <error>` | The same reboot. Where the line holds `remove that entry`, a link or a file stands at the name of an owner's directory: remove it behind the reboot and ahead of the start. Escalate with the line where it names another error. |
   | `cell-unstopped holds no boot's id; reboot the host before the next start and remove the file` | A reboot of the owner's host, and behind it the removal of the entry `cell-unstopped` from the state directory. |
   | `cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: ...; the next start goes on`, or the same line with `the proofs of a quiet controller and of each recorded network function` | Nothing. The proofs passed and the start removed the mark, and the supervisor's next start meets none. Record the run. |
   | `cell-unstopped held this boot's id before this start took its memory and is gone under the owner lock: ...; the next start goes on` | Nothing. A lift removed the mark behind this start's first read of it: another start's proof, or the proven stop of the owner that laid it. This start took its storage under the mark and ended, and the next start meets none. Record the run. |

@@ -1913,3 +1913,33 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_writes_nothing_an
 }
 #[path = "lane_throttle_tests.rs"]
 mod throttle_tests;
+
+#[test]
+fn a_contained_panic_of_an_owner_s_lane_counts_against_that_owner_and_against_no_neighbour() {
+    let id = "host::lane::tests::a_contained_panic_of_an_owner_s_lane_counts_against_that_owner_and_against_no_neighbour";
+    crate::exact_child::run(id, std::time::Duration::from_secs(120), || {
+        use crate::host::panic_note::{adopt, mark};
+
+        let (own, beside) = (mark(0), mark(1));
+        adopt(Some(0));
+        let store = seeded();
+        started(&store, |lane| {
+            store.panic.store(true, Ordering::Release);
+            lane.submit(view()).unwrap();
+            assert!(matches!(lane.wait(), Some(Done::Panicked)));
+        });
+        let listings = mark(0);
+        started(&seeded(), |lane| {
+            let (planted, _begun, release) = listing();
+            lane.list(planted).expect("the one listing");
+            release.send(false).unwrap();
+            assert!(matches!(listed(lane), Done::Panicked));
+        });
+        adopt(None);
+        assert!(
+            own.struck() && listings.struck(),
+            "each panic of the lane and of its listing shows in the mark of the owner that started the lane"
+        );
+        assert!(!beside.struck(), "the neighbour's mark reads none");
+    });
+}

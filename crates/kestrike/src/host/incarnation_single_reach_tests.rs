@@ -40,7 +40,7 @@ use crate::host::duties::tests::fill_bytes_until;
 use crate::host::fencer::{Admitted, Connect, Connected, Release};
 use crate::host::lane::Lane;
 use crate::host::link::tests::run;
-use crate::host::link::{Link, Status};
+use crate::host::link::{Link, Run, Status};
 use crate::host::recover::{Role, Sources, survey};
 use crate::host::recover_reach_tests::{admission_of, admitted, compared, lent, mapped_at};
 use crate::host::recover_tests::{Watch, WatchedClock, inputs, role_pair};
@@ -400,6 +400,22 @@ impl Getting {
 pub(crate) fn started<'x, D, C, R>(
     store: &Shared,
     local: &mut R,
+    device: (C, Option<Single<'x>>, &'x BufferArena<TestPlatform>),
+    drive: Drive,
+    rig: &impl Rig<D>,
+) -> Ran
+where
+    D: Disk,
+    C: Connect<D>,
+    R: HoldSource + HoldRecords,
+{
+    started_as(run(2), store, local, device, drive, rig)
+}
+
+pub(crate) fn started_as<'x, D, C, R>(
+    run: Run,
+    store: &Shared,
+    local: &mut R,
     (connect, single, arena): (C, Option<Single<'x>>, &'x BufferArena<TestPlatform>),
     drive: Drive,
     rig: &impl Rig<D>,
@@ -447,7 +463,7 @@ where
     let composition = Composition {
         announce: Announce {
             link,
-            run: run(2),
+            run,
             ended: None,
             unsettled: false,
             tries: std::num::NonZeroU32::MIN,
@@ -455,7 +471,7 @@ where
         },
         inputs: &fixed,
         instance: &unbound,
-        execution: execution_bytes(),
+        execution: run.1.execution(),
         client,
         local,
         state: std::path::Path::new("/srv/state"),

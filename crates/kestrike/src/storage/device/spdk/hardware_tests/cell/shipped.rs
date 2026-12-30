@@ -1412,7 +1412,7 @@ where
                volume: &VolumeRecord,
                shard: &ShardRecord| {
         joined.role.set(Some(named));
-        crate::host::ranges::vet(product, client, named, volume, shard)
+        crate::host::ranges::vet(product, client, (named, local.lock.state_dir()), volume, shard)
     };
     let asked = (product.spdk().queue_pairs, product.body_check_cpus().len());
     let mut witness_us = || last.get();

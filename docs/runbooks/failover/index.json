@@ -1285,6 +1285,16 @@
    "kind": "procedure",
    "actions": [
     {
+     "path": "crates/kestrike/src/host/owners.rs",
+     "symbol": "pub struct Ending",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/spdk/quiet_port.rs",
+     "symbol": "pub(crate) fn admitted",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/restart.rs",
      "symbol": "pub enum Check",
      "sha256": null

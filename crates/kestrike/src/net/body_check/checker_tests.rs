@@ -775,3 +775,38 @@ fn the_thread_publishes_a_burst_s_verdicts_behind_its_last_pass_and_behind_two_a
     opener.join().expect("the opener");
     drop(leases);
 }
+
+#[test]
+fn a_panic_of_an_owner_s_checking_thread_counts_against_that_owner_though_take_raises_it_past_the_hook()
+ {
+    let id = "net::body_check::checker_tests::a_panic_of_an_owner_s_checking_thread_counts_against_that_owner_though_take_raises_it_past_the_hook";
+    crate::exact_child::run(id, Duration::from_secs(120), || {
+        use crate::host::panic_note::{adopt, bounded, mark};
+
+        let (own, beside) = (mark(0), mark(1));
+        adopt(Some(0));
+        let ring = keyed(&KEY, 1);
+        let pool = test_pool(4, 1).unwrap();
+        let planted = |_: &_, _: &Job<u32>| -> Verdict<u32> { panic!("planted in the pass") };
+        let mut checker: BodyChecker<'static, u32> =
+            Checker::started(4, thread_cpu(), &ring, planted, Empty).expect("the checker starts");
+        let (lease, hold) = packet(&pool, &sealed(&ring, 1, &body(100)));
+        let pushed = job(1, 1, &lease, &hold);
+        assert!(checker.push(hold, pushed).is_ok());
+        checker.publish();
+        drop(lease);
+        within("the thread's end", || checker.failed());
+        let (taken, note) = bounded("owner.0", || checker.take());
+        assert!(
+            taken.is_none() && note.is_none(),
+            "the take unwinds on the owner's thread and the hook reads no panic there"
+        );
+        adopt(None);
+        assert!(
+            own.struck(),
+            "the panic of its checking thread counts against owner 0"
+        );
+        assert!(!beside.struck(), "the neighbour's mark reads none");
+        drop(checker);
+    });
+}

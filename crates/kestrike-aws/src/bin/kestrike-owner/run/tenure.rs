@@ -94,26 +94,28 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use kestrike::bind::supervise::frames;
-use kestrike::bind::{FreshRecords, Metadata, NvmeBinding};
+use kestrike::bind::{FreshRecords, NvmeBinding};
 use kestrike::failover::admission::AdmissionError;
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::fresh::Refusals;
 use kestrike::failover::identity::Key;
 use kestrike::failover::reconcile::StandbyGate;
 use kestrike::failover::record::LocalRecord;
-use kestrike::failover::records::{EXECUTION, Execution, Host, ShardRecord, VolumeRecord};
+use kestrike::failover::records::{Host, ShardRecord, VolumeRecord};
 use kestrike::failover::report::{Ended as Label, RecoveryStatus};
 use kestrike::failover::restart::LocalSource;
 use kestrike::host::cause::Cause;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
 use kestrike::host::duties::{NamedVersion, STATUS_US, StoppedFills, StrayedRoll};
+use kestrike::host::fencer::{Admitted, Connect, Kept};
 use kestrike::host::incarnation::{
-    Announce, Composition, Device, Ending, Held, Opening, Serving, Stopped,
+    Announce, Composition, Device, Ending, Held, Opening, Serving, Single, Stopped,
 };
-use kestrike::host::lab::{LabHanded, lab_clock};
+use kestrike::host::lab::{LabHanded, LabPending, lab_clock};
 use kestrike::host::lane::Plane;
 use kestrike::host::link::{Link, Run, Status};
+use kestrike::host::panic_note;
 use kestrike::host::plan::{self, Hosted, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
@@ -122,13 +124,14 @@ use kestrike::host::{Duties, Exit, HostGate, Inputs, Lane, Rerun, incarnate};
 use kestrike::native::{Burst, Dataplane, EnaPort, Handoff, Port, Returned};
 use kestrike::net::{Keys, Owner, OwnerConfig};
 use kestrike::storage::device::connect::ConnectError;
+use kestrike::storage::device::{Exclusion, exclusion};
 use kestrike::storage::store::{Client, Store, WatermarkLog};
 use kestrike::storage::{
-    BootClock, CpuSet, DeviceNotes, LinuxPlatform, ServingClock, SpdkAttachError, Storage,
+    BootClock, CpuSet, DeviceNotes, LinuxPlatform, ServingClock, SpdkAttachError, SpdkDisk, Storage,
 };
 
 use super::hold::Unproven;
-use super::lines::{kept_panic, said, tell};
+use super::lines::{said, tell};
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
@@ -169,7 +172,6 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) inputs: Inputs,
     pub(crate) client: Client<S, L>,
     pub(crate) local: FreshRecords<'l>,
-    pub(crate) metadata: &'p dyn Metadata,
     pub(crate) storage: &'p Storage<LinuxPlatform>,
     /// The CPUs the store lane runs on, the recovery helpers' set.
     pub(crate) cpus: CpuSet,
@@ -383,12 +385,115 @@ pub(crate) fn park(
 /// (ONE-COMPOSITION, STOP-ORDER).
 pub(crate) fn incarnation<'b, 'e, 'l, S, L>(
     parts: Parts<'_, 'l, S, L>,
-    mut dataplane: Dataplane<'b, 'e, LinuxPlatform>,
-    stage: &Stage<'l>,
+    dataplane: Dataplane<'b, 'e, LinuxPlatform>,
+    stage: &'b Stage<'l>,
 ) -> (Returned<'b, 'e>, Outcome)
 where
     S: Store + Send,
     L: WatermarkLog + Send,
+{
+    let (role, install) = (Cell::new(None::<Role>), Cell::new(None::<String>));
+    let (registration, metadata, err) = (dataplane.registration, parts.local.metadata, parts.err);
+    let unconnected = |refused| ConnectError::Attach(SpdkAttachError::Authority(refused));
+    // A restart's record is read ahead of the handle's take: a read that refuses or unwinds leaves the
+    // handle with the stage for its stop.
+    let recorded =
+        || LocalSource::local(stage.lock).map_err(|_| unconnected(AdmissionError::Record));
+    let mapped = parts.mapped.clone();
+    match exclusion(mapped.kind.name(), mapped.pci) {
+        Some(Exclusion::SingleReach(reach)) => {
+            let connect = Admitted(|kept| match kept {
+                Kept::Admission(admission) => connected(stage, &install, err, |pending| {
+                    pending.install_single_fresh(metadata, registration, (admission, reach))
+                }),
+                Kept::Built(built) => {
+                    let record = recorded()?;
+                    connected(stage, &install, err, |pending| {
+                        pending.install_single_restart(registration, (record, reach, &built))
+                    })
+                }
+            });
+            let admit = Box::new(move |reach| {
+                let admitted = stage.lent(|pending| pending.admit(metadata, reach));
+                admitted.unwrap_or(Err(SpdkAttachError::Authority(AdmissionError::Binding)))
+            });
+            let single = Some(Single { mapped, admit });
+            tenure(
+                parts,
+                dataplane,
+                stage,
+                (&role, &install),
+                (connect, single),
+            )
+        }
+        Some(Exclusion::Reservations) | None => {
+            let connect = || match role.get() {
+                Some(Role::Fresh) => connected(stage, &install, err, |pending| {
+                    pending.install_fresh(metadata, registration)
+                }),
+                _ => {
+                    let record = recorded()?;
+                    connected(stage, &install, err, |pending| {
+                        pending.install_restart(registration, record)
+                    })
+                }
+            };
+            tenure(parts, dataplane, stage, (&role, &install), (connect, None))
+        }
+    }
+}
+
+fn connected<'l, D, T>(
+    stage: &Stage<'l>,
+    install: &Cell<Option<String>>,
+    err: &Handoff,
+    installed: impl FnOnce(LabPending<'l>) -> Result<T, ConnectError<D>>,
+) -> Result<T, ConnectError<D>> {
+    let Some(pending) = stage.take() else {
+        let refused = SpdkAttachError::Authority(AdmissionError::Binding);
+        return Err(ConnectError::Attach(refused));
+    };
+    let ((pairs, granted), (depth, kept)) = pending.queues();
+    said(
+        err,
+        format_args!(
+            "the controller granted {granted} of the {pairs} queue pairs the plan asked, and its driver \
+             keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}"
+        ),
+    );
+    if let Some((part, commands)) = pending.part_grant() {
+        said(
+            err,
+            format_args!(
+                "part_bytes={part}: a read or a write above {part} bytes leaves as equal parts of at most {part} \
+                 bytes, a write near the volume's full rate of at most twice that, and one queue pair holds {commands} commands"
+            ),
+        );
+    }
+    let connected = installed(pending);
+    // The run's last line names either refusal of an install. The fencer keeps an install's attach error
+    // for the open's cause, and nothing of a readiness sample that failed.
+    match &connected {
+        Err(ConnectError::Unready(_, unready)) => install.set(Some(format!("{unready:?}"))),
+        Err(ConnectError::Controller(_)) => {
+            install.set(Some("the controller's readiness sample failed".to_owned()));
+        }
+        Ok(_) | Err(ConnectError::Attach(_)) => {}
+    }
+    connected
+}
+
+fn tenure<'b, 'e, 'l, S, L, C>(
+    parts: Parts<'_, 'l, S, L>,
+    mut dataplane: Dataplane<'b, 'e, LinuxPlatform>,
+    stage: &Stage<'l>,
+    (role, install): (&Cell<Option<Role>>, &Cell<Option<String>>),
+    (connect, single): (C, Option<Single<'b>>),
+) -> (Returned<'b, 'e>, Outcome)
+where
+    S: Store + Send,
+    L: WatermarkLog + Send,
+    C: Connect<SpdkDisk<'l>>,
 {
     let Parts {
         gate,
@@ -405,7 +510,6 @@ where
         inputs,
         client,
         mut local,
-        metadata,
         storage,
         cpus,
         stop,
@@ -414,7 +518,8 @@ where
         status,
         unproven,
     } = parts;
-    let (arena, registration) = (dataplane.arena, dataplane.registration);
+    let panics = panic_note::mark(panic_note::owner().unwrap_or(0));
+    let arena = dataplane.arena;
     let volume = inputs.holder().volume;
     let link = Link::default();
     let unbound = |_: Host| None::<InstanceId>;
@@ -427,74 +532,25 @@ where
     let turns = Turns::default();
     let now_us = || turns.turn(reading(&mut boot), stop, std::thread::sleep);
     // The role the vetting step was called with, which the connect installs its authority for.
-    let role = Cell::new(None::<Role>);
     let vet =
         |client: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
             role.set(Some(named));
-            kestrike::host::ranges::vet(plan, client, named, volume, shard)
+            kestrike::host::ranges::vet(plan, client, (named, &config.state), volume, shard)
         };
-    let install = Cell::new(None::<String>);
     let late = Cell::new(None::<String>);
-    let connect = || {
-        let unconnected = |refused| Err(ConnectError::Attach(SpdkAttachError::Authority(refused)));
-        // A restart's record is read ahead of the handle's take: a read that refuses or unwinds leaves the
-        // handle with the stage for its stop.
-        let record = match role.get() {
-            Some(Role::Fresh) => None,
-            _ => match LocalSource::local(stage.lock) {
-                Ok(record) => Some(record),
-                Err(_) => return unconnected(AdmissionError::Record),
-            },
-        };
-        let Some(pending) = stage.take() else {
-            return unconnected(AdmissionError::Binding);
-        };
-        let ((pairs, granted), (depth, kept)) = pending.queues();
-        said(
-            err,
-            format_args!(
-                "the controller granted {granted} of the {pairs} queue pairs the plan asked, and its driver \
-                 keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}"
-            ),
-        );
-        if let Some((part, commands)) = pending.part_grant() {
-            said(
-                err,
-                format_args!(
-                    "part_bytes={part}: a read or a write above {part} bytes leaves as equal parts of at most {part} \
-                     bytes, a write near the volume's full rate of at most twice that, and one queue pair holds {commands} commands"
-                ),
-            );
-        }
-        let connected = match record {
-            None => pending.install_fresh(metadata, registration),
-            Some(record) => pending.install_restart(registration, record),
-        };
-        // The run's last line names either refusal of an install. The fencer keeps an install's attach error
-        // for the open's cause, and nothing of a readiness sample that failed.
-        match &connected {
-            Err(ConnectError::Unready(_, unready)) => install.set(Some(format!("{unready:?}"))),
-            Err(ConnectError::Controller(_)) => {
-                install.set(Some("the controller's readiness sample failed".to_owned()));
-            }
-            Ok(_) | Err(ConnectError::Attach(_)) => {}
-        }
-        connected
-    };
     // A standby's wait reads neither: its first view period ends it (STANDBY-ENDS).
     let mut witness_us = || turns.last();
     let mut persist = |_: Key| Err::<LocalRecord, AdmissionError>(AdmissionError::Record);
     let mut attached = || false;
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
-    let (hosted, mut reader) = Hosted::read_at_once(
+    let (hosted, reader) = Hosted::read_at_once(
         lab_clock(),
         LinuxPlatform,
         Box::new(BootClock::default()),
         *dataplane.budget,
     )
-    .rereading();
-    hosted.counts_of(&mut dataplane.transport, &mut reader);
+    .rereading(&mut dataplane.transport);
     let file = path.to_path_buf();
     let reads = std::thread::Builder::new().spawn(move || {
         let placed = cpus.apply_current();
@@ -532,7 +588,7 @@ where
         },
         inputs: &inputs,
         instance: &unbound,
-        execution: Execution::new([0; EXECUTION]),
+        execution: run.1.execution(),
         client,
         local: &mut local,
         state: &config.state,
@@ -542,7 +598,7 @@ where
             connect,
             arena,
             clock: fencing,
-            single: None,
+            single,
         },
         clock: Box::new(BootClock::default()),
         recovery: &mut recovery,
@@ -756,13 +812,7 @@ where
         (Parking::Standby, Some(Role::Unnamed)) => Outcome::Waits(Role::Unnamed),
         (Parking::Standby, _) => Outcome::Standby,
         (Parking::Unstopped | Parking::Stopped, _) => Outcome::Ended {
-            cycle: Cycle::read(
-                cycle.get(),
-                tallied,
-                &exit,
-                left.as_ref(),
-                kept_panic().is_some(),
-            ),
+            cycle: Cycle::read(cycle.get(), tallied, &exit, left.as_ref(), panics.struck()),
             exit,
             left,
             install,

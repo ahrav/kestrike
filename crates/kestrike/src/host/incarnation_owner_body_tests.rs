@@ -623,6 +623,7 @@ fn tenure<'s>(
             Label::Rerun
         }),
         planned,
+        done: false,
         unpublished: ending.unpublished,
         client: Some(Probe {
             sim,
@@ -1060,10 +1061,14 @@ fn an_end_whose_registration_still_counts_a_device_keeps_its_arena_and_its_owner
             let (over, held) = ran(&sim, &mut script);
             let siblings = if act == Act::LoseLease { 2 } else { 1 };
             let lines = sim.lines();
+            let ends_as = match act {
+                Act::LoseLease => Over::Requested,
+                _ => Over::Done,
+            };
             assert_eq!(
                 (over, held),
-                (Over::Requested, vec![0]),
-                "{act:?}: the loop names the owner: {lines:?}"
+                (ends_as, vec![0]),
+                "{act:?}: the loop names the owner, and behind a lost port it returns once both owners ended: {lines:?}"
             );
             let (kept, unwound, noted, unproven, undone) = ends(&lines, 0)[0];
             assert!(

@@ -590,7 +590,7 @@ impl Turned {
         let names = names.into_iter().map(Reader::name).collect::<Vec<_>>();
         let refused = |why: String| format!("{}: {why}", names.join(", "));
         let planned = NvmeBinding {
-            volume: "vol-000000000000000".to_owned(),
+            volume: "vol-00000000000000".to_owned(),
             bdf: String::new(),
             nsid: 1,
             sector_size: 4096,

@@ -1237,7 +1237,8 @@ pub use device::{
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
-    DRAIN_BOUND_US, Drive, HeadRead, LendRefusal, Lent, PROOF_BOUND_US, Seat, SeatPhase, Turn,
+    DRAIN_BOUND_US, Drive, HeadRead, HeadWord, Leased, LendRefusal, Lent, PROOF_BOUND_US, Seat,
+    SeatPhase, Turn,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{

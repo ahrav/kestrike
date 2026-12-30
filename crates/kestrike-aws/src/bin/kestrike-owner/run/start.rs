@@ -86,6 +86,7 @@ use kestrike::host::lab::{LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::several::{self, Road, Unplanned};
+use kestrike::host::several_start::{Site, Unreadied, readied};
 use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, LabQualification};
 use kestrike::native::{DmaObserved, Ended, LEFT, MarkKeeper, bring_up, short_pool};
@@ -212,6 +213,9 @@ pub(crate) struct Start<'a> {
     pub(crate) locks: &'a Path,
     pub(crate) err: &'a mut dyn Write,
     pub(crate) lines: &'a dyn Fn() -> io::Result<Lines>,
+    pub(crate) rings: &'a dyn Fn() -> Result<(), String>,
+    /// `gate` answers whether this build serves the mapped drive for several owners.
+    pub(crate) gate: &'a dyn Fn(&NvmeBinding) -> Result<(), String>,
 }
 
 /// The process's own invocation, whose words behind its name are `words`: the status of `run`, or `None`
@@ -308,6 +312,8 @@ pub(crate) fn on(
         posture: &DmaObserved::of_host,
         err,
         lines,
+        rings: &kestrike::native::rings_kept,
+        gate: &several::gated,
     };
     start.run(words)
 }
@@ -545,8 +551,9 @@ impl Start<'_> {
     }
 
     /// A mapping failure ends the run with [`End::Failed`]. After planning each owner's range, `of_ranges`
-    /// reports the process cost on one line of standard error, checks whole-process admission against the
-    /// host's table, and ends the run with [`End::Refused`].
+    /// reports the process cost on one line of standard error and runs the steps ahead of the first device in
+    /// the order of [`readied`], each refusal with the status of its kind. A start that took each step gives
+    /// what it laid back and ends with [`End::Refused`].
     fn of_ranges(&mut self, config: &Config, cpus: (CpuSet, u32)) -> u8 {
         let mapped = match (self.mapped)(config) {
             Ok(entry) => entry,
@@ -595,11 +602,41 @@ impl Start<'_> {
             checks: 0,
             bind: &bound,
         };
-        if let Err(unfit) = several.admitted(self.host, self.locks, &seating) {
-            return self.ended(End::Failed, unfit);
+        let identity = (self.identity)();
+        let shown = identity.as_ref();
+        let shown = shown.map(|(instance, boot)| (instance.as_str(), boot.as_str()));
+        let first = several.owners().first();
+        let pool = first.map_or(Path::new(""), |owner| owner.plan.dataplane().hugepage_dir);
+        let (host, state) = (self.host, config.state.as_path());
+        let site = Site {
+            host,
+            root: state,
+            mapped: &mapped,
+            locks: self.locks,
+            seating,
+            pool,
+            shown,
+            rings: (self.rings)(),
+            gate: (self.gate)(&mapped),
+        };
+        // The road of several owners takes no memory ahead of its lock, so no lift can have removed the mark behind
+        // such memory: the lift reads the mark under the lock alone.
+        let ahead = marked_ahead(state, None);
+        let ready = readied(&several, site, |lock| {
+            quiet_boot(host, lock, shown, &ahead, pool)
+        });
+        let ready = match ready {
+            Ok(ready) => ready,
+            Err(Unreadied::Refused(line)) => return self.ended(End::Refused, line),
+            Err(Unreadied::Marked(line)) => return self.ended(End::Marked, line),
+            Err(Unreadied::Failed(line)) => return self.ended(End::Failed, line),
+        };
+        let mut line = "the start of the owners took each step ahead of its first device; this build composes \
+                        no owner of a range"
+            .to_owned();
+        for refused in ready.undone() {
+            line.push_str(&format!("; {refused}"));
         }
-        let line = "the host's table admits the owners; this build composes no holder of the drive and no \
-                    owner of a range";
         self.ended(End::Refused, line)
     }
 
@@ -886,7 +923,6 @@ impl Start<'_> {
                         inputs,
                         client,
                         local,
-                        metadata,
                         storage,
                         cpus,
                         stop: stop.flag(),

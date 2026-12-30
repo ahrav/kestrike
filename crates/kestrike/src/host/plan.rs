@@ -182,7 +182,7 @@ use super::lane::Plane;
 use super::supervise::{SPACED_NAME, spaced_of};
 use crate::bind::{NvmeBinding, identity_reach, share};
 use crate::failover::bounds::Bounds;
-use crate::failover::identity::Split;
+use crate::failover::identity::{DRIVE_DIGITS, Split};
 use crate::failover::planned::Deadline;
 use crate::failover::poll::Holder;
 use crate::failover::records::{
@@ -1256,7 +1256,7 @@ impl Plan {
         let Some(range) = range else {
             return Err(refused(&OWNERS)(format!(
                 "the mapped entry names no drive that splits into {owners} ranges: a drive of several owners \
-                 is named `vol-` and 15 digits, and its count is 2 to {}",
+                 is named `vol-` and {DRIVE_DIGITS} digits, and its count is 2 to {}",
                 Split::MOST
             )));
         };
@@ -1733,7 +1733,7 @@ impl Plan {
         let Some((_, split)) = named else {
             return Err(refused(&[])(format!(
                 "the mapped entry of kind {:?} under the name {} is no range of an `nvme` drive: a \
-                 range's name is `vol-`, 15 digits, the count and the index",
+                 range's name is `vol-`, {DRIVE_DIGITS} digits, the count and the index",
                 mapped.kind, mapped.volume
             )));
         };
@@ -2317,7 +2317,7 @@ enum Asked {
     Count,
 }
 
-/// The reader's end of a composition's asks: each ask of a judgment carries its number, and the answer carries it back. A reader that was lent a transport's egress count ([`Hosted::counts_of`]) reads it as well: its thread serves nothing that a wait for the device would hold.
+/// The reader's end of a composition's asks: each ask of a judgment carries its number, and the answer carries it back. It reads the egress count of the transport that [`Hosted::rereading`] was given as well: its thread serves nothing that a wait for the device would hold.
 pub struct Reader {
     asks: Receiver<Asked>,
     told: SyncSender<(u64, Result<(), String>)>,
@@ -2431,7 +2431,8 @@ impl Hosted {
         }
     }
 
-    pub fn rereading(mut self) -> (Self, Reader) {
+    /// Has the thread that runs the returned [`Reader`] judge the configuration and read `transport`'s egress count. Without a reader the owner's egress is never shaped.
+    pub fn rereading<P: Port>(mut self, transport: &mut Burst<'_, P>) -> (Self, Reader) {
         // One judgment and one count stand asked at most.
         let (asks, asked) = mpsc::sync_channel(2);
         let (told, tells) = mpsc::sync_channel(1);
@@ -2443,16 +2444,16 @@ impl Hosted {
             taken: false,
             last: None,
         });
-        let reader = Reader {
+        let mut reader = Reader {
             asks: asked,
             told,
             counts: None,
         };
+        self.counts_of(transport, &mut reader);
         (self, reader)
     }
 
-    /// Lends the thread of `reader`, this composition's, to `transport`'s reads of its egress count. A composition with no reader lends none, and its owner's egress is never shaped.
-    pub fn counts_of<P: Port>(&self, transport: &mut Burst<'_, P>, reader: &mut Reader) {
+    fn counts_of<P: Port>(&self, transport: &mut Burst<'_, P>, reader: &mut Reader) {
         let Some(file) = &self.file else {
             return;
         };

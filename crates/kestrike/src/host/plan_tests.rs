@@ -3263,7 +3263,8 @@ pub(in crate::host) fn hosted(plan: &Plan, time: &Rc<Cell<u64>>) -> Hosted {
     if JUDGE.with_borrow(Option::is_none) {
         return hosted;
     }
-    let (hosted, reader) = hosted.rereading();
+    let mut transport = mock::burst(MockPort::open(), mock::watch());
+    let (hosted, reader) = hosted.rereading(&mut transport);
     READER.set((READS_FROM.get() != u64::MAX).then_some(reader));
     hosted
 }
@@ -3281,14 +3282,13 @@ fn a_standing_judgment_holds_back_a_count_and_no_recovery() {
         ..MockPort::open()
     };
     let mut burst = mock::burst(port, mock::watch());
-    let (mut hosted, mut reader) = Hosted::read_at_once(
+    let (mut hosted, reader) = Hosted::read_at_once(
         ScriptedClock::trusted(),
         TestPlatform::heap(4096),
         serving_clock(&Rc::new(Cell::new(0))),
         EngineBudget::new(0),
     )
-    .rereading();
-    hosted.counts_of(&mut burst, &mut reader);
+    .rereading(&mut burst);
     let (standing, stood) = stands;
     let thread = std::thread::spawn(move || {
         reader.run(|| {

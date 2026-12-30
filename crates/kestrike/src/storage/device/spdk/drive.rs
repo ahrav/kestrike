@@ -103,6 +103,29 @@ impl Shared {
         let before = self.phases[range].try_update(Ordering::AcqRel, Ordering::Acquire, lent);
         before.ok().map(|word| (word >> 3) + 1)
     }
+
+    fn reported(&self, (range, tenure): (usize, u64), format: FormatId) -> bool {
+        let word = self.phases[range].load(Ordering::Acquire);
+        let calling = CALLING.iter().any(|phase| *phase as u64 == word & 7);
+        let first = range == 0 && word >> 3 == tenure && calling;
+        if first {
+            let formatted = &self.formatted;
+            *formatted.lock().unwrap_or_else(PoisonError::into_inner) = Some(format);
+        }
+        first
+    }
+}
+
+#[derive(Debug)]
+pub struct HeadWord {
+    shared: Arc<Shared>,
+    at: (usize, u64),
+}
+
+impl HeadWord {
+    pub fn formatted(&self, format: FormatId) -> bool {
+        self.shared.reported(self.at, format)
+    }
 }
 
 /// A [`ControllerEvent::Reset`] with `Some(code)` where `code != libc::ENXIO` ends only the calling range.
@@ -178,14 +201,7 @@ impl Lent {
     /// Stores `format` as the first range's report while this tenure of the first range may call the native
     /// layer. The method returns `true` exactly when it stores `format`.
     fn formatted(&self, format: FormatId) -> bool {
-        let word = self.shared.phases[self.range].load(Ordering::Acquire);
-        let calling = CALLING.iter().any(|phase| *phase as u64 == word & 7);
-        let first = self.range == 0 && word >> 3 == self.tenure && calling;
-        if first {
-            let formatted = &self.shared.formatted;
-            *formatted.lock().unwrap_or_else(PoisonError::into_inner) = Some(format);
-        }
-        first
+        self.shared.reported((self.range, self.tenure), format)
     }
 }
 
@@ -430,6 +446,13 @@ impl<N: Native> Seat<N> {
 
     pub fn head(&self) -> HeadSlots {
         self.head
+    }
+
+    pub fn head_word(&self) -> HeadWord {
+        HeadWord {
+            shared: Arc::clone(&self.holder.shared),
+            at: (self.holder.range, self.holder.tenure),
+        }
     }
 }
 
@@ -835,10 +858,16 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
         registration: &mut ArenaRegistration<'_>,
         record: LocalRecord,
     ) -> Self {
+        let mut disk = Self::leased(seat, registration);
+        disk.install_authority(record);
+        disk
+    }
+
+    fn leased(seat: Seat<N>, registration: &mut ArenaRegistration<'_>) -> Self {
         let lease = registration.range_attached(seat.holder.tenure());
         // SAFETY: the seat's controller stays valid while the seat's holder keeps it attached.
         let segments = unsafe { N::pointers(seat.ctrlr.as_ptr()) }.segments();
-        let mut disk = Self {
+        Self {
             authority: None,
             ctrlr: seat.ctrlr,
             ns: seat.ns,
@@ -883,9 +912,47 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
             _lock: std::marker::PhantomData,
             _owner_thread: std::marker::PhantomData,
             _native: std::marker::PhantomData,
-        };
-        disk.install_authority(record);
-        disk
+        }
+    }
+}
+
+/// The lent-range driver holds its device lease before authority installation.
+pub struct Leased<'l, N: Native = Spdk> {
+    disk: SpdkDisk<'l, N, Lent>,
+    entry: NvmeBinding,
+}
+
+impl<'l, N: Native> Leased<'l, N> {
+    pub fn new(
+        seat: Seat<N>,
+        _lock: &'l OwnerLock,
+        registration: &mut ArenaRegistration<'_>,
+    ) -> Self {
+        let entry = seat.entry.clone();
+        Self {
+            disk: SpdkDisk::leased(seat, registration),
+            entry,
+        }
+    }
+
+    pub fn entry(&self) -> &NvmeBinding {
+        &self.entry
+    }
+
+    pub fn into_disk(self) -> SpdkDisk<'l, N, Lent> {
+        self.disk
+    }
+
+    pub(in crate::storage::device::spdk) fn installed(
+        self,
+        authority: crate::bind::AttachAuthority,
+    ) -> Result<SpdkDisk<'l, N, Lent>, Box<SpdkDisk<'l, N, Lent>>> {
+        let Self { mut disk, entry } = self;
+        if authority.mapped() != &entry {
+            return Err(Box::new(disk));
+        }
+        disk.install_authority(authority.into_record());
+        Ok(disk)
     }
 }
 

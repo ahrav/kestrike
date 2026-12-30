@@ -16,6 +16,7 @@ use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::disk::drive::{Leased, Lent};
 use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::native::Native;
 use crate::bind::{DeviceLock, Host, Metadata, OwnerLock};
@@ -160,7 +161,11 @@ pub fn connect_single_restart<'l, N: Native>(
         SpdkDisk::attach_single_restart(host, lock, registration, config, held, limits)
     })
     .map_err(ConnectError::Attach)?;
-    readied(disk, registration).map(|(disk, pair)| (disk, pair, Compared(())))
+    compared(readied(disk, registration))
+}
+
+pub(super) fn compared<D>(connected: Connected<D>) -> SingleConnected<D> {
+    connected.map(|(disk, pair)| (disk, pair, Compared(())))
 }
 
 pub struct FreshAdmission {
@@ -175,6 +180,10 @@ impl FreshAdmission {
 
     pub(crate) fn pair(&self) -> crate::failover::evidence::Pair {
         self.authority.pair()
+    }
+
+    pub(super) fn opened(self) -> (crate::bind::AttachAuthority, SpdkConfig) {
+        (self.authority, self.config)
     }
 
     #[cfg(test)]
@@ -208,6 +217,34 @@ pub fn admit_fresh(
     config: SpdkConfig,
     reach: crate::failover::records::Reach,
 ) -> Result<FreshAdmission, SpdkAttachError> {
+    admitted_over(host, lock, metadata, (config, reach), None)
+}
+
+pub(super) fn admitted_over(
+    host: &Host,
+    lock: &OwnerLock,
+    metadata: &dyn Metadata,
+    (config, reach): (SpdkConfig, crate::failover::records::Reach),
+    withheld: Option<&crate::bind::NvmeBinding>,
+) -> Result<FreshAdmission, SpdkAttachError> {
+    let admitted = admit_lent(host, lock, metadata, config, reach)?;
+    let mapped = admitted.entry();
+    super::disk::unattached(mapped, withheld)?;
+    if host.driver(&mapped.bdf).as_deref() != Some(crate::bind::VFIO) {
+        return Err(SpdkAttachError::KernelBinding);
+    }
+    Ok(admitted)
+}
+
+/// A caller whose holder already attached the range's controller uses [`admit_lent`] for the admission checks
+/// shared with [`admit_fresh`].
+pub fn admit_lent(
+    host: &Host,
+    lock: &OwnerLock,
+    metadata: &dyn Metadata,
+    config: SpdkConfig,
+    reach: crate::failover::records::Reach,
+) -> Result<FreshAdmission, SpdkAttachError> {
     use crate::failover::admission::AdmissionError;
     if !config.is_valid() {
         return Err(SpdkAttachError::Config);
@@ -224,13 +261,59 @@ pub fn admit_fresh(
     if !super::checks::recorded_geometry(mapped) {
         return Err(SpdkAttachError::Authority(AdmissionError::Unattached));
     }
-    if super::disk::address_attached(&mapped.bdf) {
-        return Err(SpdkAttachError::AlreadyAttached);
-    }
-    if host.driver(&mapped.bdf).as_deref() != Some(crate::bind::VFIO) {
-        return Err(SpdkAttachError::KernelBinding);
-    }
     Ok(FreshAdmission { authority, config })
+}
+
+pub enum LentStart<'b> {
+    Fresh(FreshAdmission),
+    Restart(LocalRecord, &'b crate::bind::NvmeBinding),
+}
+
+/// The caller passes a mapped and verified `registration`.
+///
+/// # Errors
+///
+/// Each error carries the driver, which the caller stops.
+pub fn connect_lent<'l, N: Native>(
+    leased: Leased<'l, N>,
+    (host, lock, metadata): (&Host, &OwnerLock, &dyn Metadata),
+    registration: &ArenaRegistration<'_>,
+    start: LentStart<'_>,
+    reach: crate::failover::records::Reach,
+) -> SingleConnected<SpdkDisk<'l, N, Lent>> {
+    use crate::failover::admission::AdmissionError;
+    let other = || SpdkAttachError::Authority(AdmissionError::Binding);
+    let admitted = match start {
+        LentStart::Fresh(FreshAdmission { authority, .. }) => {
+            let reread = lock.prepare_authority(host, metadata);
+            let reread = reread.map_err(SpdkAttachError::Authority);
+            reread.and_then(|reread| match reread.matches(&authority) {
+                true => super::disk::single_entry(authority.mapped(), reach).map(|()| authority),
+                false => Err(other()),
+            })
+        }
+        LentStart::Restart(record, built) => {
+            super::disk::restart_authority(host, lock, record, Some((reach, built)))
+        }
+    };
+    let unready = |disk, refused| Err(ConnectError::Unready(disk, refused));
+    let mut disk = match admitted {
+        Ok(authority) => match leased.installed(authority) {
+            Ok(disk) => disk,
+            Err(disk) => return unready(disk, Unready::Install(other())),
+        },
+        Err(refused) => return unready(Box::new(leased.into_disk()), Unready::Install(refused)),
+    };
+    if !disk.reach_ready() {
+        return Err(ConnectError::Controller(Box::new(disk)));
+    }
+    match disk.enable_reservations(registration) {
+        Ok(()) => {
+            let pair = disk.own();
+            Ok((disk, pair, Compared(())))
+        }
+        Err(refused) => unready(Box::new(disk), Unready::Reservations(refused)),
+    }
 }
 
 pub fn connect_single_fresh<'l, N: Native>(
@@ -242,13 +325,13 @@ pub fn connect_single_fresh<'l, N: Native>(
     reach: crate::failover::records::Reach,
     limits: ReservationLimits,
 ) -> SingleConnected<SpdkDisk<'l, N>> {
-    let FreshAdmission { authority, config } = admitted;
+    let (authority, config) = admitted.opened();
     let disk = attach_or_hold(registration, |registration| {
         let admitted = (authority, reach);
         SpdkDisk::attach_single_fresh(host, lock, metadata, registration, config, admitted, limits)
     })
     .map_err(ConnectError::Attach)?;
-    readied(disk, registration).map(|(disk, pair)| (disk, pair, Compared(())))
+    compared(readied(disk, registration))
 }
 
 /// [`admit_fresh`] for a range that this process's holder lends as `entry`. The holder's attach checked the device's
@@ -263,7 +346,7 @@ pub fn connect_single_fresh<'l, N: Native>(
     not(any(test, feature = "measure")),
     expect(dead_code, reason = "the measuring program alone lends a range")
 )]
-pub(crate) fn admit_lent(
+pub(crate) fn admit_range(
     host: &Host,
     lock: &OwnerLock,
     metadata: &dyn Metadata,
@@ -293,7 +376,7 @@ pub(crate) fn admit_lent(
     not(any(test, feature = "measure")),
     expect(dead_code, reason = "the measuring program alone lends a range")
 )]
-pub(crate) fn connect_lent<'l, N: Native>(
+pub(crate) fn connect_range<'l, N: Native>(
     host: &Host,
     lock: &'l OwnerLock,
     registration: &mut ArenaRegistration<'_>,

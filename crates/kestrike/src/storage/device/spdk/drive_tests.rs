@@ -20,7 +20,7 @@ use crate::failover::record::Binding;
 use crate::failover::records::LabelState;
 use crate::host::ranges::tests::stated;
 use crate::native::{Environment, Readiness, RegistrationId, Unregistered, registration_tests};
-use crate::storage::device::connect::{ConnectError, connect_lent};
+use crate::storage::device::connect::{ConnectError, connect_range};
 use crate::storage::device::disk::{
     CommandToken, Completion, CompletionSink, DmaRange, RefusalReason,
 };
@@ -35,8 +35,8 @@ const DEPTH: u32 = 8;
 const BDF: &str = "0000:00:1e.0";
 /// Half of the scripted drive's 4 GiB, which is one of its two ranges.
 const SLICE: u64 = 1 << 31;
-const DRIVE: &str = "vol-0123456789abcde";
-const NAMES: [&str; 2] = ["vol-0123456789abcde20", "vol-0123456789abcde21"];
+const DRIVE: &str = "vol-0123456789abcd";
+const NAMES: [&str; 2] = ["vol-0123456789abcd20", "vol-0123456789abcd21"];
 const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: DEPTH,
     queue_pairs: 4,
@@ -254,6 +254,44 @@ fn seated(
     disk.registered = Some((base, usize::MAX - base));
     disk.medium_withheld = false;
     (disk, pages)
+}
+
+#[test]
+fn a_leased_range_refuses_the_medium_ahead_of_its_authority_and_its_stop_returns_the_lease_and_the_range()
+ {
+    let mut drive = lender("leased");
+    let setup = crate::bind::authority_tests::Setup::new();
+    let env = Box::leak(Box::new(Environment::detached()));
+    let arena = Box::leak(Box::new(registration_tests::new_arena()));
+    let mut registration = registration_tests::ready(env, arena);
+    let seat = drive.lend(0).unwrap();
+    let entry = seat.entry().clone();
+    let leased = Leased::new(seat, &setup.lock, &mut registration);
+    assert_eq!((leased.entry(), registration.devices()), (&entry, 1));
+    let mut disk = leased.into_disk();
+    assert_eq!(disk.pair(), None, "a lease installs no authority");
+    let submits = count(Call::Submit);
+    for write in [true, false] {
+        let refused = submit(&mut disk, &mut [0; PAGE], write, 0, 0);
+        assert!(refused.is_err(), "write {write}: {refused:?}");
+    }
+    assert_eq!(
+        count(Call::Submit),
+        submits,
+        "no command reached the device"
+    );
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    let proof = disk
+        .stop_proof()
+        .expect("the drained range proves its stop");
+    assert_eq!(registration.device_stopped(proof), Ok(()));
+    assert_eq!(registration.devices(), 0);
+    drop(disk);
+    assert_eq!(drive.turn(1), Turn::Lending);
+    assert!(
+        drive.lend(0).is_ok(),
+        "the range is free for its next tenure"
+    );
 }
 
 fn submit(
@@ -1303,7 +1341,7 @@ fn a_lent_range_connects_under_its_own_entry_and_its_owner_s_stored_record_alone
     ];
     for (admitted, why) in refused {
         let seat = drive.lend(0).unwrap();
-        let connected = connect_lent(setup.host(), &setup.lock, &mut registration, admitted, seat);
+        let connected = connect_range(setup.host(), &setup.lock, &mut registration, admitted, seat);
         let refusal = match connected.map(drop) {
             Err(ConnectError::Attach(refusal)) => Err(refusal),
             Err(_) => panic!("{why:?}: a driver came of the refusal"),
@@ -1316,7 +1354,7 @@ fn a_lent_range_connects_under_its_own_entry_and_its_owner_s_stored_record_alone
     setup.lock.persist_local(&record).unwrap();
     SCRIPT.with_borrow_mut(|script| script.registers.push_back((1, 1)));
     let seat = drive.lend(0).unwrap();
-    let connected = connect_lent(setup.host(), &setup.lock, &mut registration, &own, seat);
+    let connected = connect_range(setup.host(), &setup.lock, &mut registration, &own, seat);
     let Ok((mut disk, pair, _)) = connected else {
         panic!("the range connects under its own entry");
     };
@@ -1653,6 +1691,7 @@ fn the_loop_lends_each_range_once_and_returns_behind_the_controller_s_proven_sto
             last: false,
             held: false,
             lost: false,
+            done: false,
         }
     };
     let terms = Terms {
@@ -2355,6 +2394,7 @@ fn the_loop_holds_a_blank_drive_s_later_range_with_no_end_until_the_first_range_
         last: false,
         held: false,
         lost: false,
+        done: false,
     };
     let body = |start: Start<'_, Seat<Scripted>, ()>| {
         start.pulse.seated();

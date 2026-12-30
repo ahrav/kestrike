@@ -23,6 +23,8 @@ use super::super::acceptance::{
     AcceptedIdentity, DeviceAcceptance, Mechanism, Provenance, Supply, SupplyVerdict,
     facts_hold_grown, mechanism,
 };
+#[cfg(any(test, kestrike_lab))]
+use super::super::acceptance::{Exclusion, exclusion};
 use super::super::disk::LossLatch;
 use super::super::disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
@@ -736,27 +738,13 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
         }
-        let entry = admitted.mapped();
-        single_entry(entry, reach)?;
-        let current = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
-        if current.nvme.as_ref() != Some(entry) {
-            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
-        }
-        if address_held(lock) {
-            return Err(SpdkAttachError::AlreadyAttached);
-        }
-        let reread = lock
-            .prepare_authority(host, metadata)
-            .map_err(SpdkAttachError::Authority)?;
-        if !reread.matches(&admitted) {
-            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
-        }
+        let authority = single_authority(host, lock, metadata, (admitted, reach), None)?;
         Self::connect_admitted(
             host,
             lock,
             registration,
             config,
-            admitted,
+            authority,
             (Some(reservation_limits), None),
         )
     }
@@ -1154,7 +1142,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ) -> Result<Self, SpdkAttachError> {
         let nvme =
             (inventory.nvme.as_ref()).ok_or(SpdkAttachError::Identity(IdentityPart::Record))?;
-        if !reserves(nvme.kind, nvme.pci) {
+        if !reserves(nvme.kind, nvme.pci)
+            && !crate::storage::device::serves_kind(nvme.kind, nvme.pci)
+        {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
         let read = Checked::Read {
@@ -1213,7 +1203,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         lock: &OwnerLock,
         registration: &ArenaRegistration<'_>,
         (entry, config): (&NvmeBinding, SpdkConfig),
-        authority: AttachAuthority,
+        (authority, form): (AttachAuthority, Exclusion),
     ) -> Result<Pair, InstallRefusal> {
         use super::connect::Unready;
         debug_assert!(self.authority.is_none() && self.own.is_none() && self.medium_withheld);
@@ -1240,25 +1230,27 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if stated != self.slice {
             return Err(install(SpdkAttachError::Identity(IdentityPart::Namespace)));
         }
-        let own = authority.pair();
-        let Some(exhid) = sent(entry.kind, entry.pci, Some(own)) else {
+        if exclusion(entry.kind.name(), entry.pci) != Some(form) {
             return Err(install(SpdkAttachError::Authority(AdmissionError::Binding)));
-        };
-        let timeout = Duration::from_micros(config.timeout_admin_us);
-        let unconfirmed = |failure| install(SpdkAttachError::HostIdUnconfirmed(failure));
-        self.host_id_command(Some(exhid.bytes()), timeout)
-            .map_err(unconfirmed)?;
-        if self.state != State::Running {
-            return Err(InstallRefusal::Controller);
         }
-        let held = self.host_id_command(None, timeout).map_err(unconfirmed)?;
-        if held != exhid.bytes() {
-            return Err(install(SpdkAttachError::HostIdMismatch));
-        }
-        self.revalidate(entry, config.queue_depth)
-            .map_err(install)?;
-        if !self.reach_ready() {
-            return Err(InstallRefusal::Controller);
+        let own = authority.pair();
+        if let Some(exhid) = sent(entry.kind, entry.pci, Some(own)) {
+            let timeout = Duration::from_micros(config.timeout_admin_us);
+            let unconfirmed = |failure| install(SpdkAttachError::HostIdUnconfirmed(failure));
+            self.host_id_command(Some(exhid.bytes()), timeout)
+                .map_err(unconfirmed)?;
+            if self.state != State::Running {
+                return Err(InstallRefusal::Controller);
+            }
+            let held = self.host_id_command(None, timeout).map_err(unconfirmed)?;
+            if held != exhid.bytes() {
+                return Err(install(SpdkAttachError::HostIdMismatch));
+            }
+            self.revalidate(entry, config.queue_depth)
+                .map_err(install)?;
+            if !self.reach_ready() {
+                return Err(InstallRefusal::Controller);
+            }
         }
         self.install_authority(authority.into_record());
         Ok(own)
@@ -1533,6 +1525,40 @@ pub(super) fn single_entry(
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     }
     recorded_namespace(mapped).map_err(SpdkAttachError::Identity)
+}
+
+pub(super) fn single_authority(
+    host: &Host,
+    lock: &OwnerLock,
+    metadata: &dyn crate::bind::Metadata,
+    (admitted, reach): (AttachAuthority, crate::failover::records::Reach),
+    withheld: Option<&NvmeBinding>,
+) -> Result<AttachAuthority, SpdkAttachError> {
+    let entry = admitted.mapped();
+    single_entry(entry, reach)?;
+    let current = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
+    if current.nvme.as_ref() != Some(entry) {
+        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    }
+    unattached(entry, withheld)?;
+    let reread = lock
+        .prepare_authority(host, metadata)
+        .map_err(SpdkAttachError::Authority)?;
+    if !reread.matches(&admitted) {
+        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    }
+    Ok(admitted)
+}
+
+pub(super) fn unattached(
+    mapped: &NvmeBinding,
+    withheld: Option<&NvmeBinding>,
+) -> Result<(), SpdkAttachError> {
+    match withheld {
+        None if address_attached(&mapped.bdf) => Err(SpdkAttachError::AlreadyAttached),
+        Some(entry) if entry != mapped => Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+        _ => Ok(()),
+    }
 }
 
 /// The rule [`served`] applies to a single-reach entry.

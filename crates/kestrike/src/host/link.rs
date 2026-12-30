@@ -54,7 +54,7 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use super::agent::Agent;
 use super::exit::{Exit, Rerun};
 use crate::failover::detect::host::Revalidated;
-use crate::failover::records::{Host, VOLUME, VolumeId};
+use crate::failover::records::{Execution, Host, VOLUME, VolumeId};
 use crate::failover::report::{
     ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_12, ENTRY_13, ENTRY_LEN, Ended, Phase, ReportError, Tables,
     VolumeEntry, tables,
@@ -238,6 +238,10 @@ impl Incarnation {
 
     pub const fn get(self) -> u64 {
         self.0.get()
+    }
+
+    pub const fn execution(self) -> Execution {
+        Execution::new(self.0.get().to_be_bytes())
     }
 
     /// The incarnation the starter assigns to the next run of a volume whose last run it assigned `last`, at `now`

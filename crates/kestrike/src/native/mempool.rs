@@ -1003,7 +1003,7 @@ impl<'a> PacketMempool<'a> {
     ///
     /// [`MempoolError`] naming the failed check or native call; nothing native remains and `budget` is unchanged.
     pub fn receive(
-        view: &'a PacketPool<'a>,
+        view: &PacketPool<'a>,
         registration: &ArenaRegistration<'a>,
         device: &DeviceLease,
         name: &CStr,

@@ -8,8 +8,9 @@ use super::super::{
     BUDGET, INTERVALS, Plan, ROLL_LEAST_US, Refused, SUFFIX, SUFFIX_REGION, coverage_ceiling,
 };
 use super::{Sizing, configured, rest};
-use crate::bind::DeviceKind;
+use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::fresh::tests as fresh_tests;
+use crate::failover::identity::Split;
 use crate::failover::records::{Layout, UNIT_ENTRIES};
 use crate::failover::zone_loop::config::{
     ATTACH_STARTS_PER_WINDOW, ATTACH_WINDOW_US, HOST_ROLES_MAX, REPLACEMENTS_INFLIGHT_MAX,
@@ -1827,7 +1828,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let pairs = [("20", 2), ("30", 3), ("40", 4)].map(|(split, ranges)| {
         let part = crate::bind::NvmeBinding {
-            volume: format!("vol-0123456789abcde{split}"),
+            volume: format!("vol-0123456789abcd{split}"),
             capacity: ranges * (2 * GIB + (1 << 29)),
             ..entry.clone()
         };
@@ -1894,15 +1895,34 @@ fn the_sizing_page_states_the_plan_s_figures() {
         caps.batch
     ));
     let processors = 2 + crate::storage::AttachShape::body_checkers(DeviceKind::Nvme, None) as u64;
-    let budgets = ENGINE_BYTES + 2 * BUDGET as u64;
+    let drive = NvmeBinding {
+        volume: "vol-0123456789abcd".to_owned(),
+        capacity: 5_625_000_000_000,
+        ..entry
+    };
+    let owner_of = |owners: u8, keys: u64, engine_bytes: u64| {
+        let split = Split::new(owners, 0).expect("a count of owners");
+        let (_, range) = split.span(drive.capacity).expect("a range of whole GiB");
+        let config = Config {
+            owners,
+            ..configured(range, keys, 1_000, engine_bytes).unwrap()
+        };
+        Plan::of_owner(&config, CpuSet::empty(), Some(&drive), 0)
+    };
+    let unstated = [2_u8, 4, 8].map(|owners| {
+        let admitted = |keys| owner_of(owners, keys, ENGINE_BYTES).is_ok();
+        let keys = largest(admitted, 1024, 1 << 32);
+        let plan = owner_of(owners, keys, ENGINE_BYTES).expect("the most keys plan");
+        (u64::from(owners), keys, plan.budgets())
+    });
     let heap = |owners: u64| crate::bind::PROBE_HEAP + owners * crate::bind::PORT_HEAP;
-    let several = [2, 4, 8].map(|owners: u64| {
+    let several = unstated.map(|(owners, _, budgets)| {
         [
             owners + 1,
             owners + 1,
             owners * processors + 1,
             owners * (backed / huge),
-            owners * (backed / huge) + heap(owners).div_ceil(huge),
+            owners * (backed / huge) + 1 + heap(owners).div_ceil(huge),
             owners * budgets,
         ]
     });
@@ -1911,8 +1931,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "IPv4 addresses, the host's own among them",
         "Processors, one kept for the host",
         "Pages of 2 MiB for the arenas",
-        "Pages of 2 MiB with the native environment's heap",
-        "Bytes of the engine budgets and of the two budgets beside each",
+"Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap",
+"Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated",
     ]
     .into_iter()
     .enumerate()
@@ -1943,6 +1963,69 @@ fn the_sizing_page_states_the_plan_s_figures() {
             "| i9g.{size} | {interfaces} | {vcpus} | {drives} | {owners} |"
         ));
     }
+    let divided =
+        |interfaces: u64, drives: u64| ((interfaces - 1) / drives, (interfaces - 1) % drives);
+    let ((of_four, two_left), (of_eight, seven_left)) = (divided(15, 4), divided(24, 8));
+    page.states(&format!(
+        "Where every drive of a host is divided the interfaces end the count: the 4 drives of an i9g.24xlarge take \
+         {of_four} owners each and leave {two_left} interfaces, and the 8 of an i9g.48xlarge take {of_eight} each \
+         and leave {seven_left}."
+    ));
+    let filled = |(owners, keys, _): (u64, u64, u64)| 100 * owners * keys * unit < drive.capacity;
+    assert!(unstated.into_iter().all(filled), "{unstated:?}");
+    page.states(&format!(
+        "With no `engine_bytes` stated 2, 4 and 8 owners of a drive of 5,625 GB hold at most {}, {} and {} keys each, \
+         and that many objects of 1,000 bytes fill under 1 in 100 of the drive.",
+        grouped(unstated[0].1),
+        grouped(unstated[1].1),
+        grouped(unstated[2].1)
+    ));
+    let rolled = super::super::ROLL_US * 1_000 / paced * unit_entries;
+    let captured = ceiling_ns / paced * unit_entries;
+    let filled_to = |owners: u8, share: u64| {
+        let (_, range) = Split::new(owners, 0).unwrap().span(drive.capacity).unwrap();
+        let keys = range / unit * share / 100;
+        let wide = owner_of(owners, keys, 1 << 40).expect("a wide budget holds the share");
+        assert_eq!(
+            wide.storage.largest_geometry().units(0),
+            1,
+            "an object a unit"
+        );
+        let entries = u64::from(wide.layout().entries);
+        assert!(entries > rolled && (share == 10 || entries > captured));
+        let short = |engine_bytes| {
+            let plan = owner_of(owners, keys, engine_bytes);
+            plan.map_or(true, |plan| plan.layout() != wide.layout())
+        };
+        let least = largest(short, 1 << 28, 1 << 40) + 1;
+        let plan = owner_of(owners, keys, least).expect("the least engine budget plans");
+        (keys, least, plan.budgets())
+    };
+    for share in [10, 50] {
+        let (keys, least, budgets) = filled_to(8, share);
+        page.states(&format!(
+            "| {share} in 100 | {} | {} | {} | {} | {} |",
+            grouped(keys),
+            grouped(least),
+            grouped(budgets),
+            grouped(8 * budgets),
+            grouped(2 * filled_to(2, share).2)
+        ));
+    }
+    let (_, eighth) = Split::new(8, 0).unwrap().span(drive.capacity).unwrap();
+    page.states(&format!(
+        "A file for the 8 owners states `owners` as 8, `volume_bytes` as {}, `object_bytes` as 1,000, the row's \
+         `keys_max`, which is one key for each {} bytes of the share, and an `engine_bytes` {} bytes above the row's",
+        grouped(eighth),
+        grouped(unit),
+        grouped(room_bytes)
+    ));
+    page.states(&format!(
+        "In both rows an owner of the 8 holds more entries than the {} whose paced writes fit the roll cap, and in the \
+         second more than the {} of the capture ceiling",
+        grouped(rolled),
+        grouped(captured)
+    ));
     let bytes = shaped
         .get_bytes
         .expect("the row of nvme counts its GETs by bytes");

@@ -140,7 +140,7 @@ impl<D, F: FnOnce() -> Connected<D>> Connect<D> for F {
 }
 
 /// A single-reach connector: its closure takes the fencer's [`Kept`] and returns the [`SingleConnected`] of
-/// `connect_single_fresh` or `connect_single_restart`. The [`Connect`] implementation for `Admitted` requires that
+/// `connect_single_fresh`, `connect_single_restart` or a withheld attachment's single-reach install. The [`Connect`] implementation for `Admitted` requires that
 /// return type:
 ///
 /// ```compile_fail,E0277

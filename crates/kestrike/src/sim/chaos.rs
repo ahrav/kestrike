@@ -295,7 +295,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 62] = [
+pub(crate) const DECLINED: [Candidate; 63] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -612,6 +612,17 @@ pub(crate) const DECLINED: [Candidate; 62] = [
             "no profile enters the function: by the callers in the source, only the unit \
              tests of `host` build a `Link` or call `Duties::linked`, and no profile's \
              plan runs them",
+        ),
+    },
+    Candidate {
+        function: "Serial::try_hold",
+        file: "host/several.rs",
+        kind: Attempt::TryLock,
+        outcome: "`None` while an owner's thread holds the mutex; the guard of a poisoned mutex",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only \
+             `Guarded::turn` calls it, the crate's unit tests alone build a `Guarded`, and \
+             no profile's plan runs them",
         ),
     },
     Candidate {

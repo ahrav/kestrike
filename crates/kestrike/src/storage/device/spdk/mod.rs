@@ -170,7 +170,8 @@ pub use disk::CanaryError;
 #[cfg(test)]
 pub(super) use disk::DriverWitness;
 pub use disk::drive::{
-    DRAIN_BOUND_US, Drive, HeadRead, LendRefusal, Lent, PROOF_BOUND_US, Seat, Turn,
+    DRAIN_BOUND_US, Drive, HeadRead, HeadWord, Leased, LendRefusal, Lent, PROOF_BOUND_US, Seat,
+    Turn,
 };
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use disk::held;

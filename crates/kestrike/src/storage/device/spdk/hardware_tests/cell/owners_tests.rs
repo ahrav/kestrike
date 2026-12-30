@@ -41,7 +41,7 @@ use crate::storage::{
     SpdkAttachError, SpdkConfig, Turn,
 };
 
-const DRIVE: &str = "vol-0123456789abcde";
+const DRIVE: &str = "vol-0123456789abcd";
 const SIZES: Sizes = Sizes {
     volume_bytes: 1 << 30,
     keys_max: 1024,
@@ -1356,7 +1356,7 @@ fn each_owner_s_state_directory_takes_its_range_s_entry_and_a_record_of_another_
     crossed[0].state.clone_from(&swapped[0]);
     let refused = entered(&drive, &crossed).unwrap_err();
     assert!(
-        refused.contains("its host-local record names vol-0123456789abcde20"),
+        refused.contains("its host-local record names vol-0123456789abcd20"),
         "{refused}"
     );
 }
