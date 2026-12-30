@@ -170,6 +170,7 @@ const EACH_OMITTED: u64 = OMITTED * (u64::MAX / 0xFF);
 const HEAD: usize = 2;
 const CONFIRMED: u64 = 1 << 63;
 const FORMED: u64 = 1 << 62;
+const WRITES: u64 = 1 << 61;
 const UNITS: u64 = size_of::<u64>() as u64;
 const LINE_WORDS: usize = 8;
 const _: () = assert!((TAIL_ROWS as u64) < HOLDS);
@@ -229,7 +230,18 @@ impl TailUnits<'_> {
     /// takes a journal record with a place for damage and can drop the checkpoint.
     #[inline(always)]
     pub(super) fn joins(&self) -> bool {
-        self.shared() && self.cursor() & (CONFIRMED | FORMED) != 0
+        self.writes() && self.cursor() & (CONFIRMED | FORMED) != 0
+    }
+
+    #[inline(always)]
+    pub(super) fn writes(&self) -> bool {
+        self.shared() && self.cursor() & WRITES != 0
+    }
+
+    pub(super) fn permit(&self) {
+        if self.shared() {
+            self.0[1].fetch_or(WRITES, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn formed(&self) {
@@ -291,7 +303,8 @@ impl TailUnits<'_> {
 
     pub(super) fn confirm(&self) {
         if self.shared() && !self.confirmed() {
-            self.0[1].store(CONFIRMED, Ordering::Relaxed);
+            let writes = self.cursor() & WRITES;
+            self.0[1].store(CONFIRMED | writes, Ordering::Relaxed);
         }
     }
 
@@ -544,7 +557,7 @@ pub(super) fn sweep_tail_units(tables: &mut Tables<'_>, pool: &Pool, room: usize
     let units = pool.tail_units();
     let counts = &units.0[HEAD..];
     let bound = pool.image.extent_bound;
-    let mut at = (units.cursor() & !(CONFIRMED | FORMED)) as usize;
+    let mut at = (units.cursor() & !(CONFIRMED | FORMED | WRITES)) as usize;
     let mut spent = 0;
     'lines: while units.marked() != 0 && spent < room {
         spent += 1;
@@ -569,7 +582,8 @@ pub(super) fn sweep_tail_units(tables: &mut Tables<'_>, pool: &Pool, room: usize
         }
         at = end;
     }
-    units.0[1].store(CONFIRMED | at as u64, Ordering::Relaxed);
+    let writes = units.cursor() & WRITES;
+    units.0[1].store(CONFIRMED | writes | at as u64, Ordering::Relaxed);
     spent
 }
 

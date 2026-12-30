@@ -135,6 +135,7 @@ pub(super) struct Plan {
     pages_out: Option<u32>,
     pages_part: u32,
     page_wait_us: u64,
+    writes_tails: bool,
     lends_large: bool,
     order: super::write::ReadOrder,
     following: Option<super::following::Following>,
@@ -677,6 +678,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 pages_out,
                 pages_part,
                 page_wait_us,
+                writes_tails,
                 lends_large,
                 order,
                 following,
@@ -770,6 +772,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             };
             Box::new((source, plan))
         });
+        if writes_tails {
+            storage.pool().tail_units().permit();
+        }
         Ok(Self {
             authority,
             storage,
@@ -1240,6 +1245,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             pages_out,
             pages_part,
             page_wait_us: AttachShape::facts(facts.kind).page_wait_us,
+            writes_tails: AttachShape::shares_tails(facts.kind),
             lends_large,
             order: super::write::ReadOrder::of(facts),
             following: super::following::Following::on(facts, read.limit()),

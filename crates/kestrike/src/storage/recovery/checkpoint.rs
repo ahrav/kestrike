@@ -685,6 +685,8 @@ fn touch(words: &mut Vec<u64>) {
     }
 }
 
+const PLACED: u64 = 1 << 63;
+
 /// `SideList` preserves insertion order and maintains a running row count.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SideList {
@@ -717,6 +719,7 @@ impl SideList {
         let visited = false;
         pack(&mut self.words, entry, Captured { visited, place });
         self.counted.add(entry.allocation, entry.extents.len());
+        self.places = self.places.or(place.map(|_| PLACED));
         Ok(())
     }
 
@@ -725,8 +728,12 @@ impl SideList {
         (self.counted, self.places) = (Counted::default(), None);
     }
 
-    pub(crate) fn stating_places(self, places: Option<u64>) -> Self {
-        Self { places, ..self }
+    pub(crate) fn stating_places(self, (payload_units, writes): (Option<u64>, bool)) -> Self {
+        let placed = self.places.unwrap_or(0) | if writes { PLACED } else { 0 };
+        Self {
+            places: payload_units.map(|units| units | placed),
+            ..self
+        }
     }
 
     pub(crate) fn capacity(&self) -> usize {
@@ -786,6 +793,7 @@ pub struct Cut {
     chunked: usize,
     pair: Option<KeyPair>,
     marks: bool,
+    placed: bool,
 }
 
 impl Cut {
@@ -852,6 +860,7 @@ impl Cut {
         }
         pack(&mut self.chunks[self.used - 1], entry, captured);
         self.members += 1;
+        self.placed |= captured.place.is_some();
         self.counted.add(entry.allocation, entry.extents.len());
         Ok(())
     }
@@ -902,7 +911,7 @@ impl Cut {
             chunk.clear();
         }
         (self.used, self.members, self.counted) = (0, 0, Counted::default());
-        (self.pair, self.marks) = (None, false);
+        (self.pair, self.marks, self.placed) = (None, false, false);
         self.saved.clear();
     }
 
@@ -916,7 +925,7 @@ impl Cut {
 
     #[cfg(test)]
     pub(crate) fn state_places(&mut self, payload_units: u64) {
-        self.saved.places = Some(payload_units);
+        self.saved.places = Some(payload_units | PLACED);
     }
 
     /// The most bytes one walk turn reserves when each member it copies takes fewer words than a chunk and the turn's
@@ -973,7 +982,8 @@ impl Members for Cut {
     }
 
     fn places(&self) -> Option<u64> {
-        self.saved.places
+        let stated = self.saved.places?;
+        (self.placed || stated & PLACED != 0).then_some(stated & !PLACED)
     }
 }
 

@@ -365,12 +365,16 @@ fn a_fill_takes_a_page_only_once_the_named_checkpoint_is_of_the_form_that_states
     assert_eq!(publish(&mut dev, ahead), Ok(()));
     assert_eq!(free(&storage), whole - 2);
     dev.volume.replaced();
+    let alone = sent(&storage, &mut dev, 3);
+    assert_eq!(units(&storage, &alone), (2, false), "no leave to write");
+    storage.pool().tail_units().permit();
     let behind = sent(&storage, &mut dev, 2);
     assert_eq!(units(&storage, &behind), (1, true), "behind the Publish");
     dev.volume.flush_writes();
     drive(&mut dev.volume, &dev.control);
     assert_eq!(publish(&mut dev, behind), Ok(()));
-    for n in [1, 2] {
+    assert_eq!(publish(&mut dev, alone), Ok(()));
+    for n in [1, 2, 3] {
         assert!(found(&storage, n).is_some(), "key {n}");
     }
 }
@@ -582,6 +586,70 @@ fn a_member_invalidated_ahead_of_its_page_leaves_one_entry_and_one_hold_behind_a
         recorded(&storage)
     };
     assert_eq!(third(&a, suffix, (true, &[2, 3]), "restart"), [false, true]);
+}
+
+#[test]
+fn a_restart_with_no_leave_to_write_reads_each_member_whole_and_gives_a_later_fill_its_own_units() {
+    let a = first_tenure();
+    let suffix = {
+        let (storage, arena) = (sharing(0), buffers());
+        let mut dev = second(&storage, &arena, &a);
+        let fills = [2, 3].map(|n| sent(&storage, &mut dev, n));
+        dev.volume.flush_writes();
+        drive(&mut dev.volume, &dev.control);
+        for fill in fills {
+            assert_eq!(publish(&mut dev, fill), Ok(()));
+        }
+        assert!(
+            settle(&storage, &mut dev),
+            "premise: each INSERT is durable"
+        );
+        recorded(&storage)
+    };
+    let storage = storage_changed(|config| {
+        config.body_cap = 5 * IO_UNIT;
+        config.volume.shared_tails = true;
+    });
+    let arena = buffers();
+    let named = ShardRecord {
+        checkpoint: Some(a.named),
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
+        ..record()
+    };
+    let source = (&named, layout(), session_at(3, 6));
+    let mut dev = warm_device(&storage, &arena, &a.media, source, None, None).expect("warm");
+    let mut reader = storage.register().unwrap();
+    for n in [2, 3] {
+        let lease = lookup(&mut reader, &key(n), 4).expect("the member is loaded");
+        let slot = lease.id().slot_index();
+        assert!(storage.pool().tail_places().get(slot).is_some(), "key {n}");
+        let read = read_back(&mut dev.volume, &dev.control, &lease);
+        assert_eq!(read.status, ReadStatus::Complete, "key {n}");
+        assert!(read.bytes == body(n), "key {n}");
+    }
+    let limits = (SUFFIX_LIMITS, &layout());
+    let own = Suffix {
+        session: session_at(3, 6).get(),
+        start: 8,
+        certified: 8,
+        end: 16,
+    };
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), limits, own, 0));
+    assert_eq!(opened, Ok(true), "premise: this tenure's log opens");
+    storage.readiness.opened();
+    dev.volume.certify_to(u64::MAX);
+    storage.pool().tail_units().formed();
+    let before = records(&storage);
+    let later = sent(&storage, &mut dev, 4);
+    let slot = later.id().slot_index();
+    let units = storage.pool().records()[slot].locator().len_units();
+    let place = storage.pool().tail_places().get(slot);
+    assert_eq!((units, place), (2, None), "a record with no shared page");
+    dev.volume.flush_writes();
+    drive(&mut dev.volume, &dev.control);
+    assert_eq!(publish(&mut dev, later), Ok(()));
+    assert_eq!(records(&storage), before + 1, "its INSERT");
+    assert_eq!(judged(&storage), Ok(()));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1793,6 +1861,7 @@ mod sealed {
         a_page_that_waits_takes_a_later_row_behind_a_turn_with_no_write_left,
         a_member_that_ends_ahead_of_its_page_gives_its_hold_back_once_behind_the_page_s_terminal,
         a_member_invalidated_ahead_of_its_page_leaves_one_entry_and_one_hold_behind_a_restart,
+        a_restart_with_no_leave_to_write_reads_each_member_whole_and_gives_a_later_fill_its_own_units,
         a_kill_behind_each_step_of_two_members_leaves_whole_objects_or_misses,
         a_page_opens_beside_a_free_unit_0_and_a_restart_names_it,
         a_fill_refused_at_its_page_s_promise_holds_nothing,

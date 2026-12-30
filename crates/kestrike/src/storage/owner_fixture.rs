@@ -535,6 +535,7 @@ pub(crate) fn storage_sharing_tails(object_rights: usize) -> Storage<TestPlatfor
     config.volume.shared_tails = true;
     config.volume.kept_tails = FIXTURE.slots;
     let storage = indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots);
+    storage.pool().tail_units().permit();
     storage.pool().tail_units().formed();
     storage
 }
