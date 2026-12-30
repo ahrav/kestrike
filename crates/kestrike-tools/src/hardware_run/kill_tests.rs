@@ -352,6 +352,13 @@ pub(crate) fn writer(fifo: &Path) -> File {
 /// write blocks in its read of the identity, behind the kill's first read of the group, until a
 /// second thread has done `meanwhile` and written the identity.
 fn at_the_marker(label: &str, meanwhile: &Meanwhile) -> Marked {
+    at_the_marker_of(label, meanwhile, true)
+}
+
+/// [`at_the_marker`] for a lane that has its observer log where `logged` holds, and none where it
+/// does not: the lane serves the case with its log and kills it with an observer of an empty
+/// directory text, which appends no event.
+fn at_the_marker_of(label: &str, meanwhile: &Meanwhile, logged: bool) -> Marked {
     let place = Place::new(label);
     let interrupt = Interrupt::new();
     let cue = Cue::new(place.scratch.0.join("cue"));
@@ -370,6 +377,15 @@ fn at_the_marker(label: &str, meanwhile: &Meanwhile) -> Marked {
         fs::write(&file, "").expect("the file is written");
         lane.observer = Observer::new(
             file.join("observer").as_os_str(),
+            OsStr::new("e1"),
+            Text::from("host-pair"),
+            Text::from("owner"),
+            Duration::from_secs(5),
+        );
+    }
+    if !logged {
+        lane.observer = Observer::new(
+            OsStr::new(""),
             OsStr::new("e1"),
             Text::from("host-pair"),
             Text::from("owner"),
@@ -498,6 +514,28 @@ fn a_leader_that_ended_ahead_of_the_kill_s_send_stands_in_what_the_lane_stores_o
         };
         assert_eq!(dead.kinds, kinds, "{unrecorded}");
     }
+}
+
+/// A lane with no observer log appends no `killed` event, and what it stores of its kill still
+/// says whether the read just ahead of the send found the leader ended. Where the leader ran
+/// at the read just ahead of the
+/// send, the entry's `killed` is null. Where the leader had ended by a SIGKILL of its own
+/// beside a living member of its group, it is an object that holds the leader's status, -9, as
+/// `ended` and no other member. The log holds the readiness event alone in both arms. A lane
+/// that stores the null in both arms drops the leader's status, and a reader of the entry then
+/// takes that leader's death for the lane's kill.
+#[test]
+fn a_lane_with_no_observer_log_keeps_the_status_of_a_leader_that_ended_ahead_of_its_kill() {
+    let running = at_the_marker_of("kill-unlogged-control", &Meanwhile::Nothing, false);
+    assert_eq!(running.status, Some(-libc::SIGKILL));
+    assert_eq!(running.entry.get("killed"), Some(&Value::Null));
+    assert_eq!(running.kinds, ["ready"]);
+    let leader = Meanwhile::LeaderKilled { unrecorded: false };
+    let dead = at_the_marker_of("kill-unlogged-dead", &leader, false);
+    assert_eq!(dead.status, Some(-libc::SIGKILL));
+    let stored = Value::Object(parsed(r#"{"ended": -9}"#));
+    assert_eq!(dead.entry.get("killed"), Some(&stored));
+    assert_eq!(dead.kinds, ["ready"]);
 }
 
 #[test]

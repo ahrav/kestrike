@@ -47,6 +47,7 @@ use std::task::Poll;
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use kept_threads::forget_payload;
 use spdk_sys as sys;
 
 use super::super::bringup::{
@@ -356,9 +357,11 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        // The drop takes the stop's steps; a panic of the polling thread stays with that thread. A report with no release came on a containment's notice, with no join and no release known to have run, and a drop has no caller to keep the process alive on it: the thread that drops parks for good, with the client's one notice. Behind an explicit `stop` the thread is taken already, and the steps give nothing.
-        if let Some(Ok(StopReport { release: None, .. })) = self.end() {
-            hold_once(HELD_CONTAINED);
+        // The drop takes the stop's steps; a panic of the polling thread stays with that thread, and its payload is forgotten and never dropped here, since a payload's destructor is that thread's own code and could panic or block inside this drop. A report with no release came on a containment's notice, with no join and no release known to have run, and a drop has no caller to keep the process alive on it: the thread that drops parks for good, with the client's one notice. Behind an explicit `stop` the thread is taken already, and the steps give nothing.
+        match self.end() {
+            Some(Ok(StopReport { release: None, .. })) => hold_once(HELD_CONTAINED),
+            Some(outcome) => forget_payload(outcome),
+            None => {}
         }
     }
 }
@@ -545,8 +548,8 @@ pub(crate) fn spawn(
             Err(contained)
         }
         Some(Err(error)) => {
-            // The join waits for the thread's last frames. A refusal told behind the bring-up stands behind its release.
-            let _ = thread.join();
+            // The join waits for the thread's last frames. A refusal told behind the bring-up stands behind its release. A thread that unwound behind its told refusal leaves that panic's payload at this join, which is forgotten and never dropped: its destructor is the thread's own code, and the start returns the refusal it was told.
+            forget_payload(thread.join());
             Err(error)
         }
         None => match thread.join() {

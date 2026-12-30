@@ -1227,6 +1227,10 @@ runner of the lane is measured.
 
 ### A landing gate outside the workflow
 
+Before landing, follow [Source pushes](#source-pushes) even if the branch
+has stayed at its reviewed commit. The current base can require checks
+that the gate omits.
+
 A gate that lands branches on `main` from outside this workflow takes its
 verdict on a joined tree from `cargo test --workspace --no-fail-fast` and from
 the script commands of the `comment-policy` job. The `lane-script`,
@@ -1238,9 +1242,24 @@ the workflow's pins in its environment; a whole run of the lane on `main`'s
 tip every two hours; or the workflow's own runs alone. An entry the gate does
 not run yet is named as one, with the commands it takes.
 
+Before starting a full gate, reserve the batch and its base in the shared
+queue under [Landing](../DECISIONS.md#landing). Keep the batch order,
+base commit, pull request heads, merged tree and gate profile with the result.
+Check them again before publishing to `main`.
+
+For each merge in the batch, check out that merge and run
+`bash scripts/tool.sh verify-receipts admit --base HEAD^1`,
+`bash scripts/ci-scan-weakened-tests.sh --base HEAD^1` and
+`bash scripts/tool.sh measurement-frame check --base HEAD^1`.
+The first parent isolates each pull request and its acknowledgements.
+A failure holds the batch. At the last merge run
+`bash scripts/tool.sh no-python --commit HEAD --since "$base"` with
+`base` set to the reserved batch base. It walks the first-parent chain.
+Run the full suite and the remaining commands there once.
+
 | Job | Judgment | Cover |
 | --- | --- | --- |
-| `workspace` | the atomic-site census check and the census library's cases | every landing: `bash scripts/tool.sh classify-atomics check`, and `cargo test -p kestrike-tools --lib -- classify_atomics::` |
+| `workspace` | the atomic-site census check | At each landing run `bash scripts/tool.sh classify-atomics check`. The suite runs `classify_atomics::` in the `kestrike-tools` library. A split suite must include `cargo test --locked -p kestrike-tools --lib` or shards that together cover that target. Do not repeat the census cases in a second command. |
 | `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
 | `workspace` | format, check and clippy, the peak bound, the protocol contract case, the lab step's lints and lab cases, the lane case of the lab guard, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
@@ -5704,6 +5723,32 @@ of an action property. Exit 1 names that control
 with its declared outcome, where the row's expected text ends that line
 and holds the outcome whole; with another expected text it is exit 2.
 
+## Source pushes
+
+Keep the reviewed head when only `main` advances. Update the source branch
+for a fix, a dependency, a conflict or an explicit base or stack requirement.
+Combine updates that can wait for the same push.
+
+A [pre-push hook](#pre-push-checks) run satisfies a rule to run a check
+before pushing when it runs the required command on the same tip with the
+required inputs and base. Run it separately if the rule explicitly asks for
+a manual run or the hook lacks a matching run. Also run it separately
+to test the hook or diagnose a failure. Keep the hook enabled on the push.
+Resolve failures before retrying.
+
+Before landing, select the required checks again. Use the rules and
+registries on the combined tree and compare that tree with the current
+base. A new row in `verification/models/links.json` on `main` can cite a
+file the branch edits and require a check the push never selected.
+
+For each required check the [landing gate](#a-landing-gate-outside-the-workflow)
+omits, run it on the combined tree if it is newly required or any of its
+inputs changed. This applies to `model-links check`, `chaos-validate-contract`
+and `chaos-receipt-replay`, among others. Follow each check's own comparison
+rules and require a pass. If the base moves, repeat the selection and
+recheck any new or affected results before landing.
+Verify review of the final head under [Landing](../DECISIONS.md#landing).
+
 ## Pre-push checks
 
 With `git config --local core.hooksPath .githooks`, `.githooks/pre-push` reads
@@ -7040,9 +7085,10 @@ the tree: the cell's directory
 `crates/kestrike/src/exact_child.rs`. The library case reads every other Rust
 source under `crates/kestrike/src/`, which the row's lists leave out. Its cases
 take `scratch_root` from
-`crates/kestrike-tools/tests/scratch_support.rs` and `fresh` from
-`crates/kestrike-tools/tests/pre_push_checks/push.rs`, neither of which this
-row names, so a writer who changes one of them runs the row's command by hand.
+`crates/kestrike-tools/tests/scratch_support.rs`, `fresh` from
+`crates/kestrike-tools/tests/pre_push_checks/push.rs` and `on_threads` from
+`crates/kestrike-tools/tests/row_support.rs`. The row names none of those files.
+A writer who changes one of them runs the row's command by hand.
 A library
 module outside those lists that the cases compile against (`text`, `json`,
 `paths` and the like) selects no row of cases: the `workspace` job runs every
@@ -8890,7 +8936,17 @@ records with `"outcome": "timeout"`, without a class:
   Rust gate on every event, and reviews, one fresh machine per job. The
   workflow `tracker-references` runs its one job there on pull requests and on
   pushes to `main`, outside the lanes' order: it installs the pinned stable
-  and runs `bash scripts/tool.sh tracker-references --commit HEAD`.
+  and runs `bash scripts/tool.sh tracker-references --commit HEAD`. Only
+  this job builds the scanner without optimization or debug information.
+  It gives Cargo a private configuration under the runner's temporary
+  directory. The job restores Rust's incremental compilation data for the
+  runner platform, toolchain, manifests, lockfile, tools build script, Cargo
+  configuration, workflow and tools source tree. When the source tree changes,
+  the job can start with the most recent entry matching the other inputs.
+  Only a successful push run on `main` fills a missing entry for that tree.
+  The launcher builds the tool and scans the checked-out tree on every run,
+  including a cache hit. Closing a pull request cancels its pending or
+  running scan through the same concurrency group and starts no runner.
 - `kestrike-vm-build`: pull-request and push preflight, workspace, campaigns,
   search, and fuzz-smoke on the two registrations of the first Linux VM. The
   legacy label `kestrike-ci-build` stays on Linux while old jobs drain; new
