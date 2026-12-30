@@ -4079,12 +4079,13 @@ of the three conditions that [Exit codes](#exit-codes) lists. A `watermark` that
 gains a second name during a run fails the next raise that writes in place:
 the store client withdraws under `Log` and the run exits 3. The raise checks
 links before length. On a start, a file that loads but still has a second
-name gives the exit-4 hard-link line; a failed load gives exit 4 with its own
-cause instead ([Exit codes](#exit-codes)). At count 1 a valid older watermark
+name gives the exit-4 hard-link line; a failed load, or a staging entry that
+the open keeps, gives exit 4 with its own line instead
+([Exit codes](#exit-codes)). At count 1 a valid older watermark
 of a different length can load without warning. Before removing a name or
 restarting, establish that `watermark` still holds the bytes the service last
-wrote. If a backup was copied over either name in place or the file's history
-is uncertain, keep the service stopped and follow
+wrote. Where the check does not show the file unchanged, as where a backup was
+copied over any of its names in place, keep the service stopped and follow
 [step W1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-w1-restore-the-watermark-file).
 Otherwise keep `watermark` in place and use
 [RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
