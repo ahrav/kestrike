@@ -7610,7 +7610,11 @@ does not give and an answer of `git merge-base` for
 (the tool's
 text), and a `git worktree add` that exits nonzero, which exits 1 where Git
 cannot start for the removal; 2 is also signal handlers that cannot be
-installed, named by a `pre-push-checks: ` line. A guarded chaos record that is
+installed and a first argument of `-h` or `--help`, each named by a
+`pre-push-checks: ` line: the second is the tool's usage line, written ahead
+of the scratch directory's check, the read of standard input and every Git
+start, since a person who asks the tool what it takes gives it no ref line.
+A guarded chaos record that is
 missing or not JSON is a failure listed at the end, and exits 1 with the
 failed checks. The presence test of a line's remote commit,
 `git cat-file -e REMOTE^{commit}`, that exits nonzero reads as a commit this

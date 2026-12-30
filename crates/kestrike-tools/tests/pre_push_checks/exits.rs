@@ -817,6 +817,39 @@ fn a_failed_read_of_standard_input_exits_1() {
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
 }
 
+/// A first word of `-h` or `--help` is answered ahead of the read and of every Git start. Standard
+/// input is a directory, whose read fails, so the tool that takes the word as the remote's name ends 1
+/// with `pre-push-checks: standard input: Is a directory (os error 21)`; over a terminal that tool
+/// waits for the end of the input and prints no line.
+#[test]
+fn a_help_word_as_the_first_word_exits_2_with_the_usage_and_reads_nothing() {
+    for word in ["-h", "--help"] {
+        let fx = Fixture::checking();
+        let mut command = fx.command(super::push::BINARY);
+        command
+            .arg(&fx.top)
+            .args(["pre-push-checks", word, "url"])
+            .stdin(File::open(&fx.repo).expect("the directory opens"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = finished(command.spawn().expect("the tool starts").into());
+        assert_eq!(
+            (output.code, output.stdout.as_str(), output.stderr.as_str()),
+            (
+                Some(2),
+                "",
+                "pre-push-checks: usage: pre-push-checks REMOTE, with the ref lines that Git gives its \
+                 pre-push hook on standard input, one line of \
+                 `<local ref> <local id> <remote ref> <remote id>` for each ref of a push; \
+                 docs/agents/ci.md, section Pre-push checks, states the checks and the exit statuses. \
+                 No commit was checked\n"
+            ),
+            "{word}"
+        );
+        assert!(fx.ran().is_empty(), "{word}: {:?}", fx.ran());
+    }
+}
+
 #[test]
 fn a_git_that_cannot_start_exits_1_before_any_check() {
     let fx = Fixture::checking();

@@ -1,7 +1,9 @@
 //! `pre-push-checks` runs the checks a push needs against the commits being pushed.
 //!
 //! The pre-push hook starts it as `pre-push-checks REMOTE` with Git's ref lines on standard input. It
-//! takes its first argument as the name of the remote the push goes to and ignores later ones. Before it
+//! takes its first argument as the name of the remote the push goes to and ignores later ones. A first
+//! argument of `-h` or `--help` names no remote: the tool then writes its usage line and exits 2, ahead of
+//! the scratch directory's check, the read of standard input and every Git start. Before it
 //! reads standard input it refuses a scratch directory, `TMPDIR` or `/tmp`, that a user other than its
 //! real user and root owns, or where the group or other users can write it or a directory its path is
 //! reached through while that directory has no sticky bit, or whose path passes through a link that such a
@@ -61,8 +63,9 @@
 //! rules below, and to the rule above for `git remote get-url origin`), Git output
 //! that is not UTF-8, a tree entry or a raw diff record of a form Git's manual does not give,
 //! and a `git worktree add` that exits nonzero, which exits 1
-//! where Git cannot start for the removal; 2 is also signal handlers that cannot be installed and a
-//! checkout's top that cannot be made absolute, each named by a `pre-push-checks: ` line.
+//! where Git cannot start for the removal; 2 is also signal handlers that cannot be installed, a
+//! checkout's top that cannot be made absolute and a first argument of `-h` or `--help`, each named by a
+//! `pre-push-checks: ` line.
 //! The presence test of a line's remote commit, `git cat-file -e`, reads a nonzero exit as a commit
 //! this clone lacks. The tool then compares the
 //! line against the tip's merge base with `origin/main`. The tool reads the Verus inventory and the
@@ -148,6 +151,12 @@ pub const NAME: &str = "pre-push-checks";
 /// A failed write to standard error.
 const STREAM_FAILED: u8 = 120;
 
+/// What a start whose first word is `-h` or `--help` writes behind the tool's name.
+const USAGE: &str = "usage: pre-push-checks REMOTE, with the ref lines that Git gives its pre-push hook on \
+                     standard input, one line of `<local ref> <local id> <remote ref> <remote id>` for each \
+                     ref of a push; docs/agents/ci.md, section Pre-push checks, states the checks and the \
+                     exit statuses. No commit was checked";
+
 const REFUSED_PAUSE: Duration = Duration::from_millis(20);
 
 /// The exit code of a push that ends, with everything it prints already written.
@@ -168,10 +177,15 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
 
 /// `entered` is [`run`] with `catch` as the step that installs the SIGXFSZ handler. Where `catch`
 /// fails, `entered` returns the exit code of [`uncaught`] ahead of the signal record's installation,
-/// the read of standard input and every Git start.
+/// the read of standard input and every Git start. Where the first word of `args` is `-h` or `--help`,
+/// `entered` writes [`USAGE`] through [`fail`] and returns its code ahead of the same three steps: a
+/// person who asks the tool what it takes gives it no ref line, and the read would wait for one.
 pub(crate) fn entered(top: &Path, args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     if let Err(error) = catch() {
         return uncaught(&error);
+    }
+    if (args.first()).is_some_and(|word| word == "-h" || word == "--help") {
+        return fail(&format!("{NAME}: {USAGE}"), 2);
     }
     if let Err(error) = cancel::install() {
         return fail(&unhandled(&error), 2);
