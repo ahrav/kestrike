@@ -7722,6 +7722,47 @@ fn takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do() {
     }
 }
 
+/// [`Agent::takes`] answers as the receipt does where INCARNATION-ORDER is read otherwise. The trace gives an
+/// agent a status of one incarnation of a volume, asks `takes` of a status of the incarnation below it whose
+/// entry is its own and encodes, and gives the agent that status in a turn whose seal is due. With no control
+/// armed the receipt drops the status, the report carries no entry of it and `takes` answers false. Under the
+/// control that takes a status of an incarnation below its volume's newest, the receipt takes the volume's row
+/// for it, the report carries its entry and `takes` answers true. A `takes` that holds the order rule apart
+/// from the receipt's answers false under the control.
+#[test]
+fn takes_answers_as_the_receipt_does_under_the_control_that_takes_an_older_incarnation_s_status() {
+    let sample = |run: u32, epoch: u32| {
+        let serving = reporting_status(1);
+        let tenure = ShardGeneration::new(3).zip(ActivatedEpoch::new(epoch));
+        let entry = VolumeEntry {
+            tenure,
+            ..serving.entry.expect("the serving entry")
+        };
+        Status {
+            incarnation: incarnation(run),
+            tenure,
+            entry: Some(entry),
+            ..serving
+        }
+    };
+    let (newest, late) = (sample(6, 2), sample(5, 4));
+    // What `takes` says of the late status ahead of its turn, whether that turn's receipt took the volume's
+    // row for it, and whether the turn's report carries its entry.
+    let trace = || {
+        let mut agent = agent();
+        sealed_entries(&mut agent, 0, &[newest], None);
+        let said = agent.takes(&late);
+        let entries = sealed_entries(&mut agent, REPORT_US, &[late], None);
+        let took = agent.statuses.iter().any(|kept| kept.status == late);
+        let own = Agent::own_entry(&late).map(|own| Agent::stamped(&late, own));
+        (said, took, own.is_some_and(|own| entries.contains(&own)))
+    };
+    assert_eq!(trace(), (false, false, false), "no control armed");
+    let controlled = planted("unordered", trace);
+    assert!(fired(), "the plant changed no decision");
+    assert_eq!(controlled, (true, true, true), "the control armed");
+}
+
 /// A `Held` status with no tenure seals an entry that carries one only in a closed shape. The held load's final
 /// status seals its entry; the same status with a serving state on the entry, a served count above zero, no
 /// refusal, a tenure other than its target's, no exit label or no target seals none.
