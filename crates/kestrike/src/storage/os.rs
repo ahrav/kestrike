@@ -1270,7 +1270,7 @@ mod tests {
 
     #[test]
     fn a_held_mapping_writes_its_file_and_the_file_keeps_the_bytes_behind_the_unmap() {
-        use std::os::fd::AsFd;
+        use std::os::{fd::AsFd, unix::fs::FileExt};
 
         let dir = crate::scratch::own_dir(&std::env::temp_dir(), "os-held", 0o700);
         let path = dir.join("arena");
@@ -1283,6 +1283,7 @@ mod tests {
         let size = HugepageSize::TwoMiB;
         let len = size.bytes();
         file.set_len(len as u64).unwrap();
+        file.write_all_at(&[0x3c], 4096).unwrap();
         let mapped = |len| LinuxPlatform.map_held_hugepages(file.as_fd(), len, size);
         assert_eq!(mapped(0), Err(OsCode(libc::EINVAL)));
         assert_eq!(mapped(len + 4096), Err(OsCode(libc::EINVAL)));
@@ -1290,6 +1291,11 @@ mod tests {
         // SAFETY: The test has exclusive access to the entire live mapping `base..base + len`.
         unsafe {
             LinuxPlatform.protect_read_write(base, len).unwrap();
+            assert_eq!(
+                base.add(4096).read(),
+                0x3c,
+                "the mapping holds the byte the file held ahead of the map"
+            );
             base.as_ptr().write_bytes(0xa5, 16);
             base.add(len - 1).write(0x5a);
         }
