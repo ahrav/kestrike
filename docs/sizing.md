@@ -487,7 +487,8 @@ allowance stood at 1,073,741,824 bytes for every sizing the absent
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
 1,073,741,824 bytes at 4,096 keys and at 1,000,000, and 1,184,820,318 at
 1,817,612, the most keys the absent `engine_bytes` admits there. An owner of
-1,000,000 keys or fewer asks what it asked under the earlier charge.
+1,000,000 keys or fewer that states no rate asks what it asked under the
+earlier charge.
 
 The replay of the suffixes applies each removal as it reads the removal's
 block and keeps no block behind it, so its memory follows the objects. A
@@ -530,10 +531,12 @@ pass.
 
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
-At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
-3,110,337,888 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is about 7,968 MB, the capture's headroom 3,881,394,861 bytes
-and the sum about 16,145 MB.
+At 20,000,000 keys of 1,024 bytes on 128 GiB, under an `engine_bytes` of
+4,294,967,296 and with 64,000 operations and 4,000,000,000 bytes a second
+stated, the engine charge is 3,110,305,120 bytes, the start's allowance about
+11,266 MB, the capture's headroom 3,881,394,861 bytes and the sum about
+19,443 MB. With no rate stated the allowance is about 8,608 MB and the sum
+about 16,785 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -3360,7 +3363,10 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
   interfaces, 11 CPUs, 10 volume attachments, 25,269,975,980 bytes of memory
-  and 210 hugepages of 2 MiB, beside what the native environment takes. The
+  and 210 hugepages of 2 MiB, beside what the native environment takes. Where
+  the owners' files state 64,000 operations and 4,000,000,000 bytes a second,
+  the 10 roles take about 44,855 MB of memory
+  ([The delta region of a volume](#the-delta-region-of-a-volume)). The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.
 - **Volumes.** An `io2` volume is created with a provisioned IOPS count
