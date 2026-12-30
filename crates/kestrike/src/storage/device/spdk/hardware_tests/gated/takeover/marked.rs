@@ -24,6 +24,7 @@ use super::super::boundary::{
 };
 use super::super::commands::usage;
 use super::super::crash::{Timing, WATCH, window};
+use super::desk::PATIENCE_US;
 use super::form::{Form, TAKEOVER, matched};
 use super::late::Late;
 use super::records::{Answer, Pending};
@@ -147,7 +148,7 @@ fn marked<'e>(
     if form == Form::Refused {
         let late = taken::<Late>(base, last, bound).map_err(unmet)?;
         let late = late.ok_or_else(|| absent(Late::KIND))?;
-        late.judged(own).map_err(unmet)?;
+        late.judged(own, PATIENCE_US).map_err(unmet)?;
         if !late.exact() {
             return Err(unmet(format!(
                 "{} states a command that the device accepted: the command late tells it",

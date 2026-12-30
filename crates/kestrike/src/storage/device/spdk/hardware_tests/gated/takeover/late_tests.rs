@@ -492,7 +492,8 @@ fn printed_beside(cycle: &Cycle, form: Form, beside: &mut dyn FnMut()) -> Run {
 /// became of the others. A refusal's kind is not judged, and a count of no byte or of more than the extent is neither a
 /// refusal nor taken. The command waits inside its limit for a record that comes later, takes none that it first reads at
 /// the limit, and prints none that its own sync of the state directory does not stand behind. Under the two other forms
-/// it prints `LATE none`, and where the start took the volume over it exits 2.
+/// it prints `LATE none`, or exits 1 with no line where a record stands, and where the start took the volume over it
+/// exits 2.
 #[test]
 fn late_takes_four_refused_writes_and_reads_behind_the_loss_and_prints_an_accepted_one_with_exit_1()
 {
@@ -530,7 +531,13 @@ fn late_takes_four_refused_writes_and_reads_behind_the_loss_and_prints_an_accept
     let aborted = ended(json!({"nvme": 0x1b << 1}), json!(0x1b));
     let kernel = |count: i32| ended(json!({"kernel": count}), Value::Null);
     let read = "/extents/3/read/terminal";
-    let rows: [(&str, i32, bool, Value); 46] = [
+    let rows: [(&str, i32, bool, Value); 47] = [
+        (
+            "a longer wait than the tenure's",
+            1,
+            false,
+            row(&[("/limit_us", json!(1_000_001))]),
+        ),
         (
             "a write ahead of the write of the extent below it",
             1,
@@ -850,5 +857,8 @@ fn late_takes_four_refused_writes_and_reads_behind_the_loss_and_prints_an_accept
             (2, String::new()),
             "{form:?}"
         );
+        state::publish(cycle.dir(), &name, text.as_bytes()).unwrap();
+        let standing = printed(&cycle, form);
+        assert_eq!(standing, (1, String::new()), "{form:?} beside a record");
     }
 }

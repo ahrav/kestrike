@@ -369,8 +369,9 @@ records list its store, and under `refused` its disk tries each named extent onc
 owner take the two words as the gated `start` and owner take the three, for the same shape, and `successor_start` hands
 the word to its unit. They exit 2 for `self`, whose successor is the former's own host, and `successor_restart` and its
 owner exit 2 for each of the three, all ahead of the takeover's five words and of any launch. They exit 2 as well for
-`foreign` and `refused` beside a held instant, and so does `successor`: no command here runs a takeover from a former
-that ended at such an instant. `KESTRIKE_CELL_INSTANT` names one by `payload-write-outstanding`, by
+`foreign` and `refused` beside a held instant or beside the instant `late`, and so does `successor`. The commands read
+their own words there and nothing of the former's run: that the former was armed with no such instant is the caller's to
+check, ahead of counting the cycle. `KESTRIKE_CELL_INSTANT` names a held one by `payload-write-outstanding`, by
 `suffix-write-outstanding`, by each of the five words of "The instants of a capture pass" and, in the arm `event`, by
 each of its nine states of the write path, and
 `KESTRIKE_CELL_POINT` by each of its words. In the arm `control` a state of the write path arms nothing, so these
@@ -537,7 +538,7 @@ failed, a record that was printed can still be gone after a power cut, and the c
 | `first` | the sequence number of the stream's first write |
 | `together` | whether, at a pick that offered them to the device, the driver held one accepted write on each of the four named extents together. The disk sets it by that finding alone. It stays `true` for the stream through a further ask and in the closing record, and a stream that ends with no such pick states `false`. It says nothing of whether a write was still out at the former's end. The armed check counts the record only where it reads `true` |
 | `ended` | `null` while the disk may still submit, and for good where the owner was killed, where its driver was never handed back or where the disk could not confirm the closing record. Behind an end that the disk saw: `submitted`, the count of the writes, one whose submit unwound among them; `terminals`, how many ended with each raw status, each entry a `status` (`{"nvme": n}` or `{"kernel": n}`) and its `count`; `outstanding`, the writes with no terminal that the disk counted. Each of those may have landed, and may still land until the driver's stop is proven: neither that stop nor a pick of the driver that unwound is a terminal. The disk states the end on its desk at once, with each write still out as outstanding; that record is on file at the owner's next turn that finds the worker free, or at the hand-back. It goes on counting, and states the end once more behind the last terminal or the hand-back's wait, also behind a pick that unwound. The armed check counts a record that states an end only where `outstanding` is above 0 or a terminal's status deposes the owner. In the forms `foreign` and `refused` such an end does not show that a write was out at the preempt: one that the former submitted behind it ends with a conflict as well |
-| `store_files` | in the forms `foreign` and `refused` alone: this state directory's `soak-store`, listed by the worker directly ahead of the record as `carried` of `cell-successor.<ordinal>` lists its copy, or `null` where it was not read whole or where its rows take more than half of a record file. The first record of the stream's end has a listing of its own, and the later ones of that end repeat it. It costs the worker's thread at least two readings of the directory a tenure, each under the bounds of `carried`, and a look for an ask waits behind one. That thread runs on the owner's CPU, so a listing's time there is taken from the owner's turns |
+| `store_files` | in the forms `foreign` and `refused` alone: this state directory's `soak-store`, listed by the worker directly ahead of the record as `carried` of `cell-successor.<ordinal>` lists its copy, or `null` where it was not read whole or where its rows take more than half of a record file; a reader takes no listing past those bounds. The first record of the stream's end has a listing of its own, and the later ones of that end repeat it. It costs the worker's thread at least two readings of the directory a tenure, each under the bounds of `carried`, and a look for an ask waits behind one. That thread runs on the owner's CPU, so a listing's time there is taken from the owner's turns |
 
 A block repeats one word of 32 bytes: `pending` and a zero byte, then the session, the extent's index and the
 write's sequence number, each a little-endian number of eight bytes. The stream ends for the tenure at the first
@@ -632,7 +633,9 @@ In the forms `foreign` and `refused` the successor is the second host's owner, a
 fence holds a Preempt-and-Abort of the host's own pair that names the former's key and succeeded, the nearest Report ahead of
 it shows the former's pair alone holding, and the last Report behind it shows its own pair alone holding with no
 registration of the former left. The own pair was registered at the preempt: that nearest Report lists it, or a Register
-between the two laid its key. A Report shows the former gone only where it is one that the cache's parser takes: of the
+between the two laid its key, one that states no listing. Between the two Reports no other command that changes a
+reservation was granted beside that Preempt-and-Abort and the own Register: behind another one, the hold and the loss
+that they show would not be this preempt's. A Report shows the former gone only where it is one that the cache's parser takes: of the
 type Exclusive Access or of none, with no key under two hosts. Else `successor` exits 1 with no line, and the reason
 names what is missing and the first
 command that did not succeed. It is exit 1 as well where the record does not read, does not hold beside the start's open,
@@ -733,11 +736,12 @@ holding though each command was refused, where a write or a read of an extent is
 absent, was not sent, was submitted ahead of that Report or has no terminal inside the limit, where a status is a count of
 no byte or of more than the extent, and where the record is of
 another session, start record or extent or states a read submitted ahead of a write or of an extent whose write has no
-terminal. A record that stands only behind
+terminal. A record that states another wait than the disk's one second is exit 1 with no line too. A record that stands only behind
 the limit is none. A printed record can still be gone after a power cut, as at `pending`. A write or a read that the device accepted, whole or in part, is exit 1 with the
 line, whatever became of the others: the registration was gone and the device still took its command. The kind of a
 refusal stands in the record and is not judged. In the forms `self` and `foreign` a former tries nothing behind its
-tenure, and `late` prints `LATE none` with exit 0. It exits 2 where `pending` does, and in the form `refused` on the
+tenure, and `late` prints `LATE none` with exit 0. An entry at the name `cell-late.<start>` contradicts such a form, and
+the command exits 1 with no line. It exits 2 where `pending` does, and in the form `refused` on the
 second host, whose start left a `cell-successor.<start>`.
 
 `cell-late.<start>` opens as `cell-pending.<start>` does, with the `ask` of the last ask that the disk took. Its other
@@ -865,6 +869,12 @@ A pass says this: behind the fence that the device granted, no acknowledgment of
 ask of the former got none. The order comes from the exercise's own steps and from the device's Reports: no time of the
 two hosts is compared. The exercise made the mark with no detach, so the cycle shows what the device answers to a
 preemption of a live registrant's key and nothing of the takeover's fence.
+
+No run on the io2 cell takes over on a second host from an owner that a crash ended at a held instant: in the forms `foreign` and `refused` the former owner is alive and answers at the preempt, and in the form `self` the former ends by a kill or by the cell's interruption and the restart runs on the same host behind that host's reboot. No run on the cell fences twice in a row. A takeover behind a kill of the owner with a device write outstanding is exercised by the simulated takeover histories alone, over the simulated device and the simulated store; their result is a simulation result and no result of a real device.
+
+The commands of the second host refuse a held instant among their own words
+([The takeover's word](#the-takeovers-word)) and read no instant of the former's. That the former of a counted cycle was
+armed with none is the caller's to check.
 
 It leaves these open:
 

@@ -2471,7 +2471,8 @@ fn the_owner_s_command_takes_its_mark_from_the_word_and_refuses_self_and_a_resta
 /// The second host's start, its owner and `successor` take no made mark beside an instant that either of its two readers
 /// would hold, whichever variable names it: a start that took both would hold its own tenure and state a former that
 /// served. A state of the write path is held under the event arm alone, the default, and a point and a crash's instant,
-/// of a write or of a capture pass, under each arm. A stream is no held instant, and neither is `late`. The start and
+/// of a write or of a capture pass, under each arm. The instant `late` is no held one, and no start of a form runs under
+/// it, so it is refused with them. A stream arms no hold and passes. The start and
 /// `successor` end with 2 there and ask for no word beyond the
 /// four that name the form, the arm and the instant, where an admitted pairing takes them on to the exercise's words.
 #[test]
@@ -2509,6 +2510,7 @@ fn a_made_mark_stands_beside_no_held_instant_at_the_second_host() {
     let states = super::instant::Instant::ALL.map(|state| ("INSTANT", state.name()));
     let points = super::instant::Instant::POINTS.map(|point| ("POINT", point.name()));
     let crashes = [
+        "late",
         "payload-write-outstanding",
         "suffix-write-outstanding",
         "walk-done",
@@ -2522,7 +2524,7 @@ fn a_made_mark_stands_beside_no_held_instant_at_the_second_host() {
     for form in FORMS {
         let word = form.word();
         let why = format!(
-            "KESTRIKE_CELL_TAKEOVER: {word}: the second host's takeover stands beside no held instant"
+            "KESTRIKE_CELL_TAKEOVER: {word}: the second host's takeover stands beside no held instant and not beside late"
         );
         for state in states {
             assert_eq!(read(form, &[state]), Err(why.clone()));
@@ -2534,7 +2536,6 @@ fn a_made_mark_stands_beside_no_held_instant_at_the_second_host() {
             assert_eq!(read(form, &[held, control]), Err(why.clone()));
         }
         assert_eq!(read(form, &[("INSTANT", "streaming")]), Ok(()));
-        assert_eq!(read(form, &[("INSTANT", "late")]), Ok(()));
         assert_eq!(read(form, &[("INSTANT", "")]), Ok(()));
     }
 }

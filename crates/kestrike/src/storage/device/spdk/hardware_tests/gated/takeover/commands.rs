@@ -39,6 +39,7 @@ use super::super::instants::{Journal, line, recorded};
 use super::super::reading::launched;
 use super::super::successor as overtaking;
 use super::block::{Ranges, ranges};
+use super::desk::PATIENCE_US;
 use super::fence::{Fence, Issuer};
 use super::form::{Form, TAKEOVER, matched};
 use super::late::Late;
@@ -268,7 +269,7 @@ impl Asked {
                 )));
             }
             if let Some(record) = record {
-                record.judged(own).map_err(unmet)?;
+                record.judged(own, PATIENCE_US).map_err(unmet)?;
                 return self.synced().map(|()| record);
             }
             pause(WATCH);
@@ -557,7 +558,8 @@ pub(super) fn readback(
 
 /// `late` prints what the disk of a displaced owner tried on the named extents below `bound` behind the loss of its
 /// registration. In the form `refused` that is the record of the former's start, whose owner issued its commands as
-/// `own` ([`Asked::late`]). In the two other forms a disk tries nothing there, and the line reads `LATE none`.
+/// `own` ([`Asked::late`]). In the two other forms a disk tries nothing there: the line reads `LATE none`, and an entry at
+/// the record's name contradicts the form and is exit 1 with no line.
 pub(super) fn late(
     exercise: &Exercise,
     by: (u32, Form),
@@ -567,7 +569,16 @@ pub(super) fn late(
 ) -> i32 {
     let asked = Asked::of(exercise, by, 0).and_then(|asked| match by.1 {
         Form::Refused => asked.late(own, &named(bound)?, timing).map(Some),
-        Form::Own | Form::Foreign => Ok(None),
+        Form::Own | Form::Foreign => {
+            let name = record_name(Late::KIND, asked.ordinal);
+            match state::read(&exercise.base.state, &name) {
+                Ok(None) => Ok(None),
+                _ => Err(unmet(format!(
+                    "{name} stands, and the form {} tries nothing late",
+                    by.1.word()
+                ))),
+            }
+        }
     });
     match asked.transpose() {
         Some(asked) => answered(asked, out),

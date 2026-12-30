@@ -61,7 +61,7 @@ const FORM: u64 = 1;
 const ZONE: Zone = Zone(1);
 const REPORTS: usize = 2;
 pub(crate) const FRESH_US: u64 = 900_000_000;
-const STORE_FILES: usize = 4096;
+pub(super) const STORE_FILES: usize = 4096;
 
 pub(crate) const PLAYED: &str = "the harness established the mark this takeover starts from: it played the \
                                  zone loop's record writes through the product's reconciler behind the \
@@ -1510,19 +1510,21 @@ pub(super) fn worded(var: Var<'_>, takes: bool) -> Result<Option<Form>, String> 
     Err(Reader::refused(takeover::TAKEOVER, form.word(), rule))
 }
 
-/// `unjoined` refuses a held instant beside `form` at a command of the second host. A takeover from a former that ended
-/// at such an instant is an exercise that no command here runs: a start that took both words would hold a tenure of its
-/// own, and its record would state a former that served up to the fence. The crash's reader takes the instant's word or
-/// the point's under either arm, and the writes record's reader takes a state of the write path under the event arm
-/// alone, so a word that arms no hold passes.
+/// `unjoined` refuses beside `form`, at a command of the second host, a held instant and the instant `late`. A start that
+/// took a held one would hold a tenure of its own, and its record would state a former that served up to the fence. No
+/// start of a form runs under `late`, whose cycle has no takeover. The rule reads this command's own words and nothing of
+/// the former's run: that the former was armed with no instant is the caller's to check. The crash's reader takes the
+/// instant's word or the point's under either arm, and the writes record's reader takes a state of the write path under
+/// the event arm alone, so a word that arms no hold passes.
 ///
 /// # Errors
 ///
 /// The takeover's variable with the form, and the refusal of an instant's word or an arm's that does not read.
 pub(super) fn unjoined(var: Var<'_>, form: Form) -> Result<(), String> {
     let crash = Given::read(&instant::crash_words(var)).map_err(|why| instant::beside(&why))?;
-    let held = crash.instant.is_some_and(Instant::held) || instant::named(var)?.is_some();
-    let rule = "the second host's takeover stands beside no held instant";
+    let ends = |instant: Instant| instant.held() || instant == Instant::Late;
+    let held = crash.instant.is_some_and(ends) || instant::named(var)?.is_some();
+    let rule = "the second host's takeover stands beside no held instant and not beside late";
     match held {
         true => Err(Reader::refused(takeover::TAKEOVER, form.word(), rule)),
         false => Ok(()),

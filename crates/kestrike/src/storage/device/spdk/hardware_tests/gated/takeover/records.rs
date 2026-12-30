@@ -8,7 +8,7 @@ use super::super::super::cell::exercise::record_name;
 use super::super::super::cell::tools::sha256_of;
 use super::block::{Block, Differs, Ranges, Tag};
 use super::form::{EXTENTS, Form, UNIT};
-use super::store::{Listing, stated, whole};
+use super::store::{Listing, given, stated};
 use super::stream::LedgerRead;
 use crate::storage::{Classification, DeviceStatus};
 
@@ -157,7 +157,7 @@ pub(super) struct Pending {
 
 impl Pending {
     /// `listed` passes a record that states its store and its ledger as a start of the form `form` does: each whole on a
-    /// made mark, and not at all elsewhere.
+    /// made mark, the store inside the bounds of the disk's worker ([`given`]), and not at all elsewhere.
     ///
     /// # Errors
     ///
@@ -165,9 +165,9 @@ impl Pending {
     pub(super) fn listed(&self, form: Form) -> Result<(), String> {
         let read = self.ledger.as_ref().map(|_| self.reading().is_some());
         let what = match (&self.store_files, read, form.made()) {
-            (Some(Some(files)), Some(true), true) if whole(files) => return Ok(()),
+            (Some(Some(files)), Some(true), true) if given(files) => return Ok(()),
             (None, None, false) => return Ok(()),
-            (Some(Some(files)), Some(false), true) if whole(files) => {
+            (Some(Some(files)), Some(false), true) if given(files) => {
                 "no one reading of the ledger"
             }
             (Some(_), _, true) if read.is_some() => "no whole listing of the store",

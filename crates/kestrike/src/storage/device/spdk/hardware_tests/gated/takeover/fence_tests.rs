@@ -516,7 +516,8 @@ fn two_reports_of_one_pick_each_keep_the_listing_of_their_own_buffer() {
 /// The fence of a takeover from a former that serves: a Report of the former's hold, the own Register, the
 /// Preempt-and-Abort that names the former's key, and a Report of the own hold alone. Each row takes one thing from it. A
 /// rule that read a restart's preempt, a preempt of any key or of a host with no registration, any holder ahead of it or
-/// a former that stays registered behind it would pass one of them. A first Report that lists the own pair already needs
+/// a former that stays registered behind it would pass one of them, and so would one that took a second change of the
+/// reservation between the two Reports. A first Report that lists the own pair already needs
 /// no Register. The sequence of a restart is none of this rule's, and this one none of a restart's.
 #[test]
 fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
@@ -550,8 +551,9 @@ fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
     let failed = |all: &mut Vec<Command>| all[1].status = Some(Raw::Nvme(262));
     let how = ": its command 2, Register, ended with Nvme(262)";
     assert_eq!(judged(&failed), refused(&format!("{unregistered}{how}")));
-    let changes: [(Change<'_>, &str); 18] = [
+    let changes: [(Change<'_>, &str); 19] = [
         (&|all| drop(all.remove(1)), unregistered),
+        (&|all| all[1].report = all[0].report.clone(), unregistered),
         (
             &|all| all[1].current = Some(own().key.encode()),
             unregistered,
@@ -619,6 +621,30 @@ fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
     ];
     for (at, (change, what)) in changes.into_iter().enumerate() {
         assert_eq!(judged(change), refused(what), "row {at}");
+    }
+    // Another granted change of the reservation on either side of the preempt is none of a takeover's, and one that the
+    // device refused changed nothing.
+    let others = [
+        (Kind::Acquire, (Some(own()), None)),
+        (Kind::PreemptAndAbort, (Some(own()), Some(own()))),
+        (Kind::PreemptEnded, (Some(own()), Some(foreign()))),
+        (Kind::Register, (Some(own()), Some(own()))),
+    ];
+    for (kind, keys) in others {
+        for at in [2, 3] {
+            let beside = |status: Raw| {
+                judged(&|all| {
+                    let mut other = command(kind, keys, None);
+                    other.status = Some(status);
+                    all.insert(at, other);
+                })
+            };
+            let why = format!(
+                "the fence of start 2 holds a granted {kind:?} beside its Preempt-and-Abort between the two Reports"
+            );
+            assert_eq!(beside(Raw::Nvme(0)), Err(why), "{kind:?} at {at}");
+            assert_eq!(beside(Raw::Nvme(262)), Ok(()), "{kind:?} at {at}");
+        }
     }
     // A registrant of a third host that holds nothing is no row of the former's.
     let third = Row {
