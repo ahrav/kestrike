@@ -29,6 +29,9 @@
 //!   ahead of the key keeps the provider its volume was written under. The loader holds the word to its type
 //!   and opens no segment: the owner binary's start builds both providers of an incarnation from the value,
 //!   and no other program of the tree reads it.
+//! - STORE-PACED: the key `store_call_us` is the least time, in microseconds, that a lab build gives each request of
+//!   its file store, at most the file's `store_deadline_us`. A file without the key gives none. A build without the
+//!   lab cfg opens no such store and refuses the key by its name.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -282,7 +285,8 @@ pub enum ConfigError {
     Repeated(Key),
     /// The key has no line; for `format`, the file's first line is no `format` line.
     Missing(Key),
-    /// The key's value is outside its type, a value that is no text among them.
+    /// The key's value is outside its type, a value that is no text among them; or the key is `store_call_us` in a build
+    /// without the lab cfg.
     Value(Key),
     /// [`ReservationLimits::new`] refused the values of these keys.
     Limits(&'static [Key], ReservationLimitsError),
@@ -356,6 +360,8 @@ pub struct Config {
     /// `segment` and `fixture`, matched byte for byte. The loader uses [`ClockSource::Fixture`] when the
     /// file omits the key.
     pub clock: ClockSource,
+    /// The least time of each request of a lab build's file store, from the key `store_call_us`; 0 without the key.
+    pub store_call_us: u64,
     /// The operations the volume is stated to complete in a second, from the optional key `volume_iops`: the
     /// rate the volume is provisioned for, as the control plane states it where it creates the volume. The plan
     /// derives the owner's command table from it, and takes it as a lower bound on what the volume completes.
@@ -401,7 +407,7 @@ const FIELDS: [&str; 23] = [
 ];
 
 /// The keys a file may omit, in the order [`Config::parse`] reads them after [`FIELDS`].
-const DEFAULTED: [&str; 3] = ["engine_bytes", "owners", "clock"];
+const DEFAULTED: [&str; 4] = ["engine_bytes", "owners", "clock", "store_call_us"];
 
 /// The keys `endpoint` and `owners`, which [`ConfigError::Endpoints`] names.
 const ENDPOINTS: [Key; 2] = [Key::Field(FIELDS[3]), Key::Field(DEFAULTED[1])];
@@ -633,7 +639,8 @@ impl Config {
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, ConfigError> {
-        let (fields, [engine_bytes, owners, clock], optional, clients) = lines(bytes)?;
+        let (fields, [engine_bytes, owners, clock, store_call_us], optional, clients) =
+            lines(bytes)?;
         let [
             _,
             state,
@@ -708,6 +715,13 @@ impl Config {
                 _ => None,
             })?,
         };
+        let store_call_us = match store_call_us {
+            None => 0,
+            given => typed((DEFAULTED[3], given), |text| {
+                let call_us = text.parse().ok();
+                call_us.filter(|call_us| cfg!(kestrike_lab) && *call_us <= deadlines.0)
+            })?,
+        };
         let [volume_iops, volume_bytes_per_sec] =
             std::array::from_fn(|index| (OPTIONAL[index], optional[index]));
         let volume_iops = rate(volume_iops)?;
@@ -760,6 +774,7 @@ impl Config {
             object_bytes,
             engine_bytes,
             clock,
+            store_call_us,
             volume_iops,
             volume_bytes_per_sec,
             owners,

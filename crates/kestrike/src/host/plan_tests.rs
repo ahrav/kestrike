@@ -129,6 +129,7 @@ pub(in crate::host) fn configured() -> Config {
         object_bytes: 253_888,
         engine_bytes: ENGINE_BYTES,
         clock: ClockSource::Fixture,
+        store_call_us: 0,
         volume_iops: None,
         volume_bytes_per_sec: None,
         owners: 1,
