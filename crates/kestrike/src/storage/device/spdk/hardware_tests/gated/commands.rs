@@ -2104,6 +2104,12 @@ fn readback() {
 }
 
 #[test]
+#[ignore = "needs a cell: root, the state directory of a gated start that was given a takeover's form and that the second host displaced, and the KESTRIKE_CELL_* variables of the usage text with KESTRIKE_CELL_TAKEOVER; the exercise's step late runs it on the former owner's host behind the successor's open"]
+fn late() {
+    commands::run(takeover::late_command);
+}
+
+#[test]
 #[ignore = "needs a cell: root, a state directory that holds no host-local record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_INSTANCE, KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_ATTACHMENT of the gated guide; the exercise's step prepare runs it once a cycle, ahead of the first gated start"]
 fn prepare() {
     commands::run(super::authority::prepare_command);

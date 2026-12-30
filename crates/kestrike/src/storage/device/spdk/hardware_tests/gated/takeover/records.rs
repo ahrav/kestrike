@@ -82,14 +82,27 @@ impl Raw {
         matches!(self, Self::Nvme(raw) if succeeded(raw))
     }
 
-    /// Whether a transfer of one whole unit succeeded with this status.
-    fn whole(self) -> bool {
-        let status = match self {
+    fn device(self) -> DeviceStatus {
+        match self {
             Self::Nvme(raw) => DeviceStatus::Nvme(raw),
             Self::Kernel(result) => DeviceStatus::Kernel(result),
             Self::Unsent => DeviceStatus::Unsent,
-        };
-        status.classify(UNIT as u32) == Classification::Success
+        }
+    }
+
+    /// Whether a transfer of one whole unit succeeded with this status.
+    fn whole(self) -> bool {
+        self.device().classify(UNIT as u32) == Classification::Success
+    }
+
+    /// Whether the device took a transfer of one unit with this status, whole or in part: anything but a failure.
+    pub(super) fn accepted(self) -> bool {
+        self.device().classify(UNIT as u32) != Classification::Failed
+    }
+
+    /// The status code of an NVMe status whose type is generic, and `None` for every other status.
+    pub(super) fn generic_code(self) -> Option<u16> {
+        self.device().generic_code()
     }
 }
 

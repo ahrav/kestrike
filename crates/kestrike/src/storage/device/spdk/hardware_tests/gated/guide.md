@@ -370,7 +370,8 @@ form a cycle holds the second host's starts to one another. Its directory holds 
 command holds its word to the former's.
 
 The steps, in order: the former's `start`, `fill` and `pending`; the copy of its store, while it serves and its stream
-runs; `successor_prepare` and `successor_start` on the second host; `successor`, `overwrite` and `readback` there.
+runs; `successor_prepare` and `successor_start` on the second host; `successor`, `overwrite` and `readback` there; and
+`late` on the former's host.
 
 **The former's store is not held quiet.** It serves behind the line of `pending`, and a capture of its checkpoint can
 still publish there. So three members list the store, each as `{"name", "sha256"}` for each file in the order of the
@@ -573,6 +574,33 @@ A former that the preempt deposed ends by itself. Its stream ends with the first
 shows another pair holding and its tenure ends with a cause. The owner drains nothing behind that, so its driver's stop
 reads unfinished and its end record reads failed: no clean end rests on such a former.
 
+### `late`
+
+In the form `refused` the former's disk tries the named extents once more as its tenure hands the driver back. It does so
+only behind a Report that listed no registration of its own pair. It writes one block to each extent, and behind the four
+terminals it reads each extent whose write ended. The word of such a block is the stream's with the tag `late` and four
+zero bytes. The disk waits one second for the terminals of the writes and one more for those of the reads, then the rig
+stops the driver. A former that a status deposed ahead of any such Report tries nothing and leaves no record.
+
+`late` runs on the former's host behind the second host's open. It asks the disk for nothing: it waits for
+`cell-late.<start>` inside `KESTRIKE_CELL_LIMIT_S` and prints `LATE <record>`. It exits 1 with no line where no record
+comes, where its Report lists a registration of this host's pair or has no time, where a write or a read of an extent is
+absent, was not sent, was submitted ahead of that Report or has no terminal inside the limit, and where the record is of
+another session, start record or extent. A write or a read that the device accepted, whole or in part, is exit 1 with the
+line, whatever became of the others: the registration was gone and the device still took its command. The kind of a
+refusal stands in the record and is not judged. In the forms `self` and `foreign` a former tries nothing behind its
+tenure, and `late` prints `LATE none` with exit 0. It exits 2 where `pending` does, and in the form `refused` on the
+second host, whose start left a `cell-successor.<start>`.
+
+`cell-late.<start>` opens as `cell-pending.<start>` does, with the `ask` of the last ask that the disk took. Its other
+members:
+
+| Member | Value |
+| --- | --- |
+| `gone` | the first Report behind the gate pass that listed no registration of the own pair, as `lost` of `cell-fence.<start>` states one |
+| `limit_us` | how long the disk waited for the terminals of the writes, and again for those of the reads |
+| `extents` | for each named extent its `range`, its `write` and its `read`, each `null` where the driver took none. A driver that was asked for its stop, that is lost or that still held a write of the stream was given none. A command has `submitted_us`, the reading of `CLOCK_MONOTONIC` ahead of its submit, and `terminal`: the raw `status` with its generic `code`, `null` for a status of another type, or the word `none` where no terminal came inside the limit |
+
 On this cell the restart binds behind the host's reboot, so no write of the former is on its way at the own
 preempt. A cycle of `self` shows the fence's commands in their order, and no end of a command by that preempt. Where
 its `overwrite` and `readback` records hold every extent equal, it also shows that no pending byte stood in the four
@@ -718,7 +746,7 @@ lists the cycle's interrupted starts (`Interrupted::all` of `gated/crash.rs`); a
 refusal of a record above the last start. That refusal is read by `start` for its history; by each command
 that reads the last start's open through `last_open` of `cell/commands.rs`, which are `fill`, `check` and
 `reuse`, the gated steps `mark`, `refused` and `probe`, the takeover's commands `pending`,
-`successor`, `overwrite` and `readback`, the gated check of a covered fill (`covered_as` of `gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
+`successor`, `overwrite`, `readback` and `late`, the gated check of a covered fill (`covered_as` of `gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
 the cycle's units through `stop_exit` of `cell/units.rs`, which are `stop` and the gated `kill`; by the
 gated `replace` step; and by the owner's entry (`entered` of `cell/commands.rs`), the first of the three
 readers named below. The

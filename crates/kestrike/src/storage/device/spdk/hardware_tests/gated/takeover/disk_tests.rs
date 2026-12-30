@@ -85,6 +85,8 @@ pub(super) struct Bare {
     stops: bool,
     /// A request for the stop fails.
     stop_fails: bool,
+    /// How each command from the next one on ends at its take, or that it stays out.
+    pub(super) answers: VecDeque<Option<DeviceStatus>>,
 }
 
 #[derive(Clone, Default)]
@@ -105,6 +107,9 @@ impl Handle {
         bare.takes = bare.takes.map(|left| left - 1);
         let command = (token, kind, start, memory.byte_len(), memory.offset());
         bare.taken.push(command);
+        if let Some(Some(status)) = bare.answers.pop_front() {
+            bare.ready.push_back(Completion { token, status });
+        }
         let unwinds = std::mem::take(&mut bare.unwinds);
         drop(bare);
         assert!(!unwinds, "the submit unwinds behind the device's take");

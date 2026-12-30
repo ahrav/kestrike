@@ -377,7 +377,7 @@ impl<'a> Opens<'a> {
 }
 
 /// The bytes of a Report of the generation `generation` and the reservation's type `kind`, with one registrant.
-fn listing(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Vec<u8> {
+pub(super) fn listing(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Vec<u8> {
     let registrant = Registrant {
         cntlid: 1,
         holder,
@@ -389,7 +389,7 @@ fn listing(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Vec<u8> {
 }
 
 /// What a record states for a Report of [`listing`].
-fn listed(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Value {
+pub(super) fn listed(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Value {
     json!({"generation": generation, "type": kind, "rows": [row(pair, holder)]})
 }
 

@@ -26,7 +26,8 @@
 //!   of a kind that one host alone reaches gets no such slots: a start and an owner of that kind refuse the word.
 //! - BEHIND-OPEN: the disk writes a record only for an ask that it takes, and it takes one only where the look for it
 //!   reads the start's accepted open record beside the ask, with the ask's session. A command asks only behind that
-//!   record as well. So a record of the disk stands beside that open record.
+//!   record as well. So a record of the disk stands beside that open record. The late record answers no ask: the disk
+//!   leaves one only in a tenure in which it took an ask, and the record repeats the last of those.
 //! - OWN-START: each ask and each answer states the digest of its start's record. The disk's side takes the digest of its
 //!   own once, at the tenure's entry, and takes no ask of another. So an ask that an earlier launch left under the same
 //!   ordinal and session has no block written.
@@ -62,6 +63,9 @@ mod form_tests;
 
 mod hosts_tests;
 
+mod late;
+mod late_tests;
+
 mod records;
 
 mod store;
@@ -73,7 +77,8 @@ mod worker;
 
 pub(super) use adapter::tenured;
 pub(super) use commands::{
-    first_host, overwrite_command, pending_command, readback_command, successor_command, unarmed,
+    first_host, late_command, overwrite_command, pending_command, readback_command,
+    successor_command, unarmed,
 };
 pub(super) use desk::{Armed, PATIENCE_US, turned};
 pub(super) use form::{EXTENTS, Form, TAKEOVER, judges, lodged, matched, next, same, shortened};

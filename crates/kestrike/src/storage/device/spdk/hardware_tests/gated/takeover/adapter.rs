@@ -163,10 +163,10 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a,
 /// was not confirmed. What the disk left in [`Kept`] returns to its pool here, behind a stop the rig proved. The
 /// simulated rig's stop leaves the device's queue as it stands, so a fixture that runs an armed tenure with the disk's
 /// writes ends that queue in its watch, where the rig calls the watch with no control, as `killable` of
-/// `gated/crash_tests.rs` does. A tenure whose driver unwound in a pick of the hand-back ends with the cause
-/// `takeover-pick`, and the owner tells what the pick said. One whose disk could not confirm a record ends with
-/// `takeover-record`. So neither owner publishes a clean end. A tenure that ended with another cause keeps that cause,
-/// which denies a clean end by itself, and the owner tells of the pick or the record.
+/// `gated/crash_tests.rs` does. A tenure whose driver unwound in a pick of the hand-back, or in a submit of a late
+/// command there, ends with the cause `takeover-pick`, and the owner tells what it said. One whose disk could not confirm
+/// a record ends with `takeover-record`. So neither owner publishes a clean end. A tenure that ended with another cause
+/// keeps that cause, which denies a clean end by itself, and the owner tells of the unwind or the record.
 pub(crate) fn tenured<'a, R, W, T>(
     rig: &mut R,
     inside: W,

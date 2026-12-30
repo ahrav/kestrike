@@ -73,13 +73,15 @@ pub(super) struct Lost {
 
 /// What the disk has noted of its tenure's fence so far. `awaited` holds the place in `commands` of each Report of the
 /// open whose bytes have not come, under the address of the buffer it was submitted over: the bytes come with no token,
-/// and a pick can bring the terminals of two Reports ahead of the bytes of either. No address is read through.
+/// and a pick can bring the terminals of two Reports ahead of the bytes of either. No address is read through. `gone` is
+/// the first Report behind the gate pass that listed no registration of the own pair, which can come behind `lost`.
 #[derive(Default)]
 pub(super) struct Noted {
     commands: Vec<Command>,
     awaited: Vec<(usize, usize)>,
     serving: u64,
     lost: Option<Lost>,
+    pub(super) gone: Option<Lost>,
 }
 
 impl Noted {
@@ -125,9 +127,10 @@ impl Noted {
         true
     }
 
-    /// `served` counts a Report behind the gate pass. `clock` is read for the first that ends the own pair's hold. One
-    /// that does not read, or that is no listing under the owner's limits, is counted and is no loss. A listing that
-    /// repeats the own host or a key is a loss: it does not show the own pair alone holding.
+    /// `served` counts a Report behind the gate pass. `clock` is read for the first that ends the own pair's hold, and for
+    /// each later such one up to the first that lists no registration of the own pair. One that does not read, or that is
+    /// no listing under the owner's limits, is counted and is no loss. A listing that repeats the own host or a key is a
+    /// loss: it does not show the own pair alone holding.
     pub(super) fn served(
         &mut self,
         report: Option<Report>,
@@ -136,11 +139,18 @@ impl Noted {
     ) {
         self.serving += 1;
         let lost = |report: &Report| report.listing() && !report.held_by(own);
-        let lost = report.filter(|report| self.lost.is_none() && lost(report));
-        if let Some(report) = lost {
-            let at_us = clock();
-            self.lost = Some(Lost { at_us, report });
+        let Some(report) = report.filter(|report| self.gone.is_none() && lost(report)) else {
+            return;
+        };
+        let gone = report.lists_none_of(own);
+        let lost = Lost {
+            at_us: clock(),
+            report,
+        };
+        if gone {
+            self.gone = Some(lost.clone());
         }
+        self.lost.get_or_insert(lost);
     }
 
     pub(super) fn fence(&self, of: Of) -> Fence {
@@ -236,6 +246,12 @@ impl Report {
         let alone = named.next().is_some_and(own) && named.next().is_none();
         self.listing() && self.reservation == EXCLUSIVE && alone
     }
+
+    /// Whether the table is a listing with no row of the host of `issuer` and none under its key.
+    pub(super) fn lists_none_of(&self, issuer: &Issuer) -> bool {
+        let named = |row: &Row| row.host_id == issuer.host_id || row.key == issuer.key;
+        self.listing() && !self.rows.iter().any(named)
+    }
 }
 
 /// What the last Report of `commands` listed, where it is one of `own` that shows `holder` alone holding.
@@ -281,10 +297,9 @@ impl Fence {
             "Report ahead of its Preempt-and-Abort that shows the former's pair alone holding",
         ];
         let last = self.between(&own, former, lacks)?;
-        let left = |row: &Row| row.host_id == former.host_id || row.key == former.key;
-        match last.rows.iter().any(left) {
-            true => Err(self.lacks("last Report with no registration of the former")),
-            false => Ok(()),
+        match last.lists_none_of(former) {
+            true => Ok(()),
+            false => Err(self.lacks("last Report with no registration of the former")),
         }
     }
 

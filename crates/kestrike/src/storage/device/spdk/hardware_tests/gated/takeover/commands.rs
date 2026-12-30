@@ -10,8 +10,10 @@
 //! behind either of their records, and behind one of this tenure that a named extent failed; a readback where it has no
 //! overwrite to stand behind or came ahead of its wait; `pending` in a form of a made mark whose record states no whole
 //! listing of the store; and `successor` where the restart took no interrupted start over, the second host's record states
-//! no takeover on a made mark, or the fence shows no takeover. A command exits 1 with its line where a named extent is not
-//! equal to its verified block, by a failed command or by another byte.
+//! no takeover on a made mark, or the fence shows no takeover. `late`, which asks the disk for nothing and prints what it
+//! left at the tenure's end, ends so where that record does not come inside the limit or is no late attempt. A command
+//! exits 1 with its line where a named extent is not equal to its verified block, by a failed command or by another byte,
+//! and `late` where the device accepted a late write or read.
 
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -38,6 +40,7 @@ use super::super::successor as overtaking;
 use super::block::{Ranges, ranges};
 use super::fence::{Fence, Issuer};
 use super::form::{Form, TAKEOVER, matched};
+use super::late::Late;
 use super::records::{ASK, Act, Answer, Ask, Of, Overwrite, Pending, Readback};
 use crate::failover::evidence::Pair;
 
@@ -217,16 +220,53 @@ impl Asked {
                 continue;
             };
             if *record.of() == of && record.answers(act) {
-                let synced = state::sync_directory(dir);
-                let unsynced = |error: std::io::Error| {
-                    unmet(format!("the state directory's sync: {:?}", error.kind()))
-                };
-                return synced.map(|()| record).map_err(unsynced);
+                return self.synced().map(|()| record);
             }
             return Err(unmet(format!(
                 "{} is no answer to ask {number}",
                 record_name(T::KIND, ordinal)
             )));
+        }
+    }
+
+    fn synced(&self) -> Result<(), Cut> {
+        state::sync_directory(&self.exercise.base.state)
+            .map_err(|error| unmet(format!("the state directory's sync: {:?}", error.kind())))
+    }
+
+    /// `late` waits for the late record of the last start and holds it to `own` ([`Late::judged`]). The disk writes it as
+    /// the tenure ends, so it stands behind that, and the command syncs the directory ahead of its return as
+    /// [`ask`](Self::ask) does.
+    ///
+    /// # Errors
+    ///
+    /// 2 where the start's successor record stands: this directory is then the second host's. 1 where no record comes
+    /// inside the limit, and for one that [`stands`](Self::stands) or the rule refuses.
+    fn late(&self, own: Pair, ranges: &Ranges, (clock, pause): Timing<'_>) -> Result<Late, Cut> {
+        let (base, ordinal) = (&self.exercise.base, self.ordinal);
+        let name = overtaking::record_name(ordinal);
+        match std::fs::symlink_metadata(base.state.join(&name)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(unmet(format!("{name}: {:?}", error.kind()))),
+            Ok(_) => {
+                return Err((
+                    2,
+                    format!("{name} stands: the late record is the former's, on the first host"),
+                ));
+            }
+        }
+        let limit_us = window(clock, base.limit_s).map_err(unmet)?;
+        loop {
+            if let Some(record) = self.stands::<Late>(ranges)? {
+                record.judged(own).map_err(unmet)?;
+                return self.synced().map(|()| record);
+            }
+            if !inside(clock(), limit_us) {
+                return Err(unmet(format!(
+                    "the disk of start {ordinal} left no late record inside the limit"
+                )));
+            }
+            pause(WATCH);
         }
     }
 
@@ -337,9 +377,13 @@ fn answered<T: Answer>(asked: Result<T, Cut>, out: &mut impl Write) -> i32 {
     let printed = asked.and_then(|record| {
         let printed = tagged(out, T::TAG, line(&record).trim_end());
         let printed = printed.map(|()| i32::from(!record.exact()));
-        printed.map_err(|error| unmet(format!("standard output: {:?}", error.kind())))
+        printed.map_err(|error| unprinted(&error))
     });
     printed.unwrap_or_else(cut)
+}
+
+fn unprinted(error: &std::io::Error) -> Cut {
+    unmet(format!("standard output: {:?}", error.kind()))
 }
 
 /// `pending` asks the disk of the last start for its stream over the four named extents below `bound`, the owner's byte
@@ -487,6 +531,26 @@ pub(super) fn readback(
     answered(asked, out)
 }
 
+/// `late` prints what the disk of a displaced owner tried on the named extents below `bound` behind the loss of its
+/// registration. In the form `refused` that is the record of the former's start, whose owner issued its commands as
+/// `own` ([`Asked::late`]). In the two other forms a disk tries nothing there, and the line reads `LATE none`.
+pub(super) fn late(
+    exercise: &Exercise,
+    by: (u32, Form),
+    (own, bound): (Pair, u64),
+    timing: Timing<'_>,
+    out: &mut impl Write,
+) -> i32 {
+    let asked = Asked::of(exercise, by).and_then(|asked| match by.1 {
+        Form::Refused => asked.late(own, &named(bound)?, timing).map(Some),
+        Form::Own | Form::Foreign => Ok(None),
+    });
+    match asked.transpose() {
+        Some(asked) => answered(asked, out),
+        None => tagged(out, Late::TAG, "none").map_or_else(|error| cut(unprinted(&error)), |()| 0),
+    }
+}
+
 /// `stated` reads the exercise of a takeover's command and the form that its word names.
 fn stated(var: Var<'_>) -> Result<(Exercise, Form), String> {
     let exercise = stated_as(var, (0, (own_euid(), &Host::system())))?;
@@ -571,5 +635,12 @@ pub(crate) fn readback_command(var: Var<'_>) -> i32 {
         let wait_us = waited(var, exercise.base.limit_s)?;
         let reads = (exercise.base.bytes, wait_us);
         Ok(readback(exercise, by, reads, timing, out))
+    })
+}
+
+pub(crate) fn late_command(var: Var<'_>) -> i32 {
+    run(var, |exercise, by, timing, out| {
+        let of = (demanded(), exercise.base.bytes);
+        Ok(late(exercise, by, of, timing, out))
     })
 }
