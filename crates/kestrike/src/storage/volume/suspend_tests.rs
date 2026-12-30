@@ -379,6 +379,109 @@ fn the_boot_clock_reports_a_suspend_from_the_reading_that_detects_it_until_clear
     assert!(!clock.suspended());
 }
 
+/// A reading takes boot time alone for 50 us behind a reading of both clocks. Boot time counts a suspend, so one of 50 us or more takes the next reading out of those 50 us and that reading detects it. A shorter one is counted in the time the readings return, and the next reading of both clocks detects it.
+#[test]
+fn the_boot_clock_detects_a_suspend_of_50_us_at_the_next_reading_and_a_shorter_one_within_50_us() {
+    const LIMIT: u64 = 50_000;
+    for suspend_ns in [2_000, LIMIT / 2, LIMIT - 1_000, LIMIT, SECOND / 4] {
+        let kernel = kernel();
+        let clock = boot(&kernel);
+        let boot_now = || kernel.monotonic.get() + kernel.boot_offset.get();
+        assert!(clock.now_us().is_some(), "premise");
+        let both_at = boot_now();
+        assert!(clock.now_us().is_some(), "premise: a reading behind it");
+        kernel.boot_offset.set(suspend_ns);
+        let mut readings = Vec::new();
+        while !clock.suspended() && boot_now() < both_at + 2 * LIMIT + suspend_ns {
+            readings.push((boot_now() + 20, clock.now_us()));
+            kernel.monotonic.set(kernel.monotonic.get() + 1_000);
+        }
+        assert!(
+            clock.suspended(),
+            "a suspend of {suspend_ns} ns stays hidden"
+        );
+        let (detected_at, last) = readings.pop().expect("a reading behind the suspend");
+        assert_eq!(last, None, "the reading that detects it");
+        assert!(
+            detected_at <= both_at + LIMIT.max(suspend_ns) + 1_100,
+            "a suspend of {suspend_ns} ns is detected {} ns behind the last reading of both clocks",
+            detected_at - both_at
+        );
+        let counted = readings.iter().all(|&(at, seen)| seen == Some(at / 1_000));
+        assert!(
+            counted,
+            "a reading ahead of it returns boot time, the suspend counted"
+        );
+        assert_eq!(readings.is_empty(), suspend_ns >= LIMIT, "{suspend_ns} ns");
+    }
+}
+
+/// Behind a detection every reading is refused until `clear_suspend`, those inside 50 us of a reading of both clocks among them.
+#[test]
+fn a_detected_suspend_refuses_each_reading_of_the_next_50_us_until_clear_suspend() {
+    let kernel = kernel();
+    let mut clock = boot(&kernel);
+    for _ in 0..2 {
+        assert!(clock.now_us().is_some(), "premise");
+    }
+    kernel.boot_offset.set(30 * SECOND);
+    let detected_at = kernel.monotonic.get();
+    assert_eq!(clock.now_us(), None, "the reading that detects the suspend");
+    for reading in 1..=3 {
+        assert_eq!(clock.now_us(), None, "reading {reading} behind it");
+    }
+    let behind = kernel.monotonic.get() - detected_at;
+    assert!(behind < 50_000, "premise: {behind} ns behind the detection");
+    clock.clear_suspend();
+    assert!(clock.now_us().is_some(), "behind clear_suspend");
+}
+
+/// Boot time below that of the last reading of both clocks takes both again.
+#[test]
+fn a_reading_of_boot_time_that_stepped_back_takes_both_clocks() {
+    let clock = BootClock::default();
+    let calls = Cell::new(0_u32);
+    let read = |boot: u64| {
+        calls.set(0);
+        let seen = clock.read(|id| {
+            calls.set(calls.get() + 1);
+            Some(if id == libc::CLOCK_BOOTTIME {
+                boot
+            } else {
+                START
+            })
+        });
+        (seen, calls.get())
+    };
+    assert_eq!(read(START), (Some(START / 1_000), 3), "premise: the first");
+    assert_eq!(read(START), (Some(START / 1_000), 1), "premise: the second");
+    assert_eq!(read(START - 1_000), (Some(START / 1_000 - 1), 2));
+}
+
+/// Behind a reading of both clocks the readings of the next 50 us make one clock call each.
+#[test]
+fn the_boot_clock_reads_the_second_clock_once_in_50_us() {
+    let clock = BootClock::default();
+    let (now, calls) = (Cell::new(START), Cell::new(0_u32));
+    let read = |clock: &BootClock| {
+        clock.read(|_| {
+            calls.set(calls.get() + 1);
+            Some(now.get())
+        })
+    };
+    assert!(read(&clock).is_some(), "premise");
+    calls.set(0);
+    for _ in 0..200 {
+        now.set(now.get() + 1_000);
+        assert_eq!(read(&clock), Some(now.get() / 1_000));
+    }
+    assert_eq!(
+        calls.get(),
+        204,
+        "200 readings, the second clock at each fiftieth"
+    );
+}
+
 #[test]
 #[should_panic(expected = "GETs served at or past the deadline")]
 fn negative_control_a_pass_that_keeps_the_tenure_through_a_suspend_serves_the_resident_late() {

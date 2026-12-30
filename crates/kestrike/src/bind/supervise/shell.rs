@@ -47,7 +47,13 @@
 //!   publishes that status to the volume's cell, writes the record's `status` line for the child's first
 //!   status, for each change of its phase and for a `Withdrawn` status under another withdrawal label than
 //!   the child's last line, gives the core the status and keeps of it what the child's
-//!   end reads: its phase, and the status itself only where the cell refused it. A frame the reader
+//!   end reads: its phase, and the status itself only where the cell refused it. The withdrawal label of
+//!   a line is that of an entry that is the status's own, by the host agent's rule (`Agent::own_entry` of
+//!   `host::agent`): the link's decoder holds an entry's fields to their tables and not to its status, so a
+//!   status can carry an entry of another volume, shard or tenure, whose label reaches no line and is no
+//!   label of the child's. Such a status is published as it came, and the agent that takes it leaves
+//!   its entry out of each report it seals while the status is fresh and counts it there, at the seal and
+//!   not at the receipt (`entries_refused`). A frame the reader
 //!   refuses, and a status of another volume or incarnation, is dropped with a line on the error stream:
 //!   the pipe stays open, the next read takes the next frame, and the child is not ended for it. The first
 //!   frame of a child that is refused for its link version is told to the supervision's agent as well, by
@@ -167,7 +173,7 @@ use super::record::{Record, Waited};
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
-use crate::host::agent::RESTART_GRACE_US;
+use crate::host::agent::{Agent, RESTART_GRACE_US};
 use crate::host::incarnation::OPEN;
 use crate::host::link::{Incarnation, LinkError, Status, StatusCell};
 use crate::host::supervise::{
@@ -288,10 +294,11 @@ pub struct Supervision<'s> {
     pub cell: &'s StatusCell,
     /// The stop request, which the loop reads once a turn.
     pub stop: &'s AtomicBool,
-    /// The stream that takes the shell's own lines, each handed over whole in one call, its line feed with
-    /// it, so a writer that takes a line whole or refuses it serves. A line it refuses is dropped. A write
-    /// that blocks holds the loop from its stop flag and from its child for as long, so the caller hands a
-    /// stream that does not.
+    /// The stream that takes the shell's own lines, each offered once and whole in one `write` call, its line
+    /// feed with it, so a writer that takes a line whole or refuses it serves. A line that it refuses, that
+    /// it takes a part of or that it answers as interrupted is dropped: the shell offers no line a second
+    /// time. A write that blocks holds the loop from its stop flag and from its child for as long, so the
+    /// caller hands a stream that does not.
     pub err: &'s mut dyn Write,
 }
 
@@ -576,21 +583,25 @@ impl Shell<'_> {
         self.read_us
     }
 
-    /// Hands `line` to the shell's error stream whole, its line feed with it, in one call.
+    /// Offers `line` to the shell's error stream once, whole and with its line feed, in one `write` call,
+    /// and drops the stream's answer: an error, `Interrupted` among them, and a part taken offer the line
+    /// no second time, where `write_all` would offer it again for as long as the stream answers
+    /// `Interrupted` and would hold the turn that said the line.
     fn say(&mut self, line: impl fmt::Display) {
-        let _ = self.err.write_all(format!("{SAID}{line}\n").as_bytes());
+        let _ = self.err.write(format!("{SAID}{line}\n").as_bytes());
     }
 
     /// One turn of the supervision's agent, where it built one (AGENT-TURN): the cell's statuses, the
-    /// agent's turn at a reading of the clock and the install of a sealed report. What the turn returns as
+    /// agent's question to the record whether a reset emptied it (ERASED-ON-RESET of `agent`), the agent's
+    /// turn at a reading of the clock and the install of a sealed report. What the turn returns as
     /// left undone is said and changes nothing else.
     fn turn(&mut self) {
         if self.sealer.is_none() {
             return;
         }
         let now_us = self.now_us();
-        let (cell, state) = (self.cell, self.record.state());
-        let turned = (self.sealer.as_mut()).map(|sealer| sealer.turn(cell, state, now_us));
+        let (cell, record) = (self.cell, &mut self.record);
+        let turned = (self.sealer.as_mut()).map(|sealer| sealer.turn(cell, record, now_us));
         if let Some(Err(unsealed)) = turned {
             self.say(unsealed);
         }
@@ -873,7 +884,9 @@ impl Shell<'_> {
             // The cell takes the status ahead of the record's line, so a reader that finds the line knows
             // the publication was tried.
             let taken = self.cell.publish(*status);
-            let withdrawal = status.entry.as_ref().and_then(|entry| entry.withdrawal);
+            // The record states a cause only where the entry is the status's own: the cell holds the
+            // status as it came, and the agent that takes it judges the entry by the same rule.
+            let withdrawal = Agent::own_entry(&status).and_then(|entry| entry.withdrawal);
             // A later retirement trigger replaces a withdrawn tenure's cause while its phase stays
             // `Withdrawn`, so a status of that phase under another label than the record's last line is a
             // line of its own.
@@ -886,6 +899,7 @@ impl Shell<'_> {
                 child.withdrawal = withdrawal.filter(|_| status.phase == Phase::Withdrawn);
             }
             child.phase = Some(status.phase);
+            child.reports_late = status.entry.as_ref().and_then(|entry| entry.reports_late);
             let output = self.core.step(Event::status(&status));
             // A status the cell took is in the cell, and one it refused replaces what an earlier frame left.
             child.unpublished = (!taken).then_some(status);
@@ -944,6 +958,9 @@ impl Shell<'_> {
                 (Waited::Signal(signal), (None, false), None)
             }
         };
+        let at_us = self.now_us();
+        let written = (self.record).counts(child.incarnation, at_us, child.reports_late);
+        self.noted(written, "counts");
         let written = self
             .record
             .ended(child.incarnation, now_us, waited, ended.0);

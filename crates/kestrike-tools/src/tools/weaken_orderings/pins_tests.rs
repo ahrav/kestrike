@@ -101,12 +101,13 @@ fn the_lane_environment_sets_each_name_once() {
     assert_eq!(stable, [&OsString::from("1.99.0")]);
 }
 
-/// The lane builds at 16 codegen units, whatever count the inherited environment names: the one
-/// `CARGO_PROFILE_*` variable of the lane's environment is the lane's own.
+/// The lane builds at 16 codegen units with link-time optimization off, whatever values the inherited
+/// environment names: the two `CARGO_PROFILE_*` variables of the lane's environment are the lane's own.
 #[test]
-fn the_lane_environment_holds_the_lanes_codegen_units_alone() {
+fn the_lane_environment_holds_the_lanes_codegen_units_and_lto_setting_alone() {
     let environ: Vec<(OsString, OsString)> = [
         ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1"),
+        ("CARGO_PROFILE_RELEASE_LTO", "fat"),
         ("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "false"),
     ]
     .iter()
@@ -118,7 +119,13 @@ fn the_lane_environment_holds_the_lanes_codegen_units_alone() {
         .filter_map(|(name, value)| Some((name.to_str()?, value.to_str()?)))
         .filter(|(name, _)| name.starts_with("CARGO_PROFILE_"))
         .collect();
-    assert_eq!(profile, [("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")]);
+    assert_eq!(
+        profile,
+        [
+            ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16"),
+            ("CARGO_PROFILE_RELEASE_LTO", "false")
+        ]
+    );
 }
 
 /// A pin is read in the workflow's top-level `env` mapping alone: the lines behind the key

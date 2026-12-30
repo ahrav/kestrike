@@ -38,3 +38,10 @@ fn a_page_that_the_library_maps_is_marked_as_one_it_never_frees() {
     let lines = "page-0-kept: 1\npage-1-kept: 1\npage-2-kept: 0\n";
     assert_eq!(printed("kept-pages"), lines);
 }
+
+#[test]
+fn the_receive_completions_found_by_name_are_the_ring_the_driver_gave_the_device() {
+    let lines = "start: 0\nreceive-completions-found: 1\nof-another-length: 0\nof-another-port: 0\n\
+                 stop: 0\nbehind-the-stop: 0\n";
+    assert_eq!(printed("start-stop-rings"), lines);
+}

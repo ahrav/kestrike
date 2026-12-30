@@ -12,7 +12,8 @@
 //!   a malformed held-directory record.
 //! - HELD-BESIDE: an entry is one line. [`names_held`] writes the start's held directory into a file of its
 //!   own, named by the entry's name and [`HELD_SUFFIX`], and links that file into the table whole and locked.
-//!   An entry names one start's directory, and `names_held` returns `InvalidInput` for a second.
+//!   An entry names one start's directory, or its range's in a process of several owners, and `names_held` returns
+//!   `InvalidInput` for a second.
 //!   The owner holds the file's lock as long as its entry's. `enter` reads a locked file beside a locked
 //!   entry as one line and removes a file whose lock it takes beside a locked entry, since that file's
 //!   writer ended and the entry is a later owner's.
@@ -33,6 +34,13 @@
 //!   selects the owner's processor. Processors in that recovery set remain available to later owners. A start
 //!   with at least two permitted processors and exactly one free takes the free processor; its recovery set
 //!   contains the caller's other permitted processors, each of which a locked entry names.
+//! - PROCESS-JUDGED: [`OwnerBudgets::admits`] performs a read-only admission check under [`TABLE_LOCK`] for a
+//!   process of several owners. Each owner of such a process needs [`OWNER_PROCESSORS`] processors of its share that
+//!   no running owner polls on and no check file names. [`OwnerBudgets::enter_of`] judges that need again under the
+//!   [`TABLE_LOCK`] of the owner's own entry and takes the owner's processors among them. `admits` counts the bytes of
+//!   each ended entry whose files stand, those of the process's own earlier start among them, and takes such an
+//!   entry's processor as free. So the process asks it behind the lift that gives its earlier start's files back.
+//! - KEPT-COUNTED: [`OwnerBudgets::grow`] adds bytes to the caller's entry under [`TABLE_LOCK`].
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,7 +50,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -50,8 +58,10 @@ use std::time::{Duration, Instant};
 
 use super::held_directory::HeldDirectory;
 use super::host::Host;
+use super::kind::DeviceKind;
 use super::lock::{lock_directory_entry, open_directory};
 use super::mappings::canonical_bdf;
+use crate::storage::AttachShape;
 
 /// BUDGETS-SUMMED: the name of the table's lock in the device lock directory.
 pub(super) const TABLE_LOCK: &str = "budgets.lock";
@@ -81,15 +91,33 @@ const TABLE_POLL: Duration = Duration::from_millis(5);
 /// The length in bytes of one 2 MiB hugepage.
 const HUGEPAGE: u64 = 2 << 20;
 
+pub const OWNER_PROCESSORS: usize = 2 + CHECKERS;
+
+const CHECKERS: usize = AttachShape::body_checkers(DeviceKind::Nvme, None);
+
+/// The native environment's probe takes this many bytes of its heap of 2 MiB hugepages.
+pub const PROBE_HEAP: u64 = 1_974_208;
+
+/// Each owner's port uses this many bytes of the native environment's heap.
+pub const PORT_HEAP: u64 = 622_016;
+
+/// The thread that holds the drive of several owners maps this many 2 MiB hugepages for its own arena, on
+/// [`HOLDER_NODE`].
+const HOLDER_PAGES: u64 = 1;
+
+const HOLDER_NODE: u32 = 0;
+
 /// ENTRY-HELD: one owner's entry in the host's table. The entry's lock lasts as long as its open file.
 #[derive(Debug)]
 pub struct OwnerBudgets {
-    _file: File,
+    file: File,
     /// After [`names_held`] links the file beside the entry, `_held` keeps the file locked for the lifetime of
     /// `OwnerBudgets`.
     _held: Arc<OnceLock<File>>,
     _checks: Option<File>,
     seat: Seat,
+    name: String,
+    bytes: u64,
 }
 
 struct Entered {
@@ -105,7 +133,7 @@ thread_local! {
 
 impl Drop for OwnerBudgets {
     fn drop(&mut self) {
-        let inode = self._file.metadata().ok().map(|found| found.ino());
+        let inode = self.file.metadata().ok().map(|found| found.ino());
         ENTERED.with_borrow_mut(|entered| {
             if entered.as_ref().map(|entered| entered.inode) == inode {
                 *entered = None;
@@ -266,6 +294,56 @@ pub enum BudgetsRefusal {
         processor: u32,
         failed: io::Error,
     },
+    /// [`OwnerBudgets::grow`] refuses the increase for entry `kept.0` when its additional `kept.1` bytes and
+    /// the bytes in `standing` total more than `host`.
+    Kept {
+        host: u64,
+        standing: Vec<(String, u64)>,
+        kept: (String, u64),
+    },
+    /// [`OwnerBudgets::admits`] reports `short` when it refuses a process with `owners` owners.
+    Owners {
+        owners: u8,
+        short: Short,
+    },
+}
+
+/// PROCESS-JUDGED: the resource that a process of several owners lacks.
+#[derive(Debug)]
+pub enum Short {
+    /// `standing` and `bytes` for each owner total more than `host` (`MemTotal` in bytes).
+    Memory {
+        host: u64,
+        standing: Vec<(String, u64)>,
+        bytes: u64,
+    },
+    Processors {
+        owner: u8,
+        permitted: usize,
+        free: usize,
+        cores: usize,
+        /// The processors of the share that running owners' check files name. `free` and `cores` leave them out.
+        checks: Vec<u32>,
+        standing: Vec<(String, Option<u32>)>,
+    },
+    /// The arenas of the owners seated on `node`, with the `holder` pages of the thread that holds the drive,
+    /// map `asked` 2 MiB hugepages. `free` is the node's free count, or `None` when the read fails.
+    Pages {
+        node: u32,
+        asked: u64,
+        holder: u64,
+        free: Option<u64>,
+    },
+    /// The owners' arenas map `arenas` 2 MiB hugepages, the thread that holds the drive maps `holder`, and the
+    /// native environment's heap takes `heap` bytes.
+    /// `free` sums the free 2 MiB hugepages reported by nodes, or holds `None` if every node count is
+    /// unavailable.
+    Pool {
+        arenas: u64,
+        holder: u64,
+        heap: u64,
+        free: Option<u64>,
+    },
 }
 
 impl Display for BudgetsRefusal {
@@ -335,11 +413,128 @@ impl Display for BudgetsRefusal {
             Self::Bind { processor, failed } => {
                 write!(f, "the bind to processor {processor}: {failed}")
             }
+            Self::Kept {
+                host,
+                standing,
+                kept: (name, kept),
+            } => {
+                let sum = summed(standing, *kept);
+                write!(
+                    f,
+                    "the host reports {host} bytes of memory, fewer than the {sum} bytes of its owners' \
+                     budgets and of the {kept} bytes that {name} keeps mapped behind its end:"
+                )?;
+                let entries: Vec<String> = standing.iter().map(entry_words).collect();
+                write!(f, " {}", entries.join(", "))
+            }
+            Self::Owners { owners, short } => match short {
+                Short::Memory {
+                    host,
+                    standing,
+                    bytes,
+                } => {
+                    let asked = u128::from(*bytes) * u128::from(*owners);
+                    let sum = summed(standing, 0) + asked;
+                    write!(
+                        f,
+                        "the host reports {host} bytes of memory, fewer than the {sum} bytes the budgets of \
+                         its owners admit:"
+                    )?;
+                    for (name, bytes) in standing {
+                        write!(f, " {name} {bytes} bytes,")?;
+                    }
+                    write!(f, " this start's {owners} owners {bytes} bytes each")
+                }
+                Short::Processors {
+                    owner,
+                    permitted,
+                    free,
+                    cores,
+                    checks,
+                    standing,
+                } => {
+                    let limit = spdk_sys::RTE_MAX_LCORE;
+                    write!(
+                        f,
+                        "owner {owner} of this start's {owners} owners takes {OWNER_PROCESSORS} processors of its \
+                         share, for its thread, its recovery helpers and its {CHECKERS} checking threads; \
+                         the host's running owners leave {free} of the share's {permitted} permitted \
+                         processors free, {cores} of them below {limit}, the native environment's limit on \
+                         a core's number, below which the owner's thread takes its own;"
+                    )?;
+                    for (name, processor) in standing {
+                        match processor {
+                            Some(processor) => write!(f, " {name} holds processor {processor},")?,
+                            None => {
+                                write!(f, " {name} holds a processor its entry does not name,")?
+                            }
+                        }
+                    }
+                    if !checks.is_empty() {
+                        write!(
+                            f,
+                            " the body checks of running owners hold processors {checks:?},"
+                        )?;
+                    }
+                    write!(f, " this owner has not started")
+                }
+                Short::Pages {
+                    node,
+                    asked,
+                    holder,
+                    free,
+                } => {
+                    let beside = match holder {
+                        0 => "",
+                        _ => " and the page of the thread that holds the drive",
+                    };
+                    write!(
+                        f,
+                        "the arenas of this start's {owners} owners{beside} ask {asked} free 2 MiB hugepages \
+                         of node {node}, "
+                    )?;
+                    match free {
+                        Some(free) => write!(
+                            f,
+                            "which reports {free}: each owner's arena stands whole on one node, and no \
+                             node with a free processor holds the pages of one arena more"
+                        ),
+                        None => write!(f, "whose count of free 2 MiB hugepages does not read"),
+                    }
+                }
+                Short::Pool {
+                    arenas,
+                    holder,
+                    heap,
+                    free,
+                } => {
+                    let pages = heap.div_ceil(HUGEPAGE);
+                    let asked = arenas.saturating_add(*holder).saturating_add(pages);
+                    let beside = match holder {
+                        0 => String::new(),
+                        held => format!("{held} for the thread that holds the drive, "),
+                    };
+                    write!(
+                        f,
+                        "this start's {owners} owners ask {asked} free 2 MiB hugepages of the host, {arenas} \
+                         for their arenas, {beside}and {pages} for the {heap} bytes of the native \
+                         environment's heap, {PROBE_HEAP} for its probe and {PORT_HEAP} for each owner's port, "
+                    )?;
+                    match free {
+                        Some(free) => write!(f, "and the host's nodes report {free}"),
+                        None => write!(f, "and no node's count of free 2 MiB hugepages reads"),
+                    }
+                }
+            },
         }
     }
 }
 
 impl std::error::Error for BudgetsRefusal {}
+
+fn entry_words((name, bytes): &(String, u64)) -> String {
+    format!("{name} {bytes} bytes")
+}
 
 /// A `u128` holds the sum of 2^64 `u64` values.
 fn summed(standing: &[(String, u64)], bytes: u64) -> u128 {
@@ -368,11 +563,174 @@ impl OwnerBudgets {
         bytes: u64,
         seating: &Seating<'_>,
     ) -> Result<Self, BudgetsRefusal> {
-        Self::enter_within(host, locks, owner, bytes, seating, TABLE_WAIT)
+        Self::enter_within(host, locks, owner, bytes, seating, None, TABLE_WAIT)
+    }
+
+    /// [`OwnerBudgets::enter`] for owner `index` of a process of `owners`, whose share is `seating.permitted`.
+    ///
+    /// # Errors
+    ///
+    /// Those of `enter`, and [`BudgetsRefusal::Owners`] with [`Short::Processors`] when the share of one of several
+    /// owners fails the processor check of [`OwnerBudgets::admits`].
+    pub fn enter_of(
+        host: &Host,
+        locks: &Path,
+        owner: &Path,
+        bytes: u64,
+        seating: &Seating<'_>,
+        (owners, index): (u8, u8),
+    ) -> Result<Self, BudgetsRefusal> {
+        let of = (owners > 1).then_some((owners, index));
+        Self::enter_within(host, locks, owner, bytes, seating, of, TABLE_WAIT)
     }
 
     pub fn seat(&self) -> &Seat {
         &self.seat
+    }
+
+    /// Whether the table's scan takes `name` for an entry of the table or for a file beside one, by the
+    /// table's rule of names ([`scanned`]). The scan unlinks an entry of the device lock directory under
+    /// such a name once it reads its owner as ended, whatever wrote the entry, so the lab provision's
+    /// admission refuses a configuration's files under such a name there.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the lab provision's admission alone calls it")
+    )]
+    pub(crate) fn scans(name: &[u8]) -> bool {
+        scanned(name).is_some()
+    }
+
+    /// Binds the calling thread to the entry's processor through `bind`.
+    pub fn rebind(
+        &self,
+        bind: &dyn Fn(u32) -> io::Result<Option<io::Error>>,
+    ) -> Result<Option<String>, BudgetsRefusal> {
+        bound(self.seat.processor, bind)
+    }
+
+    /// `grow` records `self.bytes + kept` in the entry's line and preserves its processor.
+    ///
+    /// # Errors
+    ///
+    /// - [`BudgetsRefusal::Memory`] when the read of `MemTotal` fails, before any access to `locks`.
+    /// - [`BudgetsRefusal::Kept`] when `kept` plus the standing byte counts, this entry's among them,
+    ///   exceeds `MemTotal`. The entry keeps its line.
+    pub fn grow(&mut self, host: &Host, locks: &Path, kept: u64) -> Result<(), BudgetsRefusal> {
+        let total = memory(host)?;
+        let at = refused(locks);
+        let (table, _lock) = table(locks, TABLE_WAIT).map_err(|failed| at((None, failed)))?;
+        let Standing {
+            owners: standing, ..
+        } = standing(&table, "").map_err(&at)?;
+        if summed(&standing, kept) > u128::from(total) {
+            return Err(BudgetsRefusal::Kept {
+                host: total,
+                standing,
+                kept: (self.name.clone(), kept),
+            });
+        }
+        let grown = self.bytes.checked_add(kept);
+        let line =
+            grown.map(|bytes| format!("{bytes} \"{}\" {}\n", self.seat.processor, self.name));
+        let fits = |line: &String| u64::try_from(line.len()).is_ok_and(|len| len <= ENTRY_BYTES);
+        let (Some(bytes), Some(line)) = (grown, line.filter(fits)) else {
+            let refused =
+                format!("the entry's line with {kept} bytes more exceeds {ENTRY_BYTES} bytes");
+            let refused = io::Error::new(io::ErrorKind::InvalidInput, refused);
+            return Err(at((None, refused)));
+        };
+        let written = self.file.write_all_at(line.as_bytes(), 0);
+        written.map_err(|failed| at((None, failed)))?;
+        self.bytes = bytes;
+        Ok(())
+    }
+
+    /// `admits` checks whether a process of `owners` owners can start when each owner passes `bytes` and
+    /// `seating` to [`OwnerBudgets::enter`].
+    ///
+    /// # Errors
+    ///
+    /// - [`BudgetsRefusal::Memory`] when the read of `MemTotal` fails, before any access to `locks`.
+    /// - [`BudgetsRefusal::Owners`] with [`Short::Memory`] when `bytes` for each owner plus the standing byte
+    ///   counts exceeds `MemTotal`.
+    /// - [`BudgetsRefusal::Owners`] with [`Short::Pages`] when a node has fewer free 2 MiB hugepages than its
+    ///   owners' arenas and the page of the thread that holds the drive map.
+    /// - [`BudgetsRefusal::Owners`] with [`Short::Pool`] when the reported total of free 2 MiB hugepages is
+    ///   unavailable or falls below `arenas + holder + heap.div_ceil(HUGEPAGE)` (saturating addition).
+    pub fn admits(
+        host: &Host,
+        locks: &Path,
+        owners: u8,
+        bytes: u64,
+        seating: &Seating<'_>,
+    ) -> Result<(), BudgetsRefusal> {
+        let total = memory(host)?;
+        let at = refused(locks);
+        let short = |short| BudgetsRefusal::Owners { owners, short };
+        let (table, _lock) = table(locks, TABLE_WAIT).map_err(|failed| at((None, failed)))?;
+        let mut standing = standing(&table, "").map_err(&at)?;
+        let process = u128::from(bytes) * u128::from(owners);
+        if summed(&standing.owners, 0) + process > u128::from(total) {
+            return Err(short(Short::Memory {
+                host: total,
+                standing: standing.owners,
+                bytes,
+            }));
+        }
+        let shares = (0..owners).map(|index| share(seating.permitted, owners, index));
+        let shares: Vec<BTreeSet<u32>> = shares.map(|own| own.into_iter().collect()).collect();
+        let several = owners > 1;
+        for (index, own) in (0..owners).zip(&shares) {
+            if !standing.seats(own, several) {
+                return Err(short(standing.unseated(index, own, several)));
+            }
+        }
+        let arena = seating.arena.div_ceil(HUGEPAGE);
+        let holder = if owners > 1 { HOLDER_PAGES } else { 0 };
+        let mut asked: BTreeMap<u32, u64> = BTreeMap::from([(HOLDER_NODE, holder)]);
+        for (index, own) in (0..owners).zip(&shares) {
+            let (cores, free) = standing.clear(own, several);
+            let left = |node: u32| {
+                let taken = asked.get(&node).copied().unwrap_or(0);
+                free_pages(host, node).map(|free| free.saturating_sub(taken))
+            };
+            let sets = (own, free.as_slice(), cores.as_slice());
+            let named = (standing.processors.as_slice(), standing.checks.as_slice());
+            let Some(seat) = seat(host, seating, sets, &standing.owners, named, &left) else {
+                return Err(short(standing.unseated(index, own, several)));
+            };
+            let node = seat.node.unwrap_or(0);
+            let sum = asked.get(&node).copied().unwrap_or(0).saturating_add(arena);
+            let free = free_pages(host, node);
+            if !free.is_some_and(|free| sum <= free) {
+                return Err(short(Short::Pages {
+                    node,
+                    asked: sum,
+                    holder: if node == HOLDER_NODE { holder } else { 0 },
+                    free,
+                }));
+            }
+            asked.insert(node, sum);
+            let name = format!("owner {index} of this start");
+            standing.owners.push((name, bytes));
+            standing.processors.push(Some(seat.processor));
+            standing.checks.push(Some(seat.checks));
+            standing.ended.push(false);
+        }
+        let arenas = arena.saturating_mul(u64::from(owners));
+        let heap = PROBE_HEAP + PORT_HEAP * u64::from(owners);
+        let beside = holder.saturating_add(heap.div_ceil(HUGEPAGE));
+        let asked = arenas.saturating_add(beside);
+        let free = NodePages::read(host).total();
+        if !free.is_some_and(|free| asked <= free) {
+            return Err(short(Short::Pool {
+                arenas,
+                holder,
+                heap,
+                free,
+            }));
+        }
+        Ok(())
     }
 
     pub fn counted(locks: &Path) -> Result<Vec<Counted>, BudgetsRefusal> {
@@ -405,6 +763,7 @@ impl OwnerBudgets {
         owner: &Path,
         bytes: u64,
         seating: &Seating<'_>,
+        of: Option<(u8, u8)>,
         wait: Duration,
     ) -> Result<Self, BudgetsRefusal> {
         let total = host.total_memory().map_err(BudgetsRefusal::Memory)?;
@@ -424,16 +783,10 @@ impl OwnerBudgets {
             return Err(at((None, refused)));
         }
         let (table, _lock) = table(locks, wait).map_err(|failed| at((None, failed)))?;
-        let Standing {
-            owners: standing,
-            processors,
-            checks,
-            taken,
-            ended,
-            own,
-        } = standing(&table, &name).map_err(&at)?;
+        let standing = standing(&table, &name).map_err(&at)?;
         // WHAT-STANDS-COUNTS: an ended entry under this start's own name counts against every other start.
-        let counted = standing.iter().zip(&own).filter(|(_, own)| !**own);
+        let counted = standing.owners.iter().zip(&standing.own);
+        let counted = counted.filter(|(_, own)| !**own);
         let counted: Vec<(String, u64)> = counted.map(|(held, _)| held.clone()).collect();
         if summed(&counted, bytes) > u128::from(total) {
             return Err(BudgetsRefusal::Over {
@@ -443,75 +796,85 @@ impl OwnerBudgets {
             });
         }
         let permitted: BTreeSet<u32> = seating.permitted.iter().copied().collect();
-        let free = permitted.iter().copied();
-        let free: Vec<u32> = free
-            .filter(|processor| {
-                let named = processors.iter().zip(&ended);
-                !named
-                    .into_iter()
-                    .any(|(named, ended)| !ended && *named == Some(*processor))
-            })
-            .collect();
-        let cores = free.iter().copied();
-        let cores: Vec<u32> = cores
-            .filter(|processor| *processor < spdk_sys::RTE_MAX_LCORE)
-            .collect();
+        if let Some((owners, index)) = of
+            && !standing.seats(&permitted, true)
+        {
+            let short = standing.unseated(index, &permitted, true);
+            return Err(BudgetsRefusal::Owners { owners, short });
+        }
+        let (cores, free) = standing.clear(&permitted, of.is_some());
         let sets = (&permitted, free.as_slice(), cores.as_slice());
-        let named = (processors.as_slice(), checks.as_slice());
-        let Some(mut seat) = seat(host, seating, sets, &standing, named) else {
-            let names = standing.into_iter().map(|(name, _)| name);
+        let named = (standing.processors.as_slice(), standing.checks.as_slice());
+        let pages = |node: u32| free_pages(host, node);
+        let Some(mut seat) = seat(host, seating, sets, &standing.owners, named, &pages) else {
             return Err(BudgetsRefusal::Processors {
                 permitted: permitted.len(),
                 free: free.len(),
                 cores: cores.len(),
-                standing: (names.zip(processors).zip(&ended))
-                    .filter(|(_, ended)| !**ended)
-                    .map(|(held, _)| held)
-                    .collect(),
+                standing: standing.running(),
                 start: name,
             });
         };
         let processor = seat.processor;
-        let bound = (seating.bind)(processor);
-        let policy = bound.map_err(|failed| BudgetsRefusal::Bind { processor, failed })?;
-        if let Some(refused) = policy {
-            seat.said.push(format!(
-                "the owner's thread keeps the memory policy it had: the kernel refused MPOL_LOCAL \
-                 ({refused}); the start goes on, and where kernel.numa_balancing is on the kernel walks \
-                 this owner's memory on its threads"
-            ));
-        }
+        seat.said.extend(bound(processor, seating.bind)?);
         let line = format!("{bytes} \"{processor}\" {name}\n");
-        let number = (0..=u32::MAX).find(|at| !taken.contains(at));
+        let number = (0..=u32::MAX).find(|at| !standing.taken.contains(at));
         let number = number.ok_or_else(|| io::Error::other("every entry number is taken"));
         let number = number.map_err(|failed| at((None, failed)))?;
-        let name = format!("{ENTRY_PREFIX}{number}");
-        let checks = checked(&table, &name, &seat.checks).map_err(&at)?;
+        let entry = format!("{ENTRY_PREFIX}{number}");
+        let checks = checked(&table, &entry, &seat.checks).map_err(&at)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("budgetsSummed");
-        let file = made(&table, &name, &line).map_err(|failed| {
+        let file = made(&table, &entry, &line).map_err(|failed| {
             if checks.is_some() {
-                let _ = table.unlink(OsStr::new(&format!("{name}{CHECKS_SUFFIX}")));
+                let _ = table.unlink(OsStr::new(&format!("{entry}{CHECKS_SUFFIX}")));
             }
             at(failed)
         })?;
         let inode = file
             .metadata()
-            .map_err(|failed| at((Some(name.clone()), failed)))?;
+            .map_err(|failed| at((Some(entry.clone()), failed)))?;
         let held = Arc::new(OnceLock::new());
         ENTERED.set(Some(Entered {
             table,
-            name,
+            name: entry,
             inode: inode.ino(),
             held: Arc::clone(&held),
         }));
         Ok(Self {
-            _file: file,
+            file,
             _held: held,
             _checks: checks,
             seat,
+            name,
+            bytes,
         })
     }
+}
+
+pub fn share(permitted: &[u32], owners: u8, index: u8) -> Vec<u32> {
+    let permitted: BTreeSet<u32> = permitted.iter().copied().collect();
+    let own = permitted.into_iter().skip(usize::from(index));
+    let step = usize::from(owners.max(1));
+    own.step_by(step).filter(|_| index < owners).collect()
+}
+
+fn memory(host: &Host) -> Result<u64, BudgetsRefusal> {
+    host.total_memory().map_err(BudgetsRefusal::Memory)
+}
+
+fn bound(
+    processor: u32,
+    bind: &dyn Fn(u32) -> io::Result<Option<io::Error>>,
+) -> Result<Option<String>, BudgetsRefusal> {
+    let policy = bind(processor).map_err(|failed| BudgetsRefusal::Bind { processor, failed })?;
+    Ok(policy.map(|refused| {
+        format!(
+            "the owner's thread keeps the memory policy it had: the kernel refused MPOL_LOCAL \
+             ({refused}); the start goes on, and where kernel.numa_balancing is on the kernel walks \
+             this owner's memory on its threads"
+        )
+    }))
 }
 
 type Failed = (Option<String>, io::Error);
@@ -531,7 +894,7 @@ fn controller_node(host: &Host, address: &str) -> Option<u32> {
 
 /// The memory node of `processor`: the one `nodeN` entry of the processor's sysfs directory. It returns `None`
 /// where the host lists no such entry or several.
-pub(crate) fn node_of(host: &Host, processor: u32) -> Option<u32> {
+pub fn node_of(host: &Host, processor: u32) -> Option<u32> {
     let directory = format!("devices/system/cpu/cpu{processor}");
     let directory = HeldDirectory::open(&host.sys.join(directory)).ok()?;
     let mut nodes = Vec::new();
@@ -616,6 +979,7 @@ fn spread(
     free: &[u32],
     owners: &[(String, u64)],
     processors: &[Option<u32>],
+    free_pages: &dyn Fn(u32) -> Option<u64>,
 ) -> Vec<(u32, Option<u32>)> {
     let placed = free
         .iter()
@@ -632,7 +996,7 @@ fn spread(
         }
     }
     let asked = arena.div_ceil(HUGEPAGE);
-    let pages = |node: &Option<u32>| node.and_then(|node| free_pages(host, node));
+    let pages = |node: &Option<u32>| node.and_then(free_pages);
     let pages: Vec<(Option<u32>, Option<u64>)> =
         held.keys().map(|node| (*node, pages(node))).collect();
     let covers = |free: &Option<u64>| free.is_some_and(|free| free >= asked);
@@ -656,13 +1020,14 @@ fn seat(
     (permitted, free, cores): (&BTreeSet<u32>, &[u32], &[u32]),
     owners: &[(String, u64)],
     (processors, files): (&[Option<u32>], &[Option<Vec<u32>>]),
+    free_pages: &dyn Fn(u32) -> Option<u64>,
 ) -> Option<Seat> {
     if cores.is_empty() || permitted.len() < 2 {
         return None;
     }
     let controller = seating.controller;
     let wanted = controller.and_then(|address| Some((address, controller_node(host, address)?)));
-    let spread = spread(host, seating.arena, cores, owners, processors);
+    let spread = spread(host, seating.arena, cores, owners, processors, free_pages);
     let near = wanted.map(|(_, node)| {
         let near = spread.iter().filter(|(_, at)| *at == Some(node));
         near.map(|(processor, _)| *processor).collect::<Vec<u32>>()
@@ -842,6 +1207,20 @@ fn number(name: &[u8]) -> Option<u32> {
     super::canonical_number(name.strip_prefix(ENTRY_PREFIX.as_bytes())?)
 }
 
+/// The table's rule of names: the number of the entry that `name` spells, with `None` where `name` is the
+/// entry's own, [`ENTRY_PREFIX`] and a canonical decimal `u32`, and with the suffix where `name` is that of
+/// a file beside the entry, the entry's name with [`HELD_SUFFIX`] or [`CHECKS_SUFFIX`] behind it. `None` for
+/// every other name, under which the scan lists and unlinks nothing.
+fn scanned(name: &[u8]) -> Option<(u32, Option<&'static str>)> {
+    if let Some(at) = number(name) {
+        return Some((at, None));
+    }
+    [HELD_SUFFIX, CHECKS_SUFFIX].into_iter().find_map(|suffix| {
+        let entry = name.strip_suffix(suffix.as_bytes())?;
+        Some((number(entry)?, Some(suffix)))
+    })
+}
+
 type Stated = ((String, u64), Option<u32>);
 
 type Judged = (Stated, bool, Option<Vec<u32>>);
@@ -919,15 +1298,63 @@ struct Standing {
     own: Vec<bool>,
 }
 
+impl Standing {
+    /// The names of the running owners and the processor each entry names.
+    fn running(&self) -> Vec<(String, Option<u32>)> {
+        let named = self.owners.iter().zip(&self.processors).zip(&self.ended);
+        let named = named.filter(|(_, ended)| !**ended);
+        named
+            .map(|(((name, _), processor), _)| (name.clone(), *processor))
+            .collect()
+    }
+
+    fn checking(&self) -> impl Iterator<Item = &u32> {
+        self.checks.iter().flatten().flatten()
+    }
+
+    /// The processors of `own` that no running owner polls on, and for one of `several` owners no check file names. The
+    /// first list holds those below `spdk_sys::RTE_MAX_LCORE` alone.
+    fn clear(&self, own: &BTreeSet<u32>, several: bool) -> (Vec<u32>, Vec<u32>) {
+        let polled = self.processors.iter().zip(&self.ended);
+        let polled = polled.filter(|(_, ended)| !**ended);
+        let mut held: BTreeSet<u32> = polled.filter_map(|(processor, _)| *processor).collect();
+        if several {
+            held.extend(self.checking());
+        }
+        let free: Vec<u32> = own.difference(&held).copied().collect();
+        let cores = free.iter().copied();
+        let cores = cores.filter(|processor| *processor < spdk_sys::RTE_MAX_LCORE);
+        (cores.collect(), free)
+    }
+
+    fn seats(&self, own: &BTreeSet<u32>, several: bool) -> bool {
+        let (cores, free) = self.clear(own, several);
+        !cores.is_empty() && (!several || free.len() >= OWNER_PROCESSORS)
+    }
+
+    fn unseated(&self, owner: u8, own: &BTreeSet<u32>, several: bool) -> Short {
+        let (cores, free) = self.clear(own, several);
+        let checking: BTreeSet<u32> = self.checking().copied().collect();
+        Short::Processors {
+            owner,
+            permitted: own.len(),
+            free: free.len(),
+            cores: cores.len(),
+            checks: own.intersection(&checking).copied().collect(),
+            standing: self.running(),
+        }
+    }
+}
+
 fn standing(table: &HeldDirectory, start: &str) -> Result<Standing, Failed> {
     let named = std::cell::Cell::new(false);
     let mut numbers = Vec::new();
     let mut beside = Vec::new();
     let listed = table.names_where(|name| {
-        numbers.extend(number(name));
-        for suffix in [HELD_SUFFIX, CHECKS_SUFFIX] {
-            let entry = name.strip_suffix(suffix.as_bytes());
-            beside.extend(entry.and_then(number).map(|at| (at, suffix)));
+        match scanned(name) {
+            Some((at, None)) => numbers.push(at),
+            Some((at, Some(suffix))) => beside.push((at, suffix)),
+            None => {}
         }
         false
     });

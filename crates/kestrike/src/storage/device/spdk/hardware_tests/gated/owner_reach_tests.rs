@@ -662,9 +662,128 @@ fn a_thread_that_selected_a_single_host_kind_sizes_its_tenure_under_that_kind_s_
 }
 
 /// The facts of a device of `kind` whose largest transfer is `transfer` bytes.
-fn facts_of(kind: DeviceKind, capacity: u64, transfer: u32) -> Option<crate::storage::AttachFacts> {
+pub(super) fn facts_of(
+    kind: DeviceKind,
+    capacity: u64,
+    transfer: u32,
+) -> Option<crate::storage::AttachFacts> {
     let facts = crate::storage::volume_fixture::facts_for(capacity, transfer);
     Some(crate::storage::AttachFacts { kind, ..facts })
+}
+
+pub(super) fn checking(mapped: &NvmeBinding) -> Alone {
+    Alone {
+        shaped: true,
+        ..alone(mapped)
+    }
+}
+
+fn grouped(value: u32) -> String {
+    let digits = value.to_string();
+    let mut text = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+#[test]
+fn the_guide_s_table_of_shapes_and_its_counts_of_puts_are_the_host_s_plan_s() {
+    assert_eq!(
+        [0, 999, 1000, 131_072, 1_048_576].map(grouped),
+        ["0", "999", "1,000", "131,072", "1,048,576"]
+    );
+    let guide = include_str!("guide.md");
+    let flowed = guide.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut counts = Vec::new();
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let _labelled = crate::storage::device::assume_label(kind);
+        let kinded = super::sizing::kinded(shape()).unwrap();
+        let [ops, commands, ahead, bytes, depth, metadata, join] = members(&kinded).map(grouped);
+        let row = format!(
+            "| `{kind}` | {ops} | {commands} | {ahead} | {bytes} | {depth} | {metadata} | {join} |\n"
+        );
+        assert_eq!(guide.matches(&row).count(), 1, "{row}");
+        let word = kind.to_string();
+        let puts = super::super::cell::binding::puts(&word, None).unwrap();
+        let puts = puts.expect("the plan's PUTs");
+        let buffers = kinded.values().write_buffers.expect("the plan's buffers");
+        assert!(
+            puts < buffers,
+            "{kind}: {puts} PUTs beside {buffers} buffers"
+        );
+        assert_eq!(
+            super::sizing::planned_puts(u32::MAX, Some((&word, puts))),
+            Ok(puts)
+        );
+        counts.push(format!(
+            "{puts} on `{kind}` beside {buffers} receive-write buffers"
+        ));
+    }
+    let sentence = format!("that plan: {}. A wider workload", counts.join(" and "));
+    assert_eq!(flowed.matches(&sentence).count(), 1, "{sentence}");
+}
+
+#[test]
+fn a_gated_tenure_s_puts_are_its_width_within_the_least_and_the_plan_s_and_a_plan_below_the_least_is_refused()
+ {
+    use super::sizing::planned_puts;
+    let least = crate::net::owner_tests::OWNER.put.puts;
+    assert_eq!(least, 2, "premise: the standard test owner's PUT cap");
+    for (width, planned, puts) in [
+        (0, None, 2),
+        (1, None, 2),
+        (8, None, 8),
+        (33, None, 33),
+        (1, Some(4), 2),
+        (4, Some(4), 4),
+        (8, Some(4), 4),
+        (8, Some(7), 7),
+        (8, Some(32), 8),
+        (8, Some(2), 2),
+    ] {
+        let planned = planned.map(|puts| ("hdd", puts));
+        assert_eq!(
+            planned_puts(width, planned),
+            Ok(puts),
+            "{width} {planned:?}"
+        );
+    }
+    for width in [1, 2, 8] {
+        for planned in [0, 1] {
+            let refused = planned_puts(width, Some(("hdd", planned))).unwrap_err();
+            assert_eq!(
+                refused,
+                format!(
+                    "puts: the host's plan admits {planned} PUTs in flight on the kind hdd, below the 2 that a gated owner's endpoint holds at the least"
+                ),
+                "{width}"
+            );
+        }
+    }
+    assert_eq!(super::sizing::selected(), None);
+    assert_eq!(super::sizing::puts_in_flight(8), Ok(8));
+    assert_eq!(super::sizing::puts_in_flight(1), Ok(2));
+    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+        let _labelled = crate::storage::device::assume_label(kind);
+        let planned = super::super::cell::binding::puts(&kind.to_string(), None).unwrap();
+        let planned = planned.expect("the plan's PUTs");
+        assert!(planned >= least, "{kind}: the plan's {planned} PUTs");
+        for width in [1, 8, 1024] {
+            let held = super::sizing::puts_in_flight(width);
+            assert_eq!(held, Ok(width.clamp(least, planned)), "{kind} {width}");
+        }
+    }
+    let command = include_str!("commands.rs");
+    let taken = "    let puts = sizing::puts_in_flight(width).map_err(|why| {\n";
+    assert_eq!(command.matches(taken).count(), 1);
+    let handed = "    let wide = Wide {\n        shape: &shape,\n        width: puts,\n        cut: \
+                  cut.map(|(_, fills)| fills),\n    };\n";
+    assert_eq!(command.matches(handed).count(), 1);
+    assert_eq!(command.matches("    Ok((pattern, puts))\n").count(), 1);
 }
 
 #[test]
@@ -777,7 +896,7 @@ fn the_record_of_a_start_states_the_pairs_asked_and_the_pairs_granted_and_one_of
                 "pairs_requested": 2, "pairs": pairs, "entries": 128, "commands": 96,
             });
             assert_eq!(start["queue"], stated, "{row}");
-            assert_eq!(start.as_object().unwrap().len(), 13, "{row}");
+            assert_eq!(start.as_object().unwrap().len(), 15, "{row}");
         }
     }
 }
@@ -841,6 +960,7 @@ fn the_owner_of_a_single_host_disk_states_its_connector_its_kind_and_its_shape_i
                     "write_join": join,
                 },
                 "sizing": "carried",
+                "fills_in_flight": 4,
                 "log_blocks": log,
             }),
             "{kind:?}"

@@ -148,8 +148,8 @@ for each large hit, over the bytes a second that the client's thread reads.
 
 An owner whose configuration states its volume's rates gives a session more
 slots than these pools take
-([Under a stated rate](sizing.md#under-a-stated-rate)): 80 for an io2 volume
-on a driver that keeps 192 commands, 64 of them a client's gets. A client
+([Under a stated rate](sizing.md#under-a-stated-rate)): 112 for an io2 volume
+on a driver that keeps 192 commands, 96 of them a client's gets. A client
 uses what it asks with `--slots`, and each slot it asks takes 32 receive
 buffers, whatever the owner offers. So `--slots 80` takes 2,560, which
 `--pool packet-receive:3592x16384` holds beside a `--reserve` of 1032, and
@@ -157,11 +157,17 @@ not an 81st slot: 58,851,328 bytes of receive buffers where the pools above
 hold 16,777,216. Such a start charges more than the `--engine-bytes` of the
 unit holds, and 134217728 holds it. A client that keeps `--slots 2` under
 such an owner holds 2 requests in flight, whatever the owner's table. Over a
-volume of 98,304 slots the session holds 88, 24 of them a client's puts.
+volume of 98,304 slots the session holds 120, 24 of them a client's puts.
 
-Those are the slots of an owner with one client or two. An owner with more
-divides its gets and its puts among them: five clients get 31 slots each, 25
-of them for gets ([What a client reaches](sizing.md#what-a-client-reaches)).
+Those are the slots of an owner with two clients. The one client of an owner
+at that rate gets 144 slots, 128 of them for gets, and reaches them all with
+`--slots 144`, which takes 4,608 receive buffers, 75,497,472 bytes. An owner
+with more gives each client gets of its own and holds the others in common for
+whichever client asks: each of two clients gets 112 slots, 96 of them for
+gets, and each of five clients gets 82, 76 of them for gets, of which 13 are
+its own ([What a client reaches](sizing.md#what-a-client-reaches)). A client
+has more than its own gets in flight only where it asks for the slots:
+`--slots 82` takes 2,624 receive buffers, 42,991,616 bytes.
 A client that asks more slots than the owner gives holds the owner's count in
 flight, and its receive buffers stay sized by what it asked.
 
@@ -459,6 +465,8 @@ ran.
 | `check:start ...` | The start did not meet its rule with the host's count as its third count. Read the fact the line names. |
 | `the state directory: its end record names run=<id>, whose release held at <stage>: that stop is unresolved ...` | The start was refused under its locks, at status 1, and removed no record: the `end` record of that run names a held stage, so its stop is unresolved (see "The stop timeout"), whichever boot wrote the record. Start no client again and leave both records where they are: the owner of the escalation of the bind runbook's step 3 removes the `end` record and, with it, the `ready` record of the same run, once the host is contained. A `ready` record left alone is itself read as an unresolved stop. `check` judges the same record. |
 | `the state directory: the end record could not be read: <error>: this start removes nothing ...` | The start was refused under its locks, at status 1, and removed no record: its read of the `end` entry failed for another cause than the entry's absence, as it does over an entry that is a symbolic link, so the start could not tell whether that record names a held stage. The line holds the read's error. Leave both records where they are for whoever reads the fault. A start begins in that directory once the record reads or is gone; where it reads and names a held stage, the row above holds. `check` answers `check:record: the end record could not be read: ...` over the same entry. |
+| `--key-file: Ring(Unknown { principal: <p> }): the file holds a line of principal <p>, and --principal names <q>` | The key file is another principal's, or `--principal` is wrong. Give the file and the number of one principal. |
+| `the start failed: --shard 0 is no shard number: Config(Slots)` | Shard numbers begin at 1. Give the owner's shard to `--shard`. |
 | `the start failed: the mappings: <file>: the file was written on another instance ...` | The file records another instance than this host. Check that `--mappings` names the file this host's bind wrote. |
 | `the start failed: the mappings: <file>: the boot identity the record names differs from the one this host reads now ...` | The boot identity in the file is another text than the one this host reads now, as a reboot behind the bind leaves it. The start compares the two texts and does not tell which boot came first. The line clears no release and no bind. Read the Entry conditions of `docs/runbooks/failover/RB-bind-volume.md`: they say when this host may take either, and they count a start refused for its mappings among the boot's hosted client starts. |
 | `the mappings' directory: cell-unstopped ...; reboot the host before the next start` | The mark of the boot refused the start under its locks: an earlier start over this mappings' directory kept memory its network device may still reach in this boot, or the mark holds no boot's ID, or the host's boot ID is malformed or does not read while a mark stands. The start removed no record, read no count and called no stage. Start no hosted client on the host, over this directory or another, and run no bind and no release, as "The stop timeout" has it for an unresolved stop: the program itself refuses only the starts that name this mappings' directory. Do not remove the file to pass it: no word of the program lifts the mark. Step 3's Deviation of the bind runbook has the reads of a parked client and the escalation for the host's containment. A start in the next boot removes a mark that holds this boot's ID at the name `cell-unstopped`. One that the line names at `cell-unstopped.<pid>.aside` is stale in the next boot: it gives no refusal of its own there, and no start removes it; while it stands, a start whose process ID is that `<pid>` can take no entry aside, so its removal of another boot's mark and its lift are refused. A mark that holds no boot's ID refuses every start, at either name, until it is removed behind the reboot. |
@@ -493,7 +501,12 @@ recovery"). Three of them shape a caller that reads at a low rate:
   put of which a frame may have reached the owner: the put may have
   published, and the client sends it no second time. A caller that still
   wants the change submits it as a new write, in order with the key's other
-  writers.
+  writers. The program's word `put` is such a caller, and the one writer of
+  its keys: behind an attempt that ended otherwise than `Published`,
+  `Stopped` or `Contained` it rests 5 ms and submits the same key, version
+  and bytes again, until one attempt ends `Published` or `--limit-ms`
+  leaves no time for a further one, and its reply states the count of its
+  attempts.
 - **The first request behind a pause can fail while the owner serves.** A
   client with no request in flight sends no probe, and it opens a session
   again only behind a request of its own that drew no answer or found no

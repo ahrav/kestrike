@@ -5796,6 +5796,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             verdicts,
             complete: observation.complete,
             unnamed: (observation.zone.as_ref().ok()).and_then(|zone| zone.unnamed),
+            unjudged: (observation.zone.as_ref().ok()).map_or(0, |zone| zone.unjudged),
             gate: super::deploy::status(self.deploy.as_mut(), &observation, now_us),
             owed: self.owed.len(),
             tick: memory.tick,

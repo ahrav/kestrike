@@ -1833,9 +1833,11 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// run's: the lane makes it with `mktemp -d` under the checkout's `target`, behind a trap on the shell's exit
 /// that removes it, and the two lines the lane prints ahead of the step name that directory. The lane prints the step's marker
 /// and flags ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]`
-/// functions of the binary's lab cases and, behind them, of the cases of its word `run` and of its words
-/// `supervise`, `status` and `launch`, each file's in its
-/// order: a case of one of the three files that the list lacks fails here. The script's text holds the cfg's name once, in
+/// functions of three files of the owner binary, each file's in its order: its lab cases (`lab_tests.rs`);
+/// the cases of its word `run` (`run/tests.rs`); and, from `supervise_tests.rs`, the cases of its words
+/// `supervise`, `status` and `launch` and, behind them, of the exercise's four words, `start`, `kill`,
+/// `supervised-restart` and `stop`. A case of one of the three files that the list lacks fails here.
+/// The script's text holds the cfg's name once, in
 /// the flags of that step, and the marker's name once, where the step assigns it; the case reads the script's
 /// text and no value the shell could assemble. The lane case of the lab guard stands behind the step, and
 /// `the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds` holds it.
@@ -2000,7 +2002,8 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// literal holds `answered` to its end: the return where a signal's action could not be set, and the match on
 /// the first word, whose arm on `format-set` calls the lab module's `format_set` with the words behind it and
 /// whose other arm calls the lab module's `invoked`, and behind it the
-/// `invoked` of the module `run` and then of the module `supervise`, and behind the match the lab build's own
+/// `invoked` of the module `run`, then of the module `supervise` and then of the module `exercise`, and
+/// behind the match the lab build's own
 /// refusal line with the lab module's status for a refused command line, where no arm answers.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
@@ -2066,7 +2069,8 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "        }),\n",
         "        _ => lab::invoked(words)\n",
         "            .or_else(|| run::invoked(words))\n",
-        "            .or_else(|| supervise::invoked(words)),\n",
+        "            .or_else(|| supervise::invoked(words))\n",
+        "            .or_else(|| exercise::invoked(words)),\n",
         "    };\n",
         "    Some(answer.unwrap_or_else(|| {\n",
         "        let _ = writeln!(std::io::stderr().lock(), \"{UNANSWERED}\");\n",

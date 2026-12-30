@@ -21,7 +21,7 @@ use crate::storage::store::dynamo::{Dynamo, Fault};
 use crate::storage::store::sim::{Faulting, Shared};
 use crate::storage::store::{Item, Key, Outcome, Store, Unavailable, Write};
 use crate::storage::warm_sim::object_key;
-use crate::storage::{FillPublishError, InvalidateError, WorkBudget};
+use crate::storage::{FillPublishError, InvalidateError, SuffixShort, WorkBudget};
 
 /// `Answers` selects the store behavior for a tenure's requests during the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +65,10 @@ impl Store for Switched {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 
@@ -251,7 +255,8 @@ fn refuses_mutations(ran: &Through) -> usize {
     let inside = &ran.inside;
     assert!(
         !inside.fills_refused.is_empty()
-            && (inside.fills_refused.iter()).all(|refused| *refused == FillPublishError::History),
+            && (inside.fills_refused.iter())
+                .all(|refused| *refused == FillPublishError::History(SuffixShort::Room)),
         "{inside:?}"
     );
     assert!(

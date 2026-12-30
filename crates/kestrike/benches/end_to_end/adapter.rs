@@ -7,6 +7,12 @@
 //! The driver's thread calls its turn, which takes each open ticket once, without waiting, then
 //! submits again each held request whose time has come, and returns.
 //!
+//! In a run whose settings file names a `page_command` the adapter holds the program's two
+//! children and answers the driver's ask of the volume's statistics page through the child of
+//! the asked bound, on the seam's clock; `page.rs` states the children, the wait of an ask
+//! and the form an answer is held to. With no children it answers none, as the interface's
+//! provided body does.
+//!
 //! Invariants owned by this module:
 //!
 //! - DECIDED ONCE: every request the adapter admitted is handed to the driver once. A slot's
@@ -30,6 +36,15 @@
 //! - NEVER A STALE COUNT: at a phase's bound the port's six counts are handed over only from a
 //!   snapshot whose read of the port stands at or behind the bound's own reading of the clock,
 //!   and each count is missing otherwise.
+//! - AN OPEN IS ANSWERED OR STOPS: in a run with children the adapter returns from the ask of
+//!   the saturation's open behind the end of that edge's command alone: with the command's
+//!   answer in the form, or with no line, which stops the run ahead of the span, since a
+//!   request that a command still running placed later could be served inside the span. No
+//!   answer at the close stops nothing: the span has ended, and the file states that reading
+//!   as unanswered. The adapter holds the command's end and its answer's form and nothing of
+//!   what the command left under way: that a command which ends at status 0 at the open
+//!   leaves no work of the open for the span is the command's duty, which `program.rs` states
+//!   and no code checks.
 
 use std::collections::BTreeMap;
 use std::mem;
@@ -37,6 +52,7 @@ use std::mem;
 use kestrike::native::hosted::{Outcome, Refusal, Ticket};
 
 use super::client::{Admission, Bound, Client, Counters, Decided, Decision, Poll, Port};
+use super::page::Children;
 use super::samples::Phase;
 
 /// The cache version every put carries.
@@ -200,6 +216,11 @@ pub(crate) struct Adapter<H> {
     ended: Vec<Decided>,
     /// Each measured phase the driver named at its begin, in order, with its failed puts.
     statuses: Vec<(Phase, Statuses)>,
+    /// The children that answer the driver's asks of the volume's page, in a run that has
+    /// them.
+    children: Option<Children>,
+    /// Why the open of the saturation's span got no answer, where it got none.
+    unopened: Option<&'static str>,
 }
 
 /// Applies `left` to `slot`: keeps the slot in its next state and returns true, or appends the
@@ -236,7 +257,22 @@ impl<H: Hosted> Adapter<H> {
             slots: Vec::new(),
             ended: Vec::new(),
             statuses: Vec::new(),
+            children: None,
+            unopened: None,
         }
+    }
+
+    /// The adapter with the run's `children`, which answer the driver's asks of the volume's
+    /// page from here on. They end with the adapter, at the run's end.
+    pub(crate) fn asking(mut self, children: Option<Children>) -> Self {
+        self.children = children;
+        self
+    }
+
+    /// AN OPEN IS ANSWERED OR STOPS: why the open of the saturation's span got no answer, and
+    /// `None` where it was answered or not asked.
+    pub(crate) fn unopened(&self) -> Option<&'static str> {
+        self.unopened
     }
 
     /// Each measured phase the driver named at its begin, in the run's order, with the count
@@ -479,5 +515,27 @@ impl<H: Hosted> Client for Adapter<H> {
             handle: snapshot.counters,
             poll: Poll::Runtime(snapshot.turns),
         }
+    }
+
+    /// Answers the driver's ask of the volume's page through the child of `bound`, on the
+    /// seam's clock, and answers `None` in a run with no children. An answer in the form is
+    /// handed over as its lines, at either bound. AN OPEN IS ANSWERED OR STOPS: an open with
+    /// no answer is handed over as no line, which the interface states as a stop, and its
+    /// reason is kept. A close with no answer is handed over as the one line of a reading
+    /// that gave none, of the state `unanswered`, with the reason.
+    fn page(&mut self, bound: Bound) -> Option<Vec<String>> {
+        let (children, hosted) = (self.children.as_mut()?, &self.hosted);
+        let lines = match (children.ask(bound, || hosted.now_us()), bound) {
+            (Ok(lines), _) => lines,
+            (Err(reason), Bound::Begin) => {
+                self.unopened = Some(reason);
+                Vec::new()
+            }
+            (Err(reason), Bound::End) => {
+                let state = "{\"page\":\"close\",\"state\":\"unanswered\"";
+                vec![format!("{state},\"failed\":\"{reason}\"}}")]
+            }
+        };
+        Some(lines)
     }
 }

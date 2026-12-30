@@ -66,7 +66,7 @@ fn the_tool_lists_the_family_s_cases_with_the_outcomes_the_registry_pins() {
     listed_as_registered("payload", &CASES, "reopen-", Some("rewrite-typecheck"));
 }
 
-const CASES: [(&str, &str); 112] = [
+const CASES: [(&str, &str); 121] = [
     ("payload-typecheck", "ok"),
     ("payload-small-safety", "ok safety"),
     ("payload-small-beside-safety", "ok safety"),
@@ -148,6 +148,30 @@ const CASES: [(&str, &str); 112] = [
     ),
     (
         "payload-run-first-page-lands-behind-a-cancel-reached",
+        "violation runWitness",
+    ),
+    (
+        "payload-run-place-freed-by-a-false-tag-taken-again",
+        "ok runSafety",
+    ),
+    (
+        "payload-run-place-freed-by-a-false-tag-taken-again-reached",
+        "violation runWitness",
+    ),
+    (
+        "payload-run-second-copy-passes-ahead-of-the-first",
+        "ok runSafety",
+    ),
+    (
+        "payload-run-second-copy-passes-ahead-of-the-first-reached",
+        "violation runWitness",
+    ),
+    (
+        "payload-run-piece-passes-behind-a-revocation",
+        "ok runSafety",
+    ),
+    (
+        "payload-run-piece-passes-behind-a-revocation-reached",
         "violation runWitness",
     ),
     ("payload-run-altered-body-landed", "ok runSafety"),
@@ -274,6 +298,18 @@ const CASES: [(&str, &str); 112] = [
         "violation FailedCheckEndsUpload",
     ),
     (
+        "payload-control-place-of-a-taken-piece-freed",
+        "violation FailedCheckEndsUpload",
+    ),
+    (
+        "payload-control-second-copy-taken-unchecked",
+        "violation AckBehindBodyTag",
+    ),
+    (
+        "payload-control-second-copy-over-a-taken-piece",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
         "payload-control-header-s-tag-unread",
         "violation OneCommandAClaim",
     ),
@@ -310,15 +346,15 @@ const CASES: [(&str, &str); 112] = [
         "violation AuthorityAtListing",
     ),
     (
+        "payload-control-listing-asks-no-revocation",
+        "violation AuthorityAtListing",
+    ),
+    (
+        "payload-control-listing-asks-no-ownership",
+        "violation AuthorityAtListing",
+    ),
+    (
         "payload-control-second-read-asks-no-session",
-        "violation MovedSessionEndsUpload",
-    ),
-    (
-        "payload-control-second-read-asks-no-revocation",
-        "violation MovedSessionEndsUpload",
-    ),
-    (
-        "payload-control-second-read-asks-no-ownership",
         "violation MovedSessionEndsUpload",
     ),
     (

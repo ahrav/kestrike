@@ -563,6 +563,10 @@ impl Store for Calls {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 fn fenced_over(pages: u16, dark: u16, unread: usize) -> (Result<Held, FenceRefused>, Sizes, Sizes) {
@@ -745,6 +749,10 @@ impl Store for Metered {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 
@@ -954,6 +962,114 @@ fn a_fence_pass_with_a_throttled_write_and_a_read_that_returned_no_value_waits_b
     assert_eq!(commits, [2, 2]);
 }
 
+/// Another client rewrites the page with the same value, advancing its commit.
+fn fenced_behind_a_rewrite(
+    clock: bool,
+    arms: &[Arm],
+) -> (
+    Result<Held, FenceRefused>,
+    Vec<usize>,
+    Vec<usize>,
+    Vec<usize>,
+) {
+    use crate::failover::records::CoveragePage;
+    use crate::storage::store::Read;
+    let record = record_of(1);
+    let store = seeded_with(record);
+    let mut other = client(&store);
+    let read: Read<CoveragePage> = other.read(Key::Page(shard(), 0)).unwrap();
+    let same = read.value().clone();
+    other.replace(&read, same).unwrap();
+    let session = session_at(record.generation.get(), 0);
+    let metered = Metered::over(&store, (1_000_000, 1), 10_000);
+    let outcome = match clock {
+        true => {
+            let mut client = Client::open(metered.clone(), MemLog::default()).unwrap();
+            schedule(&store, arms);
+            Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS)
+        }
+        false => {
+            let mut client = client(&store);
+            schedule(&store, arms);
+            Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS)
+        }
+    };
+    let outcome = outcome.map(|fencing| held(&fencing));
+    let (writes, waits) = (metered.writes.take(), metered.waits.take());
+    (outcome, writes, waits, commits(&store, 1))
+}
+
+#[test]
+fn a_page_another_writer_takes_in_six_passes_is_fenced_by_the_seventh_at_a_store_with_a_clock_and_refused_at_one_with_none()
+ {
+    let arms = repeated(&[Arm::StaleRead, Arm::Pass], 6);
+    let own = session_at(record_of(1).generation.get(), 0).get();
+    let (outcome, writes, waits, commits) = fenced_behind_a_rewrite(true, &arms);
+    assert_eq!(outcome, Ok(all_fenced(own, 1)));
+    assert_eq!(
+        (writes, waits),
+        (vec![1; 7], vec![FENCE_PACE_US as usize; 6])
+    );
+    assert_eq!(commits, [3]);
+
+    let (outcome, _, _, commits) = fenced_behind_a_rewrite(false, &arms);
+    assert_eq!(outcome, Err(FenceRefused::Unresolved { page: 0 }));
+    assert_eq!(commits, [2]);
+}
+
+#[test]
+fn a_page_another_writer_takes_in_every_pass_ends_the_fence_refused_one_span_behind_its_start() {
+    let arms = repeated(&[Arm::StaleRead, Arm::Pass], 1_429);
+    let (outcome, writes, waits, commits) = fenced_behind_a_rewrite(true, &arms);
+    assert_eq!(outcome, Err(FenceRefused::Unresolved { page: 0 }));
+    assert_eq!(
+        (writes, waits),
+        (vec![1; 1_429], vec![FENCE_PACE_US as usize; 1_429])
+    );
+    assert_eq!(1_429 * (2 * 10_000 + FENCE_PACE_US), FENCE_SPAN_US + 9_000);
+    assert_eq!(commits, [2]);
+}
+
+#[test]
+fn a_page_a_later_tenure_fenced_behind_the_read_ends_the_fence_at_its_next_read_behind_one_pause() {
+    let record = record_of(1);
+    let store = seeded_with(record);
+    let generation = record.generation.get();
+    let (session, later) = (session_at(generation, 0), session_at(generation, 1));
+    Fencing::fenced(
+        &mut client(&store),
+        &record,
+        &later,
+        INTERVALS,
+        FENCE_ROUNDS,
+    )
+    .unwrap();
+    let metered = Metered::over(&store, (1_000_000, 1), 10_000);
+    let mut client = Client::open(metered.clone(), MemLog::default()).unwrap();
+    schedule(&store, &[Arm::StaleRead, Arm::Pass]);
+    let outcome = Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS)
+        .map(|fencing| held(&fencing));
+    let (writes, waits) = (metered.writes.take(), metered.waits.take());
+    let commits = commits(&store, 1);
+    drop((client, store));
+
+    let newer = Withdraw::NewerFence {
+        page: 0,
+        fence: later.get(),
+    };
+    assert_eq!(outcome, Err(FenceRefused::Fence(newer)));
+    assert_eq!((writes, waits), (vec![1], vec![FENCE_PACE_US as usize]));
+    assert_eq!(commits, [2]);
+}
+
+#[test]
+fn a_fence_beside_no_other_writer_takes_one_pass_and_no_pause() {
+    let (ended, writes, waits, commits) = fenced_with(64, usize::MAX, &[]);
+    assert!(ended);
+    assert_eq!((writes, waits), (vec![16; 4], Vec::new()));
+    assert_eq!(commits, vec![2; 64]);
+}
+
 #[test]
 fn a_start_whose_table_throttles_every_page_write_sends_20018_store_calls_of_1_ms_or_2860_of_10_ms_and_ends_refused_at_its_span()
  {
@@ -1062,6 +1178,10 @@ impl Store for Purging {
 
     fn namespace(&self) -> Namespace {
         self.table.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.table.request_us()
     }
 }
 
@@ -1185,6 +1305,10 @@ impl Store for Wide {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 
@@ -1690,6 +1814,10 @@ impl Store for Zoned {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1870,6 +1998,10 @@ impl Store for Beside {
 
     fn namespace(&self) -> Namespace {
         self.table.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.table.request_us()
     }
 }
 
