@@ -960,6 +960,41 @@ fn an_owner_whose_life_ends_ahead_of_the_stop_cuts_the_run() {
     assert_eq!(ended.report, Ok(()));
 }
 
+/// The thread that hands a frame over can stand still between the hand-over and its second mark. The owner then has the
+/// frame, and the peer sends the body, ahead of that mark. DATA ahead of the frame's write is still refused, and the send
+/// counts as late by the mark.
+#[test]
+fn a_fill_s_body_may_leave_ahead_of_the_mark_behind_its_first_frame_and_not_ahead_of_the_write() {
+    let mut load = load(4, Compare::Whole);
+    let pace = Pace::Half(2_000);
+    let fills = Ask::Fills {
+        pace,
+        sends: 2,
+        passes: 1,
+    };
+    let phase = load.phase(fills).unwrap();
+    let last = phase.sends.len() - 1;
+    let with = |wrote: u64, first_data: u64| {
+        let begun = |at: usize| BEGIN + phase.sends[at].at;
+        let mut answers: Vec<Answer> = (phase.sends.iter())
+            .map(|send| answered(send, 0, 40_000))
+            .collect();
+        answers[last].sent = begun(last) + 7_186;
+        answers[last].wrote = if wrote == 0 { 0 } else { begun(last) + wrote };
+        answers[last].first_data = begun(last) + first_data;
+        let mut stated = Stated::new("fills", pace, CLASSES.len(), 10_000);
+        stated.count(&phase.sends, phase.lead, BEGIN, &answers, false);
+        stated.judge();
+        (stated.failed, stated.late)
+    };
+    assert_eq!(with(34, 3_163), (None, 0));
+    let contradicts = Some(format!(
+        "the peer's answer to send {last} contradicts the send"
+    ));
+    assert_eq!(with(34, 33).0, contradicts);
+    assert_eq!(with(0, 3_163).0, contradicts);
+}
+
 #[test]
 fn a_phase_states_a_fill_s_own_time_and_its_copied_bodies_and_fails_by_neither() {
     let mut load = load(4, Compare::Whole);
