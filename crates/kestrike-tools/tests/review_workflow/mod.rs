@@ -2811,6 +2811,59 @@ fn the_pages_ahead_of_the_guides_resolve_their_references_but_for_a_path_of_the_
     );
 }
 
+/// The second build command of `README.md`, up to the comment that names the files it writes.
+const BINS_COMMAND: &str = "cargo build --locked --release -p kestrike --bins";
+
+/// The comment on the second build command of `README.md` names each file that the command writes:
+/// one for each source directly under `crates/kestrike/src/bin` and one for each `[[bin]]` table of
+/// the crate's manifest, but for a program whose table states `required-features`, which that
+/// command does not build.
+#[test]
+fn the_readme_names_each_program_that_its_second_build_command_writes() {
+    let root = root();
+    let manifest = fs::read_to_string(root.join("crates/kestrike/Cargo.toml"))
+        .expect("the cache crate's manifest is read");
+    let tables: Vec<(&str, bool)> = manifest
+        .split("\n[[bin]]\n")
+        .skip(1)
+        .map(|rest| {
+            let table = rest.split("\n[").next().unwrap_or(rest);
+            let name = table
+                .lines()
+                .find_map(|line| line.strip_prefix("name = \"")?.strip_suffix('"'))
+                .expect("a bin table names its program");
+            let gated = table
+                .lines()
+                .any(|line| line.starts_with("required-features"));
+            (name, gated)
+        })
+        .collect();
+    let sources = listed(&root.join("crates/kestrike/src/bin")).expect("the sources are listed");
+    let mut written: Vec<String> = sources
+        .iter()
+        .filter(|(path, _)| path.extension().is_some_and(|extension| extension == "rs"))
+        .filter_map(|(path, _)| path.file_stem()?.to_str())
+        .chain(tables.iter().map(|(name, _)| *name))
+        .filter(|name| !tables.contains(&(*name, true)))
+        .map(str::to_owned)
+        .collect();
+    written.sort();
+    written.dedup();
+    let readme = fs::read_to_string(root.join("README.md")).expect("the README is read");
+    let commands: Vec<&str> = readme
+        .lines()
+        .filter(|line| line.starts_with(BINS_COMMAND))
+        .collect();
+    let [command] = commands[..] else {
+        panic!("the README holds the command on {} lines", commands.len());
+    };
+    let (_, comment) = command
+        .split_once("# target/release/")
+        .expect("the command's comment names the files");
+    let named: Vec<&str> = comment.split(", ").collect();
+    assert_eq!(named, written);
+}
+
 #[test]
 fn reference_check_reports_each_broken_or_local_reference() {
     let scratch = Tree::new();

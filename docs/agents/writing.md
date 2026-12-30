@@ -45,7 +45,9 @@ in `REVIEW.md`, `AGENTS.md`, `docs/agents/` and the pages of
 placeholders that the runbooks' `README.md` writes. A third case holds
 the root's `README.md` and `SECURITY.md` and each page directly under
 `docs/` but `DECISIONS.md` to the same, but for the one path of an SPDK
-tree that the root's `README.md` names.
+tree that the root's `README.md` names. A fourth holds the files that the
+comment on that page's second build command names to the programs of
+`crates/kestrike` that the command builds.
 `.github/workflows/tracker-references.yml`, a workflow of one job on a
 GitHub-hosted runner that starts on pull requests and on pushes to `main`,
 rejects tracker references in the head's tree. Run the same checks locally:
