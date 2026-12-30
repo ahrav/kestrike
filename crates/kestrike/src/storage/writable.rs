@@ -1781,7 +1781,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             let cut = Cut::of(volume, layout);
             let received = self.received - extent.offset;
             let at = layout.header_bytes() as u64 + received;
-            let whole = received == 0 && input.len() as u64 == layout.payload_len();
+            let whole = self.object.geometry.extents() == 1
+                && received == 0
+                && input.len() as u64 == layout.payload_len();
             let one = part.is_none_or(|part| part.taken == 0 && part.behind == 0);
             if whole && one && !owed && !stated && layout.record_len() <= IO_UNIT as u64 {
                 let laid = lay_in_run(

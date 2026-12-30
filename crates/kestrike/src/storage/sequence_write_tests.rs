@@ -59,7 +59,14 @@ pub(super) fn storage() -> Storage<TestPlatform> {
 
 /// [`storage`] with `block_roots` sequence arena roots.
 pub(super) fn storage_with(block_roots: usize) -> Storage<TestPlatform> {
-    let fills = [2usize];
+    storage_filling(2, |volume| volume.block_roots = block_roots)
+}
+
+fn storage_filling(
+    fills: usize,
+    change: impl FnOnce(&mut super::VolumeConfig),
+) -> Storage<TestPlatform> {
+    let fills = [fills];
     let index = IndexConfig {
         fills: &fills,
         ..index_config(&[8], (1, 1), 1)
@@ -67,7 +74,8 @@ pub(super) fn storage_with(block_roots: usize) -> Storage<TestPlatform> {
     let units = 768;
     let mut volume = crate::storage::test_volume(units * IO_UNIT, 8);
     volume.alloc_search_words = crate::storage::work_bound(units as u64, 8, 64);
-    volume.block_roots = block_roots;
+    volume.block_roots = 1;
+    change(&mut volume);
     let config = StorageConfig {
         body_cap: 2 * EXTENT_PAYLOAD as usize + 4096,
         metadata_cap: Some(METADATA),
@@ -2126,4 +2134,76 @@ fn a_full_extent_fill_cut_between_its_two_commands_over_a_131_072_grant_publishe
     assert!(!ready, "a fill short of its header segment is not ready");
     assert_eq!(published, Err(FillPublishError::Incomplete));
     assert_eq!(found, Err(super::lookup::LookupError::Missing));
+}
+
+const JOIN: u32 = 262_144;
+
+fn joining_arena() -> super::BufferArena<TestPlatform> {
+    super::volume_fixture::pools_on(
+        TestPlatform::heap(PAGE),
+        (72, JOIN),
+        (12, JOIN),
+        super::volume_fixture::maintenance_len(),
+    )
+}
+
+#[test]
+fn an_object_in_pieces_as_long_as_its_last_extent_of_which_one_spans_two_extents_reads_back() {
+    for last in [500, 1_000, 3_000, 3_900] {
+        let storage = storage_filling(2, |volume| volume.write_join = JOIN);
+        let buffers = joining_arena();
+        let mut dev = Device::granting(&storage, &buffers, (JOIN, 8));
+        let payload = bytes(EXTENT_PAYLOAD as usize + last, 0x6B);
+        let mut fill = reserve(&storage, &key(1), &payload);
+        for piece in payload.chunks(last) {
+            let taken = fill.receive(&mut dev.volume, piece, &mut ample_io());
+            assert_eq!(taken, Ok(piece.len()), "pieces of {last} bytes");
+        }
+        dev.volume.flush_writes();
+        settle(&mut dev.volume, &dev.control);
+        let lease = fill
+            .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .unwrap();
+        let read = dev.read(&lease);
+        let differs = read
+            .iter()
+            .zip(&payload)
+            .position(|(read, sent)| read != sent);
+        assert_eq!((read.len(), differs), (payload.len(), None), "{last}");
+    }
+}
+
+#[test]
+fn on_a_volume_that_joins_pages_an_object_whose_last_page_follows_an_open_run_reads_back() {
+    let _nvme = super::failed_read_leaves_tests::held(crate::bind::DeviceKind::Nvme);
+    let storage = storage_filling(4, |volume| {
+        (volume.write_join, volume.best_fit, volume.pages_out) = (JOIN, true, 3);
+        volume.slot_count = 16;
+        volume.alloc_search_words = crate::storage::work_bound(768, 16, 64);
+    });
+    let buffers = joining_arena();
+    let mut dev = Device::granting(&storage, &buffers, (JOIN, 8));
+    let page = bytes(900, 0x11);
+    let [mut ahead, hole, _behind] = [1, 2, 3].map(|n| reserve(&storage, &key(n), &page));
+    let start = |slot: usize| storage.pool().records()[slot].locator().start_unit();
+    let place = start(hole.id().slot_index());
+    assert_eq!(place, start(ahead.id().slot_index()) + 1, "premise");
+    hole.abort();
+    let payload = bytes(EXTENT_PAYLOAD as usize + 1_000, 0x22);
+    let mut long = reserve(&storage, &key(4), &payload);
+    let last = storage.pool().sequence_extent(long.id(), 1).unwrap();
+    assert_eq!((last.start_unit(), last.len_units()), (place, 1), "premise");
+    let taken = ahead.receive(&mut dev.volume, &page, &mut ample_io());
+    assert_eq!((taken, dev.volume.waiting_runs()), (Ok(900), 1), "premise");
+    let (first, last) = payload.split_at(EXTENT_PAYLOAD as usize);
+    for piece in [first, last] {
+        let taken = long.receive(&mut dev.volume, piece, &mut ample_io());
+        assert_eq!(taken, Ok(piece.len()));
+    }
+    dev.volume.flush_writes();
+    settle(&mut dev.volume, &dev.control);
+    let lease = long
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .unwrap();
+    assert!(dev.read(&lease) == payload);
 }
