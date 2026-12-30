@@ -2781,19 +2781,59 @@ fn ruled_behind(
     )
 }
 
-/// `record` as a `reuse` writes it where its pass ended at the hit of `key` with other bytes: one key more read.
+/// `record` as a `reuse` writes it where its pass ended at the hit of `key` with other bytes: one key more read,
+/// which the pass lists last.
 fn ended_at(mut record: Reused, key: u64) -> Reused {
     record.other = vec![key];
+    record.keys.push(key);
     record.read += 1;
     record
 }
 
-/// The record of a cycle's last `reuse`, behind start 2: `exact` hits, each with one refill behind it, of which
-/// the owner left those of the keys `unacked` with no acknowledgment.
-fn reuse_record(exact: u64, unacked: &[u64]) -> Reused {
+/// `round`, the record of a pass whose every read was an exact hit with its refill acknowledged, as the same
+/// pass writes it where it ended at the hit of `key` with other bytes: the keys it read up to that key, each
+/// one ahead of it an exact hit with its refill.
+fn cut_at(mut round: Reused, key: u64) -> Reused {
+    let clean = round.missed.is_empty() && round.unanswered.is_empty() && round.unacked.is_empty();
+    assert!(clean && round.other.is_empty(), "premise: {round:?}");
+    let ahead = round.keys.iter().position(|read| *read == key);
+    let ahead = ahead.expect("a key that the round read");
+    round.keys.truncate(ahead + 1);
+    (round.read, round.exact) = (ahead as u64 + 1, ahead as u64);
+    round.acked = round.acked.map(|_| ahead as u64);
+    round.other = vec![key];
+    round
+}
+
+/// `record` with each key that it names `by` higher: the same pass over a ledger whose filled keys stand `by`
+/// higher.
+fn raised(record: &Reused, by: u64) -> Reused {
+    let mut raised = record.clone();
+    let lists = [
+        &mut raised.keys,
+        &mut raised.other,
+        &mut raised.missed,
+        &mut raised.unanswered,
+        &mut raised.unacked,
+    ];
+    for keys in lists {
+        keys.iter_mut().for_each(|key| *key += by);
+    }
+    raised
+}
+
+/// The record of a cycle's last `reuse`, behind start 2: the pass read `keys` in their order, each an exact hit
+/// with one refill behind it, of which the owner left those of the keys `unacked` with no acknowledgment.
+fn reuse_record(keys: std::ops::Range<u64>, unacked: &[u64]) -> Reused {
+    let keys: Vec<u64> = keys.collect();
+    assert!(
+        unacked.iter().all(|key| keys.contains(key)),
+        "a refill follows an exact hit: {unacked:?} of {keys:?}"
+    );
+    let exact = keys.len() as u64;
     let record = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "earlier": 1,
-        "read": exact, "exact": exact, "other": [], "missed": [], "ranges": 0, "covered": 0,
+        "read": exact, "keys": keys, "exact": exact, "other": [], "missed": [], "ranges": 0, "covered": 0,
         "unacked": unacked, "acked": exact - unacked.len() as u64,
     });
     serde_json::from_value(record).unwrap()
@@ -2803,7 +2843,7 @@ fn reuse_record(exact: u64, unacked: &[u64]) -> Reused {
 fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_with_no_write_outstanding_are_no_result()
  {
     let ledger = owed_rows(0);
-    let refilled = reuse_record(3, &[]);
+    let refilled = reuse_record(0..3, &[]);
     let cut = |record: Option<Record>, settled: Option<(Form, u64)>| {
         let interrupted = interrupted(record, settled);
         let why = unreached(&interrupted, Some(&refilled), STREAM, &ledger);
@@ -2886,16 +2926,16 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
             verdict.err().unwrap_or_default()
         };
         let wanted = "last reuse had no refill acknowledged";
-        let none = judged(Some(&reuse_record(3, &[4, 5, 6])));
+        let none = judged(Some(&reuse_record(0..3, &[0, 1, 2])));
         assert!(none.contains(wanted), "every refill unacknowledged: {none}");
-        let unread = judged(Some(&reuse_record(0, &[])));
+        let unread = judged(Some(&reuse_record(0..0, &[])));
         assert!(unread.contains(wanted), "no key read exact: {unread}");
         let absent = judged(None);
         assert!(
             absent.contains("no reuse ran behind the cycle's last start"),
             "{absent}"
         );
-        let mut uncounted = reuse_record(3, &[]);
+        let mut uncounted = reuse_record(0..3, &[]);
         uncounted.acked = None;
         let unarmed = judged(Some(&uncounted));
         assert!(
@@ -2903,17 +2943,18 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
             "a reuse that counted no refill: {unarmed}"
         );
         assert_eq!(
-            judged(Some(&reuse_record(3, &[4, 5]))),
+            judged(Some(&reuse_record(0..3, &[0, 1]))),
             "",
             "one refill of three acknowledged"
         );
         // A pass that ended with an error at the refill behind its second exact hit had none acknowledged:
         // the owner left the first hit's refill with no acknowledgment.
-        let mut ended = reuse_record(2, &[4]);
+        let mut ended = reuse_record(0..2, &[0]);
         ended.acked = Some(0);
         let erred = judged(Some(&ended));
         assert!(erred.contains(wanted), "{erred}");
-        let ended = ended_at(reuse_record(2, &[4, 5]), 9);
+        // The pass read the ledger's third filled key behind its two exact hits and ended at it.
+        let ended = ended_at(reuse_record(0..2, &[0, 1]), 2);
         assert_eq!(
             judged(Some(&ended)),
             "",
@@ -2932,7 +2973,7 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
     // A cycle that missed its event and whose last reuse ended at a hit with other bytes: `unreached` names the
     // missed precondition, and `ruled` fails the cycle all the same, since a hit with other bytes stands ahead
     // of every rule that names a cycle no result.
-    let changed = ended_at(reuse_record(2, &[4, 5]), 9);
+    let changed = ended_at(reuse_record(0..2, &[0, 1]), 2);
     let unmet = [
         (record(0, counted_late(0, 0, false)), settled),
         (record(0, counted_late(1, 1, false)), killed),
@@ -3019,9 +3060,11 @@ fn the_check_s_report_states_the_form_and_the_owner_s_counts_with_the_late_write
     let refills = |report: &Value| {
         ["reuse_refilled", "reuse_unanswered", "reuse_unacked"].map(|member| report[member].clone())
     };
-    let mut partly = reuse_record(3, &[4, 5]);
-    // Three reads that the owner left unanswered are three keys read beside the three exact hits.
-    (partly.unanswered, partly.read) = (vec![6, 7, 8], 6);
+    // One exact hit, whose refill the owner acknowledged, and three reads that the owner left unanswered: the
+    // four filled keys of the ledger, each read once.
+    let mut partly = reuse_record(0..1, &[]);
+    partly.keys.extend([1, 2, 3]);
+    (partly.unanswered, partly.read) = (vec![1, 2, 3], 4);
     let kept = Late {
         timeout_us: TIMEOUT_US,
         writes: 5,
@@ -3048,10 +3091,10 @@ fn the_check_s_report_states_the_form_and_the_owner_s_counts_with_the_late_write
     assert_eq!(verdict.map(|result| result["ok"].clone()), Ok(json!(true)));
     assert_eq!(
         refills(&report),
-        [json!(1), json!(3), json!(2)],
-        "one refill of three acknowledged makes the cycle a result, and the report counts the round"
+        [json!(1), json!(3), json!(0)],
+        "one refill acknowledged makes the cycle a result, and the report counts the round"
     );
-    let (report, verdict) = rule(&whole, Some(&reuse_record(3, &[4, 5, 6])));
+    let (report, verdict) = rule(&whole, Some(&reuse_record(0..3, &[0, 1, 2])));
     assert!(verdict.is_err_and(|why| why.contains("last reuse had no refill acknowledged")));
     assert_eq!(
         (&report["result"], report["no_result"].is_string()),
@@ -3062,7 +3105,7 @@ fn the_check_s_report_states_the_form_and_the_owner_s_counts_with_the_late_write
     // The same round where a judgment fails: the rule yields, and the cycle prints its failing result. First
     // an owed fill that missed (a fill of the interrupted session inside its owed rows), then a standing
     // verdict that fails.
-    let none = reuse_record(0, &[]);
+    let none = reuse_record(0..0, &[]);
     let lost = owed_rows(4);
     let passing = json!({"ok": true, "reason_code": "opened warm"});
     let standing = (
@@ -3092,7 +3135,7 @@ fn the_check_s_report_states_the_form_and_the_owner_s_counts_with_the_late_write
         Ok(failing),
         "no refill acknowledged behind a standing verdict that fails is judged as that verdict reads"
     );
-    let changed = ended_at(reuse_record(2, &[4, 5]), 9);
+    let changed = ended_at(reuse_record(0..2, &[0, 1]), 2);
     let (_, verdict) = rule(&whole, Some(&changed));
     assert_eq!(
         verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone())),
@@ -3219,7 +3262,12 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
         };
         let report = json!({"missed_fills": fills + extra, "result": result});
         let standing = (result, report);
-        let (report, verdict) = ruled_behind(cycle, reused, ledger, missed, standing);
+        // Over the ledger whose first key the standing check missed, the round read the three keys behind it.
+        let reused = reused.map(|reused| match read {
+            Read::Lost => raised(reused, 5),
+            _ => reused.clone(),
+        });
+        let (report, verdict) = ruled_behind(cycle, reused.as_ref(), ledger, missed, standing);
         assert_eq!(
             report["no_result"].is_string(),
             verdict.is_err(),
@@ -3234,8 +3282,8 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
     let whole = || Some(asked_record(Some(2), 0, Some(kept)));
     let busy = || Some(asked_record(Some(2), 1, Some(kept)));
     let (settled, killed) = (Some((Form::Settled, 2)), Some((Form::Killed, 2)));
-    let refilled = reuse_record(3, &[]);
-    let changed = ended_at(reuse_record(2, &[4, 5]), 9);
+    let refilled = reuse_record(0..3, &[]);
+    let changed = ended_at(reuse_record(0..2, &[0, 1]), 2);
 
     // The rules on the owner's record: no record, no settle that stated the form, a record of another ask, a
     // record that names a command outstanding under a settle record of the form `settled`, a record with no
@@ -3298,9 +3346,9 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
     let idle = Some(asked_record(Some(2), 0, Some(counted_late(0, 0, false))));
     let unheld = Some(asked_record(Some(2), 0, Some(kept)));
     let closed = Some(asked_record(Some(2), 0, Some(counted_late(2, 3, true))));
-    let mut unarmed = reuse_record(3, &[]);
+    let mut unarmed = reuse_record(0..3, &[]);
     unarmed.acked = None;
-    let unacked = reuse_record(3, &[4, 5, 6]);
+    let unacked = reuse_record(0..3, &[0, 1, 2]);
     let unmet = [
         (
             interrupted(idle, settled),
@@ -3450,7 +3498,7 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
 fn a_settle_record_of_the_form_settled_over_a_record_that_names_a_command_outstanding_is_no_result()
 {
     let ledger = owed_rows(0);
-    let refilled = reuse_record(3, &[]);
+    let refilled = reuse_record(0..3, &[]);
     let judged = |record: &Record, form: Form| {
         let cycle = interrupted(Some(record.clone()), Some((form, 2)));
         let result = json!({"ok": true, "reason_code": "opened warm"});
@@ -3497,11 +3545,12 @@ fn a_settle_record_of_the_form_settled_over_a_record_that_names_a_command_outsta
 fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late_and_are_no_result_behind_streaming()
  {
     // One ledger, one reuse record and one count of missed fills: four fills that the owner's record counts
-    // as acknowledged and owed, of which the standing check's read of key 4 missed. The stream of the
+    // as acknowledged and owed, of which the standing check's read of key 4 missed; the round read the three
+    // keys behind it. The stream of the
     // streaming start is in the ledger whole, so its kill cut no refill; the late start's record counts no
     // late terminal. Either way the event's precondition is unmet behind a record that stands.
     let (ledger, missed) = (owed_rows(4), std::collections::BTreeSet::from([4]));
-    let refilled = reuse_record(3, &[]);
+    let refilled = reuse_record(5..8, &[]);
     let sent = Stream {
         acts: 4,
         refilled: 0,
@@ -3557,7 +3606,8 @@ fn a_late_reuse_record_counts_its_unanswered_reads_among_the_keys_read_and_no_ot
     );
     // Six keys read: three exact hits and three reads that the owner answered with an error. Two of the three
     // refills were left with no acknowledgment.
-    let mut late = reuse_record(3, &[4, 5]);
+    let mut late = reuse_record(0..3, &[0, 1]);
+    late.keys.extend([6, 7, 8]);
     (late.unanswered, late.read) = (vec![6, 7, 8], 6);
     assert_eq!(
         admitted(&cycle, Some(&late), None).map(|admitted| admitted.is_some()),
@@ -3578,7 +3628,7 @@ fn a_late_reuse_record_counts_its_unanswered_reads_among_the_keys_read_and_no_ot
     // A record that counts no acknowledged refill is one of a start that was not armed with `late`.
     let mut unarmed = late.clone();
     unarmed.acked = None;
-    let mut unacked = reuse_record(3, &[4]);
+    let mut unacked = reuse_record(0..3, &[0]);
     unacked.acked = None;
     for record in [&unarmed, &unacked] {
         let refused = admitted(&cycle, Some(record), None).map(drop);
@@ -3590,7 +3640,7 @@ fn a_late_reuse_record_counts_its_unanswered_reads_among_the_keys_read_and_no_ot
         );
     }
     // With its three late members empty a record is held to the sums of every other reuse.
-    let mut plain = reuse_record(3, &[]);
+    let mut plain = reuse_record(0..3, &[]);
     plain.acked = None;
     assert!(admitted(&cycle, Some(&plain), None).is_ok());
     plain.read = 5;
@@ -3614,7 +3664,7 @@ fn a_late_reuse_record_holds_its_refills_to_its_exact_hits_and_one_fewer_only_wh
             })
     };
     // Three exact hits, each with one refill behind it: one acknowledged and two left with no acknowledgment.
-    let equal = reuse_record(3, &[4, 5]);
+    let equal = reuse_record(0..3, &[0, 1]);
     assert_eq!((equal.exact, equal.acked), (3, Some(1)));
     assert_eq!(
         admits(&cycle, &equal),
@@ -3622,7 +3672,7 @@ fn a_late_reuse_record_holds_its_refills_to_its_exact_hits_and_one_fewer_only_wh
         "1 + 2 refills of 3 exact hits"
     );
     // One refill fewer: the pass ended at the error of the refill behind its third exact hit.
-    let mut ended = reuse_record(3, &[4]);
+    let mut ended = reuse_record(0..3, &[0]);
     ended.acked = Some(1);
     assert_eq!(
         admits(&cycle, &ended),
@@ -3632,9 +3682,10 @@ fn a_late_reuse_record_holds_its_refills_to_its_exact_hits_and_one_fewer_only_wh
     // The same refills beside a key with other bytes: the pass ended at that hit, behind three whole refills.
     let changed = ended_at(ended.clone(), 9);
     assert_eq!(admits(&cycle, &changed), Err("the refills"));
-    // The same refills and one key more read: the pass ended at that read's own error.
+    // The same refills and one key more read: the pass ended at that read's own error, and lists the key last.
     let mut unread = ended.clone();
     unread.read += 1;
+    unread.keys.push(9);
     assert_eq!(admits(&cycle, &unread), Err("the refills"));
     // The same refills beside every range covered: the pass ended at the refill that covered the last one,
     // which the owner acknowledged. The interrupted start's hold names the one range.
@@ -3652,7 +3703,7 @@ fn a_late_reuse_record_holds_its_refills_to_its_exact_hits_and_one_fewer_only_wh
     );
     // A range covered beside no acknowledged refill: a pass takes the owner's count of covered ranges only
     // behind a refill that the owner acknowledged.
-    let mut uncovered = reuse_record(3, &[4, 5, 6]);
+    let mut uncovered = reuse_record(0..3, &[0, 1, 2]);
     (uncovered.ranges, uncovered.covered) = (1, 1);
     assert_eq!(uncovered.acked, Some(0));
     let refused = admitted(&held, Some(&uncovered), None).map(drop);
@@ -3663,15 +3714,15 @@ fn a_late_reuse_record_holds_its_refills_to_its_exact_hits_and_one_fewer_only_wh
         "0 + 3 refills of 3 exact hits beside the one range covered: {refused:?}"
     );
     // Two refills fewer, and one refill more than the exact hits.
-    let mut short = reuse_record(3, &[]);
+    let mut short = reuse_record(0..3, &[]);
     short.acked = Some(1);
     assert_eq!(admits(&cycle, &short), Err("the refills"));
-    let mut above = reuse_record(3, &[4]);
+    let mut above = reuse_record(0..3, &[0]);
     above.acked = Some(3);
     assert_eq!(admits(&cycle, &above), Err("the refills"));
     // A record that counts one refill acknowledged and no exact hit: no reuse sent that refill. The cycle
     // reached its event and its standing verdict holds, and it is no result.
-    let mut unsent = reuse_record(0, &[]);
+    let mut unsent = reuse_record(0..0, &[]);
     unsent.acked = Some(1);
     assert_eq!(admits(&cycle, &unsent), Err("the refills"));
     let judged = |reused: &Reused| {
@@ -4321,8 +4372,6 @@ fn a_settled_cycle_counts_its_late_terminals_inside_the_tenure_and_its_check_jud
     let mut rig = rebooted(&rig, &fresh);
     let next = started(2, Some(NEXT_BOOT));
     let (key, _) = filled(&cycle.ledger())[0];
-    // The keys the second tenure's round reads: each exact hit of it takes one refill.
-    let hits: Vec<u64> = (filled(&cycle.ledger()).iter().map(|(key, _)| *key)).collect();
     let (second, (reused, quiet, checked, changed, round, (lost, restated))) =
         tenure(&cycle, (&mut rig, &mut kept), next, &delay, |_| {
             let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
@@ -4342,14 +4391,18 @@ fn a_settled_cycle_counts_its_late_terminals_inside_the_tenure_and_its_check_jud
             let none: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
             let lost = (unread, none, check_through(exercise, missing));
             // The round's record restated as a reuse writes one: the keys behind the acknowledged refills
-            // are the unacknowledged ones.
-            let states = [(0, vec![]), (0, vec![key]), (1, vec![])];
-            let restated = states.map(|(acked, other)| {
+            // are the unacknowledged ones. The round read every filled key, so a pass that ended at a hit
+            // with other bytes names the last key it read so, and counts one exact hit fewer.
+            let states = [(0, false), (0, true), (1, false)];
+            let restated = states.map(|(acked, ended)| {
                 let mut restated = round.clone();
-                // A pass that ended at a hit with other bytes read that key beside the keys it judged.
-                restated.read += other.len() as u64;
-                (restated.acked, restated.other) = (Some(acked as u64), other);
-                restated.unacked = hits[acked..].to_vec();
+                let mut exact = restated.keys.clone();
+                if ended {
+                    restated.other = exact.pop().into_iter().collect();
+                }
+                restated.exact = exact.len() as u64;
+                restated.acked = Some(acked as u64);
+                restated.unacked = exact[acked..].to_vec();
                 state::publish(dir, &name, line(&restated).as_bytes()).unwrap();
                 (check(exercise), check_report(dir, 2)["no_result"].clone())
             });
@@ -4410,7 +4463,7 @@ fn a_settled_cycle_counts_its_late_terminals_inside_the_tenure_and_its_check_jud
         "{round:?}"
     );
     assert_eq!(
-        hits.len() as u64,
+        round.keys.len() as u64,
         round.exact,
         "premise: the restated rounds name each key the round read exact"
     );
@@ -5539,7 +5592,7 @@ fn second_tenure_of_the_marks_case(
             let same = read(check(exercise));
             // The first round's record restated with a hit with other bytes, as a pass that ended at it
             // writes its record; the second round is clean.
-            let ended = ended_at(round.clone(), key);
+            let ended = cut_at(round.clone(), key);
             put(3, &line(&ended));
             let earlier = read(check(exercise));
             // The first round's record as a text that is no record of the cycle: no result with a clean last
@@ -5993,7 +6046,7 @@ fn unfinished_scans(
     let name = record_name("reuse", 2);
     let last = state::read(dir, &name).unwrap().expect("the last round");
     let ended: Reused = serde_json::from_str(last.trim_end()).unwrap();
-    let ended = ended_at(ended, key);
+    let ended = cut_at(ended, key);
     state::publish(dir, &name, line(&ended).as_bytes()).unwrap();
     let recorded_hit = through(None);
     let recorded = check_unconnected(exercise);
@@ -6736,7 +6789,7 @@ fn refused_scan(exercise: &Exercise, key: u64) -> (i32, String, bool) {
     let (name, report) = (record_name("reuse", 2), record_name("check", 2));
     let last = state::read(dir, &name).unwrap().expect("the last round");
     let ended: Reused = serde_json::from_str(last.trim_end()).unwrap();
-    let ended = ended_at(ended, key);
+    let ended = cut_at(ended, key);
     state::publish(dir, &name, line(&ended).as_bytes()).unwrap();
     std::fs::remove_file(dir.join(&report)).unwrap();
     let mode = |mode| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
