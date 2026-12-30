@@ -204,7 +204,7 @@ use crate::net::{
 
 use crate::storage::begin_most;
 use crate::storage::checkpoint::{
-    PER_UNIT, READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS, removes_a_block,
+    PER_UNIT, READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS, removals_written_a_block,
 };
 use crate::storage::device::{MAX_COMMAND, kind_block_write};
 use crate::storage::page_coverage::loaded_within;
@@ -1085,7 +1085,7 @@ pub(crate) fn watermarked(
         .checked_mul(largest)
         .zip(u64::from(small).checked_mul(largest.min(SMALL_UNITS)))
         .and_then(|(large, small)| large.checked_add(small));
-    let removed = removes_a_block()
+    let removed = removals_written_a_block()
         .checked_mul(gathered)
         .and_then(|objects| objects.checked_mul(largest));
     let retired = charges(promised)

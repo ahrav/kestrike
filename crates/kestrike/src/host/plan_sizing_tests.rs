@@ -598,7 +598,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         small / charge,
         super::super::ALLOWANCE_SHARE,
         full / charge,
-        2 * super::super::removes_a_block(),
+        2 * super::super::removals_written_a_block(),
         grouped(EXTENT_PAYLOAD - 64),
         grouped(super::super::ALLOWANCE_SHARE * (full + 1))
     ));
@@ -3556,7 +3556,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
          would take one of those or a granted PUT's {span}. While that room is short for one PUT, an open block that \
          holds INVALIDATEs alone waits past the age at which a block is sealed, so {kept} blocks take {} \
          INVALIDATEs, however far apart they arrive.",
-        grouped(kept * (super::super::removes_a_block() - 1))
+        grouped(kept * (super::super::removals_written_a_block() - 1))
     ));
     page.states(&format!(
         "so a plan can lose the records of {} blocks that way where its region holds its kind's row, of \

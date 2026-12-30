@@ -2266,30 +2266,35 @@ fn an_open_log_is_empty_from_its_head_while_its_open_block_holds_no_record() {
 }
 
 #[test]
-fn no_block_ends_more_remove_records_than_removes_a_block_and_some_block_ends_that_many() {
+fn no_block_ends_more_remove_records_than_the_form_written_allows_and_some_block_ends_that_many() {
+    use super::delta::{SHORT_REMOVALS_WRITTEN, SHORT_WRITTEN, removals_written_a_block};
     let blocks = 64;
-    let mut log = opened((LIMITS, blocks), (0, blocks), 0);
-    let mut ended: HashMap<u64, u64> = HashMap::new();
-    let appended = 40 * super::delta::removes_a_block() as usize;
-    for slot in 0..appended {
-        let position = removal(&mut log, slot);
-        *ended.entry(position >> LSN_SHIFT).or_default() += 1;
-        while let Some((lsn, _)) = take(&mut log) {
-            log.written(lsn);
+    for (short, expected) in [(false, 55), (true, 159)] {
+        SHORT_WRITTEN.set(short);
+        let mut log = opened((LIMITS, blocks), (0, blocks), 0);
+        let allowed = removals_written_a_block();
+        SHORT_WRITTEN.set(SHORT_REMOVALS_WRITTEN);
+        let mut ended: HashMap<u64, u64> = HashMap::new();
+        let appended = 40 * expected as usize;
+        for slot in 0..appended {
+            let position = removal(&mut log, slot);
+            *ended.entry(position >> LSN_SHIFT).or_default() += 1;
+            while let Some((lsn, _)) = take(&mut log) {
+                log.written(lsn);
+            }
         }
+        let whole = |lsn: &&u64| **lsn + 1 < log.head();
+        let most = (ended.keys().filter(whole))
+            .map(|lsn| ended[lsn])
+            .max()
+            .expect("premise: the records fill blocks");
+        assert_eq!(
+            (most, allowed),
+            (expected, expected),
+            "{appended} records ended in {} blocks: {ended:?}",
+            log.head()
+        );
     }
-    let whole = |lsn: &&u64| **lsn + 1 < log.head();
-    let most = (ended.keys().filter(whole))
-        .map(|lsn| ended[lsn])
-        .max()
-        .expect("premise: the records fill blocks");
-    assert_eq!(
-        (most, super::delta::removes_a_block()),
-        (55, 55),
-        "{} records ended in {} blocks: {ended:?}",
-        appended,
-        log.head()
-    );
 }
 
 /// Blocks of 41 one-extent INSERTs of 96 bytes each, 3,936 of a block's 3,980 payload bytes: the log takes each

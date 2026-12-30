@@ -216,6 +216,17 @@ pub struct Short {
 }
 
 impl Short {
+    fn of(identity: &Identity, own: u64) -> Self {
+        Self {
+            allocation: identity.allocation,
+            session: (identity.session != own).then_some(identity.session),
+        }
+    }
+
+    fn len(self) -> usize {
+        SHORT_LEN + self.session.map_or(0, |_| size_of::<u64>())
+    }
+
     pub fn removed(self, own: u64) -> Removed {
         Removed {
             name: (self.allocation, self.session.unwrap_or(own)),
@@ -223,13 +234,13 @@ impl Short {
         }
     }
 
-    #[cfg(any(test, fuzzing))]
     pub(crate) fn write(&self, cause: Cause, placed: bool, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.allocation.to_le_bytes());
         let earlier = if self.session.is_some() { EARLIER } else { 0 };
         out.push(cause as u8 | earlier | if placed { PLACED } else { 0 });
-        let session = self.session.map(u64::to_le_bytes);
-        out.extend(session.into_iter().flatten());
+        if let Some(session) = self.session {
+            out.extend_from_slice(&session.to_le_bytes());
+        }
     }
 }
 
@@ -267,6 +278,20 @@ const PLACED: u8 = 0x40;
 thread_local! {
     /// `KINDS_READ` holds the highest kind byte this thread's reader admits.
     pub(crate) static KINDS_READ: std::cell::Cell<u8> = const { std::cell::Cell::new(REPLACE_SHORT) };
+}
+
+pub(crate) const SHORT_REMOVALS_WRITTEN: bool = false;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SHORT_WRITTEN: std::cell::Cell<bool> = const { std::cell::Cell::new(SHORT_REMOVALS_WRITTEN) };
+}
+
+pub(super) fn short_written() -> bool {
+    #[cfg(test)]
+    return SHORT_WRITTEN.get();
+    #[cfg(not(test))]
+    SHORT_REMOVALS_WRITTEN
 }
 
 /// The highest kind byte a block's part may state.
@@ -319,15 +344,18 @@ impl Frame {
 
 impl Change<'_> {
     /// The change's [`Frame`], or `None` for a change with neither half or an entry that fails [`shaped`];
-    /// `sorted` is the check's scratch space.
-    pub fn frame(&self, sorted: &mut Vec<u64>) -> Option<Frame> {
-        let kind = match (self.removed, self.inserted, self.place) {
-            (None, Some(_), None) => INSERT,
-            (None, Some(_), Some(_)) => INSERT_PLACED,
-            (Some(_), None, _) => REMOVE,
-            (Some(_), Some(_), None) => REPLACE,
-            (Some(_), Some(_), Some(_)) => REPLACE_PLACED,
-            (None, None, _) => return None,
+    /// `sorted` is the check's scratch space. When `short` is `Some(session)`, `frame` uses the short removal form for a
+    /// block from `session`.
+    pub fn frame(&self, short: Option<u64>, sorted: &mut Vec<u64>) -> Option<Frame> {
+        let kind = match (self.removed, self.inserted, self.place, short) {
+            (None, Some(_), None, _) => INSERT,
+            (None, Some(_), Some(_), _) => INSERT_PLACED,
+            (Some(_), None, _, None) => REMOVE,
+            (Some(_), Some(_), None, None) => REPLACE,
+            (Some(_), Some(_), Some(_), None) => REPLACE_PLACED,
+            (Some(_), None, _, Some(_)) => REMOVE_SHORT,
+            (Some(_), Some(_), _, Some(_)) => REPLACE_SHORT,
+            (None, None, ..) => return None,
         };
         let mut wide = |entry: &CaptureEntry| {
             let (shaped, place) = match self.place {
@@ -339,16 +367,25 @@ impl Change<'_> {
             };
             shaped.then_some(INSERT_FIXED + 8 * entry.extents.len() + place)
         };
-        let len =
-            self.removed.map_or(0, |_| REMOVE_LEN) + self.inserted.map_or(Some(0), &mut wide)?;
+        let gone = |(old, _): (&Identity, Cause)| {
+            short.map_or(REMOVE_LEN, |own| Short::of(old, own).len())
+        };
+        let len = self.removed.map_or(0, gone) + self.inserted.map_or(Some(0), &mut wide)?;
         Some(Frame { kind, len })
     }
 
-    /// Appends to `out` the body of a change that has a [`frame`](Self::frame).
-    pub fn write(&self, out: &mut Vec<u8>) {
-        if let Some((identity, cause)) = self.removed {
-            put_identity(out, identity);
-            out.push(cause as u8);
+    /// Appends to `out` the body of a change that has a [`frame`](Self::frame) under the same `short`.
+    pub fn write(&self, short: Option<u64>, out: &mut Vec<u8>) {
+        match (self.removed, short) {
+            (Some((identity, cause)), Some(own)) => {
+                let placed = self.inserted.and(self.place).is_some();
+                Short::of(identity, own).write(cause, placed, out);
+            }
+            (Some((identity, cause)), None) => {
+                put_identity(out, identity);
+                out.push(cause as u8);
+            }
+            (None, _) => {}
         }
         if let Some(entry) = self.inserted {
             put_identity(out, &identity_of(entry));
@@ -399,9 +436,9 @@ impl Record {
     #[cfg(test)]
     pub(crate) fn body(&self) -> Option<(u8, Vec<u8>)> {
         let change = self.change();
-        let Frame { kind, len } = change.frame(&mut Vec::new())?;
+        let Frame { kind, len } = change.frame(None, &mut Vec::new())?;
         let mut out = Vec::with_capacity(len);
-        change.write(&mut out);
+        change.write(None, &mut out);
         Some((kind, out))
     }
 
@@ -696,7 +733,18 @@ pub const fn room() -> usize {
 
 /// Returns the maximum number of REMOVE records that can end in one block.
 pub const fn removes_a_block() -> u64 {
-    (1 + (ROOM - PARTS_AT - PART_HEADER - 1) / (PART_HEADER + REMOVE_LEN)) as u64
+    ends_a_block(REMOVE_LEN)
+}
+
+const fn ends_a_block(body: usize) -> u64 {
+    (1 + (ROOM - PARTS_AT - PART_HEADER - 1) / (PART_HEADER + body)) as u64
+}
+
+pub fn removals_written_a_block() -> u64 {
+    match short_written() {
+        true => ends_a_block(SHORT_LEN),
+        false => removes_a_block(),
+    }
 }
 
 /// The payload bytes of one block under `write`.

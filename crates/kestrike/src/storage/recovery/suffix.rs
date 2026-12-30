@@ -61,7 +61,7 @@ use super::super::record::Crc32c;
 use super::delta::Record;
 use super::delta::{
     Block, COMMAND_BLOCKS, Cause, Change, Frame, Packer, UNIT_LEN, blocks, first_seq, name,
-    replace_len, seal_under,
+    replace_len, seal_under, short_written,
 };
 use super::durable::{LSN_LIMIT, advance, position};
 use crate::failover::records::{Layout, Suffix};
@@ -270,6 +270,7 @@ pub struct SuffixLog {
     paid_to: u64,
     /// `invalidates` is true while the open block holds the REMOVE records of INVALIDATEs alone.
     invalidates: bool,
+    short_form: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -310,6 +311,7 @@ impl SuffixLog {
             self.open = Some((limits, j));
             (self.required, self.held) = (true, false);
             self.session = suffix.session;
+            self.short_form = short_written();
             self.region = (j, layout.units - j, u64::from(limits.flush_ns));
             self.identity = Some((crc, shard));
             self.layout = Some(*layout);
@@ -882,7 +884,11 @@ impl SuffixLog {
 
     pub fn frame(&mut self, change: Change<'_>) -> Result<Frame, SuffixRefusal> {
         self.open.ok_or(SuffixRefusal::Closed)?;
-        (change.frame(&mut self.spans)).ok_or(SuffixRefusal::Body)
+        (change.frame(self.short_in(), &mut self.spans)).ok_or(SuffixRefusal::Body)
+    }
+
+    fn short_in(&self) -> Option<u64> {
+        self.short_form.then_some(self.session)
     }
 
     /// Appends the record of `change`, whose [`frame`](Self::frame) is `frame`, at time `now`, no earlier than any
@@ -899,7 +905,8 @@ impl SuffixLog {
         frame: Frame,
     ) -> Result<u64, SuffixRefusal> {
         let (limits, j) = self.open.ok_or(SuffixRefusal::Closed)?;
-        debug_assert_eq!(change.frame(&mut self.spans), Some(frame));
+        let short = self.short_in();
+        debug_assert_eq!(change.frame(short, &mut self.spans), Some(frame));
         let (kind, len) = frame.parts();
         let (last, offset) = self.planned((limits, j), len)?;
         if self.sealed.len() + 1 + offset > limits.queue_blocks && !unbounded_queue() {
@@ -914,7 +921,7 @@ impl SuffixLog {
         let (head, first) = (self.head, self.opened.is_none());
         self.opened.get_or_insert(now);
         self.packer
-            .push(self.seq, (kind, len), |out| change.write(out));
+            .push(self.seq, (kind, len), |out| change.write(short, out));
         self.seq += 1;
         self.collect(now);
         let alone = first || self.invalidates || self.head > head;
