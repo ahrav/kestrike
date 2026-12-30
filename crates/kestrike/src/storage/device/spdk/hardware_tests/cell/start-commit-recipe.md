@@ -53,6 +53,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `window_open` | the soak's record-window check | `true` |
 | `staging_refused`, `install_refused`, `installed_unsynced` | the typed cause of the record writer's error: the staging name, or the record's name, links another file than the one written, or the directory sync failed behind a look that found the written file at the record's name or that failed as well | `false`: the start form's writer carries no typed cause |
 | `staged_record` | the record writer's reading of a staging name: the suffix `.tmp` in any ASCII case, past bytes outside ASCII and ahead of trailing periods | the literal suffix `.tmp`, the one staging name the start commit's writer makes |
+| `swept` | the binder's own rule of the staging names at which the acquisition of the owner lock unlinks an eligible file: `mappings.tmp`, `authority.tmp`, and `authority-refused-` or `authority-unconfirmed-` with 64 lowercase hexadecimal digits and `.tmp`, each compared byte for byte. `owned` of `cell/measure.rs` asks it of the first name of a path below the state directory, as that name is spelled, so the input check refuses an input at such a name ahead of the acquisition | `false`: the start commit's acquisition sweeps nothing, so the start form's input check holds no name by this rule. `mappings.tmp` stays a kept name there through `staged_record` |
 | `written` | the record writer's entry point that returns the written file beside the writer's answer behind its rename, so a publication of the cell hands its file back also behind an error that follows the rename | the harness's own writer, which takes the steps of the start commit's `write_kept` in that writer's order and with its mode and returns the written file beside the result of the directory's open and sync behind its rename, so the start form hands its file back behind such an error as well. It creates its staging file exclusively: an entry at the staging name refuses the write as a staging conflict and stays, so a file that an ended write left there refuses each later write of that name until it is removed, as under the head form. It reaches the step `TemporaryUnlink` for the script's count of a publication's steps alone and unlinks nothing there, so a file of another writer that stands at the staging name ahead of the write is not removed. Behind a failure ahead of its rename it unlinks the staging name only while one look reads the file it created there, and behind its rename it unlinks nothing |
 | `records_refused` | whether a draw's panic payload is the soak's `RecordsRefused`, which the opener's draw raises where the store's own records give no session | `false`: the start commit's opener raises no typed refusal, so no opener refusal answers the removal behind a refused draw |
 | `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, the measure's tenure begins and ends its custody mark through it, the measure's bench zeroes and opens through it, with the owner-file and scope writes of each tenure, the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it, the tenure's store recovery (`recover_held_store`) resolves each of its names under it, and the release reads the stop mark and clears, creates and fills its handoff directory `cell-release` through it; under it the discard renames the mappings record to `cell-discard`, reads the entry there and, where that entry is no copy of the admitted record, renames it back where the mappings name is free; under it the owner lock's acquire reads the entry at `cell-discard` and renames one that decodes as a mappings record back where the mappings name is free; and the readers that hold no owner lock read a record at `cell-discard` under the state path they are given while the mappings name is free | the lock's state path, which the tenure's store recovery (`recover_store`), those reads and those renames take |
@@ -118,12 +119,14 @@ module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that 
 two items of the binding cases (`cell/binding_tests.rs`), the head form's value in three cases whose figure the
 head's write room changes, three items of the owner's cases (`cell/owner_tests.rs`), two that name the read
 share and the case of a warm open over the cell's arena with its fixtures, the bodies of the cases of a
-nonzero `write_join`, the joined part of the case in `cell/measure_tests.rs`, and the head form's answer in three
-cases of rule 5 (two in `cell/rules_tests.rs` and one in `cell/returned_tests.rs`).
-The first item of the binding cases is six methods of the case kernel `Settled`: the start of a settled listing
-(`start_settled_listing`) and the five block-device methods (`open_device`, `device_geometry`, `block_size`,
-`set_block_size` and `sync_device`). The start commit's `Kernel` declares none of the six, so the start tree
-compiles `Settled` with the other methods of `Kernel`
+nonzero `write_join`, the joined part of the case in `cell/measure_tests.rs`, the head form's answer in three
+cases of rule 5 (two in `cell/rules_tests.rs` and one in `cell/returned_tests.rs`), and the head form's answer
+in the case of an input at a swept staging name (`cell/measure_steps_tests.rs`): the refusal of the input and
+the premise that the admission removes a file at such a name.
+The first item of the binding cases is seven methods of the case kernel `Settled`: the start of a plain listing
+(`start_listing`), the start of a settled listing (`start_settled_listing`) and the five block-device methods
+(`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`). The start commit's `Kernel`
+declares none of the seven, so the start tree compiles `Settled` with the other methods of `Kernel`
 alone. The second is the case `the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the gated rig
 of `hardware_tests/gated/`, a module the start tree does not hold. The three cases of the write room are the
 commands in flight at the cut of
@@ -157,10 +160,12 @@ order for a gated record, none. Each sets the head form's answer inside the macr
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
 `cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs`, one in
 `cell/clocked_tests.rs`, one in `cell/commands_tests.rs`, one in `cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in
-`cell/measure_tests.rs`, three in `cell/phases_tests.rs`, two in `cell/rules_tests.rs`, one in
+`cell/measure_tests.rs`, two in `cell/measure_steps_tests.rs`, four in `cell/phases_tests.rs`, two in
+`cell/rules_tests.rs`, one in
 `cell/returned_tests.rs`, six in `cell/owner_tests.rs`, one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, one in each of
 `cell/holds_tests/gone.rs`, `cell/replace_tests/act.rs` and `cell/commands_tests/replaced.rs`, and none in any
-other `.rs` file of this directory beside the two binding files.
+other `.rs` file of this directory beside the two binding files, `cell/binding.rs` and
+`cell/binding_start.rs`, which the case leaves out of its count and which hold one use each, in `shard_held`.
 The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
 and the loss word, whose bodies stand in the binding file and whose cases stand in

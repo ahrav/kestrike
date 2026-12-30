@@ -25,10 +25,12 @@ use std::mem;
 use std::ops::Range;
 
 use super::super::device::{
-    Admission, CommandTable, CommandToken, ControllerEvent, Disk, Failure, Operation, PoolKind,
-    Refusal, RefusalReason, SubmitRefusal, Terminal, slot_of,
+    Admission, CommandTable, CommandToken, ControllerEvent, Disk, Failure, IO_UNIT, Operation,
+    PoolKind, Refusal, RefusalReason, SubmitRefusal, Terminal, slot_of,
 };
+use super::super::failed_writes::ReadFault;
 use super::super::geometry::extent_count;
+use super::super::image::PoolDescriptor;
 use super::super::kept::{Kept, kept_len};
 use super::super::os::Platform;
 use super::super::prefetch::{LINE, hint_read};
@@ -36,9 +38,11 @@ use super::super::record::{Crc32c, HeaderMismatch, ValidRecordConfig, check_head
 use super::attach::{Owner, TickReport, Volume, VolumeReport};
 use super::hit_checks::{HitChecks, Lent, Settled};
 use super::read::{
-    Carried, ChunkFold, ChunkTables, Failed, Place, Plain, ReadEvent, ReadOp, ReadRecord,
-    ReadStatus, Stage, Tail, VerifiedReadInfo, Verifying,
+    Carried, ChunkFold, ChunkTables, Command, Failed, Place, Plain, ReadEvent, ReadOp, ReadRecord,
+    ReadStatus, Stage, Tail, VerifiedReadInfo, Verifying, exposed,
 };
+use super::rewrite::{Rewrite, listed};
+use super::touches::Touches;
 use super::write::Ending;
 
 const ARRIVAL_HINTS: usize = 2;
@@ -270,9 +274,6 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         fold: &mut dyn ChunkFold,
     ) -> TickReport {
         self.return_ended_lent();
-        if self.returning {
-            self.return_left();
-        }
         let (flushed, full) = self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
@@ -295,6 +296,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             || (!self.closed && !self.lost && self.metadata_ready())
             || self.has_step(now)
             || self.authority_report_due()
+            || self.rewrites.pending()
         {
             let mut report = self.work(now, out, full, fold);
             report.submitted += flushed;
@@ -352,6 +354,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if stopped {
             self.fail_unwound_writes();
         }
+        if self.rewrites.any() {
+            self.rewrite_step(now, stopped, 0);
+        }
         // Metadata submits share the burst ahead of reads, after every terminal of this tick applied.
         let burst = if full { 0 } else { self.tick.submit_burst };
         self.queue_full = false;
@@ -378,9 +383,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             (0, 0)
         };
         // A second read of a failed one leaves at a quota of zero, so `submitted` can stand one above `reads`.
-        let followed = self.follow(reads.saturating_sub(submitted));
+        let left = reads.saturating_sub(submitted);
+        let followed = self.follow(left);
+        let rewritten = match self.rewrites.any() {
+            true => self.rewrite_step(now, stopped, left.saturating_sub(followed)),
+            false => 0,
+        };
         TickReport {
-            submitted: submitted + metadata + reports + followed,
+            submitted: submitted + metadata + reports + followed + rewritten,
             terminals,
             validated_bytes,
         }
@@ -437,12 +447,25 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 .reads
                 .generation_of(slot)
                 .and_then(|generation| self.reads.get(slot, generation))
-                .filter(|record| matches!(record.stage, Stage::Verifying(_)))
-                .map(|record| record.authority);
-            let authorized = verifying.is_none_or(|authority| {
+                .filter(|record| matches!(record.stage, Stage::Verifying(_) | Stage::Verified(_)))
+                .map(|record| {
+                    let unlisted = matches!(record.stage, Stage::Verified(_))
+                        && !(record.right).is_some_and(|id| listed(self.storage, id));
+                    (record.authority, unlisted)
+                });
+            let authorized = verifying.is_none_or(|(authority, _)| {
                 self.admit_authority_at_sample(crate::failover::serving::Operation::Read, authority)
                     .is_ok()
             });
+            let unlisted = verifying.is_some_and(|(_, unlisted)| unlisted);
+            let verdict = match self.touches.is_some() {
+                true => (self.reads.slot(slot))
+                    .filter(|record| {
+                        matches!(record.stage, Stage::Verifying(_)) && self.rewrite_due(record)
+                    })
+                    .map(|record| record.right.and_then(|id| self.rewrite_admits(id))),
+                false => None,
+            };
             let Some((generation, record)) = self.reads.slot_mut(slot) else {
                 debug_assert!(every, "a slot with work holds an operation");
                 continue;
@@ -488,18 +511,30 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 Stage::Verifying(_) if !authorized => {
                     record.end(ReadStatus::Quiesced);
                 }
+                Stage::Verified(_) if !authorized || closed || unlisted => {
+                    record.stage = Stage::Ending(ReadStatus::Quiesced);
+                }
+                Stage::Verified(_) => {
+                    let mut tables = ChunkTables {
+                        crcs: &mut self.crcs[slot as usize * per_read..][..per_read],
+                        window_crcs: &mut self.window_crcs,
+                        windows: self.read_windows as usize,
+                    };
+                    released(record, &mut tables, op, out);
+                }
                 Stage::Verifying(_) => {
                     let mut tables = ChunkTables {
                         crcs: &mut self.crcs[slot as usize * per_read..][..per_read],
                         window_crcs: &mut self.window_crcs,
                         windows: self.read_windows as usize,
                     };
+                    let hold = verdict == Some(Some(true));
                     let checked = verify(
                         record,
                         &mut tables,
                         (&self.record, self.crc, kept),
                         &mut budget,
-                        op,
+                        (op, hold),
                         out,
                         (fold, self.hits.as_mut()),
                     );
@@ -512,6 +547,42 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                                 kept.refuse(id);
                             }
                             self.report.kept_refused += 1;
+                        }
+                    }
+                    if verdict == Some(Some(false))
+                        && matches!(record.stage, Stage::Ending(ReadStatus::Complete))
+                        && let Some(touches) = self.touches.as_mut()
+                    {
+                        touches.gave_up();
+                    }
+                    if matches!(record.stage, Stage::Rewrite(Some(_))) {
+                        let command = record.command;
+                        let range = (self.descriptor).device_range(
+                            command.start_unit,
+                            command.offset,
+                            command.len,
+                        );
+                        let begun = (record.right.zip(command.span()).zip(range)).is_some_and(
+                            |((object, span), range)| {
+                                self.rewrites.begin(Rewrite {
+                                    read: op,
+                                    object,
+                                    span,
+                                    range,
+                                    due: now,
+                                    token: None,
+                                    submitting: false,
+                                    quarantined: false,
+                                })
+                            },
+                        );
+                        match begun {
+                            true => self.write_held += 1,
+                            false => {
+                                if let Some(buffer) = record.rewrite_buffer() {
+                                    record.stage = Stage::Verified(buffer);
+                                }
+                            }
                         }
                     }
                 }
@@ -591,7 +662,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         _ => {}
                     }
                     if !self.seconds.any() {
-                        if record.outstanding() {
+                        if record.outstanding() || self.rewrites.of_read(slot) {
                             record.ahead.keep_outstanding();
                             record.stage = Stage::Ended;
                             let place = record.place(closed);
@@ -793,6 +864,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             Owner::Run(index) => self.apply_run(index, Ending::of(&terminal)),
             Owner::Metadata(cell) => self.apply_metadata(cell, terminal),
             Owner::Following => self.apply_following(terminal),
+            Owner::Rewrite(index) => self.apply_rewrite(index, terminal),
         }
     }
 
@@ -814,6 +886,20 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         {
             let authority = record.authority;
             let ended = matches!(record.stage, Stage::Ended) && !record.outstanding();
+            if let Some((_, _, span)) = noted.reading {
+                let command = Command {
+                    start_unit: span.start_unit(),
+                    len: span.len_units().saturating_mul(IO_UNIT as u32),
+                    ..Command::default()
+                };
+                counted(
+                    &mut self.touches,
+                    self.descriptor,
+                    self.session,
+                    record,
+                    &command,
+                );
+            }
             debug_assert!(
                 self.read_free < self.read_commands,
                 "a read terminal applies to a command the share counts"
@@ -822,26 +908,42 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             let arrived = matches!(terminal, Terminal::Read { .. });
             self.report.reads_done += u64::from(arrived);
             self.report.reads_failed += u64::from(!arrived);
-            let same = match (&terminal, noted.failed.crc) {
-                (Terminal::Read { done, .. }, Some(crc)) => self.crc.checksum(done.bytes()) == crc,
-                (_, None) => own,
-                _ => false,
+            let fault = match (&terminal, noted.failed.crc) {
+                (Terminal::Read { done, .. }, Some(crc)) => {
+                    (self.crc.checksum(done.bytes()) == crc).then_some(ReadFault::Check)
+                }
+                (Terminal::Failed { status, .. }, None) if own => {
+                    Some(match status.unrecovered_read() {
+                        true => ReadFault::Place,
+                        false => ReadFault::Path,
+                    })
+                }
+                _ => None,
             };
             let serving = crate::failover::serving::Operation::Read;
             if let Some((_, object, span)) = noted.reading
-                && same
+                && let Some(fault) = fault
                 && !self.lost
                 && !self.closed
                 && self.admit_authority(serving, authority).is_ok()
             {
-                self.storage.pool().failed_writes.record_read(span, object);
+                let pool = self.storage.pool();
+                let recorded = pool.failed_writes.record_read(span, object, fault, now);
+                self.report.pairs_refused += u64::from(!recorded && fault != ReadFault::Path);
             }
             if ended {
                 self.free_read(slot);
             }
             return;
         }
-        if record.ahead.tokens().any(|ahead| ahead == token) {
+        if let Some(command) = record.ahead.command_of(token) {
+            counted(
+                &mut self.touches,
+                self.descriptor,
+                self.session,
+                record,
+                &command,
+            );
             debug_assert!(
                 self.read_free < self.read_commands,
                 "a read terminal applies to a command the share counts"
@@ -893,6 +995,17 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             return;
         }
         record.token = None;
+        let at_bar = counted(
+            &mut self.touches,
+            self.descriptor,
+            self.session,
+            record,
+            &record.command,
+        );
+        if let Some(touches) = self.touches.as_mut() {
+            let whole = record.whole() && record.command.tail != Tail::Kept;
+            touches.source(at_bar, whole, record.command.len);
+        }
         debug_assert!(
             self.read_free < self.read_commands,
             "a read terminal applies to a command the share counts"
@@ -981,7 +1094,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         };
         let refusal = match self.submit_read(slot, buffer) {
             Ok(()) => return Submission::Submitted,
-            Err(Unsubmitted::Locator) => return Submission::Deferred,
+            Err(Unsubmitted::Locator | Unsubmitted::Rewrite) => return Submission::Deferred,
             Err(Unsubmitted::Behind) => return Submission::Busy,
             Err(Unsubmitted::Refused(refusal)) => refusal,
         };
@@ -1054,6 +1167,7 @@ pub(super) enum Unsubmitted {
     Locator,
     /// The read's first command joins the waiting set while another read waits for a command of the read share; the tick's waiting pass submits the set's members in slot order from its own cursor.
     Behind,
+    Rewrite,
     Refused(Refusal),
 }
 
@@ -1067,7 +1181,7 @@ impl Unsubmitted {
     /// The read keeps its command for later submission while its sequence locator is unavailable, while it waits behind a read that waits for room, or when [`busy`] reports a capacity refusal.
     pub(super) fn waits(self) -> bool {
         match self {
-            Self::Locator | Self::Behind => true,
+            Self::Locator | Self::Behind | Self::Rewrite => true,
             Self::Refused(refusal) => busy(refusal),
         }
     }
@@ -1082,7 +1196,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         };
         match self.submit_ahead(slot, buffer) {
             Ok(()) => Submission::Submitted,
-            Err(Unsubmitted::Locator) => Submission::Deferred,
+            Err(Unsubmitted::Locator | Unsubmitted::Rewrite) => Submission::Deferred,
             Err(Unsubmitted::Behind) => Submission::Busy,
             Err(Unsubmitted::Refused(refusal)) if busy(refusal) => Submission::Busy,
             Err(Unsubmitted::Refused(refusal)) if lost(refusal) => {
@@ -1134,7 +1248,7 @@ fn verify<'a>(
     tables: &mut ChunkTables<'_>,
     (config, crc, kept): (&ValidRecordConfig, Crc32c, Option<Kept<'_>>),
     budget: &mut usize,
-    op: ReadOp,
+    (op, hold): (ReadOp, bool),
     out: &mut Vec<ReadEvent<'a>>,
     (folds, hits): (&mut dyn ChunkFold, Option<&mut HitChecks>),
 ) -> Checked {
@@ -1325,6 +1439,12 @@ fn verify<'a>(
     {
         kept.store(id, bytes);
     }
+    if hold && failed.is_none() && last && !follows {
+        if let Some(verifying) = take(stage, Stage::Next) {
+            *stage = Stage::Rewrite(Some(verifying.done.into_held().into_buffer()));
+        }
+        return Checked::Passed;
+    }
     let next = match failed {
         Some(status) => Stage::Ending(status),
         None if last && !follows => Stage::Ending(ReadStatus::Complete),
@@ -1366,5 +1486,61 @@ fn take<'a>(stage: &mut Stage<'a>, next: Stage<'a>) -> Option<Verifying<'a>> {
     match mem::replace(stage, next) {
         Stage::Verifying(verifying) => Some(verifying),
         _ => None,
+    }
+}
+
+fn counted(
+    touches: &mut Option<Touches>,
+    descriptor: &PoolDescriptor,
+    session: u64,
+    record: &ReadRecord<'_>,
+    command: &Command,
+) -> bool {
+    let Some(touches) = touches.as_mut() else {
+        return false;
+    };
+    let len = match command.tail {
+        Tail::Kept => record.expected.len_units.saturating_sub(1) * IO_UNIT as u32,
+        Tail::Device | Tail::Open => command.len,
+    };
+    let Some(range) = descriptor.device_range(command.start_unit, command.offset, len) else {
+        return false;
+    };
+    let units = match record.sequence {
+        Some(_) => u32::MAX,
+        None => record.expected.len_units,
+    };
+    let object = record.right.map(|id| (id.slot().0, units));
+    touches.read(object, session, range.start(), range.byte_len())
+}
+
+fn released<'a>(
+    record: &mut ReadRecord<'a>,
+    tables: &mut ChunkTables<'_>,
+    op: ReadOp,
+    out: &mut Vec<ReadEvent<'a>>,
+) {
+    let Some(layout) = record.layout else {
+        record.stage = Stage::Ending(ReadStatus::Quiesced);
+        return;
+    };
+    let Some(buffer) = record.verified_buffer() else {
+        return;
+    };
+    let upto = layout.chunk_count();
+    if let Some((range, chunk)) = exposed(
+        buffer,
+        &record.command,
+        &layout,
+        &record.expected,
+        upto,
+        tables,
+    ) {
+        out.push(ReadEvent::Chunk {
+            op,
+            info: VerifiedReadInfo::new(record.expected.identity, &layout),
+            range,
+            chunk,
+        });
     }
 }

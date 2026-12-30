@@ -285,6 +285,7 @@ fn acknowledging(
             turns += 1;
             if turns > CYCLE_TURNS {
                 failure.replace(Some(format!("the successor stalled at step {at}")));
+                return exit;
             }
             if exit.is_some() || duties.open != Open::Opened || ended.get() {
                 return exit;
@@ -441,6 +442,8 @@ enum Phase {
     Lingering(bool),
 }
 
+const ANSWER_ROUNDS: u64 = 16;
+
 struct Plan {
     views: u64,
     delay: u64,
@@ -465,6 +468,7 @@ struct Late {
     gets: Vec<Asked>,
     acts: Vec<String>,
     fills: Vec<(u8, u64)>,
+    covers: Vec<(u8, u64)>,
     writes: usize,
     pages: usize,
 }
@@ -518,7 +522,9 @@ fn superseded_tenure(
         let storage = stage.storage;
         let turn_now = Cell::new(0_u64);
         let wanted = Cell::new(None::<u8>);
-        let asked = RefCell::new(None::<(u8, RequestId, Vec<u8>, u64)>);
+        let asked = RefCell::new(Vec::<(u8, RequestId, Vec<u8>, u64)>::new());
+        let duty_ran = Cell::new(None::<u64>);
+        let last_sent = Cell::new(0_u64);
         let gets = RefCell::new(Vec::new());
         let old_held = RefCell::new(base.held.clone());
         let finished = Cell::new(false);
@@ -528,7 +534,7 @@ fn superseded_tenure(
         let (mut views, mut writes, mut waited) = (0_u64, 0_usize, 0);
         let mut turns = 0;
         let mut late_fills = Vec::<(u8, u64)>::new();
-        let mut acked = Vec::<u8>::new();
+        let mut acked = Vec::<(u8, u64)>::new();
         let mut pages = 0_usize;
         let mut superseded = None::<u64>;
         let mut covered = base.covered.clone();
@@ -539,49 +545,65 @@ fn superseded_tenure(
         let mut filling: Filling<'_> = None;
         let mut payload = None::<Vec<u8>>;
         let mut answered = 0;
-        let (served, _) = stage.serve_until(
-            |rounds, turn, stop| {
-                turn_now.set(turn);
-                let mut asked = asked.borrow_mut();
-                if let Some((n, id, bytes, sent)) = asked.as_mut()
-                    && let Some(outcome) = rounds.fetched_late(*id, bytes)
-                {
-                    let (got, partial) = match outcome {
-                        Fetched::Complete if PLANTED.get() == Some(Planted::Incomplete) => (
-                            Got::Other("Complete, read as ended incomplete".to_owned()),
-                            std::mem::take(bytes),
-                        ),
-                        Fetched::Complete => (Got::Bytes(std::mem::take(bytes)), Vec::new()),
-                        Fetched::Missing if bytes.is_empty() => (Got::Missing, Vec::new()),
-                        other => (Got::Other(format!("{other:?}")), std::mem::take(bytes)),
-                    };
-                    let held = old_held.borrow().get(n).cloned();
-                    gets.borrow_mut().push((*n, *sent, got, held, partial));
-                    *asked = None;
-                }
-                if asked.is_none()
-                    && let Some(n) = wanted.take()
-                {
-                    match rounds.try_get(n) {
-                        Ok(id) => *asked = Some((n, id, Vec::new(), turn)),
-                        Err(refused) => {
-                            let got = Got::Other(format!("refused {refused:?}"));
-                            gets.borrow_mut().push((n, turn, got, None, Vec::new()));
-                        }
+        let client = |rounds: &Rounds<'_>, turn: u64| {
+            turn_now.set(turn);
+            let over = duty_ran.get().is_some_and(|ran| turn > ran + 1);
+            let mut asked = asked.borrow_mut();
+            asked.retain_mut(|(n, id, bytes, sent)| {
+                let Some(outcome) = rounds.fetched_late(*id, bytes) else {
+                    return true;
+                };
+                let (got, partial) = match outcome {
+                    Fetched::Complete if PLANTED.get() == Some(Planted::Incomplete) => (
+                        Got::Other("Complete, read as ended incomplete".to_owned()),
+                        std::mem::take(bytes),
+                    ),
+                    Fetched::Complete => (Got::Bytes(std::mem::take(bytes)), Vec::new()),
+                    Fetched::Missing if bytes.is_empty() => (Got::Missing, Vec::new()),
+                    other => (Got::Other(format!("{other:?}")), std::mem::take(bytes)),
+                };
+                let held = old_held.borrow().get(n).cloned();
+                gets.borrow_mut().push((*n, *sent, got, held, partial));
+                false
+            });
+            let due = |(at, _)| turn >= at + 2 && last_sent.get() < at + 2;
+            if over && shown.get().is_some_and(due) {
+                wanted.set(Some(plan.late));
+            }
+            if let Some(n) = wanted.take() {
+                match rounds.try_get(n) {
+                    Ok(id) => {
+                        last_sent.set(turn);
+                        asked.push((n, id, Vec::new(), turn));
+                    }
+                    Err(refused) if over => {
+                        let refused = format!("the late GET of object {n} was refused {refused:?}");
+                        failure.replace(Some(refused));
+                    }
+                    Err(refused) => {
+                        let got = Got::Other(format!("refused {refused:?}"));
+                        gets.borrow_mut().push((n, turn, got, None, Vec::new()));
                     }
                 }
+            }
+        };
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                client(rounds, turn);
                 if finished.get() || failure.borrow().is_some() {
                     stop.store(true, Ordering::Release);
                 }
             },
             |owner, now| {
                 let turn = turn_now.get();
+                duty_ran.set(Some(turn));
                 let exit = duties.turn(owner, now);
                 tick_fills(storage, now);
-                acked.extend(covered_by(duties.acknowledged()));
+                acked.extend((covered_by(duties.acknowledged()).into_iter()).map(|n| (n, turn)));
                 turns += 1;
                 if turns > CYCLE_TURNS {
                     failure.replace(Some(format!("the old owner stalled in {phase:?}")));
+                    return exit;
                 }
                 for answer in heard.take() {
                     let named = names(&answer, stood.generation.get());
@@ -636,7 +658,7 @@ fn superseded_tenure(
                         }
                     }
                     Phase::Early(n, true) => {
-                        if acked.contains(&n) {
+                        if acked.iter().any(|(acked, _)| *acked == n) {
                             covered.push(n);
                             early = Some(n);
                             phase = Phase::Succeeding;
@@ -703,7 +725,7 @@ fn superseded_tenure(
                                 phase = Phase::Acting(0, false);
                                 let named = matches!(
                                     PLANTED.get(),
-                                    Some(Planted::Named | Planted::Incomplete)
+                                    Some(Planted::Named | Planted::Incomplete | Planted::Hasty)
                                 );
                                 crate::storage::store::plant::NAMES_ANY.set(named);
                             }
@@ -753,6 +775,9 @@ fn superseded_tenure(
                             let outcome = match held {
                                 Ok(Some(_)) => {
                                     old_held.borrow_mut().remove(&n);
+                                    if PLANTED.get() == Some(Planted::Hasty) {
+                                        acked.push((n, turn));
+                                    }
                                     "held".to_owned()
                                 }
                                 Ok(None) => "queued".to_owned(),
@@ -793,6 +818,11 @@ fn superseded_tenure(
                 None
             },
         );
+        let answered_by = shown.get().map_or(0, |(at, _)| at + 2 + ANSWER_ROUNDS);
+        for turn in turn_now.get() + 1..=answered_by {
+            client(&stage.rounds, turn);
+            stage.rounds.round();
+        }
         if let Some(failure) = failure.take() {
             return Err(failure);
         }
@@ -803,7 +833,7 @@ fn superseded_tenure(
             ));
         };
         let mut gets = gets.take();
-        if let Some((n, _, handed, sent)) = asked.take() {
+        for (n, _, handed, sent) in asked.take() {
             let unanswered = format!("unanswered: the tenure ended {:?}", served.exit);
             let held = old_held.borrow().get(&n).cloned();
             gets.push((n, sent, Got::Other(unanswered), held, handed));
@@ -822,6 +852,7 @@ fn superseded_tenure(
             gets,
             acts: log,
             fills: late_fills,
+            covers: acked,
             writes,
             pages,
         })
@@ -1016,6 +1047,12 @@ fn replacement(kind: Kind, seed: u64) -> Result<Replaced, String> {
         ));
     }
     let behind = |turn: u64| late.shown.is_some_and(|(at, _)| turn >= at + 2);
+    if late.shown.is_some() && !late.gets.iter().any(|(_, sent, ..)| behind(*sent)) {
+        return Err(
+            "no GET was sent two rounds behind the record read that showed the successor"
+                .to_owned(),
+        );
+    }
     let (mut gap, mut unread) = (0, 0);
     for (n, sent, got, held, partial) in &late.gets {
         let (handed, whole) = match got {
@@ -1055,6 +1092,11 @@ fn replacement(kind: Kind, seed: u64) -> Result<Replaced, String> {
         } else {
             late_fills += 1;
         }
+    }
+    for (n, _) in late.covers.iter().filter(|(_, at)| behind(*at)) {
+        marks.push(format!(
+            "OWNER: the old owner acknowledged the INVALIDATE of object {n} behind the record read that showed its successor"
+        ));
     }
     if late.exit != Exit::Deposed {
         marks.push(format!(
@@ -1414,6 +1456,17 @@ fn control_an_old_owner_that_names_every_record_acknowledges_a_fill_behind_the_r
  {
     let marks = marks_under(Planted::Named, "OWNER");
     let acknowledged = "OWNER: the old owner acknowledged the FILL of object";
+    assert!(
+        marks.iter().any(|mark| mark.starts_with(acknowledged)),
+        "{marks:#?}"
+    );
+}
+
+#[test]
+fn control_an_old_owner_that_answers_a_cover_ahead_of_its_page_acknowledges_an_invalidate_behind_the_read_that_showed_its_successor()
+ {
+    let marks = marks_at(INSTANCE, 10, Planted::Hasty, "OWNER");
+    let acknowledged = "OWNER: the old owner acknowledged the INVALIDATE of object";
     assert!(
         marks.iter().any(|mark| mark.starts_with(acknowledged)),
         "{marks:#?}"

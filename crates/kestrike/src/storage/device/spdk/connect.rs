@@ -63,7 +63,10 @@ pub enum ConnectError<D> {
 ///
 /// On [`ConnectError::Attach`] the connect keeps what its partial attach acquired: it ends those resources, and a
 /// controller that stays attached, as [`SpdkAttachError`] describes, remains with the connect's caller; the SPDK
-/// connectors park the thread in that case. On [`ConnectError::Unready`] the attached driver comes back for its stop.
+/// connectors park the thread in that case. A fencer whose connect returned that error holds no driver and says
+/// so in its release, and the incarnation hands its caller's stop a custody that says the connect ran and refused
+/// (`host::incarnation::Held::Refused`), on every exit: that stop settles or proves the controller the connect
+/// kept, and a park follows only its `Ok`. On [`ConnectError::Unready`] the attached driver comes back for its stop.
 pub type Connected<D> = Result<(D, Pair), ConnectError<D>>;
 
 pub struct Compared(());
@@ -85,8 +88,7 @@ pub enum Unready {
     Reservations(SubmitRefusal),
     /// The install of an authority on a withheld attachment refused, with the refusal its checks share with the
     /// standing attach. The driver that comes back holds no authority and withholds the medium.
-    /// A fencer takes that driver and drops this reason, so the caller's connect closure records the refusal
-    /// before returning it.
+    /// A fencer takes that driver and keeps this refusal as the cause of the ready step that fails behind it.
     Install(SpdkAttachError),
 }
 
@@ -281,24 +283,33 @@ pub fn connect_fresh<'l, N: Native>(
     readied(disk, registration)
 }
 
+/// Runs `calls`, which attach a controller, hold one or stop one. An unwind out of them drops the driver with its
+/// controller as it stands, and no register read of this process shows that controller disabled behind it. An
+/// unwind that went on would end the process, which gives its pages back while the controller may still write
+/// them. So [`hold`] parks the thread, with the panic payload still in scope, behind a notice that gives the
+/// panic's text and says that the `name` unwound.
+pub(crate) fn or_hold<T>(name: &str, calls: impl FnOnce() -> T) -> T {
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(calls));
+    ran.unwrap_or_else(|panic| {
+        let cause = (panic.downcast_ref::<String>().map(String::as_str))
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("a panic that carries no text");
+        hold(&format!(
+            "{name}: {cause}\nkestrike: the {name} unwound with its controller's stop unproven"
+        ))
+    })
+}
+
 /// If `attach` fails with the device count of `registration` above its value before the call, [`hold`] parks the
 /// thread and keeps `registration` alive for the attached controller. `attach` leases its device before it
 /// configures the controller, and a failure must leave that lease counted only for a controller it left attached.
-/// If `attach` unwinds, [`hold`] parks the thread with the panic payload still in scope.
+/// If `attach` unwinds, [`or_hold`] parks the thread.
 pub(crate) fn attach_or_hold<D>(
     registration: &mut ArenaRegistration<'_>,
     attach: impl FnOnce(&mut ArenaRegistration<'_>) -> Result<D, SpdkAttachError>,
 ) -> Result<D, SpdkAttachError> {
     let leased = registration.devices();
-    let attached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| attach(registration)));
-    let attached = attached.unwrap_or_else(|panic| {
-        let cause = (panic.downcast_ref::<String>().map(String::as_str))
-            .or_else(|| panic.downcast_ref::<&str>().copied())
-            .unwrap_or("a panic that carries no text");
-        hold(&format!(
-            "attach: {cause}\nkestrike: the attach unwound with its controller's stop unproven"
-        ))
-    });
+    let attached = or_hold("attach", || attach(registration));
     attached.inspect_err(|error| {
         if registration.devices() > leased {
             let kept = match registration.kept() {

@@ -468,6 +468,9 @@ pub(crate) struct Registry {
     pub(crate) behind: Option<super::super::device::sim::SimControl>,
     /// The Reports the host doubles completed.
     pub(crate) answered: usize,
+    /// The commands other than a Report that the doubles still carry out with no completion delivered: the
+    /// device executes the command and its answer never arrives.
+    pub(crate) unanswered: usize,
 }
 
 /// The test's handle on a [`Reserving`] driver's registry.
@@ -607,6 +610,7 @@ impl Default for Registry {
             preempt_unregisters: false,
             behind: None,
             answered: 0,
+            unanswered: 0,
         }
     }
 }
@@ -883,6 +887,10 @@ impl Reserving {
                     }
                     None => registry.execute(command, memory, self.own, self.cntlid),
                 };
+                if !command.is_report() && registry.unanswered > 0 {
+                    registry.unanswered -= 1;
+                    continue;
+                }
                 sink.push(Completion { token, status })
                     .expect("the sink had room for this completion");
                 if let Some(budget) = registry.budget.as_mut() {

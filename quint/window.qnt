@@ -15,15 +15,19 @@ module window {
   }
   /// The wire slot behind `Complete`. `kept` is the record the client keeps of the ended request: its
   /// final ACK `waiting` out the gap wait, `due`, or `sent` with the record standing. `next` is the
-  /// slot's next request: `none`, its GET `due`, or `bound` at the owner. `record` is the owner's
-  /// record of the request: `serving`, then `awaits` the final ACK, then what ended it: `ack`, `get`,
-  /// `ladder` or `session`. `age` counts the client's polls behind the outcome while the owner awaits
-  /// the ACK, `lost` the frames refused, lost or held back among them, `rung` the owner's retries and
-  /// `retryAt` the age at which the next one is due. `late` is a final ACK the link holds back.
+  /// slot's next request: `none`, admitted with its GET `due`, its GET `handed` to the transport and lost,
+  /// so that it is due again, or `bound` at the owner. `record` is the owner's record of the request:
+  /// `serving`, then `awaits` the final ACK, then what ended it: `ack`, `get`, `ladder` or `session`.
+  /// `age` counts the client's polls behind the outcome while the owner awaits the ACK, `lost` the frames
+  /// refused, lost or held back among them, `rung` the owner's retries and `retryAt` the age at which the
+  /// next one is due. `late` is a final ACK the link holds back. `ack` is the last ACK that reached the
+  /// owner behind the outcome.
   type Slot = {
-    kept: str, next: str, record: str, rung: int, retryAt: int, age: int, lost: int, late: bool,
-    crossed: bool
+    kept: str, next: str, record: str, rung: int, retryAt: int, age: int, lost: int, late: bool, ack: Ack
   }
+  /// `names` is the request whose generation the ACK carries and `reached` the request whose record took the
+  /// frame, or nothing where the slot dropped it. A request is the slot's `former` one or its `next` one.
+  type Ack = {names: str, reached: str}
   var r: Request
   var w: Slot
   var turn: int
@@ -82,7 +86,7 @@ module window {
   pure def frame(s: Request, k: Slot): str =
     if (live(s) and s.cancelDue != "") "cancel" else if (live(s) and s.getDue) "get"
     else if (live(s) and bound(s) and s.ackDue) "ack" else if (k.kept == "due") "final"
-    else if (k.next == "due") "next" else "none"
+    else if (k.next == "due" or k.next == "handed") "next" else "none"
   pure def awaits(k: Slot): bool = k.record == "awaits"
   /// The kept record owes its final ACK.
   pure def owes(k: Slot): bool = k.kept == "waiting" or k.kept == "due"
@@ -91,23 +95,39 @@ module window {
   /// An owner's frame names the kept record: its final ACK is due at once.
   pure def drawn(k: Slot): Slot = if (k.kept == "") k else {...k, kept: "due"}
   pure def drew(k: Slot): str = if (k.kept == "waiting") "drawn" else if (k.kept == "sent") "again" else "dropped"
-  /// A final ACK reaches the owner. A slot that binds the next request reads the frame as an older
-  /// generation's and drops it; the request's own record takes it while it awaits it.
-  pure def acked(k: Slot): Slot = if (k.next == "bound") k else if (awaits(k)) {...k, record: "ack"} else k
-  pure def ackRead(k: Slot): str = if (k.next == "bound") "older" else if (awaits(k)) "ack" else "replay"
+  /// The request whose generation the owner's slot holds.
+  pure def holder(k: Slot): str = if (k.next == "bound") "next" else "former"
+  /// The request whose record the owner's slot gives an ACK that names request `names`: a slot that holds
+  /// another generation drops the frame.
+  pure def routed(k: Slot, names: str): str = if (holder(k) == names) holder(k) else ""
+  /// The final ACK reaches the owner, whose record of the request takes it while it awaits it.
+  pure def acked(k: Slot): Slot = {
+    val reached = routed(k, "former")
+    {...k, ack: {names: "former", reached: reached},
+      record: if (reached == "former" and awaits(k)) "ack" else k.record}
+  }
+  pure def ackRead(k: Slot): str =
+    if (routed(k, "former") != "former") "older" else if (awaits(k)) "ack" else "replay"
   /// The slot's next GET reaches the owner: it ends the record the slot binds and binds the next request.
   pure def superseded(k: Slot): Slot = {...k, next: "bound", record: if (awaits(k)) "get" else k.record}
+  /// A poll hands the slot's next GET to the transport: the client drops the kept record, and the GET
+  /// reaches the owner unless the link holds it back.
+  pure def handedOver(k: Slot, lands: bool): Slot = {
+    val s = {...k, next: "handed", kept: ""}
+    if (lands) superseded(s) else missed(s)
+  }
   /// The slot behind a poll that sent `kind` or was refused it: one more poll behind the outcome. The
   /// final ACK and the next GET reach the owner in the poll's turn unless the link holds the frame
-  /// back, and a poll that sends no final ACK ends the gap wait.
+  /// back, and a poll that hands over neither ends the gap wait.
   pure def polled(k: Slot, kind: str, taken: bool, lands: bool): Slot = {
     val t = if (awaits(k)) {...k, age: k.age + 1} else k
+    val ripe = {...t, kept: if (t.kept == "waiting") "due" else t.kept}
     if (kind == "final" and not(taken)) missed(t)
     else if (kind == "final" and lands) acked({...t, kept: "sent"})
     else if (kind == "final") {...missed(t), kept: "sent", late: true}
-    else if (kind == "next" and taken and lands) superseded(t)
-    else if (kind == "next") missed(t)
-    else {...t, kept: if (t.kept == "waiting") "due" else t.kept}
+    else if (kind == "next" and taken) handedOver(t, lands)
+    else if (kind == "next") missed(ripe)
+    else ripe
   }
 
   action init = all {
@@ -115,7 +135,7 @@ module window {
       held: Map(), leases: Set(), released: 0, outcome: "none", getDue: true, ackDue: false, cancelDue: "",
       closed: false, foreign: false, ev: event("init", "", 0, "")},
     w' = {kept: "", next: "none", record: "serving", rung: 0, retryAt: 0, age: 0, lost: 0, late: false,
-      crossed: false},
+      ack: {names: "", reached: ""}},
     turn' = 0
   }
   action tick = all {turn < BOUND, turn' = turn + 1}
@@ -131,7 +151,7 @@ module window {
         else if (kind == "get") {...s, getDue: false, advertised: W, ev: event("poll", "get", 0, "")}
         else if (kind == "ack")
           {...s, ackDue: false, advertised: s.granted, ackedBase: s.base, ev: event("poll", "ack", s.base, "")}
-        else {...s, ev: event("poll", kind, 0, if (lands) "" else "held")},
+        else {...s, ev: event("poll", kind, 0, if (not(lands)) "held" else if (kind == "next") w.kept else "")},
       w' = polled(w, kind, taken, lands)
     }
   }
@@ -194,10 +214,11 @@ module window {
         {...r, closed: true, held: Map(), ev: event("close", "true", 0, "")}
       else {...r, ev: event("close", "false", 0, "")}
   }
-  /// The application begins the slot's next request once the request retired: the client drops the
-  /// kept record, and the next request's GET is due.
+  /// The application begins the slot's next request once the request retired: the client admits it, and
+  /// its GET is due. The kept record stands, and its final ACK goes out ahead of that GET where it comes
+  /// due ahead of the hand-over.
   action open = all {tick, r.closed, w.next == "none",
-    w' = {...w, next: "due", kept: ""}, r' = {...r, ev: event("open", "", 0, w.kept)}
+    w' = {...w, next: "due"}, r' = {...r, ev: event("open", "", 0, "")}
   }
   /// A final ACK the link held back reaches the owner.
   action arrive = all {tick, w.late,
@@ -249,17 +270,18 @@ module window {
   val SlotFreeAtOutcome = (r.ev.act == "close" and r.ev.res == "false") implies
     (r.closed or undecided(r) or r.cancelDue != "")
   /// A retired request owes no CANCEL, no GET and no ACK of its own. What stays owed is the final ACK
-  /// of the kept record, behind `Complete` alone and until the slot's next request begins.
+  /// of the kept record, behind `Complete` alone and until the slot's next GET is handed to the transport.
   val ClosedOwesOneAck = (r.closed implies (r.cancelDue == "" and not(r.ackDue) and not(r.getDue))) and
-    (w.kept != "" implies r.outcome == "Complete") and (w.next != "none" implies w.kept == "")
+    (w.kept != "" implies r.outcome == "Complete") and
+    (Set("handed", "bound").contains(w.next) implies w.kept == "")
   /// While no frame was refused, lost or held back, the owner awaits the final ACK for fewer than
   /// `QUIET` polls behind the outcome.
   val RecordEndsInBound = (awaits(w) and w.lost == 0) implies w.age < QUIET
   /// The owner's retries number at most the frames refused, lost or held back and at most `RUNGS`, and
   /// a record that the ladder ended lost more than `RUNGS` frames.
   val RecordEndsInLadder = w.rung <= w.lost and w.rung <= RUNGS and (w.record == "ladder" implies w.lost > RUNGS)
-  /// No ACK of the ended request is taken for the request that uses the slot next.
-  val AckNamesItsGet = not(w.crossed)
+  /// An ACK that reached a record reached the record of the request it names.
+  val AckNamesItsGet = w.ack.reached != "" implies w.ack.reached == w.ack.names
   val safety = InWindow and BoundManifest and InOrder and CompleteNeedsAll and ExposedIsIncomplete and
     SlotFreeAtOutcome and ClosedOwesOneAck and RecordEndsInBound and RecordEndsInLadder and AckNamesItsGet
 
@@ -282,11 +304,11 @@ module window {
   val witnessOpen = r.ev.act == "open" and w.next == "due"
   val witnessNextGet = r.ev.act == "poll" and r.ev.res == "next" and w.next == "bound"
   val witnessNextGetRefused = r.ev.act == "poll" and r.ev.res == "refused" and r.ev.tag == "next"
-  val witnessNextGetHeld = r.ev.act == "poll" and r.ev.res == "next" and r.ev.tag == "held" and w.next == "due"
-  /// The slot's next request begins inside the gap wait, and the final ACK is never sent.
-  val witnessOpenDropsAck = r.ev.act == "open" and r.ev.tag == "waiting" and w.kept == ""
-  /// The slot's next request begins behind the final ACK's sending and drops the record.
-  val witnessOpenDropsRecord = r.ev.act == "open" and r.ev.tag == "sent" and w.kept == ""
+  val witnessNextGetHeld = r.ev.act == "poll" and r.ev.res == "next" and r.ev.tag == "held" and w.next == "handed"
+  /// The slot's next GET is handed over inside the gap wait, and the final ACK is never sent.
+  val witnessHandOverDropsAck = r.ev.act == "poll" and r.ev.res == "next" and r.ev.tag == "waiting" and w.kept == ""
+  /// The slot's next GET is handed over behind the final ACK's sending and drops the record.
+  val witnessHandOverDropsRecord = r.ev.act == "poll" and r.ev.res == "next" and r.ev.tag == "sent" and w.kept == ""
   val witnessSuperseded = r.ev.act == "poll" and w.record == "get"
   val witnessLateAck = r.ev.act == "arrive" and r.ev.res == "ack" and w.record == "ack"
   val witnessOlderAck = r.ev.act == "arrive" and r.ev.res == "older"

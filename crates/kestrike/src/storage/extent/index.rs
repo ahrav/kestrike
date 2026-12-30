@@ -14,7 +14,7 @@
 use std::cmp::Reverse;
 
 use super::allocator::ExtentAllocator;
-use super::parts::PARTS;
+use super::parts::{GROUP_RUN, PARTS};
 use super::plan::START_BITS;
 pub(super) use super::plan::{SATURATED, key_run, run_key};
 
@@ -488,6 +488,14 @@ impl ExtentAllocator<'_> {
                 .flatten();
         }
         ((begin, end), None)
+    }
+
+    pub(super) fn group_run(&self) -> u64 {
+        let mask = &self.root.index.mask;
+        if mask[0] & 1 != 0 || exact_at_or_above(mask, GROUP_RUN).is_some() {
+            return GROUP_RUN as u64;
+        }
+        exact_at_or_below(mask, GROUP_RUN).unwrap_or(1) as u64
     }
 
     /// The part whose runs of at least [`SATURATED`] units take the next record: among the parts with the fewest records out, the first at or after the part that the volume's free units name, one part on for each full-extent charge of units placed. The choice reads the root alone.

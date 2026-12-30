@@ -414,6 +414,31 @@ fn pending_block<'s, 'a>(
 }
 
 #[test]
+fn a_deposed_end_of_a_suffix_block_s_write_shuts_the_delta_writer() {
+    const RESERVATION_CONFLICT: u16 = 0x83 << 1;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, first) = pending_block(&storage, &buffers);
+    let deposed = Fault::Status(DeviceStatus::Nvme(RESERVATION_CONFLICT));
+    dev.control.fault(first, deposed);
+    for _ in 0..8 {
+        if delivered(&dev.control, first) {
+            break;
+        }
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert!(
+        delivered(&dev.control, first),
+        "premise: the write's terminal"
+    );
+    assert!(
+        dev.volume.metadata.delta_shut,
+        "the deposed end of the block's write shuts the delta writer"
+    );
+    assert_eq!(dev.volume.metadata.delta, Some((LSN, false)));
+}
+
+#[test]
 fn a_suffix_block_whose_write_a_proven_stop_ended_is_written_no_more() {
     use super::super::device::sim::QuiesceMode;
     let storage = storage(1);
@@ -463,6 +488,72 @@ fn a_suffix_block_whose_write_ended_abandoned_loses_the_volume_and_is_written_no
         1,
         "the block took one write"
     );
+}
+
+#[test]
+fn a_reservation_terminal_on_a_suffix_block_s_write_loses_the_volume_and_the_block_is_written_no_more()
+ {
+    use super::super::device::Terminal;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, first) = pending_block(&storage, &buffers);
+    let reservation = Terminal::Reservation {
+        token: first,
+        status: Some(DeviceStatus::Kernel(0)),
+        report_error: None,
+    };
+    dev.volume
+        .apply_metadata(super::metadata::JOURNAL as u32, reservation);
+    assert!(
+        dev.volume.is_lost() && dev.volume.metadata.delta_shut,
+        "the volume is lost and its delta writer shut"
+    );
+    assert_eq!(dev.volume.metadata.delta, Some((LSN, false)));
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        delta_writes(&dev.control).len(),
+        1,
+        "the block took one write"
+    );
+}
+
+#[test]
+fn a_read_terminal_on_a_suffix_block_s_write_loses_the_volume_and_the_block_is_written_no_more() {
+    use super::super::device::Terminal;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, first) = pending_block(&storage, &buffers);
+    dev.control.hold(first);
+    let buffer = (dev.volume.arena)
+        .acquire(crate::storage::PoolKind::ReadResponse)
+        .expect("a read buffer");
+    let block = crate::storage::DeviceRange::new(0, IO_UNIT as u32).unwrap();
+    let token = (dev.volume.table.submit_read(buffer, block))
+        .map_err(|rejected| rejected.refusal)
+        .expect("premise: the device takes a read beside the block's write");
+    let mut out = Vec::with_capacity(4);
+    for _ in 0..8 {
+        dev.control.tick(64);
+        dev.volume.table.poll(&mut out);
+        if !out.is_empty() {
+            break;
+        }
+    }
+    let [read @ Terminal::Read { .. }] = <[Terminal<'_>; 1]>::try_from(out)
+        .expect("premise: the read's terminal alone is delivered")
+    else {
+        panic!("premise: the read ends as a read");
+    };
+    assert_eq!(read.token(), token);
+    dev.volume
+        .apply_metadata(super::metadata::JOURNAL as u32, read);
+    assert!(
+        dev.volume.is_lost() && dev.volume.metadata.delta_shut,
+        "the volume is lost and its delta writer shut"
+    );
+    assert_eq!(dev.volume.metadata.delta, Some((LSN, false)));
 }
 
 #[test]

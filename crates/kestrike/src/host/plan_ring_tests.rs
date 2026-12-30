@@ -5,9 +5,10 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::{
-    DeviceKind, LAB, Plan, Round, Stepping, Volume, configured, created, first_generation,
-    fresh_tests, laid, media, nvme_facts, opened, planned, planned_on, recorded_on, shared_table,
-    single, single_reach_served, single_reach_serving, tenure_under, volume_record,
+    CACHED_ROUNDS, DeviceKind, LAB, LIMITS, Plan, ROUND_US, Round, Stepping, Volume, changed_each,
+    configured, created, first_generation, fresh_tests, laid, media, nvme_facts, opened, planned,
+    planned_on, recorded_on, shared_table, single, single_reach_served, single_reach_serving,
+    tenure_under, volume_record,
 };
 use crate::failover::records::{Namespace, Reach, Record, ShardRecord, VolumeRecord, delta_blocks};
 use crate::failover::takeover::tests::{d_host, designate};
@@ -123,13 +124,9 @@ fn turned_each(
     }
 }
 
-/// A pass leads the capacity by the margin's 32 blocks and the block it lets in: at 200 changes a second a pass
-/// of the fixture, which lasts under 5 ms, lets in one. The capacity at the open is the region's `J` blocks, and
-/// each publication raises it to its cut and `J`, so pass `k` cuts at `k * (J - LEAD)` and the record names
-/// capture `k + 1`, behind the open's.
-const LEAD: u64 = 32 + 1;
-/// The 1,027- and 4,099-block cases use a 128-block margin plus the one block admitted during a pass.
-const WIDE_LEAD: u64 = 128 + 1;
+fn cut_of(region: u64, passes: u64) -> u64 {
+    passes * (region - region / 2)
+}
 
 #[test]
 fn a_tenure_of_single_reach_takes_200_changes_a_second_through_eight_regions_of_64_keys() {
@@ -142,8 +139,8 @@ fn a_tenure_of_single_reach_takes_200_changes_a_second_through_eight_regions_of_
     );
     assert_eq!(
         (left.cut, left.capture),
-        (9 * (259 - LEAD), 10),
-        "nine passes, more than the four slots, the last inside the eighth region: {left:?}"
+        (cut_of(259, 15), 16),
+        "fifteen passes, more than the four slots, one for each 130 blocks, the last at block 1,950: {left:?}"
     );
     assert_ne!(left.exit, Exit::Rerun(Rerun::Planned));
 }
@@ -159,8 +156,8 @@ fn a_tenure_of_single_reach_takes_200_changes_a_second_through_three_regions_of_
     );
     assert_eq!(
         (left.cut, left.capture),
-        (3 * (1_027 - WIDE_LEAD), 4),
-        "{left:?}"
+        (cut_of(1_027, 5), 6),
+        "five passes, one for each 514 blocks, the last at block 2,570: {left:?}"
     );
 }
 
@@ -173,12 +170,13 @@ fn a_tenure_of_single_reach_takes_200_changes_a_second_past_one_region_of_1_024_
         (4_099 + 2_000, &None, 0, &Exit::Stopped),
         "{left:?}"
     );
-    assert_eq!((left.cut, left.capture), (4_099 - WIDE_LEAD, 2), "{left:?}");
+    assert_eq!(
+        (left.cut, left.capture),
+        (cut_of(4_099, 2), 3),
+        "two passes, at blocks 2,050 and 4,100, each with half the region left: {left:?}"
+    );
 }
 
-/// A store that answers in 10 ms leaves 100 rounds between a Publish's answer and the step that raises the
-/// capacity over its cut. A pass of 20 ms and more lets in at most 8 blocks at 200 changes a second, so each pass
-/// leads the capacity by 40 blocks at the most and adds 219 or more: ten passes take the 2,072 blocks.
 #[test]
 fn a_tenure_whose_store_answers_in_10_ms_starts_one_pass_for_each_cut_its_capacity_counts() {
     let slow = Stepping {
@@ -192,8 +190,8 @@ fn a_tenure_whose_store_answers_in_10_ms_starts_one_pass_for_each_cut_its_capaci
         "{left:?}"
     );
     assert!(
-        (10..=11).contains(&left.capture),
-        "nine or ten passes behind the open's: {left:?}"
+        (15..=16).contains(&left.capture),
+        "fourteen or fifteen passes behind the open's: {left:?}"
     );
 }
 
@@ -315,6 +313,86 @@ fn a_tenure_of_shared_reach_with_no_standby_named_takes_200_changes_a_second_thr
     a_tenure_of_shared_reach_turns(false);
 }
 
+/// The plan's owner serves `keys` keys on the plan's `ebs` shape for one tenure. Each store call takes 10 ms. For
+/// 120 s, one client fills one of 16 keys with 1 KiB every 5 ms. The client changes each version 63 ms after
+/// publication. In one tenure, the owner publishes every fill. The owner's settled cut passes `3 * region` blocks,
+/// the most that tenures record in 120 s where each takes its `region` delta blocks once and rolls 50 seconds or
+/// more after its open.
+fn an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(
+    keys: u64,
+    region: u64,
+    late: u64,
+) {
+    const SECONDS: u64 = 120;
+    const PACE: u64 = 50;
+    let stepping = Stepping {
+        view_us: 1_000_000,
+        store_us: 10_000,
+        ..LAB
+    };
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: keys,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    assert_eq!(
+        delta_blocks(&plan.layout()),
+        region,
+        "premise: the region of {keys} keys"
+    );
+    roll_tests::reset();
+    let left = changed_each(config, (1, SECONDS), (PACE, stepping));
+    let fills = SECONDS * 10_000 / PACE;
+    assert_eq!(
+        (left.published, left.refused, roll_tests::starts()),
+        (fills, 0, 0),
+        "each fill is published, none is refused and no roll starts: {left:?}"
+    );
+    // The client sends an `INVALIDATE` 63 ms after fill publication. The owner acknowledges the `INVALIDATE` after
+    // the page store completes. The page store takes one or two calls.
+    let unanswered = (CACHED_ROUNDS + 3 * stepping.store_us / ROUND_US) / PACE;
+    assert!(
+        left.acknowledged + unanswered >= fills,
+        "each change is acknowledged but the last {unanswered}: the changes of the fills of the last 93 ms, the 63 \
+         ms ahead of a change, the page store's two calls of 10 ms, and one call more where a step for a \
+         certified end stands ahead of the pages in the store lane: {left:?}"
+    );
+    assert!(
+        10 * left.late <= 11 * late,
+        "{late} of the {fills} changes wait past 20 ms where the plan rests no slot, and the room's steps add a \
+         tenth at the most: {left:?}"
+    );
+    let record = &left.record;
+    assert_eq!(
+        (record.reach, record.standby),
+        (Reach::Shared, None),
+        "premise: the record is shared and names no standby"
+    );
+    assert!(
+        record.cut > 3 * region,
+        "the settled cut stands above the blocks of three tenures that each take their delta blocks once: {left:?}"
+    );
+}
+
+#[test]
+fn an_owner_of_64_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
+ {
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(64, 259, 5_078);
+}
+
+#[test]
+fn an_owner_of_256_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
+ {
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(256, 1_027, 2_400);
+}
+
+#[test]
+fn an_owner_of_1_024_keys_with_no_standby_named_takes_200_fills_and_200_changes_a_second_for_120_seconds()
+ {
+    an_owner_with_no_standby_named_takes_200_fills_and_200_changes_a_second(1_024, 4_099, 2_153);
+}
+
 #[test]
 fn a_stray_in_the_third_region_of_a_tenure_of_shared_reach_stops_its_grants_and_it_rolls_a_margin_ahead_of_its_room()
  {
@@ -326,8 +404,9 @@ fn a_stray_in_the_third_region_of_a_tenure_of_shared_reach_stops_its_grants_and_
         "{left:?}"
     );
     assert!(
-        left.taken == 2 * (259 - 33) + 259 - 32 && (2 * 259 + 100..=left.taken).contains(&left.cut),
-        "the second pass cut at 452, so the stray finds the tenure with room to block 711: it takes changes to \
+        left.taken == 259 - 259 / 2 + 2 * (259 - 33) + 259 - 32
+            && (2 * 259 + 100..=left.taken).contains(&left.cut),
+        "the third pass cut at 582, so the stray finds the tenure with room to block 841: it takes changes to \
          32 blocks ahead of that and rolls, and the roll's cut lies behind the stray: {left:?}"
     );
     let again = turned_shared(&shared, Role::Restart, (100, None));
@@ -460,6 +539,7 @@ fn kept_through_the_ring(
 
 #[test]
 fn an_owner_of_single_reach_that_evicts_through_four_regions_keeps_the_keys_it_published_last() {
+    let _turn = super::one_of_two_at_400_mib();
     four_regions(None, 65_539);
 }
 
@@ -479,15 +559,15 @@ fn four_regions(recorded: Option<u64>, region: u64) {
         "{kept:?}"
     );
     assert!(kept.cut > 2 * region && kept.capture >= 4, "{kept:?}");
-    let (reserve, removals) = (32_768 / 32, 2 * 55 + 1);
+    let (reserve, removals) = (32_768 / 16, 2 * 55 + 1);
     let low = 1 + 23 + removals + reserve;
-    assert_eq!((reserve, low), (1_024, 1_159));
+    assert_eq!((reserve, low), (2_048, 2_183));
     assert_eq!(
         kept.members,
         32_768 - low,
         "premise: the pool is full above its low-unit mark. For objects of one unit the mark is one unit, one for \
          each of the 23 PUTs, two for each of the 55 REMOVE records of a log block and one more, and the reserve \
-         of one part in 32 of the payload for removals that wait for their certified end: {kept:?}"
+         of one part in 16 of the payload for removals that wait for their certified end: {kept:?}"
     );
     let refused: u64 = kept.refused.values().sum();
     assert!(
@@ -1212,7 +1292,11 @@ fn a_power_cut_on_each_side_of_a_turned_tenure_s_publish_keeps_the_invalidate_it
         assert_eq!((left.rolls, &left.exits.1), (0, &Exit::Stopped), "{left:?}");
         let gone = left.wanted.iter().filter(|(_, version)| version.is_none());
         assert!(gone.count() >= 1 && left.wanted.len() == 8, "{left:?}");
-        assert!(left.installed >= 7, "the restart loads warm: {left:?}");
+        let present = left.wanted.iter().filter(|(_, version)| version.is_some());
+        assert!(
+            left.installed as usize >= present.count(),
+            "the restart loads warm with each key the tenure left: {left:?}"
+        );
         let expected = served_as_wanted(&left.wanted);
         for (at, (read, expected)) in left.read.iter().zip(&expected).enumerate() {
             assert!(
@@ -1458,21 +1542,25 @@ fn carries(unit_ns: u64, pace: u64, span: (u64, u64)) {
 
 #[test]
 fn an_owner_whose_pressed_pass_takes_ten_seconds_is_acknowledged_3_500_changes_a_second() {
+    let _turn = super::one_of_two_at_400_mib();
     carries(24_000_000, 3_500, (15, 45));
 }
 
 #[test]
 fn an_owner_whose_pressed_pass_takes_ten_seconds_is_acknowledged_4_500_changes_a_second() {
+    let _turn = super::one_of_two_at_400_mib();
     carries(24_000_000, 4_500, (15, 45));
 }
 
 #[test]
 fn an_owner_whose_pressed_pass_takes_thirty_seconds_is_acknowledged_3_500_changes_a_second() {
+    let _turn = super::one_of_two_at_400_mib();
     carries(75_000_000, 3_500, (35, 95));
 }
 
 #[test]
 fn an_owner_whose_pressed_pass_takes_thirty_seconds_is_acknowledged_4_500_changes_a_second() {
+    let _turn = super::one_of_two_at_400_mib();
     carries(75_000_000, 4_500, (35, 95));
 }
 
@@ -1515,6 +1603,8 @@ struct ReadBack {
     other: Vec<String>,
     stalled: bool,
     landed_over: Option<bool>,
+    oldest_us: u64,
+    landed_blocks: (u64, u64),
 }
 
 const STREAM_KEYS: u64 = 16;
@@ -1543,6 +1633,13 @@ struct Planted {
     /// With `Some(lsn)`, the script injects `DeviceStatus::Kernel(-5)` into the first pending journal write it
     /// captures at `head >= lsn`, and lands that write's bytes on their unit when it cuts the power.
     fails_from: Option<u64>,
+    slow: Option<Slow>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Slow {
+    write_us: u64,
+    removals_a_round: u64,
 }
 
 const STALL_ROUNDS: u64 = 3_000;
@@ -1557,7 +1654,10 @@ fn cut_and_read_back(drawn: impl Fn(u64) -> u64, planted: Planted) -> ReadBack {
     use crate::storage::warm_sim::FLOORLESS;
 
     roll_tests::reset();
-    let (config, plan, volume) = stream_volume();
+    let (config, plan, volume) = match planted.slow {
+        None => stream_volume(),
+        Some(_) => slow_volume(),
+    };
     let region = delta_blocks(&plan.layout());
     let journal = plan.layout().units - region..plan.layout().units;
     let drawn = drawn(region);
@@ -1566,6 +1666,8 @@ fn cut_and_read_back(drawn: impl Fn(u64) -> u64, planted: Planted) -> ReadBack {
     let mut removing = None::<(u64, u64, u64)>;
     let (mut cut, mut head_at_cut, mut lead) = (None::<Volume>, 0_u64, 0_u64);
     let (mut moved, mut stalled) = ((0_u64, 0_u64), false);
+    let mut oldest_us = 0_u64;
+    let (mut writing, mut landed_blocks) = (None, (0_u64, 0_u64));
     let (mut failed, mut rewritten, mut landed_over) = (None::<Attempt>, false, None);
     let script = &mut |round: &mut Round<'_, '_>| {
         if cut.is_some() {
@@ -1579,6 +1681,32 @@ fn cut_and_read_back(drawn: impl Fn(u64) -> u64, planted: Planted) -> ReadBack {
         lead = lead.max(head.saturating_sub(volume.shard().cut));
         if head != moved.0 {
             moved = (head, rounds);
+        }
+        if let Some(slow) = planted.slow {
+            round.control.advance_to(round.now);
+            for token in round.control.ready(super::Stage::Post) {
+                let answered = round.now - ROUND_US + slow.write_us;
+                let _already_delayed = round.control.try_delay(token, answered);
+            }
+            for _ in 0..slow.removals_a_round {
+                let _refused = round.storage.probe_append(round.now * 1_000);
+            }
+            let now_ns = round.now * 1_000;
+            let read = (round.storage).with_suffix(|log| log.backlog(|| Some(now_ns)));
+            let age_ns = (read.expect("the capture mutex")).and_then(|backlog| backlog.age_ns);
+            oldest_us = oldest_us.max(age_ns.unwrap_or(0) / 1_000);
+            for event in &round.control.capture().events {
+                if let Captured::Submitted {
+                    token,
+                    operation: Operation::Write,
+                    device,
+                    ..
+                } = *event
+                    && journal.contains(&(device.start() / IO_UNIT as u64))
+                {
+                    writing = Some((token, device.start()));
+                }
+            }
         }
         if planted.fails_from.is_some_and(|from| head >= from) && failed.is_none() {
             for event in &round.control.capture().events {
@@ -1612,7 +1740,21 @@ fn cut_and_read_back(drawn: impl Fn(u64) -> u64, planted: Planted) -> ReadBack {
                 landed_over = Some(retaken);
                 round.control.land_attempt(attempt);
             }
+            let out = writing.filter(|_| planted.slow.is_some());
+            let out = out.and_then(|(token, start)| Some((start, round.control.submitted(token)?)));
             round.control.cut(7);
+            if let Some((start, bytes)) = out {
+                let mut draws = SplitMix64::new(drawn);
+                for (n, block) in (0_u64..).zip(bytes.chunks(IO_UNIT)) {
+                    let lands = draws.below(4) > 0;
+                    landed_blocks = (landed_blocks.0 + u64::from(lands), landed_blocks.1 + 1);
+                    if lands {
+                        let start = start + n * IO_UNIT as u64;
+                        let bytes = block.to_vec();
+                        round.control.land_attempt(&Attempt { start, bytes });
+                    }
+                }
+            }
             (cut, head_at_cut) = (Some(volume.copied()), head);
             round.stop.store(true, Ordering::Relaxed);
             return;
@@ -1671,8 +1813,13 @@ fn cut_and_read_back(drawn: impl Fn(u64) -> u64, planted: Planted) -> ReadBack {
     };
     let (bytes, serving) = (config.volume_bytes, (1, Some(stepping)));
     FLOORLESS.set(planted.capacity);
-    let fresh = (Role::Fresh, &volume);
-    single_reach_served(device(), &plan, bytes, fresh, serving, script);
+    let serve = |held: (Role, &Volume), script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
+        match planted.slow {
+            None => single_reach_served(device(), &plan, bytes, held, serving, script),
+            Some(_) => tenure_under(&plan, bytes, held, serving, script).0,
+        }
+    };
+    serve((Role::Fresh, &volume), script);
     FLOORLESS.set(false);
     let cut = cut.expect("the power was cut");
     let record = cut.shard();
@@ -1686,6 +1833,8 @@ fn cut_and_read_back(drawn: impl Fn(u64) -> u64, planted: Planted) -> ReadBack {
         lead,
         stalled,
         landed_over,
+        oldest_us,
+        landed_blocks,
         ..ReadBack::default()
     };
     let (mut fetch, mut next) = (None, 0_u64);
@@ -1720,8 +1869,7 @@ fn cut_and_read_back(drawn: impl Fn(u64) -> u64, planted: Planted) -> ReadBack {
         }
         next += 1;
     };
-    let restart = (Role::Restart, &cut);
-    let exit = single_reach_served(device(), &plan, bytes, restart, serving, script);
+    let exit = serve((Role::Restart, &cut), script);
     assert_eq!(exit, Exit::Stopped, "{back:?}");
     back
 }
@@ -1996,6 +2144,20 @@ fn a_publish_the_store_leaves_unanswered_under_reuse_frees_no_unit_until_a_commi
             "behind that commit the log takes the span: {commit}: {seen:?}"
         );
     }
+}
+
+fn slow_volume() -> (Config, Plan, Volume) {
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 4096,
+        object_bytes: 1 << 10,
+        volume_iops: Some(256_000),
+        volume_bytes_per_sec: Some(4_194_304_000),
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    (config, plan, volume)
 }
 
 fn stream_volume() -> (Config, Plan, Volume) {
@@ -2333,13 +2495,12 @@ fn a_failed_journal_write_sixty_seconds_behind_a_turned_tenure_s_open_is_followe
         (1, &Exit::Rerun(Rerun::Planned)),
         "{left:?}"
     );
-    // The 53rd pass cuts at block 11,978. The region ends at block 12,237, but the roll's 32-block margin leaves
-    // room for 205 changes after the failed write.
-    let room = 53 * (259 - 33) + 259 - 32 - 12_000;
+    let room = cut_of(259, 92) + 259 - 32 - 12_000;
     assert_eq!(
         (left.taken, left.refused),
         (12_000 + room, 0),
-        "the tenure takes the 205 changes its room holds ahead of the roll's margin and refuses none: {left:?}"
+        "the 92nd pass cuts at block 11,960 and the region ends at block 12,219, so the tenure takes the 187 \
+         changes its room holds ahead of the roll's margin of 32 blocks and refuses none: {left:?}"
     );
     assert!(
         left.ended_at - failed_at <= SECOND + room * 50,
@@ -2775,4 +2936,337 @@ fn a_restart_over_a_volume_record_of_16384_delta_blocks_loads_warm_by_its_record
         (OBJECTS, OBJECTS),
         "the restart installs each object warm and serves it"
     );
+}
+
+/// What [`filled_fresh`] leaves: the volume, its plan and the cut of each publication behind the open's.
+pub(super) struct Filled {
+    pub(super) config: Config,
+    pub(super) plan: Plan,
+    pub(super) volume: Volume,
+    pub(super) stepping: Stepping,
+    members: u64,
+    cuts: Vec<u64>,
+}
+
+/// A fresh tenure on the plan of an `ebs` volume publishes `members` objects of 1 KiB over four uploads at a time
+/// and stops. Its passes write and read back runs of `run` units.
+/// `flush_ns` replaces the age at which the plan's log seals an open block.
+pub(super) fn filled_fresh(members: u64, run: u32, flush_ns: Option<u32>) -> Filled {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
+    use super::{Upload, put_for};
+    use crate::net::UploadOutcome;
+
+    type Job = Reverse<(u64, u64, u64, u32)>;
+    type Lane = (Upload, Option<(u64, u32)>, Vec<u8>);
+    roll_tests::reset();
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: members,
+        object_bytes: 1 << 10,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let bounds = flush_ns.map(|flush_ns| super::SuffixBounds {
+        limits: crate::storage::checkpoint::SuffixLimits {
+            flush_ns,
+            ..plan.suffix.limits
+        },
+        ..plan.suffix
+    });
+    let stepping = Stepping {
+        pass_run: Some(run),
+        bounds,
+        ..LAB
+    };
+    let mut jobs: BinaryHeap<Job> = (0..members).map(|n| Reverse((0, n, n, 0))).collect();
+    let mut lanes: Vec<Lane> = (0..4).map(|_| (None, None, Vec::new())).collect();
+    let (mut published, mut seq) = (0_u64, members);
+    let (mut cut, mut cuts) = (0_u64, Vec::new());
+    let fill = &mut |round: &mut Round<'_, '_>| {
+        let now = round.now;
+        if volume.shard().cut != cut {
+            cut = volume.shard().cut;
+            cuts.push(cut);
+        }
+        for (lane, (upload, job, object)) in lanes.iter_mut().enumerate() {
+            if job.is_none() {
+                match jobs.peek() {
+                    Some(&Reverse((at, _, n, tries))) if at <= now => {
+                        jobs.pop();
+                        *object = ring_object(n, 1);
+                        *job = Some((n, tries));
+                    }
+                    _ => continue,
+                }
+            }
+            let (n, tries) = job.expect("a job");
+            let put = (&object[..], 86_400_000);
+            let client = &mut round.clients[lane % 2];
+            let Some(outcome) = put_for(client, upload, (ring_key(n), 1), put, now).0 else {
+                continue;
+            };
+            *job = None;
+            match outcome {
+                UploadOutcome::Published => published += 1,
+                _ => {
+                    seq += 1;
+                    let wait = (5_000_u64 << tries.min(6)).min(320_000);
+                    jobs.push(Reverse((now + wait, seq, n, tries + 1)));
+                }
+            }
+        }
+        if published == members {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure_under(&plan, config.volume_bytes, fresh, (2, Some(stepping)), fill);
+    assert_eq!(
+        (exit, published),
+        (Exit::Stopped, members),
+        "premise: the fresh tenure publishes each object"
+    );
+    Filled {
+        config,
+        plan,
+        volume,
+        stepping,
+        members,
+        cuts,
+    }
+}
+
+/// What the restarted tenure of [`beside_late_units`] leaves: the entries its warm load installed, the fills its
+/// log took and refused `Capacity`, the fills it refused otherwise, the longest time from a taken fill to a
+/// `Capacity` refusal behind it, the cut of the publication at its open, and the cut of each publication that
+/// followed the first fill.
+#[derive(Debug)]
+struct Beside {
+    exit: Exit,
+    installed: u64,
+    taken: u64,
+    refused: u64,
+    other: u64,
+    stop_us: u64,
+    opened_cut: u64,
+    cuts: Vec<u64>,
+}
+
+/// A tenure restarts over the volume of `filled`, loads its objects and publishes at its open. Its log then takes
+/// `rate` evicting fills a second for `span_s` seconds. From the first of those fills on the device answers each
+/// command of 32 KiB or more `late_us` behind its submit: the tenure's checkpoint-unit commands of a whole run,
+/// one at a time. The device answers every command ahead of that fill, the open's pass among them, at the next
+/// round.
+fn beside_late_units(filled: &Filled, late_us: u64, (rate, span_s): (u64, u64)) -> Beside {
+    use super::Stage;
+    use crate::host::serve::loop_tests::ROUND_US;
+
+    const RUN_SECTORS: u16 = 64;
+    roll_tests::reset();
+    let (config, plan, volume) = (&filled.config, &filled.plan, &filled.volume);
+    let before = volume.shard().checkpoint.map(|named| named.session);
+    let session = |volume: &Volume| volume.shard().checkpoint.map(|named| named.session);
+    let span_us = span_s * 1_000_000;
+    let (mut rounds, mut installed, mut began) = (0_u64, 0_u64, None::<u64>);
+    let (mut due_all, mut taken, mut refused, mut other) = (0_u64, 0_u64, 0_u64, 0_u64);
+    let (mut last_us, mut stop_us) = (0_u64, 0_u64);
+    let (mut opened_cut, mut cut, mut cuts) = (0_u64, 0_u64, Vec::new());
+    let beside = &mut |round: &mut Round<'_, '_>| {
+        let now = round.now;
+        rounds += 1;
+        if began.is_none() {
+            let own = rounds.is_multiple_of(50) && session(volume) != before && opened(volume);
+            if rounds == 100_000 {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            if !own {
+                return;
+            }
+            (began, installed, cut) = (Some(now), round.installed, volume.shard().cut);
+            opened_cut = cut;
+        }
+        let at = now - began.expect("the fills began");
+        if volume.shard().cut != cut {
+            cut = volume.shard().cut;
+            cuts.push(cut);
+        }
+        round.control.advance_to(now);
+        let ready = round.control.ready(Stage::Post);
+        let sized = round.control.candidates(Stage::Post);
+        for (token, candidate) in ready.into_iter().zip(sized) {
+            let sectors = u16::from_be_bytes([candidate.0[11], candidate.0[12]]);
+            if sectors >= RUN_SECTORS {
+                let _already_delayed = (round.control).try_delay(token, now - ROUND_US + late_us);
+            }
+        }
+        let due = at.min(span_us) * rate / 1_000_000;
+        while due_all < due {
+            due_all += 1;
+            match round.storage.probe_fill(now * 1_000) {
+                Some(Ok(_)) => {
+                    taken += 1;
+                    last_us = at;
+                }
+                Some(Err(SuffixRefusal::Capacity)) => {
+                    refused += 1;
+                    stop_us = stop_us.max(at - last_us);
+                }
+                _ => other += 1,
+            }
+        }
+        if at >= span_us {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let restart = (Role::Restart, volume);
+    let serving = (2, Some(filled.stepping));
+    let (exit, _) = tenure_under(plan, config.volume_bytes, restart, serving, beside);
+    Beside {
+        exit,
+        installed,
+        taken,
+        refused,
+        other,
+        stop_us,
+        opened_cut,
+        cuts,
+    }
+}
+
+const EBS_REGION: u64 = 16_387;
+
+#[test]
+fn a_table_that_fills_starts_its_first_pass_with_half_its_region_left_and_its_second_where_it_has_doubled()
+ {
+    let _turn = super::one_of_two_at_400_mib();
+    // At the plan's two milliseconds 65,536 fills take fewer blocks than half the region, so no pass would start.
+    // An age of one nanosecond seals a block a turn, and the case counts blocks.
+    let filled = filled_fresh(65_536, 8, Some(1));
+    assert_eq!(delta_blocks(&filled.plan.layout()), EBS_REGION, "premise");
+    let half = EBS_REGION - EBS_REGION / 2;
+    let first = filled.cuts.first().copied().unwrap_or(u64::MAX);
+    assert!(
+        (half..half + 4).contains(&first),
+        "the first pass beside the PUTs starts on the first turn with half the region left, at block 8,194 or \
+         one of the three behind it, since four uploads end in a turn at the most: {:?}",
+        filled.cuts
+    );
+    let second = filled.cuts.get(1).copied().unwrap_or(u64::MAX);
+    assert!(
+        (2 * half..2 * half + EBS_REGION / 4).contains(&second),
+        "the second pass starts where the table holds more than twice the units of the first, between block \
+         16,388, where half the region is left again, and a quarter of a region behind it; a pass that led \
+         by its own time alone would cut past block 24,000: {:?}",
+        filled.cuts
+    );
+}
+
+#[test]
+fn a_restarted_tenure_whose_unit_commands_answer_4_7_ms_late_from_its_first_fill_refuses_no_fill() {
+    let _turn = super::one_of_two_at_400_mib();
+    let filled = filled_fresh(65_536, 8, None);
+    let left = beside_late_units(&filled, 4_700, (400, 45));
+    assert_eq!(
+        (&left.exit, left.installed),
+        (&Exit::Stopped, filled.members),
+        "premise: the restart loads each object: {left:?}"
+    );
+    assert_eq!(
+        left.cuts,
+        [left.opened_cut + EBS_REGION - EBS_REGION / 2],
+        "the open's pass ran ahead of every fill, so the first pass beside the fills starts with half the \
+         region left, 8,194 blocks above the open's cut, and its 400 commands of 4.7 ms end with room left: \
+         {left:?}"
+    );
+    assert!(
+        left.refused == 0 && left.stop_us <= 60_000,
+        "no fill waits 60 ms for the log's capacity: {left:?}"
+    );
+}
+
+#[test]
+fn a_fresh_tenure_on_an_ebs_volume_at_30_000_fills_a_second_starts_its_first_pass_with_half_its_region_left()
+ {
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 4096,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    assert_eq!(delta_blocks(&plan.layout()), EBS_REGION, "premise");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let (mut began, mut due_all, mut refused) = (None::<u64>, 0_u64, 0_u64);
+    let (mut cut, mut cuts) = (0_u64, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let now = round.now;
+        if began.is_none() && !opened(&volume) {
+            return;
+        }
+        let at = now - *began.get_or_insert(now);
+        if volume.shard().cut != cut {
+            cut = volume.shard().cut;
+            cuts.push(cut);
+        }
+        let due = at * 30_000 / 1_000_000;
+        while due_all < due {
+            due_all += 1;
+            let fill = round.storage.probe_fill(now * 1_000);
+            refused += u64::from(fill == Some(Err(SuffixRefusal::Capacity)));
+        }
+        if at >= 9_000_000 {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure_under(&plan, config.volume_bytes, fresh, (1, Some(LAB)), script);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(
+        (cuts.first(), refused),
+        (Some(&(EBS_REGION - EBS_REGION / 2 + 1)), 0),
+        "the open's pass ran with the log closed, so the first pass beside the fills starts where 8,194 blocks \
+         are sealed. Its cut seals the open block, which holds the records of less than two milliseconds, so it \
+         stands at 8,195, and the log refuses no fill for its capacity: {cuts:?}"
+    );
+}
+
+#[test]
+fn a_cut_beside_journal_writes_of_5_milliseconds_restarts_on_each_acknowledged_removal_with_no_wrong_byte()
+ {
+    let wrong = "the wrong form is a start that reads a torn command of 16 blocks as damage, or that serves a \
+                 version whose INVALIDATE was acknowledged";
+    let slow = Slow {
+        write_us: 5_000,
+        removals_a_round: 12,
+    };
+    LIMITS.set(Some(configured().limits));
+    for drawn in [150, 311, 502, 760, 1_023, 1_400] {
+        let planted = Planted {
+            slow: Some(slow),
+            ..Planted::default()
+        };
+        let back = cut_and_read_back(|_| drawn, planted);
+        assert!(
+            back.head >= drawn && !back.stalled && back.oldest_us > 5_000,
+            "premise: a record waited longer than one write: {back:?}"
+        );
+        let (landed, sent) = back.landed_blocks;
+        assert!(
+            sent > 8 && 0 < landed && landed < sent,
+            "premise: the cut lands some blocks of the command that is out whole and tears the others: {back:?}"
+        );
+        assert_eq!(
+            (&back.removed_but_served, &back.older, &back.other),
+            (&Vec::new(), &Vec::new(), &Vec::new()),
+            "{wrong}: {back:?}"
+        );
+        assert!(back.lost.is_empty(), "{wrong}: {back:?}");
+        assert!(
+            back.removed_and_missing >= 2 && back.replaced_and_served >= 1,
+            "premise: the cut finds keys of both kinds: {back:?}"
+        );
+    }
+    LIMITS.set(None);
 }

@@ -129,6 +129,14 @@ impl Doubled {
             at_connect: None,
         }
     }
+
+    /// A double whose drivers state `limits`.
+    pub(super) fn limited(limits: ReservationLimits) -> Self {
+        Self {
+            limits,
+            ..Self::new()
+        }
+    }
 }
 
 pub(super) trait Made: for<'a> Inside<'a, Sim<'a>> + Sized {
@@ -1618,21 +1626,21 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     }
     assert_eq!(
         (freshes, inner_freshes),
-        (5, 3),
-        "the fresh start: the trait's, the device adapter's, and the three adapters that hand on their inner \
+        (6, 4),
+        "the fresh start: the trait's, the device adapter's, and the four adapters that hand on their inner \
          adapter's"
     );
     assert_eq!(
         (restarts, inner_restarts),
-        (5, 3),
-        "the restart's start: the trait's, the device adapter's, and the three adapters that hand on their \
+        (6, 4),
+        "the restart's start: the trait's, the device adapter's, and the four adapters that hand on their \
          inner adapter's"
     );
     assert_eq!(
         (starts, forwards),
-        (5, 3),
-        "the trait's method, the device adapter's, and the recording, the reading and the returned owner's \
-         adapters', which hand on their inner adapter's"
+        (6, 4),
+        "the trait's method, the device adapter's, and the recording, the reading, the returned owner's and \
+         the held history's adapters', which hand on their inner adapter's"
     );
     let direct = body(
         owner,

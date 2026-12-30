@@ -122,6 +122,7 @@ fn picks_of(view: &ZoneView, moving: &Moves, read: &DiskRecords, due: &[Due]) ->
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving,
+        unproven: &BTreeSet::new(),
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         replacing: &BTreeSet::new(),
@@ -552,8 +553,8 @@ mod pass {
     }
 
     impl ReportSource for Timed<'_> {
-        fn latest(&mut self, host: Host) -> Result<Option<Vec<u8>>, Unreachable> {
-            self.world.latest(host)
+        fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>> {
+            self.world.latest(hosts)
         }
     }
 

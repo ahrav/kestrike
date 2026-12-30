@@ -6243,6 +6243,7 @@ fn a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_a
         entries: 128,
         commands: 96,
         pairs,
+        part: 131_072,
     };
     let rows = [
         (2, 2, false),
@@ -6690,7 +6691,7 @@ fn finish_ends_the_environment_ahead_of_the_arena_s_release_and_names_each_end_t
 }
 
 /// Each source module of `mod.rs` is `pub(super)` and each test module private but `measure_tests`, which is open to
-/// the parent module for the two helpers the batch's cases call, and each item a sibling owner names
+/// the parent module for the helpers the batch's cases call, and each item a sibling owner names
 /// stands `pub(crate)` once: the rig and every field of it, `Shape` and its four sizing methods, the command entry
 /// points with `Var`, `Owner` and `Kind`, and the `measure` and `ops` items a sibling's steps call.
 #[test]

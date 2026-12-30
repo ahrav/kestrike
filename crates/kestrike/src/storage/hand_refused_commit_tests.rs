@@ -1,30 +1,15 @@
-//! A refused eviction commit leaves the candidate linked with the hand past it.
-//!
-//! A busy shard gate makes an eviction's commit `Contended` and a poisoned one `Poisoned`, the candidate
-//! staying linked with the hand past it. Each run publishes four unleased objects, oldest first, on a storage
-//! of one index shard, optionally looks the oldest one or two up once so their visited bits are set, and
-//! runs eviction steps.
-//!
-//! The three layouts reach the three places that choose a candidate: with no hit the hand's member is the
-//! candidate; with the oldest hit the step clears its bit and takes the second; with the two oldest hit the
-//! walk clears both and takes the third. In each layout a step whose commit finds the shard gate held ends
-//! `Contended` with every member still linked and the hand on the candidate's head-side neighbour, and with
-//! the gate free again the steps follow hand order, skipping the head and evicting the refused candidate
-//! once the hand wraps round to it, and evict the head last. On a poisoned gate each step ends
-//! `Poisoned`, links stay, and the hand moves one member further each step. The controls run the same layouts
-//! with the gate free: the first step evicts the candidate, and the later steps follow hand order and evict
-//! the head last.
-//!
 //! Every run reads what it saw into plain values, drops its storage and only then asserts, so a failed check
 //! ends in the test's own result line.
 
+use super::allocation::AllocationId;
 use super::evict::{Commit, EvictReport};
 use super::evict_tests::{generous, ready};
-use super::lookup_tests::{body, key, lookup, publish};
+use super::lookup_tests::{body, key, lookup, publish, replace};
 use super::owner::Storage;
 use super::policy::POLICY_NONE;
 use super::publish_tests::RETRIES;
 use super::test_platform::TestPlatform;
+use std::sync::atomic::Ordering;
 
 /// Objects each run publishes, under keys 1 to `OBJECTS`, oldest first.
 const OBJECTS: u8 = 4;
@@ -66,6 +51,7 @@ struct Step {
 enum Outcome {
     Evicted(usize),
     Contended,
+    History,
     Poisoned,
     Other,
     Nothing,
@@ -75,6 +61,7 @@ fn outcome(report: &EvictReport) -> Outcome {
     match report.commit {
         Some(Commit::Evicted { victim, .. }) => Outcome::Evicted(victim.slot_index()),
         Some(Commit::Contended) => Outcome::Contended,
+        Some(Commit::History) => Outcome::History,
         Some(Commit::Poisoned) => Outcome::Poisoned,
         Some(_) => Outcome::Other,
         None => Outcome::Nothing,
@@ -187,12 +174,7 @@ fn past(seen: &Seen, candidate: usize) -> u32 {
         .map_or(POLICY_NONE, |&slot| slot as u32)
 }
 
-/// With the gate held: the step whose candidate is the member at
-/// `hits`, oldest first, ends `Contended` with every member linked and the
-/// hand on the candidate's head-side neighbour; the steps after it follow
-/// hand order, skipping the head and evicting the refused candidate once the
-/// hand wraps round to it, and evict the head last.
-fn a_contended_commit_leaves_the_hand_past(hits: u8) {
+fn a_contended_commit_puts_the_hand_back(hits: u8) {
     let seen = run(hits, Gate::Held, usize::from(OBJECTS));
     premises(&seen, hits);
     let candidate = usize::from(hits);
@@ -202,23 +184,21 @@ fn a_contended_commit_leaves_the_hand_past(hits: u8) {
         "a busy shard gate is Contended and the candidate stays linked: {seen:?}"
     );
     assert_eq!(
-        seen.first.hand,
-        past(&seen, candidate),
-        "the refused candidate (slot {}) stays linked with the hand past it: {seen:?}",
+        seen.first.hand, seen.slots[candidate] as u32,
+        "the refused candidate (slot {}) stays linked with the hand on it: {seen:?}",
         seen.slots[candidate]
     );
-    // After a refused commit, `candidate` stays linked and the hand resumes just past it.
     let newest = usize::from(OBJECTS) - 1;
-    let order: Vec<Outcome> = (candidate + 1..newest)
-        .chain(0..=candidate)
+    let order: Vec<Outcome> = (candidate..newest)
+        .chain(0..candidate)
         .chain([newest])
         .map(|at| Outcome::Evicted(seen.slots[at]))
         .collect();
     let victims: Vec<Outcome> = seen.later.iter().map(|step| step.commit).collect();
     assert_eq!(
         victims, order,
-        "with the gate free the next steps evict from the hand's member on, the refused candidate goes \
-         only when the hand comes round to it, and the newest member goes last: {seen:?}"
+        "with the gate free the next step evicts the refused candidate, the steps behind it follow hand \
+         order, and the newest member goes last: {seen:?}"
     );
     assert_eq!(
         seen.later.last().map(|step| step.members.len()),
@@ -254,18 +234,18 @@ fn a_free_gate_evicts_the_candidate(hits: u8) {
 }
 
 #[test]
-fn a_contended_commit_of_the_hands_member_leaves_the_hand_on_its_neighbour() {
-    a_contended_commit_leaves_the_hand_past(0);
+fn a_contended_commit_of_the_hands_member_puts_the_hand_back_on_it() {
+    a_contended_commit_puts_the_hand_back(0);
 }
 
 #[test]
-fn a_contended_commit_after_one_cleared_bit_leaves_the_hand_past_the_candidate() {
-    a_contended_commit_leaves_the_hand_past(1);
+fn a_contended_commit_after_one_cleared_bit_puts_the_hand_back_on_the_candidate() {
+    a_contended_commit_puts_the_hand_back(1);
 }
 
 #[test]
-fn a_contended_commit_after_a_walk_leaves_the_hand_past_the_candidate() {
-    a_contended_commit_leaves_the_hand_past(2);
+fn a_contended_commit_after_a_walk_puts_the_hand_back_on_the_candidate() {
+    a_contended_commit_puts_the_hand_back(2);
 }
 
 #[test]
@@ -317,4 +297,166 @@ fn a_free_gate_evicts_the_member_after_one_cleared_bit() {
 #[test]
 fn a_free_gate_evicts_the_member_the_walk_chose() {
     a_free_gate_evicts_the_candidate(2);
+}
+
+struct Refused {
+    slots: Vec<usize>,
+    linked: Vec<usize>,
+    refused: Vec<Step>,
+    later: Vec<Step>,
+    counts: (u64, u64),
+}
+
+fn refused_by_the_log(hits: u8, calls: usize) -> Refused {
+    let storage = ready(8);
+    let ids: Vec<_> = (1..=OBJECTS)
+        .map(|n| publish(&storage, key(n), u64::MAX, &body(n)))
+        .collect();
+    let slots: Vec<usize> = ids.iter().map(|id| id.slot_index()).collect();
+    for n in 1..=hits {
+        let mut reader = storage.register().unwrap();
+        drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+    }
+    let (linked, _) = domain(&storage);
+    storage.with_suffix(|log| log.hold(true)).unwrap();
+    let refused = (0..calls).map(|_| step(&storage)).collect();
+    let totals = storage.maintain_totals();
+    let counts = (totals.refused, totals.hand_backs);
+    storage.with_suffix(|log| log.hold(false)).unwrap();
+    let later = (0..OBJECTS).map(|_| step(&storage)).collect();
+    drop(storage);
+    Refused {
+        slots,
+        linked,
+        refused,
+        later,
+        counts,
+    }
+}
+
+#[test]
+fn a_hundred_commits_that_the_log_refuses_leave_the_hand_on_the_candidate_and_the_first_victim_is_the_oldest()
+ {
+    for hits in 0..=2_u8 {
+        let seen = refused_by_the_log(hits, 100);
+        let candidate = usize::from(hits);
+        let held = seen.refused.iter().all(|step| {
+            step.commit == Outcome::History
+                && step.members == seen.linked
+                && step.hand == seen.slots[candidate] as u32
+        });
+        assert!(
+            held,
+            "{hits} hits: each of 100 steps ends History with every member linked and the hand on the \
+             candidate: {:?}",
+            seen.refused.iter().find(|step| {
+                step.commit != Outcome::History || step.hand != seen.slots[candidate] as u32
+            })
+        );
+        let newest = usize::from(OBJECTS) - 1;
+        let order: Vec<Outcome> = (candidate..newest)
+            .chain(0..candidate)
+            .chain([newest])
+            .map(|at| Outcome::Evicted(seen.slots[at]))
+            .collect();
+        let victims: Vec<Outcome> = seen.later.iter().map(|step| step.commit).collect();
+        assert_eq!(
+            victims, order,
+            "{hits} hits: with room in the log the first victim is the oldest member with a clear bit"
+        );
+        assert_eq!(
+            seen.counts,
+            (100, 100),
+            "{hits} hits: the storage's totals count each refusal of the log and each return of the hand"
+        );
+    }
+}
+
+#[test]
+fn a_refused_candidate_that_is_read_meanwhile_keeps_its_place_for_one_round() {
+    let storage = ready(8);
+    let ids: Vec<_> = (1..=OBJECTS)
+        .map(|n| publish(&storage, key(n), u64::MAX, &body(n)))
+        .collect();
+    let slots: Vec<usize> = ids.iter().map(|id| id.slot_index()).collect();
+    storage.with_suffix(|log| log.hold(true)).unwrap();
+    let refused = step(&storage);
+    storage.with_suffix(|log| log.hold(false)).unwrap();
+    let mut reader = storage.register().unwrap();
+    drop(lookup(&mut reader, &key(1), RETRIES).unwrap());
+    let next = step(&storage);
+    let kept = lookup(&mut reader, &key(1), RETRIES).is_ok_and(|lease| lease.id() == ids[0]);
+    drop(reader);
+    drop(storage);
+    assert_eq!(
+        (refused.commit, refused.hand),
+        (Outcome::History, slots[0] as u32)
+    );
+    assert_eq!(
+        (next.commit, next.cleared, kept),
+        (Outcome::Evicted(slots[1]), 1, true),
+        "the read sets the candidate's bit, so the next step clears it and takes the second oldest"
+    );
+}
+
+#[test]
+fn a_refused_candidate_that_is_published_again_meanwhile_leaves_the_hand_to_the_next_oldest() {
+    let storage = ready(8);
+    let ids: Vec<_> = (1..=OBJECTS)
+        .map(|n| publish(&storage, key(n), u64::MAX, &body(n)))
+        .collect();
+    let slots: Vec<usize> = ids.iter().map(|id| id.slot_index()).collect();
+    storage.with_suffix(|log| log.hold(true)).unwrap();
+    let refused = step(&storage);
+    storage.with_suffix(|log| log.hold(false)).unwrap();
+    let again = replace(&storage, key(1), u64::MAX, &body(9)).id;
+    let next = step(&storage);
+    let mut reader = storage.register().unwrap();
+    let kept = lookup(&mut reader, &key(1), RETRIES).is_ok_and(|lease| lease.id() == again);
+    drop(reader);
+    drop(storage);
+    assert_eq!(
+        (refused.commit, refused.hand),
+        (Outcome::History, slots[0] as u32)
+    );
+    assert_eq!(
+        (next.commit, kept),
+        (Outcome::Evicted(slots[1]), true),
+        "the new version of the key is the newest member, and the step takes the second oldest"
+    );
+}
+
+#[test]
+fn a_victim_left_for_the_next_selection_is_its_first_candidate_under_the_same_incarnation_alone() {
+    let word = |id: AllocationId, incarnation: u32| {
+        (id.slot_index() as u64) << 32 | u64::from(incarnation)
+    };
+    let run = |stale: bool| {
+        let storage = ready(8);
+        let ids: Vec<_> = (1..=OBJECTS)
+            .map(|n| publish(&storage, key(n), u64::MAX, &body(n)))
+            .collect();
+        let slots: Vec<usize> = ids.iter().map(|id| id.slot_index()).collect();
+        let incarnation = ids[1].incarnation() + u32::from(stale);
+        storage
+            .maintain
+            .hand_back
+            .store(word(ids[1], incarnation), Ordering::Relaxed);
+        let next = step(&storage);
+        let left = storage.maintain.hand_back.load(Ordering::Relaxed);
+        drop(storage);
+        (next.commit, left, slots)
+    };
+    let (commit, left, slots) = run(false);
+    assert_eq!(
+        (commit, left),
+        (Outcome::Evicted(slots[1]), super::evict::NO_HAND_BACK),
+        "the selection begins at the member the word names"
+    );
+    let (commit, left, slots) = run(true);
+    assert_eq!(
+        (commit, left),
+        (Outcome::Evicted(slots[0]), super::evict::NO_HAND_BACK),
+        "a word of another incarnation moves no hand"
+    );
 }

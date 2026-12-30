@@ -1711,8 +1711,6 @@ impl Zone {
 /// falls due 20 s after each copy. A host that is neither the shard's owner nor its standby suspects itself for three
 /// ticks after the first copy, which holds the gate and fails no admission check of the transfer: the resend due on
 /// the second of them leaves on the tick the hold clears. The first zone sends its final copy 600 s after its first.
-/// The next tick halts the transfer. Counting the halt as tick one, a resend on ticks two and three
-/// is due. The second zone's first copy reads `Delivered` and no second copy follows it.
 #[test]
 fn a_halted_or_held_gate_resends_nothing_and_a_delivered_request_is_final() {
     let mut zone = Zone::new();
@@ -3381,6 +3379,15 @@ pub(super) fn surveyed_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) 
 }
 
 fn surveyed_keeping(cell: &mut Actuated, keep: impl Fn(&mut VolumeEntry) -> bool) -> Survey {
+    surveyed_waiting(cell, keep, |_, _| true)
+}
+
+/// A host publishes its standby entry only if `waits(host_number, shard)` returns true.
+fn surveyed_waiting(
+    cell: &mut Actuated,
+    keep: impl Fn(&mut VolumeEntry) -> bool,
+    waits: impl Fn(u64, u32) -> bool,
+) -> Survey {
     let records: Vec<ShardRecord> = (1..=cell.fixture.shards)
         .map(|number| cell.shard(number))
         .collect();
@@ -3408,7 +3415,7 @@ fn surveyed_keeping(cell: &mut Actuated, keep: impl Fn(&mut VolumeEntry) -> bool
                 if keep(&mut owned) {
                     entries.push(owned);
                 }
-            } else if record.standby == Some(host(number)) {
+            } else if record.standby == Some(host(number)) && waits(number, shard) {
                 entries.push(VolumeEntry {
                     shard: record.shard,
                     named: Some(true),
@@ -4320,16 +4327,14 @@ fn actuate_refuses_a_survey_that_read_a_host_lost_before_an_observe_read_it_othe
 
 struct Unwinds<'a> {
     world: &'a mut super::world::World,
-    at: crate::failover::records::Host,
 }
 
 impl crate::failover::zone_loop::sources::ReportSource for Unwinds<'_> {
     fn latest(
         &mut self,
-        host: crate::failover::records::Host,
-    ) -> Result<Option<Vec<u8>>, crate::failover::zone_loop::sources::Unreachable> {
-        assert_ne!(host, self.at, "the source unwinds at this host");
-        self.world.latest(host)
+        hosts: &[crate::failover::records::Host],
+    ) -> Vec<Result<Option<Vec<u8>>, crate::failover::zone_loop::sources::Unreachable>> {
+        self.world.latest(hosts)
     }
 }
 
@@ -4341,6 +4346,7 @@ impl crate::failover::zone_loop::sources::InstanceSource for Unwinds<'_> {
         Vec<crate::failover::zone_loop::evidence::Instance>,
         crate::failover::attachments::Unlisted,
     > {
+        assert_ne!(zone, self.world.zone, "the source unwinds at this listing");
         self.world.instances(zone)
     }
 }
@@ -4357,8 +4363,8 @@ impl crate::failover::zone_loop::sources::VolumeSource for Unwinds<'_> {
     }
 }
 
-/// TICK-ORDER: `observe` revokes the survey on entry, so a source that unwinds at a
-/// later host leaves the survey revoked.
+/// TICK-ORDER: `observe` revokes the survey on entry, so a source that unwinds at the instance listing, after the
+/// report reads, leaves the survey revoked.
 #[test]
 fn actuate_refuses_a_survey_taken_before_an_observe_that_accepted_a_report_and_unwound() {
     use crate::failover::zone_loop::actuate::Discard;
@@ -4378,7 +4384,6 @@ fn actuate_refuses_a_survey_taken_before_an_observe_that_accepted_a_report_and_u
     let now_us = cell.now_us;
     let mut sources = Unwinds {
         world: &mut cell.fixture.world,
-        at: host(2),
     };
     let zone = &mut cell.zone;
     let unwound = catch_unwind(AssertUnwindSafe(|| {
@@ -5211,7 +5216,7 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
     for _ in 0..3 {
         turn_over(&mut cell, None);
     }
-    cell.zone.command(handoff).unwrap();
+    cell.zone.command(handoff.clone()).unwrap();
     turn_over(&mut cell, None);
     let admitted = cell.zone.deployed().unwrap().clone();
     assert!(
@@ -5274,7 +5279,35 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
         .map(|(to, _)| *to)
         .collect();
     assert_eq!(to, [outgoing]);
+    // A transfer's row reads unverified, verified, abandoned or replaced. The released one stands verified: none
+    // stands unreleased, and the gate hands on no abandoned and no replaced row. The gate still holds that row,
+    // since it answers a copy of the handoff from the row under the operation.
+    let handed = cell.zone.handover().unwrap();
+    assert_eq!(handed.abandoned(), []);
+    assert_eq!(handed.replaced(), []);
+    assert_eq!(
+        answered_from_receipt(&mut cell, handoff, lineage),
+        operation
+    );
     cell.clean();
+}
+
+/// Queues `copy`, a `Handoff` under an id the gate of `cell`'s loop took before, and ticks the loop once more over
+/// the reports of [`surveyed_as`]. Returns the id of the action the gate answers the copy with from the row it
+/// holds as the handoff's receipt ([`Detail::Receipt`]). A gate that holds no row for the copy decides it as a new
+/// command, and no receipt marks that answer.
+fn answered_from_receipt(
+    cell: &mut Actuated,
+    copy: Command,
+    edit: impl Fn(&mut VolumeEntry),
+) -> ExitOperation {
+    cell.zone.command(copy).unwrap();
+    turn_as(cell, edit);
+    let answered = cell.zone.deployed().unwrap();
+    match (&answered.decisions[..], &answered.details[..]) {
+        ([Decision::Admitted(held)], [Some(Detail::Receipt)]) => held.id,
+        answer => panic!("no receipt answers the copy of the handoff: {answer:?}"),
+    }
 }
 
 /// The report the agent of `record`'s owner seals over `status` on its first turn, as the production reader decodes
@@ -5388,13 +5421,14 @@ fn seated(record: &ShardRecord) -> Actuated {
 /// and ticks the loop while it reads the shard protected and its gate reads `report` in the owner's place. Behind
 /// those ticks the shard moves to its standby, the target reports its own restart, the host fixture enrolls another
 /// host's pair, and the loop names that host standby. Returns the first round that reads the new standby, with the
-/// count of unreleased actions behind it. No halt stands behind that round, and the rows the gate then hands on hold
-/// no abandoned action, spent or not.
+/// ids of the unreleased actions behind it. No halt stands behind that round, and the rows the gate then hands on
+/// hold no abandoned action, spent or not, and no replaced one. On the tick behind that round the gate answers a
+/// copy of the transfer's handoff from the row it holds under `id`.
 fn unreleased_behind(
     record: &ShardRecord,
     id: ExitOperation,
     report: &HostReport,
-) -> (usize, usize) {
+) -> (usize, Vec<ExitOperation>) {
     use crate::failover::rollout::{Action, ActionKind};
     let mut cell = seated(record);
     let (number, target) = (record.shard.get(), record.standby.unwrap());
@@ -5440,8 +5474,18 @@ fn unreleased_behind(
             // `Gate::abandoned` skips a spent row, and a transfer abandoned behind its record's move reads spent.
             let handed = cell.zone.handover().unwrap();
             assert_eq!(handed.abandoned(), [], "the gate abandoned the transfer");
+            assert_eq!(handed.replaced(), [], "a retry replaced the transfer");
+            let gate = cell.zone.gate().unwrap();
+            let unreleased: Vec<_> = gate.unreleased().map(|action| action.id).collect();
+            let copy = Command::Handoff {
+                id,
+                shard: record.shard,
+                generation: record.generation,
+                attempts: record.attempts,
+            };
+            assert_eq!(answered_from_receipt(&mut cell, copy, moved), id);
             cell.clean();
-            return (round, unreleased_of(&cell));
+            return (round, unreleased);
         }
         assert_eq!(unreleased_of(&cell), 1, "round {round}: no standby named");
     }
@@ -5452,11 +5496,16 @@ fn unreleased_behind(
 /// withdraw a tenure for the plan and publish its exit, the agent seals that status and the production reader
 /// decodes it, so the case sets neither the entry's cause nor its exit. The gate reads the report in the owner's
 /// place, over the record the request was sealed for. The slot ends on the first round that reads a standby named
-/// behind the target's restart.
+/// behind the target's restart, and the released transfer stays the gate's verified receipt. A transfer's row
+/// reads unverified, verified, abandoned or replaced: at that round no action stands unreleased and no row reads
+/// abandoned or replaced, and on the next tick the gate answers a copy of the handoff from the row it holds under
+/// the operation. A gate that grades the transfer abandoned and spent there sheds its row on the same tick, and
+/// refuses the copy for a tenure the record has left.
 ///
 /// The control is the report of a tenure that took the same request and withdrew for a hold with no holder. Its
-/// entry reads the same operation `waiting` beside the cause `unheld`, and behind the same steps the slot stands at
-/// that round. A gate that takes `waiting` as handled and leaves out the cause releases it there.
+/// entry reads the same operation `waiting` beside the cause `unheld`, and behind the same steps the transfer of
+/// that operation stands unreleased at that round. A gate that takes `waiting` as handled and leaves out the cause
+/// releases it there.
 #[test]
 fn the_loop_s_gate_releases_a_transfer_on_the_owner_s_planned_exit_and_keeps_it_on_a_hold_s_exit() {
     use crate::host::duties::transfer_tests as duties;
@@ -5479,10 +5528,10 @@ fn the_loop_s_gate_releases_a_transfer_on_the_owner_s_planned_exit_and_keeps_it_
     assert_eq!(shown(&planned), Some((tenure, withdrawn, plan)));
     assert_eq!(shown(&held), Some((tenure, waiting, hold)));
     let (round, unreleased) = unreleased_behind(&record, id, &planned);
-    assert_eq!(unreleased, 0, "the planned exit ends the slot");
+    assert_eq!(unreleased, [], "the planned exit ends the slot");
     assert_eq!(
         unreleased_behind(&record, id, &held),
-        (round, 1),
+        (round, vec![id]),
         "the hold's exit keeps the slot at the round where the planned one ends it"
     );
 }
@@ -7711,11 +7760,26 @@ fn a_device_hold_of_a_restart_s_owner_short_of_full_evidence_halts_the_gate_unde
 fn a_remembered_first_format_hold_of_a_watched_restart_s_owner_halts_the_gate_under_a_census_full_row()
  {
     use crate::failover::records::EventKind;
+    use crate::failover::report::{Ended, Metadata};
     let row = (ShardState::NoCandidate, Some(Blocker::CensusFull));
     let tick = |remembered: bool| {
         let (mut cell, _) = restart_under(UNPLACED);
         let owner = cell.shard(1).owner;
         cell.fixture.owners_serve = false;
+        if remembered {
+            surveyed_keeping(&mut cell, |owned| {
+                if owned.shard.get() == 1 {
+                    owned.metadata = Some(Metadata::Unformatted);
+                    owned.ended = Some(Ended::Held);
+                }
+                true
+            });
+        }
+        super::actuate::plant_volume(&cell, 1, |volume| {
+            let seq = volume.live(owner).expect("the owner's live attach");
+            let ended = volume.events.iter_mut().find(|e| e.seq == seq);
+            ended.expect("the owner's entry").kind = EventKind::Ended;
+        });
         let mut survey = surveyed_keeping(&mut cell, |owned| owned.shard.get() != 1);
         let edit = survey.edit();
         let view = edit.observation.zone.as_mut().unwrap();
@@ -7729,11 +7793,9 @@ fn a_remembered_first_format_hold_of_a_watched_restart_s_owner_halts_the_gate_un
         let records = view.shards[0].records.as_mut().unwrap().as_mut().unwrap();
         assert_eq!(records.record.shard.get(), 1);
         assert!(records.entries.is_empty(), "{:?}", records.entries);
-        assert!(!records.unformatted && !records.held && !records.unsent);
-        let seq = records.active.live(owner).expect("the owner's live attach");
-        let ended = records.active.events.iter_mut().find(|e| e.seq == seq);
-        ended.expect("the owner's entry").kind = EventKind::Ended;
-        records.unformatted = remembered;
+        assert!(!records.held && !records.unsent);
+        assert_eq!(records.active.live(owner), None);
+        assert_eq!(records.unformatted, remembered);
         let status = &mut edit.status.shards[0];
         (status.state, status.blocker) = row;
         (owner_acted(&mut cell, &survey), unreleased_of(&cell))
@@ -10277,3 +10339,6 @@ fn a_first_rebuild_that_takes_no_record_holds_the_number_of_the_loop_s_first_ope
     assert_eq!(resume_decided(&mut cell, 199, u32::MAX), overtaken);
     assert_eq!(resume_decided(&mut cell, 300, 1), accepted);
 }
+
+#[path = "deploy_pair.rs"]
+mod pair;

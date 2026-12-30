@@ -56,6 +56,7 @@ fn object(n: u64, version: u64) -> Vec<u8> {
 enum Cut {
     Never,
     BehindTheResumedPass,
+    WhileABlockIsSealedAtTheRoll,
     Published(usize),
     At(u64),
 }
@@ -71,8 +72,11 @@ struct Left {
     refused: u32,
     sent: u64,
     cut: Option<Volume>,
+    durable_at_the_cut: u64,
+    block_of: BTreeMap<u64, u64>,
     under_the_bound_at_the_open: Option<u64>,
     above_the_cut_at_each_start: Vec<u64>,
+    members: u64,
 }
 
 fn stream(
@@ -95,6 +99,10 @@ struct Offer {
     put_us: u64,
     fast_from: u64,
     rest_us: u64,
+    /// After the one-time `rest_us` wait, consecutive PUTs start at least `fast_us` microseconds apart.
+    fast_us: u64,
+    reads: bool,
+    keys: u64,
 }
 
 const OFFER: Offer = Offer {
@@ -103,6 +111,9 @@ const OFFER: Offer = Offer {
     put_us: 0,
     fast_from: 0,
     rest_us: 0,
+    fast_us: 0,
+    reads: false,
+    keys: KEYS,
 };
 
 fn stream_over(
@@ -129,7 +140,7 @@ fn stream_over(
         tenure_under(plan, bytes, at, (1, Some(stepping)), once).0
     };
     let held = (cut, device_rounds_to_first_publication);
-    stream_of(KEYS, at.1, paced, held, offer, run)
+    stream_of(offer.keys, at.1, paced, held, offer, run)
 }
 
 fn stream_of(
@@ -143,8 +154,10 @@ fn stream_of(
     roll_tests::reset();
     let mut named = volume.shard().checkpoint;
     let (mut upload, mut sent, mut published) = (None, 0_u64, BTreeMap::new());
+    let mut members = 0_u64;
     let (mut changes, mut started, mut cut_volume) = (0_u32, Vec::new(), None::<Volume>);
     let mut published_behind_resume = 0_u32;
+    let (mut durable_at_the_cut, mut block_of) = (0_u64, BTreeMap::new());
     let mut first_start_us = None::<u64>;
     let (mut refused, mut ahead) = (0_u32, 0_u32);
     let (mut under, mut above) = (None, Vec::new());
@@ -152,6 +165,11 @@ fn stream_of(
     let script = &mut |round: &mut Round<'_, '_>| {
         if cut_volume.is_some() {
             return;
+        }
+        if offer.reads
+            && let Some(domain) = round.storage.domain_report()
+        {
+            members = domain.members as u64;
         }
         let now = volume.shard().checkpoint;
         if now != named {
@@ -175,9 +193,17 @@ fn stream_of(
         let ended = match cut {
             Cut::Published(count) => published.len() >= count,
             Cut::At(us) => round.now >= us,
-            Cut::Never | Cut::BehindTheResumedPass => false,
+            Cut::Never | Cut::BehindTheResumedPass | Cut::WhileABlockIsSealedAtTheRoll => false,
         };
         if ended {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let ends = round.storage.with_suffix(|log| (log.head(), log.durable()));
+        let (head, durable) = ends.unwrap_or((0, 0));
+        if cut == Cut::WhileABlockIsSealedAtTheRoll && !started.is_empty() && head > durable {
+            round.control.cut(7);
+            (cut_volume, durable_at_the_cut) = (Some(volume.copied()), durable);
             round.stop.store(true, Ordering::Relaxed);
             return;
         }
@@ -211,14 +237,16 @@ fn stream_of(
             next_put_us = round.now + offer.put_us;
         } else if upload.is_none() {
             let rested_at_us = *rested_at_us.get_or_insert(round.now + offer.rest_us);
-            if round.now < rested_at_us {
+            if round.now < rested_at_us.max(next_put_us) {
                 return;
             }
+            next_put_us = round.now + offer.fast_us;
         }
         if let Some(outcome) = put(client, &mut upload, named, &object(n, version), round.now).0 {
             sent += 1;
             if outcome == UploadOutcome::Published {
                 published.insert(n, version);
+                block_of.insert(n, head);
                 published_behind_resume += u32::from(resumed);
             } else {
                 refused += 1;
@@ -238,8 +266,11 @@ fn stream_of(
         refused,
         sent,
         cut: cut_volume,
+        durable_at_the_cut,
+        block_of,
         under_the_bound_at_the_open: under,
         above_the_cut_at_each_start: above,
+        members,
     }
 }
 
@@ -269,10 +300,23 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
     ] {
         let (plan, bytes, volume) = standby_named();
         let cut = (Cut::Never, by_margin.0);
-        let first = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), cut);
+        let offer = Offer {
+            keys: 1_040,
+            put_us: 1_000,
+            ..OFFER
+        };
+        let first = stream_over(&plan, bytes, (Role::Fresh, &volume), (0, 1), cut, 1, offer);
         assert_eq!(first.exit, Exit::Rerun(Rerun::Planned), "{by_margin:?}");
         let cut = (Cut::Never, by_margin.1);
-        let second = stream(&plan, bytes, (Role::Restart, &volume), (1_000, 1), cut);
+        let second = stream_over(
+            &plan,
+            bytes,
+            (Role::Restart, &volume),
+            (1_000, 1),
+            cut,
+            1,
+            offer,
+        );
         assert_eq!(second.exit, Exit::Rerun(Rerun::Planned), "{by_margin:?}");
         let started = [first.started.as_slice(), second.started.as_slice()];
         assert_eq!(started, [&kinds[..1], &kinds[1..]], "{by_margin:?}");
@@ -288,9 +332,12 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
         if by_margin == (false, false) {
             assert_eq!(
                 second.under_the_bound_at_the_open,
-                Some(MARGIN + 2 * 5),
-                "the blocks the first tenure's cut lies under its bound: the margin, and twice the 5 that a \
-                 pass of the lab's pool lets in, 39 rounds at a block each 8 to 9 rounds; the second tenure \
+                Some(MARGIN + 2 * 12),
+                "the blocks the first tenure's cut lies under its bound: the margin, and twice the 12 that a \
+                 pass of the lab's pool lets in once the table holds more than twice the one unit of the \
+                 open's pass and the pool has evicted behind that pass, as it does from the 1,025th of the \
+                 1,040 keys on, 16 more than the lab's table rests: one and a half times twice that \
+                 pass's 39 rounds, 117 rounds at a block each 10 rounds; the second tenure \
                  opens more than the margin under its bound, so it publishes at its \
                  open and once more ahead of its bound"
             );
@@ -359,6 +406,51 @@ fn a_power_cut_behind_the_resumed_roll_s_publication_restarts_warm_on_every_publ
 
 const LEAST_US: u64 = 50_000_000;
 
+#[test]
+fn a_power_cut_at_a_roll_while_a_block_is_sealed_keeps_every_put_of_a_durable_block_and_answers_the_rest_by_an_older_version()
+ {
+    let (plan, bytes, volume) = standby_named();
+    let fresh = (Role::Fresh, &volume);
+    let cut_at = (Cut::WhileABlockIsSealedAtTheRoll, true);
+    let left = stream(&plan, bytes, fresh, (0, SLOW_DEVICE_ROUNDS), cut_at);
+    let cut = left.cut.expect("the power was cut behind the roll's start");
+    let wanted: Vec<(u64, u64)> = left.last_published_version.into_iter().collect();
+    let (mut fetch, mut served) = (None, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let Some(&(n, _)) = wanted.get(served.len()) else {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        };
+        served.extend(get(&mut round.clients[0], &mut fetch, key(n), round.now));
+    };
+    let restart = (Role::Restart, &cut);
+    let (exit, warm) = tenure_by_margin(&plan, bytes, restart, 1, script);
+    assert_eq!((exit, warm), (Exit::Stopped, true));
+    let durable = |n: &u64| left.block_of[n] < left.durable_at_the_cut;
+    let (kept, young): (Vec<_>, Vec<_>) =
+        (wanted.iter().zip(&served)).partition(|((n, _), _)| durable(n));
+    assert!(
+        kept.len() > 900 && !young.is_empty(),
+        "premise: the cut finds PUTs of durable blocks and PUTs of the blocks behind them: {} and {}",
+        kept.len(),
+        young.len()
+    );
+    for ((n, version), read) in kept {
+        let last = (Fetched::Complete, object(*n, *version));
+        assert!(
+            *read == last,
+            "key {n}: the PUT of a durable block is not served"
+        );
+    }
+    for ((n, version), read) in young {
+        let older = (0..=*version).any(|at| *read == (Fetched::Complete, object(*n, at)));
+        assert!(
+            older || read.0 == Fetched::Missing,
+            "key {n}: a PUT behind the durable blocks answers by none of its versions"
+        );
+    }
+}
+
 fn no_standby_named() -> (Plan, u64, Volume) {
     let config = Config {
         endpoint: OWNER.endpoint,
@@ -401,7 +493,7 @@ fn the_plan_s_owner_rolls_at_its_journals_end_with_no_standby_named_and_takes_ch
 
 #[test]
 fn the_plan_s_owner_on_a_driver_that_keeps_48_of_192_commands_rolls_and_restarts_on_48() {
-    use super::QUEUE;
+    use super::{LIMITS, QUEUE};
     let config = Config {
         endpoint: OWNER.endpoint,
         volume_iops: Some(4_000_000),
@@ -426,10 +518,12 @@ fn the_plan_s_owner_on_a_driver_that_keeps_48_of_192_commands_rolls_and_restarts
         let left = stream_of(KEYS, &volume, paced, (cut, 1), OFFER, run);
         (left, room.take(), REFUSED.get())
     };
+    LIMITS.set(Some(config.limits));
     QUEUE.set(Some(48));
     let (first, first_room, refused) = tenure(Role::Fresh, (0, 1), Cut::Never);
     let (second, second_room, _) = tenure(Role::Restart, (1_000, 1), Cut::Published(900));
     QUEUE.set(None);
+    LIMITS.set(None);
     assert_eq!(
         (first_room, second_room),
         (Some(11), Some(11)),
@@ -882,12 +976,16 @@ fn the_plan_s_owner_on_a_disk_of_one_host_goes_past_its_journals_end_with_no_rol
     };
     assert_eq!(served(Role::Restart, script), Exit::Stopped);
     assert_eq!(read.len(), wanted.len());
+    let last = wanted[next as usize].1;
+    let untold = read[next as usize] == (Fetched::Complete, object(next, last + 1));
+    let stands = (first.sent + u64::from(untold)) % config.keys_max;
     for (&(n, version), got) in wanted.iter().zip(&read) {
+        let version = version + u64::from(untold && n == next);
         let published = (Fetched::Complete, object(n, version));
-        let in_flight = n == next && got.0 == Fetched::Missing;
+        let makes_room = n == stands && got.0 == Fetched::Missing;
         assert!(
-            *got == published || in_flight,
-            "key {n} at version {version} is not served: the first tenure ends at a fixed time, where the stream's next PUT, of key {next}, can be in flight, and a stop late in that PUT leaves the key missing; the fresh open reads its delta region twice, so the stream stands one PUT earlier at the cut than it did"
+            *got == published || makes_room,
+            "key {n} at version {version} is not served: the first tenure ends at a fixed time, where the stream's PUT of key {next} can be in flight and can have published with its client untold ({untold}); the pool holds five of the six keys beside a PUT, so the key the stream stands at, {stands}, the oldest, can have made its room"
         );
     }
     let third = changed(Role::Restart, (1 << 32, 1), Cut::Published(6));
@@ -914,7 +1012,7 @@ fn a_seated_plan_s_next_start_places_its_storage_and_its_arena_on_the_seat_s_nod
         )
     };
     assert_eq!(placed(&plan), (vec![0], 0, vec![0], false));
-    let seated = plan.seated(recovery, Some(1)).expect("node 1");
+    let seated = plan.seated(recovery, (&[], None), Some(1)).expect("node 1");
     assert_eq!(placed(&seated), (vec![1], 1, vec![1], true));
 }
 
@@ -1104,6 +1202,7 @@ fn a_warm_tenure_whose_units_are_paced(unit_ms: u64, warm_tenures: u64) -> (Left
             1,
             Offer {
                 pass_run: Some(1),
+                put_us: 1_000,
                 ..OFFER
             },
         );
@@ -1130,6 +1229,7 @@ fn a_cold_tenure_whose_opening_pass_wrote_one_unit_leads_its_bound_by_its_units_
     let (fresh, held) = ((Role::Fresh, &volume), (Cut::Never, false));
     let paced = Offer {
         pass_run: Some(1),
+        put_us: 1_000,
         ..OFFER
     };
     let left = stream_over(&plan, bytes, fresh, (0, 1), held, 1, paced);
@@ -1430,6 +1530,9 @@ fn a_pace_that_returns_behind_a_rest_under_the_bound_is_read_in_a_quarter_view_p
             put_us: 10_000,
             fast_from: UNDER,
             rest_us: 3 * view_us,
+            fast_us: 1_000,
+            reads: false,
+            keys: KEYS,
         };
         let left = stream_over(&plan, bytes, fresh, (0, 1), held, 1, offer);
         assert_eq!(left.exit, Exit::Rerun(Rerun::Planned), "{view_us}");
@@ -1858,28 +1961,39 @@ fn a_planned_end_at_the_journal_s_bound_leaves_each_acknowledged_put_for_the_nex
         ("a standby named", standby_named()),
     ] {
         let held = (Cut::Never, false);
-        let first = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), held);
+        let offer = Offer {
+            reads: true,
+            ..OFFER
+        };
+        let at = (Role::Fresh, &volume);
+        let first = stream_over(&plan, bytes, at, (0, 1), held, 1, offer);
         assert_eq!(first.exit, Exit::Rerun(Rerun::Planned), "{name}");
-        let wanted = &first.last_published_version;
+        let published = &first.last_published_version;
         assert!(
-            wanted.len() > 100 && first.refused > 0,
+            published.len() > 100 && first.refused > 0,
             "premise: {name}: the stream offered PUTs until the exit refused one: {} keys, {} refused",
-            wanted.len(),
+            published.len(),
             first.refused
         );
-        let (exit, installed, read) = served_behind(&plan, bytes, &volume, wanted);
-        assert_eq!(exit, Exit::Stopped, "{name}");
-        assert_eq!(
-            installed,
-            wanted.len() as u64,
-            "{name}: the restart loads warm"
-        );
-        let expected: Vec<(Fetched, Vec<u8>)> = (wanted.iter())
-            .map(|(&n, &version)| (Fetched::Complete, object(n, version)))
-            .collect();
+        let members = first.members;
         assert!(
-            read == expected,
-            "{name}: a published version is not served"
+            members + 1 >= published.len() as u64 && members <= published.len() as u64,
+            "premise: {name}: at its last round the owner holds {members} objects of the {} keys published, \
+             one key at the most evicted ahead of its refused refill",
+            published.len()
+        );
+        let (exit, installed, read) = served_behind(&plan, bytes, &volume, published);
+        assert_eq!(exit, Exit::Stopped, "{name}");
+        assert_eq!(installed, members, "{name}: the restart loads warm");
+        let served = (published.iter().zip(&read))
+            .filter(|((n, version), got)| **got == (Fetched::Complete, object(**n, **version)))
+            .count();
+        let missing = read.iter().filter(|got| got.0 == Fetched::Missing).count();
+        assert_eq!(
+            (served as u64, served + missing),
+            (members, published.len()),
+            "{name}: the next start serves as many keys as the first owner held, each at its last published \
+             version, and answers every other key missing"
         );
     }
 }
@@ -1894,17 +2008,7 @@ struct Asked {
 
 fn a_restart_asked_under_a_stream(phase: u64) -> Asked {
     let (plan, bytes, volume) = standby_named();
-    let gathered = crate::storage::checkpoint::SuffixBounds {
-        limits: crate::storage::checkpoint::SuffixLimits {
-            flush_ns: 2_000_000,
-            ..plan.suffix.limits
-        },
-        ..plan.suffix
-    };
-    let stepping = Stepping {
-        bounds: Some(gathered),
-        ..LAB
-    };
+    assert_eq!(plan.suffix.limits.flush_ns, 2_000_000);
     REQUESTS.set(Some(Vec::new()));
     let (mut open_rounds, mut resting) = (0_u64, None::<bool>);
     let run = |script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
@@ -1929,7 +2033,7 @@ fn a_restart_asked_under_a_stream(phase: u64) -> Asked {
             &plan,
             bytes,
             (Role::Fresh, &volume),
-            (1, Some(stepping)),
+            (1, Some(LAB)),
             &mut asking,
         )
         .0
@@ -1946,8 +2050,7 @@ fn a_restart_asked_under_a_stream(phase: u64) -> Asked {
 }
 
 #[test]
-fn twelve_planned_restarts_under_a_stream_of_puts_at_a_flush_interval_of_two_milliseconds_leave_each_acknowledged_put_for_the_next_start()
- {
+fn twelve_planned_restarts_under_a_stream_of_puts_leave_each_acknowledged_put_for_the_next_start() {
     let mut resting = 0;
     for phase in (0..12).map(|n| 2 * n) {
         let asked = a_restart_asked_under_a_stream(phase);

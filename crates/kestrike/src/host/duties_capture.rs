@@ -1,7 +1,8 @@
 //! The capture pass of a serving tenure: one walk of the membership at a cut, the stage's slot reservation, the
 //! cut's whole encode on the recovery helpers, one checkpoint-unit command at a time to write and read back every
-//! unit, then the Publish on the store lane. A turn makes at most one transition of the pass and stages at most one
-//! unit command.
+//! unit, or two where the pass's policy pairs them ([`CapturePolicy::pairs`]), then the Publish on the store lane. A
+//! turn makes at most one transition of the pass beside the adoption of its write behind, and stages at most two unit
+//! commands.
 //!
 //! Invariants:
 //!
@@ -17,13 +18,16 @@
 //! - `ReservedBeforeWrite`, `VerifiedBeforePublish`: every unit write goes to the stage's reserved slot under the
 //!   pass's live counter, and the Publish is submitted once every unit read back equal, with the proof and the
 //!   capture epoch the owner thread read directly before the submit.
+//! - `OneReadBackOut`: a run's read-back waits for the result of the run's write and of the read-back ahead of it, and
+//!   the Publish for the last read-back, so a paired pass has out one read-back and the write of the run behind it.
 //! - `QuarantineUntilBarrier`: a pass that ends unpublished after a unit write abandons its stage, which quarantines
 //!   the slot; a Publish whose outcome is unknown leaves its slot possibly named until a later success settles it.
 //! - `CeilingNeedsChange`: a current checkpoint defers a start that the policy's triggers alone make due. The
 //!   checkpoint is current while the duties' read names a checkpoint of this tenure and the open suffix log holds
 //!   at most the policy's `defer_blocks` blocks from that read's cut ([`SuffixLog::blocks_from`]). The deferred
 //!   start restarts the policy's ceiling ([`CapturePolicy::unchanged`]) and the owner's age of that checkpoint
-//!   ([`Owner::checkpoint_current`]), and leaves the pass idle. So between deferrals the age a report carries counts
+//!   ([`Owner::checkpoint_current`]), both at the turn's sample (TURN-SAMPLE in `duties.rs`), and leaves the pass
+//!   idle. So between deferrals the age a report carries counts
 //!   up to one ceiling while the checkpoint remains current. The age keeps counting while the duty awaits a view
 //!   that reads the tenure's record, as in a store outage.
 //! - `StartBehindView`: while the set holds a free slot, a start that the policy's triggers alone make due over a
@@ -44,6 +48,9 @@
 //!   [`INVALIDATIONS`] residents a turn through its held INVALIDATE pairs and the walk visits the policy's
 //!   `walk_slots` a turn, [`UNIT_ENTRIES`] or [`WALK_SLOTS_MOST`], so removals ahead of the cursor can reach every member
 //!   of the snapshot.
+//! - `WalkShare`: a walk takes a batch of at most [`WALK_BATCH`] slots between two samples of the storage clock and
+//!   then rests 19 times the time between those samples. The 19:1 rest-to-work ratio targets 5% of the owner's
+//!   thread time. A rest lasts at most [`WALK_REST_MOST_US`] microseconds.
 //! - `StandingServesExit`: A transfer, a requested restart, or a roll that falls due during a pass can use the
 //!   standing checkpoint.
 //! - The epoch the owner thread reads before the submit is the one [`checkpoint::publish`] requires its caller to
@@ -76,6 +83,10 @@ use crate::storage::{
 /// the count when its first unit matches.
 const UNIT_RETRIES: u32 = 3;
 
+pub(super) const WALK_BATCH: usize = 64;
+pub(super) const WALK_SHARE: u64 = 20;
+pub(super) const WALK_REST_MOST_US: u64 = 1_000;
+
 /// An owner's held INVALIDATE pairs number at least the slots the walk visits in a turn, the order
 /// `SideListCoversSnapshot` rests on.
 const _: () = assert!(INVALIDATIONS >= WALK_SLOTS_MOST as usize);
@@ -106,12 +117,6 @@ pub(super) struct Capture {
     pub(super) refused: u64,
     pub(super) abandoned: u64,
     pub(super) side_list: bool,
-    /// The turns on which the journal cell refused a pass's unit command `Busy`, at its write or at its read-back,
-    /// over every pass of the tenure, from zero when the tenure's duties take their capture policy. At either site
-    /// the pass holds no command of its own in the cell, so the cell refuses it for the suffix: a block write staged
-    /// or outstanding, its result not yet taken, or a sealed block that waits. The count is of refused attempts and
-    /// measures no time: a turn that attempts no stage, because a suffix step holds the set, the policy paces the
-    /// write or the capture mutex is busy, counts none. [`Duties::captures`] does not report it.
     pub(super) busy: u64,
     #[cfg(test)]
     pub(super) published: u64,
@@ -148,8 +153,27 @@ pub(super) struct Capture {
     pub(super) dropped: bool,
     began: u64,
     units_from: Option<u64>,
-    proved: Option<(u64, u64)>,
+    proved: Option<(u64, u64, u64)>,
     pub(super) measured: Option<(u64, u64)>,
+    measured_units: u64,
+    /// The storage's eviction total at the running pass's start.
+    began_evicted: u64,
+    /// `calm` holds the storage's eviction total at the start of the last measured pass if the total stayed constant
+    /// throughout that pass, or if the preceding measured pass was calm and both passes began with the same eviction
+    /// total. A tenure's first measured pass is also calm if it began with an eviction total of zero.
+    calm: Option<u64>,
+    pub(super) share: WalkShare,
+    /// `walking_ns` accumulates the running walk's batch time in nanoseconds and becomes `None` at the first
+    /// unsampled turn.
+    walking_ns: Option<u64>,
+    walked_ns: u64,
+    /// The running pass started on a turn whose projection read the log's head as moving.
+    began_moving: bool,
+    /// `timed` stays true after the tenure measures its first pass that began with a moving head.
+    timed: bool,
+    /// `earlier` stores the two passes preceding `measured`, newest first, each with its `measured_units`.
+    /// Unfilled slots contain `(0, 0, 0)`.
+    pub(super) earlier: [(u64, u64, u64); 2],
     pub(super) pace: Pace,
     pub(super) lets: u64,
     /// `asked` records the inputs of the projection's last run. `due_ahead` records whether that run found a
@@ -167,11 +191,50 @@ pub(super) struct Capture {
     pub(super) encoded_on: Option<String>,
 }
 
+/// A checkpoint that a shard record names, with the checkpoint family version of its slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamedVersion {
+    pub named: NamedCheckpoint,
+    /// `None` where the version is unread.
+    pub version: Option<u32>,
+    /// Whether the running tenure published the checkpoint.
+    pub published: bool,
+}
+
+impl NamedVersion {
+    pub fn covers(&self, later: &Self) -> bool {
+        (self.named.session, self.version) == (later.named.session, later.version)
+    }
+}
+
+impl std::fmt::Display for NamedVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let NamedCheckpoint {
+            slot,
+            session,
+            capture,
+            units,
+        } = self.named;
+        write!(
+            f,
+            "checkpoint: slot {slot} session {session} capture {capture} units {units} version "
+        )?;
+        match self.version {
+            Some(version) => write!(f, "{version}")?,
+            None => f.write_str("unread")?,
+        }
+        f.write_str(match self.published {
+            true => " published",
+            false => " opened, none published yet",
+        })
+    }
+}
+
 /// One capture pass, from its start to the end [`finish_capture`](crate::storage::Storage::finish_capture) records.
 #[derive(Debug)]
 pub(super) enum Pass {
     Idle,
-    /// The walk visits the policy's `walk_slots` slots a turn into `cut`.
+    /// The policy's `walk_slots` caps the number of slots the walk visits per turn.
     Walking {
         counter: u32,
         cut: Cut,
@@ -192,6 +255,7 @@ pub(super) enum Pass {
         staged: StagedCheckpoint,
         unit: Unit,
         retries: u32,
+        behind: Behind,
     },
     /// Every unit read back equal; the proof and the Publish's submit wait for an idle lane, the set on the owner
     /// thread, and a last view that read this tenure's shard record.
@@ -221,6 +285,19 @@ pub(super) enum Unit {
     Rewritten(u32, u32),
     Read(u32, u32),
     Reading(u32, u32),
+    /// The pass has given up and waits for the result of its write behind.
+    Ended,
+}
+
+/// The write of the run behind [`Unit`]'s run, which a pass that pairs its commands stages while that run's
+/// read-back is out. `Written(at)` awaits the result of the write that starts at `at`, `Landed(at, end)` holds
+/// `at..end` for its read-back, and `Failed(at)` leaves the run's next write to the turn that reaches it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Behind {
+    None,
+    Written(u32),
+    Landed(u32, u32),
+    Failed(u32),
 }
 
 fn again(retries: &mut u32, retry: Unit) -> Option<Unit> {
@@ -246,6 +323,7 @@ thread_local! {
     pub(super) static AHEAD_TURNS: std::cell::Cell<(u64, u64, u64)> =
         const { std::cell::Cell::new((0, 0, 0)) };
     pub(crate) static KEYED_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static TELLS_THE_BUILD_S: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Why [`Duties::capturing`] refuses a capture policy.
@@ -324,7 +402,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ///
     /// The caller passes a policy from [`CapturePolicy::new`] with no pass started and no changed bytes fed, built
     /// at a turn time of the owner's turn clock: the duties give the policy each turn's `now`, in microseconds,
-    /// times 1,000. `budget` is the capture's own headroom, held apart from the policy's side-list charge, which
+    /// times 1,000. A pass's start, its pacing and its retry are each due on that sample, the reading of the turn's
+    /// start, and so can come one turn late (TURN-SAMPLE in `duties.rs`). The windows of the journal's block rate
+    /// and the times measured of a pass, on which a publication ahead and a pass's press are decided, each span
+    /// two such samples, and so does the flag `moving` of `Pace::sample`, whether the log's head rose within the
+    /// last view period, which with the blocks a pass lets in picks how many blocks ahead of a turning log's
+    /// capacity a pass starts: a pause in either turn moves an estimate by that pause and can keep the flag set
+    /// for a head that last rose up to that pause longer ago than the view period, and none of them judges a
+    /// lease, a deadline or a stamp.
+    /// `budget` is the capture's own headroom,
+    /// held apart from the policy's side-list charge, which
     /// [`CapturePolicy::new`] took from the engine budget; the checks charge copies of it, so each pass reuses it.
     /// The tenure keeps the chunks of its last walk's copy and the unit buffers of its last stage between passes,
     /// inside that headroom, so the next walk and the next encode write into memory they already hold.
@@ -423,6 +510,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             units_from: None,
             proved: None,
             measured: None,
+            measured_units: 0,
+            began_evicted: 0,
+            calm: None,
+            share: WalkShare::default(),
+            walking_ns: None,
+            walked_ns: 0,
+            began_moving: false,
+            timed: false,
+            earlier: [(0, 0, 0); 2],
             pace: Pace::default(),
             lets: 0,
             asked: None,
@@ -516,17 +612,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 counter,
                 staged,
                 unit: Unit::Write(_) | Unit::Rewrite(..) | Unit::Read(..),
+                behind,
                 ..
-            } if dropped && self.set_here() => {
-                owner.release_unit_turn();
-                self.end_stage(staged);
-                self.abandon(counter)
-            }
+            } if dropped && self.set_here() => self.give_up((counter, staged), behind),
             Pass::Proving { counter, staged } if dropped && !self.writing && self.set_here() => {
                 self.end_stage(staged);
                 self.abandon(counter)
             }
-            Pass::Walking { counter, cut } => self.walk(owner, counter, cut),
+            Pass::Walking { counter, cut } => self.walk(owner, (counter, cut), now),
             Pass::Walked {
                 counter,
                 cut,
@@ -548,7 +641,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 staged,
                 unit,
                 retries,
-            } => self.unit(owner, (counter, staged), (unit, retries), now),
+                behind,
+            } => self.unit(
+                owner,
+                (counter, staged),
+                (unit, retries, behind),
+                (now, dropped),
+            ),
             Pass::Proving { counter, staged } => self.prove(owner, counter, staged),
             Pass::Publishing { counter } => Pass::Publishing { counter },
             Pass::Finishing { counter } => self.finish(owner, counter, now),
@@ -686,6 +785,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.start_at = 0;
                 capture.looked = None;
                 (capture.began, capture.units_from, capture.proved) = (now, None, None);
+                capture.began_moving = capture.asked.is_some_and(|asked| asked.moving);
+                (capture.share, capture.walking_ns) = (WalkShare::at(now), Some(0));
+                capture.began_evicted = owner.storage().maintain_totals().evicted;
                 capture.pace.pass_starts();
                 capture.capacity_from = None;
                 capture.turns = 0;
@@ -789,17 +891,34 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             members: storage.members() as u64,
             run: u64::from(capture.policy.run_units().min(owner.pass_run()).max(1)),
             unit_ns: capture.policy.paced_unit_ns(),
+            graded: capture.policy.graded(),
+            stepped: capture.policy.stepped(),
+            timed: capture.timed && !capture.policy.presses_once(),
             pass: match capture.measured {
-                Some((run_us, beside_us)) => PassTime::Measured { run_us, beside_us },
+                Some((run_us, beside_us)) => PassTime::Measured {
+                    passes: [
+                        (run_us, beside_us, capture.measured_units),
+                        capture.earlier[0],
+                        capture.earlier[1],
+                    ],
+                    evicting: (capture.calm)
+                        .is_some_and(|calm| storage.maintain_totals().evicted > calm),
+                },
                 None => PassTime::Walked {
                     trips_us,
                     n_max: capture.policy.n_max() as u64,
                     walk_slots: u64::from(capture.policy.walk_slots()),
                     turn_us,
+                    walked_ns: capture.walked_ns,
                 },
             },
         };
         let share = |units, journal| owner.unit_share_span(units, journal);
+        #[cfg(test)]
+        let asked = Asked {
+            members: super::capture_tests::projected_members().unwrap_or(asked.members),
+            ..asked
+        };
         #[cfg(test)]
         let kept = capture.asked.is_some_and(|last| !asked.moved_from(&last));
         if capture.asked.is_none_or(|last| asked.moved_from(&last)) {
@@ -846,15 +965,60 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .map(|record| record.cut)
     }
 
-    fn journal_presses(&mut self, storage: &crate::storage::Storage<P>) -> bool {
+    /// The checkpoint that the duties' last read of the shard record names, with its slot's version.
+    pub fn named_version<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Option<NamedVersion> {
+        let named = self.read.as_ref()?.value().checkpoint?;
+        let published = named.session == owner.tenure().get();
+        let version = match published {
+            true => (self.wrote.iter())
+                .find(|(own, _)| *own == named)
+                .and_then(|(_, version)| *version),
+            false => owner.recovery_report().warm.slot_version,
+        };
+        #[cfg(test)]
+        let version = match TELLS_THE_BUILD_S.get() {
+            true => Some(crate::storage::CHECKPOINT_WRITTEN_VERSION),
+            false => version,
+        };
+        Some(NamedVersion {
+            named,
+            version,
+            published,
+        })
+    }
+
+    fn press_by_journal(&mut self, storage: &crate::storage::Storage<P>, now_ns: u64) {
         let margin = self.bounds.margin;
         let capture = self.counts();
-        if capture.policy.unit_price().is_some() {
-            return false;
+        if capture.policy.pressed() {
+            return;
         }
         let lets = capture.lets.max(margin);
+        let graded = capture.policy.graded();
+        let read = storage.with_suffix_counted(|log| (log.headroom(), log.exit_reach()));
+        let Ok((Some((left, _)), half)) = read else {
+            return;
+        };
+        let capture = self.counts();
+        if left <= lets || (graded && left < half / 2) {
+            capture.policy.press(now_ns);
+        } else if graded && left < half {
+            capture.policy.press_half(now_ns);
+        }
+    }
+
+    fn hurried(&mut self, storage: &crate::storage::Storage<P>) -> bool {
+        if self.exit_presses() {
+            return true;
+        }
+        let margin = self.bounds.margin;
+        let lets = self.counts().lets.saturating_sub(margin);
+        let near = margin.saturating_add(lets / 2);
         let left = storage.with_suffix_counted(|log| log.headroom());
-        matches!(left, Ok(Some((left, _))) if left <= lets)
+        matches!(left, Ok(Some((left, _))) if left <= near)
     }
 
     fn unreplaced<'a, D: Disk, T: Datagrams<'a>>(
@@ -949,10 +1113,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     fn walk<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
-        counter: u32,
-        cut: Cut,
+        (counter, cut): (u32, Cut),
+        now: u64,
     ) -> Pass {
         let capture = self.counts();
+        let Some(lent_ns) = capture.share.lent_ns(now) else {
+            return Pass::Walking { counter, cut };
+        };
         if capture.yielding {
             if !owner.discarded() {
                 return Pass::Walking { counter, cut };
@@ -971,13 +1138,24 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
         };
         let slots = self.counts().policy.walk_slots() as usize;
-        match walk_turn(owner.storage(), held, (counter, slots), cut) {
+        let storage = owner.storage();
+        let lent_ns = (!self.hurried(storage)).then_some(lent_ns);
+        let asked = (counter, slots, WALK_BATCH);
+        let (walked, own_ns) = walk_shared(storage, held, asked, cut, lent_ns);
+        let capture = self.counts();
+        let walking_ns = (capture.walking_ns.zip(own_ns)).map(|(sum, own)| sum.saturating_add(own));
+        capture.walking_ns = walking_ns;
+        capture.share = WalkShare::behind(now, own_ns.unwrap_or(0), lent_ns.unwrap_or(0));
+        match walked {
             Walked::More(cut) => Pass::Walking { counter, cut },
-            Walked::Done(cut, input) => Pass::Walked {
-                counter,
-                cut,
-                input,
-            },
+            Walked::Done(cut, input) => {
+                capture.walked_ns = walking_ns.unwrap_or(capture.walked_ns);
+                Pass::Walked {
+                    counter,
+                    cut,
+                    input,
+                }
+            }
             Walked::Abandoned { cut, side_list } => {
                 self.counts().side_list |= side_list;
                 self.release(owner);
@@ -1059,6 +1237,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 staged,
                 unit: Unit::Write(0),
                 retries: 0,
+                behind: Behind::None,
             },
             Err((refusal, reservation)) => {
                 self.here_mut().release(reservation);
@@ -1076,15 +1255,17 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         Pass::Finishing { counter }
     }
 
-    /// Stages or adopts one unit command: a write the policy paces, then its read-back. A busy journal cell, an
+    /// Stages or adopts the pass's unit commands: a write the policy paces, then its read-back. While the policy
+    /// pairs commands ([`CapturePolicy::pairs`]) and a run's read-back is out, the turn also stages the write of the
+    /// run behind it; that run's read-back waits for this one's. An
     /// unavailable buffer, a command the volume does not admit now and a busy capture mutex keep the command for a
     /// later turn, and a turn on which the cell refused it `Busy` counts in the tenure's `busy`.
     pub(super) fn unit<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         (counter, mut staged): (u32, StagedCheckpoint),
-        (unit, mut retries): (Unit, u32),
-        now: u64,
+        (unit, mut retries, mut behind): (Unit, u32, Behind),
+        (now, dropped): (u64, bool),
     ) -> Pass {
         if self.stepping {
             // A suffix step or a certify holds the set on the lane. Staging a unit command and ending the stage over
@@ -1094,83 +1275,60 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 staged,
                 unit,
                 retries,
+                behind,
             };
         }
-        let storage = owner.storage();
-        let mut busy = false;
-        let mut kept = |refused: UnitRefused| match refused {
-            UnitRefused::Busy => {
-                busy = true;
-                Some(unit)
-            }
-            UnitRefused::Buffer | UnitRefused::Unadmitted => Some(unit),
-            UnitRefused::Unreserved
-            | UnitRefused::Range
-            | UnitRefused::Encoding
-            | UnitRefused::Tenure
-            | UnitRefused::Layout => None,
-        };
+        if let Behind::Written(at) = behind {
+            behind = match owner.take_unit_at(&mut staged, at) {
+                None => behind,
+                Some(UnitDone::Written { count, .. }) => {
+                    Behind::Landed(at, at.saturating_add(count))
+                }
+                Some(UnitDone::Failed { .. }) => Behind::Failed(at),
+                Some(UnitDone::Read { .. }) => {
+                    unreachable!("a run's read-back waits for the result of its write")
+                }
+            };
+        }
         let units = staged.units().len() as u32;
         // A halted pass ends at a unit with no command outstanding, so the volume keeps the custody of one it issued.
-        let unstaged = matches!(unit, Unit::Write(_) | Unit::Rewrite(..) | Unit::Read(..));
+        let unstaged = !matches!(
+            unit,
+            Unit::Written(_) | Unit::Rewritten(..) | Unit::Reading(..)
+        );
         if unstaged && self.halted(owner) {
-            owner.release_unit_turn();
-            self.end_stage(staged);
+            let pass = self.give_up((counter, staged), behind);
             self.release(owner);
-            return self.abandon(counter);
+            return pass;
         }
+        let run = self.counts().policy.run_units().min(owner.pass_run());
         let next = match unit {
+            Unit::Ended => None,
             Unit::Write(at) | Unit::Rewrite(at, _) => {
                 let (count, written) = match unit {
                     Unit::Rewrite(_, end) => (1, Unit::Rewritten(at, end)),
-                    _ => {
-                        let run = self.counts().policy.run_units();
-                        let run = run.min(owner.pass_run());
-                        (run.min(units.saturating_sub(at)), Unit::Written(at))
-                    }
+                    _ => (run.min(units.saturating_sub(at)), Unit::Written(at)),
                 };
-                // The walk took the side list, and no removal saves into it after that.
-                let due = self.counts().policy.unit_due(nanos(now), 0);
-                if due && self.journal_presses(storage) {
-                    self.counts().policy.press(nanos(now));
-                }
-                owner.price_units(self.counts().policy.unit_price());
-                if due && owner.unit_share_holds(count) {
-                    let possible = self.here();
-                    let staging = storage.hold_capture(counter).and_then(|()| {
-                        storage.submit_capture_unit(counter, || {
-                            owner.stage_unit_run(possible, &mut staged, (at, count))
-                        })
-                    });
-                    match staging {
-                        Ok(Ok(())) => {
-                            let capture = self.counts();
-                            capture.spent = true;
-                            capture.units_from.get_or_insert(now);
-                            let _ = capture.policy.submitted_run(nanos(now), count);
-                            Some(written)
-                        }
-                        Ok(Err(refused)) => kept(refused),
-                        Err(CaptureError::Unavailable) => Some(unit),
-                        Err(_) => None,
-                    }
-                } else {
-                    Some(unit)
-                }
+                let write = (counter, &mut staged);
+                (self.stage_write(owner, write, (at, count), now)).map(|out| match out {
+                    true => written,
+                    false => unit,
+                })
             }
             Unit::Read(at, end) => {
                 let (run, count) = ((staged.slot(), at), end.saturating_sub(at));
-                owner.price_units(self.counts().policy.unit_price());
+                self.price_units(owner);
                 if owner.unit_share_holds(count) {
                     match owner.stage_unit_read_run(self.here(), run, count) {
                         Ok(()) => Some(Unit::Reading(at, end)),
-                        Err(refused) => kept(refused),
+                        Err(refused) => self.later(refused).then_some(unit),
                     }
                 } else {
                     Some(unit)
                 }
             }
-            Unit::Written(at) | Unit::Rewritten(at, _) => match owner.take_unit_for(&mut staged) {
+            Unit::Written(at) | Unit::Rewritten(at, _) => match owner.take_unit_at(&mut staged, at)
+            {
                 None => Some(unit),
                 Some(UnitDone::Failed { .. }) => again(
                     &mut retries,
@@ -1184,14 +1342,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     _ => Unit::Read(at, at.saturating_add(count)),
                 }),
                 Some(UnitDone::Read { .. }) => {
-                    unreachable!("the journal cell holds one unit command: the staged write")
+                    unreachable!("a run's read-back waits for the result of its write")
                 }
             },
-            Unit::Reading(at, end) => match owner.take_unit_for(&mut staged) {
+            Unit::Reading(at, end) => match owner.take_unit_at(&mut staged, at) {
                 None => Some(unit),
                 Some(UnitDone::Failed { .. }) => again(&mut retries, Unit::Read(at, end)),
                 Some(UnitDone::Written { .. }) => {
-                    unreachable!("the journal cell holds one unit command: the staged read-back")
+                    unreachable!("a run is written again behind the result of its read-back")
                 }
                 Some(UnitDone::Read { .. }) => {
                     let unequal = (at..end).find(|&unit| !staged.unit_verified(unit));
@@ -1201,32 +1359,121 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     match unequal {
                         Some(unit) => again(&mut retries, Unit::Rewrite(unit, end)),
                         None if end >= units => {
-                            let run = self.counts().policy.run_units().min(owner.pass_run());
                             let runs = u64::from(units.div_ceil(run.max(1)));
-                            self.counts().proved = Some((now, runs));
+                            self.counts().proved = Some((now, runs, u64::from(units)));
                             return Pass::Proving { counter, staged };
                         }
-                        None => Some(Unit::Write(end)),
+                        None => match std::mem::replace(&mut behind, Behind::None) {
+                            Behind::None => Some(Unit::Write(end)),
+                            Behind::Written(at) => Some(Unit::Written(at)),
+                            Behind::Landed(at, end) => Some(Unit::Read(at, end)),
+                            Behind::Failed(at) => again(&mut retries, Unit::Write(at)),
+                        },
                     }
                 }
             },
         };
-        if busy {
-            self.counts().busy += 1;
+        let Some(unit) = next else {
+            return self.give_up((counter, staged), behind);
+        };
+        if let (Unit::Reading(_, end), Behind::None) = (unit, behind)
+            && end < units
+            && !dropped
+            && self.counts().policy.pairs()
+        {
+            let write = (counter, &mut staged);
+            behind = match self.stage_write(owner, write, (end, run.min(units - end)), now) {
+                Some(true) => Behind::Written(end),
+                Some(false) => Behind::None,
+                None => Behind::Failed(end),
+            };
         }
-        match next {
-            Some(unit) => Pass::Writing {
+        Pass::Writing {
+            counter,
+            staged,
+            unit,
+            retries,
+            behind,
+        }
+    }
+
+    /// Stages the write of `count` units from unit `at` where the policy's pace and the recovery I/O share admit it
+    /// now, and returns whether it staged it. `None` is a refusal that a later turn meets again.
+    fn stage_write<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+        (counter, staged): (u32, &mut StagedCheckpoint),
+        (at, count): (u32, u32),
+        now: u64,
+    ) -> Option<bool> {
+        let storage = owner.storage();
+        // The walk took the side list, and no removal saves into it after that.
+        let due = self.counts().policy.unit_due(nanos(now), 0);
+        if due {
+            self.press_by_journal(storage, nanos(now));
+        }
+        self.price_units(owner);
+        if !due || !owner.unit_share_holds(count) {
+            return Some(false);
+        }
+        let possible = self.here();
+        let staging = storage.hold_capture(counter).and_then(|()| {
+            storage.submit_capture_unit(counter, || {
+                owner.stage_unit_run(possible, staged, (at, count))
+            })
+        });
+        match staging {
+            Ok(Ok(())) => {
+                let capture = self.counts();
+                capture.spent = true;
+                capture.units_from.get_or_insert(now);
+                let _ = capture.policy.submitted_run(nanos(now), count);
+                Some(true)
+            }
+            Ok(Err(refused)) => self.later(refused).then_some(false),
+            Err(CaptureError::Unavailable) => Some(false),
+            Err(_) => None,
+        }
+    }
+
+    fn price_units<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    ) {
+        let policy = &self.counts().policy;
+        owner.price_units(policy.unit_price(), policy.pairs());
+    }
+
+    /// Whether a later turn can stage the unit command that `refused` names. A `Busy` refusal counts in `busy`.
+    fn later(&mut self, refused: UnitRefused) -> bool {
+        match refused {
+            UnitRefused::Busy => {
+                self.counts().busy += 1;
+                true
+            }
+            UnitRefused::Buffer | UnitRefused::Unadmitted => true,
+            UnitRefused::Unreserved
+            | UnitRefused::Range
+            | UnitRefused::Encoding
+            | UnitRefused::Tenure
+            | UnitRefused::Layout => false,
+        }
+    }
+
+    /// Ends the pass abandoned once no write behind is out, and holds it at [`Unit::Ended`] until then, so a stage ends
+    /// with no command of its own on the device.
+    fn give_up(&mut self, (counter, staged): (u32, StagedCheckpoint), behind: Behind) -> Pass {
+        if let Behind::Written(_) = behind {
+            return Pass::Writing {
                 counter,
                 staged,
-                unit,
-                retries,
-            },
-            None => {
-                owner.release_unit_turn();
-                self.end_stage(staged);
-                self.abandon(counter)
-            }
+                unit: Unit::Ended,
+                retries: 0,
+                behind,
+            };
         }
+        self.end_stage(staged);
+        self.abandon(counter)
     }
 
     /// Mints the pass's proof, reads the capture epoch after it, and submits the Publish over the duties' read. A
@@ -1277,6 +1524,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             cut,
             epoch,
             staged,
+            holds: super::again_holds(self.periods.view_us),
             loss: owner.loss_word(),
         };
         match self.lane.submit(Job::Publish(Box::new(publish))) {
@@ -1312,7 +1560,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         published: Result<Read<ShardRecord>, WriteRefused>,
     ) {
         self.writing = false;
-        let submitted = staged.named();
+        let (submitted, version) = (staged.named(), staged.version());
         let slot = staged.slot();
         staged.abandon(&mut possible);
         self.returned(possible);
@@ -1342,7 +1590,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.step_behind_publish();
                 self.read = Some(read);
                 self.unsettled = None;
-                self.wrote = vec![submitted];
+                self.wrote = vec![(submitted, version)];
                 if first || open_again {
                     self.reopen(Open::Opening);
                 }
@@ -1353,7 +1601,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     self.read = None;
                     // The record may name this checkpoint only where the request may have committed.
                     if error.may_commit() {
-                        self.wrote.push(submitted);
+                        self.wrote.push((submitted, version));
                     }
                     if let Some(prior) = prior {
                         let unsettled = self.unsettled.get_or_insert(Unsettled {
@@ -1412,10 +1660,21 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Err(_) => capture.policy.finished(),
         }
         let spent = std::mem::take(&mut capture.spent);
-        if let (Some(from), Some((proved, runs))) = (capture.units_from, capture.proved.take()) {
+        if let (Some(from), Some((proved, runs, units))) =
+            (capture.units_from, capture.proved.take())
+        {
             let written = proved.saturating_sub(from);
             let beside = now.saturating_sub(capture.began).saturating_sub(written);
+            if let Some(last) = capture.measured {
+                capture.earlier = [(last.0, last.1, capture.measured_units), capture.earlier[0]];
+            }
             capture.measured = Some((written.div_ceil(runs.max(1)), beside));
+            capture.measured_units = units;
+            let evicted = owner.storage().maintain_totals().evicted;
+            let began_calm = capture.began_evicted == capture.calm.unwrap_or(0);
+            capture.calm =
+                (began_calm || evicted == capture.began_evicted).then_some(capture.began_evicted);
+            capture.timed |= capture.began_moving;
             capture.ended = now;
         }
         if std::mem::take(&mut capture.serving_due) && capture.publish_due {
@@ -1574,6 +1833,62 @@ pub(super) fn walk_turn<P: Platform>(
     }
 }
 
+/// Runs [`walk_turn`] in batches of at most [`WALK_BATCH`] slots until the batches' time reaches `lent_ns` or the
+/// turn has asked for `slots` slots. Returns the last batch's outcome and the batches' time in nanoseconds.
+/// If `lent_ns` is `None` or the first sample fails, `walk_shared` runs one [`walk_turn`] for `slots` slots and
+/// returns its outcome without a timing measurement.
+pub(super) fn walk_shared<P: Platform>(
+    storage: &crate::storage::Storage<P>,
+    budget: EngineBudget,
+    (counter, slots, most): (u32, usize, usize),
+    mut cut: Cut,
+    lent_ns: Option<u64>,
+) -> (Walked, Option<u64>) {
+    let from = lent_ns.and_then(|_| storage.clock_ticks());
+    let (Some(lent_ns), Some(from)) = (lent_ns, from) else {
+        return (walk_turn(storage, budget, (counter, slots), cut), None);
+    };
+    let mut left = slots;
+    loop {
+        let batch = left.min(most);
+        left -= batch;
+        let walked = walk_turn(storage, budget, (counter, batch), cut);
+        let own_ns = (storage.clock_ticks()).map(|at| at.saturating_sub(from));
+        match walked {
+            Walked::More(more) if left > 0 && own_ns.is_some_and(|own| own < lent_ns) => cut = more,
+            walked => return (walked, own_ns),
+        }
+    }
+}
+
+/// The turn time in microseconds at which a walk's rest ends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct WalkShare {
+    rests_us: u64,
+}
+
+impl WalkShare {
+    pub(crate) fn at(now: u64) -> Self {
+        Self { rests_us: now }
+    }
+
+    /// If `now` precedes the rest's end, `lent_ns` returns `None`. Otherwise it grants 1 ns of walking per 19 ns of
+    /// elapsed turn time.
+    pub(crate) fn lent_ns(&self, now: u64) -> Option<u64> {
+        let over_us = now.checked_sub(self.rests_us)?;
+        Some(over_us.saturating_mul(1_000) / (WALK_SHARE - 1))
+    }
+
+    /// The rest starts at `now` and lasts `own_ns` plus 19 times
+    /// the part of `own_ns` above `lent_ns`, rounded up to a microsecond and capped at [`WALK_REST_MOST_US`].
+    pub(crate) fn behind(now: u64, own_ns: u64, lent_ns: u64) -> Self {
+        let owed_ns = own_ns.saturating_sub(lent_ns);
+        let rest_ns = (owed_ns.saturating_mul(WALK_SHARE - 1)).saturating_add(own_ns);
+        let rest_us = rest_ns.div_ceil(1_000).min(WALK_REST_MOST_US);
+        Self::at(now.saturating_add(rest_us))
+    }
+}
+
 /// The capture policy's nanoseconds for the duties' turn time `now` in microseconds.
 pub(super) fn nanos(now: u64) -> u64 {
     now.saturating_mul(1_000)
@@ -1673,15 +1988,19 @@ impl Pace {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PassTime {
+    /// `passes` stores the tenure's last three measured passes, newest first. Each entry holds the microseconds
+    /// of one run of units, the microseconds beside the units and the units the pass was timed at; unfilled
+    /// entries contain `(0, 0, 0)`. The projection takes the maximum of the three projected durations.
     Measured {
-        run_us: u64,
-        beside_us: u64,
+        passes: [(u64, u64, u64); 3],
+        evicting: bool,
     },
     Walked {
         trips_us: u64,
         n_max: u64,
         walk_slots: u64,
         turn_us: u64,
+        walked_ns: u64,
     },
 }
 
@@ -1695,7 +2014,11 @@ struct Asked {
     members: u64,
     run: u64,
     unit_ns: u64,
+    graded: bool,
+    /// The fast unit interval in nanoseconds and the journal blocks a second that the volume's stated rates carry.
+    stepped: Option<(u64, u64)>,
     pass: PassTime,
+    timed: bool,
 }
 
 impl Asked {
@@ -1716,7 +2039,10 @@ impl Asked {
             members,
             run,
             unit_ns,
+            graded,
+            stepped,
             pass,
+            timed,
         } = *self;
         let Ahead {
             head,
@@ -1764,7 +2090,16 @@ impl Asked {
             last.unit_ns = unit_ns;
         }
         if named() {
+            last.graded = graded;
+        }
+        if named() {
             last.pass = pass;
+        }
+        if named() {
+            last.timed = timed;
+        }
+        if named() {
+            last.stepped = stepped;
         }
         last
     }
@@ -1778,29 +2113,57 @@ impl Asked {
             if faster { *window } else { fastest }
         });
         let unit_us = self.unit_ns.div_ceil(1_000);
-        let paced_us = (runs - 1).saturating_mul(self.run).saturating_mul(unit_us);
+        let written = (runs - 1).saturating_mul(self.run);
+        let paced_us = written.saturating_mul(unit_us);
         let shared_us = share(units.saturating_mul(2), fastest);
         let asked_us = u128::from(paced_us.max(shared_us));
-        let pass_us = match self.pass {
-            PassTime::Measured { run_us, beside_us } => {
-                let measured_us = u128::from(runs).saturating_mul(u128::from(run_us));
-                u128::from(beside_us).saturating_add(measured_us.max(asked_us))
+        let (pass_us, aside_us, outgrown) = match self.pass {
+            PassTime::Measured { passes, evicting } => {
+                let taken = |(run_us, beside_us, timed): (u64, u64, u64)| {
+                    let measured_us = u128::from(runs).saturating_mul(u128::from(run_us));
+                    let (beside_us, outgrown) = beside_over(beside_us, units, timed);
+                    let (measured_us, beside_us) = match evicting {
+                        true => (evicted_over(measured_us), evicted_over(beside_us)),
+                        false => (measured_us, beside_us),
+                    };
+                    let pass_us = beside_us.saturating_add(measured_us.max(asked_us));
+                    (pass_us, beside_us, outgrown)
+                };
+                let [newest, earlier, earliest] = passes.map(taken);
+                let longest = |of: fn(&(u128, u128, bool)) -> u128| {
+                    of(&newest).max(of(&earlier)).max(of(&earliest))
+                };
+                (longest(|pass| pass.0), longest(|pass| pass.1), newest.2)
             }
             PassTime::Walked {
                 trips_us,
                 n_max,
                 walk_slots,
                 turn_us,
+                walked_ns,
             } => {
-                let walked_us = n_max.div_ceil(walk_slots).saturating_mul(turn_us);
-                u128::from(trips_us)
-                    .saturating_add(u128::from(walked_us))
-                    .saturating_add(asked_us)
+                let walked_us = walked_over(n_max.div_ceil(walk_slots), turn_us, walked_ns);
+                let aside_us = u128::from(trips_us).saturating_add(u128::from(walked_us));
+                (aside_us.saturating_add(asked_us), aside_us, false)
             }
         };
-        let lets = blocks_let_in(pass_us, self.seen).saturating_add(self.margin);
         let (seen, moving) = (self.seen, self.moving);
-        let due = publish_ahead_due(&self.log, self.record, self.margin, pass_us, seen, moving);
+        let blocks_in = blocks_let_in(pass_us, seen);
+        let lets = blocks_in.saturating_add(self.margin);
+        let half = moving && (!self.timed || outgrown);
+        let stepped = self.stepped.map_or(0, |(fast_ns, blocks)| {
+            let fast_us = written.saturating_mul(fast_ns.div_ceil(1_000));
+            let pressed_us = aside_us.saturating_add(u128::from(fast_us));
+            blocks_let_in(pressed_us, [(blocks, 1_000_000); 3]).saturating_add(self.margin)
+        });
+        let due = publish_ahead_due(
+            &self.log,
+            self.record,
+            self.margin,
+            pass_us,
+            seen,
+            (moving, half, self.graded.then_some(stepped)),
+        );
         let pass_ns = u64::try_from(pass_us.saturating_mul(1_000)).unwrap_or(u64::MAX);
         (lets, due, pass_ns)
     }
@@ -1814,17 +2177,43 @@ fn blocks_let_in(pass_us: u128, seen: [(u64, u64); 3]) -> u64 {
     seen.map(let_in).into_iter().max().unwrap_or(0)
 }
 
+pub(crate) fn beside_over(beside_us: u64, units: u64, timed: u64) -> (u128, bool) {
+    if timed == 0 {
+        return (u128::from(beside_us), false);
+    }
+    let twice = timed.saturating_mul(2);
+    let counted = u128::from(units.clamp(timed, twice));
+    let grown = (u128::from(beside_us) * counted).div_ceil(u128::from(timed));
+    (grown, units > twice)
+}
+
+/// Returns one and a half times `calm_us`, rounded up.
+pub(crate) fn evicted_over(calm_us: u128) -> u128 {
+    calm_us.saturating_add(calm_us.div_ceil(2))
+}
+
+/// Returns the longer of `turns` turns of `turn_us` and 20 times `walked_ns`, in microseconds.
+pub(crate) fn walked_over(turns: u64, turn_us: u64, walked_ns: u64) -> u64 {
+    let shared_us = walked_ns.saturating_mul(WALK_SHARE).div_ceil(1_000);
+    turns.saturating_mul(turn_us).max(shared_us)
+}
+
 /// `publish_ahead_due` returns whether a checkpoint publication is due ahead of the log's capacity or its bound.
 /// `record` holds whether the caller holds a read of the shard record and the cut of the checkpoint that the tenure
 /// published. `pass_us` is the time of one pass in microseconds. Each entry of `seen` holds the blocks that entered
-/// the log over a span in microseconds. `moving` is whether the log's head rose within the last view period.
+/// the log over a span in microseconds. `moving` is whether the log's head rose within the last view period. With
+/// `half`, a log that turns leads its capacity by at least `reach`, half its region. With
+/// `graded`, a pass over a counted cut leads it by at most `reach`: such a pass runs at several times the pace that
+/// `pass_us` counts once it starts there. `graded` holds the blocks that a pressed pass lets in at the highest rate
+/// that the volume's stated rates carry, the lead's least up to `reach`, so a load that steps up beside the pass finds
+/// their room; it holds 0 for a volume that states none.
 pub(crate) fn publish_ahead_due(
     log: &Ahead,
     (read, cut): (bool, Option<u64>),
     margin: u64,
     pass_us: u128,
     seen: [(u64, u64); 3],
-    moving: bool,
+    (moving, half, graded): (bool, bool, Option<u64>),
 ) -> bool {
     let Some((left, short)) = log.room else {
         return false;
@@ -1844,11 +2233,19 @@ pub(crate) fn publish_ahead_due(
         // when the turning floor lies more than the margin under the log's start.
         Some((floor, under)) => {
             let counted = cut.is_some_and(|cut| cut <= floor);
-            let lead = match moving && blocks_in >= reach.saturating_mul(2) {
-                true => margin,
-                false => lets,
+            let lead = if let Some(stepped) = graded {
+                lets.max(stepped).min(reach)
+            } else if moving && blocks_in >= reach.saturating_mul(2) {
+                margin
+            } else {
+                lets
             };
-            let led = (unpublished && left <= lets) || (counted && left <= lead);
+            let first = match half {
+                true => reach,
+                false => 0,
+            };
+            let led =
+                (unpublished && left <= lets.max(first)) || (counted && left <= lead.max(first));
             (unpublished && under > margin) || led
         }
         None => unpublished && short > margin,

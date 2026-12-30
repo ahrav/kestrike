@@ -273,10 +273,10 @@ fn authority_record(name: &[u8]) -> bool {
 /// eligible file at such a name alone and keeps an entry of every other spelling, so a caller that must not lose
 /// a file to an acquisition of the owner lock holds the file's name against this rule. The predicate reads the
 /// name and no file: it is also true for an entry the sweep would keep, such as a link or a file of two names.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) fn swept_name(name: &[u8]) -> bool {
     let record = name.strip_suffix(super::mappings::STAGING_SUFFIX.as_bytes());
-    record.is_some_and(|record| OWNER_RECORDS.iter().any(|family| (family.names)(record)))
+    record.is_some_and(owner_record)
 }
 
 /// For a digest-named stage, removal requires the stage's record name to match `refusal_name` or
@@ -998,7 +998,7 @@ impl OwnerLock {
     /// `Io` for an absent or unreadable file, with `ELOOP` for a final symbolic link and `InvalidData` for a
     /// non-regular, oversized or non-UTF-8 file, then the parse errors of [`Mappings::read`].
     pub fn mappings(&self) -> Result<Mappings, MappingsError> {
-        self.mappings_where(|_| true)
+        Mappings::ruled_in(&self.directory, &self.state_dir)
     }
 
     /// [`mappings`](Self::mappings) where `accept` admits the metadata of the file the read opened, so a rule of

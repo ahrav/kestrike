@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::allocation::AllocationId;
 use super::layout::IO_UNIT;
-use super::prefetch::hint_read;
 
 /// The most bytes of a record's last unit that the storage keeps in memory.
 pub(crate) const KEPT_MAX: usize = 128;
@@ -41,15 +40,6 @@ impl Kept<'_> {
     #[inline(always)]
     fn valid(id: AllocationId, len: u8) -> u64 {
         u64::from(id.incarnation()) | u64::from(len) << LEN_SHIFT | VALID
-    }
-
-    #[inline(always)]
-    pub(crate) fn hint(&self, slot: usize) {
-        if let Some(place) = self.place(slot) {
-            for word in [0, PLACE_WORDS / 2, PLACE_WORDS - 1] {
-                hint_read(std::ptr::from_ref(&place[word]).cast());
-            }
-        }
     }
 
     /// `len` returns the kept byte count only for a valid tag matching `id`'s incarnation.

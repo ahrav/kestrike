@@ -17,7 +17,7 @@ use super::super::geometry::DeviceRange;
 use super::super::status::DeviceStatus;
 use super::disk::{CanaryError, SCRIPTED_DEVICE, SpdkDisk, attached};
 use super::limits::{Limits, NamespaceFacts, completion_cap};
-use super::native::Native;
+use super::native::{Native, Pointers};
 use super::statistics::StatisticsFailure;
 use super::statistics_tests;
 use crate::failover::identity::Key;
@@ -104,7 +104,7 @@ pub(super) enum Answer {
 #[derive(Default)]
 pub(super) struct Script {
     calls: Vec<Call>,
-    pub(super) segments: Option<u16>,
+    pub(super) pointers: Option<Pointers>,
     /// The handle address each native call named, by position in the call log; zero for a call that names none.
     pub(super) handles: Vec<usize>,
     pub(super) answers: Vec<(usize, Answer)>,
@@ -292,6 +292,83 @@ pub(super) struct Script {
     admin_polls: usize,
     /// Each entry identifies the admin poll that served its notice by its 1-based poll number.
     pub(super) noticed_in: Vec<usize>,
+    /// The host identifier of this controller's host and the type that a table with no holder left reads. While set,
+    /// `report_bytes` is the registrant table.
+    registrant_host: Option<([u8; 16], u8)>,
+    /// For `Some((call, n))` with `n > 0`, each newly queued reservation command matching `call` becomes eligible for completion on the nth poll of its qpair.
+    late: Option<(Call, usize)>,
+    held_back: Vec<(usize, usize)>,
+    freed: Option<Box<dyn FnOnce(usize)>>,
+}
+
+impl Script {
+    /// Whether the next accepted command completes with success.
+    fn succeeds(&self) -> bool {
+        self.submit_rc.front().is_none_or(|rc| *rc == 0)
+            && self.status.front().is_none_or(|raw| *raw == 0)
+    }
+
+    fn end_rows(&mut self, gone: impl Fn(&[u8], [u8; 16]) -> bool) {
+        let Some((host, vacant)) = self.registrant_host.filter(|_| self.succeeds()) else {
+            return;
+        };
+        let (rows, _) = self.report_bytes[64..].as_chunks::<64>();
+        let kept: Vec<[u8; 64]> = (rows.iter().copied())
+            .filter(|row| !gone(row, host))
+            .collect();
+        self.report_bytes.truncate(64);
+        self.report_bytes[5..7].copy_from_slice(&(kept.len() as u16).to_le_bytes());
+        if !kept.iter().any(|row| row[2] & 1 != 0) {
+            self.report_bytes[4] = vacant;
+        }
+        self.report_bytes.extend(kept.iter().flatten());
+    }
+
+    fn hold(&mut self, call: Call) {
+        if let (Some((late, polls)), Some(&last)) = (self.late, self.queued.back())
+            && late == call
+        {
+            self.held_back.push((last, polls));
+        }
+    }
+}
+
+/// Scripts this thread's registrant table: `report` is the Report it answers, and with `host` set an unregister
+/// ends the row of `host` under its current key and a preempt ends each other host's row under its second key.
+pub(crate) fn scripted_registrants(host: Option<([u8; 16], u8)>, report: Vec<u8>) {
+    SCRIPT.with_borrow_mut(|script| {
+        script.registrant_host = host;
+        script.report_bytes = report;
+    });
+}
+
+/// One reservation call with its two action words and its 16 payload bytes.
+pub(crate) type Reserved = (Call, u32, u32, [u8; 16]);
+
+/// This thread's reservation calls and the Report the script answers now.
+pub(crate) fn scripted_reservations() -> (Vec<Reserved>, Vec<u8>) {
+    SCRIPT.with_borrow(|script| {
+        let calls = (script.reservation_calls.iter())
+            .map(|&(call, action, word, _, keys)| (call, action, word, keys))
+            .collect();
+        (calls, script.report_bytes.clone())
+    })
+}
+
+pub(crate) fn scripted_answers(statuses: &[u16], late: Option<(Call, usize)>) {
+    SCRIPT.with_borrow_mut(|script| {
+        script.status.extend(statuses);
+        script.late = late;
+    });
+}
+
+/// This thread's next qpair free passes `hook` the number of commands it aborted, once their callbacks ran.
+pub(crate) fn scripted_freed(hook: Box<dyn FnOnce(usize)>) {
+    SCRIPT.with_borrow_mut(|script| script.freed = Some(hook));
+}
+
+pub(crate) fn scripted_medium() {
+    SCRIPT.with_borrow_mut(|script| script.medium = true);
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -376,7 +453,18 @@ fn sector_of(arg: *mut c_void) -> Option<usize> {
 
 static CONNECTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// A controller that takes 250 segments of a scatter-gather list, over pages of 4,096 bytes.
+pub(super) const GATHERS: Pointers = Pointers {
+    sgl: true,
+    sges: 250,
+    page: 4096,
+};
+
 impl Script {
+    pub(super) fn pointers(&self) -> Pointers {
+        self.pointers.unwrap_or(GATHERS)
+    }
+
     /// The walk returns IDs from `active`. Namespace lookup uses `count` as its inclusive upper ID bound; a scripted Identify Controller page reports `count` in `nn`.
     pub(super) fn list_namespaces(&mut self, active: &[u32], count: u32) {
         self.active = active.to_vec();
@@ -485,6 +573,24 @@ fn answered<T>(value: T, answer: Answer) -> T {
 
 pub(crate) fn calls() -> Vec<Call> {
     SCRIPT.with_borrow(|script| script.calls.clone())
+}
+
+/// Whether this thread's scripted controller may still write host memory. The script holds the form that runs on a
+/// device showed of a volume's controller: it takes no notice of its bus master bit, goes on writing the pages of
+/// the reads it holds, and ends that at its own disable alone. So this reads true until the last register read
+/// stands behind a disconnect and shows CC.EN and CSTS.RDY clear.
+pub(crate) fn scripted_writes() -> bool {
+    let (enabled, ready) = ready_masks();
+    SCRIPT.with_borrow(|script| {
+        let stopping = (script.calls.iter()).rposition(|call| *call == Call::Disconnect);
+        let read = script.answers.iter().rev().find_map(|&(call, answer)| {
+            let Answer::Registers(cc, csts) = answer else {
+                return None;
+            };
+            Some((call, cc & enabled == 0 && csts & ready == 0))
+        });
+        !matches!((stopping, read), (Some(stopping), Some((call, true))) if call > stopping)
+    })
 }
 
 /// Runs `submission`'s callback inside the native call recorded last, logging its origin first. A reservation Report's first callback finds its scripted bytes in its payload.
@@ -764,15 +870,20 @@ unsafe impl Native for Scripted {
         let bytes = unsafe { payload.cast::<[u8; 16]>().read() };
         SCRIPT.with_borrow_mut(|s| {
             s.reservation_calls
-                .push((Call::Register, action, cptpl, 16, bytes))
+                .push((Call::Register, action, cptpl, 16, bytes));
+            if action == 1 {
+                s.end_rows(|row, host| row[16..32] == host && row[8..16] == bytes[..8]);
+            }
         });
-        submit(
+        let rc = submit(
             false,
             (ns, qpair, payload.cast()),
             (0, 0),
             (callback, arg),
             None,
-        )
+        );
+        SCRIPT.with_borrow_mut(|s| s.hold(Call::Register));
+        rc
     }
 
     unsafe fn reservation_report(
@@ -791,13 +902,15 @@ unsafe impl Native for Scripted {
             bytes.resize(len as usize, 0);
             bytes
         });
-        submit(
+        let rc = submit(
             false,
             (ns, qpair, payload),
             (0, 0),
             (callback, arg),
             Some(bytes),
-        )
+        );
+        SCRIPT.with_borrow_mut(|s| s.hold(Call::Report));
+        rc
     }
 
     unsafe fn reservation_acquire(
@@ -814,7 +927,10 @@ unsafe impl Native for Scripted {
         let bytes = unsafe { payload.cast::<[u8; 16]>().read() };
         SCRIPT.with_borrow_mut(|s| {
             s.reservation_calls
-                .push((Call::Acquire, action, rtype, 16, bytes))
+                .push((Call::Acquire, action, rtype, 16, bytes));
+            if action != 0 {
+                s.end_rows(|row, host| row[16..32] != host && row[8..16] == bytes[8..]);
+            }
         });
         submit(
             false,
@@ -1090,8 +1206,8 @@ unsafe impl Native for Scripted {
         )
     }
 
-    unsafe fn list_segments(_: *mut sys::spdk_nvme_ctrlr) -> u16 {
-        SCRIPT.with_borrow(|script| script.segments.unwrap_or(250))
+    unsafe fn pointers(_: *mut sys::spdk_nvme_ctrlr) -> Pointers {
+        SCRIPT.with_borrow(Script::pointers)
     }
 
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
@@ -1118,8 +1234,13 @@ unsafe impl Native for Scripted {
                     0 => limit,
                     _ => budget - children,
                 };
+                script.held_back.retain_mut(|(submission, polls)| {
+                    *polls -= usize::from(script.submits[*submission].qpair == polled);
+                    *polls > 0
+                });
+                let held = |at| script.held_back.iter().any(|&(back, _)| back == at);
                 let mine: Vec<usize> = (script.queued.iter().copied())
-                    .filter(|&submission| script.submits[submission].qpair == polled)
+                    .filter(|&at| script.submits[at].qpair == polled && !held(at))
                     .collect();
                 let count = if runs {
                     let finished = script.finished.pop_front().unwrap_or(usize::MAX);
@@ -1281,8 +1402,12 @@ unsafe impl Native for Scripted {
             script.queued = kept;
             Vec::from(aborted)
         });
+        let count = aborted.len();
         for submission in aborted {
             run_io(submission, Some(ABORTED_BY_REQUEST));
+        }
+        if let Some(freed) = SCRIPT.with_borrow_mut(|script| script.freed.take()) {
+            freed(count);
         }
         answered(0, Answer::Rc(0))
     }
@@ -2643,7 +2768,7 @@ fn the_scripted_driver_s_word_reads_the_loss_a_refused_submit_latches_behind_its
     });
 }
 
-pub(super) fn refuse_submit_as_gone(disk: &mut SpdkDisk<'_, Scripted>) {
+pub(crate) fn refuse_submit_as_gone(disk: &mut SpdkDisk<'_, Scripted>) {
     SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
     assert!(
         submit_one(disk, 0).is_err(),

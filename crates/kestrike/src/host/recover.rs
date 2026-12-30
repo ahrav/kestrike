@@ -68,7 +68,6 @@ use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::flip::{VolumeMismatch, volume_state};
-use crate::failover::fresh::resume::resumes;
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
@@ -381,8 +380,9 @@ impl<P: Platform, D> Tenure<'_, P, D> {
     }
 }
 
-/// An incarnation that returned no usable [`Tenure`], and the fencer's driver, table or
-/// [`Release::Unconnected`] as [`Fencer::release`] returned it. The exit is the one a refusal maps to,
+/// An incarnation that returned no usable [`Tenure`], and what its fencer released as [`Fencer::release`]
+/// returned it: the driver, the table, [`Release::Unconnected`] where the connect never ran or unwound, or
+/// [`Release::Refused`] where it ran and returned an attach error. The exit is the one a refusal maps to,
 /// [`Exit::Retired`], [`Rerun::Unwound`] when the sequence unwound, a hold at the acquired tenure's `(g, owner, E)`
 /// when the sequence succeeded, its bump committed, and the fencer still held a command, or [`Exit::Fault`] when a
 /// waiting role was given a fencer that had connected. Where what the end left unused, the serving clock no
@@ -423,8 +423,8 @@ pub struct Ended<'a, D: Disk> {
 pub enum Recovery<'a, P: Platform, D: Disk> {
     Tenure(Box<Tenure<'a, P, D>>),
     Ended(Box<Ended<'a, D>>),
-    /// [`Role::Standby`] and [`Role::Unnamed`] hold no tenure: `recover` read nothing, and the fencer it took
-    /// released [`Release::Unconnected`].
+    /// [`Role::Standby`] and [`Role::Unnamed`] hold no tenure: `recover` read nothing, and the fencer it took,
+    /// whose connect had not run, released [`Release::Unconnected`].
     Waits,
 }
 
@@ -446,10 +446,23 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// [`Exit::Held`] at the acquired tenure's `(g, owner, E)`: the sequence's bump advanced `E`, and `Ended::device`
 /// carries the fencer's table for the proven stop. A refusal maps to one [`Exit`] by `restart_exit` or `fresh_exit`,
 /// and the sequence issued no device command after it. A sequence that unwinds ends [`Rerun::Unwound`] with the
-/// fencer's release, in builds whose panics unwind; a connect closure that unwinds produced no driver, so the
-/// release is [`Release::Unconnected`]. [`Role::Retired`] ends with [`Exit::Retired`]; [`Role::Standby`] and
-/// [`Role::Unnamed`] return [`Recovery::Waits`] when the fencer never connected, and end [`Exit::Fault`] with its
-/// driver or table otherwise. A role or refusal that reaches no device step drops the connect closure uncalled.
+/// fencer's release, in builds whose panics unwind. An unwind ahead of the connect releases
+/// [`Release::Unconnected`], and so does the connect closure's own unwind, which produced no driver and returned
+/// no error. An unwind behind a connect that attached, one
+/// inside the command table's build among them, leaves the driver or the table in the fencer, which releases it
+/// for the caller's stop. A sequence that refuses or unwinds behind a connect that returned an attach error
+/// releases [`Release::Refused`]: the connect closure retains any controller its partial
+/// attach left attached, and the incarnation hands the caller's stop the custody that says so. [`Role::Retired`]
+/// ends with [`Exit::Retired`]; [`Role::Standby`] and
+/// [`Role::Unnamed`] return [`Recovery::Waits`] when the fencer holds no device, and end [`Exit::Fault`] with its
+/// driver or table otherwise: their caller hands them a fencer whose connect has not run, and
+/// `incarnation::begin` hands this function no waiting role: it ends one whose record's reach or whose device
+/// parts it does not serve on a fault, with the connect uncalled, and runs every other one's wait through
+/// [`stand_by`]. For a fencer whose connect had already returned an attach error, the call returns
+/// [`Recovery::Waits`] and drops the [`Release::Refused`] it released where the time namespace's check passed;
+/// where that check refused, the call ends ahead of the role's match, [`Rerun::TimeNamespace`] with the refusal
+/// as its cause, and the end carries that [`Release::Refused`]. A role or refusal that reaches no device
+/// step drops the connect closure uncalled.
 /// `clock` goes into the authority of the sequence's tenure, taken inside the sequence's unwind boundary on its
 /// success. An end whose sequence took no clock drops it inside an unwind boundary, behind the sequence's mapping
 /// of its refusal and ahead of the fencer's release; the end of a fencer that had connected at entry, which a
@@ -461,8 +474,9 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// inside a boundary of its own: a connector that was never called, and then the admission closure of a
 /// single-reach fencer, whether or not the sequence called it (LENT-DROPS in [`super`]). A drop of any of the
 /// three that unwinds changes the end's exit to [`Rerun::Unwound`] and keeps its refusal, its cause and its
-/// device ([`Ended::cause`]); a waiting role where one unwinds ends [`Rerun::Unwound`] with
-/// [`Release::Unconnected`] and no cause in the place of [`Recovery::Waits`]; and a success beside a closure
+/// device ([`Ended::cause`]); a waiting role where one unwinds ends [`Rerun::Unwound`] with what its fencer
+/// released, [`Release::Unconnected`] for the fencer its caller hands it, and no cause in the place of
+/// [`Recovery::Waits`]; and a success beside a closure
 /// whose drop unwinds takes no tenure: it ends [`Rerun::Unwound`] with the driver its fencer released, for the
 /// caller's stop, and what the sequence built drops inside an unwind boundary.
 /// With a [`Reached`] of `Instance` or `Attached` reach, [`Role::Restart`] runs the single-reach restart sequence
@@ -566,7 +580,7 @@ where
             };
             let mut exit = restart_exit(&refused);
             let mut cause = Cause::Restart(refused.check.clone());
-            if refused.check == Check::Unheld && resumes() {
+            if refused.check == Check::Unheld {
                 let fresh = inputs::fresh(inputs);
                 let (shard, volume) = (inputs.shard(), inputs.holder().volume);
                 recovery.start(RecoveryKind::Fresh, now_us);
@@ -695,9 +709,11 @@ where
             (device, burst) => {
                 let exit = match device {
                     Release::Driver(_) => Exit::Rerun(Rerun::Unwound),
-                    Release::Outstanding(_) | Release::Unconnected => Exit::Held {
-                        recovery: authority.session().target(),
-                    },
+                    Release::Outstanding(_) | Release::Unconnected | Release::Refused => {
+                        Exit::Held {
+                            recovery: authority.session().target(),
+                        }
+                    }
                 };
                 let held = Ended {
                     exit,
@@ -719,17 +735,27 @@ where
                 recovery.refuse(refusal);
             }
             // The sequence's check is the cause. The attach error the fencer kept stands in its place only behind
-            // the three checks that refuse behind a failed connect and name no cause of their own.
+            // the checks that refuse behind a failed connect and name no cause of their own: a sequence's ready
+            // step, and its host ID step, which a restart and a takeover reach behind an install that could not
+            // confirm the host identifier.
             let unnamed = matches!(
                 check,
                 Some(
-                    Cause::Restart(restart::Check::Ready(_))
-                        | Cause::Takeover(crate::failover::takeover::Check::Ready(_))
+                    Cause::Restart(restart::Check::Ready(_) | restart::Check::HostId(_))
+                        | Cause::Takeover(
+                            crate::failover::takeover::Check::Ready(_)
+                                | crate::failover::takeover::Check::HostId(_)
+                        )
                         | Cause::Fresh(fresh::Check::HostId(_))
                 )
             );
             let attach = fencer.refused_attach().filter(|_| unnamed).cloned();
             let cause = attach.map(|error| Cause::Open(OpenReason::Driver(error)));
+            let late = fencer.passed_deadline();
+            let cause = cause.or(check).map(|cause| match late {
+                true => Cause::Late(Box::new(cause)),
+                false => cause,
+            });
             // A sequence that refused ahead of its connect never called its connector, and the admission
             // closure of a single-reach fencer stays the caller's whether the sequence called it or not.
             // `released` drops each inside a boundary of its own: an unwind of either drop changes the exit as
@@ -739,7 +765,7 @@ where
                 exit,
                 device,
                 refusal,
-                cause: cause.or(check),
+                cause,
                 bumped: false,
             };
             Err(match burst {
@@ -1753,7 +1779,7 @@ pub(super) fn device_status(key: (&Holder, Shard, Run), exit: &Exit) -> Option<S
 /// entry holds the role
 /// `Owner`, since the run's own sequence acquired the tenure, and no recovery part: this end reads no clock, so
 /// it has no reading to date one at. `None` for every other exit.
-pub(super) fn setup_fault_status(key: (&Holder, Shard, Run), exit: &Exit) -> Option<Status> {
+pub(crate) fn setup_fault_status(key: (&Holder, Shard, Run), exit: &Exit) -> Option<Status> {
     let unobserved = (None, RecoveryPart::UNAVAILABLE);
     matches!(exit, Exit::Fault(_))
         .then(|| early_end(key, (Phase::Starting, exit), None, unobserved))

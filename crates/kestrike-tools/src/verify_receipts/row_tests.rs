@@ -14,12 +14,14 @@ use super::super::admit::{Checkout, INVENTORY, WORKFLOW};
 use super::super::arguments::{KEYED, parse};
 use super::super::checker::{Checker, QUINT};
 use super::super::command::judged;
+use super::super::credit::Refused;
 use super::super::evidence::named;
 use super::super::pointer::WORKSPACE;
 use super::super::pointer_links::{Judge, Selection, judge_of};
 use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
 use super::super::quint_declaration::QuintDeclaration;
+use super::super::receipt::COMMITTED;
 use super::super::row_copy::Scratch as Copy;
 use super::super::row_copy_tests::Temporary;
 use super::super::row_loom::LOOM;
@@ -1024,6 +1026,146 @@ fn a_tlc_run_with_no_receipt_and_no_report_says_how_its_first_step_ended() {
         fault.class() == "Crash" && reason.starts_with("unreadable ") && reason.ends_with(first),
         "{fault}"
     );
+    let copies = fs::read_dir(&scratch.0).expect("the temporary directory lists");
+    assert_eq!(copies.count(), 0, "the run leaves no scratch copy");
+}
+
+const STORED: &str = "search of a stored run";
+const CLEAN: &str = "search of a run in a clean copy";
+
+struct Stating;
+
+fn lane_run(run: &Run<'_>, evidence: &Path) -> Result<(), Fault> {
+    fs::create_dir_all(evidence).expect("the evidence directory is made");
+    let ran_on = format!("{}\n", run.commit);
+    for (name, text) in [
+        ("run.txt", "running 0 tests\n"),
+        ("exit.txt", "0\n"),
+        ("commit.txt", &ran_on),
+    ] {
+        fs::write(evidence.join(name), text).expect("the run's file is written");
+    }
+    let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
+    let module = run.judge.module.map(Text::from);
+    let step = ("receipt", &job, module.as_ref(), evidence, None, false);
+    judged(run.checkout, step, Vec::new(), &revision, run.environ).map(|_| ())
+}
+
+impl Arm for Stating {
+    fn jobs(&self) -> &'static [&'static str] {
+        &[LOOM]
+    }
+
+    fn passed_over(&self, _refused: &Refused, _receipt: &Value) -> bool {
+        true
+    }
+
+    fn search(
+        &self,
+        _evidence: &Path,
+        _receipt: &Value,
+        clean_tree: bool,
+    ) -> Result<Option<String>, Fault> {
+        let road = match clean_tree {
+            true => CLEAN,
+            false => STORED,
+        };
+        Ok(Some(road.to_owned()))
+    }
+
+    fn entry(&self, _checkout: &Checkout<'_>, _name: &str) -> Result<String, Fault> {
+        Err(refusal("no case credits a test"))
+    }
+
+    fn recipe(
+        &self,
+        run: &Run<'_>,
+        _copy: &Copy<'_>,
+        evidence: &Path,
+    ) -> Result<Option<String>, Fault> {
+        lane_run(run, evidence).map(|()| None)
+    }
+
+    fn planned(
+        &self,
+        _run: &Run<'_>,
+        _mutant: bool,
+    ) -> Result<Result<Option<String>, String>, Fault> {
+        Ok(Ok(None))
+    }
+
+    fn mutant(&self, _run: &Run<'_>) -> Result<Result<Verdict, String>, Fault> {
+        Err(refusal("no case applies a mutant"))
+    }
+}
+
+#[test]
+fn a_judgment_asks_the_arm_s_search_and_says_whether_the_run_stood_in_a_clean_copy() {
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let committed = COMMITTED.map(|name| {
+        let bytes = fs::read(own.join(name)).expect("the checkout's committed file reads");
+        (name, bytes)
+    });
+    let files = committed
+        .each_ref()
+        .map(|(name, bytes)| (*name, bytes.as_slice()));
+    let repository = repository("row-search-live", &files);
+    let top = repository.0.as_path();
+    let head = tracked_tree::commit(top, "a commit");
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let scratch = make_temp_dir("row-search-tmp-", beside).expect("a directory beside it");
+    let scratch = Temporary(scratch);
+    if !foreign_toolchain_paths(&scratch.0)
+        .expect("the directory's owners read")
+        .is_empty()
+    {
+        return;
+    }
+    let mut environ = environ();
+    environment::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+    let checkout = Checkout::read(top).expect("the fixture's committed files are read");
+    let judge = Judge {
+        ledger: "verification/e/ledger.json",
+        project: None,
+        row: "r",
+        job: LOOM,
+        module: Some("credit_model"),
+        selection: Selection::Exact {
+            package: "kestrike",
+            target: "lib",
+            tests: vec!["a::test_the_run_lacks"],
+        },
+    };
+    let run = Run {
+        top,
+        environ: &environ,
+        checkout: &checkout,
+        commit: &head,
+        side: Tree::new(top, &environ).at(&head),
+        judge: &judge,
+        mutant: Mutant {
+            path: "",
+            old: "",
+            new: "",
+            expect: "",
+        },
+        reported: Some("kestrike".to_owned()),
+    };
+    let stated = |stored: Option<&Path>| {
+        live(&run, &Stating, stored, &[], false)
+            .map(|verdict| (verdict.outcome.exit(), verdict.detail))
+            .map_err(|refused| refused.reason().to_string())
+    };
+    let stored = Scratch::new("row-search-stored");
+    lane_run(&run, &stored.0).expect("the lane's receipt step saves the run's receipt");
+    let unmet = "kestrike lib: loom missing-result: a::test_the_run_lacks has no ok outcome under the target \
+                 kestrike of the lane's run";
+    assert_eq!(
+        stated(Some(&stored.0)),
+        Ok((1, format!("{unmet}; {STORED}")))
+    );
+    assert_eq!(stated(None), Ok((1, format!("{unmet}; {CLEAN}"))));
     let copies = fs::read_dir(&scratch.0).expect("the temporary directory lists");
     assert_eq!(copies.count(), 0, "the run leaves no scratch copy");
 }

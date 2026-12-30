@@ -1779,22 +1779,31 @@ fn a_fresh_host_parks_while_its_request_waits_for_the_release() {
     assert_eq!(world.unreleased(), Vec::<u64>::new());
 }
 
-/// When a fresh host's bump times out after its commit, the host's recovering request names the target
-/// `(g, owner, E)` the bump read, and the shard record holds that `(g, owner)` at `E + 1`. An ordinary request for
-/// the same volume and target is stale at that record, so the recovering allowance alone keeps the request in
-/// `awaiting` and parks the host. While the host waits, the shard record stays at `E + 1` and the trace holds one
-/// start and no device command. The release then flips the shard to the spare from the record at `E + 1`, and the
-/// flip oracle counts that release for the flip.
 #[test]
 fn a_fresh_host_whose_bump_committed_parks_on_its_recovering_request() {
-    let mut world = World::new(Checks::Listing);
-    world.operator = Operator::Silent;
-    let before = world.shard_record();
-    for _ in 0..4 {
-        world.store.schedule(Arm::Pass);
-    }
-    world.store.schedule(Arm::Timeout { commit: true });
+    let bump = |bump: fn(&Shared)| {
+        let mut world = World::new(Checks::Listing);
+        world.operator = Operator::Silent;
+        let before = world.shard_record();
+        for _ in 0..4 {
+            world.store.schedule(Arm::Pass);
+        }
+        bump(&world.store);
+        (world, before)
+    };
+    let (mut landed, before) = bump(|store| store.schedule(Arm::Timeout { commit: true }));
+    assert!(!landed.activate(3));
+    assert_eq!(landed.shard_record().attempts, before.attempts + 1);
+    assert_eq!(
+        (landed.alarms.len(), landed.awaiting.len()),
+        (0, 0),
+        "a start that reads its bump landed ends for the restart and requests nothing"
+    );
+
+    let (mut world, before) =
+        bump(|store| crate::failover::fresh::tests::lose_first_bump(store, Arm::Hold));
     assert!(!world.activate(3), "the host parks on its waiting request");
+    world.store.release();
     let bumped = world.shard_record();
     assert_eq!(
         bumped,
@@ -1802,7 +1811,7 @@ fn a_fresh_host_whose_bump_committed_parks_on_its_recovering_request() {
             attempts: before.attempts + 1,
             ..before
         },
-        "the timed-out bump committed"
+        "the lost bump committed behind the start's settlement"
     );
     let request = world.alarms[0].clone();
     assert_eq!(request.trigger(), &Trigger::Activation);

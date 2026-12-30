@@ -389,6 +389,15 @@ unsafe extern "C" {
         hold: Option<unsafe extern "C" fn(addr: *mut c_void, len: usize) -> c_int>,
         release: Option<unsafe extern "C" fn(addr: *mut c_void, len: usize)>,
     ) -> c_int;
+
+    /// # Safety
+    ///
+    /// The caller must keep `value` valid for a write for the duration of the call.
+    pub fn spdk_sys_eth_register_read(port_id: u16, offset: u64, value: *mut u32) -> c_int;
+
+    pub fn spdk_sys_eth_register_write(port_id: u16, offset: u64, value: u32) -> c_int;
+
+    pub safe fn spdk_sys_keep_pages() -> c_int;
 }
 
 /// The native build this crate links: the SPDK and bundled DPDK versions
@@ -531,6 +540,8 @@ mod ena_probe_tests;
 
 #[cfg(all(test, spdk_sys_ena_start_marked))]
 mod ena_start_tests;
+#[cfg(test)]
+mod ena_stop_tests;
 
 #[cfg(all(test, not(spdk_sys_asan)))]
 mod kept_tests;

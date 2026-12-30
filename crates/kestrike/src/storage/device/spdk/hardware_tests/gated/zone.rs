@@ -179,6 +179,7 @@ pub(crate) struct Sources {
     volumes: Vec<ListedVolume>,
     reports: Reports,
     writer: Writer,
+    reporter: Host,
     host: HostState,
     entry: VolumeEntry,
     latest: Option<Vec<u8>>,
@@ -240,6 +241,7 @@ impl Sources {
             volumes: attached.iter().map(row).collect(),
             reports,
             writer,
+            reporter: host,
             host: HostState {
                 instance: Some(instance),
                 ..unobserved(build, headroom)
@@ -254,22 +256,28 @@ impl Sources {
 }
 
 impl ReportSource for Sources {
-    fn latest(&mut self, _: Host) -> Result<Option<Vec<u8>>, Unreachable> {
-        if self.reports == Reports::Period || self.latest.is_none() {
-            let wall_us = self.epoch_us.saturating_add(self.now_us);
-            let sealed = (self.writer).seal(&self.host, &[self.entry], wall_us, self.now_us);
-            match sealed {
-                Ok(report) => {
-                    self.sealed += 1;
-                    self.latest = Some(report);
-                }
-                Err(SealError::Early) => {}
-                Err(SealError::Entries | SealError::Exhausted | SealError::Field(_)) => {
-                    return Err(Unreachable);
+    fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>> {
+        let mut answer = |asked: &Host| {
+            if *asked != self.reporter {
+                return Ok(None);
+            }
+            if self.reports == Reports::Period || self.latest.is_none() {
+                let wall_us = self.epoch_us.saturating_add(self.now_us);
+                let sealed = (self.writer).seal(&self.host, &[self.entry], wall_us, self.now_us);
+                match sealed {
+                    Ok(report) => {
+                        self.sealed += 1;
+                        self.latest = Some(report);
+                    }
+                    Err(SealError::Early) => {}
+                    Err(SealError::Entries | SealError::Exhausted | SealError::Field(_)) => {
+                        return Err(Unreachable);
+                    }
                 }
             }
-        }
-        Ok(self.latest.clone())
+            Ok(self.latest.clone())
+        };
+        hosts.iter().map(&mut answer).collect()
     }
 }
 

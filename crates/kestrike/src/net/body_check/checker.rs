@@ -2,6 +2,7 @@
 //!
 //! - HELD: `push` moves the hold of a job's bytes into `out`, and `take` is the only call that moves it out again, with that job's verdict. Dropping the checker joins its thread before `out` drops.
 //! - PANIC: a `take` that finds the thread ended with a job out resumes the thread's panic on the calling thread. The holds of the jobs out stay in `out` until the checker drops.
+//! - BURST: Jobs accepted by `push` stay pending until `publish` makes the whole batch visible to the thread. `end` and the checker's drop publish before storing `stop`.
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -50,7 +51,7 @@ impl<H: Held, P: Copy + Send + 'static> Checker<H, P, Std> {
         }
     }
 
-    /// `start_with` binds the worker thread to `cpu`. When a job-ring pop returns empty, the worker exits if `stopping` is set; otherwise it calls `source.take_one()`.
+    /// `start_with` binds the worker thread to `cpu`. The worker calls `source.take_one()` once ahead of each job's pass and once a turn while the job ring is empty, and exits when a pop behind a set `stopping` returns empty.
     pub(crate) fn start_with(
         capacity: u32,
         cpu: usize,
@@ -208,7 +209,7 @@ impl<H: Held, P: Copy, R: Runtime> Checker<H, P, R> {
             return Err(Refused { hold, job });
         }
         let len = job.body_len() as u64;
-        match self.jobs.push(job) {
+        match self.jobs.write(job) {
             Ok(()) => {
                 self.owed += len;
                 self.out[(self.pushed & (slots - 1)) as usize] = Some(hold);
@@ -217,6 +218,10 @@ impl<H: Held, P: Copy, R: Runtime> Checker<H, P, R> {
             }
             Err(job) => Err(Refused { hold, job }),
         }
+    }
+
+    pub fn publish(&mut self) {
+        self.jobs.publish();
     }
 
     pub fn check_here(&self, refused: &Refused<H, P>) -> Option<Verdict<P>> {
@@ -270,6 +275,7 @@ impl<H: Held, P: Copy, R: Runtime> Checker<H, P, R> {
 
     pub fn end(mut self) -> Vec<Verdict<P>> {
         let mut rest = Vec::with_capacity(self.out() as usize);
+        self.jobs.publish();
         if let Mode::Thread { shared, .. } = &self.mode {
             shared.stop.store(1, Ordering::Release);
         }
@@ -286,6 +292,7 @@ impl<H: Held, P: Copy, R: Runtime> Checker<H, P, R> {
 
 impl<H, P, R: Runtime> Checker<H, P, R> {
     fn join(&mut self) {
+        self.jobs.publish();
         let Mode::Thread { shared, handle, .. } = &mut self.mode else {
             return;
         };

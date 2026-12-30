@@ -9,7 +9,8 @@
 //! family=<the family's name> reads=<low>-<high> writes=<low>-<high>
 //! ```
 //!
-//! [`word`] is that word for the binder, the hosted client, the soak program, the reconciler and a lab build
+//! [`word`] is that word for the binder, the hosted client, the soak program, the reconciler, the decoder of a
+//! store record and a lab build
 //! of the owner's program. The inspector holds its own, `kestrike-inspect format-set`, and [`word`] prints
 //! what that one prints, under the digest of the file the kernel started.
 //!

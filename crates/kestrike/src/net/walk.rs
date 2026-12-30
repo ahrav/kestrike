@@ -42,6 +42,8 @@ pub(super) struct Walks {
     streams: Box<[Absorbed]>,
     digests: Box<[[u8; DATA_DIGEST_LEN]]>,
     fragments: usize,
+    tagged: u64,
+    summed: u64,
 }
 
 pub(super) struct Taken<'w> {
@@ -82,7 +84,14 @@ impl Walks {
             streams: (0..slots).map(|_| Absorbed::default()).collect(),
             digests: vec![[0; DATA_DIGEST_LEN]; slots * fragments].into_boxed_slice(),
             fragments,
+            tagged: 0,
+            summed: 0,
         }
+    }
+
+    /// `hashed` returns cumulative byte counts for the keyed data hash and CRC32C, respectively, across calls to [`fold`](Self::fold). Each count saturates at `u64::MAX`.
+    pub(super) fn hashed(&self) -> (u64, u64) {
+        (self.tagged, self.summed)
     }
 
     pub(super) fn begin(
@@ -133,7 +142,10 @@ impl Walks {
             streams,
             digests,
             fragments,
+            tagged,
+            summed,
         } = self;
+        *summed = summed.saturating_add(bytes.len() as u64);
         let slot = op.slot as usize;
         let Some(walk) = walks.get_mut(slot) else {
             running.update(bytes);
@@ -156,7 +168,10 @@ impl Walks {
             let joint = (at / FRAGMENT + 1) * FRAGMENT;
             let take = rest.len().min((joint - at) as usize);
             match hash {
-                Some(hash) => hash.absorb_and_fold(stream, running, &rest[..take]),
+                Some(hash) => {
+                    hash.absorb_and_fold(stream, running, &rest[..take]);
+                    *tagged = tagged.saturating_add(take as u64);
+                }
                 None => running.update(&rest[..take]),
             }
             (at, rest) = (at + take as u64, &rest[take..]);

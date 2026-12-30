@@ -621,7 +621,7 @@ fn the_cache_s_admission_refuses_another_volume_s_assignment_and_a_missing_one_a
 }
 
 const SHAPES: [(DeviceKind, [u32; 7]); 2] = [
-    (DeviceKind::Nvme, [168, 168, 1, 131_072, 192, 1, 0]),
+    (DeviceKind::Nvme, [168, 168, 1, 131_072, 192, 1, 131_072]),
     (DeviceKind::Hdd, [8, 8, 0, 262_144, 48, 1, 262_144]),
 ];
 
@@ -734,6 +734,7 @@ fn granting(capacity: u64, pairs: u32) -> Option<crate::storage::AttachFacts> {
         entries: 128,
         commands: 96,
         pairs,
+        part: 131_072,
     });
     Some(facts)
 }

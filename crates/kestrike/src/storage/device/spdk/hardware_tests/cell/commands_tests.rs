@@ -8366,10 +8366,21 @@ fn a_node_read_that_returns_at_or_past_the_limit_is_dropped() {
 
 const UNVERSIONED: &str = "the mappings file: Version";
 
+fn unversioned_record(dir: &std::path::Path) {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut record = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.join("mappings"))
+        .unwrap();
+    record.write_all(b"{").unwrap();
+}
+
 #[test]
 fn stop_behind_an_unreadable_mappings_file_still_reads_the_node_and_exits_1() {
-    let place = |dir: &std::path::Path| std::fs::write(dir.join("mappings"), b"{").unwrap();
-    let (step, exit, out) = stopped_behind(place, "ok");
+    let (step, exit, out) = stopped_behind(unversioned_record, "ok");
     let unversioned = Settle::Refuse(UNVERSIONED.to_owned());
     assert_eq!(step, unversioned, "the mappings read's own refusal");
     assert_eq!(exit, Ok(1));
@@ -8395,7 +8406,7 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
         line.as_bytes(),
     )
     .unwrap();
-    std::fs::write(scratch.anchored().join("mappings"), b"{").unwrap();
+    unversioned_record(&scratch.anchored());
     let mut units = Fake {
         live: vec!["made-run-1-4-1".to_owned()],
         stopped: Vec::new(),

@@ -2344,7 +2344,8 @@ fn expected_ebs_open_requests(restart: bool) -> Vec<(bool, crate::storage::store
         .into_iter()
         .zip([0, 1, 0, 1])
         .map(|(write, page)| (write, Key::Page(shard, page)));
-    recovery.into_iter().chain(pages).collect()
+    let close = (true, record);
+    recovery.into_iter().chain(pages).chain([close]).collect()
 }
 
 /// What ends the warm load of a held bring-up: the suffix block of its volume, which holds bytes that fail their

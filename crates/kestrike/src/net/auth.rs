@@ -68,8 +68,8 @@ const HEADER_IN_FIRST: usize = BLOCK_LEN - DOMAIN_LEN;
 const RUN: usize = 16;
 const HINTS: usize = RUN;
 
-/// Each peer has a dedicated memo slot for GET, DATA, ACK and each kind from PUT BEGIN through PUT RESULT. All other kinds share one slot. A frame's first block holds the endpoint, the direction, the peer session epoch and the header's first 48 bytes: the magic, the version, the kind, the principal, the key epoch, the owner boot nonce and the first eight bytes of the client boot nonce. The request ID and every later field but the epoch lie in later blocks, so the frames of one kind in one session and direction share one block: concurrent uploads of one peer, whose control frames alternate in kind, each find their kind's block memoized. Whole-block comparisons on lookup preserve correctness across slot collisions.
-const MIDSTATES: usize = 11;
+/// Within a peer session and direction, frames of the same kind share a first block because the request ID lies in a later block. Per-kind slots retain that block's midstate as concurrent uploads alternate control kinds. Lookup reuses a midstate only when the entire first block matches.
+const MIDSTATES: usize = 13;
 
 /// FIPS 180-4 padding follows the 32-byte inner digest in the final outer hash block.
 const PAD_DIGEST: [u8; BLOCK_LEN] = padded(32, 32);
@@ -2021,7 +2021,10 @@ fn tag_of(outer: &[u32; 8]) -> [u8; TAG_LEN] {
 }
 
 const PUT_SLOT: usize = 3;
-const SHARED_SLOT: usize = PUT_SLOT + (Kind::PutResult as u8 - Kind::PutBegin as u8 + 1) as usize;
+const INVALIDATE_SLOT: usize =
+    PUT_SLOT + (Kind::PutResult as u8 - Kind::PutBegin as u8 + 1) as usize;
+const SHARED_SLOT: usize =
+    INVALIDATE_SLOT + (Kind::Invalidated as u8 - Kind::Invalidate as u8 + 1) as usize;
 const _: () = assert!(SHARED_SLOT == MIDSTATES - 1);
 
 /// The memo slot of `input`'s first block, from the kind byte.
@@ -2031,11 +2034,14 @@ fn slot_of(input: &MacInput<'_>) -> usize {
     const ACK: u8 = Kind::Ack as u8;
     const PUT_BEGIN: u8 = Kind::PutBegin as u8;
     const PUT_RESULT: u8 = Kind::PutResult as u8;
+    const INVALIDATE: u8 = Kind::Invalidate as u8;
+    const INVALIDATED: u8 = Kind::Invalidated as u8;
     match input.header[KIND_AT] {
         GET => 0,
         DATA => 1,
         ACK => 2,
         kind @ PUT_BEGIN..=PUT_RESULT => PUT_SLOT + usize::from(kind - PUT_BEGIN),
+        kind @ INVALIDATE..=INVALIDATED => INVALIDATE_SLOT + usize::from(kind - INVALIDATE),
         _ => SHARED_SLOT,
     }
 }

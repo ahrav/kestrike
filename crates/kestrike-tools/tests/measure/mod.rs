@@ -28,6 +28,7 @@ mod judge;
 mod names;
 mod road;
 mod samples;
+mod share;
 mod storm;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");

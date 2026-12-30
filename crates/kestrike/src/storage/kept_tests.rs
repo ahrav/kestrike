@@ -11,6 +11,8 @@ use super::kept::{KEPT_MAX, KeptTail, PLACE_WORDS, kept_len};
 use super::lease::ExtentLease;
 use super::lookup_tests::lookup;
 use super::owner::Storage;
+use super::placed_claim_hint_tests::logged;
+use super::prepare_tests::place_lines;
 use super::publish_tests::{RETRIES, TRIES, budget, key};
 use super::test_platform::TestPlatform;
 use super::volume_fixture::{
@@ -307,8 +309,9 @@ fn a_hit_whose_chunk_the_checking_thread_sums_answers_over_its_kept_bytes_and_re
     let buffers = arena();
     let mut dev = Device::new(&storage, &buffers);
     let mut taker = (dev.volume)
-        .check_hits_apart(&mut EngineBudget::new(1 << 24))
-        .unwrap();
+        .check_hits_apart(1, &mut EngineBudget::new(1 << 24))
+        .unwrap()
+        .remove(0);
     let payload = bytes(4_096, 31);
     let lease = published(&storage, &mut dev, &key(1), 0, &payload);
     let (status, answered, lens, jobs) = hit_apart(&mut dev, &mut taker, &lease);
@@ -549,4 +552,41 @@ fn a_hit_in_flight_copies_its_own_bytes_behind_an_invalidation_and_a_replacement
         reused += usize::from(next.id().slot_index() == id.slot_index());
     }
     assert_eq!(reused, 1, "the returned slot holds another object's bytes");
+}
+
+#[test]
+fn every_hint_of_a_read_lies_outside_its_place_and_its_first_submit_copies_the_kept_bytes() {
+    for (len, kept) in [
+        (4_096usize, 1),
+        (8_192, 1),
+        (4_109, 0),
+        (1_000, 0),
+        (4_493, 0),
+    ] {
+        let storage = storage_keeping(8);
+        let buffers = arena();
+        let mut dev = Device::new(&storage, &buffers);
+        let lease = published(&storage, &mut dev, &key(1), 0, &bytes(len, len as u64));
+        let place = place_lines(&storage, lease.id().slot_index());
+        assert_eq!(place.len(), 3, "premise: the slot has a place");
+        let bytes = place[0].0..place[0].0 + 136;
+        let (op, hinted) = logged(|| dev.volume.read(lease.duplicate(), u64::MAX));
+        assert!(op.is_ok(), "{len}: the read begins");
+        assert_eq!(
+            dev.volume.report().reads_kept,
+            kept,
+            "premise, {len}: the first submit copies the kept bytes of a record whose last unit holds 128 \
+             bytes or fewer, and of no other"
+        );
+        let asked: Vec<_> = (hinted.iter().copied())
+            .filter(|(line, _)| bytes.contains(line))
+            .collect();
+        assert_eq!(
+            asked,
+            Vec::new(),
+            "{len}: every hint a read logs lies outside its place: the first submit's look loads the tag and copies \
+             the bytes in one pass, three lines at the most; the wrong form requests the \
+             place's lines where the read takes its record's locator, or from the lookahead for every slot"
+        );
+    }
 }

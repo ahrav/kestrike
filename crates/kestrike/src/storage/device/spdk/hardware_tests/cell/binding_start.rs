@@ -1114,6 +1114,10 @@ pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {
     name.strip_suffix(b".tmp")
 }
 
+pub(crate) fn swept(_name: &[u8]) -> bool {
+    false
+}
+
 pub(crate) fn install_refused(_error: &io::Error) -> bool {
     false
 }
@@ -2278,6 +2282,10 @@ pub(crate) fn tick(
 }
 
 pub(crate) fn buffers(_kind: &str, _rated: Option<&Rated>) -> Result<Option<(u32, u32)>, String> {
+    Ok(None)
+}
+
+pub(crate) fn read_buffer(_kind: &str, _rated: Option<&Rated>) -> Result<Option<u32>, String> {
     Ok(None)
 }
 
