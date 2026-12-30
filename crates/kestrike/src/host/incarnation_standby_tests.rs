@@ -2693,6 +2693,7 @@ fn serving_inputs_refused_from_the_inputs_alone_end_a_nominated_standby_beside_a
                     media: Some(stage.media.clone()),
                     standby: true,
                     unenrolled: false,
+                    unformatted: None,
                 };
                 let client = Client::open(store.clone(), MemLog::default()).unwrap();
                 let gates = (&HostGate::qualified(), StandbyGate::qualified());

@@ -7,9 +7,14 @@ use crate::bind::fixture::Live;
 use crate::bind::record_step::{RecordStep, SCRIPT};
 use crate::bind::{HeldRanges, ScratchStart};
 use crate::host::owners::{Over, Ran};
-use crate::host::several::{self, tests::admitted};
+use crate::host::several::{
+    self,
+    tests::{UNCONTAINED, admitted_listed},
+};
 use crate::host::several_start::{self, Cards, tests::World};
-use crate::native::bringup::several::{DriveStage, LentDrive, SeveralEnded, Stays, run};
+use crate::native::bringup::several::{
+    DriveStage, LentDrive, SeveralEnded, Stays, bring_up_several, run,
+};
 use crate::storage::Drive;
 use crate::storage::device::held::{HeldRefusal, tests as drives};
 use crate::storage::device::{Call, Scripted as Driver};
@@ -143,6 +148,7 @@ where
             drive: given.drive,
             cards: &Cards::stated(given.lock, given.owners),
             held: given.held,
+            observed: UNCONTAINED,
             laid,
         },
         process.supervisor.clone(),
@@ -185,11 +191,12 @@ fn a_drive_that_ran_ends_behind_the_reset_of_functions_no_owner_attached_and_a_k
     use ReleaseStage::*;
     let _live = Live::enter();
     let ends = [
-        ("0000:e7:11.0", Over::Requested, true),
-        ("0000:e7:12.0", Over::Requested, false),
-        ("0000:e7:13.0", Over::Kept, true),
+        ("0000:e7:11.0", Over::Requested, true, false),
+        ("0000:e7:12.0", Over::Requested, false, false),
+        ("0000:e7:13.0", Over::Kept, true, false),
+        ("0000:e7:14.0", Over::Requested, true, true),
     ];
-    for (bdf, over, resets) in ends {
+    for (bdf, over, resets, stuck) in ends {
         let setup = drives::rig(drives::NVME, bdf, drives::DRIVE);
         let drive = setup.lock.mappings().unwrap();
         let mut process = Process::new();
@@ -212,12 +219,15 @@ fn a_drive_that_ran_ends_behind_the_reset_of_functions_no_owner_attached_and_a_k
         let two = std::num::NonZeroU32::new(2).unwrap();
         let held = setup.lock.held_ranges(pool.pool(), two).unwrap();
         let start = held.start().made().unwrap().path().to_owned();
+        if stuck {
+            std::fs::create_dir(start.join("owner.1/no-file")).unwrap();
+        }
         let given = Given {
             drive: &drive,
             owners: &owners,
             lock: &setup.lock,
             lines: &lines,
-            admitted: admitted(drives::OWNERS),
+            admitted: admitted_listed(drives::OWNERS),
             lays: true,
             held: Some(&held),
         };
@@ -242,13 +252,15 @@ fn a_drive_that_ran_ends_behind_the_reset_of_functions_no_owner_attached_and_a_k
             (ran, "ran")
         });
         assert_eq!(ended.body.ok(), Some("ran"), "{bdf}");
-        assert!(
-            ended.unlifted.is_none() && ended.unreturned.is_none(),
-            "{bdf}: {:?}",
-            ended.unreturned
+        assert!(ended.unlifted.is_none(), "{bdf}");
+        assert_eq!(
+            ended.unreturned.map(|error| error.raw_os_error()),
+            stuck.then_some(Some(libc::EISDIR)),
+            "{bdf}: a directory that stays behind a proven stop is stated"
         );
         let (whole, live) = (over == Over::Requested && resets, process.mapped());
-        assert_eq!((ended.stopped, start.exists()), (whole, !whole), "{bdf}");
+        let stays = !whole || stuck;
+        assert_eq!((ended.stopped, start.exists()), (whole, stays), "{bdf}");
         match (ended.release, over) {
             (Ok(report), Over::Requested) if resets => {
                 let order = [
@@ -331,7 +343,7 @@ fn each_refused_step_releases_in_one_order_what_the_steps_ahead_of_it_took_and_s
             owners: &owners,
             lock: &lock,
             lines: &lines,
-            admitted: admitted(2),
+            admitted: admitted_listed(2),
             lays: true,
             held: None,
         };
@@ -393,7 +405,7 @@ fn a_function_whose_reset_is_not_shown_keeps_the_memory_and_the_mark_and_the_oth
             owners: &owners,
             lock: &lock,
             lines: &lines,
-            admitted: admitted(2),
+            admitted: admitted_listed(2),
             lays: true,
             held: None,
         };
@@ -461,7 +473,7 @@ fn a_release_step_that_refuses_keeps_the_arena_and_the_mark_and_runs_no_later_st
             owners: &owners,
             lock: &lock,
             lines: &lines,
-            admitted: admitted(2),
+            admitted: admitted_listed(2),
             lays: true,
             held: None,
         };
@@ -500,7 +512,7 @@ fn an_environment_that_fails_behind_its_probe_keeps_the_process_and_the_mark() {
             owners: &owners,
             lock: &lock,
             lines: &lines,
-            admitted: admitted(2),
+            admitted: admitted_listed(2),
             lays: true,
             held: None,
         };
@@ -563,7 +575,7 @@ fn a_start_that_is_not_admitted_or_laid_no_mark_reaches_no_device_and_takes_no_m
             owners: &owners,
             lock: &lock,
             lines: &lines,
-            admitted: admitted(count),
+            admitted: admitted_listed(count),
             lays: refusal.is_some(),
             held: None,
         };
@@ -638,11 +650,12 @@ fn a_bring_up_takes_one_start_s_mark_records_locks_and_directories_and_gives_the
  {
     let _live = Live::enter();
     let ends = [
-        (None, true),
-        (Some(Stage::CallerAttach), true),
-        (Some(Stage::CallerAttach), false),
+        (None, true, false),
+        (None, true, true),
+        (Some(Stage::CallerAttach), true, false),
+        (Some(Stage::CallerAttach), false, false),
     ];
-    for (stage, resets) in ends {
+    for (stage, resets, stuck) in ends {
         let [first, second] = &owners(&drive())[..] else {
             unreachable!("two owners")
         };
@@ -652,6 +665,10 @@ fn a_bring_up_takes_one_start_s_mark_records_locks_and_directories_and_gives_the
         listed(&process, &controller_at)[1].resets.set(resets);
         process.script.fail.set(stage);
         let ready = world.ready();
+        if stuck {
+            let range = ready.held().unwrap().range(1).unwrap().made().unwrap();
+            std::fs::create_dir(range.path().join("no-file")).unwrap();
+        }
         let mut controller = Controller::of(&process);
         controller.refuses = stage.is_none();
         let seen = Rc::new(RefCell::new(None));
@@ -665,7 +682,7 @@ fn a_bring_up_takes_one_start_s_mark_records_locks_and_directories_and_gives_the
         let ended = run(
             &mut process.stages,
             &admitting(),
-            ready.given(),
+            ready.given().unwrap(),
             process.supervisor.clone(),
             &lines,
             TestPlatform::heap(4096),
@@ -689,12 +706,122 @@ fn a_bring_up_takes_one_start_s_mark_records_locks_and_directories_and_gives_the
         assert_eq!(ended.stopped, resets, "{named}");
         assert_eq!(
             (world.mark().exists(), world.starts()),
-            (!resets, usize::from(!resets)),
-            "{named}: the mark and the directories go together, behind every proven stop"
+            (!resets, usize::from(!resets || stuck)),
+            "{named}: the mark goes behind every proven stop, and the directories that can go with it"
         );
-        assert!(
-            ended.unlifted.is_none() && ended.unreturned.is_none(),
-            "{named}"
+        assert_eq!(
+            (ended.unlifted.is_some(), ended.unreturned.is_some()),
+            (false, stuck),
+            "{named}: a directory that stays is stated"
         );
     }
+}
+
+/// One function of the first bring-up is not shown stopped, so the start's files hold memory that it may still write.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_a_bring_up_took_gives_nothing_back_at_a_second_one_or_when_it_is_undone() {
+    let _live = Live::enter();
+    let [first, second] = &owners(&drive())[..] else {
+        unreachable!("two owners")
+    };
+    let world = World::over(true, [first.clone(), second.clone()]);
+    let mut process = Process::new();
+    let controller_at = world.drive.nvme.as_ref().unwrap().bdf.clone();
+    listed(&process, &controller_at)[1].resets.set(false);
+    process.script.fail.set(Some(Stage::CallerAttach));
+    let ready = world.ready();
+    let mut controller = Controller::of(&process);
+    let (_, lines) = handoff();
+    let ended = run(
+        &mut process.stages,
+        &admitting(),
+        ready.given().unwrap(),
+        process.supervisor.clone(),
+        &lines,
+        TestPlatform::heap(4096),
+        &mut EngineBudget::new(usize::MAX),
+        &mut controller,
+        unreached::<()>,
+    );
+    let stand = |at: &str| {
+        let stands = (world.mark().exists(), world.starts());
+        assert_eq!(stands, (true, 1), "{at}: the mark and the files stand");
+    };
+    assert!(!ended.stopped, "premise: a function is not shown stopped");
+    stand("the first bring-up's end");
+    let again = bring_up_several(
+        &admitting(),
+        &ready,
+        process.supervisor.clone(),
+        &lines,
+        TestPlatform::heap(4096),
+        &mut EngineBudget::new(usize::MAX),
+        &mut controller,
+        unreached::<()>,
+    );
+    stand("a second bring-up");
+    assert!(
+        !again.stopped,
+        "it shows no stop of what the first one left"
+    );
+    let taken =
+        "a bring-up took this start already, so this one takes no device and gives nothing back";
+    assert_eq!(
+        again.body.err(),
+        Some(StartError::BootMark(taken.to_owned()))
+    );
+    let said = ready.undone();
+    stand("the start undone");
+    assert_eq!(
+        said,
+        ["a bring-up took this start, so its files and its mark stay as that one's end left them"]
+    );
+}
+
+pub(crate) struct Raise<'r> {
+    pub(crate) host: &'r Host,
+    pub(crate) ready: &'r several_start::Readied,
+    pub(crate) lines: &'r Handoff,
+    pub(crate) fails: Option<Stage>,
+}
+
+pub(crate) fn raised<'l, C, R>(
+    of: &Raise<'_>,
+    stage: &mut C,
+    body: impl FnOnce(LentDrive<'_, 'l, Driver>) -> (Ran<Drive<'l, Driver>>, R),
+) -> SeveralEnded<R, C::Error>
+where
+    C: DriveStage<'l, TestPlatform, Driver>,
+{
+    let mut process = Process::new();
+    process.stages.host.0 = of.host.clone();
+    process.script.fail.set(of.fails);
+    let controller = of.ready.drive().nvme.as_ref().unwrap().bdf.clone();
+    let records = of.ready.cards().records();
+    let functions = records.iter().map(|record| {
+        let function = &record.eni.as_ref().unwrap().eni;
+        (function.bdf.clone(), PROBED)
+    });
+    let devices = functions.chain([(controller, QUIET)]);
+    let listed = devices.map(|(bdf, command)| Listed {
+        bdf,
+        dir: Dir::new(command, Some(false)),
+        card: Rc::default(),
+    });
+    *process.script.listed.borrow_mut() = listed.collect();
+    run(
+        &mut process.stages,
+        &config(),
+        of.ready.given().unwrap(),
+        process.supervisor.clone(),
+        of.lines,
+        TestPlatform::heap(4096),
+        &mut EngineBudget::new(usize::MAX),
+        stage,
+        body,
+    )
 }

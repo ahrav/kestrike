@@ -760,8 +760,8 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 ///     bootstrap_retry_us: 10_000,
 ///     // Above the engine's CONFIRM repeats.
 ///     bootstrap_attempts: 5,
-///     // 1 through 64, and at most the reserve.
-///     batch: 8,
+///     // `batch` must be in `1..=64` and at most `dataplane.reserve`.
+///     batch: 16,
 /// };
 /// let config = Config {
 ///     dataplane: Dataplane {
