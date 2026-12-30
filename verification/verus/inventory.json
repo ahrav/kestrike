@@ -16,7 +16,7 @@
     "crates/kestrike/src/storage/blocks_tests.rs": "c6164fcb022341303410ca250f0d8755f8068a15b5f702267973bc3eb964505c",
     "crates/kestrike/src/storage/geometry.rs": "1831f2c0471065e6555931c6edef8e04994e19efd472d72742dd085294f7b777",
     "crates/kestrike/src/storage/layout.rs": "ef8cc424a1fca150d275e99bef939553097cb1430d11a5fa30c2f59d11f5a3a4",
-    "crates/kestrike/src/storage/record/layout.rs": "1092bdf73e13de33b05f312fea2ee9ef2aedd8465fb95c63f8b03c7e1bc18211",
+    "crates/kestrike/src/storage/record/layout.rs": "bf53d885b7928cb5723c331f75d9d44d447c34af8ebf55c23c26acf94f7b4f8b",
     "crates/kestrike/src/storage/geometry_tests.rs": "4f04d190f6e6e628a8a15278b09dccd166732110ad58c48f5ff9ede7987fb569",
     "crates/kestrike/src/storage/extent/summary.rs": "3f87bc1f996789c7553a0e6b925543bd43ca10caeca99df750268ac01dae3a00",
     "crates/kestrike/src/storage/device/custody.rs": "d989aa2b1ad68799a34fe374cc900e9ababfcc06cd6bff5b4a0566d66db32e65",
