@@ -209,11 +209,12 @@ fn funded_maintenance_recovers_a_full_volume() {
 
 #[test]
 fn a_least_call_over_shared_pages_does_the_work_of_a_call_over_none_when_no_slot_has_a_page() {
-    let calls = |shares: bool, multiple: usize| {
+    let calls = |shares: bool, multiple: usize, keys: u64| {
         let mut volume = crate::storage::test_volume(UNITS * crate::storage::IO_UNIT, SLOTS);
         volume.maintenance = Some(watermarks(8, 1));
         volume.shared_tails = shares;
-        let storage = storage_over(volume, storage_config(SLOTS).body_cap, 1, SLOTS);
+        let mut storage = storage_over(volume, storage_config(SLOTS).body_cap, 1, SLOTS);
+        storage.install_hasher(crate::index::KeyHasher::with_key_pair(keys, !keys));
         let mut next = fill_big(&storage).len() as u8;
         let funded = storage.maintain_steps(multiple);
         let calls: Vec<_> = (0..120)
@@ -232,13 +233,16 @@ fn a_least_call_over_shared_pages_does_the_work_of_a_call_over_none_when_no_slot
         let (work, steps): (Vec<_>, Vec<_>) = calls.into_iter().unzip();
         (funded, work, steps.into_iter().max())
     };
-    for multiple in [1, 4] {
-        let (least, off, _) = calls(false, multiple);
-        let (over, on, most) = calls(true, multiple);
+    for (multiple, keys) in [1, 4]
+        .into_iter()
+        .flat_map(|of| (0..8).map(move |keys| (of, keys)))
+    {
+        let (least, off, _) = calls(false, multiple, keys);
+        let (over, on, most) = calls(true, multiple, keys);
         assert!(least < over, "premise: the least holds a page's return");
         let evicted: usize = off.iter().map(|call| call.0).sum();
         assert!(evicted > 16, "premise: the calls evict: {evicted}");
-        assert_eq!(on, off);
+        assert_eq!(on, off, "keys {keys}");
         assert!(
             most <= Some(least),
             "{most:?} steps in one call over {least}"
