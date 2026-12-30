@@ -665,6 +665,36 @@ fn checked(rows: &[&Row]) {
     }
 }
 
+#[test]
+fn a_lift_over_a_game_day_rung_that_no_free_package_can_bring_is_refused() {
+    let name = "every gate lifted under a live rung";
+    let text = RECORDED
+        .lines()
+        .find(|line| line.starts_with(&format!(r#"{{"name": "{name}","#)))
+        .expect("the row's line")
+        .trim_end_matches(',')
+        .replace(r#"\"isolated-live\"]"#, r#"\"game-day\"]"#)
+        .replace(
+            "06875c6ba6b8faf2eaef9f7018e8ba23e1dee4357f43f8153055cc455052f9fa",
+            "b8953c6c6c760b179246deecc6d6973381e7c8026f04dc432a44d9bf891e6f09",
+        );
+    let Ok(Value::Object(value)) = json::parse(&text) else {
+        panic!("the row's line is an object");
+    };
+    let row = Row {
+        name,
+        used: "check",
+        case: None,
+        value: Box::leak(Box::new(value)),
+        control: None,
+    };
+    let refusal = ran(&row, Some(&planted()), &runbooks::rows()).expect_err("the lift is refused");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    let sentence = refusal.sentence().to_str().expect("UTF-8");
+    let named = "gate runbooks is lifted while runbook RB-hold-device lists the game-day rung";
+    assert!(sentence.contains(named), "{sentence}");
+}
+
 fn case_rows(case: &str, count: usize) {
     let rows = rows();
     let held: Vec<&Row> = rows.iter().filter(|row| row.case == Some(case)).collect();

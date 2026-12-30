@@ -1,104 +1,3 @@
-//! Histories of one shard across host loss, recorded from the production takeover sequence, the warm attach, an
-//! owner over the taken volume and a client with the shared shard routes, and judged by the history oracle.
-//!
-//! Tenure A publishes objects whose bytes the oracle generates, captures them and writes its checkpoint through its
-//! own unit commands, the capture and the unit writes driven from the test; its volume drops without quiesce. In the
-//! suffix cases the tenure before A is that capturing tenure. A successor runs `Takeover::run` over the store double and
-//! a scripted reservation card, attaches the same media with the capability it reached, and serves a client through
-//! `Owner::poll`. A fresh host is attached, enrolled and designated by the reconciler's own steps. The history holds
-//! A's publications and captures, each fault the test injected as a damage row on the device unit it changed, the
-//! activation each attach reached with the entries its index holds as restores, and every client GET with the
-//! route's high-water and the bytes the client received. A successor's loss report excuses nothing: a damage row
-//! comes only from the injector. A read of a successor's bootstrap that the harness answers with success and other
-//! bytes ([`Lie`]) is such a fault with the media unchanged. Its damage row names the unit the read lied about and
-//! stands behind the activation of the tenure that took the lie, so the oracle reads it as damage found from that
-//! tenure on, and an earlier tenure's account stays as it was.
-//!
-//! One reservation table serves every host's card and every tenure's medium commands. A takeover's card preempts on it,
-//! and each tenure's device completes a read or a write with Reservation Conflict once that table holds no registration
-//! of the tenure's pair (among the single-shard histories the no-fence control and the control of `deposed_commands`
-//! alone clear that script), so a deposed tenure's medium commands end as an exclusive-access reservation ends them
-//! for a command issued after the preempt, NEW-EXCLUSION. A command that executed before the preempt keeps its bytes,
-//! and each test asserts that a tenure it keeps stepping holds no waiting command when a takeover preempts it, so no
-//! history with a takeover preempt relies on the reservation ending a command queued before the preempt, END. The
-//! one exception is the history of `deposed_commands`: its deposed tenure submits one write ahead of its successor's
-//! preempt, the device has not executed it when the fence lands, and the script ends it as it ends a command issued
-//! behind the preempt, since the simulated device draws no line between the two. That history names the premise the
-//! script stands for there, END-foreign, and establishes it no more than any other history does. The same script
-//! ends a waiting read after hand removal in the fenced arm of `fleet::host_tests::window_step`. The held-write
-//! histories (`held_write`) kill an owner and never step it again: in the held arms a write whose completion has not
-//! been posted ends with the drop of the owner's device, the reservation script plays no part in it, and their record
-//! names END-foreign, END-self and NEW-EXCLUSION as external assumptions of the product's fence that the histories do
-//! not exercise. The device's Reservation Report is answered from a table of the tenure's own, which shows the tenure
-//! holding until the tenure is deposed and from then on takes the shared reservation's registrants at each owner turn.
-//! Each tenure's serving clock reads the tenure's own true-time cell through the world's strategy. The cell advances
-//! `ROUND_US` for each round the tenure steps or pauses, and a nested tenure's rounds leave it unchanged, so the outer
-//! tenure's clock stands still until its next round. The strategy is `Frozen` under the fixture bounds by default: a
-//! frozen tenure submits no periodic Report after its first, so it observes deposition through its medium commands
-//! and its coverage page writes, while its client's route refuses its frames at receive and tells the tenure nothing.
-//! A history that sets `Honest` or `Slow` with a finite window also lets a deposed tenure observe a Report that shows
-//! its successor holding.
-//!
-//! The suffix cases add a tenure before A: it runs the volume, captures the cut and publishes a replacement, whose
-//! one suffix block the test places on its delta unit. A, the owner the record then names, runs no volume: the store
-//! records A's suffix by `checkpoint::reserve_unbound`, the test appends A's removal records to a bare `SuffixLog`,
-//! takes each sealed block and marks it written with no device write, `checkpoint::certify` certifies it, and the
-//! test copies the blocks' bytes onto the media, since the owner runs no suffix writer. An acknowledged INVALIDATE
-//! before the loss is a coverage page write by the store client.
-//!
-//! Every history is judged by [`preserved`], which runs the tenure-ordered checker and then requires each member of
-//! a retained set to be served or to lie on an injected unit. One recorded fault excuses a whole cut: where a load
-//! refuses on a damaged journal history, [`activate`] writes one [`Event::LoadRefused`] row for each journal block
-//! that the load read below its suffix's certified end and that a fault names, a lie to the load's own bootstrap or
-//! damage recorded behind the cut's record and the last restore from the cut. The row stands under a whole capture of
-//! the tenure's device alone, and [`report_match::Load::refused_on`] states each condition. That fault's damage row
-//! then excuses every member of the refused cut for that tenure, until a use of the cut by the tenure in any key
-//! group takes the information from the row in every group ([`World::unused`]). The refusal row reads the load's own
-//! report, which counts damaged suffixes and names no block. A refused load with no such fault gets no refusal row,
-//! and its history fails unless another rule accounts for each member, as a drop of the cut by its tenure does.
-//!
-//! The client high-water rule spans every key of the shard, so [`check_clients`] first judges the client's
-//! acceptances over the whole recorded history. The oracle
-//! judges at most `MAX_KEYS` keys a history, so the recorded events are then judged once for each group of that
-//! many objects, every group beside the rows that name no object ([`World::key_groups`]), and the accounts of one
-//! activation are summed over the groups; each object is in exactly one group. The groups are cut from the objects
-//! the World lists, so no group's history holds a row of an object it does not list. `World::judged_history`
-//! refuses a history in which an event other than a read names such an object, or in which a read of it found a
-//! label: the history records that read as a hit, whether it was served bytes or none, and no group would judge
-//! the hit. A read of an unlisted object that missed or was refused passes that refusal. The client judgment
-//! reads its row in the whole history, and the scan for a use of a dropped or a refused cut takes the miss as a use
-//! by its tenure in every group. Each tenure that serves looks up every object it knows, so a key's own first lookup,
-//! which bounds the damage that excuses it, is in its group. `World::judged` asserts that premise for every tenure
-//! that read before a damage row.
-//!
-//! A cut the history records holds the entries its capture found, which can be no key of a group and can be no
-//! entry at all. The World therefore writes one cut record, the row of the cut's existence, where it records a
-//! cut: for the seeded cut with the seeded captures, and for a published checkpoint at its observation
-//! ([`World::record_cut`]). The row names no key, so every group's history holds it, and an activation of a
-//! recorded cut that captured no key of a group is judged against that cut in the group as in the whole history:
-//! its retained set there is empty. An activation of a cut the history never recorded stays a cold start.
-//!
-//! A published cut is judged against the entries live at its walk. The World keeps each tenure's entries as the
-//! history's own operations leave them ([`Members`]): the objects its activation found resident and each FILL it
-//! published, less each entry an INVALIDATE's hold removed. At the observation of a published checkpoint
-//! ([`World::note_capture`]) the checkpoint's entries must be its tenure's entries at a point its pass can have
-//! walked, so a cut of no entry passes only where the tenure held none then. The history records no walk: the
-//! points are those between the earliest start of the pass and the observation, and a cut that is the tenure's
-//! entries at none of them joins [`World::off_walk`], which the fleet's retention check reads.
-//!
-//! When the client judgment and every group's judgment pass, `World::judged` runs the ownership monitor over the
-//! volume's steps and returns its verdict where it fails: each takeover and restart that returns its capability
-//! emits `Fenced`, each owner turn
-//! emits `Commands`, the first turn whose authority reads `Withdrawn` emits `Withdrawn`, as does a stale-owner
-//! history after a coverage call that withdrew the tenure between turns, and each activation emits
-//! `Recovered`.
-//!
-//! When the monitor passes as well, `World::judged` holds each load's own report to the rows by the two legs of
-//! [`report_match`]: the `installed` count against the tenure's `Restore` rows, and `failed_units` against the
-//! damaged units the load read of its checkpoint. [`activate`] notes each load with its report for them. The legs run in
-//! `World::judged` alone, so a history judged by `World::judged_history` or `World::judged_group` is not held to
-//! them.
-
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -117,9 +16,9 @@ use crate::failover::takeover::tests::{
 };
 use crate::oracle::ownership::{self, Step};
 use crate::oracle::{
-    Acceptance, BoundaryEvent, ClientId, CutId, Failure, Hypothesis, Inconclusive, KeyId, Label,
-    LoadCause, MAX_KEYS, NoInformation, Obligation, Outcome, Preserved, Recorder, Script, Tenure,
-    Verdict, check_clients, preserved,
+    Acceptance, BoundaryEvent, ClientId, CutId, DurableFact, Failure, Hypothesis, Inconclusive,
+    KeyId, Label, LoadCause, MAX_KEYS, NoInformation, Obligation, Outcome, Preserved, Recorder,
+    Script, Tenure, Verdict, check_clients, preserved,
 };
 use crate::storage::device::sim::{Fault, ScriptReason, ScriptRefusal, SimControl, Stage};
 use crate::storage::gate_fixture::{
@@ -152,7 +51,8 @@ use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, composed_owner, entrie
 use super::requests::RequestId;
 
 mod alarm_histories;
-mod cleared_start;
+#[cfg(test)]
+test_module! { mod cleared_start; }
 mod closed_end;
 pub(crate) mod cycles;
 mod deposed_commands;
@@ -163,9 +63,11 @@ mod gameday_export;
 pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
-mod pair_histories;
+#[cfg(test)]
+test_module! { mod pair_histories; }
 mod preserve_replay;
-mod purge_above;
+#[cfg(test)]
+test_module! { mod purge_above; }
 mod readmitted;
 mod report_match;
 mod second_load;
@@ -294,6 +196,19 @@ enum Answer {
     Receipt,
 }
 
+/// What an INVALIDATE that its owner never acknowledged left of an entry, read from the store's page behind the
+/// successor's fence and from the media of the lost owner's suffix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// No committed coverage write and no whole removal record names the entry.
+    Neither,
+    /// The fenced coverage page covers the entry.
+    Covered,
+    /// A whole record of the entry's removal, which the successor's load applies, stands in the lost owner's suffix and
+    /// names its allocation, `frozen`.
+    Removed { frozen: u64 },
+}
+
 /// One recorded event of a shard's history.
 enum Event {
     /// An acknowledged publication of an object's label, before the host loss or in a successor's tenure.
@@ -314,6 +229,14 @@ enum Event {
     Cut { cut: CutId },
     /// An acknowledged INVALIDATE of every label of an object, before the host loss or in a successor's tenure.
     Invalidate { n: u8, tenure: Option<Tenure> },
+    /// An INVALIDATE of every label of an object that `tenure`'s owner never acknowledged, with what the store's page
+    /// and the media hold of it for the object's `label`; `None` records no evidence.
+    Unanswered {
+        n: u8,
+        label: Label,
+        tenure: Tenure,
+        left: Option<Left>,
+    },
     /// An eviction of an object's label before the host loss; `durable` when its removal record reached the media.
     Evict { n: u8, label: Label, durable: bool },
     /// A fault the test injected on a device unit.
@@ -566,6 +489,7 @@ impl Event {
             Self::Publish { n, .. }
             | Self::Captured { n, .. }
             | Self::Invalidate { n, .. }
+            | Self::Unanswered { n, .. }
             | Self::Evict { n, .. }
             | Self::Restore { n, .. }
             | Self::Read { n, .. } => Some(*n),
@@ -605,6 +529,29 @@ impl Event {
             Self::Invalidate { n, tenure } => {
                 script.in_tenure(*tenure);
                 script.invalidate(KeyId(*n), ACK);
+            }
+            Self::Unanswered {
+                n,
+                label,
+                tenure,
+                left,
+            } => {
+                let key = KeyId(*n);
+                script.in_tenure(Some(*tenure));
+                script.invalidate(key, Outcome::NoInformation(NoInformation::TimedOut));
+                script.in_tenure(None);
+                match left {
+                    None => {}
+                    Some(Left::Neither) => {
+                        script.fact(EVIDENCE, key, *label, DurableFact::Binding);
+                    }
+                    Some(Left::Covered) => {
+                        script.fact(EVIDENCE, key, *label, DurableFact::RecoveryExclusion);
+                    }
+                    Some(Left::Removed { frozen }) => {
+                        script.exclusion(EVIDENCE, key, *label, *frozen);
+                    }
+                }
             }
             Self::Evict { n, label, durable } => {
                 if !durable {
@@ -1891,6 +1838,7 @@ impl World {
                 Event::Publish { n, .. } => (*n, "a publication"),
                 Event::Captured { n, .. } => (*n, "a capture"),
                 Event::Invalidate { n, .. } => (*n, "an invalidation"),
+                Event::Unanswered { n, .. } => (*n, "an unanswered invalidation"),
                 Event::Evict { n, .. } => (*n, "an eviction"),
                 Event::Restore { n, .. } => (*n, "a restore"),
                 Event::Read { n, answer, .. } => match answer {
@@ -2463,8 +2411,9 @@ fn a_whole_history_with_a_hit_of_an_unlisted_object_that_was_served_no_byte_is_r
 }
 
 /// The whole-history judgment refuses each kind of row that names an unlisted object, and its refusal names the
-/// row's kind and the object's number: a publication, an invalidation, an eviction, a restore, and a read cut
-/// short behind a prefix of the content. Each row stands alone in a world of its own that lists object 1.
+/// row's kind and the object's number: a publication, an invalidation, an unanswered one, an eviction, a restore,
+/// and a read cut short behind a prefix of the content. Each row stands alone in a world of its own that lists
+/// object 1.
 #[test]
 fn a_whole_history_is_refused_for_each_kind_of_row_that_names_an_unlisted_object() {
     let tenure = Tenure { g: 3, a: 10 };
@@ -2484,6 +2433,15 @@ fn a_whole_history_is_refused_for_each_kind_of_row_that_names_an_unlisted_object
                 tenure: None,
             },
             "an invalidation of object 202",
+        ),
+        (
+            Event::Unanswered {
+                n: 206,
+                label: first(206),
+                tenure,
+                left: None,
+            },
+            "an unanswered invalidation of object 206",
         ),
         (
             Event::Evict {

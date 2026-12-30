@@ -74,6 +74,63 @@ const ENDED: Duration = Duration::from_secs(60);
 
 const PASS: Duration = Duration::from_millis(10);
 
+/// What a check of the mount list meets in a user and mount namespace of its own: the row's name, the
+/// Bash lines that stand ahead of the check, what those lines print, and whether the check reads the
+/// list. A failed mount ends the lines with 77.
+///
+/// The first two rows mount a tmpfs at `$HELD`, which stands throughout. In the second it is the
+/// list's last mount, behind those of `$OLDER`, and a function takes the place of `read`. Behind the
+/// read that takes the line two ahead of `$HELD`, by itself or with the rest of the list, the function
+/// unmounts that line's mount. A loop that takes one line a `read` then gets the line between the two
+/// right, and its seek to that line's end passes the shorter list's last line. The other rows cover
+/// `/proc`, so the list is absent, is empty, or opens and fails its read.
+pub(crate) const MOUNT_LISTS: [(&str, &str, &str, bool); 5] = [
+    (
+        "held",
+        "mount -t tmpfs held \"$HELD\" || exit 77\n",
+        "",
+        true,
+    ),
+    (
+        "an older mount goes",
+        r#"older=("$OLDER"/*)
+for at in "${older[@]}"; do mount -t tmpfs older "$at" || exit 77; done
+mount -t tmpfs held "$HELD" || exit 77
+taken=0 going=$(($(wc -l < /proc/self/mountinfo) - 2))
+read() {
+  local code=0
+  builtin read "$@" || code=$?
+  taken=$((taken + 1))
+  if [ "$taken" -eq "$going" ] || { [ "$code" -ne 0 ] && [ "$taken" -lt "$going" ]; }; then
+    umount "${older[-2]}"
+    echo gone
+  fi
+  return "$code"
+}
+"#,
+        "gone\n",
+        true,
+    ),
+    (
+        "absent",
+        "mount -t tmpfs none /proc || exit 77\n",
+        "",
+        false,
+    ),
+    (
+        "empty",
+        "mount -t tmpfs none /proc || exit 77\nmkdir /proc/self\n: > /proc/self/mountinfo\n",
+        "",
+        false,
+    ),
+    (
+        "a failed read",
+        "mount -t tmpfs none /proc || exit 77\nmkdir -p /proc/self/mountinfo\n",
+        "",
+        false,
+    ),
+];
+
 /// The `bin/cargo` stand-in. With `STUB_RUN`, a call that reaches the last arm prints that file and
 /// then sends SIGKILL to itself for `STUB_RUN_KILL=self`, or to its parent for
 /// `STUB_RUN_KILL=supervisor`. A call that no arm of its `case` answers exits with `STUB_EXIT` when
@@ -412,6 +469,25 @@ impl Lane {
             .env("OUTSIDE", self.path("outside"))
             .env("HELD", self.path(held));
         mounted
+    }
+
+    /// `under_mounts` returns `bash` with `words` in a user and mount namespace of its own, with `HELD`
+    /// as `held` and `OLDER` as a directory of mount points for [`MOUNT_LISTS`]. Their names take the
+    /// line of the mount at `HELD` past the first 4,096 bytes of the list, which Bash reads at once.
+    pub(crate) fn under_mounts(&self, held: &Path, words: &[&OsStr]) -> Command {
+        let older = self.path("older");
+        for at in 10..30 {
+            fs::create_dir_all(older.join(format!("{at}-{}", "older".repeat(40))))
+                .expect("an older mount point");
+        }
+        fs::create_dir_all(held).expect("the held mount point");
+        let mut command = self.command("unshare");
+        command
+            .args(["--user", "--map-root-user", "--mount", "bash"])
+            .args(words)
+            .env("HELD", held)
+            .env("OLDER", older);
+        command
     }
 
     pub(crate) fn mount_kept(&self, step: &Run, evidence: &str, held: &str, tree: &Path) -> bool {
@@ -842,6 +918,21 @@ fn led_over(directory: &Path, rest: OsString) -> OsString {
 /// `own_path` panics if the test process has no `PATH`.
 pub(crate) fn own_path() -> OsString {
     std::env::var_os("PATH").expect("the test process has a PATH")
+}
+
+/// A line of a stand-in `pkg-config`, behind its `#!` line: the stand-in goes on where
+/// `PKG_CONFIG_LIBDIR` names the metadata directory that [`asked_over`] wrote beside it, and
+/// exits 1 elsewhere. The reader of `pkg-config`'s answers starts the program without its
+/// caller's variables, so a case names the directory its script is to ask over in that file.
+pub(crate) const ASKED_OVER: &str =
+    "[ \"$PKG_CONFIG_LIBDIR\" = \"$(cat \"${0%/*}/pkg-config.asked\")\" ] || exit 1\n";
+
+/// `asked_over` names `metadata` as the directory over which a stand-in `pkg-config` of
+/// `lane`'s `bin/` that holds [`ASKED_OVER`] answers.
+pub(crate) fn asked_over(lane: &Lane, metadata: &Path) {
+    let file = lane.bin().join("pkg-config.asked");
+    fs::write(&file, metadata.as_os_str().as_encoded_bytes())
+        .unwrap_or_else(|error| panic!("{}: {error}", file.display()));
 }
 
 /// `removed` returns true for a name that [`shapes_as_variable`] matches, except `CARGO_TARGET_DIR`,

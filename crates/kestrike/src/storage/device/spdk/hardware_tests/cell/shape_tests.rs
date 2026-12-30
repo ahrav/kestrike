@@ -192,6 +192,7 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         gets: None,
         packets: None,
         kept_tails: false,
+        kept_bytes: crate::storage::KeptBytes::NONE,
     };
     assert_eq!((absent.values(), filed.values()), (default, default));
     for warm in [false, true] {
@@ -1273,9 +1274,13 @@ fn the_dry_charge_of_a_shape_with_a_warm_guard_holds_the_warm_source_of_its_clea
     assert!(built.guard().unwrap().is_some());
     let bare = |ops: usize| charge_of(&with(&built, &record(ops)), None);
     let envelope = charge_of(&built, Some(1)) - charge_of(&built, None);
-    let each = (bare(2000) - bare(1000)) / 1000;
+    // The slot sets charge whole words of 64 bits. Sample whole words and keep the
+    // fractional bytes per operation until the final division, before probing adjacent counts.
+    const STEP: usize = 1024;
+    let base = bare(STEP);
+    let growth = bare(2 * STEP) - base;
     let band_middle = ENGINE_BUDGET - envelope / 2;
-    let mut ops = 1000 + (band_middle - bare(1000)) / each;
+    let mut ops = STEP + (band_middle - base) * STEP / growth;
     while bare(ops) > band_middle {
         ops -= 1;
     }

@@ -359,13 +359,13 @@ fn run_failures() -> Vec<String> {
 #[test]
 fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_roles_and_stands_beside_the_reader_of_longer_commands()
  {
-    let reads = (0, 4);
+    let reads = (0, 6);
     let writes = (2, 3);
     let this = with_row(FormatSet::current(), RUN, Versions { reads, writes });
     assert_eq!(
         FormatSet::current(),
         this,
-        "this build reads run forms 0 to 4 and writes forms 2 and 3"
+        "this build reads versions 0 to 6 and writes 2 and 3"
     );
     assert!(!RUN.loop_rule());
     let long = run_row((0, 3), 3);
@@ -526,18 +526,16 @@ fn page_pairs() -> Vec<Pair> {
 }
 
 #[test]
-fn a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_and_its_reader_stands_beside_both()
+fn a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_and_this_reader_stands_beside_both()
  {
     let [unread, reader, writer] = page_builds();
-    assert_eq!(FormatSet::current(), unread);
-    assert_eq!(FormatSet::current().sharing(true, false), reader);
-    assert_eq!(FormatSet::current().sharing(true, true), writer);
+    let this = FormatSet::current();
     assert_eq!(unrefused(&page_pairs(), UNREAD_PAGE), Vec::<String>::new());
     for (present, target, pair) in [
-        (unread, reader, "the reader over a build that reads none"),
-        (reader, unread, "a build that reads none over the reader"),
-        (reader, writer, "the writer over the reader"),
-        (writer, reader, "the reader over the writer"),
+        (this, writer, "the writer over this build"),
+        (writer, this, "this build over the writer"),
+        (unread, this, "this build over a build that reads none"),
+        (this, unread, "a build that reads none over this build"),
     ] {
         for (command, kind) in commands() {
             let (outcome, installed) = decided(command, present, target);
@@ -546,6 +544,16 @@ fn a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_
             assert!(installed, "{kind}: {pair}");
         }
     }
+    let moves = |page: FormatSet| {
+        let Versions { reads, writes } = page.versions(RUN);
+        let reads = (reads.0, 6);
+        with_row(page, RUN, Versions { reads, writes })
+    };
+    let expected = (moves(reader), moves(writer));
+    assert_eq!(
+        (this, this.sharing(true, true).moving(true, false)),
+        expected
+    );
 }
 
 #[test]
@@ -615,6 +623,68 @@ fn control_a_shared_page_s_row_taken_out_admits_the_writer_of_its_form() {
         expected.extend(lines(violation, &format!("the form of {family:?} alone")));
         assert_eq!(failures, expected, "{family:?}");
     }
+}
+
+fn move_builds() -> [FormatSet; 3] {
+    let page = page_build(&PAGE_FAMILIES, &PAGE_FAMILIES);
+    let run = |reads, writes| {
+        let versions = Versions {
+            reads: (0, reads),
+            writes: (2, writes),
+        };
+        with_row(page, RUN, versions)
+    };
+    [run(5, 5), run(6, 5), run(6, 6)]
+}
+
+const UNREAD_MOVE: &str = "a wave was admitted beside a build that would read a MOVE as damage";
+
+fn move_pairs() -> Vec<Pair> {
+    let [page, _, mover] = move_builds();
+    let named = |role: &str| format!("the writer of a MOVE as {role}");
+    vec![
+        (
+            named("present"),
+            mover,
+            page,
+            FormatRefusal::TargetReads(RUN),
+        ),
+        (
+            named("target"),
+            page,
+            mover,
+            FormatRefusal::PresentReads(RUN),
+        ),
+    ]
+}
+
+#[test]
+fn a_writer_of_a_move_is_refused_beside_a_build_that_reads_the_records_with_a_place_alone() {
+    let [page, reader, mover] = move_builds();
+    let this = FormatSet::current();
+    assert_eq!(this.sharing(true, true).moving(true, true), mover);
+    assert_eq!(unrefused(&move_pairs(), UNREAD_MOVE), Vec::<String>::new());
+    for (present, target, pair) in [
+        (page, this, "this build over the page's writer"),
+        (this, page, "the page's writer over this build"),
+        (this, mover, "the writer of a MOVE over this build"),
+        (mover, this, "this build over the writer of a MOVE"),
+        (
+            reader,
+            mover,
+            "the writer of a MOVE over the page's writer that reads one",
+        ),
+    ] {
+        for (command, kind) in commands() {
+            let (outcome, installed) = decided(command, present, target);
+            assert_eq!(outcome.decisions, [Decision::Accepted], "{kind}: {pair}");
+            assert!(installed, "{kind}: {pair}");
+        }
+    }
+    let failures = with_plant(Plant::HostRowOut(RUN), || {
+        unrefused(&move_pairs(), UNREAD_MOVE)
+    });
+    assert_eq!(failures.len(), 4, "the row's control: {failures:?}");
 }
 
 type Arrange = fn(&mut World, &Action);

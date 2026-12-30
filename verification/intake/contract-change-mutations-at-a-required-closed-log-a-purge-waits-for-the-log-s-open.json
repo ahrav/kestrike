@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-mutations-at-a-required-closed-log-a-purge-waits-for-the-log-s-open",
+  "kind": "contract-change",
+  "changed": "The invariant of the record mutations-at-a-required-closed-log-are-declined-or-refused-on-the-wire in its clauses on the invalidate, with its transition, its tests, its no_control and its reference. An INVALIDATE of a key that the volume holds, taken while the owner's log is required and has never opened, was dropped as declined: the object stood until the caller's resend. The owner now holds the pair. It removes the object in a turn behind the log's open, writes the coverage page behind the removal and then sends INVALIDATED. A caller whose deadline comes first reads Expired as before, and the removal of that INVALIDATE still runs behind the open; its resend joins the held pair. A GET of the key ahead of the removal reads the stored bytes, since no INVALIDATED has gone out. Over a log that closed behind its open the owner drops the frame as declined, as it did. The driver's case an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline now runs over such a log, and the case of the held pair stands beside it. The duties' case a_warm_tenures_wire_purge_draws_no_invalidated_and_its_wire_put_is_granted_once_its_open_ends carries the name a_warm_tenure_answers_each_wire_purge_of_a_resident_key_and_grants_its_wire_put_once_its_open_ends and invalidates each of the four restored objects. The clauses on the put stand as they stood.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "mutations-at-a-required-closed-log-are-declined-or-refused-on-the-wire",
+    "reason": "Behind each start the tenure's log opens with the tenure's open, three store calls or more behind the first turn that serves. In a simulated load, 953 of 1,500 INVALIDATEs of cached keys sent from that turn drew no INVALIDATED at a takeover and 953 of 1,500 at a restart in place, at store calls of 5, 10 and 20 ms, and each object was served until a resend was admitted. An INVALIDATE of a key that is not cached was held through the same span and answered."
+  }
+}

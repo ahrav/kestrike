@@ -243,7 +243,9 @@ they cite, and each action's source. The other files of the comparison stand
 outside them: a later change of a script, a unit file, a data file or a
 delegated runbook moves no digest of the entry that delegates to it, and that
 entry reads no `STALE` for the change, so a new rehearsal of it follows such a
-change by the recorder's word alone. A delegated runbook is the file of its own entry, and a
+change by the recorder's word alone. The meaning of a `{parameter}` stands in
+the section "Parameters", which a digest covers only where the runbook links
+that section. A delegated runbook is the file of its own entry, and a
 change of it reads that entry `STALE` where the entry holds a recorded digest.
 The entry of a recorded rehearsal then takes these members:
 
@@ -270,7 +272,9 @@ The entry of a recorded rehearsal then takes these members:
   a gap. `NOT_MET`: the rehearsal did not reach the outcome. `INVALID`: the
   rehearsal does not count, as where its environment was not the one its rung
   names. A run by the runbook's author is no rehearsal and enters no entry:
-  `check` refuses an entry whose executor is its author.
+  `check` refuses an entry whose executor is its author. It compares the two
+  handles as texts, with letter case, blanks around them and one leading `@`
+  set aside, and knows no person: a full name beside a handle goes in.
 - The `sha256` of each action is the SHA-256 of the file its `path` names.
 
 A page can be the file of more than one entry: `RB-blocker.md` is the file of
@@ -321,7 +325,18 @@ traffic and that the rehearsal alone uses. At `game-day` the executor runs
 each step as written in staging, inside a run of a package of the game-day
 catalog and against the fault that package injects. An entry lists the rungs
 its rehearsal reached; `check` takes the list as the recorder's word and reads
-no rehearsal record.
+no rehearsal record. It holds the word to two facts of the tree, and each keeps
+the `runbooks` gate open. A `game-day` rung stands only where a package of the
+game-day catalog lists the runbook, injects a fault (its `mode` is no
+`tabletop`) and is not blocked. A plain `VERIFIED` at a live rung stands only
+where no Action of the page carries the mark of a step without a command in its
+first line.
+The rest is the recorder's word. No member names the package a rehearsal ran
+in, so a `game-day` rung that a free package allows may still come from
+another one. Nobody checks an `isolated-live` rung of a page whose Actions
+name their commands. Of `verified_revision`, `date` and `record_sha256`
+`check` holds the form alone: it looks up no commit, compares no day with a
+clock and reads no rehearsal record.
 
 `bash scripts/tool.sh readiness pin` then writes `runbooks_sha256` from the
 changed index. `check` refuses the first member it cannot take and names it.
@@ -329,6 +344,14 @@ Behind the refusal of a `verified_revision` that is no commit, such as the
 runbook's `Revision` number, and of a `rehearsal` of other keys, such as one
 without `record_sha256`, a second line, `readiness: the runbook index: `,
 names the member at fault as a path from the index's top.
+
+Close the recording with one read: `.runbooks[<id>]` in the document that
+`readiness check` prints is the `status` you wrote. Where it reads `STALE`,
+the recorded digests cover other bytes than the tree holds. `check` ends at
+exit 0 for that too, with an empty standard error, and the runbook's header
+keeps its word. So a header that reads `VERIFIED` says what the last recorder
+wrote; whether it still holds is this one read, and a reader who relies on the
+word takes it first.
 
 ## Changing a runbook or the rows it answers
 
@@ -708,7 +731,7 @@ first publish the document of a lower format stands, so read `format` first
 and take the next tick's document for a field of `part`. From
 `"format": 13` on the document names the schema of its `part` as
 `status_schema`, and a count of `part.receipts` is read by that schema:
-under schema 11 or 12 a held receipt counts under `held` alone, and under an
+under schema 11 or a later one a held receipt counts under `held` alone, and under an
 earlier schema under its phase as well. A document of a lower format names
 no schema: record `status_schema` as unread and read the schema as
 [the reconciler guide](../../agents/reconciler.md#the-sealed-statuss-schema)
@@ -1065,14 +1088,14 @@ The commands below read the store. Enter
 the commands whole, then type or paste the key on one line where they wait.
 The commands name themselves `store_read` in the shell they are entered in
 and read one key: for each further key enter `store_read` there, then the
-key. It reads under the values that the commands were entered with, which its
-`table:` and `region:` lines print. For another value, and in another shell,
+key. It reads under the values that the commands were entered with: its
+`table:` and `region:` lines print two of them, and its `instance:` line the
+table that the three led to. For another value, and in another shell,
 enter the commands whole again.
 The commands hold each value of the operator file once: ahead of entering
-them, replace `{store_read_profile}` in the request, and `{region}` and
-`{store_table}` on the line of their own above it, between the quotes. The
-request and the check of the reply's first field both read the table's name
-from that line.
+them, replace `{region}`, `{store_table}` and `{store_read_profile}` on the
+line of their own, between the quotes. Both requests and the check of each
+reply's first field read the three values from that line.
 The commands read the key in their own subshell, into a name they unset there
 first, as a name reference and then as a variable, so no value, no attribute
 and no reference to another name that the shell holds under one of their
@@ -1085,12 +1108,23 @@ key they read, and a decoded record opens with the decoder's `key:` line.
 Compare both lines with the key entered: a reading whose `pk:` line or
 `key:` line names another key is a reading of that other key, and the record
 of the key entered stays unread. Behind the `pk:` line the commands print
-`table:` and `region:`, the table's name and the Region that the request
-names: record both lines with the decode. They state what the request
-asked and name no account, which the profile selects. A line of the two
+`table:` and `region:`, the table's name and the Region that the requests
+name: record both lines with the decode. They state what the requests
+asked and name no account, which the profile selects. A value of the three
 that names nothing ends the commands there with `read failed` and no
 request: an AWS CLI that is given an empty Region can ask its profile's
-own. A key
+own. Behind those two lines the commands ask the store for the table's
+description, under the same three values, and print `instance:` and the
+`TableId` of the table that answered, in lowercase, ahead of the item's
+request: record that line with the decode as well. Hold it to the `TableId`
+in the line `store table ... opened` of the zone's running reconciler
+([the reconciler guide](../../agents/reconciler.md#configuration-file)
+states the line, and step 3 of [RB-control-plane](RB-control-plane.md) reads
+it from the unit's journal). Equal, the reply behind the line is of the
+zone's store. Another `TableId` is another table under that name, as one of
+another account or Region, or a restored copy: take every reply behind it,
+`no item:` among them, as a record that cannot be read, set the three values
+right and read again. A key
 that the store client writes holds no newline (`fn text` above), so a listed
 key that spans lines, like any key the decoder refuses, is no record the
 reconciler reads: record it as listed and escalate it to the runbook's
@@ -1099,8 +1133,8 @@ escalation owner.
 ```bash
 store_read() (
   shopt -u nocasematch
-  unset -n LC_ALL pk probe refusal expected reply row ver val fields s region table &&
-  unset -v LC_ALL pk probe refusal expected reply row ver val fields s region table &&
+  unset -n LC_ALL pk probe refusal expected reply row ver val fields s region table profile place &&
+  unset -v LC_ALL pk probe refusal expected reply row ver val fields s region table profile place &&
     export LC_ALL=C && IFS= read -r pk || { echo 'key refused'; exit 2; }
   probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
   expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
@@ -1111,11 +1145,21 @@ store_read() (
   [ "$probe" = 1 ] || { refusal=${refusal%%$'\n'*}
     printf '%s\n' "$refusal" >&2; echo "$probe"; exit 2; }
   echo "pk: $pk"
-  region='{region}' table='{store_table}'
+  region='{region}' table='{store_table}' profile='{store_read_profile}'
   echo "table: $table"; echo "region: $region"
-  [ -n "$region" ] && [ -n "$table" ] || { echo 'read failed'; exit 2; }
+  [ -n "$region" ] && [ -n "$table" ] && [ -n "$profile" ] ||
+    { echo 'read failed'; exit 2; }
+  place=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
+      describe-table --profile "$profile" --region "$region" --table-name "$table" \
+      --query 'Table.[TableName, TableId]' --output text && echo .) ||
+    { echo 'place unreadable'; exit 2; }
+  [ "${place%%$'\t'*}" = "$table" ] || { echo 'place unreadable'; exit 2; }
+  place=${place#*$'\t'}
+  row=$'^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\n\\.$'
+  [[ $place =~ $row ]] || { echo 'place unreadable'; exit 2; }
+  place=${place%$'\n'.}; echo "instance: ${place,,}"
   reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
-      get-item --profile {store_read_profile} --region "$region" --table-name "$table" \
+      get-item --profile "$profile" --region "$region" --table-name "$table" \
       --consistent-read --return-consumed-capacity TOTAL --key "{\"pk\":{\"S\":\"$pk\"}}" \
       --query '[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]' \
       --output text && echo .) ||
@@ -1143,7 +1187,8 @@ store_read
 ```
 
 The commands print `pk:` and the key they read, then `table:` and `region:`,
-the table's name and the Region that the request names, then `ver:`, then the
+the table's name and the Region that the requests name, then `instance:`,
+the `TableId` of the table that answered, then `ver:`, then the
 decoder's `key:` line, its `format:` line,
 the format version the value carries, and labeled lines for the record's fields, each
 under its name: volumes and instances by their IDs, hosts by their fleet
@@ -1173,7 +1218,7 @@ record's own decoder accepts it: `Record::decode` of
 coverage pages), `failover/standbys.rs` (the census) and `failover/loss.rs`
 (the receipt). It reads standard input alone, and no store, file or credential.
 
-Six outcomes leave the record unread or undecoded, and a step takes each as
+Seven outcomes leave the record unread or undecoded, and a step takes each as
 unknown and never as evidence of what the record holds: a key line that the
 commands do not read whole, a name of theirs, `LC_ALL` among them, that the
 shell holds read-only
@@ -1194,7 +1239,10 @@ ends otherwise, the fault is the
 host's or the build's. A decoder that does not run, or whose key
 check ends with a status other than 0, 1 and 2, or with status 1 and another
 message than its refusal of the one byte it is given, prints `no decoder`, each ahead of
-the read; a read that
+the read; a request for the table's description that fails, or whose reply
+does not open with the table's name or holds no `TableId` of 32 hexadecimal
+digits in groups of 8, 4, 4, 4 and 12, prints `place unreadable`, and the
+commands ask for no item; a read that
 fails prints `read failed`; a reply that does not open with the table's name,
 or that is not, behind that name, the one line of the key entered, a
 version, a value and a 16-byte write ID the store writes prints
@@ -1215,9 +1263,9 @@ The commands read no whole key line where the line ends without its newline;
 where the shell holds one of their names, `LC_ALL` among them, read-only, the
 shell's message on
 standard error names it, and the read is made again in a new shell.
-`read failed` also covers a fault of the operator's side, a profile that does
+`place unreadable` and `read failed` also cover a fault of the operator's side, a profile that does
 not resolve, credentials that have expired or a role that may not read the
-table among them, which the AWS CLI's message on standard error names: correct it and read again, and take a step's
+table or its description among them, which the AWS CLI's message on standard error names: correct it and read again, and take a step's
 path for a failed read where the message names the store or the read's
 deadline and refuses no right. A step that names no path for a record it cannot read or decode
 stops there, takes nothing from the record, and escalates to its runbook's
@@ -1225,8 +1273,20 @@ escalation owner with the printed lines. A reply that holds its consumed
 capacity under the table's name and no item prints
 `no item:` and the key the read asked for: the strongly consistent read shows
 that no item stands under that key as
-written. A step that states a rule for that absence follows it, and every
-other step takes the reply as it takes a record that cannot be read. On an
+written, in the table whose `TableId` the `instance:` line prints. The lines
+beside it are the same where the three values lead to an empty table of the
+same name, in another account for example, so the `instance:` line is the
+proof of the place: where it holds the `TableId` of the running reconciler's
+line `store table ... opened`, a step that states a rule for that absence
+follows it. A decoded record proves no place: a restored copy of the table
+keeps its bytes, `namespace:` among them. Under another `TableId`, and in every
+other step, take the reply as a record that cannot be read. The scan of
+[RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 and the capture of
+[RB-unknown-write](RB-unknown-write.md) take the three values for themselves
+and print no such line: prove their place by `Table.TableId` of the
+`describe-table` command of [RB-control-plane](RB-control-plane.md) step 3,
+entered with that form's own three values, equal to the same line of the
+reconciler. On an
 HTTP 200 whose body is cut short, is empty or is a page of a party on the
 path, the AWS CLI ends with status 0 and prints `None` for each field of the
 query: the commands print `item unreadable` for that output, and it shows
@@ -1267,7 +1327,7 @@ its source and read once more. `no decoder`: correct the decoder's build or its 
 alias or a function that the shell holds under `kestrike-record`, and read once
 more. Where either outcome stands, escalate with the printed lines. `read failed` and
 `item unreadable`: escalate with the output, behind the one further read that a corrected fault of the
-operator's side allows. A `ver:` line with a `val:` line and no field: escalate with the output; the decoder
+operator's side allows. `place unreadable`: the same act, and no item was asked for. A `ver:` line with a `val:` line and no field: escalate with the output; the decoder
 refused the value or ended on another status or a signal, and its message, where it printed one, says why.
 Each escalation goes to the runbook's escalation owner, and the step takes nothing from the record.
 
@@ -1520,7 +1580,7 @@ step that needs one stops.
 | `{directory_lock}` | The zone's directory lock: the lock file an edit of `{directory_file}` takes. | site |
 | `{hold_file}` | The lock and the record of the holds of the unit `kestrike-reconciler` on `{reconciler_host}`, which the text below the table provisions. | site |
 | `{host_change_record}` | The site's record of the changes made on `{reconciler_host}`: each mount and each unmount there, and each first start of the unit `kestrike-reconciler` for a zone, with its time. A step that reads it names a span of time and what that span must not hold. The reading meets the step's condition only where the record covers the whole span and no entry of the span names what the step rules out. A record that does not cover the span, and a site that keeps no such record, leave the condition open, and the step takes its stop. | site |
-| `{store_read_role}`, `{ec2_read_role}` | The read-only roles for the store and for EC2. | site |
+| `{store_read_role}`, `{ec2_read_role}` | The read-only roles for the store and for EC2. The store's role holds `dynamodb:GetItem` and `dynamodb:DescribeTable` on `{store_table}`: the commands of [reading a store record](#reading-a-store-record) ask for the table's description ahead of each item. A runbook whose step scans the table names that right in its Required access row. | site |
 | `{store_read_profile}`, `{ec2_read_profile}` | The AWS CLI profiles that reach those roles, the value of `--profile`. | site |
 | `{aws_cli}` | The absolute path of the AWS CLI that the site installed. A step that names it compares it with the file that `PATH` resolves for `aws`. | site |
 | `{evidence_store}` | Where evidence is recorded. Step C1 of [RB-route-recovery](RB-route-recovery.md) keeps a record there only where the operator file states the store's search by key, its three writes, its record version and its refusals, as that runbook's row Required access names them. | site |
@@ -1542,11 +1602,11 @@ step that needs one stops.
 | `{takeover_wait}` | The wait for a standby's takeover: the whole Timeout of step H1 of [RB-blocker](RB-blocker.md), and the time added to `RESTART_GRACE_US` behind a stop in its steps T2 and V2 and in step K2 of [RB-attach-slots](RB-attach-slots.md). | site |
 | `{store_poll}`, `{zone_hold_review}` | Two intervals: between the reads of RB-store-degraded's step 2, and between the reviews of a zone hold. | site |
 | `{handoff_deadline}`, `{stall_window}` | The deadline of a handoff request, and the stall row's window for a zone: six times the zone's configured `report_period_us`, and with another span step 5 of [RB-activation](RB-activation.md) keeps the gate closed. | site |
-| `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}`, `{wave_authorization_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, the observation window, the progress bound, the bounds of the hold alarm, the retry and the spacing, and the longest life of an authorization. `rollout::Bounds::new` refuses a zero for each but `{wave_spacing_us}`, a `{wave_progress_us}` at or below `{wave_window_us}` and a `{wave_hold_alarm_us}` below it. | site |
+| `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}`, `{wave_authorization_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, the observation window, the progress bound, the bounds of the hold alarm, the retry and the spacing, and the longest life of an authorization. `rollout::Bounds::new` refuses a zero for each but `{wave_spacing_us}`, a `{wave_progress_us}` at or below `{wave_window_us}` and a `{wave_hold_alarm_us}` below it. The site sets `{wave_window_us}` above the longest time that an owner of its own is out at a restart ([RB-wave](RB-wave.md#what-the-code-does)). | site |
 | `{stall_stop_max}`, `{return_batch}` | Counts: the most other shards of a host that a stop of its owner process may list, and the hosts a zone return starts at a time. | site |
 | `{origin_load_budget}` | The origin request rate a returning zone may add above `{origin_baseline}`. | site |
 | `{security_owner}` | The person who decides that a principal's key is revoked in [RB-client-key](RB-client-key.md), and who holds the principal's new key. | site |
-| `{owner_inventory}`, `{owner_config}` | The operator file's list of the owner configurations that name a client's principal, each with its host, its path and its shard, and the path of one of them on its host. | site |
+| `{owner_inventory}`, `{owner_config}` | The operator file's list of the owner configurations, each with its host, its path, its shard and the principals it names, and the path of one of them on its host. | site |
 | `{client_host}`, `{client_state}` | The host of a principal's service, and the state directory of its `kestrike-client` there (`--state`). `{client_unit}` of RB-client-key is the unit on that host. | site |
 | `{standby_wait}`, `{owner_wait}` | Two waits of RB-client-key: for a restarted standby to wait again, and for the shard of a restarted owner to serve again. | site |
 | `{limit_ms}` | The deadline of a `kestrike-client` request word's request, in milliseconds (`--limit-ms`). The word itself waits up to one minute longer. | site |
@@ -1832,10 +1892,12 @@ version and the count alone; a run's first admission names the version alone.
 
 ### The repair of a refused edit
 
-Leave the unit running: a restart admits the file on disk with no comparison, or stops on one that fails a check. The
-repair restores the previous content at a higher version, under the same lock. Take one more reply first, and go on
-only where it reads `active` under the baseline's `InvocationID`. Under another value the loop has started again and
-`$kept` is no content that it holds: make no repair by this rule. A run that admitted the file on disk gives the edit
+Leave the unit running: a restart stops on a file that fails a check, and compares a repair with no earlier directory.
+The repair restores the previous content at a higher version, under the same lock. Take one more reply first, and go
+on only where it reads `active` under the baseline's `InvocationID`. Under another value the loop has started again,
+and `$kept` is a content that it states only where its document reads `refused` with a `succession` for the bytes at
+`{directory_file}`: such a run refuses what the run before it refused, and the repair goes on under the new
+`InvocationID`. Else make no repair by this rule. A run that admitted the file on disk gives the edit
 its first end, and a unit that stopped on the file goes by exit 2 of
 [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service). With no kept copy, or with a refused
 version that cannot be read, escalate.

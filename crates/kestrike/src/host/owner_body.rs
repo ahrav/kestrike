@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use super::link::{Incarnation, Status};
 use super::owners::{Cleaned, Ending, Pulse, Start, clean_up};
-use super::panic_note::{PanicNote, bounded};
+use super::panic_note::{Mark, PanicNote, bounded, mark};
 use crate::bind::OwnerLock;
 use crate::failover::report::Ended;
 use crate::native::{
@@ -82,15 +82,13 @@ pub enum Step {
 pub struct End {
     pub kept: Kept,
     pub undo: Option<RegistrationError>,
-    /// [`Ending::held`] mirrors `unproven`: an attempted undo sets it on a [`RegistrationStep::DeviceStop`]
-    /// error; if the watchdog refuses startup, the thread sets it when `registration.devices() > 0` after
-    /// processing any stop proof.
     pub unproven: bool,
     pub lost: bool,
     /// `note` holds the tenure's first panic.
     pub note: Option<PanicNote>,
     /// `unwound` is `true` when the tenure unwound or the drop of a value it returned unwound.
     pub unwound: bool,
+    pub struck: bool,
 }
 
 /// A tenure reports its statuses and its roots through a `Report`.
@@ -148,11 +146,14 @@ pub struct Held<'l, 'f, 'a, O: Owner + ?Sized> {
     pub seat: O::Seat,
     pub stop: &'f AtomicBool,
     pub report: &'f Report<'f>,
+    pub panics: Mark,
 }
 
 pub struct Tenure<C, R> {
     pub label: Option<Ended>,
     pub planned: bool,
+    /// [`body`] returns this value as [`Ending::done`].
+    pub done: bool,
     pub unpublished: Option<Box<Status>>,
     pub client: Option<C>,
     pub returned: Option<R>,
@@ -202,6 +203,14 @@ pub trait Owner: Sync {
         Duration::from_micros(PATIENCE_US)
     }
 
+    fn port_stopped(&self, _owner: usize) -> bool {
+        false
+    }
+
+    fn settled(&self, _owner: usize) -> bool {
+        false
+    }
+
     fn room(&self, place: &mut Self::Place, kept: Kept) -> bool;
 
     fn refused(&self, owner: usize, step: Step, refusal: Self::Refusal);
@@ -217,11 +226,13 @@ struct Told<'t> {
     stop: &'t AtomicBool,
     report: &'t Report<'t>,
     proof: &'t Receiver<DeviceStopped>,
+    panics: Mark,
 }
 
 struct Ran {
     label: Option<Ended>,
     planned: bool,
+    done: bool,
     unpublished: Option<Box<Status>>,
     end: End,
 }
@@ -237,7 +248,11 @@ fn released<P: Platform>(arena: BufferArena<P>) -> u64 {
     match arena.release() {
         Ok(Released::Complete) => 0,
         Ok(Released::Retained(mapping)) => mapping.len as u64,
-        Err(blocked) => blocked.arena.backing().extent() as u64,
+        Err(blocked) => {
+            let extent = blocked.arena.backing().extent() as u64;
+            std::mem::forget(blocked.arena);
+            extent
+        }
     }
 }
 
@@ -259,6 +274,7 @@ pub fn body<O: Owner>(owner: &O, start: Start<'_, O::Seat, Entry>) -> Ending<Ent
     } = start;
     let carried = entry.map_or_else(Kept::default, |entry| entry.kept);
     let report = Report::new(at, pulse);
+    let panics = mark(at);
     let told = Told {
         at,
         incarnation,
@@ -267,10 +283,12 @@ pub fn body<O: Owner>(owner: &O, start: Start<'_, O::Seat, Entry>) -> Ending<Ent
         stop,
         report: &report,
         proof: &proof,
+        panics,
     };
     let mut ran = Ran {
         label: Some(Ended::Fault),
         planned: false,
+        done: false,
         unpublished: None,
         end: End::default(),
     };
@@ -300,14 +318,17 @@ pub fn body<O: Owner>(owner: &O, start: Start<'_, O::Seat, Entry>) -> Ending<Ent
     let Ran {
         mut label,
         mut planned,
+        done,
         unpublished,
-        end,
+        mut end,
     } = ran;
+    end.struck = end.note.is_some() || end.unwound || panics.struck();
     if end.unwound {
         (label, planned) = (Some(Ended::Rerun), false);
     }
     let (kept, held) = (carried.with(end.kept), end.unproven);
     let lost = end.lost;
+    let done = done || owner.settled(at);
     owner.ended(at, end);
     Ending {
         label,
@@ -317,6 +338,7 @@ pub fn body<O: Owner>(owner: &O, start: Start<'_, O::Seat, Entry>) -> Ending<Ent
         last,
         held,
         lost,
+        done,
     }
 }
 
@@ -363,6 +385,7 @@ fn locked<O: Owner>(owner: &O, lock: &OwnerLock, seat: O::Seat, told: &Told<'_>,
                 seat,
                 stop: told.stop,
                 report: told.report,
+                panics: told.panics,
             };
             let (tenure, note) = bounded(&format!("owner.{at}"), || owner.tenure(held));
             ran.end.note = note;
@@ -370,6 +393,7 @@ fn locked<O: Owner>(owner: &O, lock: &OwnerLock, seat: O::Seat, told: &Told<'_>,
                 Some(tenure) => {
                     ran.label = tenure.label;
                     ran.planned = tenure.planned;
+                    ran.done = tenure.done;
                     ran.unpublished = tenure.unpublished;
                     (tenure.client, tenure.returned, tenure.proof)
                 }
@@ -398,9 +422,14 @@ fn locked<O: Owner>(owner: &O, lock: &OwnerLock, seat: O::Seat, told: &Told<'_>,
                         .as_ref()
                         .is_err_and(|retained| retained.port_counted());
                     ran.end.undo = undone.err().map(|retained| retained.error);
-                    let live =
-                        |error: RegistrationError| error.step == RegistrationStep::DeviceStop;
-                    ran.end.unproven = ran.end.undo.is_some_and(live);
+                    let live = |error: RegistrationError| {
+                        matches!(
+                            error.step,
+                            RegistrationStep::DeviceStop | RegistrationStep::Watchdog
+                        )
+                    };
+                    let _ = watchdog.disarm();
+                    ran.end.unproven = ran.end.undo.is_some_and(live) || watchdog.expired();
                 }
                 Err(refusal) => {
                     owner.refused(at, Step::Watchdog, refusal);
