@@ -376,7 +376,10 @@ impl FollowConfig {
 pub struct ParkedReport {
     /// GETs that joined a fill and parked.
     pub joined: u64,
-    /// Parked GETs that acquired the published version and started a read.
+    /// Parked GETs that acquired the published version and left the parked
+    /// table for its read: the read started or, on an owner that counts its
+    /// GETs by bytes, found no read seat and went to wait for one in the
+    /// owner's seat list.
     pub woke: u64,
     /// Parked GETs a wake visit ended: by the producer's terminal, the
     /// observation's or the acquisition's refusal, the read's refusal

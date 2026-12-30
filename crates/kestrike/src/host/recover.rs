@@ -445,8 +445,10 @@ pub struct Ended<'a, D: Disk> {
     /// its sequence, of the record's reach, of the mapped volume or of the fencer it could not build, carries
     /// that check as a [`Cause::Open`]. An end that had an exit, and whose unused clock, lent closure or
     /// authority unwound as it dropped, keeps the cause it carried, and where it carried none it keeps the exit
-    /// it had ahead of that drop here, as [`Cause::Exit`]; a waiting role whose unused clock or uncalled
-    /// connector unwound had no exit ahead of that drop and reads `None`. A success that such a closure ended
+    /// it had ahead of that drop here, as [`Cause::Exit`]. A waiting role whose fencer held no device ends
+    /// through no exit, so where its unused clock or its uncalled connector unwound it had no exit ahead of
+    /// that drop and reads `None`; a waiting role that was given a connected fencer had its [`Exit::Fault`]
+    /// ahead of the drop and keeps it here, as [`Cause::Exit`]. A success that such a closure ended
     /// carries its exit, [`Rerun::Unwound`], here.
     pub cause: Option<Cause>,
     /// Whether a fresh first acquisition's refusal shows the record bumped, which selects the restart's role for the

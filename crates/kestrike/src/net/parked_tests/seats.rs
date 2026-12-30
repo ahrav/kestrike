@@ -150,8 +150,9 @@ fn version(bytes: &[u8], joined: &[u8], replacement: &[u8]) -> &'static str {
 
 /// A second PUT replaces the key while the GET waits for the seat. The GET joined the first upload's version,
 /// which is the key's object no longer, so it ends `RequestPressure`, the status of a declined read, with no
-/// byte handed out, and its reader asks again. An owner that queued the woken GET by its request alone and read
-/// by key once the seat came free would answer it `Complete` with the replacement's bytes.
+/// byte handed out: its client's GET ends in pressure, and the caller may submit a fresh GET. An owner that
+/// queued the woken GET by its request alone and read by key once the seat came free would answer it
+/// `Complete` with the replacement's bytes.
 #[test]
 fn a_joined_get_whose_version_is_replaced_while_it_waits_for_a_read_seat_ends_request_pressure_with_no_bytes()
  {
