@@ -310,6 +310,8 @@ pub use warm::WarmSource;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use warm::cycle_tests as warm_cycle;
 #[cfg(test)]
+pub(crate) use warm::read_tests as warm_read;
+#[cfg(test)]
 pub(crate) use warm::sim_tests as warm_sim;
 #[cfg(test)]
 mod warm_encoding_tests;
