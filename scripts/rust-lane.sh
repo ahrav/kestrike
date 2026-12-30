@@ -1893,6 +1893,9 @@ asan() {
   # the system allocator returns.
   export RUSTFLAGS="$ASAN_RUSTFLAGS" ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1
   [ "$machine" != aarch64 ] || RUSTFLAGS+=" -Ctarget-feature=+lse"
+  # The sanitizer lays guard bytes around the locals of a frame, so a case that keeps to a test thread's 2 MiB of
+  # stack elsewhere can pass them here. Each thread that states no stack of its own takes these 16 MiB.
+  export RUST_MIN_STACK=16777216
   sysroot=$(rustc "+$NIGHTLY" --print sysroot)
   runtime=$sysroot/lib/rustlib/$target/lib/librustc-nightly_rt.asan.a
   [ -f "$runtime" ] || fail "the nightly supplies no address sanitizer runtime at $runtime"
@@ -1905,7 +1908,7 @@ asan() {
     || fail "llvm-symbolizer is missing from PATH; the overflow control needs named frames; provision LLVM on the runner"
   version=$("$symbolizer" --version 2>&1) \
     || fail "llvm-symbolizer --version failed; provision LLVM on the runner"
-  printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS; ASAN_OPTIONS=$ASAN_OPTIONS" \
+  printf '%s\n' "${PINS[@]}" "- RUST_MIN_STACK=$RUST_MIN_STACK; RUSTFLAGS=$RUSTFLAGS; ASAN_OPTIONS=$ASAN_OPTIONS" \
     "- llvm-symbolizer $symbolizer; $(printf '%s' "$version" | tr -s '[:space:]' ' ' | sed 's/ $//')" > "$EVIDENCE/pins.txt"
   measured=$(bash scripts/tool.sh lane-read measured-rows "$EVIDENCE/native-archive-rows.txt" "$SPDK_SYS_ARCHIVES") \
     || code=$?
@@ -1943,8 +1946,8 @@ asan() {
   LIST=(deadline "${ASAN_LIST_MINUTES}m" "${sanitized[@]}" --lib --test net_unit --test failover_unit --test storage_unit --test cell_unit)
   listings --cfg asan
   RUN=("${sanitized[@]}" --lib --test net_unit --test failover_unit --test storage_unit --test cell_unit --no-fail-fast)
-  printf 'CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=%s RUSTFLAGS="%s" ASAN_OPTIONS=%s %s\n' \
-    "$SPDK_PKG_CONFIG_PATH" "$RUSTFLAGS" "$ASAN_OPTIONS" "${RUN[*]}" > "$EVIDENCE/replay.txt"
+  printf 'RUST_MIN_STACK=%s CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=%s RUSTFLAGS="%s" ASAN_OPTIONS=%s %s\n' \
+    "$RUST_MIN_STACK" "$SPDK_PKG_CONFIG_PATH" "$RUSTFLAGS" "$ASAN_OPTIONS" "${RUN[*]}" > "$EVIDENCE/replay.txt"
   judge "${ASAN_RUN_MINUTES}m" --cfg asan
 }
 

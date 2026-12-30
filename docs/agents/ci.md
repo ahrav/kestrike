@@ -2000,7 +2000,12 @@ when the step's test selection or the nightly pin changes.
   leak detection is off and earns no credit, and the sanitizer's allocator
   returns null for a size it refuses, as the system allocator does, so a
   test of a reservation that must be refused sees the refusal where the
-  sanitizer would otherwise end the process.
+  sanitizer would otherwise end the process. It also sets
+  `RUST_MIN_STACK=16777216`, the stack of each thread that states none, the
+  test threads among them: the sanitizer lays guard bytes around the locals
+  of a frame, and a case of `cell_unit` that keeps to a test thread's 2 MiB
+  elsewhere passes them in this lane, where the overflow ends the whole
+  program.
   The five build steps run on two Cargo jobs, the lane's own count
   (`ASAN_BUILD_JOBS`), which each step names on its command line, where
   Cargo takes it ahead of the workflow's `CARGO_BUILD_JOBS`: under a
@@ -8485,6 +8490,7 @@ pull request that cites a mutation report, follow
   `CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu`,
   `CARGO_UNSTABLE_BUILD_STD=std`, `CARGO_PROFILE_DEV_OPT_LEVEL=1`,
   `CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
+  `RUST_MIN_STACK=16777216`,
   `RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"`, and
   `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`, as
   `scripts/rust-lane.sh asan` sets them. A lab case of the workspace
