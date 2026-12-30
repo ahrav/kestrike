@@ -413,11 +413,9 @@ fn negative_control_a_driver_that_drops_a_call_fails_the_replay() {
 /// length than its steps ahead of any state.
 #[test]
 fn negative_control_a_watchdog_trace_that_is_not_whole_is_refused() {
-    replay_trace::refuses_a_partial_trace(
-        fixture("disarm_then_rearm"),
-        ("watchdog", STATE),
-        |json| replay(json, Driver::Faithful),
-    );
+    replay_trace::refuses_a_partial_trace(fixture("step_a"), ("watchdog", STATE), |json| {
+        replay(json, Driver::Faithful)
+    });
 }
 
 /// A trace that records another outcome or another wait than the model's

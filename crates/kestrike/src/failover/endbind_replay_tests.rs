@@ -333,8 +333,9 @@ type Step = (String, String, String, String, bool);
 ///     other failure of the driver's own read or write;
 ///   - `entry <event>` when a stored entry has no model counterpart: a forced detach, a host or an instance
 ///     outside the model, or a number other than its place;
-///   - `stored <seen>, modeled <seen>` when the [`Seen`] tuples differ, and `the shard record moved` when the
-///     shard record's commit count differs from the one the trace began on.
+///   - `stored <seen>, modeled <seen>` when the [`Seen`] tuples differ, and `<n> shard writes, modeled version
+///     <version>` when the commits of the shard record since the trace began, plus one, are not the version the
+///     step records.
 fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
     let (states, meta) = states(json, MODEL, "endbind")?;
     let store = seeded_with(seeded(meta["root"].as_str().ok_or("fixture root")?)?);

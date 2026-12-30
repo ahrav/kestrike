@@ -8613,9 +8613,10 @@ references, which the device reference count shows as their sum, and its
 reach `init`, every choice of `step`, the refusal `Exhausted` of `acquire`
 and of `post`, and every outcome of `ret` and `view`; the test asserts that
 set. It requires the model's text to hold the `step` declaration that the set
-is written for, as whole lines and once with comments counted, so a text whose `step` has one
-more choice is refused, also beside the committed declaration in a comment,
-unless a comment parts its words `action` and `step`. The replay refuses a trace in which an object names a member twice, a
+is written for, as the last lines of its module and once with comments counted,
+so a text whose `step` has one more choice is refused, also beside the
+committed declaration in a comment. The replay refuses a trace in which an
+object names a member twice, a
 trace whose recorded `model_sha256` differs from the SHA-256 of `pool.qnt`,
 one whose `states`
 is no array, or one that holds no state or whose state count differs from
@@ -8822,9 +8823,9 @@ steps of the model's own `step` under pinned seeds, which together reach
 `init` and every choice of `step` with each outcome; the test asserts that
 set, and it requires the model's text to hold the `step` line that list is
 written for, through a function of that text: the examples with one more
-choice are refused. Comments count in both checks: some line must match
-exactly, and the text without whitespace must contain `actionstep` exactly
-once. Each trace names the model's sha256. The replay
+choice are refused. That line and the closing brace of its module
+must end the text, and the text without whitespace, comments included, must
+contain `actionstep` exactly once. Each trace names the model's sha256. The replay
 refuses, before any state replays, a trace that holds no state or whose
 state count differs from its recorded steps plus one; recorded steps of
 -1, of null or of no member are refused there, with or without a state. It
@@ -9292,9 +9293,9 @@ of the model's own `step` under pinned seeds, which together reach `init`
 and every choice of `step` with each outcome; the test asserts that set,
 and it requires the model's text to hold the `step` line that list is
 written for, through a function of that text: the examples with one more
-choice are refused. Comments count in both checks: some line must match
-exactly, and the text without whitespace must contain `actionstep` exactly
-once. Each trace names the model's sha256. The replay
+choice are refused. That line and the closing brace of its module
+must end the text, and the text without whitespace, comments included, must
+contain `actionstep` exactly once. Each trace names the model's sha256. The replay
 refuses, before any state replays, a trace that holds no state or whose
 state count differs from its recorded steps plus one; recorded steps of
 -1, of null or of no member are refused there, with or without a state. It
@@ -9437,9 +9438,9 @@ allocator's refusal with the recorded outcome. The model's `held` set and
 `misplaced` history stay inside the model. Together the traces reach
 `init` and every outcome of both actions; the test asserts that set. It
 requires the model's text to hold the `step` declaration that the set is
-written for, as whole lines and once with comments counted, so a text whose `step` has one
-more choice is refused, also beside the committed declaration in a comment,
-unless a comment parts its words `action` and `step`. The
+written for, as the last lines of its module and once with comments counted, so
+a text whose `step` has one more choice is refused, also beside the committed
+declaration in a comment. The
 replay refuses a trace in which an object names a member twice, a trace
 whose recorded `model_sha256` differs from the SHA-256 of `extent.qnt`, one
 whose `states` or
@@ -10512,10 +10513,10 @@ on its own thread over a proxy that parks every store request and every
 provider create until the trace's step answers it. The evidence is sampled:
 it covers the schedules of the committed traces alone. The test requires the
 model's text to hold the `step` declaration whose choices the replay drives, as
-whole lines and once with comments counted, so a text whose `step` has one
-more choice is refused, also beside the committed declaration in a comment,
-unless a comment parts its words `action` and `step`. The link
-leaves out layouts, since every receipt and provider call carries the replay's one
+the last lines of its module and once with comments counted, so a text whose
+`step` has one more choice is refused, also beside the committed declaration in
+a comment. The link leaves out
+layouts, since every receipt and provider call carries the replay's one
 layout; the token's text beyond its equality with the production
 `Receipt::token` of the model's shard and attempt, which the expected token
 also uses; and the real provider, since `Provisioner` keeps each token's
@@ -12934,9 +12935,9 @@ operation runs on its own thread over a proxy store that parks every request
 until the trace's step answers it. The evidence is sampled: it covers the
 schedules of the committed traces alone. The test requires the model's text to
 hold the two lines of the `step` declaration whose choices the replay drives,
-as whole lines and once with comments counted, so a text whose `step` has one
-more choice is refused, also beside the committed declaration in a comment,
-unless a comment parts its words `action` and `step`.
+as the last lines of its module and once with comments counted, so a text whose
+`step` has one more choice is refused, also beside the committed declaration in
+a comment.
 
 The Rust standbys writer, `bash scripts/tool.sh standbys_fixtures --quint QUINT --output DIR`,
 uses the [Rust declaration](../crates/kestrike-tools/src/quint_check/standbys/fixtures.rs).
@@ -13422,10 +13423,9 @@ against the reconciler, and the obligation record
 `binding-end-trace-correspondence` cites it. It compares the digest each
 trace records with the model file's bytes and runs no state of the model. It
 requires the model's text to hold the eighteen lines of the `step` declaration
-whose choices the replay drives, as whole lines and once with comments counted,
-so a text whose `step` has one
-more choice is refused, also beside the committed declaration in a comment,
-unless a comment parts its words `action` and `step`. The family lists no
+whose choices the replay drives, as the last lines of its module and once with
+comments counted, so a text whose `step` has one more choice is refused, also
+beside the committed declaration in a comment. The family lists no
 replay case, and its `command` refuses one with
 `the endbind replay has no declared command`. The case
 `the_committed_traces_bind_to_the_model_and_the_declaration_and_a_changed_recipe_drifts`

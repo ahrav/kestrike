@@ -123,24 +123,19 @@ pub(crate) fn edited(json: &str, edit: impl FnOnce(&mut Value)) -> String {
     trace.to_string()
 }
 
-/// `step_line` requires `step`, the declaration of the model's `step` whose choices a replay
-/// drives, to stand in `model` as consecutive whole lines and to be the one `action step` there.
+/// `step_line` requires `model` to end in `step`, the declaration of the model's `step` whose
+/// choices a replay drives, and the closing brace of its module, line for line, and to hold no other
+/// `action step`. So the declaration stands in no comment and nothing goes on behind it.
 ///
-/// The count of `action step` ignores whitespace and includes comments, so a copy of `step` in a
-/// block comment counts as a second match beside a live declaration, and so does an action whose
-/// name begins with `step`. The count reads no comment as one: a live declaration whose two words a
-/// comment parts is not counted, so a text that holds such a declaration beside a copy of `step` on
-/// a comment's lines of its own passes. Nothing here reads the line behind the declaration, where
-/// one could go on.
+/// The count of `action step` ignores whitespace and includes comments, and an action whose name
+/// begins with `step` counts as well.
 ///
 /// # Errors
 ///
 /// `step_line` returns `Err` for every other `model`.
 pub(crate) fn step_line(model: &str, step: &str) -> Result<(), &'static str> {
-    let (lines, step): (Vec<&str>, Vec<&str>) = (model.lines().collect(), step.lines().collect());
     let dense: String = model.split_whitespace().collect();
-    if lines.windows(step.len()).any(|run| run == step) && dense.matches("actionstep").count() == 1
-    {
+    if model.ends_with(&format!("\n{step}\n}}\n")) && dense.matches("actionstep").count() == 1 {
         Ok(())
     } else {
         Err("the model's step chooses among other actions than the replay drives")
@@ -148,100 +143,87 @@ pub(crate) fn step_line(model: &str, step: &str) -> Result<(), &'static str> {
 }
 
 /// `refuses_a_grown_step` is the control of a replay's [`step_line`]. It asserts that `step_line`
-/// refuses each text of `model` whose `step` holds one more choice, the model's own `init` ahead
-/// of its first or behind its last, and each text that keeps `step` in line comments or, byte for
-/// byte, in a block comment above that grown declaration, whatever blanks part the grown
-/// declaration's two words. Above a grown declaration whose words a comment parts, it asserts the
-/// refusal of the line comments alone, which are no lines of the declaration.
+/// refuses each text of `model` whose `step` holds one more choice, the model's own `init` ahead of
+/// its first or behind its last, whatever blanks or comment part the declaration's two words, by
+/// itself and below a copy of `step` in line comments or in a block comment, and the text whose
+/// `step` goes on behind its last line.
 pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
     let model = std::str::from_utf8(model).unwrap();
-    let refused = Err("the model's step chooses among other actions than the replay drives");
     assert!(
         model.contains("\n  action init = ") && !step.contains("init"),
         "premise: the model defines `init`, which its step does not choose"
     );
+    let refused = |live: &str| {
+        let text = model.replacen(step, live, 1);
+        assert_ne!(text, model, "premise: the text holds the declaration");
+        let verdict = step_line(&text, step);
+        let expected = "the model's step chooses among other actions than the replay drives";
+        assert_eq!(verdict, Err(expected), "{live}");
+    };
+    let lines: Vec<String> = step.lines().map(|line| format!("//{line}\n")).collect();
+    let copies = [String::new(), lines.concat(), format!("/*\n{step}\n*/\n")];
     let ends_in_comma = step.trim_end_matches('}').trim_end().ends_with(',');
     let last = if ends_in_comma { "init}" } else { ", init}" };
     for (at, grown) in [("any {", "any {init, "), ("}", last)] {
         let grown = step.replacen(at, grown, 1);
-        let text = model.replacen(step, &grown, 1);
-        assert_ne!(text, model, "premise: the text holds the declaration");
-        assert_eq!(step_line(&text, step), refused);
-        let lines: Vec<String> = step.lines().map(|line| format!("//{line}")).collect();
-        let (lines, block) = (lines.join("\n"), format!("/*\n{step}\n*/"));
-        let commented = grown.replacen("action step", "action /**/ step", 1);
-        for (kept, live) in [(&lines, &grown), (&block, &grown), (&lines, &commented)] {
-            let text = model.replacen(step, &format!("{kept}\n{live}"), 1);
-            assert_eq!(step_line(&text, step), refused, "{kept}\n{live}");
+        for between in [" ", "  ", "\t", "\n  ", " /**/ "] {
+            let live = grown.replacen("action step", &format!("action{between}step"), 1);
+            for copy in &copies {
+                refused(&format!("{copy}{live}"));
+            }
         }
-        let verdicts = ["  ", "\t", "\n  "].map(|between| {
-            let parted = grown.replacen("action step", &format!("action{between}step"), 1);
-            assert_ne!(parted, grown, "premise: the grown step names both words");
-            let text = model.replacen(step, &format!("{block}\n{parted}"), 1);
-            step_line(&text, step)
-        });
-        assert_eq!(
-            verdicts, [refused; 3],
-            "the grown step parted by two spaces, by a tab, by a line's end"
-        );
     }
+    refused(&format!("{step}\n    .then(init)"));
 }
 
-/// `refuses_a_partial_trace` is the control of a replay that opens its trace through [`opened`] and
-/// refuses a first state other than `init`, over the committed trace `json` of the family `family`,
-/// whose states hold the model's record under the name `state`. It asserts that `replay` refuses the
-/// trace cut ahead of its first state at state 0, where the recorded steps are lowered to match and
-/// the entry of that step is taken out of a recipe that names one. It asserts that `replay` refuses
-/// for the length alone the same cut beside the steps as recorded, a trace short of its last state,
-/// and steps of -1, of 0, of null and of no member, each with every state kept, with the first alone
-/// and with none, save the first alone with steps of 0, which is a whole trace.
-pub(crate) fn refuses_a_partial_trace<T: PartialEq + std::fmt::Debug>(
+/// `refuses_a_partial_trace` is the control of a replay that opens its trace through [`opened`] with
+/// `i64`s and refuses a first state other than `init`. `json` is a committed trace of the family
+/// `family` with no recipe to compare, whose states hold the model's record under the name `state`.
+/// It asserts that `replay` refuses the trace cut ahead of its first state at state 0, where the
+/// recorded steps are lowered to match, and refuses for the length alone the same cut beside the
+/// steps as recorded, a trace short of its last state, and steps of -1, of 0, of null and of no
+/// member, each with every state kept, with the first alone and with none. The first state alone
+/// fits steps of 0, and `replay` passes it.
+pub(crate) fn refuses_a_partial_trace<T>(
     json: &str,
     (family, state): (&str, &str),
     replay: impl Fn(&str) -> Result<T, String>,
 ) {
-    let states = |trace: &mut Value, edit: &dyn Fn(&mut Vec<Value>)| {
-        edit(trace["states"].as_array_mut().unwrap());
+    let refusal = |edit: &dyn Fn(&mut Vec<Value>, &mut serde_json::Map<String, Value>)| {
+        replay(&edited(json, |trace| {
+            let mut states = trace["states"].take();
+            let meta = trace["#meta"][family].as_object_mut().unwrap();
+            edit(states.as_array_mut().unwrap(), meta);
+            trace["states"] = states;
+        }))
+        .err()
     };
-    let headless = edited(json, |trace| {
-        states(trace, &|states| drop(states.remove(0)));
-    });
-    let mut second = String::new();
-    let cut = edited(&headless, |trace| {
-        let first = &trace["states"][0][state]["ev"]["act"];
-        second = first.as_str().unwrap().to_owned();
-        let steps = trace["states"].as_array().unwrap().len() - 1;
-        let meta = &mut trace["#meta"][family];
-        meta["steps"] = steps.into();
-        if let Some(recipe) = meta["recipe"]
-            .as_array_mut()
-            .filter(|recipe| !recipe.is_empty())
-        {
-            recipe.remove(0);
-        }
-    });
-    let refused = format!("action 0: the trace starts at {second}, not at init");
-    assert_eq!(replay(&cut), Err(refused));
-    let short = edited(json, |trace| states(trace, &|states| drop(states.pop())));
-    for text in [headless, short] {
-        assert_eq!(replay(&text), Err("fixture length".into()));
-    }
+    let length = || Some("fixture length".to_owned());
+    let trace = parsed(json).unwrap();
+    let second = trace["states"][1][state]["ev"]["act"].as_str().unwrap();
+    assert_eq!(
+        refusal(&|states, meta| {
+            states.remove(0);
+            meta.insert("steps".into(), (states.len() - 1).into());
+        }),
+        Some(format!(
+            "action 0: the trace starts at {second}, not at init"
+        ))
+    );
+    assert_eq!(refusal(&|states, _| drop(states.remove(0))), length());
+    assert_eq!(refusal(&|states, _| drop(states.pop())), length());
     for steps in [Some((-1).into()), Some(0.into()), Some(Value::Null), None] {
         for kept in [usize::MAX, 1, 0] {
-            if kept == 1 && steps == Some(0.into()) {
-                continue;
-            }
-            let text = edited(json, |trace| {
-                states(trace, &|states| states.truncate(kept));
-                let meta = trace["#meta"][family].as_object_mut().unwrap();
-                match steps.clone() {
-                    Some(steps) => meta.insert("steps".into(), steps),
-                    None => meta.remove("steps"),
-                };
-            });
+            let whole = kept == 1 && steps == Some(0.into());
             assert_eq!(
-                replay(&text),
-                Err("fixture length".into()),
+                refusal(&|states, meta| {
+                    states.truncate(kept);
+                    match steps.clone() {
+                        Some(steps) => meta.insert("steps".into(), steps),
+                        None => meta.remove("steps"),
+                    };
+                }),
+                length().filter(|_| !whole),
                 "steps {steps:?}, states kept: {kept}"
             );
         }
