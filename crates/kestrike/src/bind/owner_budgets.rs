@@ -376,8 +376,9 @@ impl OwnerBudgets {
     }
 
     /// Reads the table under `locks` as [`OwnerBudgets::enter`] reads it, under [`TABLE_LOCK`], and returns one
-    /// [`Counted`] for each entry a start counts. Where no directory stands at `locks` it returns `None` and
-    /// makes none, so a caller tells a table that holds no owner from a place that holds no table.
+    /// [`Counted`] for each entry a start counts. Where nothing stands at `locks`, so that its open fails with
+    /// `NotFound`, it returns `None` and makes no directory, so a caller tells a table that holds no owner from
+    /// a place that holds no table. Every other entry at `locks` goes to the table's own checks.
     pub fn counted(locks: &Path) -> Result<Option<Vec<Counted>>, BudgetsRefusal> {
         match open_directory(locks) {
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(None),

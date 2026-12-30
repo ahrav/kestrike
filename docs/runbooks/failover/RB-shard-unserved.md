@@ -176,8 +176,9 @@ shard, and hears nothing of it while its clock stands still.
   on its error stream, or the older `MemAvailable` line: the host's memory does not hold its owners. Move or stop one owner
   that the line names, or place this one on another host ([RB-activation](RB-activation.md), step 9); the `MemAvailable`
   line names no owner, so read the host's owners with `kestrike-inspect owners`, as the owners' user and in their mount
-  namespace: a line that begins `ended` is an owner whose process ended while its start's files stand, a start counts
-  its bytes as it counts a running owner's, and `counted_bytes` of the closing line is the sum of both. Or the unit repeats
+  namespace: a line that begins `ended` is an owner whose process ended and whose entry stays in the table, a start
+  under another name counts its bytes as it counts a running owner's, and `counted_bytes` of the closing line is the sum
+  of both. Or the unit repeats
   `this start's permitted processors number <n> and the host's running owners leave <n> of them free`, a line that
   ends with each running owner and its processor: none of the processors this owner is permitted is free. The act is
   the same: move or stop one owner that the line names, or place this one on another host. Or the unit repeats

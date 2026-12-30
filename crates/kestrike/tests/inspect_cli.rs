@@ -4644,7 +4644,10 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
         (status(&output), text(&output.stdout), text(&output.stderr))
     };
-    let closing = |table: &str| format!("table={table} locks={}\n", locks.display());
+    let closing = |table: &str| {
+        let spelled = locks.as_os_str().as_bytes().escape_ascii();
+        format!("table={table} locks={spelled}\n")
+    };
     let absent = (
         Some(0),
         format!(
@@ -4660,6 +4663,19 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
          another mount namespace than the owners', as a host with no owner"
     );
     assert!(!locks.exists(), "a reading makes no directory");
+    let spelled = OsStr::from_bytes(b"no such\ttable\xff");
+    let output = inspect(&["owners".as_ref(), "--locks".as_ref(), spelled]);
+    assert_eq!(
+        (status(&output), String::from_utf8_lossy(&output.stdout)),
+        (
+            Some(0),
+            "owners count=0 sum_bytes=0 ended=0 ended_bytes=0 counted_bytes=0 table=absent \
+             locks=no such\\ttable\\xff\n"
+                .into()
+        ),
+        "a line that prints the bytes of --locks as they are lets a tab, a line feed or a byte outside \
+         ASCII into the answer, where an entry's name has none"
+    );
     fs::DirBuilder::new().mode(0o700).create(&locks).unwrap();
     let empty = (
         Some(0),
