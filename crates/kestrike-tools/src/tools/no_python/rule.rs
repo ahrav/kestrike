@@ -881,8 +881,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// macro's text whose parameter gives a bracket, can make a start out of pieces that are
 /// each harmless, and the reader draws no line for it.
 /// An `exec` of the bare name in a script's text, which
-/// the `PATH` resolves, and an `exec` in a text with no `#!` line are no form of this function
-/// either, and the second form of [`invokes`] takes both.
+/// the `PATH` resolves, and an `exec` in a text with no `#!` line are no form of this function,
+/// and the second form of [`invokes`] takes both where [`words`] finds the name in the source's
+/// spelling of the line with the `exec` and [`executed`] accepts the spelled bytes behind it.
 ///
 /// The pieces of the source and the lists the reader makes of them, its constants, where the
 /// search for a constant's value ends from each piece, which [`valued`] records for a source
