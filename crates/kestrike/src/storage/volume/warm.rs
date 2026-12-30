@@ -6,7 +6,9 @@
 //! The stages run in order: the read of the named slot and its ancestry's suffix blocks through the metadata cells,
 //! decoded on the helpers; conversion on the helpers, in pieces of each destination's chunks; then on the owner's
 //! tick the collision check, which also groups each destination's publication pairs, and the held bitmap's marks, the
-//! allocator's hold, the slot installs, on a single-place volume the order by place, the index publication, and the commit. The collision check and the marks run
+//! allocator's hold, the slot installs, which link the members by the readings of their pairs
+//! ([`ByReading`](super::super::tables::ByReading)) or, on a single-place volume, leave their order to the order by
+//! place, the index publication, and the commit. The collision check and the marks run
 //! on at most one scoped worker per lane, which takes the destinations dealt to it and its band, the installs split
 //! over one scoped worker for each lane that has an entry to install, and a publication tick runs one worker for each
 //! destination it takes, at most one per lane; the hold, the order by place and the commit run on the owner. A lane owns a slot range for the installs and a unit band
@@ -131,7 +133,7 @@ use super::super::ledger::EngineBudget;
 use super::super::os::Platform;
 use super::super::owner::{Pool, Rekey};
 use super::super::portable::recovery::{Recovery, Withheld, absent};
-use super::super::portable::{ClockContract, ClockReason, PortableExpiry, Reading};
+use super::super::portable::{ClockContract, ClockReason, Reading};
 use super::super::prefetch::hint_read;
 use super::super::publish::{Pair, PublishError, publish_restored};
 use super::super::readiness::{Event, State};
@@ -142,7 +144,9 @@ use super::super::recovery::checkpoint::{
 use super::super::recovery::delta_replay::{SuffixReport, lsns};
 use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
 use super::super::reserve::{RestoreRefusal, Restored};
-use super::super::tables::{Folded, Lane, Ordered, PoolAccess, Walk, lane_len, release_extent};
+use super::super::tables::{
+    ByReading, Folded, Lane, Links, Ordered, PARTS, PoolAccess, Walk, lane_len, release_extent,
+};
 use super::super::{CacheVersion, MetadataOutcome};
 use super::attach::Volume;
 use super::helpers::{Charge, Job, Output, Panicked};
@@ -513,10 +517,7 @@ impl Placed {
             version: entry.identity.version,
             key: entry.identity.key,
             fingerprint: entry.print,
-            expiry: PortableExpiry {
-                deadline_ns: entry.deadline_ns,
-                lifetime_ms: entry.lifetime_ms,
-            },
+            expiry: entry.expiry(),
             expires_at_s: self.expires_at_s,
             locator: self.locator,
             tail: entry.tail(),
@@ -1125,6 +1126,7 @@ fn warm_estimate(
         + size_of::<(usize, Vec<usize>)>();
     let fixed = size_of::<Warm>()
         + shared
+        + lanes * PARTS * size_of::<Links>()
         + lanes * (size_of::<Merge>() + size_of::<(Folded, [Vec<usize>; 3])>() + tick);
     let per_destination = 3 * groups.checked_add(1)?.checked_mul(size_of::<u64>())?
         + size_of::<(Pairs, bool)>()
@@ -1473,6 +1475,7 @@ pub(super) struct Warm {
     certified: Vec<(u64, u64)>,
     replacing: bool,
     walk: Walk,
+    readings: ByReading,
 }
 
 impl Warm {
@@ -1726,6 +1729,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             certified,
             replacing,
             walk: Walk::default(),
+            readings: ByReading::none(),
         }));
         self.metadata.phase = Phase::Warm;
     }
@@ -2279,6 +2283,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let mut left =
                 (self.storage.left.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
             (left.runs, left.units) = (std::mem::take(&mut warm.left), warm.left_units);
+            let pieces = || {
+                (warm.converted.iter())
+                    .flat_map(|piece| [(piece, &piece.placed), (piece, &piece.late)])
+            };
+            let readings = pieces().flat_map(|(piece, placed)| {
+                (placed.iter()).map(|placed| placed.entry(&piece.chunks).expiry().reading())
+            });
+            let members = pieces().map(|(_, placed)| placed.len()).sum();
+            let clock = pool.insert_step.load(std::sync::atomic::Ordering::Relaxed);
+            warm.readings.sample(readings, members, clock);
         }
         access.release();
         if !restored {
@@ -2433,7 +2447,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.refuse(LoadRefusal::Slot, None, None);
         }
         let mut tables = access.tables();
-        let lanes = tables.lanes(pool, &capture, split.lane, &reserve);
+        let by_place = tables.places() != 0;
+        let ranks = (!by_place).then_some(&warm.readings);
+        let lanes = tables.lanes(pool, &capture, split.lane, &reserve, ranks);
         let bounds = warm.merges.iter().map(|merge| merge.bound);
         let work = lanes.zip(runs.iter().cloned()).zip(bounds);
         let busy = |lane: usize| reserve[lane] > 0;
@@ -2470,9 +2486,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // A panic in the fold found the tables malformed, and the fold's unwind poisons the capture, also in a tick
         // made while its thread already unwinds.
         let walk = PoisonOnUnwind(&mut capture);
-        let folded = tables.fold_lanes(pool, walk.0, folds, spent.then_some(writer));
+        let ranks = (!by_place).then_some(&mut warm.readings);
+        let folded = tables.fold_lanes(pool, walk.0, folds, ranks);
         walk.returned();
-        let by_place = tables.places() != 0;
         if folded {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
         }
