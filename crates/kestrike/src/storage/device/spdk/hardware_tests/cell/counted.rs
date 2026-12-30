@@ -8,7 +8,7 @@ use std::thread::Scope;
 use super::clocked::Provider;
 use super::commands::Var;
 use super::device::{Bound, noted};
-use super::inputs::{Reader, volume_rates};
+use super::inputs::{Inputs, Reader, Workload, volume_rates};
 use super::loads::{
     self, Answer, Ask, Begins, Beside, Flags, Life, Load, Pace, Planned, Running, SENDS_MOST, Said, Stated,
     Tenure, Waits,
@@ -22,10 +22,12 @@ use super::phases::{Plan as Phases, Ran, Step};
 use super::samples::Samples;
 use super::shipped::{
     Behind, Card, Control, Custody, ENGINE_BYTES, Marks, Plan, Report, STORE_MS, Seats, Sizes,
-    drive,
+    drive, uncheckpointed,
 };
-use super::tape::Tape;
+use self::sealed::{Lived, Order};
+use super::tape::{Header, Tape};
 use super::timed::Row;
+use super::tools::{Pinned, Tools};
 use crate::bind::{DeviceKind, Imds, Metadata, NvmeBinding};
 use crate::failover::attachments::InstanceId;
 use crate::failover::restart::LocalSource;
@@ -225,6 +227,7 @@ pub(super) const NO_ROW: &str = "no row: the run changes one byte of a laid body
 const SERIAL: &str = "ADMITTED_SERIAL";
 const CAPACITY: &str = "CAPACITY_BYTES";
 const HOSTS: &str = "ATTACHED_HOSTS";
+const TARGETS: &str = "TARGETS";
 const KINDS: &str = "the cell starts it on the kinds ebs, nvme and hdd alone";
 const NO_OWNER: &str = "the product's owner starts in a lab build of this program alone";
 
@@ -471,6 +474,22 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
             "{name}: no word beside {plays}, whose word states the sends"
         ));
     }
+    let sealed = matches!(road, Some(Road::Sealed { .. }));
+    if sealed {
+        let plays = Reader::name(PLAYS);
+        let others = [YOUNG, ANSWERS, CHANGED, OWNERS, PEER, WATCH, "STEP"];
+        if let Some(name) = set(&others) {
+            return Err(format!("{name}: no word beside {plays}=sealed:<gets>"));
+        }
+        if var(&Reader::name(TARGETS)).is_none() {
+            let name = Reader::name(TARGETS);
+            return Err(format!("{name}: unset: {plays}=sealed:<gets> states each measure that this file names"));
+        }
+        if var(&Reader::name(ABOVE)).is_none() {
+            let name = Reader::name(ABOVE);
+            return Err(format!("{name}: unset: {plays}=sealed:<gets> lays keys that an owner sized for them alone evicts, and sealed-order.md states the count for each kind"));
+        }
+    }
     let peer = reader.set(PEER)?;
     let ahead = match peer.as_deref() {
         None | Some("ahead") => true,
@@ -479,7 +498,7 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     };
     let life = match road {
         Some(Road::Tape(_)) => Life::Fresh,
-        Some(Road::Restart { .. }) | None => Life::Asked,
+        Some(Road::Restart { .. } | Road::Sealed { .. }) | None => Life::Asked,
     };
     Ok(Some(Turned {
         store_ms: count(STORE, any.clone())?.unwrap_or(STORE_MS),
@@ -506,7 +525,12 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         },
         ttl_ms: count(TTL, 1..=u64::from(u32::MAX / 1000))?.map_or(TTL_MS, |s| s as u32 * 1000),
         compare: match reader.set(Compare::VARIABLE)? {
+            None if sealed => Compare::Whole,
             None => Compare::Edges,
+            Some(said) if sealed && said != Compare::Whole.word() => {
+                let rule = "whole beside PLAYS=sealed:<gets>, since a sealed row is read under the whole compare";
+                return Err(Reader::refused(Compare::VARIABLE, &said, rule));
+            }
             Some(_) => Compare::named(var)?,
         },
         lines: match reader.set(LAID)? {
@@ -785,7 +809,14 @@ impl loads::Peer for Dialed<'_, '_> {
             self.peer = Some(started.map_err(|error| format!("the peer's thread: {error}"))?);
         }
         let ready = self.peer()?.ready()?;
-        Ok(ready && self.control.journal.load(Ordering::Acquire))
+        let unjournaled = self.control.unjournaled.load(Ordering::Acquire);
+        Ok(ready && (unjournaled || self.control.journal.load(Ordering::Acquire)))
+    }
+
+    fn bound(&mut self, bound: loads::Bound) {
+        if let Some(peer) = &mut self.peer {
+            peer.bound(bound);
+        }
     }
 
     fn offer_from(&mut self, sends: &[Planned], begins: Begins<'_>) -> Result<u64, String> {
@@ -803,17 +834,6 @@ impl loads::Peer for Dialed<'_, '_> {
 
 /// The calling thread runs `owned`. Other threads run the `asks` load and its peer. The peer answers
 /// until `owned` has returned.
-#[cfg(test)]
-pub(super) fn beside<R: Send>(
-    control: &Control,
-    laid: (Far, Receiver<Wire>),
-    (load, asks, attended): (&mut Load, &[Ask<'_>], Beside<'_>),
-    seats: &Seats,
-    owned: impl FnOnce() -> Result<R, String>,
-) -> Result<Tenure<R>, String> {
-    played(control, laid, (load, asks, attended), seats, owned, false).map(|(tenure, _)| tenure)
-}
-
 pub(super) fn played<R: Send>(
     control: &Control,
     laid: (Far, Receiver<Wire>),
@@ -983,6 +1003,7 @@ pub(super) fn seated(
 
 struct Lives {
     lived: Vec<Tenure<Report>>,
+    records: Vec<serde_json::Value>,
     samples: Option<Samples>,
     left_out: Option<u64>,
     boot: String,
@@ -1027,6 +1048,10 @@ fn turn(
         ttl_ms: turned.ttl_ms,
         ..seated(cpus.owner(), cpus.recovery(), &node, &core)?
     };
+    let mut seats = seats;
+    if matches!(turned.road, Some(Road::Sealed { .. })) {
+        seats.peers.truncate(1);
+    }
     let sizes = turned.sizes(phases, bytes)?;
     let state = lock.directory().anchored();
     let plan = turned.plan(&sizes, &mapped, (&state, instance), seats, None)?;
@@ -1038,9 +1063,10 @@ fn turn(
         .and_then(Road::plays)
         .map(|plays| Sections::of(tape, phases.saturation_s, plays, phases.full));
     let sections = sections.transpose()?;
-    let gets: Vec<_> = match sections {
-        Some(_) => tape.saturation().to_vec(),
-        None => (tape.open().iter())
+    let cycled = sections.is_some() || matches!(turned.road, Some(Road::Sealed { .. }));
+    let gets: Vec<_> = match cycled {
+        true => tape.saturation().to_vec(),
+        false => (tape.open().iter())
             .filter(|row| row.request.op == super::ops::Op::Get)
             .copied()
             .collect(),
@@ -1079,8 +1105,11 @@ fn turn(
         (None, Some((ahead, behind))) => vec![(1, &ahead[..]), (2, &behind[..])],
         (None, None) => vec![(1, &fresh[..]), (2, &warm[..])],
     };
-    let mut sampled = None;
-    let mut live = |incarnation: u64, asks: &[Ask<'_>]| -> Result<Tenure<Report>, String> {
+    let keeps = named.is_some() || matches!(turned.road, Some(Road::Sealed { .. }));
+    let classes = &phases.shape.classes;
+    let mut live = |incarnation: u64, asks: &[Ask<'_>]| -> Result<Lived, String> {
+        let unread = "the clock gave no reading";
+        let ahead = loads::clock().ok_or(unread)?;
         // The assignment is checked against the instance at each start, and a session ends after 60 s.
         let metadata = metadata();
         let custody = Custody {
@@ -1092,6 +1121,7 @@ fn turn(
             clock,
         };
         let control = Control::default();
+        sealed::readied(&mut load, &control, asks)?;
         let (card, far, wires) = Card::laid(&plan);
         let (mut started, mut unstopped) = (Vec::new(), false);
         let kept = (turned.answers.as_ref()).map(|dir| life_dir(dir, incarnation));
@@ -1112,33 +1142,70 @@ fn turn(
         };
         let laid = (far, wires);
         let loaded = (&mut load, asks, attended);
-        let tenure = played(&control, laid, loaded, plan.seats(), owned, named.is_some());
+        let tenure = played(&control, laid, loaded, plan.seats(), owned, keeps);
         bench.started.extend(started);
         bench.unstopped |= unstopped;
         let (mut tenure, rounds) = tenure?;
-        if let Some(named) = &named {
-            let to = (tape.header(), phases.run.as_str(), phases.samples_limit);
-            match samples(to, named, load.classes(), &rounds) {
-                Ok(samples) => {
-                    let mismatched = samples.mismatched();
-                    if mismatched > 0 {
-                        let why = || format!("{mismatched} gets of the tape ended mismatched");
-                        tenure.cut.get_or_insert_with(why);
-                    }
-                    sampled = Some(samples);
-                }
-                Err(why) => drop(tenure.cut.get_or_insert(why)),
-            }
-        }
         if let Ok(report) = &tenure.report {
             logged(report, &mut tenure.phases);
             load.stopped(report.evicted_behind("held", &tenure.phases));
         }
-        Ok(tenure)
+        Ok(Lived {
+            tenure,
+            rounds,
+            ahead,
+            command: Flags::command(&control),
+        })
     };
+    if let Some(Road::Sealed { gets }) = turned.road {
+        let order = Order::of(phases, tape, gets, turned.ttl_ms)?;
+        let mut cell = Ordered {
+            live: &mut live,
+            uncheckpointed: &|| uncheckpointed(&plan, (&store, &marks)),
+            turned,
+            boot: &boot,
+            judge: Judge::of(var, lock.state_dir(), phases.limit_us)?,
+        };
+        let keys = [phases.shape.keys, sizes.keys_max];
+        let counted = cell.judge.counted(tape.header(), turned, keys)?;
+        let line = counted.to_string();
+        let _ = super::measure::tagged(&mut super::tools::Printed, "cell-sealed", &line);
+        let to = (phases.run.as_str(), phases.samples_limit, classes.as_slice());
+        let targets = cell.judge.ids.clone();
+        let sealed::Played { records, samples } =
+            sealed::played(&order, to, (counted, &targets), &mut cell);
+        return Ok(Lives {
+            lived: Vec::new(),
+            records,
+            samples,
+            left_out: None,
+            boot,
+        });
+    }
+    let mut sampled = None;
     let mut lives = Vec::new();
     for (incarnation, asks) in planned {
-        let lived = live(incarnation, asks).unwrap_or_else(|why| Tenure {
+        let lived = live(incarnation, asks).map(|lived| {
+            let Lived {
+                mut tenure, rounds, ..
+            } = lived;
+            if let Some(named) = &named {
+                let to = (tape.header(), phases.run.as_str(), phases.samples_limit);
+                match samples(to, named, classes, &rounds) {
+                    Ok(samples) => {
+                        let mismatched = samples.mismatched();
+                        if mismatched > 0 {
+                            let why = || format!("{mismatched} gets of the tape ended mismatched");
+                            tenure.cut.get_or_insert_with(why);
+                        }
+                        sampled = Some(samples);
+                    }
+                    Err(why) => drop(tenure.cut.get_or_insert(why)),
+                }
+            }
+            tenure
+        });
+        let lived = lived.unwrap_or_else(|why| Tenure {
             report: Err(why),
             phases: Vec::new(),
             cut: None,
@@ -1153,10 +1220,109 @@ fn turn(
     }
     Ok(Lives {
         lived: lives,
+        records: Vec::new(),
         samples: sampled,
         left_out: sections.as_ref().map(Sections::left_out),
         boot,
     })
+}
+
+type Living<'c> = &'c mut dyn FnMut(u64, &[Ask<'_>]) -> Result<Lived, String>;
+
+struct Ordered<'c> {
+    live: Living<'c>,
+    uncheckpointed: &'c dyn Fn() -> Result<(), String>,
+    turned: &'c Turned,
+    boot: &'c str,
+    judge: Judge,
+}
+
+impl sealed::Cell for Ordered<'_> {
+    fn live(&mut self, life: u64, asks: &[Ask<'_>]) -> Result<Lived, String> {
+        (self.live)(life, asks)
+    }
+
+    fn uncheckpointed(&mut self) -> Result<(), String> {
+        (self.uncheckpointed)()
+    }
+
+    fn stated(&self, life: u64, tenure: Tenure<Report>) -> serde_json::Value {
+        said(self.turned, (life, None, self.boot), tenure)
+    }
+
+    fn judged(&mut self, text: &str) -> Result<Vec<String>, String> {
+        self.judge.lines(text)
+    }
+}
+
+struct Judge {
+    inputs: Inputs,
+    tools: Tools,
+    targets: Pinned,
+    ids: Vec<String>,
+    kind: String,
+    seeds: Vec<u64>,
+    workload_sha256: String,
+    limit_us: u64,
+}
+
+impl Judge {
+    fn of(var: Var<'_>, state: &Path, limit_us: u64) -> Result<Self, String> {
+        let inputs = Inputs::read(var)?;
+        let read = |name: &str, path: &Path| {
+            let read = super::measure::regular(path);
+            read.map_err(|error| format!("{}: {:?}", Reader::name(name), error.kind()))
+        };
+        let bytes = read("WORKLOAD", &inputs.workload)?;
+        let workload_sha256 = super::tools::sha256_of(&bytes);
+        let workload = Workload::parse(&bytes)?;
+        let targets = inputs.targets.as_deref().ok_or("the targets file is unset")?;
+        let targets = read(TARGETS, targets)?;
+        let ids = sealed::targeted(&targets, &workload.kind)?;
+        let targets = Pinned::of(&targets).map_err(|error| format!("the targets: {error}"))?;
+        let tools = Tools::pinned(&inputs.tools).map_err(|why| format!("the tools: {why:?}"))?;
+        let inputs = Inputs {
+            state: state.to_owned(),
+            targets: Some(targets.path()),
+            ..inputs
+        };
+        Ok(Self {
+            inputs,
+            tools,
+            targets,
+            ids,
+            kind: workload.kind,
+            seeds: workload.seeds,
+            workload_sha256,
+            limit_us,
+        })
+    }
+
+    fn counted(
+        &self,
+        header: &Header,
+        turned: &Turned,
+        keys: [u64; 2],
+    ) -> Result<serde_json::Value, String> {
+        let digests = (self.tools.sha256(), self.targets.sha256());
+        let build = super::shipped::build(turned.commit.as_deref());
+        if build["program_sha256"].is_null() {
+            return Err("the program's digest is unread".to_owned());
+        }
+        if self.workload_sha256 != header.workload_sha256 {
+            return Err("the workload file is another one than the tape's".to_owned());
+        }
+        Ok(sealed::counted(header, &self.seeds, keys, digests, build))
+    }
+
+    fn lines(&self, text: &str) -> Result<Vec<String>, String> {
+        let samples = Pinned::of(text.as_bytes());
+        let samples = samples.map_err(|error| format!("the samples: {error}"))?;
+        let mut clock = super::measure::clock_us;
+        let judging = (&self.inputs, &self.tools);
+        let within: super::tools::Clock<'_> = (&mut clock, self.limit_us);
+        super::tools::judged(judging, &self.kind, &samples.path(), within)
+    }
 }
 
 /// The first key past each that the tape asks for, where the workload fills its volume.
@@ -1344,7 +1510,8 @@ pub(super) fn logged(report: &Report, phases: &mut [Stated]) {
                 .get(at)
                 .is_some_and(|read| read[end]["open"] == true)
         };
-        if !(open("begin") && open("end")) {
+        let begun = phase.name == sealed::RESTART || open("begin");
+        if !(begun && open("end")) {
             let why = || "the owner's journal was closed at the phase's begin or end".to_owned();
             phase.failed.get_or_insert_with(why);
         }
@@ -1397,6 +1564,9 @@ pub(super) fn said(
         base.insert("gets_left_out".to_owned(), gets.into());
     }
     let ended_by = report.as_ref().map(|report| report.ended_by.clone()).ok();
+    let kept = matches!((turned.road, life), (Some(Road::Sealed { .. }), 1));
+    let fresh = kept.then(|| turned.said.clone().of(Life::Fresh));
+    let read = fresh.as_ref().unwrap_or(&turned.said);
     let made = report.and_then(|report| {
         if turned.changes {
             for phase in &mut phases {
@@ -1406,7 +1576,7 @@ pub(super) fn said(
         let owner = serde_json::to_value(report).map_err(|error| error.to_string())?;
         loads::record(
             base.clone(),
-            &turned.said,
+            read,
             &owner,
             &mut phases,
             cut.as_deref(),
@@ -1449,7 +1619,7 @@ pub(crate) fn ran(
         let stated = (1..)
             .zip(lives.lived)
             .map(|(life, tenure)| said(&turned, (life, left_out, &boot), tenure));
-        Ok((stated.collect(), samples))
+        Ok((stated.chain(lives.records).collect(), samples))
     });
     let (lives, sampled, cut) = match lived {
         Ok((lives, sampled)) => (lives, sampled, None),
@@ -1490,3 +1660,7 @@ fn left(
     }
 }
 }
+
+pub(super) mod sealed;
+#[cfg(test)]
+mod sealed_tests;

@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::ahead::{Ahead, Put, Step};
-use super::loads::{self, Answer, End, Pace, Peer as _, Planned, Stated, Told};
+use super::loads::{self, Answer, Bound, End, Pace, Peer as _, Planned, Stated, Told};
+use super::loads_tests::BEGIN;
 use super::memory::{Far, Memory, Port, Rings};
 use super::ops::{Class, Compare, Op};
 use super::peer::{
@@ -1099,6 +1100,202 @@ fn a_fill_that_waits_for_its_get_s_miss_holds_back_no_get_of_a_closed_phase() {
     assert_eq!(admit(&mut phase, 1, 1), [6, 7]);
     assert_eq!(admit(&mut phase, 0, 1), [1]);
     assert!(phase.left_out(3), "behind a hit");
+}
+
+#[test]
+fn a_bounded_phase_holds_its_count_in_order_and_leaves_out_what_its_end_finds_unsent() {
+    let mut sends = vec![
+        send(Op::Get, 1, 0),
+        send(Op::Get, 2, 0),
+        send(Op::Get, 3, 0),
+    ];
+    sends.push(Planned {
+        behind: true,
+        ..send(Op::Fill, 3, 0)
+    });
+    sends.push(send(Op::Get, 4, 0));
+    let mut phase = Phase::of((sends.into(), (0..5).collect(), true), Arc::default());
+    phase = phase.bounded(Some(2), Some(1_000), 0);
+    let ended = |end_kind| Answer {
+        end_kind,
+        ..super::loads_tests::answered(&send(Op::Get, 1, 0), 0, 0)
+    };
+    let admit = |phase: &mut Phase, now: u64| {
+        let mut started = Vec::new();
+        let start = |at: usize, _, _| {
+            started.push(at);
+            true
+        };
+        phase
+            .admit((now, now), |_| Ok(GETS), start)
+            .expect("the phase admits");
+        started
+    };
+    assert_eq!(admit(&mut phase, 10), [0, 1]);
+    assert!(admit(&mut phase, 20).is_empty());
+    phase.answer(1, ended(End::Hit));
+    assert_eq!(admit(&mut phase, 30), [2]);
+    phase.answer(0, ended(End::Hit));
+    assert_eq!(
+        admit(&mut phase, 999),
+        [4],
+        "the fill waits for its get and holds back no get"
+    );
+    assert!(admit(&mut phase, 1_000).is_empty());
+    phase.answer(2, ended(End::Miss));
+    assert!(admit(&mut phase, 1_001).is_empty());
+    let left: Vec<bool> = (0..5).map(|at| phase.left_out(at)).collect();
+    assert_eq!(left, [false, false, false, true, false]);
+}
+
+/// How late a send may begin on `ebs`, `nvme` and `hdd`.
+const LATE_NS: [u64; 3] = [5_000, 10_000, 1_000_000];
+
+fn failed_of(late_ns: u64, begin: u64, sends: &[Planned], answers: &[Answer]) -> Option<String> {
+    let mut stated = Stated::new(
+        "restart",
+        Pace::Given { flood: false },
+        CLASSES.len(),
+        late_ns,
+    );
+    stated.count(sends, 0, begin, answers, false);
+    stated.judge();
+    stated.failed
+}
+
+/// The clock of the bounded phase began ahead of its offer, and both gets fall due at the offer's own reading, which lies ahead of the thread's first one. The second get waits for the one place while the owner stands still. A phase that begins behind its offer has no such backlog.
+#[test]
+fn a_send_due_between_a_late_offer_and_the_thread_s_first_reading_waited() {
+    const LEAD_NS: u64 = 50_000_000;
+    let due = |at: u64| Planned {
+        at,
+        ..send(Op::Get, at as u8, 0)
+    };
+    let sends = [due(0), due(1)];
+    for form in [Form::Laid, Form::Unlaid] {
+        scene(Asked { form, ..PLAIN }, |mut scene| {
+            ready(&mut scene);
+            let answers = scene.answered(&sends);
+            assert!(answers.iter().all(|answer| !answer.waited), "{form:?}");
+
+            scene.peer.bound(Bound {
+                most: Some(1),
+                ..Bound::default()
+            });
+            let begins = |earliest: u64| earliest - LEAD_NS;
+            let begin = scene.peer.offer_from(&sends, &begins);
+            let begin = begin.expect("the peer takes the phase");
+            let clock = || loads::clock().expect("the monotonic clock reads");
+            while clock() < begin + 2_000_000 {
+                std::thread::yield_now();
+            }
+            let mut answers = Vec::new();
+            scene.turn_until(|scene| scene.peer.take(&mut answers).expect("the peer stands"));
+            assert!(answers[1].sent > begin + 2_000_000, "{answers:?}");
+            for late_ns in LATE_NS {
+                let failed = failed_of(late_ns, begin, &sends, &answers);
+                assert_eq!(failed, None, "{form:?} at {late_ns}: {answers:?}");
+            }
+        });
+    }
+}
+
+/// Runs a phase of gets, each with its fill behind it, on a clock of its own: 64 gets a microsecond apart, then 2,000 that find each place free. A get takes 500 us and a fill 100 us, and at most eight run at once. The get `missed` misses, and the thread stands still for 2 ms behind its answer where `stands`. Returns whether the fill waited, and what the phase failed by at each of [`LATE_NS`].
+fn with_one_miss(most: Option<u32>, missed: usize, stands: bool) -> (bool, [Option<String>; 3]) {
+    const HEAD: u64 = 64;
+    let dues = (0..HEAD).map(|get| get * 1_000);
+    let dues = dues.chain((1..=2_000).map(|get| get * 5_000_000));
+    let gets = dues.map(|at| Planned {
+        at,
+        ..send(Op::Get, 1, 0)
+    });
+    let sends: Vec<Planned> = gets
+        .flat_map(|get| {
+            let fill = Planned {
+                op: Op::Fill,
+                behind: true,
+                ..get
+            };
+            [get, fill]
+        })
+        .collect();
+    let mine = (0..sends.len() as u32).collect();
+    let phase = Phase::of((sends.clone().into(), mine, false), Arc::default());
+    let mut phase = phase.bounded(most, None, 0);
+    phase.begin = BEGIN;
+    let mut answers = vec![None; sends.len()];
+    let mut flights: Vec<(u64, u64, usize)> = Vec::new();
+    let mut now = BEGIN;
+    while now != u64::MAX {
+        let kind = |send: &Planned| Ok(if send.op == Op::Get { GETS } else { LARGE_PUTS });
+        let start = |at: usize, _, kind: usize| {
+            let room = flights.len() < 8;
+            if room {
+                let took = if kind == GETS { 500_000 } else { 100_000 };
+                flights.push((now + took, now, at));
+            }
+            room
+        };
+        phase
+            .admit((now, now), kind, start)
+            .expect("the phase admits");
+        let next = flights.iter().map(|&(end, ..)| end).min();
+        now = next.unwrap_or(u64::MAX).min(phase.next_due());
+        let mut stood = 0;
+        flights.retain(|&(end, sent, at)| {
+            if end > now {
+                return true;
+            }
+            let fill = sends[at].op == Op::Fill;
+            let answer = Answer {
+                sent,
+                wrote: sent,
+                first_data: if fill { sent } else { 0 },
+                end,
+                end_kind: match fill {
+                    true => End::Stored,
+                    false if at == 2 * missed => End::Miss,
+                    false => End::Hit,
+                },
+                ..super::loads_tests::answered(&sends[at], 0, 0)
+            };
+            phase.answer(at, answer);
+            answers[at] = Some(Answer {
+                waited: phase.waited[at],
+                ..answer
+            });
+            stood += u64::from(stands && at == 2 * missed) * 2_000_000;
+            false
+        });
+        now = now.saturating_add(stood);
+    }
+    let unsent = Answer {
+        sent: 0,
+        wrote: 0,
+        end: 0,
+        end_kind: End::Unsent,
+        ..super::loads_tests::answered(&sends[0], 0, 0)
+    };
+    let answers: Vec<Answer> = answers
+        .into_iter()
+        .map(|answer| answer.unwrap_or(unsent))
+        .collect();
+    let failed = LATE_NS.map(|late_ns| failed_of(late_ns, BEGIN, &sends, &answers));
+    (phase.waited[2 * missed + 1], failed)
+}
+
+/// The first get misses while 56 gets wait, and they take each place that comes free ahead of its fill, for 3.5 ms. A fill that finds its place free did not wait: the thread that stood still ahead of it is the one that was late. A phase with no bound flags no such fill.
+#[test]
+fn a_fill_that_the_gets_of_a_bounded_phase_keep_from_a_place_waited() {
+    let stood = |ns: u64| {
+        let stood = format!(
+            "a send began {ns} ns behind its planned instant: its sender stood still for more than 1000000 ns"
+        );
+        [Some(stood.clone()), Some(stood), None]
+    };
+    assert_eq!(with_one_miss(Some(8), 0, false), (true, [None, None, None]));
+    assert_eq!(with_one_miss(None, 0, false), (false, stood(3_500_000)));
+    assert_eq!(with_one_miss(Some(8), 164, true), (false, stood(2_000_000)));
 }
 
 fn told() -> Told {
