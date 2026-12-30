@@ -2237,10 +2237,10 @@ The code tells a volume of another format from a damaged one by the root pair:
   (`Exit::Held`), and on a shard of shared reach the tenure that next attaches the volume raises the request. A single-reach tenure (the shard record's `reach:` line reads `instance` or `attached`) whose authority stands raises no retirement request: its record names no spare and the
   reconciler flips shared records alone, so the bring-up ends the process as `Exit::Fault` with the text
   `serve: a single-reach tenure found a foreign format and requests no flip` (`SINGLE_REACH_FOREIGN` in
-  `host/serve.rs`). Which entry and which exit label of that bring-up reach the host report is the supervisor's, as
-  for every bring-up that held or faulted at an end the item on the report below does not list: where its end is
-  published, the
-  entry reads `entries.ended` `fault` beside the label, with `entries.flip` false. Escalate such an entry to `{escalation_owner}` with the entry and the shard row; step M3 serves
+  `host/serve.rs`). For that fault the owner hands over no final status, as for every bring-up that held or
+  faulted at an end the item on the report below does not list, so no entry of a host report reads
+  `entries.ended` `fault` for that end; the supervisor's part is the exit label, which the next incarnation's
+  first status carries. Escalate to `{escalation_owner}` with that exit text and the shard row; step M3 serves
   no request for it. The zone loop reads an owner
   entry of `foreign-format` as a retirement request only on a shard of shared reach, and there only while the entry carries an `entries.serving` state other
   than `withdrawn` or `closed`: the shard's state and blocker then read `RetirementRequested`, and the loop plans no
@@ -2692,9 +2692,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   first acquisition that parked on a retirement request, whose entry names no tenure, and a bring-up that parked on
   one short of `Live`, whose entry names the bring-up's own tenure. ONE-EXIT in `host/incarnation.rs` states the
   parks on a refusal's status, the park of a restart refused for want of a holder among them, whose entry carries
-  that refusal and names no tenure ([its section](#a-restart-that-finds-nobody-holding)). So which entry and which exit label of a bring-up
-  that held or faulted at another end reach the host
-  report is set by the supervisor, which stands in a lab build alone and ships on no tree ([production reach](README.md#production-reach-on-this-tree)). The
+  that refusal and names no tenure ([its section](#a-restart-that-finds-nobody-holding)). So for a bring-up
+  that held or faulted at another end the supervisor, which stands in a lab build alone and ships on no tree ([production reach](README.md#production-reach-on-this-tree)), sets which exit label reaches the host
+  report, in the next incarnation's first status; it sets no entry for an end that hands over no final status. The
   parked statuses with an entry are six, which the park behind the end offers as it begins and again ahead of
   each status period: the two of a retirement request (`fresh_request_status` and `short_request_status`), and
   four of a refusal, those of a shared-reach restart refused on a shard record that no host can complete on
@@ -2822,8 +2822,8 @@ While the remedy is open, the operator does not:
   ends as a fault with no request. A `foreign-format` entry on a shard whose record states single reach (`Reach::Instance` or
   `Reach::Attached`), with `entries.serving` other than `withdrawn` or `closed`: the
   tenure ended as the section states for single reach, as a fault whose exit text reads
-  `serve: a single-reach tenure found a foreign format and requests no flip`, and its entry reads `entries.ended`
-  `fault` where the end is published. It raised no request, the process
+  `serve: a single-reach tenure found a foreign format and requests no flip`, and no entry reads `entries.ended`
+  `fault` for that end, since the owner hands over no final status for it. It raised no request, the process
   ended, and the volume, its generation and its records are kept. Steps M2 and M3 do not serve it, and no step
   retires or formats the volume: escalate to `{escalation_owner}` with the entry and the shard row, and stop.
   Where `entries.flip` reads true, the withdrawal requested the flip,

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 105 |
+| Revision | 106 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -64,7 +64,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   only where an accepted report of the host seals without the entry
   between the latch's end and the next final refusal the agent takes. Where no report seals in that gap, which a report period
   longer than the gap allows, every report carries the entry and the page fires once, so a missing repeat page
-  does not show recovery. A sync that supports the latch no longer and an agent restart end the entry too, so a
+  does not show recovery. A sync that supports the latch no longer and an agent restart end the entry too, and so does, on a lab host, a `reset` or another cut that leaves the supervisor's record file shorter than its supervisor's own appends left it ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)), so a
   report without the entry shows neither a rerun nor a cleared fault. The entry moves no health bit: where the record names a standby on another host, the bit reads false
   from the next incarnation's `Starting` status, or once the ended process is silent past the restart grace.
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
@@ -271,7 +271,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   supervisor's rerun alone. The held entry leaves the reports when the next incarnation ends with no held
   status or publishes an entry of its own, at the restart grace behind that incarnation's `Starting` status,
   or behind the notice that a lab build's supervisor gives of that incarnation's refused status,
-  while it still runs, on a sync that supports the latch no longer and on an agent restart (step D1's
+  while it still runs, on a sync that supports the latch no longer, on an agent restart and, on a lab host, on a cut of the supervisor's record file (step D1's
   Precondition), so an absent entry is no
   evidence that the hold ended. Read the shard record's `E` and the owner's entry on each following report
   until the entry reads `serving`, or the timeout passes. A rerun that refuses at `driver`, `geometry-mismatch` or `ready` before
