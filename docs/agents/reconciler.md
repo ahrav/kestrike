@@ -744,24 +744,24 @@ configuration, and no command ends by that signal.
 - `report` validates the same files, reads the directory file once more
   for its report keys, which a loaded configuration does not keep, and
   reads the host report file at the absolute path it is given: an input
-  file as the configuration file is, of at most 78,562 bytes, the longest
+  file as the configuration file is, of at most 93,163 bytes, the longest
   report. It hands the bytes to the report reader under the report key
   that the directory file holds for the host in the report's header, and
   prints the report on standard output as JSON in the form of the cases of
   `crates/kestrike/src/failover/report/contract.json`: the header
-  (`schema`, `writer`, `sequence`, `sealed_at_us`), the host part and,
-  under `entries`, each entry, under the contract's field names and
-  labels. An unavailable gauge reads `"unavailable"` there, where the zone
-  part reads `null`. It prints no key. It opens no state directory, takes
-  no file lock, writes nothing and sends no request. Run it as the service's
-  user, since the loader reads the directory file. It exits 0 for a report
-  it accepted and printed. An exit 1 is one of two ends, as for `sealed`.
+  (`schema`, `writer`, `sequence`, `sealed_at_us`), the host part, each
+  entry under `entries` and each second owner under `second_owners`, by
+  the contract's field names and labels. An unavailable gauge reads
+  `"unavailable"` there, where the zone part reads `null`. It prints no key.
+  It opens no state directory, takes no file lock, writes nothing and
+  sends no request. Run it as the service's user, since the loader reads
+  the directory file. It exits 0 for a report it accepted and printed. An exit 1 is one of two ends, as for `sealed`.
   In the first the word refused the report file and wrote nothing to
   standard output: its one line on standard error reads
   `report file <path>: <cause>`, where the cause is
   the read's own for a file that is absent or refused as an input
   (`No such file or directory (os error 2)`, `the path is not absolute`,
-  `larger than 78562 bytes`), and
+  `larger than 93163 bytes`), and
   `does not verify as a report of a host the directory lists (<refusal>)`
   for bytes the reader refuses, with `Writer` for a host the directory
   file holds no report key for, `Tag` for bytes that do not verify under
