@@ -1,7 +1,7 @@
-//! The command line, `kestrike-reconciler <command> --config <file>`, `kestrike-reconciler marks <file>` or
-//! `kestrike-reconciler format-set`, and the process's exit codes. `sealed` takes an optional `--field <name>`
-//! behind its configuration and `report` the path of a host report file; [`parse`] judges both ahead of any
-//! read.
+//! The command line, `kestrike-reconciler <command> --config <file>`, `kestrike-reconciler marks <file>`,
+//! `kestrike-reconciler format-set` or `kestrike-reconciler running-file [--kept <file>]...`, and the process's
+//! exit codes. `sealed` takes an optional `--field <name>` behind its configuration, `report` the path of a host
+//! report file and `running-file` the path of each kept executable; [`parse`] judges each ahead of any read.
 
 use std::fmt;
 use std::io::Write;
@@ -14,17 +14,17 @@ use crate::part::Field;
 
 /// `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read
 /// the zone's volumes complete, whatever the verdicts it printed, `sealed` printed the zone part of a sealed
-/// status its reader accepted, `report` printed a host report its reader accepted, or `format-set` printed the
-/// set its build declares.
-/// `init`, `verdict`, `check`, `install`, `sealed` and `report` return [`EXIT_OK`] only if the report write
-/// succeeds ([`reported`]).
+/// status its reader accepted, `report` printed a host report its reader accepted, `format-set` printed the
+/// set its build declares, or `running-file` read every digest it names.
+/// `init`, `verdict`, `check`, `install`, `sealed`, `report` and `running-file` return [`EXIT_OK`] only if the
+/// report write succeeds ([`reported`]).
 pub const EXIT_OK: u8 = 0;
 /// The store table failed to open, the signal handlers failed to install, the boot clock failed to read (`run`,
 /// and `verdict` ahead of its one read), or the status writer's draw from the operating system's entropy failed. A
 /// boot clock that fails to read at the end of the withdrawing tick exits [`EXIT_WITHDRAWN`].
 /// For `sealed`, the state directory's `status.sealed` is absent, could not be read or was refused, or the
 /// accepted status holds no part of the configuration's zone. For `report`, the report file is absent, could not
-/// be read or was refused.
+/// be read or was refused. For `running-file`, a digest reads `unread` on its line.
 /// The program sets the core limit and the file size signal's action at its start: where either fails, every
 /// command, `format-set` among them, first writes that step's line to standard error and ends here once that
 /// write returns, with no set.

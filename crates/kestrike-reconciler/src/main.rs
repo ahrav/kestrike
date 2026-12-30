@@ -18,6 +18,11 @@
 //! `config::load_unguarded`, prints its own lines and returns its exit code, so the dispatch hands each its
 //! words and ends with what it returns. Neither takes a file lock or a lock of the state directory, writes a
 //! file or sends a request.
+//!
+//! `running-file` is a function of the library as well (`running_file`): the dispatch hands it the kept paths
+//! of the command line and the function that asks the service manager, and ends with what it returns. It loads
+//! no configuration, opens neither the state directory nor the store table, takes no lock, writes no file and
+//! sends no request, and `/usr/bin/systemctl` is the one program it starts.
 
 use std::ffi::OsString;
 use std::path::Path;

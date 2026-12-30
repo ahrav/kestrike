@@ -34966,6 +34966,37 @@
       "reference": "the table of the replay case, which states for each history the run's refusals by code, entry and reason, held against the built tool's exit status, report and notices over a repository that the case makes; the literal intent references, rows and lists of items of the library cases; the control runs the built tool over the history of the row that names a record the catalog lacks with no ledger named, over the case's repository, which holds no list verification/ledgers.txt, so that the admission reads no ledger and the rule checks no link, and holds that run to the row's statement of its refusal, with no ledger read; LIMITS: the control leaves the rule out by the run's arguments and changes no line of the rule, and it stands on one row of the table; the planted run departs from the row's statement in its exit status as well, so the exit status alone is enough to reject it, and the control shows the lost refusal and not the comparison of a refusal's code, entry and reason"
     },
     {
+      "id": "the-running-file-word-names-each-file-by-digest-and-starts-none",
+      "property": "RUNNING-BOUND; STARTS-NOTHING-IT-NAMES",
+      "transition": "kestrike-reconciler running-file over two replies of the service manager that the case scripts: a copy of the built program that runs while another file is renamed over its name; a second reply that differs from the first in its InvocationID line alone, and one that differs in its MainPID line alone; the reply of a unit that the manager does not hold, and a unit that reads deactivating beside a process that lives; a process that ended and was not reaped; a manager that gives no reply, a reply with no ExecStart line and a reply with two; a kept path with no entry, one that is a symbolic link to a file that reads and one that is a directory, and a unit's path that is that link and one that is relative; a script that writes a mark when it is started, as the file at the unit's path and as a kept file; two runs over one invocation and unchanged files, with two kept files named against the order of their names; the word's write to a standard output that takes no byte, to a pipe whose reader has gone and to a descriptor opened for reading; each command line the program refuses: a relative path, a path given twice in one spelling and in two, a --kept with no path behind it and another argument; the command line the parse takes, with no path, with one and with three; the command that asks the service manager, read as it is built and started for a script in the program's place, for a script that exits 3, for one that prints a byte outside UTF-8 and for an absent program; and the read of a file's SHA-256 over three known bytes, over a path with no entry and over a device node",
+      "invariant": "the word running-file asks the service manager twice, each time by the absolute path of its program with an empty environment and no standard input, and reads the SHA-256 of the file that the unit's process executes between the two replies; it prints that digest with the invocation and the process id only where the two replies are equal byte for byte and read an active unit, a process id above 0 and an invocation of 32 lowercase hexadecimal digits, and it prints the digest as unread with its cause in every other case; it prints the digest of the regular file at the unit's path, which it takes from the second reply, and of each kept file named on the command line, in the command line's order, each as unread with its cause where the path is absent, a link or no regular file, and behind a line that reads unread it still reads every other file it can name; it starts no file that it names, writes no file, takes no lock, opens neither the configuration nor the state directory and sends no request to the store; it ends with status 0 where every digest was read and standard output took the lines, with 1 where a digest reads unread or standard output refused them, and with 2 for a refused command line, ahead of any read; LIMITS: every case scripts the manager's replies, so no case asks a service manager; the list of kept files is the operator's, and the word cannot show it complete; the word sets no bound on the time of the service manager's program; the two replies bind the running file alone, and a file at a path can be replaced between them and its read",
+      "job": "workspace",
+      "tests": [
+        "running_file::the_running_line_states_the_file_the_process_executes_and_the_unit_s_line_the_file_at_its_path",
+        "running_file::replies_that_differ_in_the_invocation_alone_or_in_the_process_id_alone_bind_no_running_file",
+        "running_file::a_unit_that_is_not_active_binds_no_running_file_also_where_its_process_lives",
+        "running_file::a_process_that_ended_unreaped_reads_unread_and_every_file_is_still_read_at_status_1",
+        "running_file::a_manager_that_fails_or_names_no_one_path_leaves_its_lines_unread_and_the_kept_file_read",
+        "running_file::a_named_path_that_is_absent_a_link_or_no_regular_file_reads_unread_and_the_other_lines_stand",
+        "running_file::the_word_starts_no_file_that_it_names",
+        "running_file::two_runs_print_equal_lines_in_the_command_line_s_order_and_write_nothing",
+        "running_file::the_word_ends_0_with_its_lines_and_1_where_standard_output_refuses_them",
+        "running_file::a_refused_command_line_ends_2_with_the_usage_and_nothing_on_standard_output",
+        "cli::tests::running_file_keeps_each_kept_path_in_the_command_line_s_order",
+        "running_file::tests::the_manager_s_command_is_systemctl_by_its_absolute_path_with_the_unit_s_four_properties",
+        "running_file::tests::the_manager_s_program_gets_an_empty_environment_and_no_standard_input",
+        "running_file::tests::a_manager_that_does_not_start_that_fails_or_that_prints_no_utf_8_gives_its_cause_and_no_reply",
+        "failover::report::tests::a_file_s_bytes_give_their_sha_256_and_a_file_that_gives_none_gives_its_error"
+      ],
+      "controls": [
+        {
+          "test": "running_file::the_word_starts_no_file_that_it_names",
+          "violation": "the word started a file that it names"
+        }
+      ],
+      "reference": "the text written out whole in each case, with each digest as sha256sum prints it for the file and each path in the escapes of escape_ascii; the digest that FIPS 180-4 lists for the three bytes abc; the kernel's link /proc/<pid>/exe of a process the case started or of the test binary itself; and the replies in the form in which systemctl show of systemd 252 prints the four properties, which every case scripts: no case starts systemctl, so the word's reading of a real unit, the start of that program by the word, a process of another user and a deployment's kept files are judged by no case; the cases of the manager's command run a script in the program's place in a process whose environment holds a variable and whose standard input is a pipe; a case that reads the scratch directory before and after two runs holds the word to no write there"
+    },
+    {
       "id": "thp-fallback-requires-absent-control",
       "property": "thp-fallback-requires-absent-control",
       "transition": "both LinuxPlatform advice methods over a live mapping",

@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 25 |
+| Revision | 26 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-refused-rate`, `store-unavailable-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
 | Entry conditions | A store alarm fired. |
 | Global abort | A step would write a store record or reset a watermark. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; on `{reconciler_host}`, for a row that reads `Codec(...)` over records the decoder reads, the reads of a running-file record of RB-activation step 11 (the unit's `systemctl show` reply and the SHA-256 of its running file, read as `{reconciler_user}` and run by no one), and in `{evidence_store}` the records of that step's status reader entry. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; on `{reconciler_host}`, for a row that reads `Codec(...)` over records the decoder reads, the reads of a running-file record of RB-activation step 11 (the lines of `kestrike-reconciler running-file`, run as `{reconciler_user}` from a reconciler executable at a path that no unit starts: the word reads the SHA-256 of the unit's running file and starts no file that it names), and in `{evidence_store}` the records of that step's status reader entry. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
@@ -346,9 +346,9 @@ Where the decoder built from `main`'s head decodes every record of the list abov
 reconciler reads: the row gives such a record the word of a cut one. The comparison runs no file of the unit.
 Take a running-file record of the unit as
 [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
-defines it, the SHA-256 of `/proc/PID/exe` read as `{reconciler_user}` between two equal replies of
-`systemctl show -p ActiveState -p MainPID -p InvocationID kestrike-reconciler`, and read the `--version` answer
-in the record of that step's status reader entry that names the same SHA-256. Without that invocation's
+defines it, the SHA-256 and the `InvocationID` of the `running` line that
+`kestrike-reconciler running-file` prints for `{reconciler_user}`, and read the `--version` answer
+in the record of that step's status reader entry that names the same SHA-256. The program at the unit's path, `/usr/local/bin/kestrike-reconciler`, is itself a file of the unit, so the word is run from a reconciler executable at a path that no unit starts, a kept copy or a staged newer executable, whose build holds the word; the word starts no file that it names, and a `running` line that reads `unread` states its cause. Without that invocation's
 `status_schema=` line the reading serves this comparison alone and is filed as no running-file record. Compare the `reads=` range of its
 `family=ShardRecord`, `family=VolumeRecord`, `family=Receipt` or `family=Census` line with each record's
 `format:` line. A format above that range fits a whole record that takes no repair: the shard stays unread
