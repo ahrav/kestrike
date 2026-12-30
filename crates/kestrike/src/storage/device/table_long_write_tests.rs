@@ -259,3 +259,171 @@ fn table_of_one_transfer(
 ) -> (CommandTable<'_, SimDisk>, SimControl) {
     table(arena, LEN)
 }
+
+const PART: u32 = 4096;
+
+fn parted(arena: &BufferArena<TestPlatform>) -> (CommandTable<'_, SimDisk>, SimControl) {
+    let (table, control) = table(arena, LONG);
+    control.set_part(PART);
+    for part in 0..4u8 {
+        let at = usize::from(part) * PART as usize;
+        control.write_device(at, &[part + 1; PART as usize]);
+    }
+    (table, control)
+}
+
+fn patterned() -> Vec<u8> {
+    (1..=4u8).flat_map(|byte| [byte; PART as usize]).collect()
+}
+
+fn read<'a>(
+    table: &mut CommandTable<'a, SimDisk>,
+    arena: &'a BufferArena<TestPlatform>,
+) -> Result<CommandToken, Refusal> {
+    let mut buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    buffer.bytes_mut().fill(NEW);
+    let range = DeviceRange::new(0, LEN).unwrap();
+    (table.submit_read(buffer, range)).map_err(|rejected| rejected.refusal)
+}
+
+fn end(control: &SimControl, part: CommandToken) {
+    control.execute(part);
+    control.post(part);
+}
+
+#[test]
+fn a_read_of_four_parts_comes_back_whole_only_behind_its_last_end_in_every_order_of_ends() {
+    for order in orders() {
+        let arena = arena();
+        let (mut table, control) = parted(&arena);
+        let token = read(&mut table, &arena).unwrap();
+        let parts = control.parts(token);
+        assert_eq!(parts.len(), 4, "premise: one pending record a part");
+        for &part in &order[..3] {
+            end(&control, parts[part]);
+            assert_eq!(polled(&mut table).len(), 0, "{order:?}: a part is out");
+            let free = arena.report(PoolKind::ReadResponse).free;
+            assert_eq!(free, 1, "{order:?}: the buffer stays with the command");
+        }
+        end(&control, parts[order[3]]);
+        let ended = polled(&mut table);
+        let [
+            Terminal::Read {
+                token: named, done, ..
+            },
+        ] = &ended[..]
+        else {
+            panic!("{order:?}: {ended:?}");
+        };
+        assert_eq!(*named, token);
+        assert_eq!(done.bytes(), patterned(), "{order:?}: each part's bytes");
+    }
+}
+
+#[test]
+fn a_fault_on_one_part_fails_the_read_behind_its_last_part_and_a_refused_third_part_ends_it_unsent()
+{
+    let arena = arena();
+    let (mut table, control) = parted(&arena);
+    let token = read(&mut table, &arena).unwrap();
+    let parts = control.parts(token);
+    control.fault(parts[1], Fault::Status(DeviceStatus::Kernel(-5)));
+    for part in [1, 3, 0] {
+        end(&control, parts[part]);
+        assert_eq!(polled(&mut table).len(), 0, "part {part} ended");
+    }
+    end(&control, parts[2]);
+    let ended = polled(&mut table);
+    let [
+        Terminal::Failed {
+            token: named,
+            op,
+            failure,
+            ..
+        },
+    ] = &ended[..]
+    else {
+        panic!("{ended:?}");
+    };
+    assert_eq!((*named, *op), (token, Operation::Read));
+    assert_eq!(*failure, Failure::Device, "a posted error");
+    drop(ended);
+
+    control.refuse_part(
+        2,
+        SubmitRefusal {
+            reason: RefusalReason::QueueFull,
+            code: None,
+        },
+    );
+    let token = read(&mut table, &arena).expect("the device took two parts");
+    let parts = control.parts(token);
+    assert_eq!(parts.len(), 2, "the device holds the first two parts");
+    end(&control, parts[1]);
+    assert_eq!(polled(&mut table).len(), 0, "one taken part is out");
+    end(&control, parts[0]);
+    let ended = polled(&mut table);
+    let [
+        Terminal::Failed {
+            token: named,
+            status,
+            failure,
+            ..
+        },
+    ] = &ended[..]
+    else {
+        panic!("{ended:?}");
+    };
+    assert_eq!(*named, token);
+    assert_eq!((*status, *failure), (DeviceStatus::Unsent, Failure::Unsent));
+    drop(ended);
+
+    let token = read(&mut table, &arena).expect("the same read again");
+    for part in control.parts(token) {
+        end(&control, part);
+    }
+    let ended = polled(&mut table);
+    let [Terminal::Read { done, .. }] = &ended[..] else {
+        panic!("{ended:?}");
+    };
+    assert_eq!(done.bytes(), patterned());
+}
+
+#[test]
+fn the_simulated_device_takes_a_full_table_in_parts_with_one_long_write_and_refuses_the_command_past_it()
+ {
+    use super::{Disk, DmaRange};
+    let (mut disk, control) = sim(config(31));
+    control.set_long_write(LONG);
+    control.set_part(PART);
+    let commands = disk.geometry().queue_depth;
+    assert_eq!(commands, 20, "premise: the table counts commands");
+    let mut bytes = vec![0u8; 24 * LEN as usize];
+    let base = std::ptr::NonNull::from(&mut bytes[..]).cast::<u8>();
+    let mut offset = 0;
+    for raw in 0..=commands {
+        let len = if raw == commands - 1 { LONG } else { LEN };
+        let device = DeviceRange::new(u64::from(offset), len).unwrap();
+        // SAFETY: `offset + len` lies inside `bytes`.
+        let memory = DmaRange::new(unsafe { base.add(offset as usize) }, offset as usize, len);
+        let token = CommandToken::from_raw(u64::from(raw));
+        // SAFETY: `bytes` outlives the device, and the case executes no command.
+        let taken = unsafe {
+            match raw < 8 {
+                true => disk.submit_read(token, device, memory),
+                false => disk.submit_write(token, device, memory),
+            }
+        };
+        let taken = taken.map_err(|refusal| refusal.reason);
+        match raw < commands {
+            true => assert_eq!(taken, Ok(()), "command {raw} of the table"),
+            false => assert_eq!(taken, Err(RefusalReason::QueueFull), "one past it"),
+        }
+        offset += len;
+    }
+    assert_eq!(
+        control.pending(),
+        80,
+        "19 commands of four parts and one long write of four transfers"
+    );
+}

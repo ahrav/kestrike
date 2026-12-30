@@ -480,6 +480,7 @@ pub(crate) fn serving<'s, 'a, W: std::io::Write>(
     volume.set_serving_clock(Box::new(Ticking::default()));
     let reader = storage.register().unwrap();
     let mut soak = Soak::new(storage, volume, reader, config, receipt);
+    soak.clock = Some(crate::soak::stepped::Stepped::by(0, 1));
     soak.device = Some(control.clone());
     for _ in 0..512 {
         let _ = soak.step();

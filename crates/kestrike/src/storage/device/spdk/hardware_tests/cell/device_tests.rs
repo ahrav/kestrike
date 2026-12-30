@@ -6243,6 +6243,7 @@ fn a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_a
         entries: 128,
         commands: 96,
         pairs,
+        part: 131_072,
     };
     let rows = [
         (2, 2, false),

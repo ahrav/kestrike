@@ -572,7 +572,6 @@ fn a_failed_volume_with_no_status_is_evidence_behind_its_run_and_beside_a_second
             "beside the ended instance: {ended}, {:?} beside {:?}",
             failed.status, neighbor.status
         );
-        let valued = neighbor.status != VolumeStatus::InsufficientData;
         let (held_back, shown) = match ended {
             true => (InstanceState::Terminated, InstanceState::Terminated),
             false => (InstanceState::Stopping, InstanceState::Running),
@@ -586,19 +585,15 @@ fn a_failed_volume_with_no_status_is_evidence_behind_its_run_and_beside_a_second
         let beside = |cell: &mut Cell| {
             let survey = surveyed(cell, own);
             let judged = judgement(&survey);
-            if failed.status == VolumeStatus::InsufficientData {
-                assert_eq!(judged.health, None, "{row}: the health reads unknown");
-            }
+            let failing = [Some(Health::Impaired), Some(Health::Lost)];
+            assert!(failing.contains(&judged.health), "{row}: {judged:?}");
             let evidence = cell.zone.evidence(&survey, id(1));
             cell.now_us += 10 * S;
             (evidence, judged.streak)
         };
         for view in 1..3 {
             let (early, streak) = beside(&mut cell);
-            assert!(
-                streak > 3 || !valued,
-                "{row}: premise: the views alone fill a run"
-            );
+            assert!(streak > 3, "{row}: premise: the views alone fill a run");
             assert!(early.is_none(), "{row}: view {view}");
         }
         let (held, _) = beside(&mut cell);
@@ -629,16 +624,18 @@ fn a_failed_volume_with_no_status_is_evidence_behind_its_run_and_beside_a_second
 }
 
 #[test]
-fn a_failed_volume_of_a_shared_shard_with_no_status_keeps_its_unknown_health_and_plans_no_replacement()
- {
+fn a_failed_volume_of_a_shared_shard_with_no_status_is_lost_at_its_second_listing_and_replaced() {
     let mut cell = lost_owner(Reach::Shared, false);
     cell.fixture.world.volume(volume(1), unvalued());
-    for tick in 0..TICKS {
-        let survey = cell.tick().0;
-        assert_eq!(judgement(&survey).health, None, "tick {tick}");
-        assert!(!judgement(&survey).complete, "tick {tick}");
-        assert!(!replaces(&[survey], 1), "tick {tick}");
-    }
+    let (surveys, before) = run(&mut cell);
+    let read: Vec<_> = (surveys[..2].iter())
+        .map(|survey| (judgement(survey).health, judgement(survey).complete))
+        .collect();
+    let expected = [(Some(Health::Impaired), true), (Some(Health::Lost), true)];
+    assert_eq!(read, expected);
+    assert!(!replaces(&surveys[..1], 1), "one listing plans nothing");
+    assert!(replaces(&surveys, 1));
+    assert!(written(&cell, &before).contains(&Key::Replacement(id(1))));
 }
 
 #[test]
@@ -2635,9 +2632,10 @@ fn a_single_reach_shards_own_unconfirmed_loss_counts_in_its_slot_and_runs_no_clo
 }
 
 #[test]
-fn a_volume_in_error_with_no_status_value_leaves_a_single_reach_shard_protected_and_uncounted() {
+fn a_volume_with_no_status_value_outside_state_error_leaves_a_single_reach_shard_protected_and_uncounted()
+ {
     use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
-    let unvalued = condition(ListedVolumeState::Error, VolumeStatus::InsufficientData);
+    let unvalued = condition(ListedVolumeState::InUse, VolumeStatus::InsufficientData);
     for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
         let mut cell = Cell::new(HOSTS, 1);
         with_reach(&cell, reach);
