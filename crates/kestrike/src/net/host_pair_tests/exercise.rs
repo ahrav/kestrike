@@ -393,6 +393,11 @@
 //! reading that each names the volume and the incarnation of the readiness line. Witnesses of another
 //! child's kill are printed by no run.
 //!
+//! `start` ends at 0 on a child that serves and on one that waits as a standby. The owner-side cases
+//! take their readiness from a `start` line that holds `serving_us=` alone: over a child that waits
+//! they end ahead of their readiness line, and so ahead of every kill, since a kill of a waiting child
+//! is no kill of an owner.
+//!
 //! Both cases run under a configuration that sets `no_iommu` as under any other. An owner lays the mark
 //! of the boot ahead of its bring-up where that key is set and its host reads no IOMMU that contains its
 //! devices, and lifts it behind a stop that it proved; a killed owner lifts none. Where the killed owner
@@ -3164,8 +3169,7 @@ fn supervised(beside: Beside) {
         "observe: {}",
         bound(&out).expect("start printed the bind's status 0")
     );
-    let serving = out.lines().find(|line| line.starts_with("start volume="));
-    let serving = serving.expect("start printed the child that serves");
+    let serving = serving(&out).expect("start printed the child that serves");
     eprintln!("owner supervised and serving: {serving}");
     let since = Instant::now();
     if kill {
@@ -3230,6 +3234,17 @@ fn unit_of(config: &str) -> Option<String> {
         .then(|| format!("kestrike-owner@{instance}.service"))
 }
 
+/// The line of `out`, a `start`'s standard output, that names a child which serves: `start volume=V
+/// incarnation=N serving_us=T`. `None` where `start` named a child that waits or printed no such line.
+fn serving(out: &str) -> Option<&str> {
+    let named = |line: &&str| line.starts_with("start volume=");
+    let serves = |line: &&str| {
+        line.split_whitespace()
+            .any(|word| word.starts_with("serving_us="))
+    };
+    out.lines().find(named).filter(serves)
+}
+
 /// The line of `out`, a `start`'s standard output, that names a child which waits: `start volume=V
 /// incarnation=N standby_us=T`. `None` where `start` named a child that serves or printed no such line.
 fn waiting(out: &str) -> Option<&str> {
@@ -3287,9 +3302,7 @@ fn succeeded(side: Side) {
     );
     match side {
         Side::Owner => {
-            let serving = out.lines().find(|line| line.starts_with("start volume="));
-            let serving = serving.filter(|_| waiting(&out).is_none());
-            let serving = serving.expect("start printed the child that serves");
+            let serving = serving(&out).expect("start printed the child that serves");
             eprintln!("owner supervised and serving: {serving}");
             std::thread::sleep(serve);
             // The hold stands ahead of the kill, so the service manager starts no process of the unit
@@ -3361,9 +3374,12 @@ fn the_standby_of_a_takeover_waits_is_nominated_serves_and_releases_its_volume()
 
 /// The takeover's cases name their unit by the configuration file's stem alone, and the standby's case
 /// takes its readiness from a `start` line that names a child which waits: a line of a child that
-/// serves, as the owner's `start` prints, is no such line. A reading that took any `start` line for a
-/// waiting child fails the second row, and one that named a unit for a file that is no `<i>.conf` the
-/// last three.
+/// serves, as the owner's `start` prints, is no such line. The owner-side cases take theirs from a line
+/// that names a child which serves, and a line of a child that waits is no such line: `start` ends at 0
+/// on both. A reading that took any `start` line for a
+/// waiting child fails the second row, one that took any `start` line for a serving child, under which
+/// a case would kill a child that waits, fails the row behind it, and one that named a unit for a file
+/// that is no `<i>.conf` the last three of the first.
 #[test]
 fn a_takeover_s_cases_name_the_unit_of_a_conf_file_and_read_a_waiting_child_by_its_standby_time() {
     let unit = unit_of("/etc/kestrike-owner/lab-0.a_b.conf");
@@ -3384,6 +3400,11 @@ fn a_takeover_s_cases_name_the_unit_of_a_conf_file_and_read_a_waiting_child_by_i
     let serves = format!("{bind}start volume=vol-0a incarnation=2 serving_us=1150\n");
     assert_eq!(waiting(&serves), None);
     assert_eq!(waiting(bind), None);
+    assert_eq!(
+        serving(&serves),
+        Some("start volume=vol-0a incarnation=2 serving_us=1150")
+    );
+    assert_eq!((serving(&waits), serving(bind)), (None, None));
 }
 
 /// The owner's hold covers the standby's whole case, and the owner's own case fits its deadline. The
