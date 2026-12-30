@@ -1004,7 +1004,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let expected: std::collections::BTreeMap<String, usize> = [
         ("ahead.rs".to_owned(), 1),
         ("arrival.rs".to_owned(), 1),
-        ("arrival_tests.rs".to_owned(), 1),
+        ("arrival_tests.rs".to_owned(), 2),
         ("binding_tests.rs".to_owned(), 2),
         ("clocked_tests.rs".to_owned(), 1),
         ("commands_tests.rs".to_owned(), 1),

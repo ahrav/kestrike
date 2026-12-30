@@ -199,6 +199,7 @@ fn flown(
     ran.map(drop).unwrap_or_else(|cut| panic!("{}", cut.what));
     samples
 }
+}
 
 /// Opens a tenure over a simulated drive for `$classes` and runs `$body` with a `Local` over it whose pool carries an arrival of `$turn` and `$us`.
 macro_rules! over {
@@ -231,6 +232,8 @@ macro_rules! over {
         out
     }};
 }
+
+super::binding::head_form! {
 #[test]
 fn a_body_of_241011_bytes_stands_ready_as_30_fragments_and_each_sealed_size_reads_back_byte_for_byte()
  {

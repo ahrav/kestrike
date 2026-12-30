@@ -231,8 +231,9 @@ whole in the macro themselves, and two cases of `cell/loads_tests.rs` name them,
 the macro as well. `cell/arrival.rs` holds its engine in one body: the buffers, the body checker, the lends and
 the record of a fill that arrives in fragments, with the imports and the constants that the engine alone reads.
 The word, its rules, the turn and the lengths of a body's parts stand outside that body, and the binding file's
-two forms give shared code `Arrival`, `Buffers` and `arrival_over`. `cell/arrival_tests.rs` stands whole in the
-macro, since each case of it drives that engine, and so do the cases of
+two forms give shared code `Arrival`, `Buffers` and `arrival_over`. `cell/arrival_tests.rs` stands in the
+macro in two bodies, since each case of it drives that engine, with the definition of its macro `over` between
+them; so do the cases of
 `cell/plan_tests/composed/fragments_tests.rs`, but the one that runs with the word unset, and the case of
 `cell/plan_tests/composed/young_tests.rs` that runs in fragments.
 The macro also holds each case that asks a thing the start commit does not have. The cases of the planned owner
@@ -254,7 +255,7 @@ policy of the owner's thread and the case of the index key pair of a clean stop'
 the case of a pick that unwinds behind a pushed completion (`cell/seconds_tests.rs`), and the case of a record's
 kept bytes (`cell/shape_tests.rs`), which reads the member `kept_bytes` of the plan's volume config.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
-`cell/ahead.rs`, one in `cell/arrival.rs`, one in `cell/arrival_tests.rs`, two in
+`cell/ahead.rs`, one in `cell/arrival.rs`, two in `cell/arrival_tests.rs`, two in
 `cell/binding_tests.rs`, one in `cell/clocked_tests.rs`, one in `cell/commands_tests.rs`, one in
 `cell/commands_tests/replaced.rs`, one in `cell/composition_tests.rs`, one in `cell/counted.rs`, one in
 `cell/device.rs`, six in `cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in
