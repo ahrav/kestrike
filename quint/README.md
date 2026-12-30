@@ -10065,7 +10065,8 @@ directed runs, so the total overstates a run on a host at rest. On a
 32-vCPU Graviton4 host with nothing beside it, in one run at eight
 workers, the model's 169 checker cases took 4,252 case-seconds: 4,041 for
 the 158 that search `step`, whose graph the scheduler `withdrawing` leaves
-as it was, and 211 for the eleven under `withdrawing`. These
+as it was, and 211 for the eleven under `withdrawing`. The five cases
+behind `named` took 68 case-seconds in a run of their own. These
 are finite checks at the stated bounds. The replay below ties the model to
 the reconciler for the schedules its committed traces record.
 
