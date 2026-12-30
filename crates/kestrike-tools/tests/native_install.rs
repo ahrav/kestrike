@@ -485,6 +485,70 @@ fn answer_refuses_a_metadata_path_that_is_no_utf8_ahead_of_any_start_of_pkg_conf
     assert!(started.exists(), "the stand-in was not started");
 }
 
+/// The word refuses a METADATA with an entry that is no absolute path ahead of any start of
+/// `pkg-config`, by the build's own test of `SPDK_PKG_CONFIG_PATH`: the build of `spdk-sys`
+/// refuses such a value by the variable's name, and `crates/spdk-sys/native/install.sh record`
+/// over a prefix that holds a colon asks over such a list. A word that started `pkg-config`
+/// over it gave its caller an install that the build does not read. Refused, each by the value
+/// and the entry: a relative entry behind an absolute one, a relative value, and an empty
+/// entry at the value's end, at its start and as the whole value. The stand-in leaves a mark
+/// where it starts, and none stands behind a refusal. A value of two absolute entries is
+/// answered.
+#[test]
+fn answer_refuses_a_metadata_path_with_an_entry_that_is_no_absolute_path() {
+    let case = Case::new();
+    let started = case.0.join("started");
+    let stand_in = format!(
+        "#!/usr/bin/env bash\n: > {}\necho /x\n",
+        crate::restart::shell_word(&started)
+    );
+    crate::restart::executable(&case.0.join("pkg-config"), &stand_in);
+    let path = crate::rust_lane::led_by(&case.0);
+    let asked = |metadata: &str| {
+        let mut command = Command::new(BINARY);
+        command
+            .arg(top())
+            .args(["native-install", "answer", metadata])
+            .args(["--variable=prefix", "libdpdk"])
+            .env("PATH", &path)
+            .env("HOME", &case.0);
+        let output = bounded(command, LIMIT);
+        (
+            output.status.code(),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    };
+    for (metadata, entry) in [
+        (
+            "/usr/local/lib/pkgconfig:relative/lib/pkgconfig",
+            "relative/lib/pkgconfig",
+        ),
+        ("relative", "relative"),
+        ("/metadata:", ""),
+        (":/metadata", ""),
+        ("", ""),
+    ] {
+        let reason = format!(
+            "native-install: the metadata path `{metadata}` holds the entry `{entry}`, which is \
+             no absolute path, and the build of spdk-sys reads no install over such a value of \
+             SPDK_PKG_CONFIG_PATH\n"
+        );
+        assert_eq!(
+            asked(metadata),
+            (Some(1), String::new(), reason),
+            "{metadata:?}"
+        );
+        assert!(
+            !started.exists(),
+            "{metadata:?}: the word started pkg-config"
+        );
+    }
+    let (code, answer, said) = asked("/a:/metadata");
+    assert_eq!((code, answer.as_str()), (Some(0), "/x\n"), "{said}");
+    assert!(started.exists(), "the stand-in was not started");
+}
+
 /// `target-line RECORD...` prints the target line of each record, one a line in the records'
 /// order: the first line that opens with `Target: `, without the carriage return that ends it
 /// ahead of its line feed, also where the record ends short of a line feed, and an empty line

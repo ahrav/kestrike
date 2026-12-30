@@ -25,8 +25,9 @@ use crate::tools::json_field::document::Stop;
 ///
 /// # Errors
 ///
-/// `words` refuses a `metadata` that is no UTF-8 ahead of any start of `pkg-config`: the build
-/// of `spdk-sys` refuses such a value of `SPDK_PKG_CONFIG_PATH` by the variable's name, and a
+/// `words` refuses a `metadata` that is no UTF-8 ahead of any start of `pkg-config`, and one
+/// with an entry that is no absolute path, an empty entry among them: the build
+/// of `spdk-sys` refuses each such value of `SPDK_PKG_CONFIG_PATH` by the variable's name, and a
 /// script that asks through this word reads no install the build refuses to read. It refuses a
 /// `query` that is none of the reader's, and an answer that the reader's check refuses, each
 /// with the reader's line.
@@ -36,6 +37,15 @@ pub fn words(metadata: &OsStr, query: &[OsString]) -> Result<String, Stop> {
             "the metadata path `{}` is no UTF-8, and the build of spdk-sys reads no install over \
              such a value of SPDK_PKG_CONFIG_PATH",
             metadata.as_encoded_bytes().escape_ascii()
+        )));
+    }
+    // The build's own test of the variable's value (`main` of `crates/spdk-sys/build.rs`).
+    if let Some(entry) = std::env::split_paths(metadata).find(|entry| !entry.is_absolute()) {
+        return Err(Stop::refused(format!(
+            "the metadata path `{}` holds the entry `{}`, which is no absolute path, and the \
+             build of spdk-sys reads no install over such a value of SPDK_PKG_CONFIG_PATH",
+            metadata.as_encoded_bytes().escape_ascii(),
+            entry.as_os_str().as_encoded_bytes().escape_ascii()
         )));
     }
     let listed = reader::listed(query).map_err(Stop::refused)?;
