@@ -7518,8 +7518,9 @@ fn a_seal_lays_the_given_attempt_count_into_a_said_count_of_its_own_shard_and_vo
     }
 }
 
-/// [`Agent::takes`] answers for a status as the receipt and the seal then do with it. `receive` and the seal
-/// own the rules, and `takes` reads them a second time: this table holds the two readings together. Each
+/// [`Agent::takes`] answers for a status as the receipt and the seal then do with it. `receive` and `takes`
+/// read the order and replay rules from one function, and `takes` asks of the entry what the seal asks:
+/// this table holds its answer to what the agent then does. Each
 /// row asks `takes` of one agent, gives that agent the status in a turn whose seal is due, and reads what
 /// the agent did: whether the status took its volume's row at that turn, whether the sealed report carries
 /// the status's own entry under its phase and label, and the report's count of refused entries. Each row's
@@ -7535,8 +7536,8 @@ fn a_seal_lays_the_given_attempt_count_into_a_said_count_of_its_own_shard_and_vo
 /// incarnation, and a second one of that, are taken and carry nothing; and the final status of a hold on a
 /// collided load, which takes no row and is latched, is sealed from its latch: for that last row alone
 /// `takes` answers true where the status stands as its volume's latch and the report carries its entry. A
-/// `receive` whose rule changed and left `takes` behind, or a `takes` that read a rule otherwise, fails the
-/// row on that rule's side.
+/// `takes` that answered by another rule than the receipt's or the seal's fails the row on that rule's
+/// side.
 #[test]
 fn takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do() {
     let sample = |nth: u32, run: u32, epoch: u32, (io, completions): (u64, u64)| {
