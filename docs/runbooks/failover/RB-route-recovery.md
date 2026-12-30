@@ -547,7 +547,8 @@ from that reason by one conversion (`ClockClass` in `failover/report.rs`), and i
 `missing-input`, `writer-order`, `contract` or `other`. An entry of the cause `saved` or `limit`, and an entry with no
 cause, carries no class: the entry's bytes have no form for a class beside one of them, or for the cause `clock` with
 no class. The open's printed reason carries the class and the sub-reason behind `cause=Clock`; tests and library
-callers read the sub-reason, and no operator's command prints it. A bring-up held on a refusal of cause `clock`
+callers read the sub-reason, a lab build of the owner program prints it on its standard error, and no shipped command
+prints it. A bring-up held on a refusal of cause `clock`
 attempts one
 line with the reason to a sink its caller owns (`bring_up`), and no shipped caller wires that sink: the supervisor
 of owner processes ships on no tree, and on this tree `bring_up` runs in the crate's test build and, through

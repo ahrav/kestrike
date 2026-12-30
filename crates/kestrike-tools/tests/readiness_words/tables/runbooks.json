@@ -59,7 +59,7 @@
   {"case": "a_committed_unknown_write_runbook_ends_each_watch_and_routes_an_entry_that_superseded_the_alarm",
    "document": "docs/runbooks/failover/RB-unknown-write.md",
    "region": [{"step": "4", "field": "Deviation"}],
-   "in": ["A watch of another branch stands at the end of `{restart_wait}` short of what it waits for: a restart or a fresh acquisition whose entry shows no outcome and no refusal, a writer that does not read its standby wait behind a takeover write, or no entry of the watched host for the shard in any report.",
+   "in": ["A watch of another branch stands at the end of `{restart_wait}` short of what it waits for: a restart or a fresh acquisition whose entry shows no outcome and no refusal, a writer that does not read its standby wait behind a takeover write, or no entry of the watched host for the shard in any report but one that an earlier run left.",
           "The record names another active volume or a later generation: take step 3's Deviation.",
           "It names another owner on the same volume and generation: follow step 3 on the record as it reads now, which sends a third host to its Deviation.",
           "any other role that shows no end goes to [RB-blocker](RB-blocker.md) at step 1 for the shard.",

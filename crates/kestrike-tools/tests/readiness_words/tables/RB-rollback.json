@@ -1942,5 +1942,5 @@
   {"case": "a_committed_rollback_reads_every_state_an_accepted_command_leaves_and_routes_a_hold_and_a_halt",
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "2"}, {"after": "**Expected invariant:**"}, {"before": "- **Timeout:**"}],
-   "in": ["That wait can last for the life of a hold: an exit still reported as `waiting` beside a withdrawal other than `planned` can account for `busy` on the candidate's own host or, on a partner host, count against a cap."]}
+   "in": ["That wait can last for the life of a hold: an exit still reported as `waiting` beside a withdrawal other than `planned` can account for `busy` on the candidate's own host or, on another host, count against a cap."]}
 ]}

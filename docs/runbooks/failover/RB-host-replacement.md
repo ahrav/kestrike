@@ -529,7 +529,8 @@
   the three reads fails, leave the
   instance stopped. The loop reads the stopped host lost once its stop has stood
   for the dwell and its reports are silent, and the shard's recovery is the takeover of the standby its record
-  names or, where it names none, of a fresh host (`need-fresh`, behind `StandbyGate` on this tree). Escalate to
+  names or, where it names none or one that reads lost, of a fresh host (`need-fresh`, behind `StandbyGate` on this
+  tree). Escalate to
   `{escalation_owner}` with the shard record and the volume record, and with the old host's last accepted report:
   only an entry for the shard that read `completed` and `serving` at the record's tenure shows that this host held
   the reservation. Repeat this step once no record names the

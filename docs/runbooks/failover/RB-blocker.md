@@ -414,7 +414,9 @@ with the agent, which keeps it in memory.
   line check. Neither the missing entry nor `Rerun::Records` alone identifies the cause. On a shard whose record
   states single reach no standby takes the shard over: take, also where no report can be read,
   [step I1](#step-i1-read-the-owners-instance). To check for silence, read the telemetry route's rows
-  (`shard-silent`, `host-silent`) and its guide `RB-route-telemetry`. The owner host reports and its report holds
+  (`shard-silent`, `host-silent`) and its guide `RB-route-telemetry`. On a shard of shared reach where neither that
+  evidence nor a telemetry row decides, retain the volume, record the shard record and the report, or that none was
+  read, and escalate to `{escalation_owner}`. The owner host reports and its report holds
   no entry for the shard, on a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`):
   read the exit text of the owner's last incarnation. Where it reads
   `duties: the holder names another volume than the bump committed`, the duties' guard ended the incarnation
@@ -426,7 +428,7 @@ with the agent, which keeps it in memory.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry's fields and the writer host, writer boot and sequence of the report that carries the entry,
-  with that report kept whole.
+  with that report kept whole; where no entry was read, the shard record and the report without it.
 
 ### Step 3: Open the section of the check
 
@@ -715,7 +717,8 @@ then takes the tenure, and the first one's bump is refused behind it, in five of
 ### Step U2: Operator exit of an unheld reservation
 
 - **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED
-- **Precondition:** step U1 holds on two reports in a row, and the volume record that step U1 read names the
+- **Precondition:** step U1 holds on two reports in a row, with a Reservation Report of its own behind each, and the
+  volume record that step U1 read names the
   entry's shard. The shard record states shared reach, and across the two reports it names this host owner at one
   generation, attempt and active volume. `{approver}` checked these reads.
 - **Target proof:** the shard record, read once more right before the act, has not moved since the first report, and
@@ -729,8 +732,11 @@ then takes the tenure, and the first one's bump is refused behind it, in five of
   persons read: its shard, its `(g, owner, E)` and its active volume. It carries those four into every round and
   refuses, ahead of the round's first write, a shard read that differs in one of them, on the first round and on
   every retry: `flip_for` by itself admits a recovering request at `E + 1` too (`Retirement::admit`).
-  The ground is that nobody held the reservation at each of the two reports. That is all the two reports show: they
-  end no tenure, they do not say that a former owner has stopped answering, and they say nothing of the volume's
+  The ground is that nobody held the reservation at the refused start's one read of the device. Two reports of its
+  park carry that read twice and are no second read of the device, so they license no flip: only the Reservation
+  Report of step U1 shows who holds, at its own sample, and that read is `TBD - BLOCKS EXECUTION` as this act is. The
+  two reports show no more: they end no tenure, they do not
+  say that a former owner has stopped answering, and they say nothing of the volume's
   health. What ends a former owner's answers is a wait. The flip goes out no earlier, counted from the second
   report, than one serving window of the shard's owner (`window_us` of the owner's file, the longer one where that
   setting changed between two processes of the host) and the margin by which the clock that counts this wait can run
@@ -759,7 +765,8 @@ then takes the tenure, and the first one's bump is refused behind it, in five of
   `{escalation_owner}`.
 - **Retry or reconcile:** the rule of RB-retirement step 6, behind fresh reads of this step's Target proof.
 - **Rollback or roll-forward:** none; a flipped record names the spare active for good.
-- **Evidence:** both persons, the two reports' entries, the shard record and the volume record as printed, the
+- **Evidence:** both persons, the two reports' entries, the Reservation Report behind each, the shard record and the
+  volume record as printed, the
   volume's attachment listing, and the escalation record.
 
 ## A restart held on a store error
@@ -1499,8 +1506,8 @@ attempt ended with the clear not committed. A composition that calls `bring_up` 
 held final status for a refusal the fallback covers: the bring-up keeps that status for the fallback, so no entry
 of that incarnation reads `unloadable`, and the refusal stays with the bring-up's result. At this head the crate's
 test build and a lab build under `kestrike_lab` run a composition that calls the fallback (`settle` in
-`host/incarnation.rs`), and no shipped binary runs one, so a deployed owner holds as the sections above and below
-state.
+`host/incarnation.rs`), and no shipped binary runs one. The hold that the sections above and below state is that of an
+owner whose composition calls no fallback.
 The change that opens a gate for a composition that drops states the order of builds first: every store client
 that can hold a checkpoint as adopted runs the admission of the cleared record before any composition drops,
 and every build that can start warm on a shard of the zone orders the refusals of a warm load's conversion,
@@ -2675,8 +2682,8 @@ The code tells a volume of another format from a damaged one by the root pair:
 - A volume record whose prefix `M` is below this build's floor of `9 + K*S` units refuses before any attach. The
   restart's step 1 refuses `Check::Volume` on it (`Layout::check_floor` in `failover/records.rs`, which `recorded`
   in `failover/poll.rs` runs for that step), and the check requests the flip (`fn disposition` in
-  `failover/restart.rs`): the process parks with `Exit::Retire` and supplies no entry for the request. For this volume
-  and incarnation, a captured `Exit::Retire` or a captured parked status labelled `retire` opens
+  `failover/restart.rs`): the restart selects `Exit::Retire` and supplies no report entry for its request. For this
+  volume and incarnation, a captured `Exit::Retire` or a captured parked status labelled `retire` opens
   [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request). A takeover that refuses this layout at its step
   1 stops before its compare-and-swap with no flip request (`takeover::Next::Stop` in `failover/takeover.rs`). The
   wait records the `takeover` attempt it started as `refused`, with check `volume` and `next = stop`. The standby
@@ -3052,9 +3059,10 @@ While the remedy is open, the operator does not:
   its request and supplies no entry for it: its incarnation hands the request to the caller of the driver, and
   no host report carries it. If a separate entry for that restart is in hand and reads
   `entries.recovery.check` `exhausted` with `next` `flip`, return to step 3, whose row for `next` `flip` opens
-  [RB-retirement](RB-retirement.md). For this volume and incarnation, a captured `Exit::Retire` opens
-  [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request).
-  A refused root area, once the list is read: step M3 does not serve it, since
+  [RB-retirement](RB-retirement.md). For this volume and incarnation, a captured `Exit::Retire` or a kept handover
+  opens [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request). Where a later incarnation started and
+  nothing read within the timeout identifies its outcome, retain the volume, record what was read and escalate to
+  `{escalation_owner}`. A refused root area, once the list is read: step M3 does not serve it, since
   the unit is the device's and a spare that reports the same unit refuses the same way; escalate to
   `{escalation_owner}` with the unit, the list and the evidence of step M1, and stop. A read of
   `replacement#<shard>` or of `shard#<shard>` for the count of units fails, or returns an item the operator
@@ -5544,7 +5552,8 @@ from this host while the suspicion holds, and the reconciler shows the blocker `
 
 The peers are the distinct hosts, other than the observer, named as owner or standby in the shard records of
 its last accepted sync. A host lost earlier can count alongside one lost later: at the same tick both must
-hold a suspicion without an ALIVE veto, a fresh declared reading or recovery from a declared hold. Each tick
+hold a suspicion without an ALIVE veto, a fresh declared reading or recovery from a declared hold, and a silent
+suspect that returned counts only as the paragraph above states. Each tick
 that counts at least `self_suspect` such peers starts the arbiter's dwell again.
 
 ### Step N1: Read the suspicion and its reach
@@ -5572,8 +5581,11 @@ that counts at least `self_suspect` such peers starts the arbiter's dwell again.
   escalation that the partition was not read.
   The count can fall below the threshold when a lost peer returns and its suspicion clears, or when an accepted
   sync no longer names a counted peer on any shard. If the count stays below the threshold, the reading clears
-  on the first successful tick at or after the deadline set by the last tick that met it. A row that outlasts
-  one dwell does not by itself identify a network fault.
+  on the first successful tick at or after the deadline set by the last tick that met the threshold. While the last
+  accepted sync leaves `detector.peers` at 0 of 0, the agent has no detector deadline; do not wait for its reported
+  dwell to fall. A row outlasting the dwell does not diagnose a network fault. If `verdicts.lost` is positive, or
+  nothing read shows a network fault, include that zone count and send the escalation to `{escalation_owner}` as well.
+  It does not identify this host's counted peers.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the fields.

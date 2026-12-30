@@ -817,8 +817,12 @@ the driver, and no host report carries it. A serving owner's entry shows the req
   takes over, which a table one above the bound refuses at the takeover's Report #1 (step F0), or the volume is
   lost. A withdrawn record-named owner with `entries.flip` true requests retirement and cannot issue the removal. A
   restart whose own sequence parks on a flip request cannot issue it either and supplies no `entries.recovery.next`
-  `flip` entry for that request. Do not wait for that entry. Follow the Report count and row checks below. Where a
-  type-2 Report at or below `N_reg` shows only the owner's pair holding, no second own host ID, no key under two
+  `flip` entry for that request. Do not wait for that entry:
+  [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request) checks that request on a source of its own, and
+  step 5 there restarts no request that has no owner entry: retain the volume and escalate to `{escalation_owner}`.
+  Follow the Report count and row checks below for a
+  reported request. Where a type-2 Report at or below `N_reg` shows only the owner's pair holding, no second own host
+  ID, no key under two
   host IDs, no row with an all-zero host ID or a key whose epoch or incarnation is 0 or `0xFFFF_FFFF`, and only
   listed or `Registration::Ended` pairs beside it (step F1), go to
   [RB-retirement step 5](RB-retirement.md#step-5-exit-a-restart-the-owner-unit): the new tenure, if it serves,
@@ -927,7 +931,8 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 - **Timeout:** none.
 - **Deviation:** the entry reads a retirement request, in one of three forms: open
   [RB-retirement](RB-retirement.md) for the first two, and
-  [RB-blocker at step 1](RB-blocker.md#step-1-find-the-blocked-shard) for the third. `entries.flip` reads true: a serving owner's request. `entries.recovery.next`
+  [RB-blocker at step 1](RB-blocker.md#step-1-find-the-blocked-shard) for the third. `entries.flip` reads true: the
+  request of a serving owner, or of a bring-up that withdrew short of `Live`. `entries.recovery.next`
   reads `flip` with `entries.ended` `retire` on the entry a fresh acquisition offers when it parks on its request
   before service, including a resumed first acquisition. A restart whose own sequence parks on that request supplies
   no such entry. Without a report entry, a captured `Exit::Retire` or parked status labelled `retire` tied to this
@@ -959,7 +964,7 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   (step V3) is a separate act: it resolves no root refusal and licenses no format, retirement or I/O enable.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the entry.
+- **Evidence:** the entry, or that none was read, with the source that gave the request's target.
 
 ### Step V3: Open the provider case
 
