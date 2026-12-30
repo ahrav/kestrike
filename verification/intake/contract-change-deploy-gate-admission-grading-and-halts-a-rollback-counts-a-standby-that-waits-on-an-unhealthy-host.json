@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-a-rollback-counts-a-standby-that-waits-on-an-unhealthy-host",
+  "kind": "contract-change",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json gains one clause and the record thirteen tests. The clause names a row the record did not: StandbyUnhealthy, which refuses a restart NoStandby. Under a wave that a Rollback installed it counts as an enrolled standby for a restart of a host that leaves the build, where the standby's wait entry stands in a fresh report and its attach is enrolled. The clause states which host that is, that the release remembers it, what a gate rebuilt from its log alone does, and that a restart admitted so whose owner does not come back halts the wave there under its own host and shard. Eight of the eleven cases of way_back::standby and both cases of bad_build::back fail on the earlier code. The three others pass on both and refuse the rule for a Start, for a host on the target and behind a handoff.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states which standby an admission and a release ask for. The rule restarts a serving owner that no healthy standby covers, so the record has to say for which host alone it does."
+  }
+}

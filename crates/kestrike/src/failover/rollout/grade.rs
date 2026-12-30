@@ -55,7 +55,7 @@ pub enum Grade {
 /// the outgoing owner's reported exit and the target's lineage recovery ([`graded`]), which tell the transfer from
 /// a takeover that left the same record.
 pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) -> Grade {
-    graded(action, observation, bounds, false, &|_| false).0
+    graded(action, observation, bounds, false, &|_| false, false).0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +78,7 @@ pub(crate) fn graded(
     bounds: &Bounds,
     open: bool,
     passed: &dyn Fn(&ShardRecord) -> bool,
+    eased: bool,
 ) -> (Grade, Lineage) {
     let windowed =
         open || observation.now_us >= action.admitted_us.saturating_add(bounds.window_us());
@@ -162,7 +163,7 @@ pub(crate) fn graded(
         && entry.served.is_some_and(|served| served > 0)
         && entry.read_defects == Some(0)
         && (!action.saved || entry.retention.is_some())
-        && standby_of(fact, record, observation).is_ok()
+        && standby_of(&covered(fact, observation, eased), record, observation).is_ok()
         && beside == Pairs::Whole
         && windowed;
     let grade = match basic {
@@ -319,6 +320,23 @@ pub(crate) fn standby_of<'a>(
         return Err(Reason::Enrolling);
     }
     Ok((standby, report))
+}
+
+pub(crate) fn covered<'a>(
+    fact: &ShardFact<'a>,
+    observation: &Observation<'_>,
+    eased: bool,
+) -> ShardFact<'a> {
+    let waits = || {
+        let named =
+            (fact.record).and_then(|record| Some((record, observation.report(record.standby?)?)));
+        fact.enrolled && named.is_some_and(|(record, report)| waiting(report, record))
+    };
+    let state = match fact.state {
+        ShardState::StandbyUnhealthy if eased && waits() => ShardState::Protected,
+        state => state,
+    };
+    ShardFact { state, ..*fact }
 }
 
 /// Whether `report` holds the entry a standby's wait publishes for `record`'s shard and active volume: the entry
