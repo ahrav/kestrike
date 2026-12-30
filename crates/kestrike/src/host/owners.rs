@@ -21,7 +21,10 @@
 //! - LEADER-ENDS-ALL: when [`Holding::leads`] returns `true`, the loop stops every owner at the end of range 0's
 //!   first incarnation, because every other range follows the tenure that range 0 serves.
 //! - FOLLOWER-GRACE: when [`Holding::leads`] returns `true` and range 0 serves, the loop stops every owner once
-//!   another range has been out of service for [`RESTART_GRACE_US`].
+//!   another range has been out of service for [`RESTART_GRACE_US`]. The time in which OUT-HELD holds that range counts
+//!   for nothing, and range 0's own exit bounds it.
+//! - OUT-HELD: while [`Siblings::holds`] returns `true` for a range, the loop withholds that owner's ticks. The range
+//!   stood down for an exit of range 0 that has neither ended nor resumed.
 
 use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -30,6 +33,7 @@ use std::thread::{Builder, Scope, ScopedJoinHandle};
 
 use super::agent::RESTART_GRACE_US;
 use super::link::{Incarnation, Status, StatusCell};
+use super::siblings::{RANGES, Siblings};
 use super::supervise::{Core, Event, Output, Policy, State, Unpublished};
 use super::time_namespace::{Refused, Source};
 use crate::bind::BootMark;
@@ -137,6 +141,8 @@ pub struct Owners<'o, H> {
     pub holder: H,
     /// One entry for each owner, in the order of the drive's ranges.
     pub ranges: &'o [Owned<'o>],
+    /// The words that the two owners of a split volume give each other, and `None` for owners that follow nobody.
+    pub siblings: Option<&'o Siblings>,
     pub policy: Policy,
     pub time: &'o Source<'o>,
     /// The process's stop request.
@@ -225,6 +231,10 @@ impl Drop for StopsAll<'_> {
 ///
 /// [`run`] returns [`Refused`] if [`Core::new`] rejects `time`. It validates all owners before starting any
 /// threads.
+///
+/// # Panics
+///
+/// Where [`Owners::siblings`] stands beside another count of ranges than [`RANGES`], ahead of any thread.
 pub fn run<H: Holding, E: Send>(
     owners: Owners<'_, H>,
     body: &Body<'_, H::Seat, E>,
@@ -232,12 +242,17 @@ pub fn run<H: Holding, E: Send>(
     let Owners {
         holder,
         ranges,
+        siblings,
         policy,
         time,
         stop,
         now_us,
         park,
     } = owners;
+    assert!(
+        siblings.is_none() || ranges.len() == RANGES,
+        "a split volume has {RANGES} ranges"
+    );
     let pulses: Vec<Pulse> = ranges.iter().map(|_| Pulse::default()).collect();
     let mut owners = Vec::with_capacity(ranges.len());
     for _ in ranges {
@@ -267,6 +282,7 @@ pub fn run<H: Holding, E: Send>(
         let mut turns = Turns {
             holder,
             ranges,
+            siblings,
             pulses: &pulses,
             scope,
             body,
@@ -293,6 +309,7 @@ pub fn run<H: Holding, E: Send>(
 struct Turns<'s, 'e, H: Holding, E> {
     holder: H,
     ranges: &'e [Owned<'e>],
+    siblings: Option<&'e Siblings>,
     pulses: &'e [Pulse],
     scope: &'s Scope<'s, 'e>,
     body: &'e Body<'e, H::Seat, E>,
@@ -345,8 +362,10 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
         };
         let leading = serves(&self.owners[0], &self.pulses[0]);
         let mut over = self.owners[0].ends > 0;
-        for (owner, pulse) in self.owners.iter_mut().zip(self.pulses).skip(1) {
-            if !leading || serves(owner, pulse) {
+        let siblings = self.siblings;
+        let held = |at| siblings.is_some_and(|siblings| siblings.holds(at));
+        for (at, (owner, pulse)) in (self.owners.iter_mut().zip(self.pulses).enumerate()).skip(1) {
+            if !leading || serves(owner, pulse) || held(at) {
                 owner.out_us = None;
                 continue;
             }
@@ -360,7 +379,8 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
 
     fn attend(&mut self, at: usize, now: u64) {
         let first = self.owners[..at].iter().all(|below| below.passed);
-        let waits = !self.owners[0].exited && self.holder.waits(at);
+        let waits = !self.owners[0].exited && self.holder.waits(at)
+            || self.siblings.is_some_and(|siblings| siblings.holds(at));
         let (owner, pulse) = (&mut self.owners[at], &self.pulses[at]);
         let count = pulse.statuses.load(Ordering::Acquire);
         if let Some(running) = owner.running.as_ref().filter(|_| count != owner.seen.0) {

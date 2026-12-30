@@ -548,7 +548,8 @@ impl ServingAuthority {
         restarted: crate::failover::restart::Restarted,
     ) -> (Self, crate::storage::page_coverage::Fencing) {
         let attach = restarted.attach();
-        let followee = Followee::of(restarted.read().value());
+        let record = restarted.read().value();
+        let (followee, leads) = (Followee::of(record), record.leads());
         let crate::failover::restart::Parts {
             session,
             fenced,
@@ -568,6 +569,9 @@ impl ServingAuthority {
         if followee.is_some() {
             authority.followee = followee;
             authority.machine = authority.machine.following();
+        }
+        if leads {
+            authority.machine = authority.machine.leading();
         }
         authority.ended_admitted = late;
         authority.warm = warm.map(Box::new);
@@ -590,12 +594,16 @@ impl ServingAuthority {
             recorded,
             ended,
             layout,
+            leads,
         } = activated.into_parts();
-        let authority = Self {
+        let mut authority = Self {
             attach,
             layout: Some(layout),
             ..Self::crossed(bounds, clock, session, fenced, (recorded, ended))
         };
+        if leads {
+            authority.machine = authority.machine.leading();
+        }
         (authority, fencing)
     }
 
@@ -914,6 +922,18 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
 
     pub(crate) fn authority_flip(&self) -> Option<Target> {
         self.authority.machine.flip_request()
+    }
+
+    pub(crate) fn leads(&self) -> bool {
+        self.authority.machine.leads()
+    }
+
+    pub(crate) fn flip_held(&self) -> bool {
+        self.authority.machine.flip_held()
+    }
+
+    pub(crate) fn follower_out(&mut self) {
+        self.authority.machine.follower_out();
     }
 
     pub(crate) fn serving_token(&self) -> Option<Token> {

@@ -384,6 +384,18 @@ pub(super) struct Standing {
     pub(super) withheld: bool,
 }
 
+/// Who asks for the flip of the tenure's volume where a withdrawal calls for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Flips {
+    /// The tenure, on the withdrawal.
+    Own,
+    /// The tenure, once the range that follows it is out: that range serves on the volume, and its Reports pass there
+    /// behind a flip.
+    Held,
+    /// The owner of the shard that the tenure follows.
+    Leader,
+}
+
 /// One tenure's serving authority, built from the tenure's session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Machine {
@@ -406,9 +418,7 @@ pub struct Machine {
     /// A withdrawal cause named a later tenure ([`Cause::names_successor`]), latched as `superseded` is; it implies
     /// `superseded`.
     successor: bool,
-    /// The tenure follows another shard, so its withdrawals request no flip: the leading shard's owner judges the
-    /// volume and alone requests one.
-    follows: bool,
+    flips: Flips,
     withhold: Withhold,
 }
 
@@ -430,7 +440,7 @@ impl Machine {
             cause: None,
             superseded: false,
             successor: false,
-            follows: false,
+            flips: Flips::Own,
             withhold: Withhold::default(),
         }
     }
@@ -444,8 +454,34 @@ impl Machine {
     /// This machine for a tenure that follows another shard, which requests no flip.
     pub(crate) fn following(self) -> Self {
         Self {
-            follows: true,
+            flips: Flips::Leader,
             ..self
+        }
+    }
+
+    /// This machine for a tenure whose shard the other range of its volume follows. It keeps its flip request back
+    /// until [`Self::follower_out`].
+    pub(crate) fn leading(self) -> Self {
+        Self {
+            flips: Flips::Held,
+            ..self
+        }
+    }
+
+    /// Whether the other range of the volume follows this tenure and is not known to be out.
+    pub(crate) fn leads(&self) -> bool {
+        self.flips == Flips::Held
+    }
+
+    /// Whether a withdrawal asks for a flip that waits for the range that follows this tenure.
+    pub(crate) fn flip_held(&self) -> bool {
+        self.leads() && self.cause.is_some_and(Cause::requests_flip)
+    }
+
+    /// The range that follows this tenure serves no more, so a flip request of this tenure is due.
+    pub(crate) fn follower_out(&mut self) {
+        if self.flips == Flips::Held {
+            self.flips = Flips::Own;
         }
     }
 
@@ -540,10 +576,11 @@ impl Machine {
         self.withhold.read_age(now)
     }
 
-    /// The flip request a withdrawal on a retirement trigger made, `None` for a tenure that follows another shard.
+    /// The flip request a withdrawal on a retirement trigger made. `None` for a tenure that follows another shard, and
+    /// for one that another range follows until that range is out ([`Self::flip_held`]).
     pub fn flip_request(&self) -> Option<Target> {
         self.cause
-            .filter(|cause| !self.follows && cause.requests_flip())
+            .filter(|cause| self.flips == Flips::Own && cause.requests_flip())
             .map(|_| self.target)
     }
 

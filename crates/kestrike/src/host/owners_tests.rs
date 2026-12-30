@@ -3,6 +3,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use super::super::siblings::Ask;
 use super::*;
 use crate::failover::records::VolumeId;
 use crate::failover::report::Phase;
@@ -40,6 +41,7 @@ pub(crate) struct Stage {
     left: [Mutex<Option<(DeviceLease, RangeTenure)>>; OWNERS],
     tenures: [AtomicU64; OWNERS],
     leads: AtomicBool,
+    siblings: std::sync::OnceLock<Siblings>,
     closing: AtomicBool,
     pub(crate) stop: AtomicBool,
     pub(crate) words: [AtomicBool; OWNERS],
@@ -354,6 +356,7 @@ fn ran_naming<'t>(
     let owners = Owners {
         holder,
         ranges,
+        siblings: stage.siblings.get(),
         policy: policy(),
         time: &Source::INITIAL,
         stop: &stage.stop,
@@ -827,6 +830,109 @@ fn control_owners_that_follow_nobody_outlive_the_first_one_s_end_and_a_sibling_o
         let lines = stage.lines.lock().unwrap().clone();
         assert_eq!(over, Over::Requested, "{ways:?}: {lines:?}");
     }
+}
+
+/// Range 1 stands down for an exit of range 0 once both serve, and the ask is taken back `hold_us` later. Range 1 then
+/// opens, or with `opens` clear ends each start short of it. With `ends` range 0 ends in the hold. It returns the time
+/// of the ask as well.
+fn stood_down(hold_us: u64, (ends, opens): (bool, bool)) -> (Over, Stage, u64) {
+    let stage = Stage::default();
+    stage.leads.store(true, Ordering::Release);
+    let siblings = stage.siblings.get_or_init(Siblings::default);
+    let asked_at = AtomicU64::new(0);
+    let body = |start: Start<'_, Seat<'_>, u64>| {
+        if start.owner == 1 && start.ended.is_some() && !opens {
+            stage.log(Line::Began {
+                owner: 1,
+                entry: None,
+                ended: start.ended,
+            });
+            stage.leave(1);
+            return Ending {
+                label: Some(Ended::Rerun),
+                planned: false,
+                unpublished: None,
+                entry: start.entry,
+                last: false,
+                held: false,
+                lost: false,
+                done: false,
+            };
+        }
+        frame(&stage, start, PLANNED)
+    };
+    let mut script = || {
+        let (now, from) = (stage.now(), asked_at.load(Ordering::Acquire));
+        if from == 0 {
+            if [0, 1]
+                .iter()
+                .all(|owner| stage.at(Line::Served(*owner)).is_some())
+            {
+                asked_at.store(now, Ordering::Release);
+                siblings.ask(Ask::Moves);
+                siblings.say(siblings.asked().unwrap(), true);
+                stage.words[1].store(true, Ordering::Release);
+            }
+            return;
+        }
+        if ends && now >= from + hold_us / 2 {
+            stage.words[0].store(true, Ordering::Release);
+        } else if now >= from + hold_us {
+            siblings.take_back();
+        }
+        let late = now >= from + hold_us + 2 * RESTART_GRACE_US;
+        if late && !stage.stop.swap(true, Ordering::AcqRel) {
+            stage.log(Line::AskedAll);
+        }
+    };
+    let over = ran(&stage, 2, &mut script, &body);
+    let asked = asked_at.load(Ordering::Acquire);
+    (over, stage, asked)
+}
+
+/// OUT-HELD: a hold past the restart grace ends nobody, and the range starts once it is over.
+#[test]
+fn a_range_that_stood_down_starts_behind_the_hold_and_the_hold_costs_it_no_grace() {
+    let hold = RESTART_GRACE_US + 10 * S;
+    let (over, stage, asked) = stood_down(hold, (false, true));
+    let lines = stage.lines.lock().unwrap().clone();
+    assert_eq!(over, Over::Requested, "{lines:?}");
+    assert_eq!(stage.count(began(0)), 1, "{lines:?}");
+    let starts = stage.times(began(1));
+    assert_eq!(starts.len(), 2, "{lines:?}");
+    let behind = asked + hold..asked + hold + 5 * S;
+    assert!(
+        behind.contains(&starts[1]),
+        "{starts:?} for {behind:?}: {lines:?}"
+    );
+}
+
+/// The grace counts from the end of the hold: a hold of 59 s and then a range that never opens leave range 0 serving
+/// for 60 s more, and no longer.
+#[test]
+fn a_range_that_never_opens_behind_a_hold_ends_the_owner_that_leads_one_grace_behind_the_hold() {
+    let hold = 59 * S;
+    let (over, stage, asked) = stood_down(hold, (false, false));
+    let lines = stage.lines.lock().unwrap().clone();
+    assert_eq!(over, Over::Led, "{lines:?}");
+    let told = lines[place(&lines, Line::Told(0), "the leader")].0 - asked;
+    let within = hold + RESTART_GRACE_US..hold + RESTART_GRACE_US + 5 * S;
+    assert!(
+        within.contains(&told),
+        "told {told} us behind the ask: {lines:?}"
+    );
+    let first = stage.times(began(1))[1];
+    assert!(first >= asked + hold, "no start in the hold: {lines:?}");
+}
+
+#[test]
+fn the_end_of_the_owner_that_leads_ends_a_range_that_it_holds_out() {
+    let (over, stage, _) = stood_down(20 * S, (true, true));
+    let lines = stage.lines.lock().unwrap().clone();
+    assert_eq!(over, Over::Led, "{lines:?}");
+    let starts = [0, 1].map(|owner| stage.count(began(owner)));
+    assert_eq!(starts, [1, 1], "{lines:?}");
+    assert_eq!(stage.at(Line::AskedAll), None, "{lines:?}");
 }
 
 #[test]

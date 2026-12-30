@@ -126,6 +126,9 @@
 //! same machine: a transfer drains, publishes, certifies, withdraws and transfers the shard to the named standby
 //! through a [`Job::Transfer`], and a requested restart ends with [`Rerun::Planned`] as the roll does.
 //!
+//! Duties built through [`Duties::beside`] serve one of the two ranges of a split volume. Range 0's planned exit asks
+//! range 1 to stand down and withdraws behind it (`duties_siblings.rs`).
+//!
 //! Steps and a roll's certifies stop when the owner closes to writes. If a step's or a certify's store error withdraws
 //! the store client, the incarnation ends on the turn that adopts the error, as it does for a Confirm or an Open.
 //!
@@ -618,6 +621,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// Boxed, so the turn of a running roll moves a pointer when it takes the roll out of the duties and returns it.
     rolling: Option<Box<roll::Roll>>,
     composing: Option<Box<dyn roll::Composes>>,
+    /// The words of a split volume, for the owner of one of its ranges.
+    side: Option<siblings::Side<'l>>,
+    /// The turn on which range 0 first asked range 1 to leave.
+    leaves_from: Option<u64>,
     start_refused: Option<crate::storage::StartRefusal>,
     /// The words of the last refusal of the next start's configuration file, beside `StartRefusal::File`.
     start_words: Option<String>,
@@ -749,6 +756,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             roll_unpublished: false,
             rolling: None,
             composing: None,
+            side: None,
+            leaves_from: None,
             start_refused: None,
             start_words: None,
             filed: false,
@@ -784,6 +793,18 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// When a shard-record job would take the set while another carries it (PossNamedCoversStore), or the lane
     /// refuses a submit while no job is outstanding.
     pub fn turn_reading<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+        now: u64,
+        clock: &mut dyn FnMut() -> u64,
+    ) -> Option<Exit> {
+        if self.side.is_some() || owner.flip_held() {
+            return self.turn_beside(owner, now, clock);
+        }
+        self.turn_alone(owner, now, clock)
+    }
+
+    fn turn_alone<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
@@ -1714,7 +1735,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
             Verdict::Retire(retirement) => {
                 owner.authority_event(Event::Withdraw(cause(retirement.trigger())), now);
-                return Some(Exit::Retire(retirement.target));
+                return (!owner.flip_held()).then_some(Exit::Retire(retirement.target));
             }
             Verdict::Withdraw => {
                 if owner.authority_state() != State::Withdrawn {
@@ -2400,6 +2421,8 @@ pub(super) mod read_fault_tests;
 mod reclaim_tests;
 #[path = "duties_roll.rs"]
 mod roll;
+#[path = "duties_siblings.rs"]
+pub(super) mod siblings;
 pub use roll::{Composes, Filed, StoppedFills, StrayedRoll};
 #[cfg(test)]
 #[path = "duties_roll_tests.rs"]

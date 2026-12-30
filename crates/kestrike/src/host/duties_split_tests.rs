@@ -686,3 +686,6 @@ fn a_leading_tenure_that_another_write_ended_opens_neither_range() {
         assert_eq!(opened, Err((Exit::Deposed, 0)), "range {range}");
     }
 }
+
+#[path = "duties_siblings_tests.rs"]
+mod siblings;

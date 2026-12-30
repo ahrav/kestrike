@@ -3553,6 +3553,21 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.authority_flip()
     }
 
+    /// Whether the other range of the volume follows the tenure and is not known to be out.
+    pub(crate) fn leads(&self) -> bool {
+        self.volume.leads()
+    }
+
+    /// Whether the withdrawn tenure asks for a flip that waits for the range that follows it.
+    pub(crate) fn flip_held(&self) -> bool {
+        self.volume.flip_held()
+    }
+
+    /// The range that follows the tenure is out, so [`Owner::authority_flip`] gives the request that it held.
+    pub(crate) fn follower_out(&mut self) {
+        self.volume.follower_out();
+    }
+
     fn mutation_open(&mut self) -> Result<(), Status> {
         if self.volume.is_lost() {
             self.admission.lose();

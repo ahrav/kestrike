@@ -33,7 +33,8 @@
 #[cfg(kani)]
 pub(super) mod verification {
     use super::super::{
-        Denial, Effect, Event, Machine, MetadataKind, Outcome, Reason, Rejection, State, Token,
+        Denial, Effect, Event, Flips, Machine, MetadataKind, Outcome, Reason, Rejection, State,
+        Token,
     };
     use crate::failover::bounds::Bounds;
     use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
@@ -243,7 +244,7 @@ pub(super) mod verification {
             cause: None,
             superseded: false,
             successor: false,
-            follows: false,
+            flips: Flips::Own,
             withhold: Withhold::default(),
         }
     }

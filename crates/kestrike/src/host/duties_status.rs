@@ -26,7 +26,7 @@ use crate::failover::report::{Ended, Observed, Phase, RecoveryStatus};
 use crate::failover::serving::{Event, State};
 use crate::net::{Datagrams, Owner};
 use crate::storage::store::{CallTimes, SLOW_CALL_US, Store, WatermarkLog};
-use crate::storage::{Disk, Platform};
+use crate::storage::{AuthorityReport, Disk, Platform};
 
 pub const STATUS_US: u64 = 1_000_000;
 
@@ -312,6 +312,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let label = linking.linked.ended;
         let observed = self.observed();
         let authority = owner.authority_report();
+        // A label that calls for a flip stands beside the request alone: a follower makes none, and range 0 of a split
+        // volume keeps its own back until range 1 is out.
+        let unasked = |cause: &crate::failover::serving::Cause| {
+            cause.requests_flip() && authority.flip.is_none()
+        };
+        let authority = AuthorityReport {
+            withdrawal: authority.withdrawal.filter(|cause| !unasked(cause)),
+            ..authority
+        };
         let volume = owner.volume_report();
         let report = owner.report();
         let retained = report.retained;

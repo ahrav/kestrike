@@ -337,6 +337,8 @@ pub struct Activated {
     /// The layout of the enrollment's volume record, which the record checks judged by `Layout::check_floor`. A
     /// checkpoint unit and a suffix block of the tenure take their address from it alone.
     pub(super) layout: Layout,
+    /// Whether the other range of the volume follows the shard, by the record that the tenure's bump committed.
+    pub(super) leads: bool,
 }
 
 impl Activated {
@@ -344,10 +346,11 @@ impl Activated {
         session: Session,
         fenced: Fenced,
         fencing: Fencing,
-        volume: &VolumeRecord,
+        (volume, leads): (&VolumeRecord, bool),
         host: crate::failover::records::Host,
     ) -> Self {
         Self {
+            leads,
             recorded: volume.recorded_pairs(),
             ended: volume.ended_attach_pairs().copied().collect(),
             attach: volume.pinned_attach(host, fenced.own()),
@@ -388,6 +391,7 @@ impl Activated {
             recorded: self.recorded,
             ended: self.ended,
             layout: self.layout,
+            leads: self.leads,
         }
     }
 }
@@ -399,6 +403,7 @@ pub(crate) struct Parts {
     pub(crate) recorded: Vec<Pair>,
     pub(crate) ended: Vec<Pair>,
     pub(crate) layout: Layout,
+    pub(crate) leads: bool,
 }
 
 /// `Refusals` tracks fresh-activation refusals by the refusing check's phase, refusals that requested a flip, and
@@ -570,7 +575,7 @@ impl Fresh {
             session,
             fenced,
             fencing,
-            enrolled.value(),
+            (enrolled.value(), committed.value().leads()),
             self.holder.host,
         ))
     }

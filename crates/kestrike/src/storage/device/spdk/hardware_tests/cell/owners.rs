@@ -687,6 +687,7 @@ where
     let looped = Owners {
         holder,
         ranges: &ranges,
+        siblings: None,
         policy: POLICY,
         time: &time,
         stop: &process.stop,

@@ -1465,6 +1465,11 @@ impl ShardRecord {
         self.follow.filter(|follow| follow.range.index() > 0)
     }
 
+    /// Whether the record is of range 0 of a split volume, whose tenure the other range follows.
+    pub fn leads(&self) -> bool {
+        self.follow.is_some_and(|follow| follow.range.index() == 0)
+    }
+
     pub fn under(&self) -> Option<Under> {
         self.follows().map(|follow| Under {
             generation: self.generation,

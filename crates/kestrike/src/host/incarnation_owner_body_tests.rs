@@ -665,6 +665,7 @@ fn ran<'s>(sim: &'s Sim, script: &mut dyn FnMut()) -> (Over, Vec<usize>) {
     let owners = Owners {
         holder: Holder(sim),
         ranges: &ranges,
+        siblings: None,
         policy: policy(),
         time: &Source::INITIAL,
         stop: &sim.stop,

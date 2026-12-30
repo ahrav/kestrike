@@ -268,7 +268,7 @@ impl Fresh {
             session,
             fenced,
             fencing,
-            &volume,
+            (&volume, committed.value().leads()),
             self.holder.host,
         ))
     }

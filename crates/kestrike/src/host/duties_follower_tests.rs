@@ -28,6 +28,7 @@ use crate::host::serve::loop_tests::{
     Short, Stage, TRUSTED, staged, staged_over, staged_reading_by,
 };
 use crate::host::serve::tests::warm_volume;
+use crate::host::siblings::Siblings;
 use crate::host::{Exit, HostGate, Rerun, Tenure};
 use crate::net::ownership::Shard;
 use crate::storage::device::BlockWrite;
@@ -188,7 +189,7 @@ fn ran(
         dark: Rc::default(),
     };
     let client = Client::open(records_store.clone(), MemLog::default()).unwrap();
-    let mut duties = Duties::new(
+    let duties = Duties::new(
         (&HostGate::qualified(), StandbyGate::qualified()),
         Lane::inline(client, stage.storage),
         records(),
@@ -196,6 +197,15 @@ fn ran(
         bounds(),
         periods(),
     );
+    let siblings = Siblings::default();
+    let follows = stage
+        .owner
+        .as_ref()
+        .is_some_and(|owner| owner.followee().is_some());
+    let mut duties = match follows {
+        true => duties,
+        false => duties.beside(&siblings, 0),
+    };
     let (store, registry) = (stage.store.clone(), stage.registry.clone());
     let (mut changed, mut last) = (None, None);
     let (served, _) = stage.serve_until(
@@ -206,6 +216,10 @@ fn ran(
                 change(&store, &registry, &listing, &records_store.dark);
                 duties.listing_at = now;
                 changed = Some(now);
+            }
+            // Range 1 answers each ask of an owner that leads.
+            if let Some(asked) = siblings.asked() {
+                siblings.say(asked, true);
             }
             let exit = duties.turn(owner, now);
             last = Some((owner.authority_report(), duties.unobserved()));

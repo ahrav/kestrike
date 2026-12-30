@@ -1469,6 +1469,8 @@ fn fills_open<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 /// - a page fence that is no activated session names no tenure and leaves the rows below to the authority's other
 ///   causes. A tenure it withdrew requests no flip and reruns ([`Rerun::Withdrawn`]);
 /// - otherwise a withdrawal that requested the flip parks as [`Exit::Retire`];
+/// - a withdrawal of a split volume's leading tenure whose flip request waits for the range that follows it keeps the
+///   tenure withdrawn and polling while the authority is open. Its duties ask that range to leave, and end the wait;
 /// - a withdrawal under a recorded holder of another host (`Cause::RecordedHolder`) or with nobody holding
 ///   (`Cause::Unheld`) keeps the tenure withdrawn and polling while the authority is open, and a closed authority
 ///   under a recorded holder reruns ([`Rerun::RecordedHolder`]);
@@ -1529,6 +1531,9 @@ fn withdrawn<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     }
     if let Some(target) = owner.authority_flip() {
         return Some(Exit::Retire(target));
+    }
+    if open && owner.flip_held() {
+        return None;
     }
     match owner.authority_withdrawal() {
         Some(Cause::Unheld | Cause::RecordedHolder) if open => None,

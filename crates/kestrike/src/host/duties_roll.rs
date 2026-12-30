@@ -46,6 +46,8 @@
 //!   transport, holds no exit; the client's upload ends `Unknown` unless a replay of the retained terminal reaches
 //!   the client before the withdrawal. The lost reply removes no object: the fill stays in the retained cut under
 //!   the INVALIDATE and expiry rules of every other object. A replay of a retained terminal holds no exit.
+//!   Range 0 of a split volume holds the same two inputs back while range 1 drains for its exit
+//!   (FOLLOWER-FIRST in `duties_siblings.rs`).
 //! - SET-HOLDER: the certify is one shard-record job; it waits for an idle lane, takes the possibly named set and
 //!   holds capture unit commands as a suffix step does. From `Sealed` the suffix step and the capture Publish submit
 //!   pause.
@@ -101,10 +103,12 @@ use super::super::exit::{Exit, Rerun};
 use super::super::lane::Job;
 use super::super::serve;
 use super::capture::{CaptureRefusal, Pass};
+use super::siblings::Answering;
 use super::{Duties, Open};
 use crate::failover::planned::{
-    AuthenticatedRequest, Binding, Certified, Deadline, ExitKind, Input, Ledger, Limits, Planned,
-    Position, Published, RequestKey, State as PlannedState, Step, Then, Transferred, Writes,
+    AuthenticatedRequest, Binding, Certified, Deadline, ExitKind, Follower, Input, Ledger, Limits,
+    Planned, Position, Published, RequestKey, State as PlannedState, Step, Then, Transferred,
+    Writes,
 };
 use crate::failover::records::{ATTEMPTS_MAX, Host, MAX_CHAIN, Reach, ShardRecord, StatedLimits};
 use crate::failover::report::Resume;
@@ -113,7 +117,9 @@ use crate::failover::serving::{Cause, Event, State};
 use crate::net::{Datagrams, DrainStage, Owner};
 use crate::storage::checkpoint::{self, PossiblyNamed, WriteRefused};
 use crate::storage::store::{Outgoing, Read, Store, StoreError, WatermarkLog};
-use crate::storage::{CaptureError, Counted, Disk, MemberCount, NextStart, Platform, StartRefusal};
+use crate::storage::{
+    CaptureError, Counted, Disk, MemberCount, NextStart, Platform, Session, StartRefusal,
+};
 
 /// `next_start` returns the composition the host's next start attaches under, as it stands at the call. Each
 /// implementation supplies `NextStart::reading` for the host's next start.
@@ -250,13 +256,36 @@ pub(super) enum Asked {
     Pass(u32),
 }
 
+/// An exit the duties accepted from outside the tenure: a planned request, or with `request` clear the ask of the
+/// leading shard's owner.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Accepted {
+    pub(super) request: Option<AuthenticatedRequest>,
+    pub(super) received_us: u64,
+    /// The number of views submitted before the acceptance.
+    pub(super) views: u64,
+    /// The cap in force at the acceptance.
+    pub(super) cap: Deadline,
+}
+
+impl Accepted {
+    fn kind(&self) -> ExitKind {
+        (self.request).map_or(ExitKind::Restart, |request| request.request().kind.into())
+    }
+
+    fn deadline_us(&self) -> u64 {
+        self.cap
+            .of(self.request.map(|request| request.request().deadline_us))
+    }
+}
+
 pub(super) struct Roll {
     /// The cap of a roll at the tenure's bound, for duties built through [`Duties::rolling`]; `None` starts no
     /// bound roll.
     roll_deadline: Option<Deadline>,
     pub(super) least_us: u64,
     spaced: bool,
-    planned: Option<Planned>,
+    pub(super) planned: Option<Planned>,
     pub(super) start_at: u64,
     ask_at: u64,
     attempt: u64,
@@ -288,10 +317,11 @@ pub(super) struct Roll {
     requests: Option<(RequestKey, Deadline)>,
     /// The one ledger of the tenure's session, built at the first request or roll.
     ledger: Option<Ledger>,
-    /// An accepted request whose machine has not started, waiting for a view submitted after its acceptance or, a
-    /// restart, for the open at `Opened`, an idle capture pass and a reconciled read: the request, its receipt time,
-    /// the number of views submitted before it and the request cap in force at its acceptance.
-    accepted: Option<(AuthenticatedRequest, u64, u64, Deadline)>,
+    /// An accepted exit whose machine has not started, waiting for a view submitted after its acceptance or, a
+    /// restart, for the open at `Opened`, an idle capture pass and a reconciled read.
+    pub(super) accepted: Option<Accepted>,
+    /// The ask of the leading shard's owner that the accepted or running exit answers.
+    pub(super) answering: Option<Answering>,
     /// The outcome of the transfer job, adopted and not yet fed to the machine.
     transferred: Option<Transferred>,
     /// The number of views submitted before a refused or unknown transfer's outcome: only a view submitted after it
@@ -313,6 +343,16 @@ impl Roll {
     /// Whether the duties were built through [`Duties::requesting`].
     pub(super) fn takes_requests(&self) -> bool {
         self.requests.is_some()
+    }
+
+    /// The tenure's one ledger.
+    pub(super) fn ledger(&mut self, session: &Session) -> &mut Ledger {
+        self.ledger.get_or_insert_with(|| Ledger::new(session))
+    }
+
+    /// The cap of an exit that carries no deadline of its own and no bound asks for.
+    pub(super) fn cap(&self) -> Option<Deadline> {
+        (self.requests.map(|(_, cap)| cap)).or(self.roll_deadline)
     }
 
     fn new() -> Self {
@@ -339,6 +379,7 @@ impl Roll {
             requests: None,
             ledger: None,
             accepted: None,
+            answering: None,
             transferred: None,
             reread_after: None,
             count: None,
@@ -663,10 +704,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         let Some(roll) = self.rolling.as_mut() else {
             return;
         };
-        let ledger = roll
-            .ledger
-            .get_or_insert_with(|| Ledger::new(owner.tenure()));
-        let binding = ledger.admit(&request, state);
+        let binding = roll.ledger(owner.tenure()).admit(&request, state);
         #[cfg(test)]
         super::transfer_tests::bound(binding);
         let Some((_, cap)) = roll.requests.filter(|_| binding == Binding::Accept) else {
@@ -674,7 +712,12 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         };
         owner.exit_received(request.request().operation);
         // STEP-READING: the request's deadline counts from this reading, its receipt.
-        roll.accepted = Some((request, clock(), self.views, cap));
+        roll.accepted = Some(Accepted {
+            request: Some(request),
+            received_us: clock(),
+            views: self.views,
+            cap,
+        });
         self.view_at = self.view_at.min(now);
     }
 
@@ -770,9 +813,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     pub(super) fn restart_accepted(&self) -> bool {
         (self.rolling.as_ref())
             .and_then(|roll| roll.accepted.as_ref())
-            .is_some_and(|(request, ..)| {
-                ExitKind::from(request.request().kind) == ExitKind::Restart
-            })
+            .is_some_and(|accepted| accepted.kind() == ExitKind::Restart)
     }
 
     /// Whether a same-host restart runs, a roll or a requested restart: the planned exit the published status reads
@@ -1187,12 +1228,18 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         now: u64,
         clock: &mut dyn FnMut() -> u64,
     ) -> Option<Exit> {
-        if let Some((request, received_us, views, cap)) = roll.accepted {
+        if let Some(accepted) = roll.accepted {
+            let Accepted {
+                request,
+                received_us,
+                views,
+                cap,
+            } = accepted;
             // The capped deadline runs from the receipt under the cap in force at the acceptance, so a request whose
             // first view comes late, or a restart that waits past it, resumes before any drain stage, whatever cap a
             // later builder call sets. STEP-READING: the deadline is judged on the clock at this step.
-            let deadline_us = cap.of(Some(request.request().deadline_us));
-            let restarts = ExitKind::from(request.request().kind) == ExitKind::Restart;
+            let deadline_us = accepted.deadline_us();
+            let restarts = accepted.kind() == ExitKind::Restart;
             let waited_us = clock().saturating_sub(received_us);
             if waited_us >= deadline_us {
                 (roll.accepted, roll.kept) = (None, None);
@@ -1208,16 +1255,23 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             let started = |roll: &mut Roll| {
                 (roll.accepted, roll.viewed, roll.kept) = (None, None, None);
                 #[cfg(test)]
-                super::roll_tests::started(ExitKind::from(request.request().kind));
+                super::roll_tests::started(accepted.kind());
                 roll.attempt += 1;
             };
             let session = owner.tenure();
             // The ledger admitted the request for this tenure, so the machine's own tenure check passes; a refusal
             // resumes before any drain stage.
-            let Ok(mut planned) = Planned::requested(&request, session, received_us, cap) else {
+            let planned = match request {
+                Some(request) => Planned::requested(&request, session, received_us, cap),
+                None => Ok(Planned::beside(session, received_us, cap)),
+            };
+            let Ok(mut planned) = planned else {
                 started(roll);
                 return self.perform(roll, Step::Resume(Resume::Store), owner, now);
             };
+            if roll.beside_a_move() {
+                planned = planned.beside_a_move();
+            }
             let step = match planned.step(Input::Limits(limits_read(roll, owner))) {
                 Step::Wait => planned.step(Input::Record(record)),
                 step => step,
@@ -1239,7 +1293,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 }
                 Step::StopFills => {
                     let writes = owner.tenure_writes();
-                    self.roll_due |= writes == Writes::Strayed && transfers(&planned);
+                    self.roll_due |= writes == Writes::Strayed && planned.moves();
                     match planned.step(Input::Writes(writes)) {
                         Step::Wait => Step::StopFills,
                         strayed => strayed,
@@ -1257,8 +1311,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 }
                 return None;
             }
+            // A tenure whose volume moves asks for no next start on this host.
             let step = match step {
-                Step::StopFills if !transfers(&planned) => {
+                Step::StopFills if !planned.moves() => {
                     if now < roll.ask_at {
                         self.polled = true;
                         return None;
@@ -1299,6 +1354,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 }
             }
             started(roll);
+            if step == Step::StopFills {
+                planned = self.asks(owner, planned);
+            }
             roll.planned = Some(planned);
             return self.perform(roll, step, owner, now);
         }
@@ -1326,10 +1384,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             roll.start_at = now.saturating_add(retry_us);
             return None;
         }
-        let ledger = roll
-            .ledger
-            .get_or_insert_with(|| Ledger::new(owner.tenure()));
-        if !ledger.start_roll() {
+        if !roll.ledger(owner.tenure()).start_roll() {
             return None;
         }
         let record = roll.viewed.take()?;
@@ -1340,6 +1395,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         // STEP-READING: the roll's cap counts from this reading, its start.
         let mut planned = Planned::roll(publish, owner.tenure(), clock(), deadline);
         let step = planned.step(Input::Record(record));
+        if step == Step::StopFills {
+            planned = self.asks(owner, planned);
+        }
         roll.planned = Some(planned);
         self.perform(roll, step, owner, now)
     }
@@ -1371,6 +1429,17 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 true
             }
         };
+        // Range 1's answer stands ahead of the inputs whose steps would leave the exit's first stage.
+        let heard = self.heard();
+        if let (Some(heard), Some(planned)) = (heard, roll.planned.as_mut()) {
+            let step = planned.step(Input::Follower(heard));
+            if let Some(exit) = self.perform(roll, step, owner, now) {
+                return Some(exit);
+            }
+        }
+        let waits = |owner: &Owner<'_, 'a, '_, P, D, T>| {
+            heard == Some(Follower::Draining) || results_owed(owner)
+        };
         // STEP-READING: the machine's time for this turn, on which it judges the exit's deadline.
         let read = clock();
         for at in 0..9 {
@@ -1380,7 +1449,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 // While `planned.skips_capture()` holds, the next clock reading takes the exit out of stage 1.
                 0 if (roll.planned.as_ref()).is_some_and(|planned| {
                     planned.skips_capture() && read < planned.deadline_at()
-                }) && results_owed(owner) =>
+                }) && waits(owner) =>
                 {
                     None
                 }
@@ -1420,12 +1489,12 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     Some(Input::Unopened)
                 }
                 5 => None,
-                6 if publish_waits(roll) && results_owed(owner) => None,
+                6 if publish_waits(roll) && waits(owner) => None,
                 6 => roll.published.take().map(Input::Published),
                 7 => {
                     writes = owner.tenure_writes();
-                    self.roll_due |=
-                        writes == Writes::Strayed && roll.planned.as_ref().is_some_and(transfers);
+                    self.roll_due |= writes == Writes::Strayed
+                        && roll.planned.as_ref().is_some_and(Planned::moves);
                     Some(Input::Writes(writes))
                 }
                 // A transfer whose latest view shows its target unenrolled resumes before the acknowledged certify can
@@ -1443,9 +1512,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                     None
                 }
                 _ => {
-                    let waits =
-                        writes == Writes::Open && roll.planned.as_ref().is_some_and(transfers);
-                    let ready = roll.volume_read && observed && counted && !waits;
+                    let open =
+                        writes == Writes::Open && roll.planned.as_ref().is_some_and(Planned::moves);
+                    let ready = roll.volume_read && observed && counted && !open;
                     #[cfg(test)]
                     let ready = ready
                         && !(super::roll_tests::planted(super::roll_tests::Plant::SealedGate)
@@ -1495,7 +1564,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         None
     }
 
-    fn perform<'a, D: Disk, T: Datagrams<'a>>(
+    pub(super) fn perform<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         roll: &mut Roll,
         step: Step,
@@ -1539,7 +1608,8 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             // The certify job confirms a record that holds no suffix of the tenure's session.
             Step::Confirm => roll.certify = Some(0),
             Step::Withdraw(Then::Restart) | Step::Restart(_) => {
-                if step == Step::Withdraw(Then::Restart) {
+                let moves = roll.planned.as_ref().is_some_and(Planned::moves);
+                if step == Step::Withdraw(Then::Restart) && !moves {
                     let read = roll.certified_read.as_ref().or(self.read.as_ref());
                     let record = read.map(|read| *read.value());
                     if self.admits(owner, record.as_ref(), &mut roll.count, true)
@@ -1560,8 +1630,12 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 }
                 let withdrawn = withdraw_planned(owner, now);
                 // An earlier cause's withdrawal keeps the exit the tracker observed for it.
-                if withdrawn.is_ok() {
-                    owner.exit_restarting(reason);
+                match withdrawn {
+                    Ok(()) => {
+                        owner.exit_restarting(reason);
+                        self.out_beside(roll.answering, owner, now);
+                    }
+                    Err(_) => self.resumed_beside(roll.answering),
                 }
                 owner.transfer_settled();
                 roll.planned = None;
@@ -1582,6 +1656,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 #[cfg(test)]
                 super::roll_tests::resumed(reason);
                 owner.resume(reason);
+                self.resumed_beside(roll.answering);
                 (self.page_quiet, self.filed) = (None, false);
                 #[cfg(test)]
                 if super::roll_tests::planted(super::roll_tests::Plant::ResumeEndsSessions) {
@@ -1647,6 +1722,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         if !serving {
             if let Err(exit) = withdraw_planned(owner, now) {
                 roll.planned = None;
+                self.resumed_beside(None);
                 return exit;
             }
             owner.close(now);
@@ -1807,7 +1883,7 @@ fn own_limits<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 
 /// Withdraws the authority for `Cause::Planned`. `Err` carries the exit [`serve::ended`] names when an earlier cause
 /// withdrew the tenure or a flip request stands.
-fn withdraw_planned<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+pub(super) fn withdraw_planned<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
     now: u64,
 ) -> Result<(), Option<Exit>> {

@@ -34,6 +34,8 @@
 //! [`supervise`] is the supervisor's policy for one volume's incarnations, as a value its caller steps: it decides
 //! each start with its incarnation, the backoff between incarnations, the hand-over of an ended incarnation's
 //! final status and the stop, and holds STARTING-ORDER's supervisor side.
+//! [`siblings`] holds the two words that the two owner threads of one split volume give each other at an exit of its
+//! leading range.
 //! [`bounded`] runs `body` within one unwind boundary. The panic hook records the calling thread's first panic
 //! in its innermost `bounded` call.
 //! `lab`, which compiles under the lab cfg alone, is the door to the items a lab build of the owner binary
@@ -151,6 +153,7 @@ pub mod renewal;
 pub mod serve;
 pub mod several;
 pub mod several_start;
+pub mod siblings;
 pub mod supervise;
 #[cfg(kani)]
 mod supervise_kani;

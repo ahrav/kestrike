@@ -1776,6 +1776,7 @@ fn the_loop_lends_each_range_once_and_returns_behind_the_controller_s_proven_sto
     let owners = Owners {
         holder: drive,
         ranges: &ranges,
+        siblings: None,
         policy: Policy::new(terms, None).unwrap(),
         time: &Source::INITIAL,
         stop: &stop,
@@ -2522,6 +2523,7 @@ fn the_loop_holds_a_blank_drive_s_later_range_with_no_end_until_the_first_range_
     let owners = Owners {
         holder: Counted(drive, &counts),
         ranges: &ranges,
+        siblings: None,
         policy: Policy::new(terms, None).unwrap(),
         time: &Source::INITIAL,
         stop: &stop,
