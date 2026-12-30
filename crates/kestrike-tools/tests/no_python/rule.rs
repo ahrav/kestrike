@@ -3671,7 +3671,8 @@ fn a_call_behind_an_arrow_beside_a_literal_s_form_is_one_finding_of_the_class_on
 /// of the first four sources.
 ///
 /// The script line stands on the line on which its literal opens. An `exec` of an absolute
-/// path in a script's text is a line of the class on a program's name, on the line on which
+/// path on a later line of a script's text is a line of the class on a program's name, on the
+/// line on which
 /// the literal opens, and no starting line beside it, on a later line of the source as on the
 /// first; a bare name in the same text is a starting line on each line of the source that
 /// holds its line of the text, here the line on which the literal opens and the line that the

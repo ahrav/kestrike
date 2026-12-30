@@ -2663,9 +2663,9 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   line with no row. A line of the source that holds white space alone, which the backslash takes
   with the line feed, or nothing but the backslash that carries the text on, holds no such byte
   and is no starting line. The first form stands on the line on which its literal opens,
-  where its `#!` stands. An `exec` of an absolute path on a later line of a script's text, which the
-  item above takes with the line on which the literal opens, is a line of that item alone and no
-  starting line beside it.
+  where its `#!` stands. An `exec` of an absolute path on a later line of a script's text that the
+  item above takes with the line on which the literal opens draws no second line by these two forms.
+  The reading by lines of a shell text can take the line of the `exec` as well.
 
   Where a Rust source opens with an interpreter line as the compiler tells one, a shell's
   among them, the rule reads
@@ -2681,9 +2681,9 @@ literals and the string literals of the text: the build script compiles the rule
 library alone, as [Where the rule runs](#where-the-rule-runs) states, so the crate's reader of Rust
 text is out of its reach. For the class on a program's name the rule cuts a Rust source into its
 pieces only where the source's bytes, its comments among them, spell the name directly behind a
-`/`, or directly behind a `"` where they hold `Command` as well, as a word or inside a longer one,
-and behind either mark with or without a backslash at a line's end between the
-two, also where a lone carriage return ends that line; every other source is held whole and read
+`/`, or directly behind a `"` where they hold `Command` as well, as a word or inside a longer one.
+Between the mark and the name may stand a backslash with a line feed or a carriage return directly
+behind it and further ASCII white space. Every other source is held whole and read
 no further for that class. For the two forms of a
 literal's text and the second form in a source's code the rule cuts a source, and reads a
 literal's bytes, only where the
@@ -2709,21 +2709,24 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
 - a line that starts Python by a word spelled in pieces (`pyth''on3`) or built at run time;
 - an interpreter whose name the text does not spell: one under another name, as `pypy3`, or one that
   another program starts, as `uv run tool.py` does. Where the text spells the name behind another
-  program, the items above decide: `env python3 tool.py` is a starting line of a shell file, and a
-  script's text that a Rust source hands to `sh -c` is read for its `exec`;
+  program, the items under "A tree fails:" decide: `env python3 tool.py` is a starting line of a
+  shell file, and a script's text that a Rust source hands to `sh -c` is read for its `exec`;
 - a line of a here-document that a listed line feeds to an interpreter, and a `#!` line inside a
   here-document that writes a helper, which the rule reads as a comment line;
-- a start of Python in a Rust source in a form the rule does not read: a name the source spells in
-  pieces or builds at run time, a name that a `let`, a parameter or a field holds, as in
+- a start of Python in a Rust source in a form the rule does not read: a name whose letters `python`
+  the source spells in pieces alone or builds at run time, a name that a `let`, a parameter or a field
+  holds, as in
   `let python = "python3"; Command::new(python)`, a constant of another file that no constant of
   this file shares its name with, a program that a function looks up on
-  the `PATH`, the name handed to another function than `Command::new` in
-  `Command::new("sh").arg("-c").arg("python3")`, `host_program("python3")`, `Path::new("python3")`,
-  `Pair::<Command, u8>::new("python3")` and `<Factory<Command>>::new("python3")`,
+  the `PATH`, the name as the argument of a call that the reader takes for no `Command::new`, in
+  `Command::new("sh").arg("-c").arg("python3")`, `host_program("python3")`,
+  `Pair::<Command, u8>::new("python3")` and `<Factory<Command>>::new("python3")`, where it takes
+  `Factory::<Command>::new("python3")` and `<&Command>::new("python3")` for one,
   a line of a script's text that the shell itself joins with the next, the code of a
   doctest, which stands in a comment, a start by `Command::new` with its literal in parentheses, a
   `Command::new` in parentheses that close ahead of its call, as in `(Command::new)("python3")`,
-  and a start through an alias of `Command`. Among the texts that are refused though they may start
+  and a start through an alias of `Command` whose call holds no word `Command`. Among the texts that
+  are refused though they may start
   nothing are: an `exec` of such a path in a comment of a script's text; a word behind an `exec`
   that is such a path by one of its two readings alone, as `exec '/usr/bin/python3'x`; a start by
   a constant where another constant of the source under the same name holds the interpreter's
@@ -2787,9 +2790,10 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   and a name behind a quote mark (`exec "python3"`), which the class on a program's name takes
   only as an absolute path behind an `exec` of a script's text. A name that a format argument, a
   shell variable or a constant fills (`exec {python}`, `exec "$PYTHON"`): no reader of text can
-  refuse it, since the name is no part of the text. A name that a literal spells in pieces: with a
-  backslash at a line's end inside it, with another escape than the seven the rule reads
-  (`"exec\x20python3"`), or through `concat!`. A script line behind a backslash at a line's end
+  refuse it, since the name is no part of the text. A name whose letters `python` the source
+  spells in pieces alone: with a backslash at a line's end inside them, with another escape than the
+  seven the rule reads, or through `concat!`. An `exec` or an `env` with such an escape directly
+  behind it (`"exec\x20python3"`). A script line behind a backslash at a line's end
   that opens the literal: the first form reads a literal whose bytes between its quotes open with
   `#!`. A script line that does not open its literal is no first form, on a later line of the
   literal as behind other bytes of its first, and is a starting line only where it holds the
@@ -2836,9 +2840,8 @@ so a new starting line needs an edit of the rule itself, which
 [the review policy](../../REVIEW.md) has a reviewer report. A change that adds a starting line
 together with its row passes the hooks and the build script, which read one tree. The hosted step
 fails it where the commit's first parent holds a port list: a row enters the port list of a commit
-of the range it reads only for a line that the file which the listing of the first parent's tree
-gives at that path, read by the same tool, already holds as a starting line, once for each
-occurrence. Where the base
+of the range it reads only for a line that the tree of the commit's first parent, read by the same
+tool, already holds as a starting line at that path, once for each occurrence. Where the base
 already reaches the commit, the range holds no commit and no row is compared, as the paragraph on
 the hosted step's range says below.
 
@@ -2873,11 +2876,10 @@ adds and a later one deletes fails the step, and an earlier commit of a range of
 judged with its own list, whatever the head's list holds. Each is also held to its first parent: a
 row of the commit's list that the parent's list lacks is the fault
 `the port list holds a row that the first parent's list lacks`, where each occurrence in the parent's
-list matches one in the commit's, unless the file that the listing of the parent's tree gives at the
-row's path holds the row's line as a starting line, which admits one row for each such line that no
-row of the parent's list stands
+list matches one in the commit's, unless the parent's tree holds the row's line as a starting line at
+the row's path, which admits one row for each such line that no row of the parent's list stands
 for: of one path and line the commit's list holds as many rows as the parent's list, or as many as
-that file holds such lines where that is more, and not the sum of the two. A line of the
+the parent's tree holds such lines where that is more, and not the sum of the two. A line of the
 parent's Rust source that names an interpreter as a program to start counts among such lines
 where one of the two forms stands on it as well, each line once: the parent's own tree fails for
 it whatever its list holds, and its row enters where the commit takes the cause of that fault
@@ -2885,33 +2887,29 @@ away, as by another value of a constant, and keeps the line. A line that only na
 start holds no form and counts as none, but for such a line of a shell text in a file whose name
 ends in `.rs` that the reading by lines takes as well, which counts once. To tell, the
 tool reads of the parent the
-file that the listing gives at the row's path, by the reading it was built with, and no other file,
-and reads that
+file at the row's path, by the reading it was built with, and no other file, and reads that
 file's bytes a second time where the first read finds in it a line that names a program to
 start: for a commit whose list gains no row it asks nothing more of the parent than its port list
 and the shell files below, so a file of the parent that the comparison does not read keeps no such
 commit from its verdict. So the list only
 loses rows along the chain, except
-that a row may enter for a line that the file at its path in the listing of the first parent's tree
-already holds: a row for a line which that file lacks is a fault, so is a second row for a line it
-holds once, and so is the
+that a row may enter for a line the first parent's tree already holds: a row for a line the parent
+lacks at that path is a fault, so is a second row for a line the parent holds once, and so is the
 row of a listed line that a commit rewrites together with its row, whose new bytes the parent neither
 lists nor holds. The condition lets a change that widens the rule's reading list the lines which the
 wider reading finds in the tree as it stood, and it stands unless a later change removes it. Each is
 held to its first parent's shell files
-as well: a shell file of the commit at a path where the listing of the parent's tree gives no shell
-file is the
+as well: a shell file of the commit at a path where the parent's tree holds no shell file is the
 fault `the commit adds a shell file`. A shell file is an entry whose path ends in `.sh`, or a regular
 file whose first line opens with `#!` and a word that does not open with `[` and holds a piece that
-ends in `sh`, the line behind `#!` cut at white space, `/`, `=` and quote marks. A commit whose first
+ends in `sh`, the line behind `#!` cut at ASCII white space, `/`, `=` and quote marks. A commit whose first
 parent holds no port list, as the commit that brought the rule, is held to no list but its own, and a
 commit whose stored header names no parent is read by its tree alone. A first parent outside the judged range that holds
 a directory at the port list's path counts as a parent with no port list for the comparison of rows.
 A link or a submodule's entry there gives no verdict, and every judged tree still needs a regular
 file of its own at that path. A first parent that the range does not hold is
 read for that comparison alone: its port list, and at each path that is a shell file in the commit
-whether the listing of the parent's tree gives a shell file. Git is asked for the port list and for
-the files at those
+whether the parent holds a shell file. Git is asked for the port list and for the files at those
 paths alone, and a path that ends in `.sh` tells a shell file with no byte of it read. No Rust
 source of such a parent is scanned, no line check runs on it and no file of it but the port list is
 held whole, so a file of such a parent that the comparison does not read keeps no commit of the
@@ -2970,7 +2968,9 @@ gives no verdict either: Git lists a record for each directory ahead of that dir
 so such a record stands for a tree entry whose own name holds a `/`. Behind a real directory of
 that prefix such an entry lists as a path below it, so `record-places pinned` and
 `workload-inputs --commit` ask Git's own lookup of `<commit>:<path>` for each path they take from a
-commit's listing, and give no verdict where it fails or names another object. A listing of more
+commit's listing, and give no verdict where it fails or names another object. `no-python` asks no
+such lookup: where this section says that a tree holds a file or a line at a path, the path is one
+that the tree's listing gives. A listing of more
 than 67,108,864 bytes gives no verdict. A path
 with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
 have another length than the id the entry named: Git then read the name as a ref or an
@@ -3048,7 +3048,7 @@ index is outside every entry until `git add` stages it.
 | --- | --- | --- |
 | 0 | Every tree judged passes; a first parent that is read for the comparison alone is no such tree | One line on standard output for each tree judged: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the full id the entry judged by: a commit's under `--commit`, and under `--pushed` the local id of the ref line, whatever object it names |
 | 1 | A tree holds a fault | One line on standard error for each fault, by path: `no-python: TREE: PATH: FAULT`. A control character of a path or a line is written as its escape |
-| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file, of the tree's findings, of the pieces and lists of one Rust source, of the lists read from port lists for one tree or of the run's fault lines, or more than 16,777,216 bytes of the listing of a first parent's tree that a gained row has it read, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored. A commit of the range to which Git gives no parent is held to its stored header: where the header names a parent, as at the boundary of a shallow history, or is not whole, the range has no verdict in one line that names the commit. Where the base's history is cut and the range's oldest commit does not descend from each commit at the cut, the range has no verdict in one line that asks for the base's history. Fetch the history below the commit or the base and run again. A shallow history that is cut below the range and its base keeps its verdict. Where Git's reply to the question of a shallow repository is neither `true` nor `false`, the range has no verdict either | One line on standard error |
+| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the id that the entry named, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file, of the tree's findings, of the pieces and lists of one Rust source, of the lists read from port lists for one tree or of the run's fault lines, or more than 16,777,216 bytes of the listing of a first parent's tree that a gained row has it read, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored. A commit of the range to which Git gives no parent is held to its stored header: where the header names a parent, as at the boundary of a shallow history, or is not whole, the range has no verdict in one line that names the commit. Where the base's history is cut and the range's oldest commit does not descend from each commit at the cut, the range has no verdict in one line that asks for the base's history. Fetch the history below the commit or the base and run again. A shallow history that is cut below the range and its base keeps its verdict. Where Git's reply to the question of a shallow repository is neither `true` nor `false`, the range has no verdict either | One line on standard error |
 | 2 | The command line is refused | The usage line and the refusal on standard error |
 | 120 | A write to standard output or standard error fails | What reached the stream |
 

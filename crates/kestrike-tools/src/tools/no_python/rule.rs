@@ -60,8 +60,9 @@ fn names(first: &[u8]) -> bool {
     script(first) && lettered(first)
 }
 
-/// `shell` returns `true` if `path` ends in `.sh` or `first` starts with `#!` and a token after
-/// `#!` ends in `sh`. `shell` splits tokens at whitespace, `/`, `=`, and quote marks. Either
+/// `shell` returns `true` if `path` ends in `.sh` or `first` is a script's, by [`script`], and a
+/// token after its `#!` ends in `sh`. `shell` splits tokens at ASCII whitespace, `/`, `=`, and
+/// quote marks. Either
 /// shebang token (`wish` or `--flush`) satisfies the suffix test.
 pub fn shell(path: &[u8], first: &[u8]) -> bool {
     let cut = |byte: &u8| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'=' | b'\'' | b'"');
@@ -714,7 +715,8 @@ fn found(held: &[u8], byte: u8, mut take: impl FnMut(usize) -> bool) -> bool {
 /// `python` and its version directly behind a `"`, the first of the pair, or directly behind a
 /// `/`, the second, with a quote mark, a backslash, white space, a shell operator or the end of
 /// `held` behind the version. A name behind a backslash at a line's end and the white space
-/// behind it stands behind the byte ahead of that backslash, as [`spelled`] joins it.
+/// behind it stands behind the byte ahead of that backslash, as [`spelled`] joins it, and so does
+/// one behind a backslash and a lone carriage return, which [`spelled`] leaves apart.
 fn spells(held: &[u8]) -> (bool, bool) {
     let (mut alone, mut path) = (false, false);
     found(held, b'y', |at| {
@@ -841,13 +843,14 @@ fn spells(held: &[u8]) -> (bool, bool) {
 ///
 /// A comment and a char literal hold no form. A literal of the first two forms counts by the
 /// bytes the source spells between its quotes, and a script's text by the bytes [`spelled`]
-/// gives for it. The function reads one source by its text, so these pass it: a name the source
-/// spells in pieces, with an escape or builds at run time, a name that a `let`, a parameter or
+/// gives for it. The function reads one source by its text, so these pass it: a name whose
+/// letters `python` the source spells in pieces alone, with an escape or builds at run time, a
+/// name that a `let`, a parameter or
 /// a field holds, as in `let python = "python3"; Command::new(python)`, a constant of another
 /// source that no constant of this source shares its name with, a
-/// program that a function looks up on the `PATH`, the name handed to another function than
-/// `Command::new` in `Command::new("sh").arg("-c").arg("python3")`, `host_program("python3")`
-/// and `Path::new("python3")`, a line of a
+/// program that a function looks up on the `PATH`, the name as the argument of a call that the
+/// reader takes for no `Command::new`, in `Command::new("sh").arg("-c").arg("python3")` and
+/// `host_program("python3")`, a line of a
 /// script's text that the shell itself joins with the next, a literal in parentheses, a
 /// `Command::new` in parentheses that close ahead of its call, as in
 /// `(Command::new)("python3")`, and the code of a doctest, which stands in a comment. As cases
@@ -917,8 +920,8 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// host, has no verdict.
 pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // The first form and its constant spell the bare name behind a literal's quote in a source
-    // that names `Command`, and every other form spells the name behind a `/`, in each case
-    // with or without a continuation between the two. A source that spells neither, its
+    // that names `Command`, and every other form spells the name behind a `/`. `spells` reads
+    // both with or without a backslash between the two. A source that spells neither, its
     // comments among its bytes, is read no further, which spares each build the cutting of
     // nearly every source.
     let (alone, path) = spells(held);
@@ -1845,15 +1848,18 @@ fn calls(ahead: &[u8]) -> bool {
 /// source that holds white space alone, which the backslash takes with the line feed, or only
 /// the backslash that carries the text on, holds no such byte. The first form stands on
 /// the line on which its literal opens, where its `#!` stands. So does an `exec` of an
-/// absolute path on a later line of a script's text, which [`launches`] takes with the line on
-/// which the literal opens: the form stays on that line, so the one start is one finding. A
+/// absolute path that the second form takes on a later line of a script's text, where
+/// [`executes`] takes that line, the test by which [`launches`] takes the line on
+/// which the literal opens: the form stays on that line, so the two readings give the one start
+/// one finding. A
 /// literal is read for a form only where its text holds the letters as the source spells them,
 /// by [`heads`] for the first form and by [`words`] for the second, so the verdict on a literal
 /// is that of its own bytes. The function reads one source by its text, so these pass it: a
 /// name behind an option of `env` or of `exec`, behind an assignment of `env` or behind a quote
 /// mark, a
 /// file that the text calls by its name with neither `exec` nor `env` ahead of it, and a name
-/// that a literal spells in pieces, with another escape than [`spelled`] reads or builds at run
+/// whose letters `python` the source spells in pieces alone, with another escape than
+/// [`spelled`] reads or builds at run
 /// time.
 ///
 /// The pieces of the source, the counts that [`pieces`] gives beside them and the two lists the
@@ -1940,9 +1946,9 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                             }
                         }
                         if runs(&spelled) {
-                            // An `exec` of an absolute path in a script's text is a line of
-                            // the class on a program's name, on the line on which the
-                            // literal opens.
+                            // A later line of a script's text that `executes` takes is a
+                            // line of the class on a program's name, on the line on which
+                            // the literal opens.
                             if scripted && lines.any(executes) {
                                 formed(&mut opened, open)?;
                             } else {

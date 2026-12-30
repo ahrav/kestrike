@@ -118,17 +118,19 @@ fn help() -> String {
          is such a literal; a constant or static whose value is a literal that spells an\n\
          absolute path to such a name; and a literal that spells a script's text, opening with\n\
          #! and a word that does not open with [, in which the word behind an exec on a later\n\
-         line is such an absolute path, its name on one line of the file. A comment\n\
-         passes, and so can a start the file spells in no such form.\n\n\
+         line is such an absolute path. A comment of the Rust source\n\
+         passes, and so can a start the file spells in no such form or whose name it spells in\n\
+         pieces.\n\n\
          A line of a file whose name ends in .rs, outside the rule's own directories\n\
          crates/kestrike-tools/src/tools/no_python/ and crates/kestrike-tools/tests/no_python/,\n\
          starts a Python interpreter as well, and passes on a row of the port list as every\n\
          starting line does, where it holds one of two forms in a string literal's text and\n\
          names no interpreter as a program to start: the opening of a literal whose first line\n\
          opens with #!, directly behind the quote, and a word that does not open with [, and\n\
-         holds the letters python in any case, on one line of the file; or exec or env,\n\
+         holds the letters python in any case; or exec or env,\n\
          spaces or tabs, and python, alone or with a version, as the executable's one shell\n\
-         word, by itself or as the last part of a path. The text is read one line at a time,\n\
+         word, by itself or as the last part of a path. A form whose name the file spells in\n\
+         pieces can pass. The text is read one line at a time,\n\
          with the escapes \\n, \\r, \\t, \\0, \\\\, \\' and \\\" as the bytes they spell, and the\n\
          second form stands on the line of the file that holds it. A line of the text ends at\n\
          the escape \\n as at a line feed: of \"#!/bin/sh\\n\\, exec python3 \\\"$@\\\"\\n\\ and\n\
@@ -145,10 +147,10 @@ fn help() -> String {
          BASE reaches it. A commit of the range also fails for each row of its port list beyond\n\
          those its first parent allows, where that parent holds a list: of one path and line the\n\
          commit's list may hold as many rows as the parent's list holds, or as many as the file\n\
-         that the listing of the parent's tree gives at that path holds lines that start a\n\
-         Python interpreter where that is more, so a row enters only for a line that file\n\
-         already holds. To tell, the tool reads that file for each row that the parent's list\n\
-         lacks. Such a commit fails\n\
+         that the listing of the parent's tree gives at that path holds lines that the reading\n\
+         by lines or one of the two forms takes, where that is more, so a row enters only for a\n\
+         line that file already holds. To tell, the tool reads those files for the rows that the\n\
+         parent's list lacks. Such a commit fails\n\
          as well for each shell file it adds against its first parent: a path that ends in .sh,\n\
          or a file whose first line opens with #! and a word that does not open with [, and\n\
          holds a piece that ends in sh, cut at ASCII white space, /, = and quote marks. A commit\n\
@@ -181,8 +183,8 @@ fn help() -> String {
          optional arguments:\n  \
          -h, --help       show this help message and exit\n  \
          --staged         read the index\n  \
-         --pushed         read the tip of each ref line Git gives a pre-push hook on standard\n                   \
-         input, a deleted ref's line aside\n  \
+         --pushed         read the tree of each local id in the ref lines Git gives a pre-push\n                   \
+         hook on standard input, each id once, a deleted ref's line aside\n  \
          --commit COMMIT  read the tree of one commit\n  \
          --since BASE     with --commit, read each commit of its first-parent chain above BASE\n",
         STALL.as_secs()
