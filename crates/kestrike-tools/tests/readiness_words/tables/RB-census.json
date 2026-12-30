@@ -416,7 +416,7 @@
   {"case": "a_committed_cap_raise_stops_before_the_edit_where_it_needs_a_cap_above_4096",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"step": "R1", "field": "Expected invariant"}],
-   "in": ["under a standing hold each unit reads `disabled` and inactive, and stays stopped until the reopen step"]},
+   "in": ["under a standing hold each unit reads `disabled`, and `inactive` or `failed`, and stays stopped until the reopen step"]},
   {"case": "a_committed_cap_raise_stops_before_the_edit_where_it_needs_a_cap_above_4096",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"section": "## Store restore"}],

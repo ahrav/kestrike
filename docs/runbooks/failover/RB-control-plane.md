@@ -1046,9 +1046,10 @@
     - `Main process exited, code=exited, status=<n>/<NAME>`: exit `<n>`, by rows 6 to 8.
     - `Main process exited, code=killed` or `code=dumped`: a death by a signal, row 8.
     - `Stopping` and then `Deactivated successfully.`: a stop, row 7.
-    - `Deactivated successfully.` with no `Stopping` line ahead of it: a signal that the service manager
-      counts as a clean end (SIGHUP, SIGINT, SIGTERM or SIGPIPE) ended the run, and the journal holds no
-      line of it at its default level. Take row 8 and record the signal as unread.
+    - `Deactivated successfully.` with no `Stopping` line ahead of it: the run ended at exit 0 behind a SIGTERM
+      or SIGINT that the program caught, which is row 7's end, or a signal that the service manager counts as a
+      clean end (SIGHUP, SIGINT, SIGTERM or SIGPIPE) ended it. The journal holds no line of either at its
+      default level and tells neither from the other. Take row 8 and record which of the two it was as unread.
     - Anything else, and a read that does not count: the exit is unread. Start and repair nothing, and
       escalate to `{escalation_owner}` with what the command printed.
 
@@ -1972,7 +1973,7 @@
     raised the running process's limit, or where a build that sets no limit of its own ran under a unit file
     that sets none ([the reconciler guide](../../agents/reconciler.md#deployment)): a dump
     holds the directory's keys, the key that seals the status and the role's credentials, so leave what the
-    host kept of it on `{reconciler_host}`, send it to nobody and name it to `{escalation_owner}`. The unit restarts by itself after 75 s; when it is stopped,
+    host kept of it on `{reconciler_host}`, send it to nobody and name it to `{escalation_owner}`. The unit restarts by itself after 75 s, unless a stop ended the run; when it is stopped,
     start it once, by the start rule above. When the next run also ends by exit 1, by another
     status of this branch or by a signal, the
     same one or another (a panic after a kill, say), and the two stand in a row, this step's Deviation judges the two runs, with both runs'
@@ -2370,8 +2371,9 @@ Take the zone out in this order:
    accepted status, and so does each row that stood at the last one, the page `volume-lost` among them.
 4. Stop and disable the unit by the Action of
    [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore), for this
-   zone's unit and each unit that its hold file names. Record in that step's Evidence that the run takes the zone
-   out, the reason and the person who ends it.
+   zone's unit, with that step's pass over the hosts that its hold file names and its read of `Table.TableId`,
+   which the way back needs. Record in that step's Evidence that the run takes the zone out, the reason and the
+   person who ends it: the hold line names the run alone, and whoever takes the two tickets escalates by it.
 5. Keep `{state_dir}` as it stands and run no `init`. While the unit is stopped, `sealed` reads the last tick
    and exits 0, and prints nothing of its age. `verdict` reads the zone's volumes from the provider when it runs: it
    exits 0 with the volumes as they stand then, and 5 where the listing fails. No row fires for a volume that goes
@@ -2380,8 +2382,9 @@ Take the zone out in this order:
 Bring the zone back in this order:
 
 1. Tell the holder of `volume-lost`: where a volume reads lost, the row pages again about one tick behind the start.
-2. End the hold and start the unit by step R1's Rollback, with no `init`. A start that exits 4 because the state
-   directory is gone or holds no watermark goes to
+2. End the hold and start the unit by step R1's Rollback, with no `init` and ahead of each edit below: the run
+   then takes the drained file as its first directory and prints each edit as a change of it. A start that exits
+   4 because the state directory is gone or holds no watermark goes to
    [RB-store-degraded step W1](RB-store-degraded.md#step-w1-restore-the-watermark-file) by step 3's branch for that status.
 3. Set the hosts from `draining` to `active` by one edit.
 4. Return the hosts and clear the zone's hold by [RB-zone-return](RB-zone-return.md), from its step 1.

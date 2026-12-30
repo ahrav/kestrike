@@ -33,7 +33,9 @@
   instance role's credentials or at the connect, did not commit: the store class refuses it as `Unsent`
   (`Fault::Unsent` in `storage/store/dynamo.rs`, from the call's stage in `crates/kestrike-aws/src/dynamo.rs`),
   and the client counts it as `refused` (`submit` in `storage/store/client.rs`). `store-unknown-rate` reads
-  `entries.store.unknown` alone, so an outage in which an owner's writes all end before they are sent raises that
+  `entries.store.unknown` alone. `entries.store_silent` counts the writes among those whose first ask of 250 ms had
+  no answer: where both rise together the table is slow or silent, and where the first rises alone the unknown
+  outcomes have another cause. Since the row reads that one count, an outage in which an owner's writes all end before they are sent raises that
   alarm for no owner: `entries.store.refused` rises there, beside `entries.store.unavailable` for its reads, and
   `mutation-backlog-full` reads the INVALIDATEs it holds and the INVALIDATED answers it keeps for a full reply
   ring. `store-refused-rate` reads the gain of `entries.store.refused` and `store-unavailable-rate` the gain of
@@ -918,7 +920,7 @@ them.
   wrote ahead of this form carries no `to:` word and names no host. So a standing hold of another run
   whose word opens with no `to:`, and that this run's records do not show to be a restore's, leaves the
   zone not shown closed (the Deviation): its reconciler can run on a host that no line names.
-- **Expected invariant:** under a standing hold each unit reads `disabled` and inactive, and stays stopped
+- **Expected invariant:** under a standing hold each unit reads `disabled`, and `inactive` or `failed`, and stays stopped
   until the reopen step, across a boot of its host; the rollback that ends the last hold returns the unit to
   its state ahead of the first; a unit whose Rollback was cut can read `enabled` or run under its hold until
   the Retry or reconcile field's rule ends it; each watermark file keeps every mark its service raised.
