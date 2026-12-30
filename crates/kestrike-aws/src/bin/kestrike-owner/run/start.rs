@@ -744,9 +744,6 @@ impl Start<'_> {
                 return self.ended(End::Failed, line);
             }
         };
-        if let Some(earlier) = ready.earlier() {
-            let _ = writeln!(self.err, "kestrike-owner: run: {earlier}");
-        }
         if stop.flag().load(Ordering::Acquire) {
             let why = "a stop was asked ahead of the first device".to_owned();
             let (end, line) = undone(End::Stopped, why, &ready.undone());

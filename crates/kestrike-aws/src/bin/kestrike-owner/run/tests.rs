@@ -1602,11 +1602,8 @@ fn a_first_start_of_one_owner_that_its_client_would_refuse_makes_no_store() {
     removed([files, state]);
 }
 
-/// The files of an ended start can stand behind a mark that a lift took away, as where that start's own lock was held.
-/// A start of one owner says that they stand and leaves them, whether the bit of a proof stands on their directory or
-/// not: they wait for the host's boot.
 #[test]
-fn a_run_of_one_owner_leaves_the_files_of_an_earlier_start_whatever_a_lift_noted_on_them() {
+fn a_run_of_one_owner_leaves_the_files_of_an_earlier_start_whatever_the_mode_of_their_directory() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     let _locks = locking();
