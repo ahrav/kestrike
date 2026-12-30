@@ -1486,7 +1486,6 @@ impl Plan {
             read_ahead: shape.read_ahead,
             metadata_commands: shape.metadata_commands,
             write_join: shape.write_join,
-            write_cut: shaped.read_buffer_bytes,
             payload_parts,
             best_fit: AttachShape::facts(kind).best_fit,
             hold_full: AttachShape::facts(kind).hold_full,

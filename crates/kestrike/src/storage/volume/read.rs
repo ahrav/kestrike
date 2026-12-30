@@ -1241,6 +1241,16 @@ impl ReadSpan {
         self.needed
     }
 
+    /// READ-EDGES holds when reads and writes start at the record boundary, the read length is a multiple of the write length, and only the record end shortens a command: every edge of a read command then lies on an edge of a write command of its record or at the record's end.
+    ///
+    /// `meeting` returns the read length in windows and the write length in bytes. When `write_max` limits the write length, `meeting` rounds the read capacity down first to whole writes, then to whole windows. The second rounding preserves the write boundary when `chunk_len` divides the whole-write byte count.
+    pub(crate) fn meeting(&self, chunk_len: u32, write_max: u32) -> (u32, u32) {
+        let read = self.windows * chunk_len;
+        let part = read.min(write_max);
+        let whole = read.checked_div(part).unwrap_or(0) * part;
+        (whole / chunk_len, part)
+    }
+
     /// `holds_header` reports whether the first command can hold the largest local header and the window containing the first payload byte.
     /// `needed` is a multiple of `chunk_len`, so it fits `limit` exactly when it fits the `windows * chunk_len` bytes a command reads.
     pub(crate) fn holds_header(&self) -> bool {

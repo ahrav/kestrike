@@ -80,8 +80,6 @@ pub enum ShapeMember {
     TableDepth,
     MetadataCommands,
     WriteJoin,
-    /// `VolumeConfig::write_cut`, where 0 counts as the receive-write buffer length.
-    WriteCut,
     /// [`Shaped::write_commands`]: the table slots the shares leave the writes.
     WriteCommands,
     /// [`Shaped::read_buffers`]: the count of the arena's read-response pool.
@@ -208,7 +206,6 @@ pub(crate) struct ShapeHeld {
     pub(crate) receive_buffer: u32,
     pub(crate) metadata_commands: u32,
     pub(crate) write_join: u32,
-    pub(crate) write_cut: u32,
     pub(crate) chunk: u32,
 }
 
@@ -583,7 +580,6 @@ impl ShapeHeld {
             receive_buffer: pools.pool(PoolKind::ReceiveWrite).buffer_len,
             metadata_commands: storage.metadata_commands,
             write_join: storage.write_join,
-            write_cut: storage.write_cut,
             chunk: storage.record.chunk_len(),
         }
     }
@@ -652,10 +648,6 @@ impl AttachShape {
     /// [`ShapeRefusal::Departs`] for the first member of `held` and `depth` that differs from the shape, in the
     /// order of [`ShapeMember`]'s variants.
     fn departs(&self, held: &ShapeHeld, depth: u16, read_buffer: u32) -> Result<(), ShapeRefusal> {
-        let write_cut = match held.write_cut {
-            0 => held.receive_buffer,
-            cut => cut,
-        };
         let members = [
             (ShapeMember::ReadOps, held.read_ops, self.read_ops),
             (
@@ -685,7 +677,6 @@ impl AttachShape {
                 self.metadata_commands,
             ),
             (ShapeMember::WriteJoin, held.write_join, self.write_join),
-            (ShapeMember::WriteCut, write_cut, read_buffer),
         ];
         if let Some(&(member, held, shape)) = members.iter().find(|(_, held, shape)| held != shape)
         {

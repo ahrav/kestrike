@@ -1145,7 +1145,11 @@ payload, up to 32 in a row, and those that wait together go out as one command
 of at most 131,072 bytes. The newest command stays open for more pages while
 three joined commands stand at the device; with fewer it goes in the turn that
 opened it. A record of two pages or more is a command of its own, or two past
-131,072 bytes. The count of three is each owner's own, also where several
+131,072 bytes. A get reads a record by the cut its put wrote: each of its
+commands begins and ends where a write command did, or at the record's end.
+Both write commands of a record past 131,072 bytes hold for the body's last
+fragment and go in the turn that takes it, where the table has room for two.
+The count of three is each owner's own, also where several
 owners share a drive.
 
 The gets of this kind are counted by bytes. A get reads once its record's

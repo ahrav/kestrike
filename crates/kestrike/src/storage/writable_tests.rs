@@ -4251,7 +4251,7 @@ fn sixteen_chunk_storage() -> (
     };
     let buffers = super::volume_fixture::pools_on(
         TestPlatform::heap(4096),
-        (2 * SIXTEEN.2 as u32, BUFFER),
+        (2 * SIXTEEN.2 as u32, SIXTEEN.1),
         (4, SIXTEEN.1),
         super::volume_fixture::maintenance_len(),
     );
@@ -7308,7 +7308,7 @@ fn joining(
     config.volume.write_join = join;
     let buffers = super::volume_fixture::pools_on(
         TestPlatform::heap(4096),
-        (72, BUFFER),
+        (72, join),
         (6, join),
         super::volume_fixture::maintenance_len(),
     );
@@ -7333,15 +7333,17 @@ fn first_difference(
 }
 
 fn write_ranges(control: &SimControl) -> Vec<(u64, u32)> {
+    ranges_of(control, Operation::Write)
+}
+
+fn ranges_of(control: &SimControl, of: Operation) -> Vec<(u64, u32)> {
     let capture = control.capture();
     assert!(!capture.overflow, "premise: the capture holds every event");
     (capture.events.iter())
         .filter_map(|event| match event {
             super::device::sim::Captured::Submitted {
-                operation: Operation::Write,
-                device,
-                ..
-            } => Some((device.start(), device.byte_len())),
+                operation, device, ..
+            } if *operation == of => Some((device.start(), device.byte_len())),
             _ => None,
         })
         .collect()
@@ -7716,7 +7718,7 @@ fn the_largest_record_lends_from_a_pool_of_32_packets_and_returns_each_at_its_te
     config.volume.write_join = JOIN;
     let buffers = super::volume_fixture::pools_on(
         TestPlatform::heap(4096),
-        (32, BUFFER),
+        (32, JOIN),
         (6, JOIN),
         super::volume_fixture::maintenance_len(),
     );

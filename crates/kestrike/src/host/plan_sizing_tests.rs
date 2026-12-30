@@ -902,11 +902,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "a record of more than {} bytes leaves in write commands of {} bytes on this volume, each once its \
          own fragments are in and checked, and the one with the record's header leaves last.",
         grouped(u64::from(shape.write_join / 2)),
-        grouped(raised.storage.volume().write_cut.into())
+        grouped(shaped.read_buffer_bytes.into())
     ));
     let record = raised.storage.record().layout(0, 253_888);
     let fragments = record.record_len().div_ceil(u64::from(record.chunk_len()));
-    let each = raised.storage.volume().write_cut / record.chunk_len();
+    let each = shaped.read_buffer_bytes / record.chunk_len();
     page.states(&format!(
         "A body of {} bytes arrives in {fragments} fragments, {each} to a command: its first write leaves with \
          fragment {} and its last with fragment {fragments}, where its one write would leave.",

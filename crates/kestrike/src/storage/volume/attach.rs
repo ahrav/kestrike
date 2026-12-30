@@ -205,6 +205,8 @@ impl ReadShape {
         let header_max = storage.pool.image.largest.header_bytes(0);
         let chunk_len = storage.record.chunk_len();
         let read = ReadSpan::new(chunk_len, pool.buffer_len, max_transfer, header_max);
+        let write_max = (arena.config().pool(PoolKind::ReceiveWrite).buffer_len).min(max_transfer);
+        let (read_windows, _) = read.meeting(chunk_len, write_max);
         Self {
             chunk_len,
             response_buffer_len: pool.buffer_len,
@@ -215,7 +217,7 @@ impl ReadShape {
             read_ops: storage.read_ops,
             read_live: 0,
             read_ahead: storage.read_ahead,
-            read_windows: read.windows(),
+            read_windows,
             get_bytes: None,
         }
     }
@@ -385,11 +387,11 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) budget: EngineBudget,
     pub(super) record: ValidRecordConfig,
     pub(super) tick: TickConfig,
-    /// The most whole record-aligned windows one read command carries: `min(read-response buffer length, max_transfer) / chunk_len`.
+    /// [`ReadSpan::meeting`] caps the number of whole record-aligned windows per read command.
     pub(super) read_windows: u32,
     /// Bytes one write command may carry: `min(receive-write buffer length, max_transfer)`.
     pub(super) write_max: u32,
-    /// The bytes one write command of a record that [`lists`](Self::lists) carries at most: `write_cut`, or `write_max` where the cut is 0.
+    /// [`ReadSpan::meeting`] caps the bytes of each write command of a record that [`lists`](Self::lists).
     pub(super) write_part: u32,
     /// `pass_run` caps each checkpoint-unit command at
     /// `max(1, min(maintenance buffer length, geometry.max_transfer(), io.bulk_room()) / UNIT_LEN)` units.
@@ -535,7 +537,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// The first failing check wins, and each refusal returns `disk` with `budget` unchanged and drops `clock`: `TornDown`, `Closed` once the storage's admission closed, `MissingKind` for the first storage kind the arena lacks, `ZeroTickField`, `Table` for the geometry, a zero depth, a depth above the device's, or an invalid reservation reserve, `VolumeExceedsDevice`, `BurstAboveDepth`, `ReadCommandsOutOfRange`, `ReadAheadOutOfRange`, `NoAttachFacts`, `Profile`, `Metadata`, `ZeroMetadataField`, `RecoveryLimits`, `MaintenanceShort`, `MetadataCommandsOutOfRange`, with a warm source `NamedSlot` and then `RecoveryLimits` for limits short of its read, `ClockScale`, `ChunkLenNotDividingBuffer`, `ReadCommandFit`, `WriteJoin`, `WriteCut`, `ReceiveBuffersBelowFills`, `Envelope`, `AuthoritySession` when the machine was built from another session, `AuthorityBounds` when the machine or driver limits disagree with the serving bounds, `RecoveryLimits` when the recovery I/O share's owner part is short of the largest recovery read plus one suffix block or the share is invalid, then `AlreadyAttached`.
+    /// The first failing check wins, and each refusal returns `disk` with `budget` unchanged and drops `clock`: `TornDown`, `Closed` once the storage's admission closed, `MissingKind` for the first storage kind the arena lacks, `ZeroTickField`, `Table` for the geometry, a zero depth, a depth above the device's, or an invalid reservation reserve, `VolumeExceedsDevice`, `BurstAboveDepth`, `ReadCommandsOutOfRange`, `ReadAheadOutOfRange`, `NoAttachFacts`, `Profile`, `Metadata`, `ZeroMetadataField`, `RecoveryLimits`, `MaintenanceShort`, `MetadataCommandsOutOfRange`, with a warm source `NamedSlot` and then `RecoveryLimits` for limits short of its read, `ClockScale`, `ChunkLenNotDividingBuffer`, `ReadCommandFit`, `WriteJoin`, `ReceiveBuffersBelowFills`, `Envelope`, `AuthoritySession` when the machine was built from another session, `AuthorityBounds` when the machine or driver limits disagree with the serving bounds, `RecoveryLimits` when the recovery I/O share's owner part is short of the largest recovery read plus one suffix block or the share is invalid, then `AlreadyAttached`.
     /// `attach` takes the authority by value, and an authority that no volume took drops inside an unwind boundary. Ahead of the claim of the storage the checks borrow it: behind a refusal, and behind an unwind of the driver's or the clock's code inside a check, this function drops it ahead of the refusal's return and ahead of the resume of the unwind's own payload. Behind the claim the attach drops it the same way where the command table's build refuses or unwinds. A drop that unwinds is contained and changes neither end: a refusal returns its error and `disk` with `budget` unchanged, and an unwind goes on with its own payload. A caller that keeps the authority through a refusal or an unwind ahead of the claim lends it to the crate-visible `attach_lent`.
     #[expect(
         clippy::too_many_arguments,
@@ -1043,14 +1045,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 write_max,
             });
         }
-        let write_cut = composed.write_cut;
-        if !write_cut.is_multiple_of(UNIT as u32) || write_cut > write_max {
-            return Err(AttachError::WriteCut {
-                write_cut,
-                write_max,
-            });
-        }
-        let write_part = if write_cut == 0 { write_max } else { write_cut };
+        let (read_windows, write_part) = read.meeting(chunk_len, write_max);
         // A retired buffer never returns to the free stack, so no fill takes it.
         let receive = pooled.pool(PoolKind::ReceiveWrite);
         let small = pooled.pool(PoolKind::ReceiveSmall);
@@ -1096,7 +1091,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 .saturating_mul(max_chunks as usize)
                 .saturating_mul(size_of::<u32>()),
             response_buffers
-                .saturating_mul(read.windows() as usize)
+                .saturating_mul(read_windows as usize)
                 .saturating_mul(size_of::<u32>()),
             Records::<WriteRecord<'s>>::metadata_bytes(write_sets),
             run_records(write_join, depth).saturating_mul(
@@ -1168,7 +1163,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         {
             return Err(AttachError::AuthorityBounds);
         }
-        let read_windows = read.windows();
         let bulk_max = warm
             .filter(|plan| plan.envelope > 0)
             .map_or(0, |plan| plan.read_len())

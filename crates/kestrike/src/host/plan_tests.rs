@@ -5125,6 +5125,9 @@ mod ahead;
 #[path = "plan_parts_tests.rs"]
 mod parts;
 
+#[path = "plan_edges_tests.rs"]
+mod edges;
+
 #[path = "plan_offers_tests.rs"]
 mod offers;
 
