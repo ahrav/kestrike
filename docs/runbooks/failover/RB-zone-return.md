@@ -91,7 +91,7 @@ The report tells a warm load from a cold start by the retention account, not by 
 (`failover/report/contract.json`). `entries.times.loaded_us` is the time the attach left `detached` and `loading`,
 whether its load completed, withheld or closed, so a cold start and a load that refused carry it. A tenure whose
 record names no checkpoint runs no warm load and starts cold (`bring_up` in `host/serve.rs`), and its
-`entries.retention` stays null. A warm load refused with a cause the cold fallback covers reopens cold at the next incarnation ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): the refusing tenure clears the named checkpoint and the next restart's record names none. A warm load writes the account when it commits, also when it installs no entry:
+`entries.retention` stays null. A warm load refused with a cause the cold fallback covers can be followed by a cold bootstrap ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): the refusing tenure clears the named checkpoint, and the next bootstrap that an incarnation reaches is then cold. A warm load writes the account when it commits, also when it installs no entry:
 `entries.retention.installed` then reads 0, and `entries.times.retained_us`, the time the attach reached `live`
 over restored bindings, reads null. A warm load that refuses withholds the volume's readiness, and the bring-up
 ends the tenure short of `live`, so its entry never reads `serving`.
