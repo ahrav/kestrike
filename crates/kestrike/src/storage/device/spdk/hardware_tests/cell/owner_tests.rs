@@ -9685,7 +9685,8 @@ pub(crate) struct Exchange<'a> {
 }
 
 enum Exchanging<'a> {
-    Armed,
+    /// Holds the two commands of the first get once they are at the device. Where reads leave side by side, those of a second get of the same turn come at the volume's tick.
+    Armed(Option<[CommandToken; 2]>),
     Corrupted {
         ahead: CommandToken,
         lender: [CommandToken; 2],
@@ -9705,7 +9706,7 @@ enum Exchanging<'a> {
 impl<'a> Exchange<'a> {
     pub(crate) fn lending(held_turns: usize) -> Self {
         Self {
-            stage: Exchanging::Armed,
+            stage: Exchanging::Armed(None),
             held_turns,
             lends: true,
         }
@@ -9725,21 +9726,24 @@ impl<'a> Exchange<'a> {
     fn ahead_of_step(&mut self, control: &SimControl) {
         use crate::storage::device::sim::{Fault, Stage};
         match &mut self.stage {
-            Exchanging::Armed => {
-                let Ok([first, ahead, lender @ ..]) =
-                    <[CommandToken; 4]>::try_from(control.ready(Stage::Execute))
+            Exchanging::Armed(earlier) => {
+                let Ok(lender) = <[CommandToken; 2]>::try_from(control.ready(Stage::Execute))
                 else {
                     return;
                 };
+                lender.iter().for_each(|&held| control.hold(held));
+                let Some([first, ahead]) = earlier.replace(lender) else {
+                    return;
+                };
                 control.fault(first, Fault::CorruptSuccess);
-                control.hold(ahead);
+                control.release(first);
                 let turns = self.held_turns;
                 self.stage = match self.lends {
-                    true => {
-                        lender.iter().for_each(|&held| control.hold(held));
-                        Exchanging::Corrupted { ahead, lender }
+                    true => Exchanging::Corrupted { ahead, lender },
+                    false => {
+                        lender.iter().for_each(|&held| control.release(held));
+                        Exchanging::Held { ahead, turns }
                     }
-                    false => Exchanging::Held { ahead, turns },
                 };
             }
             Exchanging::Held { ahead, turns } => match turns.checked_sub(1) {
