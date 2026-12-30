@@ -352,6 +352,8 @@ pub type spdk_nvme_req_next_sge_cb = Option<
 /// `spdk/nvme.h` defines the corresponding C enumerator of `spdk_nvme_ctrlr_flags`.
 pub const SPDK_NVME_CTRLR_SGL_SUPPORTED: u64 = 1 << 0;
 
+pub const SPDK_MALLOC_DMA: u32 = 1;
+
 unsafe extern "C" {
     pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
 
@@ -388,6 +390,18 @@ unsafe extern "C" {
     pub fn rte_thread_register() -> c_int;
 
     pub fn rte_thread_unregister();
+
+    pub fn spdk_nvme_ctrlr_get_numa_id(ctrlr: *mut spdk_nvme_ctrlr) -> i32;
+
+    pub fn spdk_zmalloc(
+        size: usize,
+        align: usize,
+        unused: *mut u64,
+        numa_id: c_int,
+        flags: u32,
+    ) -> *mut c_void;
+
+    pub fn spdk_free(buf: *mut c_void);
 
     pub fn spdk_sys_page_hold_set(
         hold: Option<unsafe extern "C" fn(addr: *mut c_void, len: usize) -> c_int>,

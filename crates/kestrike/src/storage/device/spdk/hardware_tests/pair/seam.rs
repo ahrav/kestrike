@@ -285,6 +285,21 @@ unsafe impl<N: Native> Native for Seam<N> {
         unsafe { N::alloc_io_qpair(ctrlr, opts) }
     }
 
+    unsafe fn completion_ring(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+        entries: u32,
+    ) -> *mut sys::spdk_nvme_cpl {
+        unsafe { N::completion_ring(ctrlr, entries) }
+    }
+
+    unsafe fn free_completion_ring(ring: NonNull<sys::spdk_nvme_cpl>) {
+        unsafe { N::free_completion_ring(ring) }
+    }
+
+    unsafe fn posted(status: *const u16, phase: u16) -> bool {
+        unsafe { N::posted(status, phase) }
+    }
+
     unsafe fn register_timeout(
         ctrlr: *mut sys::spdk_nvme_ctrlr,
         io_us: u64,

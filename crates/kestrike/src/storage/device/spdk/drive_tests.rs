@@ -9,7 +9,7 @@ use std::ptr::NonNull;
 use std::time::Duration;
 
 use super::super::super::disk_tests::{
-    Call, SCRIPT, Scripted, calls, count, facts, scripted_sector,
+    Call, SCRIPT, Scripted, calls, count, facts, post, scripted_sector,
 };
 use super::super::super::limits::NamespaceFacts;
 use super::super::{SCRIPTED_QPAIR, SpdkConfig};
@@ -214,9 +214,10 @@ fn sectored(drive: Lender) -> Lender {
 }
 
 fn evenly(mut drive: Lender) -> Lender {
-    let (limits, per) = (drive.limits, drive.per as u32);
-    for range in &mut drive.ranges {
-        range.slots = Slots::over(limits.depth, per, limits.commands);
+    let (limits, per) = (drive.limits, drive.per);
+    let rings = drive.disk.staging().rings();
+    for (range, rings) in drive.ranges.iter_mut().zip(rings.chunks_exact(per)) {
+        range.slots = Slots::over(limits.depth, rings, limits.commands);
     }
     sectored(drive)
 }
@@ -583,6 +584,37 @@ fn planned_stop(disable: bool) {
         .collect();
     assert_eq!(pairs, [0, 1], "the next tenure takes the drained pairs");
     assert_eq!(sibling.pick(4), [(1, 0)]);
+}
+
+#[test]
+fn a_range_s_next_tenure_reads_each_ring_from_the_entry_behind_the_last_one_taken() {
+    let mut drive = lender("ring-place");
+    SCRIPT.with_borrow_mut(|script| script.posts = true);
+    let served = |owner: &mut Owner, why: &str| {
+        assert_eq!(owner.submit(true, 0, 0), Ok(()), "{why}");
+        assert_eq!(owner.disk.ring(), 1, "{why}");
+        let mark = calls().len();
+        assert!(owner.pick(4).is_empty(), "{why}: nothing is posted");
+        assert!(pairs_of(Call::Poll, mark).is_empty(), "{why}");
+        post(SCRIPTED_QPAIR, 1);
+        assert_eq!(owner.pick(4), [(0, 0)], "{why}");
+    };
+    let mut first = owner(&mut drive, 0);
+    served(&mut first, "the first tenure");
+    assert_eq!(first.submit(true, 1, 1), Ok(()));
+    assert_eq!(first.disk.quiesce(), QuiesceStatus::Pending);
+    post(SCRIPTED_QPAIR, 1);
+    assert_eq!(first.disk.quiesce(), QuiesceStatus::Stopped);
+    assert_eq!(drive.turn(0), Turn::Lending);
+    let mut second = owner(&mut drive, 0);
+    served(&mut second, "behind a stop that took one completion");
+    assert_eq!(second.submit(true, 1, 1), Ok(()));
+    drop(second);
+    assert_eq!(drive.turn(1), Turn::Lending);
+    post(SCRIPTED_QPAIR, 1);
+    assert_eq!(drive.turn(2), Turn::Lending);
+    let mut third = owner(&mut drive, 0);
+    served(&mut third, "behind an end that the holder drained");
 }
 
 /// Where an owner's thread ends: with a read held in the cell, with a read or a write at the device, with

@@ -243,6 +243,7 @@ pub(super) unsafe fn poll_out<N: Native>(
         // SAFETY: the poll returned, so no callback runs.
         let staging = unsafe { slots.staging() };
         staging.poll(None);
+        staging.took(pair, rc);
         if !certify::certifies(rc, failed) || staging.crossed != 0 {
             return Err((rc < 0).then_some(-rc));
         }
@@ -544,15 +545,17 @@ impl<'l, N: Native> Drive<'l, N> {
             return Err((LendRefusal::Head, Box::new(disk)));
         };
         let limits = disk.limits.over(config.queue_depth, per as u32);
-        let ranges: Box<[Range]> = (ranges.into_iter().zip(own).enumerate())
-            .map(|(index, ((name, slice), own))| {
+        let rings = disk.staging().rings();
+        let parts = rings.chunks_exact(per).zip(own);
+        let ranges: Box<[Range]> = (ranges.into_iter().zip(parts).enumerate())
+            .map(|(index, ((name, slice), (rings, own)))| {
                 let first = index * (per + 1) % 2;
                 let turn = (first, AttachShape::second_pair_at(entry.kind));
                 Range {
                     name,
                     slice,
                     own,
-                    slots: Slots::preferring(limits.depth, per as u32, limits.commands, turn),
+                    slots: Slots::preferring(limits.depth, rings.into(), limits.commands, turn),
                     since: None,
                 }
             })
@@ -877,8 +880,8 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
             ctrlr: seat.ctrlr,
             ns: seat.ns,
             segments,
-            rung: vec![0; seat.pairs.len()].into(),
             pairs: seat.pairs,
+            ring_memory: Vec::new(),
             turn: 0,
             lane: None,
             pci: seat.pci,

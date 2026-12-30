@@ -24,8 +24,12 @@
 //!   pick with a full sink returns before any native call. Otherwise it
 //!   delivers at most the sink's room, polls SPDK with a nonzero limit no
 //!   larger than that room, and delivers only terminals a healthy poll
-//!   observed. Every
-//!   `PICKS_PER_REMOVAL_READ`th pick calls `read_removal_flag`. A service call on a running
+//!   observed. A pick reads the phase tag of the next completion entry of
+//!   each pair with a command out, and polls the pair when that entry is
+//!   posted or a command is unsent. A pick that passes over a pair reads the
+//!   controller's failure flag and polls that pair if the flag is set. Every
+//!   `PICKS_PER_REMOVAL_READ`th pick calls `read_removal_flag` and polls each
+//!   pair with a command out. A service call on a running
 //!   driver submits the EBS statistics log-page command once a
 //!   [`StatisticsHandle`] asked for it, and polls the admin queue once per
 //!   call while that command is outstanding; quiesce polls it during the
@@ -85,6 +89,7 @@ mod certify;
 mod checks;
 #[cfg(test)]
 mod checks_tests;
+mod completion_ring;
 pub mod connect;
 #[cfg(test)]
 mod connect_tests;
@@ -97,6 +102,8 @@ mod device_request_tests;
 mod disk;
 #[cfg(test)]
 mod disk_tests;
+#[cfg(test)]
+mod empty_ring_tests;
 #[cfg(any(test, feature = "measure"))]
 mod hardware_tests;
 mod holder;

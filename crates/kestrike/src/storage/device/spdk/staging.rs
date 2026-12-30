@@ -28,11 +28,21 @@ use super::super::parts::{PartEnd, Parts};
 use super::super::shape::AttachShape;
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::certify::{self, Record};
+use super::completion_ring::Ring;
 use crate::storage::IO_UNIT;
 
 const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
 
 const PINS: usize = 256;
+
+/// `out` counts the qpair's commands that await a terminal, and `rung` is `out` as the qpair's last completion poll
+/// left it. A completion poll rings the submission doorbell, so `out > rung` means unsent commands.
+#[derive(Clone, Copy)]
+pub(crate) struct Queue {
+    pub(crate) ring: Ring,
+    pub(crate) out: u32,
+    pub(crate) rung: u32,
+}
 
 pub(crate) const LIST_PIECES: usize = crate::storage::device::LIST_HOLDS + 2;
 
@@ -60,7 +70,7 @@ pub(crate) struct Staging {
     certified: usize,
     free: Vec<u32>,
     placed: Box<[u32]>,
-    out: Box<[u32]>,
+    queues: Box<[Queue]>,
     ranges: Box<[(u64, u64)]>,
     commands: u32,
     first: usize,
@@ -106,22 +116,22 @@ impl Slots {
     /// Staging for `depth` accepted commands, with each record's stable callback context.
     #[cfg(test)]
     pub(crate) fn new(depth: u32) -> Self {
-        Self::over(depth, 1, depth)
+        Self::over(depth, [Ring::new(std::ptr::null(), 1)].into(), depth)
     }
 
-    /// Staging for `depth` accepted commands over `pairs` qpairs that hold `commands` each, with `depth` at most
-    /// `pairs * commands`.
-    pub(crate) fn over(depth: u32, pairs: u32, commands: u32) -> Self {
-        Self::preferring(depth, pairs, commands, (0, 0))
+    /// Staging accepts `depth` commands across the qpairs served by `rings`. Each qpair holds `commands` commands, and
+    /// `depth` is at most `rings.len() * commands`.
+    pub(crate) fn over(depth: u32, rings: Box<[Ring]>, commands: u32) -> Self {
+        Self::preferring(depth, rings, commands, (0, 0))
     }
 
     pub(crate) fn preferring(
         depth: u32,
-        pairs: u32,
+        rings: Box<[Ring]>,
         commands: u32,
         (first, second_at): (usize, u32),
     ) -> Self {
-        debug_assert!(u64::from(depth) <= u64::from(pairs) * u64::from(commands));
+        debug_assert!(u64::from(depth) <= rings.len() as u64 * u64::from(commands));
         let staging = Staging {
             records: vec![Record::Free; depth as usize].into_boxed_slice(),
             fifo: vec![0; depth as usize].into_boxed_slice(),
@@ -130,7 +140,13 @@ impl Slots {
             certified: 0,
             free: (0..depth).rev().collect(),
             placed: vec![0; depth as usize].into_boxed_slice(),
-            out: vec![0; pairs as usize].into_boxed_slice(),
+            queues: (rings.iter())
+                .map(|&ring| Queue {
+                    ring,
+                    out: 0,
+                    rung: 0,
+                })
+                .collect(),
             ranges: vec![NO_READ; depth as usize].into_boxed_slice(),
             commands,
             first,
@@ -220,7 +236,7 @@ impl Staging {
 
     /// Takes a free record for `token`, or `None` when every record is accepted.
     pub(crate) fn accept(&mut self, token: u64) -> Option<u32> {
-        let pair = match self.out[self.first] < self.commands {
+        let pair = match self.queues[self.first].out < self.commands {
             true => self.first,
             false => self.least(),
         };
@@ -238,7 +254,7 @@ impl Staging {
             true => kept as usize,
             false => self.least(),
         };
-        if self.out[pair] >= self.commands {
+        if self.queues[pair].out >= self.commands {
             return None;
         }
         let index = self.accept_on(token, pair)?;
@@ -249,14 +265,14 @@ impl Staging {
     pub(crate) fn accept_read(&mut self, token: u64, (start, end): (u64, u64)) -> Option<u32> {
         let joins = |&(began, ended): &(u64, u64)| ended == start || began == end;
         let beside = (self.ranges.iter().zip(&self.placed))
-            .find(|&(range, &pair)| joins(range) && self.out[pair as usize] < self.commands);
+            .find(|&(range, &pair)| joins(range) && self.queues[pair as usize].out < self.commands);
         let pair = beside.map_or_else(|| self.open(end - start), |(_, &pair)| pair as usize);
         self.accept_on(token, pair)
     }
 
     fn open(&self, bytes: u64) -> usize {
         let short = bytes <= AttachShape::SHORT_BLOCKS * IO_UNIT as u64;
-        match short && self.out[self.first] < self.second_at {
+        match short && self.queues[self.first].out < self.second_at {
             true => self.first,
             false => self.least(),
         }
@@ -305,8 +321,8 @@ impl Staging {
 
     fn least(&self) -> usize {
         let mut least = self.first;
-        for pair in 0..self.out.len() {
-            if self.out[pair] < self.out[least] {
+        for pair in 0..self.queues.len() {
+            if self.queues[pair].out < self.queues[least].out {
                 least = pair;
             }
         }
@@ -319,7 +335,7 @@ impl Staging {
         if !self.parts.room() || self.free.len() < parts as usize {
             return None;
         }
-        (self.out.iter()).position(|&out| out.saturating_add(parts) <= self.commands)
+        (self.queues.iter()).position(|queue| queue.out.saturating_add(parts) <= self.commands)
     }
 
     pub(crate) fn accept_on(&mut self, token: u64, pair: usize) -> Option<u32> {
@@ -328,10 +344,10 @@ impl Staging {
             certify::takes(self.records[index as usize]),
             "a free-list record holds no command"
         );
-        debug_assert!(self.out[pair] < self.commands, "the qpair has room");
+        debug_assert!(self.queues[pair].out < self.commands, "the qpair has room");
         self.records[index as usize] = Record::Accepted { token };
         self.placed[index as usize] = pair as u32;
-        self.out[pair] += 1;
+        self.queues[pair].out += 1;
         Some(index)
     }
 
@@ -340,7 +356,26 @@ impl Staging {
     }
 
     pub(crate) fn out(&self, pair: usize) -> u32 {
-        self.out[pair]
+        self.queues[pair].out
+    }
+
+    #[inline(always)]
+    pub(crate) fn queue(&self, pair: usize) -> &Queue {
+        &self.queues[pair]
+    }
+
+    pub(crate) fn rings(&self) -> Box<[Ring]> {
+        self.queues.iter().map(|queue| queue.ring).collect()
+    }
+
+    /// `took` records a completion poll of `pair` that returned `entries`.
+    #[inline(always)]
+    pub(crate) fn took(&mut self, pair: usize, entries: i32) {
+        let queue = &mut self.queues[pair];
+        queue.rung = queue.out;
+        if entries > 0 {
+            queue.ring.advance(entries.cast_unsigned());
+        }
     }
 
     pub(crate) fn poll(&mut self, pair: Option<usize>) {
@@ -350,7 +385,7 @@ impl Staging {
     /// Returns a record whose submission the native layer refused.
     pub(crate) fn refuse(&mut self, index: u32) {
         if matches!(self.records[index as usize], Record::Accepted { .. }) {
-            self.out[self.placed[index as usize] as usize] -= 1;
+            self.queues[self.placed[index as usize] as usize].out -= 1;
         }
         self.records[index as usize] = Record::Free;
         self.ranges[index as usize] = NO_READ;
@@ -386,7 +421,8 @@ impl Staging {
         self.ranges[index as usize] = NO_READ;
         let pair = self.placed[index as usize] as usize;
         self.crossed += u64::from(self.polled != Some(pair));
-        self.out[pair] = self.out[pair].saturating_sub(1);
+        let out = &mut self.queues[pair].out;
+        *out = out.saturating_sub(1);
         let mut slot = self.head + self.len;
         if slot >= self.fifo.len() {
             slot -= self.fifo.len();
@@ -460,7 +496,9 @@ impl Staging {
         self.records.fill(Record::Free);
         self.free.clear();
         self.free.extend((0..self.records.len() as u32).rev());
-        self.out.fill(0);
+        for queue in &mut self.queues {
+            (queue.out, queue.rung) = (0, 0);
+        }
         self.ranges.fill(NO_READ);
         self.held.clear();
         self.parts.clear();
