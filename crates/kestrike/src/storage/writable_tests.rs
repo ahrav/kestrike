@@ -9638,5 +9638,136 @@ fn a_byte_written_into_a_lent_packet_s_pad_while_its_command_is_out_is_the_byte_
     }
 }
 
+/// Three records of one page each, laid side by side on the drive, leave in one command, and each page holds the
+/// encoder's record. Of the six write buffers, whose bytes the case painted ahead, one alone holds a record's key: the
+/// run's. The form that stages each record in its own buffer and copies it into the run leaves the keys of the two
+/// later records in two more.
+#[test]
+fn a_record_of_one_page_is_laid_in_the_run_that_it_follows_and_in_no_buffer_of_its_own() {
+    const PAINT: u8 = 0xEE;
+    let (storage, buffers) = joining(JOIN, 4096);
+    let mut dev = Device::granting(&storage, &buffers, (JOIN, 8));
+    let write = super::device::PoolKind::ReceiveWrite;
+    let all = || (0..6).map(|_| buffers.acquire(write).expect("a free write buffer"));
+    all()
+        .collect::<Vec<_>>()
+        .iter_mut()
+        .for_each(|buffer| buffer.bytes_mut().fill(PAINT));
+    let records = [(1, 1_000), (2, 1), (3, 3_900)].map(|(n, len)| (key(n), bytes(len, n.into())));
+    dev.control.clear_capture();
+    let mut fills: Vec<_> = (records.iter())
+        .map(|(k, payload)| reserve(&storage, k, 0, payload.len()).unwrap())
+        .collect();
+    for (fill, (_, payload)) in fills.iter_mut().zip(&records) {
+        let mut work = ample_io();
+        let taken = fill.receive(&mut dev.volume, payload, &mut work);
+        assert_eq!((taken, fill.submit_refused()), (Ok(payload.len()), false));
+        assert_eq!((work.operations_used(), work.bytes_used()), (1, IO_UNIT));
+    }
+    dev.volume.flush_writes();
+    let first = locator_of(&storage, &fills[0]);
+    let start = super::volume_fixture::device_byte(&storage, first) as u64;
+    assert_eq!(write_ranges(&dev.control), [(start, 3 * IO_UNIT as u32)]);
+    settle(&mut dev.volume, &dev.control);
+    for (fill, (k, payload)) in fills.iter().zip(&records) {
+        assert_eq!(first_difference(&storage, &dev, fill, *k, payload), None);
+    }
+    let free: Vec<_> = all().collect();
+    let holding = |(k, _): &(Key, Vec<u8>)| {
+        let holds = |buffer: &&super::device::Buffer<'_>| {
+            buffer.bytes().windows(k.len()).any(|bytes| bytes == k)
+        };
+        free.iter().filter(holds).count()
+    };
+    assert_eq!(records.each_ref().map(holding), [1, 1, 1]);
+    let marked = free
+        .iter()
+        .filter(|buffer| buffer.bytes()[..64] != [PAINT; 64]);
+    assert_eq!(marked.count(), 1, "write buffers that took a record");
+    drop(free);
+    for (fill, (_, payload)) in fills.into_iter().zip(&records) {
+        let lease = (fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())).unwrap();
+        assert!(dev.read(&lease) == *payload);
+    }
+    retire_all(&storage, &records.map(|(k, _)| k));
+}
+
+/// The second record follows the first one's run while its call may send no command, so it stays in its own buffer.
+/// The run then leaves with one page. The retry sends the second record whole, behind it.
+#[test]
+fn a_record_that_may_not_join_leaves_no_page_in_the_run_and_goes_whole_on_its_retry() {
+    let (storage, buffers) = joining(JOIN, 4096);
+    let mut dev = Device::granting(&storage, &buffers, (JOIN, 8));
+    let records = [(1, 1_000), (2, 2_000)].map(|(n, len)| (key(n), bytes(len, n.into())));
+    dev.control.clear_capture();
+    let [mut ahead, mut behind] =
+        (records.each_ref()).map(|(k, payload)| reserve(&storage, k, 0, payload.len()).unwrap());
+    let taken = ahead.receive(&mut dev.volume, &records[0].1, &mut ample_io());
+    assert_eq!(taken, Ok(1_000));
+    let taken = behind.receive(&mut dev.volume, &records[1].1, &mut WorkBudget::new(8));
+    assert_eq!((taken, behind.submit_refused()), (Ok(2_000), true));
+    dev.volume.flush_writes();
+    let place = |fill: &WritableFill<'_, '_, TestPlatform>| {
+        super::volume_fixture::device_byte(&storage, locator_of(&storage, fill)) as u64
+    };
+    let page = IO_UNIT as u32;
+    assert_eq!(write_ranges(&dev.control), [(place(&ahead), page)]);
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(behind.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
+    dev.volume.flush_writes();
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(
+        write_ranges(&dev.control),
+        [(place(&ahead), page), (place(&behind), page)]
+    );
+    for (fill, (k, payload)) in [ahead, behind].into_iter().zip(&records) {
+        assert_eq!(first_difference(&storage, &dev, &fill, *k, payload), None);
+        drop((fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())).unwrap());
+    }
+    retire_all(&storage, &records.map(|(k, _)| k));
+}
+
+/// The bytes of the second of three records changed behind their check. Its receive is refused and no command of the
+/// run holds its page: the records beside it leave in a command each, and its place on the drive keeps its old bytes.
+#[test]
+fn a_record_whose_bytes_changed_behind_their_check_joins_no_run() {
+    let (storage, buffers) = joining(JOIN, 4096);
+    let mut dev = Device::granting(&storage, &buffers, (JOIN, 8));
+    let records = [1, 2, 3].map(|n| (key(n), bytes(1_000, n.into())));
+    dev.control.clear_capture();
+    let mut fills =
+        (records.each_ref()).map(|(k, payload)| reserve(&storage, k, 0, payload.len()).unwrap());
+    let locators = fills.each_ref().map(|fill| locator_of(&storage, fill));
+    let old = extent(&storage, &dev.control, locators[1]);
+    for (n, (fill, (_, payload))) in fills.iter_mut().zip(&records).enumerate() {
+        let mut input = payload.clone();
+        input[999] ^= u8::from(n == 1);
+        let part = whole(payload);
+        let taken = fill.receive_verified(&mut dev.volume, &input, part, &mut ample_io());
+        let expected = [Ok(1_000), Err(ReceiveError::Refuted), Ok(1_000)][n];
+        assert_eq!(taken, expected, "record {n}");
+    }
+    dev.volume.flush_writes();
+    let place = |n: usize| super::volume_fixture::device_byte(&storage, locators[n]) as u64;
+    let page = IO_UNIT as u32;
+    assert_eq!(
+        write_ranges(&dev.control),
+        [(place(0), page), (place(2), page)]
+    );
+    settle(&mut dev.volume, &dev.control);
+    assert!(extent(&storage, &dev.control, locators[1]) == old);
+    let [first, second, third] = fills;
+    assert_eq!(
+        (second.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())).err(),
+        Some(FillPublishError::Incomplete)
+    );
+    for (fill, n) in [(first, 0), (third, 2)] {
+        let (k, payload) = &records[n];
+        assert_eq!(first_difference(&storage, &dev, &fill, *k, payload), None);
+        drop((fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())).unwrap());
+    }
+    retire_all(&storage, &[records[0].0, records[2].0]);
+}
+
 #[path = "writable_parts_tests.rs"]
 mod parts;
