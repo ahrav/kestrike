@@ -837,7 +837,9 @@ cause with a requested stop is none.
 **Findings stand ahead of a refusal.** Behind a fence that shows the takeover, a failure of any row is told also where a
 later row would withhold a pass. The report then states that reason under `refused`. Otherwise an acknowledgment of the
 former behind the boundary would go untold in a cycle whose readback began early. Such an acknowledgment is told as
-`check:6` beside a missed fill too: a late invalidation of a filled key gives both.
+`check:6` beside a missed fill too: a late invalidation of a filled key gives both. So `check:6` says that the former
+acknowledged an act behind the preempt, and leaves open whether a fill was lost as well. `check:missed-fill` says that a
+fill which the former acknowledged ahead of the preempt was lost, and that no act behind it is on record.
 
 **An excused key.** The standing rules excuse the key of the first act of the pattern that the former's ledger lacks,
 since that act can have taken effect with no acknowledgment. The check names it under `excused` of `inherited`. It takes
