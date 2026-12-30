@@ -955,7 +955,8 @@ fn check() {
 /// # Errors
 ///
 /// The line of a first key that is set and is not 0, then of a count of passes that is set and is not 1;
-/// behind them as [`Load::of`].
+/// behind them as [`Load::of`]. Each of the two words is read once: the load is built from the values
+/// that were checked, so a word whose answer changed behind its check moves no load.
 fn read_load(word: &dyn Fn(&str) -> Option<String>) -> Result<Load, String> {
     let fills = [
         ("KESTRIKE_EXERCISE_FIRST_KEY", 0, "the keys from 0"),
@@ -969,7 +970,9 @@ fn read_load(word: &dyn Fn(&str) -> Option<String>) -> Result<Load, String> {
             ));
         }
     }
-    Load::of(word)
+    // Each of the two is unset or at the value it has unset: the load takes them as unset.
+    let checked = |name: &str| fills.iter().any(|(fill, ..)| *fill == name);
+    Load::of(&|name| (!checked(name)).then(|| word(name)).flatten())
 }
 
 /// The body of `check` over the bound port. Its clock counts from `started`, the case's start, so the
@@ -1488,7 +1491,9 @@ fn a_load_that_is_asked_to_stop_starts_no_further_put_and_its_closing_line_names
 /// given both, it names the first key; given the passes alone, it names them; and given each at the
 /// value it has where unset, its load is the keys from 0 in one pass. A check that passed the two words
 /// over would answer the first two as it answers the third, and read keys that no fill of those words
-/// wrote.
+/// wrote. `check` reads each of the two words once: where the first key reads 0 at its check and 7 at
+/// a later reading, the load is the keys from 0, where a check that built its load from a second
+/// reading would read from key 7.
 #[test]
 fn the_words_of_a_load_are_held_to_their_ranges_and_to_the_greatest_key_number() {
     let of = |words: &[(&str, &str)]| {
@@ -1562,6 +1567,19 @@ fn the_words_of_a_load_are_held_to_their_ranges_and_to_the_greatest_key_number()
         Err("KESTRIKE_EXERCISE_PASSES=3 is not 1: `check` reads one pass".to_owned())
     );
     assert_eq!(read(&[(first, "0"), (passes, "1")]), Ok(load));
+    // A first key that reads 0 at its first reading and 7 at each later one: the load is from key 0.
+    let readings = std::cell::Cell::new(0);
+    let turning = |name: &str| {
+        if name == first {
+            readings.set(readings.get() + 1);
+            let value = if readings.get() == 1 { "0" } else { "7" };
+            return Some(value.to_owned());
+        }
+        let word = stated.iter().find(|(word, _)| *word == name);
+        word.map(|(_, value)| (*value).to_owned())
+    };
+    assert_eq!(read_load(&turning), Ok(load));
+    assert_eq!(readings.get(), 1, "the first key is read once");
     let refused: [(&str, &str, &str); 9] = [
         (
             first,
