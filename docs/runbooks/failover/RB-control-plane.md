@@ -1889,13 +1889,17 @@
     second reading that shows another entry has no repair: keep the unit stopped and escalate to
     `{escalation_owner}` and `{escalation_security}`. Where one of the first two conditions on the watermark
     is not shown, keep the unit stopped and follow step W1 as below; where the third stays open, keep the unit
-    stopped and escalate as the `Log` branch does. These watermark lines have no repair in this step, since the
-    file is not the one the service last wrote, or something changed it: a line that names the file `watermark`
-    with `is no regular file`,
+    stopped and escalate as the `Log` branch does. These watermark lines take no repair and no start in this step,
+    since the file is not the one the service last wrote, or something changed it. Keep the unit stopped, follow
+    step W1 as below where its precondition holds, and otherwise escalate to `{escalation_owner}` with the line.
+    This is the act behind a line that names the file `watermark` with `is no regular file`,
     `is longer than a watermark file can be, or its read ended short of its length` or
-    `does not decode as a watermark`; the line
-    `the watermark file is not a regular file of this user with mode 0600`; and a line whose cause, behind the path
-    of the state directory, opens with `invalid data`, alone or with a colon and more words behind it. The directory ran before
+    `does not decode as a watermark`; behind the line
+    `the watermark file is not a regular file of this user with mode 0600` or
+    `the watermark file lost its last name while the start read it`; and behind a line whose cause, behind the path
+    of the state directory, opens with `invalid data`, `entity not found`,
+    `the record's name links another file` or `the record's name links no entry`, alone or with more words behind
+    it. The directory ran before
     and holds no `watermark`, or the repair would put another `watermark` file in place: keep the unit stopped and
     follow [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file). Restoring a `watermark`
     file is that step's act, with its two approvals, and no part of this step. Never run `init` over a directory
