@@ -1083,6 +1083,9 @@ tree take for each owner of one `nvme` drive:
   ([The delta region of a local volume](#the-delta-region-of-a-local-volume)).
 - **Queue pairs.** The owners share the pairs that the drive's controller grants
   in equal parts, and a drive that grants fewer than one an owner is refused.
+- **An unanswered command.** One owner's command that the drive leaves
+  unanswered ends its neighbours' service too, 30 s behind that owner's end,
+  since only the disable of the drive's controller ends the command.
 - **Reads of the store at a start.** A first start reads the volume record of
   every other layout of the drive, one behind the other: 34 for a range of two,
   28 for a range of eight and 35 for a whole drive whose name has 15 digits. A
