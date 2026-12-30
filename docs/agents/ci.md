@@ -2449,10 +2449,13 @@ when the step's test selection or the nightly pin changes.
   614 case-seconds at eight workers one case at a time on that host under the
   same versions, `join-coverage-replacement-safety` 449 seconds for 11,265,567
   distinct states,
-  the 112 payload cases, which took 2,727 case-seconds at eight workers, three
+  the 121 payload cases, of which 112 took 2,727 case-seconds at eight workers, three
   cases at a time beside builds, on a 32-vCPU share of a Graviton4 host under the
   same versions, `payload-safety` 1,008 seconds for 19,733,651 distinct states and
   `payload-beside-safety` 520 for 10,684,597,
+  the 58 coverage cases beside their replay, which took 1,535 case-seconds at eight
+  workers, two cases at a time beside builds, on that host, each of the seven
+  safety searches 152 to 185 seconds for 11,093,232 distinct states,
   the 110 rewrite cases, which took 5,492 case-seconds at five to eight workers, four
   to six cases at a time beside other searches, on a 32-vCPU share of a Graviton4
   host under the same versions, `rewrite-two-commands-broad-third-tenure-safety`
