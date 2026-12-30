@@ -717,7 +717,9 @@ that open's record, and the record the lookup would answer with is gone. The ref
 the latest such start. The lookup lists these entries and then the open records. Where a start's open
 record is missing and no entry of the six stands for it, the lookup passes the start over, also where a
 gated ready entry shows that its open was accepted; on such a directory an older start or none answers,
-and no verdict on a predecessor, a stream or a hold rests on that answer. A start that left a tenure,
+and the callers act on that answer: the stream check admits the start, the watch arms and the crash
+commands see no interruption. A result from such a directory is no evidence of a predecessor, a stream or
+a hold. A start that left a tenure,
 took, successor, gated, status, end, returned or instant entry and no open is passed over: an owner can
 leave each with no accepted open, or ahead of its open record. A ready entry is evidence that the open
 was accepted, since a gated

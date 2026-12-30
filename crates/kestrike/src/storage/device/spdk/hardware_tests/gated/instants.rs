@@ -468,8 +468,9 @@ fn witnesses() -> impl Iterator<Item = &'static str> {
 /// record can stand ahead of the open record: a turn of the gated owner runs the instant's hook ahead of handing
 /// the accepted open to its record's writer. A gated owner writes a ready record behind its accepted open alone,
 /// and the crash cases' fixture lays one ahead of any open, so the lookup passes it. Where the open record and
-/// every counted record of a start are gone, an older start or none answers; no verdict on a predecessor, a
-/// stream or a hold rests on that answer.
+/// every counted record of a start are gone, an older start or none answers, and the callers act on that answer:
+/// the stream check admits the start, the watch arms and the crash commands see no interruption. A result from
+/// such a directory is no evidence of a predecessor, a stream or a hold.
 ///
 /// The lookup lists the counted records first and the open records second, and runs the thread's [`BETWEEN`]
 /// hook behind the last listing of a counted kind and ahead of the open records' listing. A `start` reads the
