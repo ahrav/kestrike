@@ -516,6 +516,7 @@ const MODELS: [(&str, &[&str]); 58] = [
         &[
             "LogInductive",
             "RefusalChangesNothing",
+            "SecondUseIsSettled",
             "SlotInductive",
             "StepKeepsReservation",
             "WriteMissesNamed",

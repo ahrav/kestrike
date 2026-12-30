@@ -406,6 +406,15 @@
 {"family": "suffix", "name": "suffix-run-appenderWrap-reached", "after": "suffix-run-appenderWrap"},
 {"family": "saturation", "name": "saturation-reach-witnessWriteBesideStep", "after": "saturation-reach-witnessSettledByWrite"},
 {"family": "saturation", "name": "saturation-mutant-write-moves-the-reserved-slot", "after": "saturation-mutant-extend-past-capacity"},
-{"family": "saturation", "name": "saturation-mutant-stage-ends-beside-a-step", "after": "saturation-mutant-write-moves-the-reserved-slot"}
+{"family": "saturation", "name": "saturation-mutant-stage-ends-beside-a-step", "after": "saturation-mutant-write-moves-the-reserved-slot"},
+{"family": "saturation", "name": "saturation-reach-witnessSecondLap", "after": "saturation-reach-witnessWriteBesideStep"},
+{"family": "saturation", "name": "saturation-reach-witnessReservedAgain", "after": "saturation-reach-witnessSecondLap"},
+{"family": "saturation", "name": "saturation-reach-witnessStrayBesideStep", "after": "saturation-reach-witnessReservedAgain"},
+{"family": "saturation", "name": "saturation-mutant-room-over-a-sent-block", "after": "saturation-mutant-stage-ends-beside-a-step"},
+{"family": "saturation", "name": "saturation-mutant-publish-keeps-the-start", "after": "saturation-mutant-room-over-a-sent-block"},
+{"family": "saturation", "name": "saturation-mutant-stray-keeps-the-ring", "after": "saturation-mutant-publish-keeps-the-start"},
+{"family": "saturation", "name": "saturation-mutant-reserve-ignores-the-flag", "after": "saturation-mutant-stray-keeps-the-ring"},
+{"family": "saturation", "name": "saturation-mutant-write-beside-a-step-skips-the-flag", "after": "saturation-mutant-reserve-ignores-the-flag"},
+{"family": "saturation", "name": "saturation-mutant-stray-leaves-the-flag", "after": "saturation-mutant-write-beside-a-step-skips-the-flag"}
 ]
 }

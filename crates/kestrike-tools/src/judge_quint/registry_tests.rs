@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 351] = [
+static CITED: [(&str, &str, &str); 357] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -2334,6 +2334,36 @@ static CITED: [(&str, &str, &str); 351] = [
     (
         "recovery-history-accounting-inductive-model",
         "saturation-mutant-stage-ends-beside-a-step",
+        "violation SlotInductive",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-room-over-a-sent-block",
+        "violation LogInductive",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-publish-keeps-the-start",
+        "violation LogInductive",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-stray-keeps-the-ring",
+        "violation LogInductive",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-reserve-ignores-the-flag",
+        "violation SlotInductive",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-write-beside-a-step-skips-the-flag",
+        "violation SlotInductive",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-stray-leaves-the-flag",
         "violation SlotInductive",
     ),
 ];
