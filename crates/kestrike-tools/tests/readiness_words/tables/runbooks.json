@@ -5536,7 +5536,7 @@
    "document": "docs/agents/reconciler.md",
    "region": [{"section": "### Store reads"}],
    "in": ["The census record holds 10 bytes and 28 for each listed shard (`CENSUS_ENTRY` in `crates/kestrike/src/failover/standbys.rs`): it costs 7 units at 1,000 entries and 29 at 4,096.",
-          "On a shard of single reach it costs reads first: a view whose read of the shard record the table throttles closes the owner's serving window for one view period ([On a local NVMe device](../sizing.md#on-a-local-nvme-device)).",
+          "On a shard of single reach it costs reads first: a view whose read of the shard record the table throttles closes the owner's serving window until the view 1 ms behind it, and a second such view in a row for one view period ([On a local NVMe device](../sizing.md#on-a-local-nvme-device)).",
           "A read of page 0 costs up to 100 units, the item limit of 400 KB, so a tick that reads page 0 of a full group of full pages asks 1,600 units in one call."]},
   {"case": "a_committed_late_status_section_tells_an_overrun_from_a_gap_by_the_run_s_two_lines",
    "document": "crates/kestrike/src/storage/store/contract.rs",
