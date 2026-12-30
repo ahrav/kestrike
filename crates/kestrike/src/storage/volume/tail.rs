@@ -107,6 +107,11 @@ impl<P: Platform> Tails<'_, P> {
         self.held_row(id)?.as_ref()?.bytes()
     }
 
+    pub(super) fn awaits(&self, id: AllocationId) -> bool {
+        let open = |entry: &Answered<'_, P>| entry.id == id && entry.fate == Fate::Open;
+        self.answered.iter().any(open)
+    }
+
     pub(super) fn refuse_row(&mut self, id: AllocationId) {
         if let Some(row) = self.held_row(id) {
             *row = None;
@@ -459,7 +464,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if records {
             self.record_landed(pool);
         }
-        let storage = self.storage;
+        let (storage, places) = (self.storage, pool.tail_places());
         let Tails {
             answered,
             ended,
@@ -473,7 +478,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Fate::Lost => true,
             };
             let left = leaves && leave_index(storage, entry);
-            *ended -= usize::from(left);
+            if left {
+                places.unlist(entry.id.slot_index());
+                *ended -= 1;
+            }
             !left
         });
     }
@@ -497,7 +505,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let landed = matches!(entry.fate, Fate::Landed { .. });
             let settled =
                 landed && (pool.record_pending(walk.0, &mut access, (entry.id, now))).is_ok();
-            *ended -= usize::from(settled);
+            if settled {
+                pool.tail_places().unlist(entry.id.slot_index());
+                *ended -= 1;
+            }
             !settled
         });
         walk.returned();

@@ -2049,7 +2049,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     let behind = behind.get_mut(..usize::from(len))?;
                     return pool.kept().copy(id, len, behind).then_some(len);
                 }
-                if !pool.tail_places().pends(id.slot_index()) {
+                if !pool.tail_places().is_listed(id.slot_index()) {
                     return None;
                 }
                 let row = self.tails.row(id)?;
@@ -2060,6 +2060,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let wants_page = wanted && row.is_none();
         if wants_page {
+            let unwritten = |(pool, id): (&Pool, AllocationId)| {
+                pool.tail_places().is_listed(id.slot_index()) && self.tails.awaits(id)
+            };
+            if (self.storage.live_pool().zip(record.right)).is_some_and(unwritten) {
+                return Err(Unsubmitted::Rewrite);
+            }
             let spare = (self.table.pools().acquire_unclaimed(PoolKind::ReadResponse))
                 .map_err(|_| Unsubmitted::Buffer)?;
             record.ahead.spare(spare);

@@ -1203,6 +1203,48 @@ fn a_hit_on_a_member_with_no_kept_place_takes_its_row_from_the_volume_until_the_
 }
 
 #[test]
+fn a_lease_reads_its_object_whole_behind_its_removal_ahead_of_its_page() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let ways = ["evicted", "invalidated", "replaced"];
+    for (way, kept) in (ways.into_iter()).flat_map(|way| [(way, 64), (way, 0)]) {
+        let case = format!("{way}, {kept} places");
+        let (storage, arena) = (answering(kept), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        let whole = free(&storage);
+        let id = answered(&storage, &mut dev, 1).unwrap();
+        let own = storage.pool().records()[id.slot_index()].locator();
+        let own = device_byte(&storage, own);
+        let mut reader = storage.register().unwrap();
+        let lease = lookup(&mut reader, &key(1), 4).expect("a hit finds it");
+        match way {
+            "invalidated" => assert!(invalidate(&storage, 1)),
+            "replaced" => assert!(answered_as(&storage, &mut dev, 1, &body(99), DEADLINE).is_ok()),
+            _ => {
+                let budget = &mut WorkBudget::new(1 << 20);
+                let left = storage.remove_exact(
+                    storage.fingerprint_of(&key(1)).unwrap().2,
+                    id,
+                    (false, None, None, 0),
+                    1,
+                    budget,
+                );
+                left.expect("premise: it leaves the index").record();
+            }
+        }
+        assert_eq!(hit(&mut dev, &lease), [own], "{case}: its own unit alone");
+        assert_eq!(storage.pool().failed_writes.taken_count(), 0, "{case}");
+        drop(lease);
+        end_pages(&mut dev);
+        let left: &[u8] = if way == "replaced" { &[1] } else { &[] };
+        emptied(&storage, &mut dev, left);
+        assert_eq!(write_holds(&storage), (Vec::new(), 0), "{case}");
+        assert_eq!(storage.pool().failed_writes.taken_count(), 0, "{case}");
+        assert_eq!(free(&storage), whole, "{case}: each unit is back");
+        assert_eq!(judged(&storage), Ok(()), "{case}");
+    }
+}
+
+#[test]
 fn a_hit_checks_the_bytes_it_read_by_the_row_that_the_volume_holds() {
     let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
     for changed in [0, UNIT / 2, UNIT - 1] {
@@ -1211,11 +1253,40 @@ fn a_hit_checks_the_bytes_it_read_by_the_row_that_the_volume_holds() {
         let id = answered(&storage, &mut dev, 1).unwrap();
         let mut reader = storage.register().unwrap();
         let lease = lookup(&mut reader, &key(1), 4).unwrap();
+        let place = storage.pool().tail_places().get(id.slot_index()).unwrap();
         let own = storage.pool().records()[id.slot_index()].locator();
         let mut unit = extent(&storage, &dev.control, own);
         unit[changed] ^= 1;
         lay(&storage, &dev.control, own, &unit);
+        dev.volume.page_waits(false);
+        dev.control.clear_capture();
         let read = read_back(&mut dev.volume, &dev.control, &lease);
+        let events = dev.control.capture().events;
+        let page = page_byte(&storage, place) as u64;
+        let (mut page_write, mut landed, mut asked) = (None, false, false);
+        for event in events {
+            match event {
+                Captured::Submitted {
+                    token,
+                    operation,
+                    device,
+                    ..
+                } if device.start() == page => match operation {
+                    Operation::Read => {
+                        assert!(landed, "byte {changed}: ahead of the page's write");
+                        asked = true;
+                    }
+                    _ => page_write = Some(token),
+                },
+                Captured::Delivered { token, .. } => landed |= page_write == Some(token),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            asked,
+            changed > 0,
+            "byte {changed}: a header with no magic asks for no page"
+        );
         assert_ne!(read.status, ReadStatus::Complete, "byte {changed}");
         assert!(read.bytes.is_empty(), "byte {changed}");
     }
@@ -1873,6 +1944,7 @@ mod sealed {
         a_header_of_version_4_stands_on_members_alone,
         a_fill_is_answered_ahead_of_its_page_and_recorded_behind_it,
         a_hit_on_a_member_with_no_kept_place_takes_its_row_from_the_volume_until_the_page_lands,
+        a_lease_reads_its_object_whole_behind_its_removal_ahead_of_its_page,
         a_hit_checks_the_bytes_it_read_by_the_row_that_the_volume_holds,
         an_object_that_leaves_ahead_of_its_page_lends_its_row_to_no_later_object_of_its_slot,
         an_answered_object_that_leaves_ahead_of_its_page_gets_no_record_and_keeps_its_slot,
