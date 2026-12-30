@@ -1368,6 +1368,7 @@ impl Stated {
             "failed": self.failed,
         });
         stated["gets_asked_again"] = json!(self.gets_asked_again);
+        stated["dropped_by"] = dropped_by.clone();
         if let Some(allowed) = self.allowed {
             stated["evicted_ahead_of_the_stop"] = json!(allowed);
         }
