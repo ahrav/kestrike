@@ -70,6 +70,8 @@ mod bootstrap_tests;
 pub(crate) mod checkpoint;
 #[cfg(test)]
 mod checkpoint_run_tests;
+#[cfg(test)]
+test_module! { mod client_writes_tests; }
 mod clock;
 #[cfg(test)]
 mod clock_step_back_tests;
@@ -392,4 +394,6 @@ pub use report::{
 };
 pub use touches::ReadCount;
 pub use write::WriteProgress;
-pub(crate) use write::WriteSet;
+pub(crate) use write::{ClientWrites, WriteSet};
+#[cfg(test)]
+pub(crate) use write::{ENDED_AT, ENDED_SETS};

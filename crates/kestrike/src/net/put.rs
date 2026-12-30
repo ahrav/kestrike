@@ -21,10 +21,10 @@ use crate::storage::CacheVersion;
 use crate::storage::page_coverage::Fencing;
 use crate::storage::record_header_bytes;
 use crate::storage::{
-    BeginError, Decision, Disk, EngineBudget, EngineBudgetExceeded, FillAttempt, FillFailure,
-    FillPublishError, FillReserveError, IO_UNIT, Ineligible, Kept, NicHold, Part, PlacingFill,
-    Platform, PutClass, ReceiveError, SMALL_EXTENT, SuffixShort, Volume, WorkBudget, WorkKind,
-    WritableFill, expired,
+    BeginError, ClientWrites, Decision, Disk, EngineBudget, EngineBudgetExceeded, FillAttempt,
+    FillFailure, FillPublishError, FillReserveError, IO_UNIT, Ineligible, Kept, NicHold, Part,
+    PlacingFill, Platform, PutClass, ReceiveError, SMALL_EXTENT, SuffixShort, Volume, WorkBudget,
+    WorkKind, WritableFill, expired,
 };
 
 use super::data_hash::DataHash;
@@ -339,7 +339,6 @@ pub struct Put<'s, 'a, P: Platform> {
     ahead_most: u8,
     /// The upload's fragments by its lengths and `first`; [`cut`](Self::cut) writes both. Zero until the PREPARE.
     count: u32,
-    /// Write commands the fill had in flight at the last observation, counted in the peer's share.
     commands: u32,
     /// The commands the fill had in flight at the latest read a progress visit made of it on entry, when that read found every fragment consumed and every unit submitted; zero otherwise. While it is nonzero and `commands` equals it, no command of the fill ended since that read, so the write set's counts are as that read found them, and the fill fails only when its token stops admitting fills.
     quiet: u32,
@@ -956,12 +955,9 @@ pub(super) struct PutCore<'m> {
     live: u32,
     granting: u32,
     peers: Box<[u32]>,
+    clients: ClientWrites,
     classed: [u32; 2],
     peer_classed: Box<[[u32; 2]]>,
-    /// Write commands each peer's PUTs have in flight, by the last observation of each.
-    commands: Box<[u32]>,
-    /// For each peer, the volume's count of ended write commands when each of the peer's uploads was last observed together; zero from the start, when the peer has none. An upload's count rises only through [`receive`](Self::receive), which observes it at once, and falls only when that count of ended commands rises, so while the volume's count equals the peer's entry the peer's count in `commands` is what the peer holds.
-    observed: Box<[u64]>,
     share: usize,
     /// Each entry tracks a peer's resend-comparison turn and byte total. The first debit attempt in a new turn resets the total, even if the attempt fails.
     resent: Box<[(u64, usize)]>,
@@ -976,10 +972,6 @@ pub(super) struct PutCore<'m> {
     /// `occupied` holds one bit per table slot, set exactly while that slot holds a PUT record.
     occupied: Box<[u64]>,
     waiting: Box<[u64]>,
-    /// `holding` holds one bit per lane, set by each [`receive`](Self::receive) that leaves the lane's PUT counting a write command in flight, and cleared by the peer observation that finds the count at zero or by the PUT's release. A count rises only through `receive`, so a PUT that counts a command is marked here, and a PUT not marked counts none and holds none: only the marked PUTs can count more than they hold.
-    holding: Box<[u64]>,
-    /// The peer and table slot of the PUT that holds each lane, written when the PUT takes the lane; read only for a lane marked in `holding`.
-    holders: Box<[(PeerId, u16)]>,
     marked_waiters: Box<[u64]>,
     parked: Box<[u64]>,
     parked_count: u32,
@@ -1007,6 +999,7 @@ pub(super) struct PutCore<'m> {
     ranked_stalled: Box<[u64]>,
     /// One bit per rank, set while the rank's PUT waits for the journal's room outside the waiting set.
     ranked_journal: Box<[u64]>,
+    ranked_ended: Box<[u64]>,
     /// `journal_waiters` counts the set bits of `ranked_journal`.
     journal_waiters: u32,
     /// `journal_at` records `journal_word()` before the last refused claim.
@@ -1043,7 +1036,7 @@ pub(super) struct PutCore<'m> {
     /// The units of the uploads made ready since the owner's last maintenance call.
     taken_units: u64,
     checked_ahead: bool,
-    ahead_floor_us: u64,
+    ahead_deadlines: Deadlines,
     ahead_ready: Vec<Place>,
     /// Validated fragments in validation order.
     #[cfg(test)]
@@ -1115,7 +1108,6 @@ pub(super) struct PutLimits {
 }
 
 impl<'m> PutCore<'m> {
-    /// The returned byte count covers the allocations in [`new`](Self::new): each lane's record, receive ring, digest per fragment, and free-list entry; each peer's PUT, write-command and stalled-PUT counts and its observation mark; each lane's holder and its bit in `holding`; the `occupied`, `waiting`, `marked_waiters` and `acks` slot bitmaps; each slot's rank; each rank's slot and its live, waiting, stalled and journal bits; and the deadline heap.
     pub(super) fn charge(
         config: &PutConfig,
         (peers, slots): (u16, u32),
@@ -1132,19 +1124,15 @@ impl<'m> PutCore<'m> {
         (config.puts as usize)
             .checked_mul(lane)?
             .checked_add(usize::from(peers).checked_mul(
-                3 * size_of::<u32>()
-                    + size_of::<u64>()
-                    + size_of::<(u64, usize)>()
-                    + size_of::<[u32; 2]>(),
+                2 * size_of::<u32>() + size_of::<(u64, usize)>() + size_of::<[u32; 2]>(),
             )?)?
-            .checked_add((config.puts as usize).checked_mul(size_of::<(PeerId, u16)>())?)?
-            .checked_add((config.puts as usize).div_ceil(u64::BITS as usize) * size_of::<u64>())?
             .checked_add(4 * words * size_of::<u64>())?
             .checked_add(words * size_of::<u64>())?
             .checked_add((slots as usize).checked_mul(size_of::<u32>())?)?
             .checked_add(ranks.checked_mul(size_of::<u32>())?)?
-            .checked_add(4 * ranks.div_ceil(u64::BITS as usize) * size_of::<u64>())?
-            .checked_add(Deadlines::bytes(config.puts, slots))?
+            .checked_add(5 * ranks.div_ceil(u64::BITS as usize) * size_of::<u64>())?
+            .checked_add(2 * Deadlines::bytes(config.puts, slots))?
+            .checked_add(ClientWrites::bytes(peers, slots))?
             .checked_add(
                 (config.puts as usize)
                     .checked_mul(usize::from(config.ahead != 0))?
@@ -1189,19 +1177,15 @@ impl<'m> PutCore<'m> {
             live: 0,
             granting: 0,
             peers: vec![0; usize::from(peers)].into_boxed_slice(),
+            clients: ClientWrites::new(peers, slots),
             classed: [0; 2],
             peer_classed: vec![[0; 2]; usize::from(peers)].into_boxed_slice(),
-            commands: vec![0; usize::from(peers)].into_boxed_slice(),
-            observed: vec![0; usize::from(peers)].into_boxed_slice(),
             share: (config.copy_bytes / usize::from(peers.max(1))).max(FRAGMENT_LEN as usize),
             resent: vec![(0, 0); usize::from(peers)].into_boxed_slice(),
             lanes,
             free: (0..config.puts).rev().map(|lane| lane as u16).collect(),
             occupied: vec![0; words].into_boxed_slice(),
             waiting: vec![0; words].into_boxed_slice(),
-            holding: vec![0; (config.puts as usize).div_ceil(u64::BITS as usize)]
-                .into_boxed_slice(),
-            holders: vec![(PeerId(0), 0); config.puts as usize].into_boxed_slice(),
             marked_waiters: vec![0; words].into_boxed_slice(),
             parked: vec![0; words].into_boxed_slice(),
             parked_count: 0,
@@ -1221,6 +1205,7 @@ impl<'m> PutCore<'m> {
             ranked_waiting: vec![0; rank_words].into_boxed_slice(),
             ranked_stalled: vec![0; rank_words].into_boxed_slice(),
             ranked_journal: vec![0; rank_words].into_boxed_slice(),
+            ranked_ended: vec![0; rank_words].into_boxed_slice(),
             journal_waiters: 0,
             journal_at: (0, 0),
             journal_short: SuffixShort::Room,
@@ -1250,7 +1235,7 @@ impl<'m> PutCore<'m> {
             counted_whole: false,
             taken_units: 0,
             checked_ahead: false,
-            ahead_floor_us: u64::MAX,
+            ahead_deadlines: Deadlines::new(config.puts, slots),
             ahead_ready: Vec::with_capacity(config.puts as usize * usize::from(config.ahead != 0)),
             #[cfg(test)]
             validated: Vec::new(),
@@ -1397,11 +1382,6 @@ impl<'m> PutCore<'m> {
         self.lending
     }
 
-    #[cfg(test)]
-    pub(super) fn peer_commands(&self, peer: PeerId) -> u32 {
-        self.commands[usize::from(peer.0)]
-    }
-
     /// The table slots that hold PUT records, oldest admission first.
     #[cfg(test)]
     pub(super) fn admission_order(&self) -> Vec<u32> {
@@ -1427,8 +1407,10 @@ impl<'m> PutCore<'m> {
                 return Err(format!("rank {at} names slot {slot} with live bit {live}"));
             }
             if slot == NONE {
-                if bit(&self.ranked_waiting, at) {
-                    return Err(format!("vacant rank {at} has its waiting bit set"));
+                if bit(&self.ranked_waiting, at) || bit(&self.ranked_ended, at) {
+                    return Err(format!(
+                        "vacant rank {at} has its waiting or its ended bit set"
+                    ));
                 }
                 continue;
             }
@@ -1541,6 +1523,10 @@ impl<'m> PutCore<'m> {
         self.copy.bytes_used()
     }
 
+    pub(super) fn take_clients(&mut self) -> ClientWrites {
+        std::mem::take(&mut self.clients)
+    }
+
     /// Starts a turn with the write-command, command-byte and copy-byte budgets of [`PutConfig`]. Setting `short` disables lending for the next turn only.
     pub(super) fn begin_turn(&mut self) {
         self.turn_number += 1;
@@ -1558,7 +1544,7 @@ impl<'m> PutCore<'m> {
     }
 
     pub(super) fn rest_pair<P: Platform, D: Disk>(&self, volume: &mut Volume<'_, '_, P, D>) {
-        let over = (self.pair_peer).is_some_and(|peer| self.below_share(peer) == 0);
+        let over = (self.pair_peer).is_some_and(|peer| self.below_share(peer, volume) == 0);
         volume.rest_places(!self.lending && over);
     }
 
@@ -1657,6 +1643,7 @@ impl<'m> PutCore<'m> {
                     &mut self.ranked_waiting,
                     &mut self.ranked_stalled,
                     &mut self.ranked_journal,
+                    &mut self.ranked_ended,
                 ] {
                     if ranks[old / 64] & (1 << (old % 64)) != 0 {
                         ranks[old / 64] &= !(1 << (old % 64));
@@ -1674,6 +1661,15 @@ impl<'m> PutCore<'m> {
         self.ranked[rank] = NONE;
         self.ranked_live[rank / 64] &= !(1 << (rank % 64));
         self.ranked_waiting[rank / 64] &= !(1 << (rank % 64));
+        self.ranked_ended[rank / 64] &= !(1 << (rank % 64));
+    }
+
+    fn note_ended(&mut self, slot: u16) {
+        if let Some(&rank) = self.rank.get(usize::from(slot))
+            && rank != NONE
+        {
+            self.ranked_ended[rank as usize / 64] |= 1 << (rank % 64);
+        }
     }
 
     fn waiting(&self, slot: u16) -> bool {
@@ -1715,10 +1711,14 @@ impl<'m> PutCore<'m> {
     fn wake<P: Platform, D: Disk>(&mut self, volume: &mut Volume<'_, '_, P, D>) {
         let slots = self.rank.len();
         let over = volume.take_ended(|tag| {
+            self.note_ended(tag);
             if usize::from(tag) < slots && (self.is_parked(tag) || self.is_stalled(tag)) {
                 self.wait(tag);
             }
         });
+        if over {
+            self.ranked_ended.copy_from_slice(&self.ranked_live);
+        }
         if self.parked_count == 0 && self.stalled == 0 {
             return;
         }
@@ -1827,14 +1827,10 @@ impl<'m> PutCore<'m> {
     }
 
     #[inline(never)]
-    fn serve_stalled<C, P: Platform, D: Disk>(
-        &mut self,
-        requests: &mut Requests<C, Put<'_, '_, P>>,
-        volume: &Volume<'_, '_, P, D>,
-    ) {
+    fn serve_stalled<P: Platform, D: Disk>(&mut self, volume: &Volume<'_, '_, P, D>) {
         for peer in 0..self.stalled_of.len() as u16 {
             if self.stalled_of[usize::from(peer)] != 0 {
-                self.wait_for(requests, volume, PeerId(peer), Wait::Command);
+                self.wait_for(volume, PeerId(peer), Wait::Command);
             }
         }
     }
@@ -1939,7 +1935,6 @@ impl<'m> PutCore<'m> {
         }
     }
 
-    /// Returns an error unless every occupied slot holds a PUT, every PUT that counts a write command in flight has its lane marked in `holding`, and every marked lane's holder names a live PUT of that peer on that lane. The peer observation reads only marked lanes, so an unmarked PUT that counts a command would keep a count above what it holds, and a mark left on a released lane would observe whatever PUT took its table slot.
     #[cfg(test)]
     pub(super) fn check_holding<C, P: Platform>(
         &self,
@@ -1963,31 +1958,12 @@ impl<'m> PutCore<'m> {
                 ));
             }
             granting += u32::from(put.grants);
-            let marked = self.holding[usize::from(put.lane) / 64] & (1 << (put.lane % 64)) != 0;
-            if put.commands > 0 && !marked {
-                return Err(format!(
-                    "slot {slot} counts {} commands on unmarked lane {}",
-                    put.commands, put.lane
-                ));
-            }
         }
         if granting != self.granting {
             return Err(format!(
                 "{granting} PUTs hold a grant, counted {}",
                 self.granting
             ));
-        }
-        let mut from = 0;
-        while let Some(lane) = next_set(&self.holding, from) {
-            from = lane + 1;
-            let (peer, slot) = self.holders[lane as usize];
-            if !put_in(u32::from(slot))
-                .is_some_and(|put| put.peer == peer && u32::from(put.lane) == lane)
-            {
-                return Err(format!(
-                    "marked lane {lane} names slot {slot}, which holds no PUT of its peer on the lane"
-                ));
-            }
         }
         Ok(())
     }
@@ -2167,6 +2143,7 @@ impl<'m> PutCore<'m> {
                     requests, volume, permits, open, coverage, session, header, now_us,
                 ) {
                     Ok(table) => {
+                        volume.tag_client(table.slot(), session.peer.0);
                         self.report.begun += 1;
                         self.report.live_peak = self.report.live_peak.max(self.live);
                         if let Some(put) = requests.put_mut(table) {
@@ -2362,7 +2339,6 @@ impl<'m> PutCore<'m> {
         };
         let table = vacancy.bind(|| Request::Put(put()));
         self.free.pop();
-        self.holders[usize::from(lane)] = (session.peer, table.slot());
         self.flip(table.slot());
         self.rank_admission(table.slot());
         self.deadlines.push(table.slot(), deadline_us);
@@ -2510,7 +2486,7 @@ impl<'m> PutCore<'m> {
                     answer_us: now_us.saturating_add(hold_us),
                 },
             };
-            self.ahead_floor_us = self.ahead_floor_us.min(until_us);
+            self.ahead_deadlines.set(table.slot(), until_us);
         } else {
             put.ahead = Ahead::Unasked;
         }
@@ -2897,24 +2873,20 @@ impl<'m> PutCore<'m> {
             return;
         };
         let peer = put.peer;
-        let (put, commands) = match self.commands_counted(peer, volume) {
-            Some(commands) => (put, commands),
-            None => {
-                let commands = self.commands_observed(requests, volume, peer);
-                let Some(put) = requests.put_mut(table) else {
-                    return;
-                };
-                (put, commands)
-            }
-        };
+        let commands = self.commands(peer, volume);
         if commands == 0 {
-            self.wait_for(requests, volume, peer, Wait::Command);
+            self.wait_for(volume, peer, Wait::Command);
             if volume.write_room() == 0 {
                 self.stall(table.slot(), peer);
             }
             return;
         }
-        match self.receive(put, volume, commands, Piece::Copied(&[], None)) {
+        match self.receive(
+            put,
+            volume,
+            (table.slot(), commands),
+            Piece::Copied(&[], None),
+        ) {
             Ok((_, wait)) => {
                 if let Some(Stage::Filling(filling @ Filling::Priming, fill)) = &mut put.stage {
                     let total = put.fingerprint.manifest().total();
@@ -2946,7 +2918,7 @@ impl<'m> PutCore<'m> {
                             put.ahead = Ahead::Due;
                             if now_us < answer_us {
                                 put.ahead = Ahead::Held { answer_us };
-                                self.ahead_floor_us = self.ahead_floor_us.min(answer_us);
+                                self.ahead_deadlines.set(table.slot(), answer_us);
                             }
                             if put.held > 0 {
                                 self.ahead_ready.push(Place {
@@ -2974,7 +2946,7 @@ impl<'m> PutCore<'m> {
                 }
                 if let Some(wait) = wait {
                     let peer = put.peer;
-                    self.wait_for(requests, volume, peer, wait);
+                    self.wait_for(volume, peer, wait);
                 }
             }
             Err(
@@ -2984,7 +2956,7 @@ impl<'m> PutCore<'m> {
                 | ReceiveError::Owed),
             ) => {
                 let peer = put.peer;
-                self.receive_wait(requests, volume, peer, refusal);
+                self.receive_wait(volume, peer, refusal);
             }
             Err(error) => {
                 let status = self.receive_status(error);
@@ -3607,7 +3579,6 @@ impl<'m> PutCore<'m> {
         let (peer, slot, lane) = (put.peer, RequestId::from_wire(put.request).slot(), put.lane);
         let class = put.class;
         let lent = if put.lends() { put.count() as usize } else { 0 };
-        self.commands[usize::from(peer.0)] -= put.commands;
         if requests.release(table, peer, slot) {
             let (kept, past) = self.lanes[usize::from(lane)].kept.split_at_mut(lent);
             kept.iter_mut().for_each(|packet| *packet = None);
@@ -3618,12 +3589,12 @@ impl<'m> PutCore<'m> {
                 self.classed[class as usize] -= 1;
                 self.peer_classed[usize::from(peer.0)][class as usize] -= 1;
             }
-            self.holding[usize::from(lane) / 64] &= !(1 << (lane % 64));
             self.free.push(lane);
             self.flip(table.slot());
             self.settle(table.slot());
             self.release_rank(table.slot());
             self.deadlines.remove(table.slot());
+            self.ahead_deadlines.remove(table.slot());
             self.live -= 1;
             self.peers[usize::from(peer.0)] -= 1;
             self.released = true;
@@ -3636,9 +3607,17 @@ impl<'m> PutCore<'m> {
         serve: &mut ServeCore,
         now_us: u64,
     ) {
-        if now_us >= self.ahead_floor_us {
-            self.ahead_due(requests, now_us);
+        while let Some(slot) = self.ahead_deadlines.pop_due(now_us) {
+            self.ahead_due(requests, slot, now_us);
         }
+        #[cfg(test)]
+        assert_eq!(
+            (
+                self.overdue_ahead(requests, now_us),
+                self.ahead_deadlines.len as u32 <= self.live
+            ),
+            (None, true)
+        );
         while let Some(slot) = self.deadlines.pop_due(now_us) {
             let Some((table, put)) = requests.live_put(u32::from(slot)) else {
                 continue;
@@ -3682,39 +3661,51 @@ impl<'m> PutCore<'m> {
         put.held = 0;
     }
 
+    #[cfg(test)]
+    fn overdue_ahead<C, P: Platform>(
+        &self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        now_us: u64,
+    ) -> Option<u32> {
+        let mut from = 0;
+        while let Some(slot) = next_set(&self.occupied, from) {
+            from = slot + 1;
+            let ahead = requests.live_put(slot).map(|(_, put)| put.ahead);
+            if let Some(Ahead::Open { until_us: at, .. } | Ahead::Held { answer_us: at }) = ahead
+                && at <= now_us
+            {
+                return Some(slot);
+            }
+        }
+        None
+    }
+
     fn ahead_due<C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
+        slot: u16,
         now_us: u64,
     ) {
-        let (mut from, mut floor) = (0, u64::MAX);
-        while let Some(slot) = next_set(&self.occupied, from) {
-            from = slot + 1;
-            let Some((_, put)) = requests.live_put(slot) else {
-                continue;
-            };
-            let (Ahead::Open {
-                until_us: bound_us, ..
-            }
-            | Ahead::Held {
-                answer_us: bound_us,
-            }) = put.ahead
-            else {
-                continue;
-            };
-            if now_us < bound_us {
-                floor = floor.min(bound_us);
-                continue;
-            }
-            if put.ahead.taken() {
-                put.ahead = Ahead::Due;
-                self.owe_ack(slot as u16);
-                continue;
-            }
-            self.report.ahead_returned += u64::from(put.held);
-            Self::shut(put, &mut self.lanes[usize::from(put.lane)]);
+        let Some((_, put)) = requests.live_put(u32::from(slot)) else {
+            return;
+        };
+        let (Ahead::Open {
+            until_us: bound_us, ..
         }
-        self.ahead_floor_us = floor;
+        | Ahead::Held {
+            answer_us: bound_us,
+        }) = put.ahead
+        else {
+            return;
+        };
+        debug_assert!(bound_us <= now_us, "an entry stands at its upload's bound");
+        if put.ahead.taken() {
+            put.ahead = Ahead::Due;
+            self.owe_ack(slot);
+            return;
+        }
+        self.report.ahead_returned += u64::from(put.held);
+        Self::shut(put, &mut self.lanes[usize::from(put.lane)]);
     }
 
     #[inline]
@@ -3752,7 +3743,7 @@ impl<'m> PutCore<'m> {
             self.progress_pending(requests, serve, volume, receive, coverage, (now_us, woken));
         }
         if self.stalled != 0 {
-            self.serve_stalled(requests, volume);
+            self.serve_stalled(volume);
         }
     }
 
@@ -4104,10 +4095,7 @@ impl<'m> PutCore<'m> {
         let Some(Stage::Filling(_, fill) | Stage::Draining(fill, _)) = &put.stage else {
             return;
         };
-        let now = fill.outstanding_commands(volume);
-        let peer = &mut self.commands[usize::from(put.peer.0)];
-        *peer = *peer - put.commands + now;
-        put.commands = now;
+        put.commands = fill.outstanding_commands(volume);
     }
 
     /// Write commands a PUT of `peer` may submit now: the commands the volume admits, within the turn's budget and, in a turn that lends nothing, within what remains of the peer's share.
@@ -4116,77 +4104,9 @@ impl<'m> PutCore<'m> {
         let within = if self.lending {
             free
         } else {
-            free.min(self.below_share(peer))
+            free.min(self.below_share(peer, volume))
         };
         within.min(self.turn.operations_remaining() as u64) as usize
-    }
-
-    /// Write commands a PUT of `peer` may submit now, as [`commands`](Self::commands) counts them, or `None` in a turn that lends nothing when the volume admits a command and the turn's budget pays one but the peer's count shows its share spent. The count is the sum of the peer's uploads' counts as last observed, and the progress pass observes one upload at a time in rank order, so an upload whose command ended may not be observed yet in this turn: the caller then asks [`commands_observed`](Self::commands_observed), which makes the peer's count what it holds before the share caps the take.
-    #[inline]
-    fn commands_counted<P: Platform, D: Disk>(
-        &self,
-        peer: PeerId,
-        volume: &Volume<'_, '_, P, D>,
-    ) -> Option<usize> {
-        let open = self
-            .free_commands(volume)
-            .min(self.turn.operations_remaining() as u64);
-        if self.lending {
-            return Some(open as usize);
-        }
-        let within = open.min(self.below_share(peer));
-        (within > 0 || open == 0).then_some(within as usize)
-    }
-
-    /// [`commands`](Self::commands) for `peer` once [`observe_peer`](Self::observe_peer) made the peer's count what it holds.
-    #[inline(never)]
-    fn commands_observed<C, P: Platform, D: Disk>(
-        &mut self,
-        requests: &mut Requests<C, Put<'_, '_, P>>,
-        volume: &Volume<'_, '_, P, D>,
-        peer: PeerId,
-    ) -> usize {
-        self.observe_peer(requests, volume, peer);
-        self.commands(peer, volume)
-    }
-
-    /// Makes `peer`'s count what the peer holds. The volume's count of ended write commands tells whether any upload's count can have fallen since the peer's uploads were last observed together: while it stands the count is already exact, and the call reads that word and the peer's entry.
-    #[inline]
-    fn observe_peer<C, P: Platform, D: Disk>(
-        &mut self,
-        requests: &mut Requests<C, Put<'_, '_, P>>,
-        volume: &Volume<'_, '_, P, D>,
-        peer: PeerId,
-    ) {
-        let ended = volume.write_ends();
-        if self.observed[usize::from(peer.0)] != ended {
-            self.observe_marked(requests, volume, peer, ended);
-        }
-    }
-
-    /// Observes each upload of `peer` marked in `holding`, clears the mark of each that counts no command, and records `ended`, the volume's count of ended write commands, as the peer's observation mark.
-    #[inline(never)]
-    fn observe_marked<C, P: Platform, D: Disk>(
-        &mut self,
-        requests: &mut Requests<C, Put<'_, '_, P>>,
-        volume: &Volume<'_, '_, P, D>,
-        peer: PeerId,
-        ended: u64,
-    ) {
-        let mut from = 0;
-        while let Some(lane) = next_set(&self.holding, from) {
-            from = lane + 1;
-            let (holder, slot) = self.holders[lane as usize];
-            if holder == peer
-                && let Some((_, put)) = requests.live_put(u32::from(slot))
-            {
-                self.observe(put, volume);
-                if put.commands == 0 {
-                    self.holding[lane as usize / 64] &= !(1 << (lane % 64));
-                }
-            }
-        }
-        self.observed[usize::from(peer.0)] = ended;
     }
 
     /// [`Volume::write_room`] counts additional writes across all PUTs before the turn budget and peer share apply. The WRITE-ROOM limit includes the write share and unclaimed metadata slots for every kind. For `ebs` (`ReadShare::Lent`), the limit also includes lent read slots; `nvme` and `hdd` keep their read slots (`ReadShare::Kept`). `write_room` returns zero when `write_held` reaches or exceeds the limit. The device can refuse a submission even when room remains. The count stays within [`Volume::turn_write_room`], so the fills of a turn whose flushes submit runs opened before it take what its allowance has left.
@@ -4195,9 +4115,13 @@ impl<'m> PutCore<'m> {
     }
 
     /// Commands `peer` may still take within its share.
-    fn below_share(&self, peer: PeerId) -> u64 {
+    fn below_share<P: Platform, D: Disk>(
+        &self,
+        peer: PeerId,
+        volume: &Volume<'_, '_, P, D>,
+    ) -> u64 {
         self.peer_share()
-            .saturating_sub(u64::from(self.commands[usize::from(peer.0)]))
+            .saturating_sub(u64::from(volume.writes_of(peer.0)))
     }
 
     /// Each peer's share of the write cap: the cap divided by the peer count, rounded down.
@@ -4206,26 +4130,19 @@ impl<'m> PutCore<'m> {
     }
 
     /// Notes a PUT of `peer` that has a write to submit, or an object to prime, and finds no command it may take: the volume admits none, the turn's budget is spent, or the turn lends nothing and the peer holds its share. A peer below its share makes the next turn lend nothing. The note stands for the rest of the turn, whatever the PUT does after it, because [`begin_turn`](Self::begin_turn) alone clears it: a submit the same turn accepts on a retry, or a PUT the same turn ends, leaves the next turn lending nothing.
-    ///
-    /// The peer's count is the sum of its uploads' counts as last observed. When it shows the peer at its share, an upload whose command ended may not be observed yet in this turn, so [`observe_peer`](Self::observe_peer) makes the count what the peer holds before the share is judged.
-    fn wait_for<C, P: Platform, D: Disk>(
+    fn wait_for<P: Platform, D: Disk>(
         &mut self,
-        requests: &mut Requests<C, Put<'_, '_, P>>,
         volume: &Volume<'_, '_, P, D>,
         peer: PeerId,
         wait: Wait,
     ) {
-        if self.below_share(peer) == 0 {
-            self.observe_peer(requests, volume, peer);
-        }
-        let below = self.below_share(peer) > 0;
+        let below = self.below_share(peer, volume) > 0;
         self.short |= below;
         self.awaits_command |= below && wait == Wait::Command;
     }
 
-    fn receive_wait<C, P: Platform, D: Disk>(
+    fn receive_wait<P: Platform, D: Disk>(
         &mut self,
-        requests: &mut Requests<C, Put<'_, '_, P>>,
         volume: &Volume<'_, '_, P, D>,
         peer: PeerId,
         refusal: ReceiveError,
@@ -4235,7 +4152,7 @@ impl<'m> PutCore<'m> {
             ReceiveError::PoolExhausted => Wait::Buffer,
             _ => Wait::Command,
         };
-        self.wait_for(requests, volume, peer, wait);
+        self.wait_for(volume, peer, wait);
     }
 
     fn funded<T>(&mut self, commands: usize, run: impl FnOnce(&mut WorkBudget) -> T) -> T {
@@ -4261,7 +4178,7 @@ impl<'m> PutCore<'m> {
         &mut self,
         put: &mut Put<'s, 'a, P>,
         volume: &mut Volume<'s, 'a, P, D>,
-        commands: usize,
+        (slot, commands): (u16, usize),
         piece: Piece<'_, 'm, 'a>,
     ) -> Result<(usize, Option<Wait>), ReceiveError> {
         let lent = Lent(&mut put.stage);
@@ -4327,8 +4244,10 @@ impl<'m> PutCore<'m> {
                 ));
         std::mem::forget(lent);
         self.observe(put, volume);
-        if put.commands != 0 {
-            self.holding[usize::from(put.lane) / 64] |= 1 << (put.lane % 64);
+        if put.commands != 0
+            && let Some(Stage::Filling(_, fill)) = &put.stage
+        {
+            fill.tag_writes(volume, u32::from(slot));
         }
         let wait = if refused {
             Some(Wait::Command)
@@ -4369,16 +4288,7 @@ impl<'m> PutCore<'m> {
                 break;
             }
             let peer = put.peer;
-            let (put, commands) = match self.commands_counted(peer, volume) {
-                Some(commands) => (put, commands),
-                None => {
-                    let commands = self.commands_observed(requests, volume, peer);
-                    let Some(put) = requests.put_mut(table) else {
-                        return;
-                    };
-                    (put, commands)
-                }
-            };
+            let commands = self.commands(peer, volume);
             let Some(Stage::Filling(Filling::Ready, fill)) = &put.stage else {
                 return;
             };
@@ -4398,7 +4308,7 @@ impl<'m> PutCore<'m> {
                     || put.staged
                     || (put.consumed == put.count() && (!moved || fill.holds_staged(volume)))
                 {
-                    let takes = self.lending || self.below_share(put.peer) > 0;
+                    let takes = self.lending || self.below_share(put.peer, volume) > 0;
                     if takes && put.consumed + put.held == put.count() {
                         fill.hold_places(volume);
                         if fill.holds_places(volume) {
@@ -4406,7 +4316,7 @@ impl<'m> PutCore<'m> {
                         }
                     }
                     let peer = put.peer;
-                    self.wait_for(requests, volume, peer, Wait::Command);
+                    self.wait_for(volume, peer, Wait::Command);
                     if volume.write_room() == 0 {
                         self.stall(table.slot(), peer);
                         if let Some(put) = requests.put_mut(table)
@@ -4438,7 +4348,7 @@ impl<'m> PutCore<'m> {
                         left: end - index,
                     };
                     let offer = Piece::Offered(pieces, &mut taken);
-                    self.receive(put, volume, commands, offer)
+                    self.receive(put, volume, (table.slot(), commands), offer)
                 };
                 let held = &mut self.lanes[lane];
                 for fragment in index..index + taken as u32 {
@@ -4455,7 +4365,7 @@ impl<'m> PutCore<'m> {
                     Ok((_, wait)) => {
                         if let Some(wait) = wait {
                             let peer = put.peer;
-                            self.wait_for(requests, volume, peer, wait);
+                            self.wait_for(volume, peer, wait);
                         }
                         continue;
                     }
@@ -4465,7 +4375,7 @@ impl<'m> PutCore<'m> {
                         | ReceiveError::TableFull),
                     ) => {
                         let peer = put.peer;
-                        self.receive_wait(requests, volume, peer, refusal);
+                        self.receive_wait(volume, peer, refusal);
                         break;
                     }
                     Err(ReceiveError::Owed) => break,
@@ -4483,11 +4393,16 @@ impl<'m> PutCore<'m> {
             let Some(mut held) = held else {
                 // A segment a refused submit left staged is retried before the next fragment arrives, so the PUT does not wait on its client for a write it holds.
                 if (put.staged || put.consumed == put.count()) && fill.holds_staged(volume) {
-                    match self.receive(put, volume, commands, Piece::Copied(&[], None)) {
+                    match self.receive(
+                        put,
+                        volume,
+                        (table.slot(), commands),
+                        Piece::Copied(&[], None),
+                    ) {
                         Ok((_, wait)) => {
                             if let Some(wait) = wait {
                                 let peer = put.peer;
-                                self.wait_for(requests, volume, peer, wait);
+                                self.wait_for(volume, peer, wait);
                             }
                         }
                         Err(
@@ -4496,7 +4411,7 @@ impl<'m> PutCore<'m> {
                             | ReceiveError::TableFull),
                         ) => {
                             let peer = put.peer;
-                            self.receive_wait(requests, volume, peer, refusal);
+                            self.receive_wait(volume, peer, refusal);
                         }
                         Err(ReceiveError::Owed) => {}
                         Err(error) => {
@@ -4526,7 +4441,12 @@ impl<'m> PutCore<'m> {
                 // SAFETY: The `held.bytes()` borrow used by `raw_body_crc` ends before `hold_edged`.
                 let piece = unsafe { receive.hold_edged(&mut held, body_at..body_at + len, front) };
                 let piece = piece.expect("a packet the lane holds takes a reference");
-                self.receive(put, volume, commands, Piece::Lent(piece, checksum))
+                self.receive(
+                    put,
+                    volume,
+                    (table.slot(), commands),
+                    Piece::Lent(piece, checksum),
+                )
             } else {
                 let rest = &held.bytes()[body_at + put.offset as usize..][..room];
                 let part = Part {
@@ -4534,7 +4454,12 @@ impl<'m> PutCore<'m> {
                     taken: put.offset as usize,
                     behind: charged - room,
                 };
-                self.receive(put, volume, commands, Piece::Copied(rest, Some(part)))
+                self.receive(
+                    put,
+                    volume,
+                    (table.slot(), commands),
+                    Piece::Copied(rest, Some(part)),
+                )
             };
             match result {
                 Ok((taken, wait)) if put.offset as usize + taken == len => {
@@ -4556,7 +4481,7 @@ impl<'m> PutCore<'m> {
                     }
                     if let Some(wait) = wait {
                         let peer = put.peer;
-                        self.wait_for(requests, volume, peer, wait);
+                        self.wait_for(volume, peer, wait);
                     }
                 }
                 Ok((taken, wait)) => {
@@ -4566,7 +4491,7 @@ impl<'m> PutCore<'m> {
                     self.lanes[lane].ring[at] = Some(held);
                     if let Some(wait) = wait {
                         let peer = put.peer;
-                        self.wait_for(requests, volume, peer, wait);
+                        self.wait_for(volume, peer, wait);
                     }
                     break;
                 }
@@ -4576,7 +4501,7 @@ impl<'m> PutCore<'m> {
                     | ReceiveError::TableFull),
                 ) => {
                     let peer = put.peer;
-                    self.receive_wait(requests, volume, peer, refusal);
+                    self.receive_wait(volume, peer, refusal);
                     self.lanes[lane].ring[at] = Some(held);
                     break;
                 }
@@ -4695,7 +4620,10 @@ impl<'m> PutCore<'m> {
             return self.refute(requests, serve, table, now_us);
         }
         if put.counted != before && put.counted == put.consumed {
-            self.counted_whole |= put.counted == put.count();
+            if put.counted == put.count() {
+                self.counted_whole = true;
+                self.note_ended(table.slot());
+            }
             self.offer(requests, serve, volume, receive, table, now_us);
         }
     }
@@ -4762,10 +4690,16 @@ impl<'m> PutCore<'m> {
         volume: &Volume<'s, 'a, P, D>,
         mut from: u32,
     ) -> Option<(u32, RequestId)> {
+        #[cfg(test)]
+        let first = from;
         let held = (self.next_rank as usize).div_ceil(u64::BITS as usize);
-        while let Some(rank) = next_set(&self.ranked_waiting[..held], from) {
+        while let Some(rank) = next_set(&self.ranked_ended[..held], from) {
             from = rank + 1;
+            self.ranked_ended[rank as usize / 64] &= !(1 << (rank % 64));
             let slot = self.ranked[rank as usize];
+            if !self.waiting(slot as u16) {
+                continue;
+            }
             let Some((table, put)) = requests.live_put(slot) else {
                 continue;
             };
@@ -4776,7 +4710,28 @@ impl<'m> PutCore<'m> {
                 FILL_READS.with(|total| total.set(total.get() + 1));
             }
             if ended(put, volume) {
+                #[cfg(test)]
+                assert_eq!(self.walk_ended(requests, volume, first), Some(rank));
                 return Some((rank, table));
+            }
+        }
+        #[cfg(test)]
+        assert_eq!(self.walk_ended(requests, volume, first), None);
+        None
+    }
+
+    #[cfg(test)]
+    fn walk_ended<'s, 'a, C, P: Platform, D: Disk>(
+        &self,
+        requests: &mut Requests<C, Put<'s, 'a, P>>,
+        volume: &Volume<'s, 'a, P, D>,
+        mut from: u32,
+    ) -> Option<u32> {
+        while let Some(rank) = next_set(&self.ranked_waiting, from) {
+            from = rank + 1;
+            let put = requests.live_put(self.ranked[rank as usize]);
+            if put.is_some_and(|(_, put)| ended(put, volume)) {
+                return Some(rank);
             }
         }
         None
@@ -5156,6 +5111,11 @@ impl Deadlines {
         self.heap[at] = (deadline_us, slot);
         self.at[usize::from(slot)] = at as u16;
         self.up(at);
+    }
+
+    pub(super) fn set(&mut self, slot: u16, deadline_us: u64) {
+        self.remove(slot);
+        self.push(slot, deadline_us);
     }
 
     pub(super) fn lower(&mut self, slot: u16, deadline_us: u64) {
