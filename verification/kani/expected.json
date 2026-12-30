@@ -155,7 +155,7 @@
     "windows": {"check": "windows_is_the_ceiling_quotient", "module": "storage::record::layout::verification", "covers": 5, "bands": [[1, 2], [2, 4]], "gaps": [[4, 1048576]], "closed_by": ["arithmetic::reciprocal", "arithmetic::windows"], "trusts": ["ValidRecordConfig reciprocal plumbing", "ValidRecordConfig::windows"]},
     "local_layout": {"check": "local_layout_is_the_division_layout", "module": "storage::record::layout::verification", "covers": 5, "bands": [[1, 2], [2, 4], [4, 8], [8, 16], [16, 32]], "gaps": [[32, 1048576]], "closed_by": ["arithmetic::header_bytes", "arithmetic::local_count", "arithmetic::extent_counts", "kani:chunks_tile"], "trusts": ["RecordLayout plumbing", "RecordLayout::record_len", "ValidRecordConfig::local_layout"]}
   },
-  "limits": {"reciprocal": "the reciprocal span count for dividends of 2^24 bytes and up; geometry_tests checks Lemire's exactness bound for every span and its doc gives the algebra that extends it to every u64 dividend", "kept_receipts": "the client namespace over a kept receipt: its admission proof keeps none, so it reaches neither the ranking of free wire slots by receipt (Wires::waiting) nor the final ACKs an admission makes due (Wires::hasten), and it calls no Wires::succeed; client_namespace_tests checks the ranking and quint/window.qnt the order of one kept receipt's final ACK and the next request on its wire slot"},
+  "limits": {"reciprocal": "the reciprocal span count for dividends of 2^24 bytes and up; geometry_tests checks Lemire's exactness bound for every span and its doc gives the algebra that extends it to every u64 dividend", "kept_receipts": "the client namespace over a kept receipt: its admission proof keeps none, so it reaches neither the ranking of free wire slots by receipt (Wires::waiting), nor the final ACKs an admission makes due (Wires::hasten), nor the marks of a kept receipt's wait, which Wires::hold clears and Wires::release sets only on a wire slot whose final ACK time is set and Wires::unkeep clears with that time, and it calls no Wires::succeed; client_namespace_tests checks the ranking and quint/window.qnt the order of one kept receipt's final ACK and the next request on its wire slot"},
   "unreachable": {
     "failover::arbiter_kani::verification::a_nomination_names_its_observation_target_and_follows_every_decline": 3,
     "failover::flip_kani::verification::every_tenure_writer_keeps_the_tenure_and_names_a_standby_or_raises_g_and_e": 4,
@@ -199,7 +199,7 @@
     "native::hosted::boundary::verification::a_loan_s_token_names_its_loan_until_it_is_spent_and_nothing_after": 6,
     "native::hosted::boundary::verification::an_enumerator_word_numbers_one_member_or_nothing_and_zero_numbers_nothing": 1,
     "net::activation::verification::the_check_admits_exactly_the_total_and_names_the_short_category": 1,
-    "net::client_namespace_kani::verification::a_refusal_keeps_the_generation_and_the_census_and_exhaustion_refuses_first": 46,
+    "net::client_namespace_kani::verification::a_refusal_keeps_the_generation_and_the_census_and_exhaustion_refuses_first": 58,
     "net::driver::hub::verification::a_datagram_reaches_the_client_of_its_own_peer_alone_and_a_strangers_reaches_none": 7,
     "net::driver::hub::verification::a_planted_filing_by_arrival_order_hands_a_datagram_to_another_peers_client": 6,
     "net::driver::table_kani::verification::a_planted_take_behind_a_driven_request_s_retirement_reads_the_next_request_s_terminal": 15,
