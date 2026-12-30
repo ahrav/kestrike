@@ -66,6 +66,8 @@
 //!   Every later loader omits each entry whose stored pair is [`PortableExpiry::ABSENT`], whatever lifetime it
 //!   could assign: a checkpoint stays readable after a later fill reuses the units it names.
 //!   Incarnation 0 in a kept checkpoint entry indicates corrupt saved data.
+//!   A member of a shared tail page for which the load has no usable tail unit is omitted on none of that evidence; no
+//!   plan shares tail pages.
 //!   Every other admitted entry restores, or the attempt refuses before any table write:
 //!   a sequence entry, a record length or session the tenure does not admit, a malformed pair other than the absent
 //!   one, a pair the clock withholds, or an entry the slot decode or the suffix withheld, whatever its expiry or

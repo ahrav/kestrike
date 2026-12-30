@@ -5,7 +5,7 @@
   "acceptance_sha256": "b926d171393ea94416f1a2e86b1fcea449bf225db6b584d3b0d9be205bb44c15",
   "hardware_profiles_sha256": "a4daa81e0481a8e470d9210e9492669ee8905250ee9377bbb3079a448c8bec4d",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
-  "gamedays_sha256": "ffdf09904caae95bdb0d6a05077631cc21ee32bf2a1f6eb0a2a141eadf00960a",
+  "gamedays_sha256": "93aa9b97b5f4e048d521ce6cd5847c472df992f64aaf0bc73959cef036f0d6cf",
   "runbooks_sha256": "ade4711df86bed43bb7b39302d6d451ba5c5d19622e93f0544719371b9e9d08a",
   "alarms_sha256": null
  },
@@ -332,7 +332,7 @@
    }
   },
   "partition-loss": {
-   "meaning": "loss of a placement partition starts each lost shard's standby takeover as host loss does while the survivors' count of unvetoed suspected peers stays below the detector's self-suspicion threshold; at or above the threshold the survivors suspect themselves for as long as enough peers named in their last accepted sync still count as suspects on successful ticks and, after the count falls below the threshold, for the remainder of the dwell set by the last tick that met it, start no takeover, report a repair demand and a named blocker and retain every volume",
+   "meaning": "loss of a placement partition starts each lost shard's standby takeover as host loss does while the survivors' count of unvetoed suspected peers stays below the detector's self-suspicion threshold; at or above the threshold the survivors suspect themselves for as long as enough peers named in their last accepted sync still count as suspects on successful ticks and, after the count falls below the threshold, until the first successful tick at or after the deadline that the last tick that met it set, start no takeover from a nomination, though a named, enrolled standby can still take a shard over at the mark of a fence that has already ended its owner's attach, report a repair demand and a named blocker and retain every volume",
    "failure_class": "FC12",
    "requirement": null,
    "delegated": null,

@@ -1,5 +1,5 @@
 {
-  "id": "contract-change-the-coverage-record-names-the-committed-traces-with-no-count",
+  "id": "contract-change-coverage-write-covers-before-its-request-and-commits-each-merge-no-count",
   "kind": "contract-change",
   "changed": "The invariant of the record coverage-write-covers-before-its-request-and-commits-each-merge reads otherwise in one clause: \"and of quint/coverage.qnt the fifteen committed traces alone are replayed against Fencing and its page requests\" reads \"and of quint/coverage.qnt the committed traces alone are replayed against Fencing and its page requests\".",
   "property_action": {
