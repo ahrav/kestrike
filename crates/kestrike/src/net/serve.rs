@@ -2571,7 +2571,7 @@ impl ServeCore {
             }
             self.reply_cursor = if peer + 1 >= peers { 0 } else { peer + 1 };
             match self.stage_reply(peer, now_us) {
-                Step::Sent | Step::Passed => idle = 0,
+                Step::Sent | Step::Last | Step::Passed => idle = 0,
                 Step::Idle | Step::Paced => idle += 1,
                 Step::Throttled => {
                     // This visit staged nothing, so the next poll starts here.
@@ -2632,11 +2632,16 @@ impl ServeCore {
             while self.ahead.1 > 0 && self.staged.len() < budget {
                 let need = self.egress_need;
                 match self.stage_one(requests, slot, burst, now_us) {
-                    Step::Sent => {
+                    step @ (Step::Sent | Step::Last) => {
                         burst += 1;
                         self.ahead.1 -= 1;
                         if let Some(frame) = self.staged.last_mut() {
                             frame.ahead = true;
+                        }
+                        if matches!(step, Step::Last) {
+                            self.unmark(slot);
+                            passed = true;
+                            break;
                         }
                     }
                     Step::Idle | Step::Passed => {
@@ -2692,7 +2697,7 @@ impl ServeCore {
             let mut burst = resumed;
             while usize::from(burst) < DATA_BURST && self.staged.len() < budget {
                 match self.stage_one(requests, slot, burst, now_us) {
-                    Step::Sent => {
+                    step @ (Step::Sent | Step::Last) => {
                         burst += 1;
                         if long {
                             self.ahead.1 = SHORT_AHEAD;
@@ -2701,6 +2706,10 @@ impl ServeCore {
                                 self.visit_short(requests, now_us, budget);
                                 pass = self.staged.len() > before;
                             }
+                        }
+                        if matches!(step, Step::Last) {
+                            self.unmark(slot);
+                            break;
                         }
                     }
                     Step::Throttled => {
@@ -2963,6 +2972,7 @@ impl ServeCore {
             self.egress_need = bytes;
             return Step::Throttled;
         }
+        let last = matches!(next, Next::Data { index, hole: false, .. } if index + 1 == count);
         let (peer, epoch) = (serve.peer, serve.epoch);
         pacer.spend();
         *turn = 0;
@@ -3038,7 +3048,7 @@ impl ServeCore {
             burst,
             ahead: false,
         });
-        Step::Sent
+        if last { Step::Last } else { Step::Sent }
     }
 }
 
@@ -3517,6 +3527,8 @@ enum ReplyBound {
 
 enum Step {
     Sent,
+    /// The visit staged the request's final DATA fragment with `hole: false`, so the scheduler can unmark the slot.
+    Last,
     /// The slot holds no live request or its request has no frame to send, or the peer has no reply queued.
     Idle,
     /// The peer is out of pacing tokens.
