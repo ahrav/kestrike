@@ -466,6 +466,7 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
 /// stop answers each key that the first one answered, but for as many as were evicted.
 #[test]
 fn a_restart_on_a_full_volume_of_hdd_and_nvme_serves_what_the_owner_ahead_of_it_answered() {
+    let _memory = crate::host::plan::tests::holding_mib(330);
     const LAID: u64 = 1_100;
     const FILLS: u64 = 64;
     for kind in [DeviceKind::Hdd, DeviceKind::Nvme] {
@@ -716,6 +717,7 @@ fn a_named_processor_takes_the_turn_s_thread_and_leaves_its_permitted_set() {
 
 #[test]
 fn the_record_of_each_life_names_its_boot_its_build_its_commit_and_both_switches() {
+    let _memory = crate::host::plan::tests::holding_mib(790);
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let pairs = [
         ("OWNER", "product".to_owned()),

@@ -164,6 +164,7 @@ fn offers(line: &Value) -> u64 {
 #[test]
 fn a_run_in_fragments_evicts_in_its_phases_of_fills_refills_and_every_get_that_completes_reads_the_laid_bytes()
  {
+    let _memory = crate::host::plan::tests::holding_mib(350);
     let population = ruled(531, 8);
     let asked = Asked {
         population,
@@ -266,6 +267,7 @@ fn a_run_in_fragments_evicts_in_its_phases_of_fills_refills_and_every_get_that_c
 #[test]
 fn under_the_planned_turn_a_load_in_fragments_fills_a_full_volume_behind_evictions_and_checks_each_fragment_once()
  {
+    let _memory = crate::host::plan::tests::holding_mib(350);
     let turn = OwnerTurn {
         kind: crate::storage::AttachShape::UNMAPPED,
         small_puts: 0,
@@ -317,6 +319,7 @@ fn under_the_planned_turn_a_load_in_fragments_fills_a_full_volume_behind_evictio
 #[test]
 fn a_refused_fill_in_fragments_of_the_load_and_of_a_phase_of_fills_is_offered_again_and_counts_under_its_pressure()
  {
+    let _memory = crate::host::plan::tests::holding_mib(350);
     let caused = |line: &Value| -> Vec<(String, u64)> {
         let causes = line["refused"].as_object().unwrap().iter();
         causes
