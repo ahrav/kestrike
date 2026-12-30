@@ -298,11 +298,59 @@ const ATTEMPT_CASES: &[Further] = &[
         &["val handed = bytes.get(read.unit)"],
     ),
     (
+        "mutant-terminal-ends-the-first-member-alone",
+        "RunEndsWhole",
+        7,
+        &["def members(c: Command): Set[Command] = Set(c)"],
+    ),
+    (
+        "mutant-short-terminal-counts-the-members-ahead-of-the-cut",
+        "FailedRunFailsEveryMember",
+        6,
+        &[
+            "if (how != \"good\" and members(c).exists(o => o.id == f.id and members(c).forall(m => m.unit <= o.unit))) { ...f, failed: true } else f",
+        ],
+    ),
+    (
+        "mutant-publish-asks-the-other-member",
+        "PublishedBehindItsRun",
+        8,
+        &[
+            "filling, fill.sent == 2, commands.forall(c => c.id != second.id), not(right.contains(second.id)), not(fill.failed),",
+        ],
+    ),
+    (
         "early-return-serves-no-hit",
         "StaleAttemptServesNoHit",
         13,
         &["val counted = false", "val countedAtReturn = false"],
     ),
+    ("joined-safety", "joinedSafety", 15, &[]),
+    (
+        "joined-reach-neverBothMembersPublished",
+        "neverBothMembersPublished",
+        0,
+        &[],
+    ),
+    (
+        "joined-reach-neverEndedUnderItsRun",
+        "neverEndedUnderItsRun",
+        0,
+        &[],
+    ),
+    (
+        "joined-reach-neverEndedMemberBesideAnEntry",
+        "neverEndedMemberBesideAnEntry",
+        0,
+        &[],
+    ),
+    (
+        "joined-reach-neverFailedOverItsBytes",
+        "neverFailedOverItsBytes",
+        0,
+        &[],
+    ),
+    ("joined-reach-neverJoinedHit", "neverJoinedHit", 0, &[]),
 ];
 
 /// The handoff mutants that write the record out where an action keeps it. The last member of a row is the one
@@ -517,15 +565,20 @@ fn the_attempt_cases_check_their_own_model_over_the_first_module_under_each_case
             (true, _) => count - 1,
             (_, true) => 25,
             _ if name.starts_with("early-") => 12,
+            _ if name.starts_with("joined-") => 14,
             _ => 18,
         };
         let opening = format!(
-            "module suffixCase {{\n  import suffixAttempt(BOUND = {bound}).* from \"./attempt\"\n"
+            "module suffixCase {{\n  import attempt(BOUND = {bound}).* from \"./attempt\"\n"
         );
         assert!(frame.starts_with(&opening), "{name}: {frame}");
         assert_eq!(
             frame.contains("all { turn >= 11, step }"),
             name.starts_with("removed-")
+        );
+        assert_eq!(
+            frame.contains("  action joinedStep = any {"),
+            name.starts_with("joined-")
         );
         assert_eq!(frame.contains("  action recipe = any {"), f.trace.is_some());
         if name == "typecheck" {
@@ -1230,14 +1283,22 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
             );
         }
     }
-    let tables = [RUNS, HANDOFF_RUNS, RING_RUNS, COMMAND_RUNS, DRAIN_LOSS_RUNS];
-    assert_eq!(tables.map(<[_]>::len), [33, 7, 13, 1, 1]);
+    let tables = [
+        RUNS,
+        HANDOFF_RUNS,
+        RING_RUNS,
+        COMMAND_RUNS,
+        COMPLETED_RUNS,
+        DRAIN_LOSS_RUNS,
+    ];
+    assert_eq!(tables.map(<[_]>::len), [33, 7, 14, 2, 2, 1]);
     let runs = tables.into_iter().flatten();
     let twins = runs.clone().map(|row| row.0);
     let twins = twins.map(|run| format!("suffix-run-{run}-reached"));
     let mutants = MUTANTS.iter().map(|row| row.0);
     let mutants = mutants.chain(HANDOFF_MUTANTS.iter().map(|row| row.0));
     let mutants = mutants.chain(RING_MUTANTS.iter().map(|row| row.0));
+    let mutants = mutants.chain(COMPLETED_MUTANTS.iter().map(|row| row.0));
     let mutants = mutants.map(|name| format!("suffix-mutant-{name}"));
     let declared: Vec<_> = twins.chain(mutants).collect();
     for name in &declared {
