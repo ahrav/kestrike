@@ -401,7 +401,10 @@ impl std::fmt::Display for RefusedChange {
             Self::Refused(host, error) => {
                 let verified = matches!(
                     error,
-                    ReportError::Flag | ReportError::Field | ReportError::Duplicate
+                    ReportError::Flag
+                        | ReportError::Field
+                        | ReportError::SecondOwner(_)
+                        | ReportError::Duplicate
                 );
                 let host = host.get();
                 let key = match verified {

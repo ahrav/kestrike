@@ -1992,6 +1992,16 @@ fn counted<T: core::fmt::Debug>(table: &[T], counts: &[u32]) -> String {
     variant(&table[counts.iter().position(|&n| n == 1).unwrap()])
 }
 
+#[test]
+fn a_refused_second_owner_counts_as_a_refused_field() {
+    use crate::failover::report::SecondOwnerRefusal::{Entry, Index, Order, Ranges, Shard};
+    for refusal in [Entry, Order, Ranges, Index, Shard] {
+        let mut events = Events::default();
+        events.refused(ReportError::SecondOwner(refusal));
+        assert_eq!(counted(REFUSED, &events.refused), "Field", "{refusal:?}");
+    }
+}
+
 /// CLOSED-LABELS at the conversions: every variant of each step type counts once, under the label of its own name.
 /// Four results take another label and count under it: an admitted reservation as `Reserved`, a hold with a
 /// replacement as `Hold`, a hold at the last generation as `Exhausted` and a returned volume as `Created`. Each
