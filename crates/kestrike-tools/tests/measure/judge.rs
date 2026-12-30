@@ -3112,8 +3112,8 @@ fn replaced(scratch: &Bench, name: &str, planted: Option<&str>) -> (Output, Stri
         format!("DirectoryIdentity {{ dev: {dev}, ino: {ino} }}")
     });
     let refusal = format!(
-        "measure-judge: fio-run: {named:?} names another directory behind fio's exit: {} ahead of \
-         it, {} behind it\n",
+        "measure-judge: fio-run: {named:?} names another file behind fio's exit: {} ahead of it, \
+         {} behind it\n",
         identities[0], identities[1]
     );
     let device = scratch.file("a.img", b"");
