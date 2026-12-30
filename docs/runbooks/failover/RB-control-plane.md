@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 105 |
+| Revision | 106 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1627,9 +1627,11 @@
     with the line and the reply. `the watermark file has more than one hard link` and
     `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)`: the branch below for exit 4 with the same
     text applies. `entity not found`: the name `watermark` holds another file than the one the service wrote,
-    which is a replaced file. `invalid data`: the file `watermark` has another length than the service
-    gave it, so another writer cut it or lengthened it, and it can lack marks that the client raised: treat it as
-    a replaced file, whatever its link count reads. `No such file or directory (os error 2)`: the name `watermark` is gone, which is
+    which is a replaced file. An error that opens with `invalid data`, alone or with a colon and more words
+    behind it: the file `watermark` has another length than the service gave it, so another writer cut it or
+    lengthened it, and it can lack marks that the client raised. Treat it as a replaced file, whatever its link
+    count reads and though the three conditions of a start below hold. Where the mount read below prints a line,
+    the mount branch that it names applies instead. `No such file or directory (os error 2)`: the name `watermark` is gone, which is
     a lost file. Record the line whole with what each read printed. Another
     error, or no such line, as a build that prints none leaves it: the cause is not named, and the disk under
     `{state_dir}` is one cause among those above. The line names the first failed step of one write and rules
@@ -1641,9 +1643,11 @@
     with no start. No line: this does not show that no mount covered the entry, since `findmnt` reads the mount
     table of the shell that runs it, the unit has a mount namespace of its own (`ProtectSystem=strict` and
     `PrivateTmp=yes` in `kestrike-reconciler.service`), and a cover can be gone by the time an operator looks.
-    Read the watermark's link count, `sudo stat -c %h {state_dir}/watermark`. A count above 1: a raise
-    refused the file for a second name, the disk needs no repair, and the branch below for exit 4 with
-    `the watermark file has more than one hard link` applies. A count of 1 and no line
+    Read the watermark's link count, `sudo stat -c %h {state_dir}/watermark`. A count above 1, where the line's
+    error reads `the watermark file has more than one hard link` or where the run printed no line
+    `the watermark did not record: <error>`: an in-place raise refuses a file with a second name, and the branch
+    below for exit 4 with `the watermark file has more than one hard link` applies. Behind any other error the
+    count changes no act: what this branch says of that error holds. A count of 1 and no line
     `the watermark did not record: <error>`: read the unit's
     descriptor limit ahead of any repair of the disk, by the command above. The shipped unit sets no
     `LimitNOFILE=`, so the reply is the service manager's default or a site's own setting. A raise that replaces
@@ -1668,12 +1672,19 @@
   - 4 with `the watermark file has more than one hard link`: `{state_dir}/watermark` has a second name, as `ln`,
     `cp -l` or `rsync --link-dest` gives a file. The service writes the watermark in place, which would change the
     bytes under that name too, so it refuses the file
-    ([the reconciler guide](../../agents/reconciler.md#state-directory)). An exit 3 with `Log` whose file reads a
-    link count above 1 arrives here too, and its start keeps the `Log` branch's three conditions: the original table
+    ([the reconciler guide](../../agents/reconciler.md#state-directory)). An exit 3 with `Log` arrives here too
+    where its line reads `the watermark did not record: the watermark file has more than one hard link`, or where
+    the run printed no line `the watermark did not record: <error>` and the file reads a link count above 1. An
+    exit 3 whose line holds another error follows the directions in the `Log` branch. The start of an exit 3 that
+    arrives here keeps that branch's three conditions: the original table
     is unchanged, no restore, snapshot or rename touched the file since the service started, and
-    `{host_change_record}` shows, by that branch's reading, that no mount was made over the entry or taken off it since the service started. The refused file
-    decodes and holds every raise the service recorded, so it is the watermark to keep: restore nothing, run no
-    `init`, and leave the entry `{state_dir}/watermark` itself as it is. Read the count
+    `{host_change_record}` shows, by that branch's reading, that no mount was made over the entry or taken off it since the service started. A file
+    refused for its second name alone decodes and holds every raise the service recorded, so it is the watermark to
+    keep: restore nothing, run no `init`, and leave the entry `{state_dir}/watermark` itself as it is. Behind an
+    exit 3 the file can have another length than the service gave it as well, which the line does not show, since a
+    raise looks at the names ahead of the length. If the length still differs at count 1, the next start exits 4.
+    Follow the no-repair branch below for the line naming `watermark`: `does not decode as a watermark`, or
+    `is longer than a watermark file can be, or its read ended short of its length`. Read the count
     (`sudo stat -c %h {state_dir}/watermark`) and the file's mount point
     (`findmnt -n -o TARGET -T {state_dir}`),
     and list the file's names: `sudo find <mount point> -xdev -samefile {state_dir}/watermark`. For each listed
@@ -1876,12 +1887,13 @@
     second reading that shows another entry has no repair: keep the unit stopped and escalate to
     `{escalation_owner}` and `{escalation_security}`. Where one of the first two conditions on the watermark
     is not shown, keep the unit stopped and follow step W1 as below; where the third stays open, keep the unit
-    stopped and escalate as the `Log` branch does. A line that names the
-    file `watermark` (`is no regular file`,
+    stopped and escalate as the `Log` branch does. These watermark lines have no repair in this step, since the
+    file is not the one the service last wrote, or something changed it: a line that names the file `watermark`
+    with `is no regular file`,
     `is longer than a watermark file can be, or its read ended short of its length` or
-    `does not decode as a watermark`), or that reads
-    `the watermark file is not a regular file of this user with mode 0600`, has no repair in this step: the file is not the one the service last
-    wrote, or something changed it. The directory ran before
+    `does not decode as a watermark`; the line
+    `the watermark file is not a regular file of this user with mode 0600`; and a line whose cause, behind the path
+    of the state directory, opens with `invalid data`, alone or with a colon and more words behind it. The directory ran before
     and holds no `watermark`, or the repair would put another `watermark` file in place: keep the unit stopped and
     follow [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file). Restoring a `watermark`
     file is that step's act, with its two approvals, and no part of this step. Never run `init` over a directory
