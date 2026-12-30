@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::super::cell::channel::{Call, Remote, Replied, Reply};
 use super::super::cell::measure::{Stopped, clock_us};
-use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, content, key_bytes};
+use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, Verified, content, key_bytes};
 use super::super::cell::owner::{Opened, Shape};
 use super::super::cell::pattern::{Fate, Pattern as Acts};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
@@ -2994,4 +2994,73 @@ fn a_latched_record_s_cause_is_told_once_on_the_owner_s_error_stream() {
             assert_eq!(told.matches(cause).count(), 1, "{told}");
         },
     );
+}
+
+#[test]
+fn a_read_refused_at_its_integrity_check_takes_the_judged_error_form_behind_late_and_nowhere_else()
+{
+    let ended = |fetched: Fetched, late: bool| {
+        let (outcome, verified) = ops::ended((fetched, late), (true, false), vec![7]);
+        (
+            outcome,
+            verified.map(|verified| (verified.version, verified.bytes)),
+        )
+    };
+    let refused = [
+        Fetched::Failed(Status::IntegrityError),
+        Fetched::Incomplete(Status::IntegrityError),
+    ];
+    for fetched in refused {
+        assert!(ops::refuted(fetched));
+        assert_eq!(
+            ended(fetched, true),
+            (Outcome::Error, Some((0, vec![]))),
+            "behind late the refused read is an error with an empty verified body: {fetched:?}"
+        );
+        assert_eq!(
+            ended(fetched, false),
+            (Outcome::Error, None),
+            "behind every other start it is the bare error: {fetched:?}"
+        );
+    }
+    // Every other end reads behind late as it does behind any other start: a timeout, a cancelled, short or
+    // failed device read and a refusal under pressure stay bare errors, a miss a miss and a hit a hit.
+    let others = [
+        Fetched::Failed(Status::TimedOut),
+        Fetched::Incomplete(Status::TimedOut),
+        Fetched::Failed(Status::Cancelled),
+        Fetched::Failed(Status::DeviceError),
+        Fetched::Incomplete(Status::Short),
+        Fetched::Failed(Status::OwnerUnavailable),
+        Fetched::Pressure(Status::ReadOpsPressure),
+    ];
+    for fetched in others {
+        assert!(!ops::refuted(fetched));
+        for late in [true, false] {
+            assert_eq!(ended(fetched, late), (Outcome::Error, None), "{fetched:?}");
+        }
+    }
+    for late in [true, false] {
+        assert_eq!(ended(Fetched::Missing, late), (Outcome::Miss, None));
+        assert_eq!(
+            ended(Fetched::Complete, late),
+            (Outcome::Hit, Some((0, vec![7])))
+        );
+        let whole = |(outcome, verified): (Outcome, Option<Verified>)| {
+            let verified = verified.map(|verified| (verified.version, verified.bytes));
+            (outcome, verified)
+        };
+        let gapped = ops::ended((Fetched::Complete, late), (false, false), vec![7]);
+        let over = ops::ended((Fetched::Complete, late), (true, true), vec![7]);
+        assert_eq!(
+            whole(gapped),
+            (Outcome::Error, None),
+            "a hit whose fragments came out of order stays a bare error, with no verified body"
+        );
+        assert_eq!(
+            whole(over),
+            (Outcome::Error, Some((0, vec![]))),
+            "a hit past the caps keeps its judged-error form"
+        );
+    }
 }

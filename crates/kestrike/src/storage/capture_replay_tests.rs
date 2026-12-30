@@ -810,12 +810,17 @@ pub(super) fn recorded(
         device_unit: extent.start_unit(),
         len_units: extent.len_units(),
     };
-    let extent = media.get(..extent.len_units() as usize * IO_UNIT);
+    let (metadata, len_units) = (&entry.key[..4], extent.len_units());
+    let extent = media.get(..len_units as usize * IO_UNIT);
     let read = extent.and_then(|extent| {
-        let allocation = entry.allocation;
-        storage.record_payload(extent, allocation, &fact, reader)
+        // The volume's read of a whole direct extent refuses a compact header, which the lens admits.
+        let lengths = Some((metadata.len() as u32, BODY as u32));
+        let whole = storage
+            .record
+            .claimed_whole(extent, (0, len_units), lengths);
+        whole.ok()?;
+        storage.record_payload(extent, entry.allocation, &fact, reader)
     });
-    let metadata = &entry.key[..4];
     read.is_some_and(|(key, len, payload)| {
         let (held, body) = payload.split_at(metadata.len().min(payload.len()));
         (key, len as usize, held) == (entry.key, metadata.len(), metadata)

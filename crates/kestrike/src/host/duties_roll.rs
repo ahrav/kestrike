@@ -34,7 +34,8 @@
 //! - ATTEMPT-BOUND: the machine reads the Publish of the pass the roll started and the certify the current attempt
 //!   submitted; a completion of an earlier pass or attempt only reconciles the duties' read and set.
 //! - RESULT-BEFORE-WITHDRAWAL: every planned exit, the roll, a requested restart and a transfer alike, leaves its
-//!   stage 1 only while no published fill's first PUT RESULT waits in the reply rings ([`Owner::put_results_queued`]).
+//!   stage 1 only while no published fill's first PUT RESULT waits in the reply rings ([`Owner::put_results_queued`])
+//!   and [`Owner::fills_unrecorded`] returns false.
 //!   While one waits, the duties hold back a capture's Publish outcome that stops mutations, and for a roll with no
 //!   capture they hold the clock reading that stops mutations; the duties can deliver a Publish outcome that resumes
 //!   the tenure while the result waits. The stop of fills ends every unpublished upload, so
@@ -71,8 +72,8 @@
 //!   `Opened`. From its acceptance until its machine starts or it resumes, a restart holds the capture's elective
 //!   starts, so it waits for no pass that started after its acceptance: a pass under way at the acceptance ends, a
 //!   view names the tenure's checkpoint, and the restart starts. The checkpoint for which an exit dropped a pass
-//!   stands for that exit while the view and the duties' read name its cut and the log leaves the room that
-//!   [`Duties::stands_apart`] asks. A transfer whose later view shows its target unenrolled
+//!   stands for that exit, and for a request accepted while a due roll that dropped one waits, while the view and
+//!   the duties' read name its cut and the log leaves the room that [`Duties::stands_apart`] asks. A transfer whose later view shows its target unenrolled
 //!   resumes `standby` before its acknowledged certify can withdraw the tenure. The cap in force at acceptance
 //!   bounds the deadline measured from receipt. If the deadline passes while the request waits for its first view
 //!   after acceptance or, for a restart, for the open at `Opened`, an idle pass and a reconciled read, the request
@@ -473,8 +474,11 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
     }
 
     pub fn start_words(&self) -> Option<&str> {
-        let filed = self.start_refused == Some(StartRefusal::File);
-        self.start_words.as_deref().filter(|_| filed)
+        let worded = matches!(
+            self.start_refused,
+            Some(StartRefusal::File | StartRefusal::Replay)
+        );
+        self.start_words.as_deref().filter(|_| worded)
     }
 
     /// `start_changed` returns `true` when the refused start admission's stage or [`Duties::start_words`] differ
@@ -817,6 +821,14 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         (self.rolling.as_ref()).is_some_and(|roll| roll.seal)
     }
 
+    /// Whether the due roll dropped a pass over `cut` and has neither started nor given way to a request.
+    #[cfg(test)]
+    pub(super) fn roll_waits_over(&self, cut: u64) -> bool {
+        (self.rolling.as_ref()).is_some_and(|roll| {
+            roll.kept == Some(cut) && roll.planned.is_none() && roll.accepted.is_none()
+        })
+    }
+
     /// Whether the roll holds an acknowledged certify that the machine has yet to take.
     #[cfg(test)]
     pub(super) fn roll_certify_held(&self) -> bool {
@@ -1128,34 +1140,43 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         record: &ShardRecord,
-        (again, kept): (bool, Option<u64>),
+        from: (bool, Option<u64>),
     ) -> Result<bool, CaptureError> {
+        let read = self.reach_of(owner, record, from)?;
+        Ok(read.is_some_and(|(blocks, most)| blocks <= most))
+    }
+
+    fn reach_of<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        record: &ShardRecord,
+        (again, kept): (bool, Option<u64>),
+    ) -> Result<Option<(u64, u64)>, CaptureError> {
         let (session, cut) = (owner.tenure().get(), record.cut);
         let kept = kept == Some(cut);
         let loaded = kept && record.ancestry.as_slice().len() < MAX_CHAIN;
         let stands = (record.checkpoint).is_some_and(|named| named.session == session || loaded);
         if !stands || !self.reconciled(record) {
-            return Ok(false);
+            return Ok(None);
         }
         // A newly initialized capture has `lets == 0` and uses the same reach as an absent capture.
-        let (lets, met) = (self.capture.as_ref()).map_or((0, false), |capture| {
-            let met = capture.apart || self.unpublished_pass();
-            match capture.slow {
-                true => (capture.paced_lets, met),
-                false => (capture.lets, false),
-            }
-        });
+        let capture = self.capture.as_ref();
+        let met = capture
+            .is_some_and(|capture| capture.slow && (capture.apart || self.unpublished_pass()));
         (owner.storage()).with_suffix_counted(|log| {
+            let head = log.head();
             let half = log.exit_reach();
             let most = match kept {
                 true => half / 2,
                 false => half,
             };
+            let lets = capture.map_or(0, |capture| capture.lets(head));
             let room = match (again || kept || met) && lets > 0 {
                 true => lets.min(most),
                 false => most,
             };
-            log.head().saturating_sub(cut) <= half.saturating_mul(2).saturating_sub(room)
+            let reach = half.saturating_mul(2).saturating_sub(room);
+            Some((head.saturating_sub(cut), reach))
         })
     }
 
@@ -1169,6 +1190,29 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
             return Ok(false);
         }
         self.stands_apart(owner, record, (again, kept))
+    }
+
+    fn outlasts<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        record: &ShardRecord,
+        from: (bool, Option<u64>),
+        left_us: u64,
+    ) -> Result<bool, CaptureError> {
+        let took_us = (self.capture.as_ref()).map_or(0, |capture| capture.took_us);
+        if took_us < left_us {
+            return Ok(false);
+        }
+        let Some((blocks, reach)) = self.reach_of(owner, record, from)? else {
+            return Ok(false);
+        };
+        self.start_refused = Some(StartRefusal::Replay);
+        self.start_words = Some(format!(
+            "the journal stands {blocks} blocks above the checkpoint and a restart leaves its next start at most {reach}; \
+             the checkpoint pass that starts now takes about {} s: send the restart again behind it",
+            took_us.div_ceil(1_000_000)
+        ));
+        Ok(true)
     }
 
     /// Starts the machine of an accepted request from a view submitted after its acceptance: a restart's on the
@@ -1253,7 +1297,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 }
                 return None;
             }
-            let step = match step {
+            let mut step = match step {
                 Step::StopFills if !transfers(&planned) => {
                     if now < roll.ask_at {
                         self.polled = true;
@@ -1287,11 +1331,23 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                         Ok(false) | Err(_) => {}
                     }
                 }
-                match self.publication_stands(owner, &record, (again, roll.kept)) {
+                let own = match transfers(&planned) {
+                    true => None,
+                    false => self.own_cut(owner),
+                };
+                let kept = roll.kept.or(own);
+                match self.publication_stands(owner, &record, (again, kept)) {
                     Ok(true) => planned = planned.standing(),
-                    Ok(false) => {}
+                    Ok(false) if kept.is_some() && !transfers(&planned) => {
+                        let left_us = deadline_us - waited_us;
+                        match self.outlasts(owner, &record, (again, kept), left_us) {
+                            Ok(true) => step = Step::Resume(Resume::Deadline),
+                            Err(CaptureError::Unavailable) => return None,
+                            Ok(false) | Err(_) => {}
+                        }
+                    }
                     Err(CaptureError::Unavailable) => return None,
-                    Err(_) => {}
+                    Ok(false) | Err(_) => {}
                 }
             }
             started(roll);
@@ -1840,7 +1896,7 @@ fn results_owed<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
             return false;
         }
     }
-    owner.put_results_queued()
+    owner.put_results_queued() || owner.fills_unrecorded()
 }
 
 fn holds(record: &ShardRecord, session: u64) -> bool {

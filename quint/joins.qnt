@@ -289,7 +289,7 @@ module prefixSaturation {
     P::quar' = P::quar, P::pending' = P::pending, P::inflight' = P::inflight, P::committed' = P::committed,
     P::succeeded' = P::succeeded, P::nextId' = P::nextId, P::content' = P::content, P::written' = P::written,
     P::prior' = P::prior, P::submits' = P::submits, P::priorSubmits' = P::priorSubmits, P::turn' = P::turn, P::ev' = P::ev,
-    P::reuses' = P::reuses, P::loose' = P::loose,
+    P::reuses' = P::reuses, P::loose' = P::loose, P::stage' = P::stage,
   }
   action keepS = all { S::log' = S::log, S::slots' = S::slots, S::prior' = S::prior, S::turn' = S::turn, S::ev' = S::ev }
   action joint(a: str): bool = all { turn < BOUND, turn' = turn + 1, act' = a }
@@ -655,7 +655,7 @@ module passPublication {
     P::quar' = P::quar, P::pending' = P::pending, P::inflight' = P::inflight, P::committed' = P::committed,
     P::succeeded' = P::succeeded, P::nextId' = P::nextId, P::content' = P::content, P::written' = P::written,
     P::prior' = P::prior, P::submits' = P::submits, P::priorSubmits' = P::priorSubmits, P::turn' = P::turn, P::ev' = P::ev,
-    P::reuses' = P::reuses, P::loose' = P::loose,
+    P::reuses' = P::reuses, P::loose' = P::loose, P::stage' = P::stage,
   }
   action joint(a: str): bool = all { turn < BOUND, turn' = turn + 1, act' = a }
   action keepIds = all { idOf' = idOf, startCut' = startCut }
