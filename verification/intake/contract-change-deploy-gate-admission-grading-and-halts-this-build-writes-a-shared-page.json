@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-this-build-writes-a-shared-page",
+  "kind": "contract-change",
+  "changed": "The clause on the forms of a page that several objects share changes in three places; no other clause changes. It says that this build writes the three forms on a local drive, where it said that it writes none; it names their reader, which writes none of them, as the build that stands beside a build that reads none and beside the writer; and the return behind which a slot of checkpoint form 2 holds its start is the reader's.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "The plan of a local drive turns the shared tail pages on, and the format table declares their three writes by the same constant. The case of failover::rollout::tests::rule_rows on the writer of a shared page holds this build as the writer beside its reader and beside each build that reads less of it."
+  }
+}

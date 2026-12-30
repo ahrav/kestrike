@@ -593,73 +593,67 @@ fn a_member_invalidated_ahead_of_its_page_leaves_one_entry_and_one_hold_behind_a
 
 #[test]
 fn a_restart_with_no_leave_to_write_reads_each_member_whole_and_gives_a_later_fill_its_own_units() {
-    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
-        let a = first_tenure();
-        let suffix = {
-            let (storage, arena) = (sharing(0), buffers());
-            let mut dev = second(&storage, &arena, &a);
-            let fills = [2, 3].map(|n| sent(&storage, &mut dev, n));
-            dev.volume.flush_writes();
-            drive(&mut dev.volume, &dev.control);
-            for fill in fills {
-                assert_eq!(publish(&mut dev, fill), Ok(()));
-            }
-            assert!(
-                settle(&storage, &mut dev),
-                "premise: each INSERT is durable"
-            );
-            recorded(&storage)
-        };
-        let _kind = OfKind::hold(match kind {
-            DeviceKind::Hdd => |facts| facts.kind = DeviceKind::Hdd,
-            _ => |facts| facts.kind = DeviceKind::Nvme,
-        });
-        let storage = storage_changed(|config| {
-            config.body_cap = 5 * IO_UNIT;
-            config.volume.shared_tails = true;
-        });
-        let arena = buffers();
-        let named = ShardRecord {
-            checkpoint: Some(a.named),
-            ancestry: Ancestry::new(&[suffix]).unwrap(),
-            ..record()
-        };
-        let source = (&named, layout(), session_at(3, 6));
-        let mut dev = warm_device(&storage, &arena, &a.media, source, None, None).expect("warm");
-        let mut reader = storage.register().unwrap();
-        for n in [2, 3] {
-            let lease = lookup(&mut reader, &key(n), 4).expect("the member is loaded");
-            let slot = lease.id().slot_index();
-            assert!(storage.pool().tail_places().get(slot).is_some(), "key {n}");
-            let read = read_back(&mut dev.volume, &dev.control, &lease);
-            assert_eq!(read.status, ReadStatus::Complete, "key {n}");
-            assert!(read.bytes == body(n), "key {n}");
-        }
-        let limits = (SUFFIX_LIMITS, &layout());
-        let own = Suffix {
-            session: session_at(3, 6).get(),
-            start: 8,
-            certified: 8,
-            end: 16,
-        };
-        let opened =
-            storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), limits, own, 0));
-        assert_eq!(opened, Ok(true), "premise: this tenure's log opens");
-        storage.readiness.opened();
-        dev.volume.certify_to(u64::MAX);
-        storage.pool().tail_units().formed();
-        let before = records(&storage);
-        let later = sent(&storage, &mut dev, 4);
-        let slot = later.id().slot_index();
-        let units = storage.pool().records()[slot].locator().len_units();
-        let place = storage.pool().tail_places().get(slot);
-        assert_eq!((units, place), (2, None), "a record with no shared page");
+    let a = first_tenure();
+    let suffix = {
+        let (storage, arena) = (sharing(0), buffers());
+        let mut dev = second(&storage, &arena, &a);
+        let fills = [2, 3].map(|n| sent(&storage, &mut dev, n));
         dev.volume.flush_writes();
         drive(&mut dev.volume, &dev.control);
-        assert_eq!(publish(&mut dev, later), Ok(()));
-        assert_eq!(records(&storage), before + 1, "its INSERT");
-        assert_eq!(judged(&storage), Ok(()));
+        for fill in fills {
+            assert_eq!(publish(&mut dev, fill), Ok(()));
+        }
+        assert!(
+            settle(&storage, &mut dev),
+            "premise: each INSERT is durable"
+        );
+        recorded(&storage)
+    };
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Hdd);
+    let storage = storage_changed(|config| {
+        config.body_cap = 5 * IO_UNIT;
+        config.volume.shared_tails = true;
+    });
+    let arena = buffers();
+    let named = ShardRecord {
+        checkpoint: Some(a.named),
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
+        ..record()
+    };
+    let source = (&named, layout(), session_at(3, 6));
+    let mut dev = warm_device(&storage, &arena, &a.media, source, None, None).expect("warm");
+    let mut reader = storage.register().unwrap();
+    for n in [2, 3] {
+        let lease = lookup(&mut reader, &key(n), 4).expect("the member is loaded");
+        let slot = lease.id().slot_index();
+        assert!(storage.pool().tail_places().get(slot).is_some(), "key {n}");
+        let read = read_back(&mut dev.volume, &dev.control, &lease);
+        assert_eq!(read.status, ReadStatus::Complete, "key {n}");
+        assert!(read.bytes == body(n), "key {n}");
     }
+    let limits = (SUFFIX_LIMITS, &layout());
+    let own = Suffix {
+        session: session_at(3, 6).get(),
+        start: 8,
+        certified: 8,
+        end: 16,
+    };
+    let opened = storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), limits, own, 0));
+    assert_eq!(opened, Ok(true), "premise: this tenure's log opens");
+    storage.readiness.opened();
+    dev.volume.certify_to(u64::MAX);
+    storage.pool().tail_units().formed();
+    let before = records(&storage);
+    let later = sent(&storage, &mut dev, 4);
+    let slot = later.id().slot_index();
+    let units = storage.pool().records()[slot].locator().len_units();
+    let place = storage.pool().tail_places().get(slot);
+    assert_eq!((units, place), (2, None), "a record with no shared page");
+    dev.volume.flush_writes();
+    drive(&mut dev.volume, &dev.control);
+    assert_eq!(publish(&mut dev, later), Ok(()));
+    assert_eq!(records(&storage), before + 1, "its INSERT");
+    assert_eq!(judged(&storage), Ok(()));
 }
 
 fn put<'s>(

@@ -535,7 +535,7 @@ fn page_pairs() -> Vec<Pair> {
 }
 
 #[test]
-fn a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_and_this_reader_stands_beside_both()
+fn a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_and_its_reader_stands_beside_both()
  {
     let [unread, reader, writer] = page_builds();
     let this = short_reader();
@@ -569,6 +569,7 @@ fn a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_
     let expected = (later(reader), later(writer));
     let sharing = this.sharing(true, true);
     assert_eq!((this, sharing.shortening(true, false)), expected);
+    assert_eq!(sharing.shortening(true, true), FormatSet::current());
 }
 
 #[test]
@@ -719,9 +720,9 @@ fn a_writer_of_a_move_is_refused_beside_a_build_that_reads_the_records_with_a_pl
     assert_eq!(failures.len(), 4, "the row's control: {failures:?}");
 }
 
+/// The build that reads a shared page's forms and a short removal and writes neither.
 fn short_reader() -> FormatSet {
-    let (reads, writes) = ((0, 7), (2, 3));
-    with_row(FormatSet::current(), RUN, Versions { reads, writes })
+    super::gate::page_reader(FormatSet::current())
 }
 
 fn short_builds() -> [FormatSet; 2] {
@@ -752,7 +753,7 @@ fn short_pairs() -> Vec<Pair> {
 fn a_writer_of_a_short_removal_is_refused_beside_a_build_that_reads_up_to_a_move() {
     let [reader, writer] = short_builds();
     let next = short_reader();
-    assert_eq!(next.shortening(true, true), writer);
+    assert_eq!(next.sharing(true, true).shortening(true, true), writer);
     assert_eq!(FormatSet::current(), writer, "this build writes version 7");
     assert_eq!(
         unrefused(&short_pairs(), UNREAD_SHORT),

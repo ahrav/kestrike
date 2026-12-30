@@ -487,10 +487,11 @@ that [A larger owner](#a-larger-owner) gives for such a request.
 
 ## Tail pages that objects share
 
-**An owner on `nvme` or `hdd` holds the tables that read shared tail pages,
-and no owner writes such a page.** An owner on `ebs` holds no table. Every
-figure of this page counts whole units for each object. An owner with the
-tables serves the pages that a later build left on a volume
+**An owner on `nvme` writes tail pages that objects share, and an owner on
+`nvme` or `hdd` holds the tables that read them.** An owner on `ebs` holds no
+table and writes none. Every figure of this page counts whole units for each
+object. An owner on `nvme` begins once its shard record names a checkpoint in
+the form that names such pages, which is at its first Publish at the latest
 ([the forms of a shared page](runbooks/failover/RB-rollback.md#the-forms-of-a-shared-page)).
 This part says what such a page holds, what it costs and when its room comes
 back.
@@ -503,7 +504,9 @@ and a row in the place of two units. The tables take 8 bytes a slot and one
 byte a unit of the engine budget, for at most 64 units a slot. A warm start
 needs more for them while it loads. Where `engine_bytes` has no room for that,
 the plan leaves the tables out, and `kestrike-inspect plan` prints the bytes
-it lacks at `tails_lack_bytes`. A configuration that omits
+it lacks at `tails_lack_bytes`. An owner without the tables shares no page.
+
+A configuration that omits
 `engine_bytes` gets the tables on top of the 268,435,456 bytes, so they take no
 room from anything else. A stated `engine_bytes` is the whole limit, and the
 tables come out of it ahead of the places in memory for the last bytes of each
@@ -511,10 +514,43 @@ object. At 978,469 keys of 4,096 bytes on 64 GiB an owner on `nvme` with the
 absent key keeps a place for 775,474 of 985,549 slots. A stated 268,435,456
 gives 596,755 slots one, and a stated 321,311,320 gives each slot one.
 
+A page leaves once it is full, or 250 us behind its first row. So an owner
+fills eight rows of a page from 28,000 such uploads a second on. At a lower
+rate more pages leave with fewer rows, and the drive has commands to spare.
+The journal names the page of an object with a row in 8 bytes of its record.
+So a block of a local drive holds some 30 fills that each evict an object,
+where it holds some 32 of objects with no row.
+
+A body of 4,096 bytes with more than 40 bytes of metadata has no row, since
+its header takes 88 of the 128. A page on which one object is left costs that
+object one unit, the two that it takes with no shared page. So a full volume
+holds one object for every two units at the least, and an eviction gives such
+a page back.
+
+A hit takes the row from memory where the object's slot has a place for it,
+136 bytes on `nvme`. In a slot with no place a hit takes one command until the
+page is written, and then two, one for the object's units and one for the
+page. A start prints how many slots have a place and the `engine_bytes` that
+gives each slot one, and it refuses no budget for them. The figure grows by
+310 to 313 bytes a key and by 1.14 bytes a unit of the volume. At 4,096 bytes
+an object it is:
+
+| `keys_max` | Volume, bytes | `engine_bytes` for a place in each slot |
+|---|---|---|
+| 900,000 | 4,238,344,192 | 264,485,808 |
+| 900,000 | 240,000,000,000 | 329,849,776 |
+| 8,000,000 | 37,682,675,712 | 2,462,523,056 |
+| 8,000,000 | 240,000,000,000 | 2,518,748,848 |
+| 15,000,000 | 70,655,148,032 | 4,650,970,288 |
+| 15,000,000 | 240,000,000,000 | 4,698,221,744 |
+
 - **The page's room comes back with its last object.** An object that leaves
   gives its own units back once its removal is certified. The page stays
   taken until every object on it has left that way, and nothing moves an
   object to another page. After many removals a page can hold one object.
+  So the room that the pages gain falls as the volume turns over. In counts on
+  a simulated volume whose hits fall by popularity, the thirtieth turning kept
+  0.24 to 0.51 of the gain of a fresh volume.
   That object then takes no more units than it takes without the form. So a
   full volume whose every page holds one object of 4,096 bytes loses half of
   its units to such pages, holds as many objects as without the form, and

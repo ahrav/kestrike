@@ -1013,7 +1013,7 @@ impl AttachShape {
     /// Whether an owner of a local drive writes tail pages that several objects share. The attach
     /// permits it by this constant and the deploy gate's format table declares it, so no owner writes a form that its
     /// build does not declare.
-    pub(crate) const SHARES_TAILS: bool = false;
+    pub(crate) const SHARES_TAILS: bool = true;
 
     pub(crate) const fn shares_tails(kind: DeviceKind) -> bool {
         Self::SHARES_TAILS && matches!(kind, DeviceKind::Nvme)

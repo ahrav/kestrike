@@ -1015,7 +1015,10 @@ struct Beside {
     report: crate::net::PutReport,
 }
 
-/// A tenure of [`drive_plan`] in which two clients keep a PUT of 4,096 bytes each in flight while the script
+/// A body of two units whose record leaves no tail for a shared page, so its INSERT follows its own write.
+const UNSHARED: usize = 5_000;
+
+/// A tenure of [`drive_plan`] in which two clients keep a PUT of [`UNSHARED`] bytes each in flight while the script
 /// offers the journal [`DRIVE_FILLS`] fills a second. A store answer takes 5 ms, so a job of the lane ends 10 ms
 /// behind its submission. From `stands.0` to `stands.1` microseconds into the fills the store answers no job,
 /// or with `write` the commands in flight at `stands.0` are answered at `stands.1`, the journal's block write
@@ -1023,7 +1026,7 @@ struct Beside {
 /// blocks under its queue bound, so the clients' PUTs alone meet either. The tenure ends 300 ms behind the return.
 fn puts_beside_fills_at_a_drive_s_rate(stands: (u64, u64), write: bool) -> Beside {
     let (config, plan, volume) = drive_plan();
-    let object = vec![0x5A_u8; 4_096];
+    let object = vec![0x5A_u8; UNSHARED];
     let (mut uploads, mut sent) = ([None, None], [0_u64; 2]);
     let (mut rounds, mut open, mut from, mut stalled) = (0_u64, false, None::<u64>, false);
     let (mut offered, mut published, mut refused) = (0_u64, 0_u64, 0_u64);
@@ -1427,7 +1430,7 @@ struct Spell {
     report: crate::net::PutReport,
 }
 
-/// A tenure of [`drive_plan`] in which two clients keep `each` PUTs of 4,096 bytes in flight each while the script
+/// A tenure of [`drive_plan`] in which two clients keep `each` PUTs of [`UNSHARED`] bytes in flight each while the script
 /// offers the journal [`DRIVE_FILLS`] fills a second and the log takes what it admits. From `spell.0` to `spell.1`
 /// microseconds into the fills every device command, a payload write and the journal's block write alike, is
 /// answered `late_us` microseconds behind its submission. The script's own fills stand for later BEGINs: it offers
@@ -1443,7 +1446,7 @@ fn fills_in_flight_through_a_spell(
 ) -> Spell {
     let (config, plan, volume) = drive_plan();
     super::SLOTS.set(Some(each as u32));
-    let object = vec![0x5A_u8; 4_096];
+    let object = vec![0x5A_u8; UNSHARED];
     let mut uploads = vec![vec![None; each]; 2];
     let mut sent = vec![vec![(0_u64, 0_u64); each]; 2];
     let (mut rounds, mut open, mut from) = (0_u64, false, None::<u64>);

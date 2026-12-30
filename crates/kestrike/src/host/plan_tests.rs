@@ -4454,7 +4454,7 @@ fn on_an_nvme_plan_a_fill_of_4_096_bytes_behind_a_batch_of_sixteen_fragments_is_
     let _pace = AskedTwice::held();
     assert_eq!(
         short_fill_behind_sixteen_fragments(),
-        (vec![(1, 4), (0, 17)], 8_192, 3),
+        (vec![(1, 4), (0, 17)], 4_096, 3),
         "each upload's first offer with the fragments claimed ahead of it, the turn's first write, and \
          the rounds from the batch to the longer upload's outcome"
     );
@@ -5887,7 +5887,7 @@ fn a_capture_of_this_build_states_in_unit_0_the_parts_of_the_version_its_row_dec
     let written = FormatSet::current().versions(Family::CheckpointUnit).writes;
     assert_eq!(
         (parts, written),
-        (3, (3, 3)),
+        (3, (3, 4)),
         "bit 0 of unit 0's word at payload byte 24 states the pair and bit 1 the hand"
     );
 }
@@ -14135,7 +14135,8 @@ fn the_plan_names_the_places_of_an_nvme_volume_s_new_records_and_the_size_that_t
 }
 
 #[test]
-fn the_plan_of_a_local_drive_and_of_a_rotating_disk_reads_shared_tail_pages_and_writes_none() {
+fn the_plan_of_a_local_drive_and_of_a_rotating_disk_reads_shared_tail_pages_and_the_drive_s_writes_them()
+ {
     let kinds = [
         (DeviceKind::Nvme, true),
         (DeviceKind::Hdd, true),
@@ -14146,7 +14147,7 @@ fn the_plan_of_a_local_drive_and_of_a_rotating_disk_reads_shared_tail_pages_and_
         let tables = (plan.shares_tails(), plan.storage.volume().shared_tails);
         assert_eq!(
             (tables, plan.writes_tails()),
-            ((reads, reads), false),
+            ((reads, reads), kind == DeviceKind::Nvme),
             "{kind}"
         );
     }
@@ -14280,7 +14281,7 @@ fn an_nvme_plan_keeps_a_place_for_each_slot_its_engine_budget_holds_and_starts_a
     assert_eq!(edge.kept_tails(), Some((0, slots)));
     assert_eq!(edge.configured.volume.kept_tails, 0);
     let reads = |plan: &Plan| (plan.shares_tails(), plan.writes_tails());
-    assert_eq!([&ample, &edge].map(reads), [(true, false); 2]);
+    assert_eq!([&ample, &edge].map(reads), [(true, true); 2]);
     let unshared = keyed(without as u64 - 1).expect("one byte under that charge plans");
     assert_eq!(
         (reads(&unshared), unshared.layout()),
