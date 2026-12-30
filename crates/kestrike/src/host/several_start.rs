@@ -12,10 +12,14 @@
 //!   first owner's lock, and each owner's record is read behind that owner's lock. A binder meets the lock or
 //!   reads the mark, so the record that the process reads names the function that it takes. [`Cards`] keeps each
 //!   lock until the owner's first start takes it, on a host with an IOMMU as well, where no mark is laid.
+//! - OWN-MARK: an owner's directory can hold a mark of its own, of a process that served from it by itself or as a
+//!   client. Each lock of an owner admits the boot there ahead of the record, so no owner takes a function whose last
+//!   stop was not shown.
 //! - FILES-UNDER-THE-MARK: the ranges' directories are laid behind the records, while the mark stands.
 //! - UNDONE-AHEAD-OF-A-DEVICE: a refusal behind the lay leaves no directory and no mark. No device is taken by then.
 
 use std::cell::Cell;
+use std::fmt::Display;
 use std::io;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
@@ -118,35 +122,51 @@ pub enum Unreadied {
     Failed(String),
 }
 
+impl Unreadied {
+    fn and(mut self, more: &dyn Display) -> Self {
+        let (Self::Refused(line) | Self::Marked(line) | Self::Failed(line)) = &mut self;
+        line.push_str(&format!("; {more}"));
+        self
+    }
+}
+
 struct Card {
     lock: Mutex<Option<OwnerLock>>,
     record: Mappings,
 }
 
 /// The lock and the record of each owner, in the owners' order. The first start of an owner takes the lock that its
-/// record was read behind. Each later start takes the lock again and reads the record again behind it.
+/// record was read behind. Each later start takes the lock again and reads the mark and the record again behind it.
 pub struct Cards {
     root: HeldDirectory,
+    boot: Option<String>,
     owners: Vec<Card>,
 }
 
 impl Cards {
     /// # Errors
     ///
-    /// The line of the first owner whose lock is refused or whose record does not read, is of another instance or
-    /// boot than `shown`, or names no network function.
+    /// [`Unreadied::Marked`] with the directory of the first owner that holds a mark of its own, as
+    /// [`OwnerLock::admit_boot`] refuses it. [`Unreadied::Failed`] with the line of the first owner whose lock is
+    /// refused or whose record does not read, is of another instance or boot than `shown`, or names no network
+    /// function.
     pub fn read(
         several: &Several,
         root: &OwnerLock,
         shown: Option<(&str, &str)>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, Unreadied> {
         let root = root.directory().try_clone();
-        let root = root.map_err(|error| format!("the drive's state directory: {error}"))?;
+        let root = root
+            .map_err(|error| Unreadied::Failed(format!("the drive's state directory: {error}")))?;
+        let boot = shown.map(|(_, boot)| boot);
         let owners = several.owners().iter().enumerate().map(|(owner, planned)| {
             let state = planned.config.state.as_path();
-            let refused = |why: String| format!("owner {owner} in {}: {why}", state.display());
+            let line = |why: String| format!("owner {owner} in {}: {why}", state.display());
+            let refused = |why: String| Unreadied::Failed(line(why));
             let lock = OwnerLock::acquire_below(&root, state, true);
             let lock = lock.map_err(|error| refused(format!("its lock: {error}")))?;
+            lock.admit_boot(boot)
+                .map_err(|marked| Unreadied::Marked(line(marked.to_string())))?;
             let record = recorded(&lock, shown).map_err(refused)?;
             if record.eni.is_none() {
                 return Err(refused(
@@ -156,8 +176,9 @@ impl Cards {
             let lock = Mutex::new(Some(lock));
             Ok(Card { lock, record })
         });
-        let owners = owners.collect::<Result<_, String>>()?;
-        Ok(Self { root, owners })
+        let owners = owners.collect::<Result<_, Unreadied>>()?;
+        let boot = boot.map(str::to_owned);
+        Ok(Self { root, boot, owners })
     }
 
     pub fn record(&self, owner: usize) -> Option<&Mappings> {
@@ -178,6 +199,7 @@ impl Cards {
         });
         Self {
             root: root.directory().try_clone().unwrap(),
+            boot: None,
             owners: owners.collect(),
         }
     }
@@ -186,7 +208,8 @@ impl Cards {
     ///
     /// # Errors
     ///
-    /// The refusal of the lock, and of a record that names another function than the one the process took.
+    /// The refusal of the lock, of a mark in the owner's directory, and of a record that names another function than
+    /// the one the process took.
     pub(super) fn lock(&self, owner: usize, state: &Path) -> Result<OwnerLock, String> {
         let card = self.owners.get(owner);
         let card = card.ok_or_else(|| format!("the process read no record of owner {owner}"))?;
@@ -197,6 +220,8 @@ impl Cards {
         let refused = |why: String| format!("the lock of {}: {why}", state.display());
         let lock = OwnerLock::acquire_below(&self.root, state, true);
         let lock = lock.map_err(|error| refused(error.to_string()))?;
+        lock.admit_boot(self.boot.as_deref())
+            .map_err(|marked| refused(marked.to_string()))?;
         let record = lock.mappings();
         let record = record.map_err(|error| refused(format!("the mappings: {error:?}")))?;
         let function = |record: &Mappings| (record.eni.clone(), record.marks.eni);
@@ -284,10 +309,10 @@ pub fn readied(
         }
     };
     let taken = || {
-        let drive = driven(&lock, site.mapped, site.shown)?;
+        let drive = driven(&lock, site.mapped, site.shown).map_err(failed)?;
         let cards = Cards::read(several, &lock, site.shown)?;
-        let held = several.held(&lock, site.pool, laid.as_ref())?;
-        Ok((drive, cards, held))
+        let held = several.held(&lock, site.pool, laid.as_ref());
+        Ok((drive, cards, held.map_err(failed)?))
     };
     match taken() {
         Ok((drive, cards, held)) => Ok(Readied {
@@ -298,12 +323,10 @@ pub fn readied(
             laid: Cell::new(laid),
             held,
         }),
-        Err::<_, String>(mut line) => {
-            if let Some(Err(unlifted)) = laid.map(|laid| lock.lift_boot_mark(laid)) {
-                line.push_str(&format!("; {unlifted}"));
-            }
-            Err(failed(line))
-        }
+        Err::<_, Unreadied>(ended) => Err(match laid.map(|laid| lock.lift_boot_mark(laid)) {
+            Some(Err(unlifted)) => ended.and(&unlifted),
+            _ => ended,
+        }),
     }
 }
 

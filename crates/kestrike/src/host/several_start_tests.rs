@@ -365,3 +365,44 @@ fn a_mark_that_the_lift_left_refuses_the_start_ahead_of_the_host_s_table_and_eve
     );
     assert!(!touched.get() && world.mark().exists());
 }
+
+/// A process that served from `owner.<k>` by itself, or a client there, ended with no stop shown. Its mark stands in
+/// that directory alone.
+#[test]
+fn an_owner_s_own_mark_refuses_the_process_ahead_of_its_record_and_each_later_start_of_that_owner()
+{
+    let world = World::new(true);
+    PAGED_RANGES.set(Some(PAGE));
+    let own = world.owner(0).join(BOOT_MARK_NAME);
+    let earlier = Mappings {
+        boot: EARLIER.to_owned(),
+        ..world.record.clone()
+    };
+    world.recorded(0, &earlier);
+    let (at, boot) = (own.clone(), world.record.boot.clone());
+    let refused = world.acting("ownerLockHeld", move || fs::write(&at, boot).unwrap());
+    let Err(Unreadied::Marked(line)) = refused.map(drop) else {
+        panic!(
+            "a mark that reaches the directory ahead of its lock's holder is read behind the lock"
+        );
+    };
+    let named = format!(
+        "owner 0 in {}: {BOOT_MARK_NAME} holds this boot's id: ",
+        world.owner(0).display()
+    );
+    let act = "reboot the host before the next start";
+    assert!(line.starts_with(&named) && line.ends_with(act), "{line}");
+    assert!(own.exists(), "the owner's mark stays");
+    assert_eq!((world.starts(), world.mark().exists()), (0, false));
+
+    world.recorded(0, &world.record);
+    fs::write(&own, EARLIER).unwrap();
+    let started = world.ready();
+    assert!(!own.exists(), "a mark of an earlier boot ends with it");
+    let state = world.owner(0);
+    let lock = || started.cards.lock(0, &state).map(drop);
+    assert_eq!(lock(), Ok(()), "the first start takes the kept lock");
+    fs::write(&own, &world.record.boot).unwrap();
+    let refused = lock().expect_err("a process served there between two starts of the owner");
+    assert!(refused.contains("holds this boot's id"), "{refused}");
+}
