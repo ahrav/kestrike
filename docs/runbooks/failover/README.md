@@ -1794,7 +1794,10 @@ try again, for at most three tick periods, and then escalate. A unit whose build
 baseline, so no edit has a proof under it: escalate for the upgrade.
 
 The **deadline** is three tick periods of elapsed time behind the read of the baseline. No later document, reply or
-restart starts it again, and it holds in the place of the calling step's timeout. A document's `tick` is the loop's
+restart starts it again, and it holds in the place of the calling step's timeout. In a zone whose ticks run over, count
+each of these three periods, and those of the baseline, as the `<d>` of the last line
+`tick <n> took <d> us, longer than tick_us (<t> us)` in the journal behind the unit's last `Started` line, since the
+next tick starts at once behind such a tick; read that line with the baseline and record it. A document's `tick` is the loop's
 count of its ticks in one run, so it orders two documents of one run on no clock. The tick one above the baseline can
 have read the file ahead of the lock or of the rename; a tick two or more above it, in the same run, read the file as
 it stands. Record the count that `date` prints in part 5 and each document's whole seconds with their time in UTC, as
