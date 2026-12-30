@@ -426,7 +426,7 @@ fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pool
     alone.clients.truncate(1);
     alone.put.truncate(1);
     let alone = planned(&alone).expect("one client").owner;
-    assert_eq!((alone.peer_requests, alone.caps.slots), (128 + 16, 80));
+    assert_eq!((alone.peer_requests, alone.caps.slots), (128 + 16, 144));
 }
 
 /// A volume's layout is one at every grant: the plan of a configuration with no rate, of the same keys under

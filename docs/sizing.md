@@ -730,12 +730,14 @@ Each share is rounded down, and the owner's table keeps the rest: at 64,000
 operations each of five clients holds 25 gets and 6 puts, and 3 gets and 2
 puts belong to no client.
 
+An owner's one client holds every get, over one session, and half the puts.
+
 The counts of this section are those of an owner on `ebs` with no stated
 rate and with one client or two; [Under a stated rate](#under-a-stated-rate)
 gives a rated owner's, and the sections on `nvme` and on `hdd` below give
 those kinds' own.
-A client's session gets 6 request slots, and 3 where the owner has four
-clients. A client that asks more slots keeps the owner's count: its further
+The session of an owner's one client gets 10 request slots, that of each of two
+clients 6 and that of each of four 3. A client that asks more slots keeps the owner's count: its further
 operations wait at the client, and each ends by its deadline. The owner holds a client's gets
 and its puts on places of their own: 4 places for the gets of each of two
 clients, 8 for the gets of an owner's one client, and 2 for a client's
@@ -1491,9 +1493,9 @@ device at once, under the 39 write slots and the metadata slot. Its arena holds 
 of 2 MiB. Each maintenance buffer holds 1,048,576 bytes, the 256 blocks of
 one journal command, where it held 262,144: the arena of an owner on `hdd`
 grows by 12,582,912 bytes, 6 pages of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 95,123,036 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 95,123,996 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,720,004;
+stages and the capture's side list, where one on `ebs` charges 58,720,964;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and

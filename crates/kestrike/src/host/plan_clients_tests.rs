@@ -103,7 +103,9 @@ fn one_client_and_two_clients_hold_the_halves_of_each_class_on_every_kind() {
         assert_eq!(counts(&two.owner), pair, "{name}: two clients");
         let one = planned_as(&crowded(config, 1), kind).expect("one client plans");
         let mut alone = pair;
-        alone[4] = alone_share;
+        let gets = alone_share - pair[7];
+        (alone[0], alone[1]) = (alone_share, alone_share);
+        (alone[4], alone[14]) = (alone_share, gets);
         assert_eq!(counts(&one.owner), alone, "{name}: one client");
         let same = |plan: &Plan| {
             (
@@ -645,4 +647,141 @@ fn five_clients_each_hold_25_gets_and_6_puts_at_once_and_a_place_past_a_share_is
             "client {peer}: a client that held a place of another's share would leave it one fewer"
         );
     }
+}
+
+#[test]
+fn a_lone_client_holds_every_get_place_beside_its_puts_and_again_at_once_behind_its_hits() {
+    const GETS: usize = 128;
+    const PUTS: usize = 16;
+    SLOTS.set(Some(160));
+    let (config, plan) = stated(1);
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1024];
+    let mut uploads: Vec<Vec<Upload>> = vec![vec![None; PUTS]];
+    let (mut seed, mut burst) = (None, Vec::new());
+    let mut seen: Vec<(usize, usize)> = Vec::new();
+    let (mut step, mut rounds, mut standing, mut served) = (0, 0_u64, 0, 0);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        let (now, control) = (round.now, round.control);
+        let client = &mut round.clients[0];
+        if step == 0 {
+            let seeded = put(client, &mut seed, (object_key(1), 0), &object, now).0;
+            step += u8::from(seeded == Some(UploadOutcome::Published));
+        } else if step == 1 {
+            let len = object.len() as u32;
+            step += u8::from(held_each(
+                round.clients,
+                &mut uploads,
+                (&[0], PUTS),
+                len,
+                now,
+            ));
+        } else if seen.len() == 2 {
+            round.stop.store(true, Ordering::Relaxed);
+        } else if step == 2 {
+            round.pace.set(u64::MAX);
+            while burst.len() < GETS
+                && let Ok(id) = client.get(object_key(1), 1 << 16, 1 << 20, now, 2_000_000)
+            {
+                burst.push(id);
+            }
+            (step, rounds, served) = (3, 0, 0);
+        } else if rounds == 300 {
+            standing = control.accepted(Operation::Read) - control.delivered(Operation::Read);
+            round.pace.set(1);
+        } else if rounds > 300 {
+            burst.retain(|id| {
+                let end = client.outcome(*id);
+                if end == Some(Fetched::Complete) {
+                    served += 1;
+                }
+                end.is_none() || !client.retire(*id)
+            });
+            if burst.is_empty() {
+                seen.push((standing, served));
+                step = 2;
+            }
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, false), script);
+    SLOTS.set(None);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(
+        seen,
+        [(GETS, GETS); 2],
+        "in each of two bursts, the reads that stood at the device at once and the GETs served"
+    );
+}
+
+#[test]
+fn a_client_that_comes_while_the_other_holds_every_get_place_it_may_has_its_first_read_at_the_device_at_once()
+ {
+    const OWN: usize = 64;
+    SLOTS.set(Some(160));
+    let (config, plan) = stated(2);
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1024];
+    let (mut seed, mut busy, mut first) = (None, Vec::new(), None);
+    let (mut step, mut rounds) = (0, 0_u64);
+    let mut standing = Vec::new();
+    let mut ends = Vec::new();
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        let (now, control) = (round.now, round.control);
+        let reads = control.accepted(Operation::Read) - control.delivered(Operation::Read);
+        let mut ask =
+            |peer: usize| round.clients[peer].get(object_key(1), 1 << 16, 1 << 20, now, 2_000_000);
+        if step == 0 {
+            let client = &mut round.clients[0];
+            let seeded = put(client, &mut seed, (object_key(1), 0), &object, now).0;
+            step += u8::from(seeded == Some(UploadOutcome::Published));
+        } else if step == 1 {
+            round.pace.set(u64::MAX);
+            while let Ok(id) = ask(0) {
+                busy.push(id);
+            }
+            (step, rounds) = (2, 0);
+        } else if step == 2 && rounds == 300 {
+            standing.push(reads);
+            first = Some(ask(1).expect("the second client has a slot"));
+            (step, rounds) = (3, 0);
+        } else if step == 3 && rounds == 20 {
+            standing.push(reads);
+            round.pace.set(1);
+            step = 4;
+        } else if step == 4 {
+            let client = &mut round.clients[0];
+            busy.retain(|id| match client.outcome(*id) {
+                Some(end) => {
+                    ends.push(end == Fetched::Complete);
+                    !client.retire(*id)
+                }
+                None => true,
+            });
+            let served =
+                first.is_some_and(|id| round.clients[1].outcome(id) == Some(Fetched::Complete));
+            round
+                .stop
+                .store(busy.is_empty() && served, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
+    SLOTS.set(None);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(
+        standing,
+        [OWN, OWN + 1],
+        "reads at the device ahead of the second client and behind it"
+    );
+    let served = ends.iter().filter(|served| **served).count();
+    assert_eq!(
+        (served, ends.len() > OWN),
+        (OWN, true),
+        "the first client asked for more and was served its half"
+    );
 }

@@ -752,8 +752,7 @@ fn arena_of<'p>(storage: &ValidatedConfig, pools: &'p [PoolSpec]) -> BufferConfi
 ///
 /// The owner's table holds a slot for each GET and each PUT. A client's share of the GETs, of the large PUTs and
 /// of the small PUTs is that count divided by `clients.max(2)`, rounded down; one configured client holds every
-/// GET. A session gets `gets / clients.max(2)` GETs and a client's PUTs. The owner's table keeps the remainder of
-/// each division.
+/// GET.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Requests {
     gets: u32,
@@ -761,8 +760,6 @@ struct Requests {
     small_puts: u32,
     /// GET places of one client.
     peer_gets: u32,
-    /// GETs of one session.
-    session_gets: u32,
     /// PUTs of one client.
     peer_puts: u32,
     peer_small_puts: u32,
@@ -795,7 +792,6 @@ impl Requests {
             puts: large + small,
             small_puts: small,
             peer_gets: if clients <= 1 { gets } else { gets / parts },
-            session_gets: gets / parts,
             peer_puts: large / parts + small / parts,
             peer_small_puts: small / parts,
             commands: match shaped.read_buffer_bytes < shaped.shape.buffer_bytes {
@@ -812,7 +808,7 @@ impl Requests {
 
     /// The request slots a session gets.
     fn session(&self) -> u32 {
-        self.session_gets + self.peer_puts
+        self.peer_gets + self.peer_puts
     }
 
     /// `config` with every count that follows the GETs and the PUTs set from these: the table's slots, a
@@ -842,7 +838,7 @@ impl Requests {
             },
             follow: FollowConfig {
                 followers: self.gets,
-                peer_followers: self.session_gets,
+                peer_followers: self.peer_gets,
                 ..config.follow
             },
             ..config

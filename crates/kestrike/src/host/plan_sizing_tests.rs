@@ -1557,14 +1557,28 @@ fn the_sizing_page_states_the_plan_s_figures() {
         all.gets - 5 * each_gets,
         all.puts - 5 * each.put.peer_puts
     ));
-    let session = format!(
-        "five clients get {} slots each, {each_gets} of them for gets",
-        each.caps.slots
-    );
-    assert!(
-        flat(&client_page).contains(&session),
-        "the client host page states: {session}"
-    );
+    let lone = Plan::of(&listing(&stating(64_000), 1), CpuSet::empty(), None);
+    let lone = lone.expect("one client plans at the stated rate").owner;
+    let asked = 32 * u64::from(lone.caps.slots);
+    for session in [
+        format!(
+            "five clients get {} slots each, {each_gets} of them for gets",
+            each.caps.slots
+        ),
+        format!(
+            "The one client of an owner at that rate gets {0} slots, {1} of them for gets, and reaches them all \
+             with `--slots {0}`, which takes {2} receive buffers, {3} bytes.",
+            lone.caps.slots,
+            lone.caps.slots - lone.put.peer_puts,
+            grouped(asked),
+            grouped(asked * 16_384)
+        ),
+    ] {
+        assert!(
+            flat(&client_page).contains(&session),
+            "the client host page states: {session}"
+        );
+    }
     let crowd = |clients| listing(&unstated, clients);
     let (admitted, fullest) = most_clients(&unstated, None);
     let past = Plan::of(&crowd(admitted + 1), CpuSet::empty(), None).unwrap_err();
@@ -1593,8 +1607,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert_eq!(pair.owner.peer_put_reserve, put.peer_puts);
     assert_eq!(admitted, 4);
     page.states(&format!(
-        "A client's session gets {} request slots, and {} where the owner has four clients.",
-        owner.caps.slots, fullest.owner.caps.slots
+        "The session of an owner's one client gets {} request slots, that of each of two clients {} and that of \
+         each of four {}.",
+        owner.caps.slots, pair.owner.caps.slots, fullest.owner.caps.slots
     ));
     page.states(&format!(
         "The owner holds a client's gets and its puts on places of \
