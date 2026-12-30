@@ -59,6 +59,9 @@ mod report_tests;
 mod shell;
 #[cfg(test)]
 mod tests;
+mod volumes;
+#[cfg(test)]
+mod volumes_tests;
 
 pub use child::file_sha256;
 pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran, running};
