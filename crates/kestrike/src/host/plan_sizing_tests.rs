@@ -1451,7 +1451,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     };
     let beside_gets = |plan: &Plan| {
         let (owner, clients) = (&plan.owner, plan.peers.len() as u32);
-        (owner.caps.slots - plan.shaped().gets / clients, clients)
+        (owner.caps.slots - owner.follow.peer_followers, clients)
     };
     let (operations, bytes) = super::super::OUTRUN;
     let least = fast(operations, bytes);
@@ -4814,6 +4814,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
          all the time missed 2.2 of 100 gets",
     );
     page.states("The loader also refuses a `window_us` of 75,758,565 or more");
+    page.states(
+        "At 87,660 fills a second of four sizes for 120 s, nine tenths of the raw drive's rate for them, the one owner \
+         had 11,656 fills refused over this region. The two had none refused, on either of two drives, with 11,192 \
+         blocks free at the least",
+    );
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
         .collect();

@@ -367,8 +367,8 @@ lifts the largest object.
 
 On local NVMe drives those two ways buy two zones of different size:
 200,000,000 objects of 1,000 bytes take 111 owners of 1,831,821 keys on 111
-drives, with 555 CPUs and 344 GB of memory for their starts, or 21 owners of
-10,004,096 keys on 21 drives, with 105 CPUs and 218 GB. The first owner lays
+drives, with 555 CPUs and 349 GB of memory for their starts, or 21 owners of
+10,004,096 keys on 21 drives, with 105 CPUs and 229 GB. The first owner lays
 out a volume of 16 GiB, and the second one of 64 GiB under an `engine_bytes`
 of 1,557,237,088. No device has run an owner of 10,004,096 keys. On a
 simulated drive one filled, served 20,000 gets a second and published 1,000
@@ -512,7 +512,7 @@ of each length:
 | `keys_max` | `ebs` | `nvme` | `hdd` | 16,387 blocks | 65,539 blocks |
 | --- | --- | --- | --- | --- | --- |
 | 480,000 | 1,073,741,824 | 1,073,741,824 | 1,086,490,838 | 211,820,408 | 558,240,744 |
-| 1,834,944 | 1,200,381,006 | 1,796,608,922 | 1,823,807,918 | 223,913,700 | 784,141,608 |
+| 1,834,944 | 1,200,381,006 | 1,809,599,735 | 1,823,807,918 | 223,913,700 | 784,141,608 |
 
 The `ebs` column is of a volume of the first region, and the others are of
 volumes of the second.
@@ -1582,7 +1582,7 @@ tree take for each owner of one `nvme` drive:
 | Processors, one kept for the host | 11 | 21 | 41 |
 | Pages of 2 MiB for the arenas | 82 | 164 | 328 |
 | Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap | 85 | 168 | 333 |
-| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 6,087,355,408 | 12,354,870,792 | 24,889,896,960 |
+| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 6,113,337,034 | 16,030,572,108 | 33,796,588,608 |
 
 - **Interfaces and addresses.** Each owner takes one interface with one
   address, bound in a directory of its own
@@ -1645,15 +1645,15 @@ neither memory nor network traffic, and no run on such a host stands behind
 it.
 
 With no `engine_bytes` stated 2, 4 and 8 owners of a drive of 5,625 GB hold at
-most 1,062,518, 1,449,710 and 1,643,306 keys each, and that many objects of
+most 1,062,518, 1,449,930 and 1,643,512 keys each, and that many objects of
 1,000 bytes fill under 1 in 100 of the drive. So state the key for the share
 of the drive that small objects are to fill. Each owner more adds its fixed
 bytes, so the same share asks more memory in all of 8 owners than of 2:
 
 | Objects of 1,000 bytes on | `keys_max` of each of 8 | `engine_bytes` of each, at least | Three budgets of each | Of all 8 | Of 2 owners in all |
 | --- | --- | --- | --- | --- | --- |
-| 10 in 100 | 17,144,217 | 2,768,166,240 | 13,718,185,374 | 109,745,482,992 | 102,827,657,852 |
-| 50 in 100 | 85,721,088 | 13,168,557,408 | 62,961,151,749 | 503,689,213,992 | 497,207,518,438 |
+| 10 in 100 | 17,144,217 | 2,768,137,568 | 16,291,724,699 | 130,333,797,592 | 107,974,736,502 |
+| 50 in 100 | 85,721,088 | 13,168,528,736 | 65,534,691,074 | 524,277,528,592 | 502,354,597,088 |
 
 A file for the 8 owners states `owners` as 8, `volume_bytes` as 702,227,152,896,
 `object_bytes` as 1,000, the row's `keys_max`, which is one key for each 4,096
@@ -1781,9 +1781,9 @@ device at once, under the 39 write slots and the metadata slot. Its arena holds 
 of 2 MiB. Each maintenance buffer holds 1,048,576 bytes, the 256 blocks of
 one journal command, where it held 262,144: the arena of an owner on `hdd`
 grows by 12,582,912 bytes, 6 pages of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 95,128,512 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 94,935,616 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,721,664;
+stages and the capture's side list, where one on `ebs` charges 58,697,440;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and
@@ -1986,7 +1986,7 @@ record, so a return to that build takes a new volume, which starts cold.
   the prefix, and a warm start is charged for what the records of a full
   region can leave standing: for an owner of 1,000,000 keys of 1,024 bytes
   on 64 GiB a start asks 1,432,751,288 bytes at the most on `hdd` over
-  65,539 blocks where 16,387 take 1,073,741,824, and on `nvme` 1,405,405,376
+  65,539 blocks where 16,387 take 1,073,741,824, and on `nvme` 1,418,396,189
   where they take 1,073,741,824. The three budgets of an owner of 16,384
   such keys sum to 2,415,919,104 bytes on `hdd` and 2,415,919,104 on `nvme`,
   where 2,415,919,104 on `hdd` and 2,415,919,104 on `nvme` held a region of
