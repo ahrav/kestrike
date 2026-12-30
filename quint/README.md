@@ -211,8 +211,9 @@ cases of `witnessReboot` and `witnessRekey`. A
 reach case's credit therefore rests on the log being the checker's own for
 the case's inputs, which the judge holds by their digests.
 
-The runner stops a case at 1100 seconds. Two cases declare a deadline of their
-own, 5400 seconds: `displaced-cleared-no-end`
+The runner stops a case at 1100 seconds. Three cases declare a deadline of their
+own, 5400 seconds: `join-pass-publication-safety`
+([Cross-model joins](#cross-model-joins)), `displaced-cleared-no-end`
 ([Displaced writer model](#displaced-writer-model)) and `safety`, whose search generates 193,695,322 states, 25,309,954
 of them distinct, and took 2,611 seconds with eight workers on a 96-vCPU
 Graviton4 (Neoverse V2) host with other runs beside it, under Quint 0.33.0
@@ -2872,7 +2873,11 @@ activation or to the outgoing owner's later attempt. The seven leave out the
 drain's stages, the roll driver's order of the withdrawal and the submit, and a
 takeover over the target's bumped tenure (`witnessTakeoverOverTargetBump`):
 `takeoverStart` asks `E < EMAX`, the unedited model holds `EMAX = 3`, and the
-target's bump leaves `E = 3`. No tenure invariant requires
+target's bump leaves `E = 3`. They also hold no transfer that commits while its
+reply is lost and no late transfer that commits ahead of the outgoing owner's
+bump: the outgoing trace `handoffUnknownCommitted` stops at the timeout, and
+`handoffUnknownCommittedExits` follows the target in the model alone. No tenure
+invariant requires
 the drain before the
 withdrawal: a planned restart or a transfer issued from the serving phase
 with no `planDrain`, and a command action of a draining attempt, each pass
@@ -2988,7 +2993,8 @@ holder.
 After every step, the initial state included: the stored shard record's
 owner, `E` and standby equal `rec` (the owner and `E` on a trace from
 `init`, where the model names `h2` standby from `E = 0` and the code's
-record names one only after the owner's fresh Report); on a trace from
+record names one only after the owner's fresh Report); the store's own
+decisions so far are `decided`; on a trace from
 `reclaimInit`, each host's latest entry of the stored volume record, read
 behind any mark, is `live`, `ended` or `gone` as the model's newest entry of
 that host is, and the fence's mark stands behind it
@@ -3059,8 +3065,9 @@ The code and the model differ in seven places the replay states:
   that is not active, that holds a modification, that enrolls no pair for the
   target, that holds no preemptable pair of the owner, or whose limits for the
   target, where both are stated, do not cover the owner's. `planDrain` therefore writes a checkpoint of
-  the attempt's session into the shard record and one value of the limits for
-  the two hosts into the volume record. It also takes out the spare the
+  the attempt's session into the shard record. It also writes one value of the
+  limits for the two hosts into the volume record, so that the job's comparison
+  runs, which passes over a pair that states none, and takes out the spare the
   fixture's record names, since the model's root names none, so the job's read
   of the replacement receipt is not driven. The model conditions the write on
   the record's fields, the code on its version.
@@ -3129,7 +3136,7 @@ events. A trace records
 the model's SHA-256, its root, its seed and its recipe under `#meta.tenure`,
 and the replay refuses a trace whose digest differs from the model's. The
 `tenure-replay` case of the Quint lane regenerates the traces, requires them
-to equal the committed ones and replays them.
+to equal the committed ones byte for byte and replays them.
 
 The evidence is sampled: it covers the committed schedules alone. The link
 leaves out:
@@ -3199,7 +3206,11 @@ its Report #2 step dropped, each compared
 part of a trace altered alone, the end and the mark of the owner and of the
 third host in the model's entries, the action and each kind of argument a
 recipe names for a step, a fence step's host among them, and the recipe's
-length, an arm's Register
+length, a handoff trace with the store's decision or the transfer's reply
+dropped, or with the recorded owner, the decision, the phase, the
+withdrawal's cause or a row of `fb` altered alone, a transfer's job started
+with no withdrawal and one that sends a request behind its shard write, an
+arm's Register
 that the model places elsewhere than the code (the process's `registered`
 or `fencing` altered at the bump's reply or at the Register's step, on the
 trace whose restart issues a Register and on the one whose restart issues none), a fencer that connects before its sequence starts, a restart
@@ -3745,7 +3756,8 @@ snapshots the live entries (`CaptureConsistent`, capture model), a Publish
 names a slot in the possibly named set (`NamedIsPossible`, prefix model), an
 acknowledged invalidation is off-volume evidence the successor reads
 (`FencedCoverageComplete`, coverage model), and so is one whose coverage write
-committed (`CoverageNeverDecreases`), and a takeover is an acknowledged
+committed, which each later write of the page carries on
+(`CoverageNeverDecreases`), and a takeover is an acknowledged
 compare-and-swap that issues a new tenure: exact-version in the implementation
 and in this model's own takeover action, field-conditioned in the tenure
 model, which supplies `NoEpochReuse`.
@@ -5825,10 +5837,12 @@ single-model cases stay authoritative for their own models. Each join's
 `safety` keeps every source model's `safety` under the joint scheduler, and
 its own invariants state only the interface between them; none restates a
 stand-alone invariant under another name, and no join mutant carries the
-mutation list of a registered mutant. No case compares the mutation lists,
-and none holds the prefix-saturation floor rule to the prefix model's text:
-an editor of a join mutant reads the registered mutants' lists, and an editor
-of the floor rule or of the prefix model's shrink condition reads the other.
+mutation list of a registered mutant. Two cases of the family's test file hold
+the texts: `no_join_mutant_repeats_a_registered_mutant` compares the mutation
+lists, and `the_floor_rule_is_the_prefix_models_shrink_condition` holds the
+prefix-saturation floor rule to the prefix model's text. Both compare text
+alone, so an editor still reads whether two mutants or two conditions mean the
+same.
 
 A projection module imports two source models as instances (`import
 capture(BOUND = BOUND) as C from "./capture"`), and `passPublication` three.
@@ -6140,15 +6154,19 @@ the journal's from the cut 0. The statement is for one pass and rests on `END`,
 DURABLE and NEW-EXCLUSION as the suffix model does, and the bound of 27 steps
 ends histories that could go on.
 
-Its two mutants break the property at the commit, and neither changes a
-loaded membership: a search of each for the clause on the recovery alone, to 23
-steps for the first and to 27 for the second, ends with no violation. No source
-model of the join holds what an unread unit's write left, and a replay from the
-earlier cut reads the same blocks while the region holds them.
+Its two mutants break the property at the commit. `publish-before-read-back`
+changes no loaded membership, since no source model of the join holds what an
+unread unit's write left. `replay-from-earlier-cut` can: where a REMOVE sealed
+ahead of the pass is not on the medium at the loss, the replay from the cut 0
+loads the entry that the named capture leaves out. The clause on the recovery
+asks only that no member is lost. A search of each mutant for that clause
+alone, to 23 steps for the first and to 27 for the second, ends with no
+violation and says nothing of an added entry.
 `suffix-mutant-cut-at-publish`, whose later cut skips a recorded REMOVE, and
 `pass-published-at-completion`, whose checkpoint loses the saved member, stand
-for those losses. The half of the property that keeps the placed slot apart
-from the named one ahead of the commit has no mutant among the cases. The edit
+for loads that a wrong cut or a wrong checkpoint changes. The half of the
+property that keeps the placed slot apart from the named one ahead of the
+commit has no mutant among the cases. The edit
 that places the pass on the named slot fails it at `place`; without that half
 the edit fails at the commit alone, so a pass lost ahead of its commit would
 pass. No case holds those runs.
@@ -6157,7 +6175,8 @@ The replay of this projection can keep a member whose REMOVE is not durable.
 Where an acknowledged INVALIDATE removed the member, the warm successor leaves
 it out at its test of the fenced coverage, which the module does not hold:
 NEW-EXCLUSION is a premise on the device, and `join-coverage-preserve-safety`
-checks apart from the journal that the successor's fenced coverage covers every invalidation that recovery excludes. No replay reaches the
+checks apart from the journal that a recovery loads no entry which the
+successor's fenced coverage covers (`CoveredExcluded`). No replay reaches the
 module yet, so no check ties a step of it to the code.
 
 The coverage-preserve projection checks that the recovering tenure's fenced
