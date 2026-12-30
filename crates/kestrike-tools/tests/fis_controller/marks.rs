@@ -775,8 +775,9 @@ fn a_frontier_compares_by_exact_value_or_by_code_point() {
 
 /// A lock another holder keeps past the observer's 5 s limit is the refused attempt's system error, worded as
 /// the wait, with the clock read until the limit passed; a log line that is no JSON is refused as
-/// unreadable by a mark's append and by an event's read alike, as is a log that ends within a
-/// line; and a log that is no regular file, by the error of one that cannot seek, is the
+/// unreadable by a mark's append and by an event's read alike; a log that ends within a line is
+/// refused as unreadable by a mark's append alone, since a read refuses no log for its last
+/// line's end; and a log that is no regular file, by the error of one that cannot seek, is the
 /// system error naming no file. Each leaves the section without a window.
 #[test]
 fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {

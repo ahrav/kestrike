@@ -49,8 +49,10 @@ pub(crate) struct Closing {
     pub(crate) receipt_text: Option<String>,
     /// `receipt_text` is a receipt that names no launch, as the recorded script's fixtures are.
     /// The case writes an uncredited one with the launch's profile, role, episode and revision
-    /// in its section, as the lane writes every receipt: the controller takes a verdict from an
-    /// uncredited receipt only under those four names.
+    /// in its section: the controller takes a verdict from an uncredited receipt only under
+    /// those four names. The lane writes the first three into every receipt and `revision`
+    /// behind its read of the host's facts, so the receipt of a role that faults at that read
+    /// holds three of them.
     pub(crate) launched: bool,
     pub(crate) failed_before_abandon: bool,
     pub(crate) ignore_abandon: bool,

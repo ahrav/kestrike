@@ -1304,8 +1304,10 @@ fn read_made_reads_a_path_only_where_it_holds_the_file_its_caller_holds_open() {
 /// among the directories 4; of the decimal names whatever stands under them 6; of the decimal
 /// directories behind their links 4; and of the names that start with no `0` it gives 2. With
 /// the three groups taken away the count is 0 and `vfio` reads `unavailable`, where a count of
-/// entries still reads `iommu`. The directory `3` beside the file `4` is the tree of the
-/// recorded row `iommu_groups filled`, whose script counted both.
+/// entries still reads `iommu`. Last, with the directory `07` taken away and a directory `30`
+/// made, the tree holds one group beside the regular files `3` and `4`, and the count is 1. The
+/// tree of the retired recorded row `iommu_groups filled` held the directory `3` and the regular
+/// file `4`, and its script counted both.
 #[test]
 fn an_iommu_group_is_a_directory_under_a_canonical_decimal_name() {
     let kernel = Kernel::new(

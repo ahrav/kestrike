@@ -454,8 +454,10 @@ fn a_read_gives_every_event_in_order() {
 
 /// A log that holds text and does not end at a line boundary refuses an append by the error of
 /// an unterminated log and keeps its bytes: a whole event without its line feed, a cut event, and
-/// a last line of blanks. An append that writes behind such a line joins the two on one line,
-/// which is no JSON, so the judge can read no event of the log again. The same event behind a
+/// a last line of blanks. The refusal is by the line's end and not by what the joined line would
+/// be: an append that writes behind a whole or a cut event joins the two on one line, which is
+/// no JSON, so the judge can read no event of the log again, and a last line of blanks is
+/// refused as well, though an event behind blanks would parse. The same event behind a
 /// line feed, behind a carriage return and a line feed, and behind a lone carriage return, each
 /// of which the log's reads take as a line's end, takes the append as its second event.
 #[test]
