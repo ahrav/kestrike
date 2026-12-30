@@ -2562,6 +2562,15 @@ fn released(out: &str) -> bool {
     verdicts.next() == Some("released") && verdicts.next().is_none()
 }
 
+/// The words of the bind tool's release of the state directory `state`: `--release --state-dir` with the
+/// directory, and `--volume` with the volume that `serving` names, the readiness line
+/// `start volume=V ...`, so that the tool holds the directory's record to that volume. `None` for a line
+/// that names no volume.
+fn release_words<'w>(state: &'w str, serving: &'w str) -> Option<Vec<&'w str>> {
+    let volume = (serving.split(' ')).find_map(|word| word.strip_prefix("volume="))?;
+    Some(vec!["--release", "--state-dir", state, "--volume", volume])
+}
+
 /// What one of the two owner-side cases does beside the start, the serve time, the stop and the release.
 #[derive(Clone, Copy)]
 enum Beside {
@@ -2679,9 +2688,7 @@ fn supervised(beside: Beside) {
     let (status, out) = ran(&binary, &["stop", "--config", &config]);
     assert_eq!(status, Some(0), "stop: {out}");
     // The release names the volume of the readiness line, so the bind tool holds its record to it.
-    let volume = (serving.split(' ')).find_map(|word| word.strip_prefix("volume="));
-    let volume = volume.expect("the readiness line names its volume");
-    let release = ["--release", "--state-dir", &state, "--volume", volume];
+    let release = release_words(&state, serving).expect("the readiness line names its volume");
     let (status, out) = ran(bind[0], &release);
     assert_eq!(status, Some(0), "the release: {out}");
     assert!(released(&out), "the release's verdict: {out}");
@@ -2766,6 +2773,20 @@ fn the_kill_s_witnesses_are_held_to_the_child_that_the_readiness_line_named() {
     ] {
         assert_eq!(one_child(serving, note, restart), None, "{note}{restart}");
     }
+}
+
+/// The release names the volume of the readiness line ([`release_words`]): the line
+/// `start volume=vol-0a incarnation=2 serving_us=1150` gives `--volume vol-0a` behind the state
+/// directory's two words, and a line that names no volume gives no words. A release without `--volume`
+/// would have the bind tool release whatever volume the directory's record names.
+#[test]
+fn the_release_names_the_volume_of_the_readiness_line() {
+    let state = "/var/lib/kestrike/owner-1";
+    let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
+    let words = ["--release", "--state-dir", state, "--volume", "vol-0a"];
+    assert_eq!(release_words(state, serving), Some(words.to_vec()));
+    let unnamed = "start incarnation=2 serving_us=1150";
+    assert_eq!(release_words(state, unnamed), None);
 }
 
 /// The release's witness is the bind tool's verdict `released` on a line of its own. The tool's other
