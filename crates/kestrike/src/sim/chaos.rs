@@ -615,17 +615,6 @@ pub(crate) const DECLINED: [Candidate; 63] = [
         ),
     },
     Candidate {
-        function: "Serial::try_hold",
-        file: "host/several.rs",
-        kind: Attempt::TryLock,
-        outcome: "`None` while an owner's thread holds the mutex; the guard of a poisoned mutex",
-        disposition: Disposition::Declined(
-            "no profile enters the function: by the callers in the source, only \
-             `Guarded::turn` calls it, the crate's unit tests alone build a `Guarded`, and \
-             no profile's plan runs them",
-        ),
-    },
-    Candidate {
         function: "Gate::attempt",
         file: "storage/gate.rs",
         kind: Attempt::CompareExchange,
