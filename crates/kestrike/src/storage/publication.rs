@@ -315,11 +315,11 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<ExtentLease<'s, P>, FillPublishError> {
-        let mut kept = Kept::Nothing;
+        let (mut fill, mut kept) = (self, Kept::Nothing);
         let published =
-            self.publish_keeping(volume, (expires_at_ticks, None), tries, budget, &mut kept);
-        if let Kept::Fill(fill) = kept {
-            let _ = fill.refuse(FillPublishError::Contended);
+            fill.publish_keeping(volume, (expires_at_ticks, None), tries, budget, &mut kept);
+        if kept == Kept::Fill {
+            fill.refuse(FillPublishError::Contended);
         }
         published
     }
@@ -332,12 +332,12 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     ///
     /// As [`publish`](Self::publish).
     pub fn publish_keeping<D: Disk>(
-        self,
+        &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
         (expires_at_ticks, turn): (u64, Option<u64>),
         tries: usize,
         budget: &mut WorkBudget,
-        kept: &mut Kept<'s, 'a, P>,
+        kept: &mut Kept,
     ) -> Result<ExtentLease<'s, P>, FillPublishError> {
         // The bind stores the slot's record, policy link, naming and deadline lines under the pool gate. The record's writes and their terminals ran since the claim hinted those lines, so they are requested again before the first check and arrive while the checks, the expiry's clock samples and the routing run. A refusal below leaves the hints without effect: only addresses are formed.
         if let Some((pool, _)) = self.storage().live() {
@@ -372,8 +372,8 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             return Err(self.unbound(volume, error, kept));
         }
         let (id, tail) = (self.id(), self.kept());
-        let mut this = ManuallyDrop::new(self);
-        this.end_writes(volume);
+        self.spent = true;
+        self.end_writes(volume);
         // The reservation's credits: returned by any refusal before custody
         // names them, an unwind included.
         let owed = Owed {
@@ -387,25 +387,24 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if let Some(hook) = AFTER_BIND.with(|h| h.borrow_mut().take()) {
             hook();
         }
-        Self::install_bound(this, volume, authority, owed, tries, budget, kept)
+        self.install_bound(volume, authority, owed, tries, budget, kept)
     }
 
     #[cold]
     #[inline(never)]
     fn unbound<D: Disk>(
-        self,
+        &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
         error: CompleteError,
-        kept: &mut Kept<'s, 'a, P>,
+        kept: &mut Kept,
     ) -> FillPublishError {
         if error == CompleteError::Gate(GateError::Contended) {
-            let mut fill = self;
-            fill.busy = true;
-            *kept = Kept::Fill(fill);
+            self.busy = true;
+            *kept = Kept::Fill;
             return FillPublishError::Contended;
         }
         let storage = self.storage();
-        let (reservation, record) = self.into_parts(volume);
+        let (reservation, record) = self.take_parts(volume);
         let owed = Owed {
             storage,
             count: FILL_CREDITS,
@@ -423,41 +422,41 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     #[cold]
     #[inline(never)]
     fn publish_bound<D: Disk>(
-        self,
+        &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
         tries: usize,
         budget: &mut WorkBudget,
-        kept: &mut Kept<'s, 'a, P>,
+        kept: &mut Kept,
     ) -> Result<ExtentLease<'s, P>, FillPublishError> {
         let authority = volume.serving_token();
         let owed = Owed {
             storage: self.storage(),
             count: usize::from(self.bound),
         };
-        let this = ManuallyDrop::new(self);
-        Self::install_bound(this, volume, authority, owed, tries, budget, kept)
+        self.spent = true;
+        self.install_bound(volume, authority, owed, tries, budget, kept)
     }
 
     #[inline(always)]
     fn install_bound<D: Disk>(
-        mut this: ManuallyDrop<Self>,
+        &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
         authority: Option<crate::failover::serving::Token>,
         owed: Owed<'s, P>,
         tries: usize,
         budget: &mut WorkBudget,
-        kept: &mut Kept<'s, 'a, P>,
+        kept: &mut Kept,
     ) -> Result<ExtentLease<'s, P>, FillPublishError> {
-        let storage = this.storage();
-        let id = this.id();
+        let storage = self.storage();
+        let id = self.id();
         #[cfg(not(test))]
         let completed = Completed::new(storage, id);
         #[cfg(test)]
-        let completed = Completed::new(storage, id, this.record().key);
+        let completed = Completed::new(storage, id, self.record().key);
         let mut completed = ManuallyDrop::new(completed);
         let candidate = Candidate {
             completed: &mut completed,
-            record: this.record(),
+            record: self.record(),
         };
         let mut busy = 0;
         let installed = install(storage, candidate, owed, tries, budget, &mut busy, || {
@@ -470,9 +469,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             0 => {}
             FOLLOWED => *kept = Kept::Followed,
             credits => {
-                this.bound = credits;
-                this.busy = true;
-                *kept = Kept::Fill(ManuallyDrop::into_inner(this));
+                self.bound = credits;
+                (self.busy, self.spent) = (true, false);
+                *kept = Kept::Fill;
             }
         }
         installed
@@ -481,13 +480,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
 
 const FOLLOWED: u8 = u8::MAX;
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the caller moves the fill from this place into its own record without an allocation"
-)]
-pub enum Kept<'s, 'a, P: Platform> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
     Nothing,
-    Fill(WritableFill<'s, 'a, P>),
+    Fill,
     Followed,
 }
 
@@ -880,9 +876,9 @@ fn refused(record: &AttemptRecord<'_>, error: FillPublishError) -> FillPublishEr
 
 impl<P: Platform> WritableFill<'_, '_, P> {
     /// Refuses the publication before the record is bound and the shard gate taken: records `error`'s terminal, then ends the fill as its drop does, which can try the pool gate.
-    fn refuse(self, error: FillPublishError) -> FillPublishError {
+    fn refuse(&mut self, error: FillPublishError) -> FillPublishError {
         let error = refused(self.record(), error);
-        drop(self);
+        self.dispose();
         error
     }
 }

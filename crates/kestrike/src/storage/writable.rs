@@ -289,6 +289,8 @@ pub struct WritableFill<'s, 'a, P: Platform> {
     /// `bound` is zero while the reservation owns a filling slot. After a bind, the slot is resident and `bound` counts the credits the fill must return.
     pub(super) bound: u8,
     pub(super) busy: bool,
+    /// Whether the extent, the record and the credits left this owner: to a publication in place, or by its disposal. Every later end does nothing.
+    pub(super) spent: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -663,6 +665,7 @@ fn revalidated<'s, 'a, P: Platform>(
                 kept,
                 bound: 0,
                 busy: false,
+                spent: false,
             })
         }
         Err(error) => {
@@ -1867,18 +1870,17 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         }
     }
 
-    /// Ends the write set on `volume` and transfers the reservation, the undeparted record and the fill's two `Shared` credits without running `Drop`; the receiver owes the disposal and the departure in that order, and each credit's return or its transfer to a lease or the row. Staged buffers return to their pool.
-    pub(super) fn into_parts<D: Disk>(
-        self,
+    /// Ends the write set on `volume` and transfers the reservation, the undeparted record and the fill's two `Shared` credits, which spends the fill; the receiver owes the disposal and the departure in that order, and each credit's return or its transfer to a lease or the row. Staged buffers return to their pool.
+    pub(super) fn take_parts<D: Disk>(
+        &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
     ) -> (ExtentReservation<'s, P>, AttemptRecord<'s>) {
-        let mut this = ManuallyDrop::new(self);
-        if let Some(staging) = this.staging.take() {
-            volume.end_fill(staging.set);
-        }
-        // SAFETY: `this` is never dropped, so the reservation is taken exactly once.
-        let reservation = unsafe { ManuallyDrop::take(&mut this.reservation) };
-        (reservation, this.record)
+        debug_assert!(!self.spent, "a fill leaves its parts once");
+        self.spent = true;
+        self.end_writes(volume);
+        // SAFETY: the fill was unspent and `spent` keeps every later end off the reservation, so it is taken exactly once.
+        let reservation = unsafe { ManuallyDrop::take(&mut self.reservation) };
+        (reservation, self.record)
     }
 }
 
@@ -2208,6 +2210,9 @@ impl<P: Platform> WritableFill<'_, '_, P> {
     // Forced inline: out of line, the owner's fields are read back from the memory the caller's move just wrote them to.
     #[inline(always)]
     fn end(&mut self) {
+        if std::mem::replace(&mut self.spent, true) {
+            return;
+        }
         if self.bound != 0 {
             return self.end_bound();
         }
@@ -2242,21 +2247,30 @@ impl<P: Platform> WritableFill<'_, '_, P> {
             self.storage.unlent.fetch_add(1, Ordering::Release);
         }
     }
-}
 
-impl<P: Platform> Drop for WritableFill<'_, '_, P> {
-    /// The bounded fallback for an owner that was not aborted: the same disposal, departure and credit returns, the disposal and departure run out of line on the reservation and the record's state word and serial rather than on the owner, so the out-of-line part never receives the owner's address.
+    /// The end of an owner that was not aborted, once: the same disposal, departure and credit returns, the disposal and departure run out of line on the reservation and the record's state word and serial rather than on the owner, so the out-of-line part never receives the owner's address.
     /// Only a panicking disposal differs: here the unwinding reservation parks its abandonment.
     #[inline(always)]
-    fn drop(&mut self) {
+    pub(super) fn dispose(&mut self) {
+        if std::mem::replace(&mut self.spent, true) {
+            return;
+        }
         if self.bound != 0 {
             return self.end_bound();
         }
-        // SAFETY: the reservation is taken exactly once, here, and `self` is not used as a whole afterwards.
+        // SAFETY: the fill was unspent and `spent` is set, so the reservation is taken exactly once, here.
         let reservation = unsafe { ManuallyDrop::take(&mut self.reservation) };
         end_parts(self.record.state, self.record.serial, reservation);
         self.leave_set();
         return_fill_credits(self.storage);
+    }
+}
+
+impl<P: Platform> Drop for WritableFill<'_, '_, P> {
+    /// The bounded fallback for an owner that was neither aborted nor published.
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.dispose();
     }
 }
 
