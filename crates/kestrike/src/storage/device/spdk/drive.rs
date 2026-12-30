@@ -20,7 +20,7 @@ use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use spdk_sys as sys;
@@ -58,6 +58,7 @@ type Kept = Mutex<Vec<(u64, DeviceLease)>>;
 pub struct Shared {
     lost: Arc<AtomicBool>,
     disabled: AtomicBool,
+    failed: OnceLock<usize>,
     /// One word a range: its [`SeatPhase`] in the low three bits and the count of its lends above them.
     phases: Box<[AtomicU64]>,
     leases: Box<[Kept]>,
@@ -66,6 +67,10 @@ pub struct Shared {
 }
 
 impl Shared {
+    fn unwritten(&self, range: usize) {
+        let _ = self.failed.set(range);
+    }
+
     fn phase(&self, range: usize) -> SeatPhase {
         const PHASES: [SeatPhase; 8] = [
             SeatPhase::Free,
@@ -167,6 +172,10 @@ impl Holder for Lent {
 
     fn disabled(&self) -> bool {
         self.shared.disabled.load(Ordering::Acquire)
+    }
+
+    fn unwritten(&self) {
+        self.shared.unwritten(self.range);
     }
 
     fn quiet(&self) -> bool {
@@ -584,6 +593,7 @@ impl<'l, N: Native> Drive<'l, N> {
         let shared = Arc::new(Shared {
             lost: Arc::default(),
             disabled: AtomicBool::new(false),
+            failed: OnceLock::new(),
             phases: phases.collect(),
             leases: ranges.iter().map(|_| Mutex::default()).collect(),
             formatted: Mutex::default(),
@@ -680,6 +690,11 @@ impl<'l, N: Native> Drive<'l, N> {
 
     pub fn undrained(&self) -> Option<usize> {
         self.undrained
+    }
+
+    pub fn failed(&self) -> Option<usize> {
+        let failed = self.shared.failed.get().copied();
+        failed.filter(|_| self.closing.is_some())
     }
 
     pub fn waits(&self, range: usize) -> bool {
@@ -812,6 +827,9 @@ impl<'l, N: Native> Drive<'l, N> {
         let failed = !open && staging.failed_write;
         if !lost && open && late {
             self.undrained = Some(range);
+        }
+        if failed {
+            self.shared.unwritten(range);
         }
         if lost || (open && late) || failed {
             self.shared

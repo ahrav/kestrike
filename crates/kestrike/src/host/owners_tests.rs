@@ -16,6 +16,7 @@ const OWNERS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Line {
+    Silent(usize),
     Began {
         owner: usize,
         entry: Option<u64>,
@@ -152,6 +153,10 @@ impl<'t> Holding for Held<'t> {
 
     fn turn_beside(&mut self, now_us: u64) -> Turn {
         self.turn(now_us)
+    }
+
+    fn silent(&mut self, range: usize) {
+        self.stage.log(Line::Silent(range));
     }
 
     fn close(&mut self, _: u64) {
@@ -601,6 +606,12 @@ fn silence(way: Way) {
     assert!(
         (DRAIN_BOUND_US..=DRAIN_BOUND_US + 5 * STEP_US).contains(&closed),
         "the drive closes a drain bound behind the ask: {closed} in {lines:?}"
+    );
+    let named = stage.times(|line| *line == Line::Silent(0));
+    assert_eq!(
+        named,
+        [time(Line::Closed)],
+        "the silent owner is named once, where the drive closes for it"
     );
     assert_eq!(over, Over::Closed);
 }

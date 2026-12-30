@@ -605,6 +605,10 @@ impl<H: Holding> Holding for Guarded<'_, H> {
         self.holder.undrained()
     }
 
+    fn failed(&self) -> Option<usize> {
+        self.holder.failed()
+    }
+
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {
         self.holder.ended_proof(range)
     }

@@ -2819,6 +2819,9 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             }
             let ended = polled.is_ok() && !open(self.staging());
             let failed = ended && self.staging().failed_write;
+            if failed {
+                self.holder.unwritten();
+            }
             if (failed || quiet(&self.holder)) && self.leave(SeatPhase::Quiet) {
                 self.staging().failed_write = failed;
             }

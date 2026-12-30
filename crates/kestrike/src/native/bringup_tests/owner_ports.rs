@@ -1245,3 +1245,18 @@ fn an_attach_that_unwinds_gives_its_thread_s_lcore_back() {
         assert_eq!(left, u32::MAX, "the thread ends with no lcore of its own");
     });
 }
+
+#[test]
+fn the_line_of_a_card_that_one_of_several_owners_lost_leaves_the_act_to_that_owner_s_own_line() {
+    for contained in [true, false] {
+        let kept = Kept::default();
+        let lines = Handoff::over(kept.clone(), "one-of-several", 16, 4096).unwrap();
+        let why = "the function at 0000:00:06.0: no reset is shown";
+        crate::native::ena::unstopped(&lines, why, &crate::native::Asked::default(), contained);
+        assert_eq!(lines.finish(DEADLINE), tally(1, 0, 1, 0));
+        let line = "no stop is shown of the function at 0000:00:06.0: no reset is shown; one owner of several in \
+                    this process keeps the memory that the function can write, and that owner's own line behind \
+                    this one states the act\n";
+        assert_eq!(kept.text(), line, "contained: {contained}");
+    }
+}

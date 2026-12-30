@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
+use super::agent::RESTART_GRACE_US;
 use super::config::Config;
 use super::owner_body::{Owner, body};
 use super::owners::{self, Ending, Holding, Over, Owners, Ran, WAITED_US};
@@ -428,6 +429,22 @@ pub fn unanswered(owner: usize) -> String {
     )
 }
 
+pub fn unwritten(owner: usize) -> String {
+    format!(
+        "a write of owner {owner} did not end as written and can still land: the drive closes, since its \
+         controller's disable alone ends that write, and every owner of this process stops with it"
+    )
+}
+
+pub fn silent(owner: usize) -> String {
+    format!(
+        "owner {owner} said no status for {} s and did not end within {} s of its stop: the drive closes, and \
+         every owner of this process stops with it",
+        RESTART_GRACE_US / 1_000_000,
+        DRAIN_BOUND_US / 1_000_000
+    )
+}
+
 pub fn waited(owner: usize, seconds: u64) -> String {
     format!(
         "owner {owner} has not ended {seconds} s behind the stop of every owner: the process waits for \
@@ -455,6 +472,13 @@ struct Behind {
 }
 
 impl Behind {
+    fn of(owners: usize) -> Self {
+        Self {
+            lost: OnceLock::new(),
+            told: (0..owners).map(|_| AtomicBool::new(false)).collect(),
+        }
+    }
+
     fn line(&self, at: usize) -> Option<String> {
         let by = self.lost.get().filter(|by| **by != at)?;
         let first = !self.told[at].swap(true, Ordering::AcqRel);
@@ -475,11 +499,10 @@ impl<H: Holding> Holding for Watched<'_, H> {
 
     fn turn(&mut self, now_us: u64) -> Turn {
         let turned = self.holder.turn(now_us);
-        if turned != Turn::Lending
-            && !self.closing.replace(true)
-            && let Some(range) = self.holder.undrained()
-        {
-            (self.said)(unanswered(range));
+        if turned != Turn::Lending && !self.closing.replace(true) {
+            let unwritten = || self.holder.failed().map(unwritten);
+            let cause = self.holder.undrained().map(unanswered).or_else(unwritten);
+            cause.into_iter().for_each(self.said);
         }
         turned
     }
@@ -494,6 +517,14 @@ impl<H: Holding> Holding for Watched<'_, H> {
 
     fn undrained(&self) -> Option<usize> {
         self.holder.undrained()
+    }
+
+    fn failed(&self) -> Option<usize> {
+        self.holder.failed()
+    }
+
+    fn silent(&mut self, range: usize) {
+        (self.said)(silent(range));
     }
 
     fn unmapped(&mut self, range: usize, waited_us: u64) {
@@ -535,10 +566,7 @@ where
         park,
     } = owners;
     let running: Vec<AtomicBool> = ranges.iter().map(|_| AtomicBool::new(false)).collect();
-    let behind = Behind {
-        lost: OnceLock::new(),
-        told: ranges.iter().map(|_| AtomicBool::new(false)).collect(),
-    };
+    let behind = Behind::of(ranges.len());
     let (closing, read) = (Cell::new(false), Cell::new(0_u64));
     let mut clock = || {
         read.set(now_us());

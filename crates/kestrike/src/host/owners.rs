@@ -70,6 +70,12 @@ pub trait Holding {
         None
     }
 
+    fn failed(&self) -> Option<usize> {
+        None
+    }
+
+    fn silent(&mut self, _range: usize) {}
+
     /// If the driver drops before proving the device stopped, the holder returns `Some(DeviceStopped)` after
     /// draining `range`.
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped>;
@@ -384,6 +390,10 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                 if pulse.served.load(Ordering::Acquire) && quiet_us >= RESTART_GRACE_US {
                     self.ranges[at].stop.store(true, Ordering::Release);
                     if now.saturating_sub(*owner.asked_us.get_or_insert(now)) >= DRAIN_BOUND_US {
+                        if self.over.is_none() {
+                            self.over = Some(Over::Closed);
+                            self.holder.silent(at);
+                        }
                         self.holder.close(now);
                     }
                 }
@@ -559,6 +569,10 @@ impl<N: Native> Holding for Drive<'_, N> {
 
     fn undrained(&self) -> Option<usize> {
         Drive::undrained(self)
+    }
+
+    fn failed(&self) -> Option<usize> {
+        Drive::failed(self)
     }
 
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {

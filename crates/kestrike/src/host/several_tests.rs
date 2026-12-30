@@ -1483,3 +1483,72 @@ fn a_serving_that_unwinds_past_the_hook_counts_against_its_owner_with_no_note() 
         assert!(!end.struck, "a whole tenure counts none: {end:?}");
     });
 }
+
+struct Closes {
+    undrained: Option<usize>,
+    failed: Option<usize>,
+}
+
+impl crate::host::owners::Holding for Closes {
+    type Seat = ();
+
+    fn lend(&mut self, _: usize) -> Option<()> {
+        None
+    }
+
+    fn turn(&mut self, _: u64) -> crate::storage::Turn {
+        crate::storage::Turn::Closing
+    }
+
+    fn turn_beside(&mut self, now_us: u64) -> crate::storage::Turn {
+        self.turn(now_us)
+    }
+
+    fn close(&mut self, _: u64) {}
+
+    fn undrained(&self) -> Option<usize> {
+        self.undrained
+    }
+
+    fn failed(&self) -> Option<usize> {
+        self.failed
+    }
+
+    fn ended_proof(&mut self, _: usize) -> Option<crate::native::DeviceStopped> {
+        None
+    }
+}
+
+#[test]
+fn a_drive_that_closes_for_one_owner_is_said_once_with_that_owner_s_index_and_its_cause() {
+    use crate::host::owners::Holding;
+
+    let (two, four) = (Some(2), Some(4));
+    for (undrained, failed, silent, expected) in [
+        (two, None, None, vec![super::unanswered(2)]),
+        (None, four, None, vec![super::unwritten(4)]),
+        (None, None, Some(1), vec![super::silent(1)]),
+        (None, None, None, vec![]),
+    ] {
+        let lines = std::cell::RefCell::new(Vec::new());
+        let said = |line: String| lines.borrow_mut().push(line);
+        let (closing, behind) = (std::cell::Cell::new(false), super::Behind::of(8));
+        let holder = Closes { undrained, failed };
+        let mut watched = super::Watched {
+            holder,
+            closing: &closing,
+            said: &said,
+            behind: &behind,
+        };
+        silent.into_iter().for_each(|range| watched.silent(range));
+        watched.turn(1);
+        watched.turn(2);
+        assert_eq!(*lines.borrow(), expected);
+        for line in &expected {
+            assert!(
+                line.contains("the drive closes") && line.contains("every owner of this process"),
+                "{line}"
+            );
+        }
+    }
+}

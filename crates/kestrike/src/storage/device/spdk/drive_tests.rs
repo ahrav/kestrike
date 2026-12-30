@@ -872,7 +872,9 @@ fn failed_write(early: bool) {
         failing.disk.stop_proof().is_none(),
         "a failed write gives no proof"
     );
+    assert_eq!(drive.failed(), None, "ahead of the turn that reads the end");
     assert_eq!(drive.turn(1), Turn::Closing);
+    assert_eq!((drive.failed(), drive.undrained()), (Some(0), None));
     assert_eq!(drive.lend(0).err(), Some(LendRefusal::Closed));
     assert_eq!(
         sibling.submit(true, 0, 0),
