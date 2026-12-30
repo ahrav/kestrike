@@ -5,12 +5,13 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::bind::DeviceLock;
-use crate::bind::fixture::with_non_utf8_base;
+use crate::bind::fixture::{Live, with_non_utf8_base};
 use crate::bind::tool_tests::errno_action;
 use crate::exact_child::{self, ExactChild, Outcome, credited, entered};
 
@@ -67,8 +68,8 @@ fn a_control_child() {
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
             exact_child::report(&format!("lock descriptors {held} refused {refused}"));
         }
-        Ok("released") => signals_behind_a_failed_wait(),
-        Ok("filtered") => signals_under_filters(),
+        Ok("released") => exact_child::on_the_caller(signals_behind_a_failed_wait),
+        Ok("filtered") => exact_child::on_the_caller(signals_under_filters),
         Ok("lead") => lead(),
         other => panic!("unknown scenario {other:?}"),
     }
@@ -450,12 +451,14 @@ fn zombie(pid: u32) -> bool {
 
 fn signals_under_filters() {
     // The worker thread isolates the spawn-failure filters from the signal
-    // legs.
+    // legs, and its supervisors start on it, under its filters.
     let (wait, creation) = std::thread::spawn(|| {
-        answered(&[libc::SYS_waitid], errno_action(libc::ECHILD));
-        let wait = failed_spawn();
-        answered(&[libc::SYS_clone3], errno_action(libc::EAGAIN));
-        (wait, failed_spawn())
+        exact_child::on_the_caller(|| {
+            answered(&[libc::SYS_waitid], errno_action(libc::ECHILD));
+            let wait = failed_spawn();
+            answered(&[libc::SYS_clone3], errno_action(libc::EAGAIN));
+            (wait, failed_spawn())
+        })
     })
     .join()
     .expect("both spawns fail");
@@ -565,8 +568,15 @@ fn signals_under_filters() {
 ///
 /// Each leg's bound is read behind its spawn's return, so it spans that
 /// child's own start and reports and no wait for another case's membership.
+///
+/// The case counts the signals of its own thread, so its supervisors start
+/// and end on that thread.
 #[test]
 fn each_kill_counts_one_signal_and_a_returned_status_ends_them() {
+    exact_child::on_the_caller(kills_counted_on_the_caller);
+}
+
+fn kills_counted_on_the_caller() {
     let (ended, own_end) = attempts(|| control("pass").finish(Instant::now() + DEADLINE));
     let (killed, kill) = attempts(|| stall_child().kill());
     let (stalled, deadline) = attempts(|| stall_child().finish(Instant::now() + STALL));
@@ -984,6 +994,37 @@ fn a_child_holds_no_descriptor_of_a_lock_its_parent_holds() {
             reports.last().map(String::as_str),
             Some("lock descriptors 0 refused true"),
             "the parent's lock stays held by the parent alone"
+        );
+    });
+}
+
+/// A start on a thread of the table apart waits for no membership and hands its child no descriptor of the
+/// caller's cases. The case holds a test membership, a device lock and a descriptor of the lock's file that an
+/// execution keeps. A start through `spawn_quiet` would wait for that membership to its bound and panic, and a
+/// child created on the cases' table would hold the kept descriptor behind its execution and count it.
+#[test]
+fn a_child_started_beside_a_membership_holds_no_descriptor_its_parent_s_cases_hold() {
+    with_non_utf8_base(|dir| {
+        let lock = DeviceLock::acquire(dir, "0000:00:1f.0").unwrap();
+        let kept = fs::File::open(dir.join("0000:00:1f.0.lock")).unwrap();
+        // SAFETY: `kept` is a live descriptor this case owns, and the call clears its close-on-exec flag alone.
+        let inheritable = unsafe { libc::fcntl(kept.as_raw_fd(), libc::F_SETFD, 0) };
+        assert_eq!(inheritable, 0, "premise: an execution keeps the descriptor");
+        let membership = Live::enter();
+        let outcome = ExactChild::spawn(
+            CONTROL,
+            &[(SCENARIO, OsStr::new("locks")), (LOCKS, dir.as_os_str())],
+        )
+        .unwrap()
+        .finish(Instant::now() + DEADLINE);
+        drop((membership, kept, lock));
+        let Outcome::Completed { reports } = &outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(
+            reports.last().map(String::as_str),
+            Some("lock descriptors 0 refused true"),
+            "the child holds a descriptor of its parent's case, or the lock left its holder"
         );
     });
 }

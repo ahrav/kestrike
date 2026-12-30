@@ -33,6 +33,8 @@ const DECLARED: &str = "an `extern` declaration of a C function that starts no p
 const SIM_FORK: &str = "calls `spawn` of `sim/fork.rs`, whose fork has its own row";
 const OWN_TABLE: &str = "`CLOSE_RANGE_UNSHARE` gives the thread a descriptor table of its own \
     and closes every descriptor above 2 in it in the one call";
+const OWN_DIRECTORY: &str = "`unshare(CLONE_FS)` on a thread of the spawner's table apart, which \
+    leaves the thread on that table";
 const THREADS: &str = "names a thread's start as a function value in the determinism lint's \
     plants";
 const KEPT: &str = "imports `Kept` and `forget_payload`, which keep a thread's handle and start \
@@ -109,8 +111,10 @@ const LEFT: &[Row] = &[
     ("bind/walk.rs", "unshare", 1, SHARED),
     ("bind/walk/task_change_tests.rs", "fork", 6, BINDING),
     ("cell_unit.rs", "include!(\"mod.rs\")", 1, INCLUDED),
+    ("exact_child.rs", "SYS_close_range", 1, OWN_TABLE),
     ("exact_child.rs", "kept_threads", 3, SPAWNER),
     ("exact_child.rs", "struct ExactChild", 1, SPAWNER),
+    ("exact_child.rs", "unshare", 1, OWN_DIRECTORY),
     ("exact_child_tests.rs", "SYS_clone3", 1, FILTER),
     (
         "failover/detect_route_replay_tests.rs",

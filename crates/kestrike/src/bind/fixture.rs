@@ -174,7 +174,10 @@ pub(super) struct Fixture {
 /// waits until none lives, and holds no fixture or test membership while it calls it.
 /// A fixture made [`unlisted`](Fixture::unlisted) holds only paths and no
 /// open descriptor, and stays outside this count, so its test may spawn
-/// while it holds it.
+/// while it holds it. A thread that [`table_apart`] marked creates its child
+/// from a descriptor table that holds none of these descriptors, so
+/// `spawn_quiet` gives that thread a guard at once, and a test may hold a
+/// membership while a child starts there.
 pub(super) static LIVE: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
 
 /// `ENTERED` stores each live membership's id and entering thread name, oldest membership first. For unnamed
@@ -301,8 +304,37 @@ pub(crate) fn memberships() -> u32 {
 
 /// Holds off new fixture and test memberships, once none lives, for the guard's life.
 /// [`spawn_quiet`] calls [`quiet_within`] with [`QUIET`] and the process-wide [`EXPIRED`] latch.
+/// On a thread that [`table_apart`] marked it gives the guard of that thread's count of [`APART`] at once:
+/// a child that such a thread creates copies a descriptor table that holds no descriptor of a fixture or
+/// of a test, so the start waits for no membership and holds none off.
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
+    #[cfg(test)]
+    if let Some(own) = ON_TABLE_APART.with(Cell::get) {
+        return APART[own].lock().unwrap_or_else(PoisonError::into_inner);
+    }
     quiet_within(QUIET, &EXPIRED)
+}
+
+/// The counts whose guards the starts on threads of a descriptor table apart take in the place of
+/// [`LIVE`]'s. No membership enters one. [`table_apart`] deals them in turn, so two threads take one count
+/// only where the later was marked 64 marks behind the earlier, and their starts then go one by one.
+#[cfg(test)]
+static APART: [Mutex<u32>; 64] = [const { Mutex::new(0) }; 64];
+
+#[cfg(test)]
+thread_local! {
+    /// The count of [`APART`] that [`table_apart`] dealt this thread.
+    static ON_TABLE_APART: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// Marks the calling thread as one on a descriptor table that holds no descriptor of a fixture or of a
+/// test: the caller's thread took its table by `CLOSE_RANGE_UNSHARE` over every descriptor above 2, or a
+/// thread that had done so started it, and the table has held since only what such threads made.
+#[cfg(test)]
+pub(crate) fn table_apart() {
+    static DEALT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dealt = DEALT.fetch_add(1, Ordering::Relaxed) % APART.len();
+    ON_TABLE_APART.with(|own| own.set(Some(dealt)));
 }
 
 pub(super) static EXPIRED: AtomicBool = AtomicBool::new(false);
