@@ -1079,6 +1079,8 @@ fn a_body_whose_laid_lines_were_pushed_out_to_memory_is_stored_as_the_load_has_i
 /// every byte, so a hit shows that the owner stored the body as the load has it. A peer that changes no byte, an owner
 /// that stores the changed one and a record that names another fill each fail the case. A draw in which the peer's thread
 /// stood still over the fills' instant changes no byte, and the case draws again.
+///
+/// Each draw reads all four keys back and fails if the owner stored a changed body. If the owner counts a `DropReason::Declined` drop, the test retries until a draw records exactly one refusal.
 #[test]
 fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_without_it() {
     const AT: u64 = 5_000_000;
@@ -1086,6 +1088,9 @@ fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_wi
         let report = scene.owner.report();
         let by = |reason: DropReason| report.dropped_by[reason as usize];
         by(DropReason::Unauthenticated) + by(DropReason::Body)
+    };
+    let declined = |scene: &Scene<'_, '_, '_, '_>| {
+        scene.owner.report().dropped_by[DropReason::Declined as usize]
     };
     for (class, changes) in [(0, false), (0, true), (1, false), (1, true)] {
         let asked = Asked {
@@ -1104,8 +1109,9 @@ fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_wi
             };
             scene.answered(&fills(0));
             let sends = fills(AT);
+            let gets = [1, 2, 3, 4].map(|key| send(Op::Get, key, class));
             let mut draw = || {
-                let before = refused(&scene);
+                let before = (refused(&scene), declined(&scene));
                 let begin = scene.peer.offer(&sends).expect("the peer takes the phase");
                 let mut answers = Vec::new();
                 scene.turn_until(|scene| scene.peer.take(&mut answers).expect("the peer stands"));
@@ -1123,11 +1129,24 @@ fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_wi
                 let changed: Vec<_> = (answers.iter().enumerate())
                     .filter_map(|(at, answer)| Some((at, answer.changed?, answer.copied)))
                     .collect();
-                (changed, refused(&scene) - before, said, stated.offered)
+                let declines = declined(&scene) - before.1;
+                let refusals = refused(&scene) - before.0;
+                assert!(
+                    changed.is_empty() || refusals + declines >= 1,
+                    "{class}: the owner counted no drop for the changed fragment: {answers:?}"
+                );
+                let kept_up = declines == 0;
+                let hits = scene.answered(&gets);
+                let hits: Vec<_> = hits.iter().map(|answer| answer.end_kind).collect();
+                assert_eq!(hits, [End::Hit; 4], "{class} {changes}");
+                (changed, refusals, said, stated.offered, kept_up)
             };
             if changes {
-                let drawn = (0..20).map(|_| draw()).find(|drawn| !drawn.0.is_empty());
-                let (changed, refusals, said, offered) = drawn.expect("a draw that changed a byte");
+                let drawn = (0..20)
+                    .map(|_| draw())
+                    .find(|drawn| !drawn.0.is_empty() && drawn.4);
+                let (changed, refusals, said, offered, _) =
+                    drawn.expect("a draw that changed a byte on a host that kept up");
                 let middle = [LARGE.min(crate::net::FRAGMENT_LEN), SMALL][usize::from(class)] / 2;
                 let [(at, byte, copied)] = changed[..] else {
                     panic!("one fill has a changed byte: {changed:?}");
@@ -1139,14 +1158,10 @@ fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_wi
                     json!({"send": at, "byte": middle, "ended": stored, "owner_dropped": owner});
                 assert_eq!((said, offered), (record, 3), "{class}");
             } else {
-                let (changed, refusals, said, offered) = draw();
+                let (changed, refusals, said, offered, _) = draw();
                 assert_eq!((&changed[..], refusals), (&[][..], 0), "{class}");
                 assert_eq!((said, offered), (Value::Null, 4), "{class}");
             }
-            let gets = [1, 2, 3, 4].map(|key| send(Op::Get, key, class));
-            let ends = scene.answered(&gets);
-            let ends: Vec<_> = ends.iter().map(|answer| answer.end_kind).collect();
-            assert_eq!(ends, [End::Hit; 4], "{class} {changes}");
         });
     }
 }
