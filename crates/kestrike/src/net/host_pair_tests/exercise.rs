@@ -594,12 +594,18 @@ enum OpenLine {
 }
 
 impl OpenLine {
-    /// The line of `bytes`, the whole of a carried open file, taken as text with the replacement
-    /// character for each run of bytes that is no character. The owner's supervisor cuts an open line at
-    /// a count of bytes, so a cut can fall inside a character of a refusal's cause, and the refused open
-    /// still reads with its code.
+    /// The line of `bytes`, the whole of a carried open file. The bytes are read as text first, and a
+    /// file that is text is the line it reads as. A file that is no text is read with the replacement
+    /// character for each run of bytes that is no character, and is a line only where it then reads as a
+    /// refused open: the owner's supervisor cuts an open line at a count of bytes, so a cut can fall
+    /// inside a character of a refusal's cause, and the refused open still reads with its code. An
+    /// accepted open in a file that is no text is no line, so a volume with such bytes is not taken.
     fn of(bytes: &[u8]) -> Option<Self> {
-        Self::read(&String::from_utf8_lossy(bytes))
+        match std::str::from_utf8(bytes) {
+            Ok(text) => Self::read(text),
+            Err(_) => Self::read(&String::from_utf8_lossy(bytes))
+                .filter(|line| matches!(line, Self::Refused(_))),
+        }
     }
 
     /// The line of `text`, the whole of a carried open file: one line of the owner's form and its line
@@ -1610,7 +1616,9 @@ fn the_words_of_a_load_are_held_to_their_ranges_and_to_the_greatest_key_number()
 /// tag, a missing volume, an incarnation or a tenure that is no number, and words behind the tenure each
 /// read as no line. The three accepted words are the ones the owner's open reason prints. A refused open
 /// whose cause was cut inside a character reads with its code, and a tenure with such bytes reads as no
-/// line.
+/// line. An accepted open whose volume holds a byte that is no text reads as no line either, and gives
+/// `check:open-line`: a reader that took every file with the replacement character would accept it, and
+/// behind a warm open with every key a miss the check would pass.
 #[test]
 fn the_carried_file_reads_as_one_open_line_of_the_owner_s_form_or_as_none() {
     use crate::storage::OpenReason;
@@ -1680,6 +1688,12 @@ fn the_carried_file_reads_as_one_open_line_of_the_owner_s_form_or_as_none() {
     assert_eq!(OpenLine::of(cut), Some(OpenLine::Refused(code)));
     let unread = b"open volume=vol-0a incarnation=3 opened warm tenure=5.\xe2\x82\n";
     assert_eq!(OpenLine::of(unread), None);
+    let damaged = b"open volume=vol-\xff incarnation=3 opened warm tenure=5.4\n";
+    assert_eq!(OpenLine::of(damaged), None);
+    assert_eq!(
+        self::accepted(OpenLine::of(damaged).as_ref()),
+        Err(Checked::failed(None, "open-line", None))
+    );
 }
 
 /// One row of [`judged`]'s table: the open and its tenure, the session's `(g, a)`, the reads the keys give
