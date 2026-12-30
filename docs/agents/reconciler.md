@@ -2425,8 +2425,7 @@ things:
   waits for room, and one write more for each checkpoint.
 - **The pages.** A purge that no page the owner committed already fences
   takes a write of its key's whole page, shared with the purges that the
-  owner then holds for that page, up to 64 of them: 400 write units on a
-  page of 400 KB.
+  owner then holds for that page: 400 write units on a page of 400 KB.
 - **The views.** An owner and a waiting host each take two read units a
   view period, and an owner one more for each view that meets a commit of
   its volume record.
