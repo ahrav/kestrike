@@ -850,6 +850,7 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
         get_reserve: 1,
         peer_get_reserve: 1,
         peer_put_reserve: 0,
+        peer_get_floor: u32::MAX,
         maintain_work: 0,
         caller_maintains: false,
         maintain_by_marks: false,

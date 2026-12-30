@@ -116,6 +116,8 @@ pub struct OwnerConfig {
     pub peer_get_reserve: u32,
     /// To reserve slots for a peer's PUTs, GET admission requires that the peer hold fewer than `peer_requests - peer_put_reserve` GET records. Start requires `peer_put_reserve <= peer_requests - peer_get_reserve`.
     pub peer_put_reserve: u32,
+    /// The GET records a peer is admitted whatever the other peers hold. At `peer_requests - peer_put_reserve` or above, each peer's GET places are its own, and start requires `peers * peer_requests <= request_slots`. Below it the peers lend one another their places past the floor (LENT-PLACES of the serve core): `peer_requests` is then the most records one peer holds and `request_slots - put.puts` the GET records the peers hold together, and start requires that count to hold `peers * peer_get_floor`.
+    pub peer_get_floor: u32,
     /// The owner's maintenance stage spends up to `maintain_work` work steps in each storage maintenance call; at zero the stage makes no call. When `put.puts > 0`, start requires maintenance watermarks on the storage's volume ([`NoWatermarks`](OwnerError::NoWatermarks)) and either a positive `maintain_work` or [`caller_maintains`](Self::caller_maintains) set ([`NoMaintainer`](OwnerError::NoMaintainer)). At any `put.puts`, start returns [`Maintenance`](OwnerError::Maintenance) for a positive `maintain_work` below the storage's maintenance minimum.
     pub maintain_work: usize,
     /// Setting `caller_maintains` commits the caller to invoking [`Storage::maintain`](crate::storage::Storage::maintain), or the certification and slot service calls that return retired slots, throughout the tenure. The owner checks the flag only at start and requires it when `put.puts > 0` and `maintain_work == 0`.
@@ -148,6 +150,12 @@ impl OwnerConfig {
             true => least,
             false => self.maintain_work,
         }
+    }
+
+    /// Whether the peers lend GET places: the floor stands below a peer's GET places.
+    fn lends_gets(&self) -> bool {
+        let places = self.peer_requests.checked_sub(self.peer_put_reserve);
+        places.is_some_and(|places| self.peer_get_floor < places)
     }
 
     fn reserves_fit(&self) -> bool {
@@ -219,6 +227,7 @@ mod verification {
             get_reserve,
             peer_get_reserve,
             peer_put_reserve: 0,
+            peer_get_floor: u32::MAX,
             maintain_work: 0,
             caller_maintains: false,
             maintain_by_marks: false,
@@ -1785,12 +1794,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         let peers = u16::try_from(keys.principals.len()).unwrap_or(0);
         let (slots, share) = (config.request_slots, config.peer_requests);
-        let shares = u64::from(peers) * u64::from(share);
+        // A share is a peer's own, so the shares fit the table; where the peers lend GET places, each floor is a peer's own, so the floors fit the GET records the table leaves beside its PUTs.
+        let lent = config.lends_gets();
+        let (owned, room) = match lent {
+            true => (config.peer_get_floor, slots.saturating_sub(config.put.puts)),
+            false => (share, slots),
+        };
+        let shares = u64::from(peers) * u64::from(owned);
         if peers == 0
             || slots == 0
             || slots > super::requests::MAX_REQUEST_SLOTS
             || share == 0
-            || shares > u64::from(slots)
+            || share > slots
+            || shares > u64::from(room)
             || config.serve.slots < config.caps.slots
             || config.serve.replies == 0
             || !ServeCore::replies_fit(config.serve.replies, peers)
@@ -2000,7 +2016,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 config.serve.slots,
                 &mut staged,
             )?;
-            let serve = ServeCore::new(
+            let mut serve = ServeCore::new(
                 config.serve,
                 &requests,
                 config.batch,
@@ -2013,6 +2029,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 ),
                 &mut staged,
             )?;
+            if lent {
+                serve.lend(config.peer_get_floor, slots - puts);
+            }
             let limits = PutLimits {
                 linger_us: config.serve.linger_us,
                 max_wait_us: config.serve.max_wait_us,

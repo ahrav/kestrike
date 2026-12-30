@@ -463,6 +463,37 @@ fn start_refuses_a_put_reserve_that_leaves_a_peer_s_gets_fewer_places_than_their
 }
 
 #[test]
+fn start_holds_the_floors_of_lent_places_to_the_gets_the_table_leaves_beside_its_puts() {
+    let lending = |peer_get_floor| OwnerConfig {
+        caps: Caps {
+            slots: 4,
+            ..OWNER.caps
+        },
+        request_slots: 5,
+        peer_requests: 4,
+        peer_put_reserve: 1,
+        peer_get_floor,
+        ..OWNER
+    };
+    assert_eq!((OWNER.put.puts, PRINCIPALS.len()), (2, 2));
+    assert_eq!(
+        started(lending(1)),
+        Ok(()),
+        "two floors of one GET fit the three GETs that five slots leave beside two PUTs"
+    );
+    assert_eq!(
+        started(lending(2)),
+        Err((OwnerError::Requests, true)),
+        "two floors of two GETs pass those three"
+    );
+    assert_eq!(
+        started(lending(3)),
+        Err((OwnerError::Requests, true)),
+        "a floor at a peer's three GET places lends nothing, and two shares of four records pass five slots"
+    );
+}
+
+#[test]
 fn a_peer_s_gets_stop_at_their_places_and_its_begin_takes_the_reserved_slot() {
     let config = OwnerConfig {
         caps: Caps {

@@ -241,6 +241,8 @@ mod late_chunk_tests;
 #[cfg(test)]
 mod left_tests;
 #[cfg(test)]
+mod lent_places_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 pub(crate) mod linear_probe;
 #[cfg(test)]

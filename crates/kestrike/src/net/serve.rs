@@ -17,6 +17,7 @@
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
 //! - GET bound: `gets` equals the namespace's live GET records, active and draining, since [`ServeCore::get`] admits each one and [`ServeCore::release_drained`] releases each one. A fresh GET is admitted only while `gets` stands below the read-backed count the core was created with, and each live GET record is charged against that count until its release. At that count a GET the namespace has room for waits as the next item states or is refused `RequestPressure` under [`PressureRefusals::reads`], settled as every pressure refusal is; a GET the namespace itself refuses keeps the namespace's refusal and its cause.
 //! - When [`ServeCore::release_drained`] releases a draining GET record, the admission conditions in effect at release govern whether a waiting GET can proceed. If the client repeats the GET while it waits, the owner refuses the repeat with `RequestPressure`.
+//! - LENT-PLACES: [`ServeCore::lend`] gives each peer a floor of GET records under one count for all peers together, and with no call of it every place is its peer's own. A peer that holds fewer GET records than the floor is admitted while it stands under its GET places. A peer at the floor or above is admitted only while the records left under the count, less what the other peers' floors still lack, outnumber the records it holds past its floor. So the records left never fall under what the floors lack, and while no slot has retired a peer under its floor finds a place whatever the others hold. A GET that finds no place while its peer stands under its GET places waits in its wire slot's cell for a place any peer returns, and a repeat of it finds it waiting. A release offers its place to its own peer's waiting GETs and then to each other peer's, in the peers' order from the releasing one.
 //! - Unsent sum: each unended request contributes its admitted wire-byte bound to `unsent` until manifest binding. Binding replaces the bound with the DATA wire bytes awaiting first send from `next`. Before binding, `unsent_short` includes the contribution when the bound is at most `FULL_FRAME`. After binding, `unsent_short` includes the contribution if the manifest counts at most one fragment. A request admitted with a two-fragment bound therefore enters `unsent_short` at binding if its manifest counts one fragment. Staging a first send deducts its wire bytes from the applicable sums; settling an unsent frame restores them. Ending a request removes its remaining contribution. For shaped egress, [`ServeCore::admit_bytes`] requires the new bound and the backlog ahead of it to drain by the deadline. For bounds at or below `FULL_FRAME`, admission counts `unsent_short` plus, of the longer-read backlog, at most one `FULL_FRAME` and one more for each [`SHORT_AHEAD`] short requests with a fragment awaiting its first send, because one longer frame stages ahead of the short-request pass and one behind each [`SHORT_AHEAD`] frames of it. For larger bounds, admission counts all of `unsent`. While DATA awaits a client grant, its wire bytes count toward the applicable sums, so a request whose client grants no fragment keeps its share of them until the request ends, at the latest at its deadline. Admission counts expired requests until [`ServeCore::tick`] ends them.
 //! - A PARKED answer identifies only its frame's wire request, key and session in the peer's reply ring. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. [`ServeCore::answer_read`] queues one for a request that waits on its read. The core starts none on a timer. It stages under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake, at the chunk or read end that ends its wait on its read, or at the session's retirement changes no request.
 //! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Within that time it answers an ACK of its session too, with at most one reply for one ACK: the final ACK of a completed request's manifest and key counts as a replay alone, and a cached ERROR answers an ACK under its key, whichever manifest, base and grant the ACK names, since an error row holds the GET's fingerprint and neither a manifest nor a receipt base; so a reader that holds the manifest and resends ACKs alone learns of a terminal the network lost. While the ended request's own ERROR is still due, or its peer's ring still queues an ERROR of that request, that ERROR alone answers the ACK. Every other ACK that names no live request counts as stale and draws no reply. Fresh admission clears the row and advances the watermark; session retirement clears both.
@@ -161,7 +162,7 @@ pub enum GetOutcome {
     Dropped,
     /// Refused with a queued ERROR of this status.
     Refused(Status),
-    /// The GET waits in its wire slot's cell behind a draining GET record of its peer. [`ServeCore::release_drained`] admits it.
+    /// The GET waits in its wire slot's cell behind a draining GET record of its peer, or for a lent place. [`ServeCore::release_drained`] admits it.
     Waiting,
 }
 
@@ -747,7 +748,11 @@ pub struct ServeCore {
     peer_gets: Box<[u32]>,
     /// To reserve slots for a peer's PUTs, GET admission requires that the peer hold fewer than `get_places` GET records.
     get_places: u32,
-    /// One cell a wire slot of a peer, peer `p`'s at `p * config.slots`: the fresh GET that waits for a place behind a draining GET record of its peer, as the module's invariant on a waiting GET states.
+    /// The GET records a peer is admitted whatever the other peers hold. [`new`](Self::new) leaves it above every count, so each peer's places are its own, and [`lend`](Self::lend) lowers it.
+    get_floor: u32,
+    /// The GET records the peers hold together while they lend places.
+    get_total: u32,
+    /// One cell a wire slot of a peer, peer `p`'s at `p * config.slots`: the fresh GET that waits for a place behind a draining GET record of its peer, as the module's invariant on a waiting GET states, or for a lent place, as LENT-PLACES states.
     waiting: Box<[Option<Ask>]>,
     /// The occupied cells of `waiting`.
     waiters: u32,
@@ -930,6 +935,8 @@ impl ServeCore {
             read_backed,
             peer_gets: vec![0; usize::from(peers)].into_boxed_slice(),
             get_places,
+            get_floor: u32::MAX,
+            get_total: u32::MAX,
             waiting: vec![None; config.slots as usize * usize::from(peers)].into_boxed_slice(),
             waiters: 0,
             woken: vec![0; words].into_boxed_slice(),
@@ -1196,7 +1203,7 @@ impl ServeCore {
         let serve = || Request::Get(Serve::admitted(&ask, now_us));
         // The bound stands behind the namespace's own checks: at the bound the namespace is asked first, and its refusal answers where it has one, so a table whose every slot a read backs is refused as it is without the bound.
         let peer = usize::from(session.peer.0);
-        let places = (self.peer_gets.get(peer)).is_some_and(|held| *held < self.get_places);
+        let places = self.place(peer);
         let admitted = if self.gets < self.read_backed && places {
             requests.admit(session.peer, id, serve).map(Some)
         } else {
@@ -1251,6 +1258,31 @@ impl ServeCore {
         }
     }
 
+    /// Lends each peer's GET places past `floor` to the other peers, under `total` GET records together (LENT-PLACES). The caller holds `peers * floor <= total` and `total` to the read-backed count.
+    pub(super) fn lend(&mut self, floor: u32, total: u32) {
+        (self.get_floor, self.get_total) = (floor, total);
+    }
+
+    /// Whether `peer` has a place for one more GET record, as LENT-PLACES states it.
+    fn place(&self, peer: usize) -> bool {
+        let Some(&held) = self.peer_gets.get(peer) else {
+            return false;
+        };
+        if held >= self.get_places {
+            return false;
+        }
+        if held < self.get_floor {
+            return true;
+        }
+        let lacks = |(other, held): (usize, &u32)| match other == peer {
+            true => 0,
+            false => self.get_floor.saturating_sub(*held),
+        };
+        let owed: u32 = self.peer_gets.iter().enumerate().map(lacks).sum();
+        let spare = (self.get_total.saturating_sub(self.gets)).saturating_sub(owed);
+        held - self.get_floor < spare
+    }
+
     fn count_admitted(&mut self, table: RequestId, ask: &Ask, now_us: u64) {
         self.report.requests += 1;
         self.gets += 1;
@@ -1291,10 +1323,17 @@ impl ServeCore {
         let Some(at) = self.cell(peer, wire.slot()) else {
             return false;
         };
+        // Where the peers lend places, a GET of a peer under its most records waits for a place any peer returns.
+        let held = self.peer_gets.get(usize::from(peer.0));
+        let lent =
+            self.get_floor < self.get_places && held.is_some_and(|held| *held < self.get_places);
         if let Some(kept) = self.waiting[at] {
             let kept = RequestId::from_wire(kept.request).generation();
             if kept > wire.generation() {
                 return false;
+            }
+            if lent && kept == wire.generation() {
+                return true;
             }
             self.waiting[at] = None;
             self.waiters -= 1;
@@ -1317,7 +1356,7 @@ impl ServeCore {
             let of_peer = id.and_then(|id| requests.serve(id));
             draining += usize::from(of_peer.is_some_and(|serve| serve.peer == peer));
         }
-        if waiting >= draining {
+        if waiting >= draining && !lent {
             return false;
         }
         self.waiting[at] = Some(*ask);
@@ -1340,8 +1379,7 @@ impl ServeCore {
             .filter_map(|at| self.waiting[at].map(|ask| (ask.deadline_us, at, ask)))
             .min_by_key(|&(deadline_us, at, _)| (deadline_us, at))
         {
-            let places = self.gets < self.read_backed
-                && self.peer_gets[usize::from(peer.0)] < self.get_places;
+            let places = self.gets < self.read_backed && self.place(usize::from(peer.0));
             if ask.deadline_us > now_us && !places {
                 return;
             }
@@ -2401,6 +2439,15 @@ impl ServeCore {
                 released += 1;
                 if self.waiters != 0 {
                     self.admit_waiting(requests, peer, now_us);
+                    // A lent place goes to the next peer in turn whose waiting GET has one.
+                    let peers = self.peer_gets.len();
+                    for turn in 1..peers {
+                        if self.get_floor >= self.get_places || self.waiters == 0 {
+                            break;
+                        }
+                        let next = (usize::from(peer.0) + turn) % peers;
+                        self.admit_waiting(requests, PeerId(next as u16), now_us);
+                    }
                 }
             }
         }
@@ -3113,6 +3160,8 @@ impl Clone for ServeCore {
             read_backed,
             peer_gets,
             get_places,
+            get_floor,
+            get_total,
             waiting,
             waiters,
             woken,
@@ -3166,6 +3215,8 @@ impl Clone for ServeCore {
             read_backed: *read_backed,
             peer_gets: peer_gets.clone(),
             get_places: *get_places,
+            get_floor: *get_floor,
+            get_total: *get_total,
             waiting: waiting.clone(),
             waiters: *waiters,
             woken: woken.clone(),
@@ -3219,6 +3270,8 @@ impl std::fmt::Debug for ServeCore {
             read_backed,
             peer_gets,
             get_places,
+            get_floor,
+            get_total,
             waiting,
             waiters,
             woken,
@@ -3270,6 +3323,8 @@ impl std::fmt::Debug for ServeCore {
             .field("read_backed", read_backed)
             .field("peer_gets", peer_gets)
             .field("get_places", get_places)
+            .field("get_floor", get_floor)
+            .field("get_total", get_total)
             .field("waiting", waiting)
             .field("waiters", waiters)
             .field("woken", woken)
