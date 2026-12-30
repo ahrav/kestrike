@@ -742,6 +742,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         self.run(step).map(|(_, ended)| ended)
     }
 
+    /// `base` is the driver unit corresponding to range-relative unit 0.
     pub(super) fn used(
         &mut self,
         fenced: &Fenced,

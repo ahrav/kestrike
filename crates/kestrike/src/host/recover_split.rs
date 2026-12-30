@@ -120,6 +120,7 @@ impl std::fmt::Display for Unsplit {
 #[derive(Debug, Clone, Copy)]
 pub struct Ranges<'r> {
     pub count: u8,
+    /// The length of one range, in bytes.
     pub length: u64,
     pub followers: &'r [Shard],
 }
