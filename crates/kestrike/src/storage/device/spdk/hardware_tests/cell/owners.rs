@@ -692,6 +692,7 @@ where
         holder,
         ranges: &ranges,
         policy: POLICY,
+        ended: None,
         time: &time,
         stop: &process.stop,
         now_us: &mut now_us,

@@ -37,17 +37,19 @@ use kept_threads::child;
 use kestrike::bind::supervise::{
     Exited, Failed, KILL_NAME, LABELS, RECORD_NAME, REPORT_NAME, Run, Stopped,
 };
-use kestrike::bind::{LOCK_NAME, Mappings, OwnerLock};
-use kestrike::failover::report::{Ended as Label, Reader, ReportKey};
+use kestrike::bind::{DeviceKind, LOCK_NAME, Mappings, NvmeBinding, OwnerLock};
+use kestrike::failover::records::VolumeId;
+use kestrike::failover::report::{Ended as Label, Phase, Reader, ReportKey};
 use kestrike::host::config::Config;
 use kestrike::host::lab::lab_client;
-use kestrike::host::link::Incarnation;
+use kestrike::host::link::{Incarnation, STATUS_LEN, Status, encode_status};
+use kestrike::net::ownership::Shard;
 
 use crate::exercise::{self, Exercise};
-use crate::lab_tests::{lab_host, locking, snapshot};
+use crate::lab_tests::{lab_host, locking, mapping, record, snapshot};
 use crate::run::tests::{
-    alone, exposed_to_the_size_signal, file_at_its_limit, filled, heard, one_case_child, removed,
-    swapped, words,
+    alone, changed, exposed_to_the_size_signal, file_at_its_limit, filled, heard, one_case_child,
+    removed, swapped, words,
 };
 use crate::run::{ENDS, Words, exited};
 use crate::supervise::{
@@ -2426,4 +2428,73 @@ fn the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report
         deadline,
         refused_by_its_standard_output,
     );
+}
+
+const RANGES_CASE: &str = "supervise_tests::the_word_takes_the_statuses_of_each_range_of_a_shared_drive_and_refuses_a_ninth_owner_by_name";
+
+fn ranged() {
+    let (files, state, one) = lab_host("supervise-ranges", None);
+    let drive = NvmeBinding {
+        volume: "vol-0123456789abcd".into(),
+        ..mapping(DeviceKind::Nvme, 0xcd01)
+    };
+    record(&state, Some(&drive));
+    let script = files.join("two-owners");
+    let mut lines = "#!/bin/sh\nfor fd; do :; done\n".to_owned();
+    for (shard, range) in [(1, "vol-0123456789abcd20"), (2, "vol-0123456789abcd21")] {
+        let volume = VolumeId::new(range).expect("a range's name");
+        let run = (1, Incarnation::new(u64::MAX).expect("an incarnation"));
+        let shard = Shard::new(shard).expect("a shard");
+        let status = Status::idle(shard, volume, run, Phase::Starting);
+        let mut frame = [0; STATUS_LEN];
+        encode_status(&status, &mut frame).expect("a frame");
+        let frame_at = files.join(range);
+        std::fs::write(&frame_at, frame).expect("the frame's file");
+        lines.push_str(&format!("cat '{}' >&\"$fd\"\n", frame_at.display()));
+    }
+    std::fs::write(&script, format!("{lines}exit 2\n")).expect("the stub");
+    let mode = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(&script, mode).expect("the stub's mode");
+    let supervised = |config: &Path| {
+        let loaded = Config::load(config).expect("the configuration");
+        let (stop, mut err) = (AtomicBool::new(false), Vec::new());
+        let word = Supervise {
+            program: &script,
+            stop: &stop,
+            err: &mut err,
+        };
+        let ended = word.run(config, &loaded);
+        (ended, String::from_utf8(err).expect("lines of text"))
+    };
+    let owners = |count: u8| {
+        let (name, keys) = (
+            format!("owners-{count}.conf"),
+            format!("port=4000\nowners={count}\n"),
+        );
+        changed(&one, &name, "port=4000\n", &keys)
+    };
+    let (ended, said) = supervised(&owners(9));
+    assert_eq!(ended, REFUSED, "{said}");
+    let refused = "kestrike-owner: supervise: the configuration is refused: ";
+    assert!(
+        said.starts_with(refused) && said.contains("9 owners pass the 8"),
+        "{said}"
+    );
+    assert!(!state.join(RECORD_NAME).exists(), "no supervision began");
+    let (ended, said) = supervised(&owners(2));
+    assert_eq!(ended, REFUSED, "the stub's status: {said}");
+    assert!(!said.contains("is dropped"), "{said}");
+    let record = std::fs::read_to_string(state.join(RECORD_NAME)).expect("the record");
+    let told: Vec<&str> = (record.lines())
+        .filter(|line| line.starts_with("status volume=vol-0123456789abcd "))
+        .filter_map(|line| line.split_once("phase="))
+        .map(|(_, own)| own)
+        .collect();
+    assert_eq!(told, ["Starting shard=1", "Starting shard=2"], "{record}");
+    removed([files, state]);
+}
+
+#[test]
+fn the_word_takes_the_statuses_of_each_range_of_a_shared_drive_and_refuses_a_ninth_owner_by_name() {
+    child::run_through(alone, RANGES_CASE, Duration::from_secs(60), ranged);
 }

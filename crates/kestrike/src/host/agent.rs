@@ -260,13 +260,14 @@ pub struct Inputs<'a> {
     /// with no time running: the caller gives a volume's statuses ahead of its successor's notice, as the
     /// supervisor's shell does, which takes the cell ahead of each start. An agent with a sync reads the
     /// notice by the same rule, and no caller gives one to such an agent.
-    pub unread: Option<(VolumeId, Incarnation)>,
+    pub unread: &'a [(VolumeId, Incarnation)],
     /// The recovery attempts of a shard's volume since the report writer's boot, for a caller that counts
     /// them over the volume's incarnations and gives the count in every turn. A seal lays it into each entry
     /// of that shard and volume whose status says a count, a latched and a retained status's entry among
     /// them, so no report says a lower count than one sealed before it where the caller's count never falls.
-    /// An entry whose status says none keeps none, and with `None` here each entry carries its status's own.
-    pub attempts: Option<(Shard, VolumeId, u32)>,
+    /// Each entry retains its status's attempt count unless the status supplies a count and `attempts` supplies a
+    /// replacement for the same shard and volume.
+    pub attempts: &'a [(Shard, VolumeId, u32)],
 }
 
 impl Inputs<'_> {
@@ -279,8 +280,8 @@ impl Inputs<'_> {
         clock: Clock::Untrusted,
         wall_us: 0,
         host: HostSample::UNAVAILABLE,
-        unread: None,
-        attempts: None,
+        unread: &[],
+        attempts: &[],
     };
 }
 
@@ -812,7 +813,7 @@ impl Agent {
         self.watch.hold(armed);
         self.expire(now);
         self.receive(inputs.statuses, now);
-        if let Some((volume, incarnation)) = inputs.unread {
+        for &(volume, incarnation) in inputs.unread {
             self.succeeded(volume, incarnation, now);
         }
         self.other_version_statuses =
@@ -1137,11 +1138,12 @@ impl Agent {
                 let short = || VolumeEntry::unobserved(status.volume, status.shard);
                 let mut own =
                     Self::own_entry(status).or_else(|| self.began_short(status).then(short))?;
-                if let (Some((shard, volume, total)), Some(count)) =
-                    (inputs.attempts, own.recovery.attempts.as_mut())
-                    && (own.shard, own.volume) == (shard, volume)
+                let counted = (inputs.attempts.iter())
+                    .find(|(shard, volume, _)| (own.shard, own.volume) == (*shard, *volume));
+                if let (Some((_, _, total)), Some(count)) =
+                    (counted, own.recovery.attempts.as_mut())
                 {
-                    *count = total;
+                    *count = *total;
                 }
                 if own.waiting_takeover() {
                     let waited = status.sampled_us.and_then(|at| now.checked_sub(at));

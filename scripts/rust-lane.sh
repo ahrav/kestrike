@@ -290,6 +290,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::no_exit_handler_runs_behind_a_device_that_was_left_and_each_runs_behind_a_proven_end
   run::tests::an_owner_s_contained_panic_leaves_its_neighbour_s_cycle_whole
   run::tests::a_listed_start_that_ends_by_a_kill_leaves_its_files_and_the_mark_where_no_iommu_contains_its_devices
+  run::tests::a_run_of_two_owners_relays_each_owner_s_statuses_and_names_a_range_whose_last_status_the_pipe_did_not_take
   run::ranges::tests::each_way_that_a_process_of_two_owners_ends_has_its_own_status_and_its_line_is_the_run_s_last
   run::ranges::tests::a_process_whose_devices_are_not_shown_stopped_ends_by_the_held_status_and_runs_no_exit_handler
   run::ranges::tests::a_start_of_two_owners_holds_the_drive_on_a_processor_of_its_own_and_ends_with_status_1_at_a_refused_bring_up
@@ -318,7 +319,8 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   supervise_tests::stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at_its_bound
   supervise_tests::supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_child_without_one
   supervise_tests::kill_ends_the_child_the_record_names_through_its_descriptor_and_prints_its_note
-  supervise_tests::the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report)
+  supervise_tests::the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report
+  supervise_tests::the_word_takes_the_statuses_of_each_range_of_a_shared_drive_and_refuses_a_ninth_owner_by_name)
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
 # `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
 # block's passing line, up to its line number, and behind the colon the count of blocks under that head.

@@ -61,6 +61,7 @@ use kestrike::storage::{BufferConfigError, CpuSet, OsCode, Region, RetainedMappi
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, panicked, quiet_panics, tell};
+use super::relayed::relayed;
 use super::start::{
     Seated, Start, Words, cleaned, closed, finished, guarded, held_under, left, mapped, on, over,
     permits_format, settled,
@@ -527,7 +528,7 @@ pub(super) fn keyed_host(row: &str) -> (PathBuf, PathBuf, PathBuf) {
 }
 
 /// The configuration at `config` with `from` replaced by `to`, as the private file `name` beside it.
-pub(super) fn changed(config: &Path, name: &str, from: &str, to: &str) -> PathBuf {
+pub(crate) fn changed(config: &Path, name: &str, from: &str, to: &str) -> PathBuf {
     let text = std::fs::read_to_string(config).expect("the configuration's text");
     assert!(text.contains(from), "{from:?} stands in the configuration");
     let path = config.with_file_name(name);
@@ -3962,4 +3963,62 @@ fn a_listed_start_that_ends_by_a_kill_leaves_its_files_and_the_mark_where_no_iom
         );
         removed([files, state]);
     }
+}
+
+#[test]
+fn a_run_of_two_owners_relays_each_owner_s_statuses_and_names_a_range_whose_last_status_the_pipe_did_not_take()
+ {
+    use kestrike::bind::supervise::frames::{Next, Relayed, next, pipe};
+    use kestrike::failover::records::VolumeId;
+    use kestrike::failover::report::Phase;
+    use kestrike::host::gone::Named;
+    use kestrike::host::link::{Status, StatusCell};
+    use kestrike::net::ownership::Shard;
+
+    let named =
+        [(1, "vol-0123456789abcd20"), (2, "vol-0123456789abcd21")].map(|(shard, range)| Named {
+            shard: Shard::new(shard).expect("a shard"),
+            volume: VolumeId::new(range).expect("a range's name"),
+            process: Incarnation::new(3).expect("an incarnation"),
+        });
+    let status = |named: Named| {
+        let run = (1, Incarnation::new(5).expect("an incarnation"));
+        Status::idle(named.shard, named.volume, run, Phase::Starting)
+    };
+    let ran = |status_pipe: Option<&std::fs::File>| {
+        let cells = [StatusCell::default(), StatusCell::default()];
+        let owners: Vec<Relayed<'_>> = (cells.iter().zip(named))
+            .map(|(cell, named)| Relayed { cell, named })
+            .collect();
+        let err = Kept::default();
+        let lines = patient(io::sink(), err.clone()).expect("the handoffs");
+        let ran = relayed(&owners, status_pipe, &lines.err, || {
+            for (cell, named) in cells.iter().zip(named) {
+                while !cell.publish(status(named)) {}
+            }
+            7
+        });
+        assert_eq!(ran, 7, "the run's own value");
+        lines.finish();
+        err.text()
+    };
+    let (mut reader, writer) = pipe().expect("a status pipe");
+    let writer = std::fs::File::from(writer);
+    assert_eq!(ran(Some(&writer)), "");
+    let frames = [next(&mut reader), next(&mut reader)];
+    let wanted = named.map(|named| Next::Frame(Ok(Box::new(status(named)))));
+    assert_eq!(frames, wanted);
+    assert_eq!(ran(None), "", "a run with no status pipe relays nothing");
+    drop(reader);
+    let named_both = |said: &String| {
+        named.iter().enumerate().all(|(owner, named)| {
+            let range = named.volume.as_str();
+            said.contains(&format!(
+                "kestrike-owner: run: owner {owner}: the status pipe did not take the last status of range \
+                 {range}: "
+            ))
+        })
+    };
+    let said = (0..200).map(|_| ran(Some(&writer))).find(named_both);
+    assert_eq!(said.expect("both ranges named").lines().count(), 2);
 }

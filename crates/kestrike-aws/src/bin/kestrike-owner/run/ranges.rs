@@ -6,27 +6,32 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use kestrike::bind::supervise::POLICY;
+use kestrike::bind::supervise::frames::Relayed;
 use kestrike::bind::{Host, Metadata, NodePages};
 use kestrike::failover::assignment::AuthenticatedAssignment;
 use kestrike::failover::records::VolumeId;
+use kestrike::failover::report::Ended;
 use kestrike::host::config::Config;
+use kestrike::host::gone::Named;
 use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabHeldDrive, LabRangesStore, lab_clock};
 use kestrike::host::lane::Plane;
-use kestrike::host::link::StatusCell;
+use kestrike::host::link::{Incarnation, StatusCell};
 use kestrike::host::owners::Owned;
 use kestrike::host::range_process::{Finished, Pace, Process, Way, driven_on_linux};
 use kestrike::host::range_serves::{Given, RangeServes};
-use kestrike::host::several::Several;
+use kestrike::host::several::{Planned, Several};
 use kestrike::host::several_start::Readied;
 use kestrike::host::time_namespace::Source;
 use kestrike::host::turns::reading;
 use kestrike::native::{Asked, OwnerPorts, PortOf, bring_up_several};
+use kestrike::net::ownership::Shard;
 use kestrike::storage::{BootClock, EngineBudget, LinuxPlatform};
 
 use super::exits::End;
 use super::hold::{Parked, Unproven};
 use super::lines::{Lines, said};
+use super::relayed::relayed;
 use super::start::{bound, qualified};
 
 const PARK: Duration = Duration::from_micros(200);
@@ -45,6 +50,8 @@ pub(crate) struct Composed<'c> {
     pub(crate) standing: u32,
     pub(crate) stop: &'c AtomicBool,
     pub(crate) status: Option<&'c File>,
+    pub(crate) run: Incarnation,
+    pub(crate) ended: Option<Ended>,
     pub(crate) lines: &'c Lines,
 }
 
@@ -54,6 +61,26 @@ impl Composed<'_> {
             Ok(ended) => ended,
             Err(why) => given_back(ready, why),
         }
+    }
+
+    fn relays<'r>(&self, cells: &'r [StatusCell]) -> Result<Vec<Relayed<'r>>, String> {
+        let relay = |((shard, planned), cell): ((u32, &Planned), &'r StatusCell)| {
+            let range = planned.range.as_str();
+            let named = Shard::new(shard).zip(VolumeId::new(range));
+            let (shard, volume) =
+                named.ok_or_else(|| format!("the range `{range}` is no volume's name"))?;
+            let process = self.run;
+            Ok(Relayed {
+                cell,
+                named: Named {
+                    shard,
+                    volume,
+                    process,
+                },
+            })
+        };
+        let owners = (1..).zip(self.several.owners()).zip(cells);
+        owners.map(relay).collect()
     }
 
     fn raised(&self, ready: &Readied) -> Result<(End, String), String> {
@@ -68,13 +95,8 @@ impl Composed<'_> {
         let first = planned.first().ok_or("the process plans no owner")?;
         let count = u8::try_from(planned.len()).map_err(|error| error.to_string())?;
         let store = LabRangesStore::open(ready.lock(), count)?;
-        if self.status.is_some() {
-            said(
-                err,
-                "the status pipe takes no status: this run relays none of its owners'",
-            );
-        }
         let cells: Vec<StatusCell> = planned.iter().map(|_| StatusCell::default()).collect();
+        let relays = self.relays(&cells)?;
         let words: Vec<AtomicBool> = planned.iter().map(|_| AtomicBool::new(false)).collect();
         let ranges: Vec<Owned<'_>> = (words.iter().zip(&cells))
             .map(|(stop, cell)| Owned { stop, cell })
@@ -163,6 +185,7 @@ impl Composed<'_> {
                         };
                         let pace = Pace {
                             policy: POLICY,
+                            ended: self.ended,
                             time: &time,
                             now_us: &mut now_us,
                             park: &mut || std::thread::sleep(PARK),
@@ -175,7 +198,7 @@ impl Composed<'_> {
                     },
                 )
             };
-            let ended = contained(&unproven, up);
+            let ended = relayed(&relays, self.status, err, || contained(&unproven, up));
             let short = ended.short_pool(&dataplane, ready.held(), &NodePages::read(host));
             let finished = Finished::of(ended, serves.cycle_ended());
             let (end, mut line) = closed(finished, &unproven);

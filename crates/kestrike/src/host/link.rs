@@ -49,10 +49,11 @@
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 use super::agent::Agent;
 use super::exit::{Exit, Rerun};
+use super::gone::Gone;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Execution, Host, VOLUME, VolumeId};
 use crate::failover::report::{
@@ -754,6 +755,7 @@ struct Slots {
     full: AtomicBool,
     slots: Mutex<[Option<Status>; 2]>,
     other_version: AtomicU64,
+    gone: OnceLock<Gone>,
 }
 
 impl StatusCell {
@@ -792,6 +794,15 @@ impl StatusCell {
     /// Each take returns the other-version frame count accumulated since the previous take.
     pub fn take_other_version(&self) -> u64 {
         self.0.other_version.swap(0, Ordering::Relaxed)
+    }
+
+    /// The first call sets the cell owner's final status to `gone` for the rest of the process's lifetime.
+    pub fn leave(&self, gone: Gone) {
+        let _ = self.0.gone.set(gone);
+    }
+
+    pub fn gone(&self) -> Option<Gone> {
+        self.0.gone.get().copied()
     }
 
     /// `take` returns one status written since the last take that left the cell empty, the first slot's ahead of

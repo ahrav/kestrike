@@ -898,6 +898,7 @@ where
         holder,
         ranges: &ranges,
         policy: Policy::new(terms, None).unwrap(),
+        ended: None,
         time: &crate::host::time_namespace::Source::INITIAL,
         stop: &stop,
         now_us: &mut now_us,

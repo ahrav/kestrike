@@ -879,6 +879,7 @@ fn looped<'s>(
         holder: Holder(sim),
         ranges: &ranges,
         policy: policy(),
+        ended: None,
         time: &Source::INITIAL,
         stop: &sim.stop,
         now_us: &mut now_us,

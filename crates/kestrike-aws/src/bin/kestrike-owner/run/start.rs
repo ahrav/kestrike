@@ -743,6 +743,8 @@ impl Start<'_> {
             standing,
             stop: stop.flag(),
             status,
+            run: words.incarnation,
+            ended: words.ended,
             lines: &lines,
         };
         let (end, line) = composed.run(ready);

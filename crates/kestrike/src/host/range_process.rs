@@ -12,6 +12,7 @@ use super::several_start::Readied;
 use super::supervise::Policy;
 use super::time_namespace::Source;
 use crate::bind::Host;
+use crate::failover::report::Ended;
 use crate::native::{Asked, LentDrive, SeveralEnded, Stays};
 use crate::storage::device::Native;
 use crate::storage::{Drive, LinuxPlatform};
@@ -34,6 +35,7 @@ pub struct Process<'p, Q, S> {
 
 pub struct Pace<'p> {
     pub policy: Policy,
+    pub ended: Option<Ended>,
     pub time: &'p Source<'p>,
     pub now_us: &'p mut dyn FnMut() -> u64,
     pub park: &'p mut dyn FnMut(),
@@ -81,6 +83,7 @@ where
         holder: guarded(drive, ranged.serial(), said),
         ranges: process.ranges,
         policy: pace.policy,
+        ended: pace.ended,
         time: pace.time,
         stop: process.stop,
         now_us: pace.now_us,

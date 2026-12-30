@@ -415,6 +415,7 @@ struct Staging<'s> {
     /// The frames laid out in the stage's directory ahead of each start.
     laid: Laid<'s>,
     policy: Policy,
+    ranges: &'s [VolumeId],
     /// Called on the shell's thread with each write of the shell to its error stream, ahead of the write's
     /// return.
     said: &'s dyn Fn(&[u8]),
@@ -460,6 +461,7 @@ pub(super) fn supervised_with(
         exited: &exited,
         laid: &|_, _| Vec::new(),
         policy: policy(),
+        ranges: &[],
         said: &|_| (),
     };
     ran(stage, acts, &staging, script)
@@ -480,6 +482,7 @@ fn staged(
         exited: &exited,
         laid,
         policy: policy(),
+        ranges: &[],
         said: &|_| (),
     };
     ran(stage, acts, &staging, script)
@@ -537,6 +540,7 @@ fn ran(
             policy: staging.policy,
             time: &Source::INITIAL,
             cell: staging.cell,
+            ranges: staging.ranges,
             stop: &stop,
             err: &mut err,
         })
@@ -1136,6 +1140,7 @@ fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option
         policy: policy(),
         time: &Source::INITIAL,
         cell: &StatusCell::default(),
+        ranges: &[],
         stop: &stop,
         err: &mut err,
     });
@@ -1303,6 +1308,7 @@ fn asked_over(
         policy: policy(),
         time: &Source::INITIAL,
         cell: &StatusCell::default(),
+        ranges: &[],
         stop: &stop,
         err: &mut err,
     });
@@ -1571,6 +1577,7 @@ fn a_second_supervisor_of_one_state_directory_is_refused_ahead_of_its_first_chil
                     policy: policy(),
                     time: &Source::INITIAL,
                     cell: &cell,
+                    ranges: &[],
                     stop: &stop,
                     err: &mut err,
                 });
@@ -1611,6 +1618,7 @@ fn a_supervisor_in_another_time_namespace_is_refused_ahead_of_its_record() {
         policy: policy(),
         time: &Source::reading(4_026_531_835),
         cell: &StatusCell::default(),
+        ranges: &[],
         stop: &stop,
         err: &mut err,
     });
@@ -2577,6 +2585,7 @@ fn a_second_supervisor_is_refused_while_the_first_one_s_child_serves_and_that_ch
                     policy: policy(),
                     time: &Source::INITIAL,
                     cell: &later,
+                    ranges: &[],
                     stop: &stop,
                     err: &mut err,
                 });
@@ -2979,6 +2988,7 @@ fn the_frames_a_child_left_behind_a_blocked_line_are_taken_whole_at_its_end() {
                 exited: &exited,
                 laid: &laid,
                 policy: policy(),
+                ranges: &[],
                 said: &blocked,
             };
             let left: Vec<String> = BEHIND.iter().map(|(name, _)| format!("f={name}")).collect();
@@ -3044,6 +3054,7 @@ fn the_backoff_starts_over_behind_each_incarnation_that_served() {
                 exited: &exited,
                 laid: &laid,
                 policy: Policy::new(terms, None).unwrap(),
+                ranges: &[],
                 said: &|_| (),
             };
             let mut acts = vec!["f=starting,f=serving,b,x=0"; SERVED];
@@ -3160,7 +3171,7 @@ fn the_harness_holds_a_stage_with_no_key_file_to_the_refused_read_s_one_line() {
 /// The report the file of `stage`'s state directory holds, as the report's reader accepts its bytes under
 /// the report key of the stage's host key, and `None` where no file stands. Each read is judged by a reader
 /// of its own, so a seal read twice is accepted twice.
-fn sealed(stage: &Stage) -> Option<HostReport> {
+pub(super) fn sealed(stage: &Stage) -> Option<HostReport> {
     let bytes = match fs::read(stage.state.join(REPORT_NAME)) {
         Ok(bytes) => bytes,
         Err(absent) if absent.kind() == io::ErrorKind::NotFound => return None,
@@ -3197,7 +3208,7 @@ fn setup_fault(stage: &Stage, incarnation: Incarnation) -> Status {
 }
 
 /// What a report carries of `status`: its entry, under the status's phase and exit label.
-fn carried(status: &Status) -> VolumeEntry {
+pub(super) fn carried(status: &Status) -> VolumeEntry {
     VolumeEntry {
         phase: Some(status.phase),
         ended: status.ended,
@@ -3289,6 +3300,7 @@ fn an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_
                 exited: &exited,
                 laid: &laid,
                 policy: policy(),
+                ranges: &[],
                 said: &|_| (),
             };
             let (ended, said) = ran(&stage, &acts, &staging, |stage| {
@@ -3418,6 +3430,7 @@ fn handed_over(tag: &str, slept: Duration) -> Handed {
         exited: &table,
         laid: &laid,
         policy: policy(),
+        ranges: &[],
         said: &|_| (),
     };
     let behind = OnceLock::new();
@@ -3645,6 +3658,7 @@ fn the_agent_seals_through_a_backoff_with_no_child() {
                 exited: &table,
                 laid: &|_, _| Vec::new(),
                 policy: slow_policy(),
+                ranges: &[],
                 said: &|_| (),
             };
             let (ended, said) = ran(&stage, &["b,x=6", "serve"], &staging, |stage| {
@@ -3752,6 +3766,7 @@ fn an_install_ahead_of_a_start_stands_ahead_of_the_reading_that_dates_the_start(
                 exited: &exited,
                 laid: &|_, _| Vec::new(),
                 policy: policy(),
+                ranges: &[],
                 said: &failed,
             };
             let (ended, said) = ran(&stage, &["serve"], &staging, |stage| {
@@ -3811,6 +3826,7 @@ fn a_wait_s_error_ends_the_supervision_behind_the_agent_s_turn() {
                 exited: &exited,
                 laid: &laid,
                 policy: policy(),
+                ranges: &[],
                 said: &blocked,
             };
             let (ended, said) = ran(&stage, &["b,w=go,f=final,x=6"], &staging, |stage| {
@@ -4001,7 +4017,7 @@ fn a_lower_count_of_one_incarnation_lowers_neither_its_report_nor_the_boot_s_cou
 
 /// A sealer over the state directory of a keyed stage, with the directory held as its turns install into
 /// it, and an empty cell: what a case gives one status at a time, at turns whose times it sets.
-fn sealer_over(
+pub(super) fn sealer_over(
     stage: &Stage,
 ) -> (
     super::agent::Sealer,
@@ -4035,7 +4051,7 @@ fn sealed_turn(
     for status in statuses {
         assert!(cell.publish(*status), "turn {nth}");
     }
-    let turned = sealer.turn(cell, state, nth * STATUS_US);
+    let turned = sealer.turn(&[cell], state, nth * STATUS_US);
     assert!(turned.is_ok(), "turn {nth}: {turned:?}");
     assert_eq!(cell.take(), None, "turn {nth} took what the cell held");
     let report = sealed(stage).expect("a report behind each turn");
@@ -4163,7 +4179,7 @@ fn the_boot_s_attempt_count_sums_the_highest_count_the_agent_took_of_each_incarn
             sealed_us = now_us;
         }
         assert!(cell.publish(status), "{name}");
-        let turned = sealer.turn(&cell, &state, now_us);
+        let turned = sealer.turn(&[&cell], &state, now_us);
         assert!(turned.is_ok(), "{name}: {turned:?}");
         assert_eq!(cell.take(), None, "{name}: the turn took the status");
         let report = sealed(&stage).expect("a report behind the first turn");
@@ -4297,7 +4313,7 @@ fn a_retained_status_s_entry_carries_the_boot_s_attempt_count_and_none_lower_tha
         if let Some(status) = status {
             assert!(cell.publish(status), "{name}");
         }
-        let turned = sealer.turn(&cell, &state, sequence * STATUS_US + behind_us);
+        let turned = sealer.turn(&[&cell], &state, sequence * STATUS_US + behind_us);
         assert!(turned.is_ok(), "{name}: {turned:?}");
         let report = sealed(&stage).expect("a report behind the first turn");
         assert_eq!(report.sequence, sequence, "{name}");
@@ -4534,7 +4550,7 @@ fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_
                     _ => {}
                 }
             }
-            let turned = sealer.turn(&cell, &state, half * STATUS_US / 2);
+            let turned = sealer.turn(&[&cell], &state, half * STATUS_US / 2);
             assert!(turned.is_ok(), "{name}, half period {half}: {turned:?}");
             let report = sealed(&stage).expect("a report behind the first turn");
             assert_eq!(report.sequence, half / 2, "{name}, half period {half}");
@@ -4947,6 +4963,7 @@ fn started_once(
             policy: policy(),
             time: &Source::INITIAL,
             cell: &StatusCell::default(),
+            ranges: &[],
             stop: &stop,
             err: &mut io::sink(),
         })
@@ -5599,6 +5616,136 @@ fn a_bind_command_s_run_returns_its_status_and_its_first_line_and_reads_its_outp
             let absent = super::ran("/nonexistent/kestrike-bind".as_ref(), &[]);
             let absent = absent.expect_err("a program that does not stand");
             assert_eq!(absent.kind(), io::ErrorKind::NotFound);
+        },
+    );
+}
+
+fn each_range_reported(report: &HostReport, ranges: &[VolumeId]) -> Result<(), String> {
+    let held = |range: &VolumeId| report.entries.iter().any(|entry| entry.volume == *range);
+    match ranges.iter().position(|range| !held(range)) {
+        None => Ok(()),
+        Some(owner) => Err(format!(
+            "owner {owner}: the report holds no entry of range {}",
+            ranges[owner].as_str()
+        )),
+    }
+}
+
+fn the_ranges() -> [VolumeId; 2] {
+    ["vol-0123456789abcd20", "vol-0123456789abcd21"].map(|name| VolumeId::new(name).unwrap())
+}
+
+fn of_range(ranges: &[VolumeId], at: usize, run: u64, phase: Phase) -> Status {
+    let (volume, shard) = (ranges[at], Shard::new(at as u32 + 1).unwrap());
+    let run = (7, Incarnation::new(run).unwrap());
+    let entry = VolumeEntry {
+        volume,
+        shard,
+        served: Some(run.1.get()),
+        ..bare("vol-0a", RecordedRole::Owner)
+    };
+    Status {
+        entry: Some(entry),
+        ..Status::idle(shard, volume, run, phase)
+    }
+}
+
+fn two_ranges(tag: &str) -> (String, Vec<String>, HostReport) {
+    let stage = Stage::keyed(tag);
+    let ranges = the_ranges();
+    let laid = |incarnation: Incarnation, _: Option<Ended>| {
+        let child = incarnation.get();
+        let own = |at, run, phase| of_range(&ranges, at, child + run, phase);
+        let drive = Status {
+            volume: stage.volume(),
+            ..own(0, 5, Phase::Recovering)
+        };
+        let crossed = Status {
+            shard: Shard::new(1).unwrap(),
+            ..own(1, 5, Phase::Recovering)
+        };
+        vec![
+            ("first", own(0, 5, Phase::Recovering)),
+            ("second", own(1, 9, Phase::Recovering)),
+            ("drive", drive),
+            ("crossed", crossed),
+            ("behind", own(1, 8, Phase::Withdrawn)),
+            ("again", own(1, 12, Phase::Withdrawn)),
+        ]
+    };
+    let staging = Staging {
+        ahead: &|_| (),
+        cell: &StatusCell::default(),
+        exited: &exited,
+        laid: &laid,
+        policy: policy(),
+        ranges: &ranges,
+        said: &|_| (),
+    };
+    let read = OnceLock::new();
+    let act = "t,f=first,f=second,f=drive,f=crossed,f=behind,f=again,b,i";
+    let (ended, said) = ran(&stage, &[act], &staging, |stage| {
+        let last = until("the start line behind the child's frames", || {
+            (!stage.starts().is_empty()).then(boot_us)
+        });
+        let behind = |report: &HostReport| boot_us() > last + 2 * STATUS_US && report.sequence > 1;
+        let report = until("a report behind the frames", || {
+            sealed(stage).filter(behind)
+        });
+        read.set(report).unwrap();
+    });
+    assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    (said, stage.told(), read.into_inner().unwrap())
+}
+
+#[test]
+fn the_shell_takes_the_statuses_of_each_range_and_the_report_holds_an_entry_for_each() {
+    exact_child::run(
+        "bind::supervise::tests::the_shell_takes_the_statuses_of_each_range_and_the_report_holds_an_entry_for_each",
+        CHILD_DEADLINE,
+        || {
+            let ranges = the_ranges();
+            let (said, told, report) = two_ranges("supervise-ranges");
+            assert_eq!(each_range_reported(&report, &ranges), Ok(()));
+            let phases: Vec<_> = report.entries.iter().map(|entry| entry.phase).collect();
+            assert_eq!(phases, [Some(Phase::Recovering), Some(Phase::Withdrawn)]);
+            let wanted = [
+                "start 1",
+                "status 1 phase=Recovering shard=1",
+                "status 1 phase=Recovering shard=2",
+                "status 1 phase=Withdrawn shard=2",
+                "end 1 exit=0 label=stopped",
+            ];
+            assert_eq!(told, wanted);
+            let lines: Vec<&str> = said.lines().collect();
+            let drops = [
+                "a status of volume vol-0123456789abcdef0 is dropped: the supervised volume is \
+                 vol-0123456789abcdef0, and the child serves its 2 ranges",
+                "a status of shard 1 is dropped: the shard of range vol-0123456789abcd21 is 2",
+                "range vol-0123456789abcd21 runs as incarnation ",
+            ];
+            assert_eq!(lines.len(), drops.len(), "{said}");
+            for (line, dropped) in lines.iter().zip(drops) {
+                assert!(line.contains(dropped), "{line}");
+            }
+        },
+    );
+}
+
+#[test]
+fn control_a_shell_that_drops_a_second_range_fails_the_judge_of_each_range_s_entry() {
+    exact_child::run(
+        "bind::supervise::tests::control_a_shell_that_drops_a_second_range_fails_the_judge_of_each_range_s_entry",
+        CHILD_DEADLINE,
+        || {
+            PLANT.set(Some(Plant::DropsASecondRange));
+            let (_, _, report) = two_ranges("supervise-ranges-dropped");
+            PLANT.set(None);
+            assert_eq!(report.entries.len(), 1, "the neighbour's entry stands");
+            assert_eq!(
+                each_range_reported(&report, &the_ranges()),
+                Err("owner 1: the report holds no entry of range vol-0123456789abcd21".to_owned())
+            );
         },
     );
 }

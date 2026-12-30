@@ -27,6 +27,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{Builder, Scope, ScopedJoinHandle};
 
 use super::agent::RESTART_GRACE_US;
+use super::gone::Gone;
 use super::link::{Incarnation, Status, StatusCell};
 use super::supervise::{Core, Event, Output, Policy, State, Unpublished};
 use super::time_namespace::{Refused, Source};
@@ -147,6 +148,7 @@ pub struct Owners<'o, H> {
     /// One entry for each owner, in the order of the drive's ranges.
     pub ranges: &'o [Owned<'o>],
     pub policy: Policy,
+    pub ended: Option<Ended>,
     pub time: &'o Source<'o>,
     /// The process's stop request.
     pub stop: &'o AtomicBool,
@@ -203,6 +205,8 @@ struct Owner<'s, E> {
     wake: Option<u64>,
     running: Option<Running<'s, E>>,
     entry: Option<E>,
+    label: Option<Ended>,
+    word: Option<Ended>,
     seen: (u64, u64),
     asked_us: Option<u64>,
     /// The first reading at which every owner below this one had passed.
@@ -220,7 +224,13 @@ struct StopsAll<'o>(&'o [Owned<'o>]);
 impl Drop for StopsAll<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            (self.0.iter()).for_each(|owned| owned.stop.store(true, Ordering::Release));
+            for owned in self.0 {
+                owned.stop.store(true, Ordering::Release);
+                owned.cell.leave(Gone {
+                    label: Some(Ended::Fault),
+                    incarnation: None,
+                });
+            }
         }
     }
 }
@@ -237,6 +247,7 @@ pub fn run<H: Holding, E: Send>(
         holder,
         ranges,
         policy,
+        ended,
         time,
         stop,
         now_us,
@@ -251,6 +262,8 @@ pub fn run<H: Holding, E: Send>(
             wake: None,
             running: None,
             entry: None,
+            label: None,
+            word: ended,
             seen: (0, 0),
             asked_us: None,
             due_us: None,
@@ -366,6 +379,7 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                     .join()
                     .unwrap_or_else(|payload| resume_unwind(payload));
                 owner.entry = ending.entry;
+                owner.label = ending.label;
                 owner.ends += 1;
                 owner.held |= ending.held;
                 self.lost |= ending.lost;
@@ -444,6 +458,7 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                     ended,
                     unsettled,
                 } => {
+                    let ended = ended.or(owner.word.take());
                     let (send, proof) = mpsc::channel();
                     let spawned = self.holder.lend(at).and_then(|seat| {
                         owned.stop.store(false, Ordering::Release);
@@ -508,6 +523,12 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                 }
                 Output::Exit => {
                     owner.exited = true;
+                    let closed = self.over == Some(Over::Closed);
+                    let out = owner.held || owner.done || self.lost || closed;
+                    owned.cell.leave(Gone {
+                        label: if out { Some(Ended::Fault) } else { owner.label },
+                        incarnation: owner.core.last(),
+                    });
                     None
                 }
             };

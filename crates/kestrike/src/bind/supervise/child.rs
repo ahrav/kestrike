@@ -47,7 +47,7 @@ use super::super::held_directory::HeldDirectory;
 use super::super::host::Host;
 use super::super::tool::nonblocking;
 use super::frames::{self, Next};
-use crate::failover::report::{Ended, Phase, Withdrawal};
+use crate::failover::report::Ended;
 use crate::host::link::{Incarnation, LinkError, Status};
 use crate::host::supervise::{SPACED_NAME, SPACED_WORDS};
 
@@ -96,13 +96,8 @@ pub(super) struct Child {
     statuses: Option<PipeReader>,
     /// The words of the child's command line, behind the program's name.
     pub(super) words: Vec<OsString>,
-    /// The phase of the newest status the shell took from the child.
-    pub(super) phase: Option<Phase>,
-    /// The withdrawal label of the child's last `status` line of the record, and `None` for a line that
-    /// carried none.
-    pub(super) withdrawal: Option<Withdrawal>,
-    /// That newest status, where the volume's cell refused it when it came: a status the cell took is in
-    /// the cell, and an earlier one is not kept behind a later one.
+    /// The newest status the shell took from the child, where the volume's cell refused it when it came: a
+    /// status the cell took is in the cell, and an earlier one is not kept behind a later one.
     pub(super) unpublished: Option<Box<Status>>,
     pub(super) versioned: bool,
     /// The part of a line of standard output read so far.
@@ -182,8 +177,6 @@ pub(super) fn launch(
             out: Some(out),
             statuses: Some(statuses),
             words,
-            phase: None,
-            withdrawal: None,
             unpublished: None,
             versioned: false,
             line: Lines::default(),

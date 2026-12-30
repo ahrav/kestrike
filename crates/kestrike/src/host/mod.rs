@@ -131,6 +131,7 @@ pub mod fallback;
 mod fallback_kani;
 pub mod fencer;
 pub mod gate;
+pub mod gone;
 pub mod incarnation;
 pub mod inputs;
 pub mod keys;

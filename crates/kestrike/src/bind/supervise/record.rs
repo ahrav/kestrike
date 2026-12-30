@@ -95,6 +95,7 @@ use super::super::tool::{Word, raw};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase, Withdrawal};
 use crate::host::link::Incarnation;
+use crate::net::ownership::Shard;
 use crate::version::DIGEST;
 
 /// The name of the supervisor's record in the state directory.
@@ -298,15 +299,18 @@ impl Record {
         &mut self,
         incarnation: Incarnation,
         at_us: u64,
-        phase: Phase,
-        withdrawal: Option<Withdrawal>,
+        (phase, withdrawal): (Phase, Option<Withdrawal>),
+        shard: Option<Shard>,
     ) -> io::Result<()> {
-        let fields = match withdrawal {
+        let mut fields = match withdrawal {
             Some(label) if phase == Phase::Withdrawn => {
                 format!("phase={phase:?} withdrawal={label:?}")
             }
             _ => format!("phase={phase:?}"),
         };
+        if let Some(shard) = shard {
+            fields.push_str(&format!(" shard={}", shard.get()));
+        }
         self.append("status", incarnation, at_us, fields.as_bytes())
     }
 

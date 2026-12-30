@@ -7365,9 +7365,10 @@ fn a_seal_lays_the_given_attempt_count_into_a_said_count_of_its_own_shard_and_vo
     ];
     let mut agent = wide_agent();
     for (at, (name, statuses, given, reads)) in (0..).zip(turns) {
+        let given = given.map(|((shard, volume), count)| (shard, volume, count));
         let inputs = Inputs {
             statuses,
-            attempts: given.map(|((shard, volume), count)| (shard, volume, count)),
+            attempts: given.as_slice(),
             ..Inputs::NONE
         };
         let report = agent.turn(at * REPORT_US, inputs).report;

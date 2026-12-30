@@ -1300,6 +1300,7 @@ fn eight_owners_of_one_process_each_serve_behind_their_own_port_and_hold_a_proce
         },
         ranges: &ranges,
         policy: Policy::new(terms, None).unwrap(),
+        ended: None,
         time: &Source::INITIAL,
         stop: &stop,
         now_us: &mut now_us,

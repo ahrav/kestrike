@@ -52,7 +52,6 @@
 //!   the pipe stays open, the next read takes the next frame, and the child is not ended for it. The first
 //!   frame of a child that is refused for its link version is told to the supervision's agent as well, by
 //!   the supervised volume and the incarnation the child was started as (LATEST-INSTALLED of `agent`). A
-//!   status of another shard than the lab store's is dropped as one of another volume is. A
 //!   publication the cell refuses is dropped while the child runs: the child's next status replaces it.
 //! - HAND-OVER-BY-THE-KEEPER: behind an exit by status that the wait returned, the shell gives the keeper,
 //!   as the final status the core's hand-over publishes, the child's newest status only where the cell
@@ -164,6 +163,7 @@ use super::agent::Sealer;
 use super::child::{Child, LINE_BYTES, Launch, image, launch};
 use super::keyed;
 use super::record::{Record, Waited};
+use super::volumes::Volumes;
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
@@ -175,7 +175,6 @@ use crate::host::supervise::{
     Unpublished,
 };
 use crate::host::time_namespace::{Refused, Source};
-use crate::soak::store::SHARD;
 use crate::storage::{BootClock, ServingClock};
 
 /// The shell's policy sets a 42 s bound on `Terms::run_behind_us`.
@@ -286,6 +285,7 @@ pub struct Supervision<'s> {
     /// count it held would be stated as this writer boot's, and a status another taker removed would be
     /// kept from the report.
     pub cell: &'s StatusCell,
+    pub ranges: &'s [VolumeId],
     /// The stop request, which the loop reads once a turn.
     pub stop: &'s AtomicBool,
     /// The stream that takes the shell's own lines, each handed over whole in one call, its line feed with
@@ -360,6 +360,7 @@ pub(super) enum Plant {
     BuildsUnverified,
     /// Leaves out the agent's turn of a due tick, ahead of the start that tick asks for.
     StartsUntaken,
+    DropsASecondRange,
 }
 
 #[cfg(test)]
@@ -417,6 +418,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         policy,
         time,
         cell,
+        ranges,
         stop,
         err,
     } = supervision;
@@ -435,7 +437,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         core,
         keeper: Unpublished::new(),
         record,
-        volume,
+        volumes: Volumes::of(volume, cell, ranges),
         program,
         cell,
         err,
@@ -483,8 +485,7 @@ struct Shell<'s> {
     core: Core,
     keeper: Unpublished,
     record: Record,
-    /// The supervised volume, which a status of the child names.
-    volume: VolumeId,
+    volumes: Volumes,
     program: Program<'s>,
     cell: &'s StatusCell,
     err: &'s mut dyn Write,
@@ -589,8 +590,8 @@ impl Shell<'_> {
             return;
         }
         let now_us = self.now_us();
-        let (cell, state) = (self.cell, self.record.state());
-        let turned = (self.sealer.as_mut()).map(|sealer| sealer.turn(cell, state, now_us));
+        let (cells, state) = (self.volumes.cells(), self.record.state());
+        let turned = (self.sealer.as_mut()).map(|sealer| sealer.turn(&cells, state, now_us));
         if let Some(Err(unsealed)) = turned {
             self.say(unsealed);
         }
@@ -657,6 +658,7 @@ impl Shell<'_> {
                 let process = (child.pid, started, image);
                 let written = (self.record).started(incarnation, at_us, process, &command);
                 self.noted(written, "start");
+                self.volumes.started();
                 self.child = Some(child);
                 Ok(None)
             }
@@ -818,43 +820,22 @@ impl Shell<'_> {
     /// Takes up to `reads` frames of `child`'s status pipe (STATUSES-OF-THE-RUNNING-CHILD), and returns the
     /// first output the core answers a status with, ahead of the frames behind it.
     fn framed(&mut self, child: &mut Child, reads: usize) -> Option<Output> {
-        let (running, volume) = (child.incarnation, self.volume);
+        let running = child.incarnation;
         for _ in 0..reads {
             let frame = child.frame()?;
             let status = match frame {
-                Ok(status) if status.volume != volume => {
-                    self.say(format_args!(
-                        "a status of volume {} is dropped: the supervised volume is {}",
-                        status.volume.as_str(),
-                        volume.as_str()
-                    ));
-                    continue;
-                }
-                Ok(status) if status.shard.get() != SHARD => {
-                    self.say(format_args!(
-                        "a status of shard {} is dropped: the lab store's shard is {SHARD}",
-                        status.shard.get()
-                    ));
-                    continue;
-                }
-                Ok(status) if status.incarnation != running => {
-                    self.say(format_args!(
-                        "a status of incarnation {} is dropped: the child runs as incarnation {}",
-                        status.incarnation.get(),
-                        running.get()
-                    ));
-                    continue;
-                }
                 Ok(status) => status,
                 Err(refused) => {
                     let versioned = refused == LinkError::Version;
                     if versioned {
-                        self.cell.count_other_version();
+                        self.volumes.count_other_version();
                         if std::mem::replace(&mut child.versioned, true) {
                             continue;
                         }
                         if let Some(sealer) = &mut self.sealer {
-                            sealer.unread(volume, running);
+                            for volume in self.volumes.names() {
+                                sealer.unread(volume, running);
+                            }
                         }
                     }
                     let counted = match versioned {
@@ -870,22 +851,22 @@ impl Shell<'_> {
                     continue;
                 }
             };
+            let (relayed, shard) = match self.volumes.admit(&status, running) {
+                Ok(admitted) => admitted,
+                Err(dropped) => {
+                    self.say(dropped);
+                    continue;
+                }
+            };
             // The cell takes the status ahead of the record's line, so a reader that finds the line knows
             // the publication was tried.
-            let taken = self.cell.publish(*status);
-            let withdrawal = status.entry.as_ref().and_then(|entry| entry.withdrawal);
-            // A later retirement trigger replaces a withdrawn tenure's cause while its phase stays
-            // `Withdrawn`, so a status of that phase under another label than the record's last line is a
-            // line of its own.
-            let relabelled = status.phase == Phase::Withdrawn
-                && withdrawal.is_some_and(|label| child.withdrawal != Some(label));
-            if child.phase != Some(status.phase) || relabelled {
+            let taken = relayed.cell.publish(*status);
+            if let Some(withdrawal) = relayed.changed(&status) {
                 let at_us = self.now_us();
-                let written = (self.record).status(running, at_us, status.phase, withdrawal);
+                let told = (status.phase, withdrawal);
+                let written = (self.record).status(running, at_us, told, shard);
                 self.noted(written, "status");
-                child.withdrawal = withdrawal.filter(|_| status.phase == Phase::Withdrawn);
             }
-            child.phase = Some(status.phase);
             let output = self.core.step(Event::status(&status));
             // A status the cell took is in the cell, and one it refused replaces what an earlier frame left.
             child.unpublished = (!taken).then_some(status);

@@ -18,13 +18,13 @@ use super::agent::RESTART_GRACE_US;
 use super::config::Config;
 use super::owner_body::{Owner, body};
 use super::owners::{self, Ending, Holding, Over, Owners, Ran, WAITED_US};
-use super::plan::{Plan, Refused};
+use super::plan::{Plan, Refused, range_entry};
 use super::time_namespace;
 use crate::bind::{
     BootMark, BudgetsRefusal, Held as HeldFiles, HeldRanges, HeldStart, Host, NvmeBinding,
     OWNER_PROCESSORS, OwnerBudgets, OwnerLock, Seat, Seating,
 };
-use crate::failover::records::delta_blocks;
+use crate::failover::records::{VolumeId, delta_blocks};
 use crate::failover::report::Ended;
 use crate::native::{
     ArenaRegistration, Dataplane, DeviceStopped, DmaObserved, RegistrationError, Retained,
@@ -89,6 +89,24 @@ pub fn road(config: &Config, recovery: CpuSet, mapped: &NvmeBinding) -> Result<R
         });
     }
     Ok(Road::Ranges(Several { owners }))
+}
+
+/// # Errors
+///
+/// `volumes` returns [`Refused`] if `range_entry` fails for any owner or `VolumeId::new` rejects the resulting
+/// range name.
+pub fn volumes(config: &Config, mapped: &NvmeBinding) -> Result<Vec<VolumeId>, Refused> {
+    if config.owners == super::config::OWNERS {
+        return Ok(Vec::new());
+    }
+    let named = |owner| {
+        let entry = range_entry(Some(mapped), config.owners, owner)?;
+        VolumeId::new(&entry.volume).ok_or_else(|| Refused {
+            keys: &["owners"],
+            refusal: format!("the range `{}` is no volume's name", entry.volume),
+        })
+    };
+    (0..config.owners).map(named).collect()
 }
 
 /// If `serves_kind(mapped.kind, mapped.pci)` returns `false`, the run stops before taking a lock or opening the
@@ -560,6 +578,7 @@ where
         holder,
         ranges,
         policy,
+        ended,
         time,
         stop,
         now_us,
@@ -598,6 +617,7 @@ where
         },
         ranges,
         policy,
+        ended,
         time,
         stop,
         now_us: &mut clock,
