@@ -291,8 +291,11 @@ fn both<R>(mut body: impl FnMut(&mut Scene<'_, '_>, &mut Core<Box<[u8]>>, Way) -
     })
 }
 
-/// The wire slot, the fragment and the sequence of each datagram of `sent`, each of which the client of peer 0 takes: its tag, its header crc and its body crc hold, and its body is its fragment of a body of `body` bytes.
-fn read(scene: &Scene<'_, '_>, body: usize, sent: &[(PeerId, Vec<u8>)]) -> Vec<(u16, u32, u64)> {
+/// The wire slot, the fragment and the sequence of a datagram.
+type Taken = (u16, u32, u64);
+
+/// Each datagram of `sent`, which the client of peer 0 takes: its tag, its header crc and its body crc hold, and its body is its fragment of a body of `body` bytes.
+fn read(scene: &Scene<'_, '_>, body: usize, sent: &[(PeerId, Vec<u8>)]) -> Vec<Taken> {
     let object = payload(body);
     let (crc, endpoint) = (scene.owner.crc, scene.owner.config.endpoint);
     let taken = sent.iter().map(|(peer, bytes)| {
@@ -377,7 +380,7 @@ fn a_body_with_bytes_missing_leaves_the_fragments_it_has_and_no_other() {
         core.check_indexes();
         fragments
     });
-    let indexes = |polls: &[(Vec<(u16, u32, u64)>, usize)]| {
+    let indexes = |polls: &[(Vec<Taken>, usize)]| {
         let polls = polls
             .iter()
             .map(|(sent, _)| sent.iter().map(|(_, index, _)| *index).collect::<Vec<_>>());
