@@ -2775,6 +2775,35 @@ fn a_request_that_never_retires_fails_the_resource_rule_while_a_driver_names_tur
     );
 }
 
+/// A healed owner that holds a source slot or an upload with every request
+/// retired is judged in the settlement that finds its links clear, also
+/// while a driver names a turn at every instant. No request of a driver's
+/// table holds what such an owner keeps, so no turn frees it, and the run
+/// ends unsuccessful under the resource rule at once. A judgment that
+/// gave this owner the wait of an unretired request would leave the world
+/// at its probe read with no failure for [`super::RETIRE_WAIT_US`].
+#[test]
+fn a_slot_kept_with_every_request_retired_is_judged_at_once_while_a_driver_names_turns() {
+    let mut world = held_world(Held {
+        retired: true,
+        reclaimed: false,
+        returning: false,
+        late: false,
+    });
+    world.clients = Box::new(Turning);
+    world.settle(0);
+    assert_eq!(
+        (world.phase, world.checker.first.get()),
+        (
+            super::Phase::Done,
+            Some(super::Failure::Unsuccessful(
+                "a healed owner kept the resources of finished work"
+            ))
+        ),
+        "the judgment of a kept slot waits for no turn"
+    );
+}
+
 /// A client keeps an upload's source slot while a link holds a device
 /// reference to it. A healed owner in that state stays at its probe read
 /// with no failure, so the resource judgment runs once the links hold no

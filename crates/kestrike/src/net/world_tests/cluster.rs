@@ -47,8 +47,10 @@
 //! must then end complete or with `Missing`. A
 //! client keeps an upload's source slot while a link holds a device
 //! reference to it, and its driver retires an ended request in a turn of
-//! its own. So once the owner's links hold none, and behind the wait of
-//! [`RETIRE_WAIT_US`] those turns get, no unretired request, source slot
+//! its own. So once the owner's links hold none, a source slot or an upload
+//! that stands with every request retired fails the judgment at once, and
+//! behind the wait of [`RETIRE_WAIT_US`] that an unretired request gets for
+//! those turns, no unretired request, source slot
 //! or upload may remain. A probe that fails three times, or a healed
 //! owner that keeps finished work's resources, ends the run unsuccessful.
 //!
@@ -3551,10 +3553,15 @@ impl Cluster<'_> {
     /// the next fault phase or to its end; a rest whose time came begins
     /// the next fault phase. A probe read whose owner kept work waits while
     /// the owner's links hold
-    /// a device reference. Behind the last returned reference it waits,
-    /// while a driver names a turn, at most [`RETIRE_WAIT_US`] of the run's
-    /// clock for that driver to retire the request, and a request that
-    /// stands unretired then ends the run unsuccessful; where no driver
+    /// a device reference. Behind the last returned reference an owner that
+    /// holds a source slot or an upload with every request retired ends the
+    /// run unsuccessful at once: no turn of a driver frees what no request
+    /// of its table holds. An owner with an unretired request waits,
+    /// while a driver names a turn, for that driver to retire the request.
+    /// Nothing schedules the wait's end, so the judgment falls at the first
+    /// event of the run at or behind [`RETIRE_WAIT_US`] of the run's clock
+    /// from that reference, and a request that stands unretired then ends
+    /// the run unsuccessful. Where no driver
     /// names a turn nothing can retire the request, and the run ends so at
     /// once. The span of that second wait is counted on the run's clock and
     /// in no count of turns, and a limit of the run that falls inside it
@@ -3621,7 +3628,8 @@ impl Cluster<'_> {
                     self.clients.runnable(now, &mut turns);
                     let turning = !turns.is_empty() || self.clients.next_due(now).is_some();
                     let owned = &mut self.cells[usize::from(owner)];
-                    let kept = !owned.retired() || !owned.reclaimed();
+                    let unretired = !owned.retired();
+                    let kept = unretired || !owned.reclaimed();
                     // A client keeps an upload's source slot while the
                     // device holds a reference to it, so the judgment
                     // waits for the links to return every reference.
@@ -3631,9 +3639,13 @@ impl Cluster<'_> {
                     }
                     // A driver retires an engine request in a turn of its
                     // own, so behind the last returned reference the
-                    // judgment waits `RETIRE_WAIT_US` for the turns a
-                    // driver names, and no longer.
-                    if kept && turning {
+                    // judgment of an unretired request waits
+                    // `RETIRE_WAIT_US` for the turns a driver names, and
+                    // no longer. A source slot or an upload that stands
+                    // with every request retired is held by no request of
+                    // a driver's table, so no turn frees it and it waits
+                    // for none.
+                    if unretired && turning {
                         let clear = *self.clear_at.get_or_insert(now);
                         if now - clear < RETIRE_WAIT_US {
                             return;
