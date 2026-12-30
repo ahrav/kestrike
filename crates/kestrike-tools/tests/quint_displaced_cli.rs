@@ -128,8 +128,7 @@ fn array(text: &str) -> Vec<Value> {
 }
 
 #[test]
-fn the_tool_lists_the_family_s_cases_behind_the_other_families_with_the_outcomes_the_registry_pins()
-{
+fn the_tool_lists_the_family_s_cases_at_their_place_with_the_outcomes_the_registry_pins() {
     let pairs: Vec<&str> = named()
         .into_iter()
         .flat_map(|name| ["--case", name])
@@ -163,9 +162,8 @@ fn the_tool_lists_the_family_s_cases_behind_the_other_families_with_the_outcomes
 
     let (code, out, err) = listing(&["--fields"]);
     assert_eq!((code, err.as_str()), (Some(0), ""));
-    let family = array(&out);
-    let last = family[family.len() - CASES.len()..].iter();
-    let last: Vec<String> = last
+    let whole: Vec<String> = array(&out)
+        .iter()
         .map(|case| match case {
             Value::Object(case) => json::text(member(case, "name"))
                 .trim_matches('"')
@@ -173,7 +171,11 @@ fn the_tool_lists_the_family_s_cases_behind_the_other_families_with_the_outcomes
             other => panic!("a listed case is an object: {other:?}"),
         })
         .collect();
-    assert_eq!(last, named());
+    let first = whole.iter().position(|name| name.starts_with("displaced-"));
+    let first = first.expect("the listing holds the family");
+    let behind = first + CASES.len();
+    assert_eq!(whole[first..behind], named());
+    assert_eq!(whole[behind], "shell-typecheck");
 }
 
 #[test]

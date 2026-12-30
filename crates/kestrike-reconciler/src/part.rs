@@ -2,17 +2,19 @@
 //! contract, `failover/report/status_contract.json` in `kestrike`.
 //!
 //! A field the contract names `zones.<path>` stands at `<path>` of the view. Each count table holds one member per
-//! label. Each label uses its variant's kebab-case name.
+//! label. Each label uses its variant's kebab-case name. [`Field`] takes such a name and gives the member it
+//! names.
 
 use std::fmt::Debug;
 
 use kestrike::failover::loss::Health;
 use kestrike::failover::report::Members;
 use kestrike::failover::report::status::{
-    ALARMS, ATTACHES, CLASSES, CREATES, DECISIONS, ENROLLMENTS, RECEIPTS, RECLAIMS, REFUSED,
-    RESERVATIONS, STANDBYS, STEP_ERRORS, ZonePart, closed_at, health_at, need_at, verdict_at,
+    ALARMS, ATTACHES, Budgets, CLASSES, CREATES, DECISIONS, ENROLLMENTS, RECEIPTS, RECLAIMS,
+    REFUSED, RESERVATIONS, STANDBYS, STEP_ERRORS, ZonePart, closed_at, health_at, need_at,
+    verdict_at,
 };
-use kestrike::failover::standbys::{Closed, Need};
+use kestrike::failover::standbys::{Closed, Need, Zone};
 use kestrike::failover::zone_loop::evidence::HostEvidence;
 use kestrike::failover::zone_loop::status::Blocker;
 use serde_json::{Map, Value, json};
@@ -21,7 +23,7 @@ use serde_json::{Map, Value, json};
 const OUTCOMES: [&str; 4] = ["unknown", "unavailable", "refused", "log"];
 
 /// A fieldless variant's label: `CensusFull` reads `census-full`.
-fn kebab(value: impl Debug) -> String {
+pub(crate) fn kebab(value: impl Debug) -> String {
     let name = format!("{value:?}");
     let mut label = String::with_capacity(name.len() + 4);
     for (at, letter) in name.char_indices() {
@@ -185,6 +187,47 @@ pub fn view(part: &ZonePart) -> Value {
         "surveys_late": part.surveys_late,
         "rows": rows,
     })
+}
+
+/// One member of a zone part's view under the name the contract and the runbooks write for it: `zones.` and the
+/// member's path, its names joined by `.`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Field(Vec<String>);
+
+impl Field {
+    /// The field `name` names, or `None` for a name of no member. The members are those of [`view`] over
+    /// `ZonePart::blank` with each gauge known, so `used` and `limit` below a gauge are names. Each name can be
+    /// selected on the view of any part, and not every part's view holds a member at it: a gauge that reads
+    /// `null` holds no `used`, and [`Field::of`] gives `null` for a member below it. A blank part has no row,
+    /// and a name leads through objects alone, so no name stands below `zones.rows`.
+    pub fn named(name: &str) -> Option<Self> {
+        let path: Vec<String> = (name.strip_prefix("zones.")?.split('.'))
+            .map(str::to_owned)
+            .collect();
+        let known = Members::Known { used: 0, limit: 0 };
+        let mut shape = ZonePart::blank(Zone(0));
+        shape.census = known;
+        shape.attaches.pairs = known;
+        shape.hosts.silent = known;
+        shape.budgets = Budgets {
+            attempts: known,
+            generation: known,
+            lsn: known,
+        };
+        let shape = view(&shape);
+        path.iter()
+            .try_fold(&shape, |at, member| at.as_object()?.get(member))?;
+        Some(Self(path))
+    }
+
+    /// The member this field names in `view`, the view of a part. A member below a gauge that reads `null`
+    /// reads `null`.
+    pub fn of<'a>(&self, view: &'a Value) -> &'a Value {
+        self.0.iter().fold(view, |at, member| match at {
+            Value::Null => at,
+            _ => &at[member.as_str()],
+        })
+    }
 }
 
 #[cfg(test)]

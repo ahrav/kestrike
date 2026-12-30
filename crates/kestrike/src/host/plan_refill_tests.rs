@@ -195,7 +195,7 @@ impl Drop for Set {
 /// The simulated listing period is 300 ms; the product period is 60 s.
 #[test]
 fn a_full_nvme_owner_refuses_none_of_its_22_refilled_places_beside_a_listing_of_181_ms() {
-    let _alone = super::alone_at_a_gigabyte();
+    let _memory = super::holding_mib(1_260);
     let config = Config {
         endpoint: OWNER.endpoint,
         keys_max: KEYS,

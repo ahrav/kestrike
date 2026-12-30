@@ -271,6 +271,7 @@ fn the_planned_turn_admits_the_largest_population_of_a_drive_s_table_at_a_rate_w
 #[test]
 fn a_run_in_fragments_on_a_drive_counts_its_packet_buffers_into_the_pools_and_holds_the_largest_table_of_a_run_in_whole_bodies()
  {
+    let _memory = crate::host::plan::tests::holding_mib(810);
     use super::cell::shape::{Arena, charged};
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
@@ -373,6 +374,7 @@ fn the_cell_charges_a_table_of_the_host_plan_s_most_slots_no_more_than_the_plan_
 #[test]
 fn the_input_check_plans_the_population_s_table_under_the_planned_turn_and_the_tape_s_keys_under_the_cell_s()
  {
+    let _memory = crate::host::plan::tests::holding_mib(1_250);
     let scratch = Scratch::new();
     let workload = scratch.path().join("composed.json");
     let changes = [
@@ -382,7 +384,7 @@ fn the_input_check_plans_the_population_s_table_under_the_planned_turn_and_the_t
             "\"requests_per_second\": 6,",
             "\"requests_per_second\": 1000000,",
         ),
-        ("\"steady_s\": 2,", "\"steady_s\": 33,"),
+        ("\"steady_s\": 2,", "\"steady_s\": 8,"),
     ];
     let mut text = WORKLOAD.to_owned();
     for (from, to) in changes {
@@ -408,6 +410,6 @@ fn the_input_check_plans_the_population_s_table_under_the_planned_turn_and_the_t
     let refused = check("cell").map(drop).unwrap_err();
     assert_eq!(
         refused,
-        "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume: the input check plans 4147988 keys, the 8 of the population, 4125000 expected new keys of the open rows, 22980 above them and 0 spare slots, and the largest count that this plan holds is 852551"
+        "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume: the input check plans 1011324 keys, the 8 of the population, 1000000 expected new keys of the open rows, 11316 above them and 0 spare slots, and the largest count that this plan holds is 852551"
     );
 }

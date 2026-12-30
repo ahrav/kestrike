@@ -18,7 +18,7 @@ use crate::tools::starting_fixtures::RECIPES;
 
 #[cfg(test)]
 #[path = "starting_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 const FAMILY_NAME: &str = "starting";
 const BOUND: &str = "16";
