@@ -1499,7 +1499,7 @@ fn a_panic_of_an_owner_outside_its_tenure_is_contained_the_owner_starts_no_more_
     let placed = || quiet.places[1].load(Ordering::Acquire);
     let mut behind = 0;
     let ran = looped(drive.marked(laid), &quiet, |stop| {
-        behind += u32::from(placed() == 2);
+        behind += u32::from(placed() == 2 && !quiet.said.lock().unwrap().is_empty());
         if behind == 100 {
             let said = quiet.said.lock().unwrap().clone();
             assert_eq!(
