@@ -3672,8 +3672,9 @@ fn a_partial_device_read_serves_nothing_and_the_owners_heal() {
 /// The four witnesses are chosen. A device refuses a torn hit only where
 /// the draw meets a write of one qualified block, and which run's draw
 /// does moves with the code of the owner and of the simulated device.
-/// The count that closes the case needs one root of the set that refuses
-/// a torn hit on a qualified range, and it asserts nothing of a witness.
+/// Of those three counts, the count of refused torn hits needs one root
+/// of the set that refuses a torn hit on a qualified range, and it
+/// asserts nothing of a witness.
 /// Roots 72, 124, 249 and 322 each refused a torn hit on every tree the
 /// search ran on. The rule of the choice is that at least three roots of
 /// the set refuse on every tree the case must pass on, so a change that

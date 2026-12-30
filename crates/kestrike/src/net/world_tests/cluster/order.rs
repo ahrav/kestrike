@@ -1,5 +1,6 @@
 //! The ordering plants of three cluster controls. Each selects at most one
-//! read according to the order of three events at the clients' drivers.
+//! read according to the order of three events: one at a client's driver
+//! and two collections by the cluster's turns.
 //!
 //! A plant watches the first upload, version 0, of the run's hot key and
 //! the GETs of that key, through three events. I(c) is client c's driver

@@ -117,13 +117,17 @@
 //! at each stopped boundary, while the checker carries the upload. An
 //! upload admitted
 //! before the INVALIDATE that publishes after it is such a binding. The
-//! driver sends each INVALIDATE once: in the turn right behind its submit
-//! where its session and the transport allow and no sent invalidate of its
-//! key and interval is pending, and else in a later turn. When the links
-//! lose it or the
+//! driver sends each INVALIDATE at most once. Where its endpoint holds a
+//! session and a route, the turn right behind its submit sends it, unless
+//! the transport refuses the frame or a sent invalidate of its key and
+//! interval is pending, and it then waits for a later turn. Where its
+//! endpoint holds no session or no route at that offer, the invalidate
+//! ends there unsent, as `OwnerUnavailable`: the generator issues an
+//! invalidate whether or not client 0 holds a session with its owner.
+//! When the links lose a sent INVALIDATE or the
 //! owner's INVALIDATED, the invalidate ends unacknowledged, at its
 //! deadline, at its endpoint's next session or where a withdrawn route
-//! withholds its endpoint's session, which
+//! withholds its endpoint's session. Each of these endings
 //! raises no floor and covers nothing. A direct
 //! invalidation alone reports its removal, so the checks of that report
 //! against the owner's index, and the rule against reporting a removed
@@ -413,8 +417,9 @@ pub(crate) struct Shape {
     /// collected; `false` heals the faults as the last operation is
     /// issued. The faults are held for no tracked invalidate: the turn
     /// right behind its submit sends its INVALIDATE under the phase's
-    /// faults unless the driver defers it, and the phase can heal ahead of
-    /// a deferred INVALIDATE and ahead of the invalidate's end.
+    /// faults unless the driver defers it or ends it unsent, and the phase
+    /// can heal ahead of a deferred INVALIDATE and ahead of the
+    /// invalidate's end.
     pub(crate) sustained: bool,
     /// Transmit references return after a drawn delay during a fault
     /// phase.
@@ -2275,9 +2280,11 @@ impl<'s, 'm> Part<'s, 'm> {
     /// named while the checker carries its upload; an index read that
     /// fails is the run's failure. Under the unremoved plant it also
     /// records each one for the plant's own judgment. An invalidate that
-    /// ended in any other way, at its deadline, at its endpoint's next
-    /// session or where a withdrawn route withheld its endpoint's session,
-    /// is dropped: it raises no floor and covers nothing. The key
+    /// ended in any other way is dropped: one its endpoint refused unsent,
+    /// as an endpoint with no session or no route at the offer does, one
+    /// its deadline ended, and a sent one that its endpoint's next session
+    /// ended or whose endpoint's session a withdrawn route withheld. It
+    /// raises no floor and covers nothing. The key
     /// and version reported are the ones the invalidate was submitted
     /// with. Invalidates that one event ended reach the checker in the
     /// order of their submits to this partition, and the cluster calls its
