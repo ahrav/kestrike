@@ -88,6 +88,39 @@ pub(super) fn off_time(side: &Side, began: u64) -> Option<String> {
     late(side).or(own)
 }
 
+/// A record stands for one side in all of `held`, but the ceiling's point is one side of each series that names it.
+pub(super) fn distinct(held: &[Series]) -> Result<(), Refusal> {
+    let mut records = HashMap::new();
+    for (at, series) in held.iter().enumerate() {
+        let sides = series.pairs.iter().flat_map(|pair| {
+            let cache = pair.cache.as_ref().map(|cache| &cache.side);
+            [pair.raw.as_ref(), cache]
+        });
+        let sides = sides.flatten().map(|side| (side, false));
+        let sides = sides.chain(series.point.iter().map(|point| (point, true)));
+        let ran = |(side, _): &(&Side, bool)| !matches!(cut(side), Ok(Some(_)));
+        for (side, point) in sides.filter(ran) {
+            for record in [&side.record, &side.condition] {
+                let own = (at, &record.name, point);
+                match records.insert(&record.sha256, own) {
+                    None => {}
+                    Some((first, _, true)) if point && first != at => {}
+                    Some((first, other, _)) => {
+                        let of = match first == at {
+                            true => series.name.clone(),
+                            false => format!("{} and {}", held[first].name, series.name),
+                        };
+                        let why =
+                            format!("{} and {other} are one record of two sides", record.name);
+                        return Err(refusal("doubled", why).within(&of));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Series {
     pub(super) fn phase(&self) -> (&'static str, &'static str) {
         match (self.metric, self.load) {
@@ -95,23 +128,6 @@ impl Series {
             (Metric::Fill, Load::Saturation) => ("phases.0", "load"),
             _ => ("phases.1", "steady"),
         }
-    }
-
-    fn distinct(&self) -> Result<(), Refusal> {
-        let sides = self.pairs.iter().flat_map(|pair| {
-            let cache = pair.cache.as_ref().map(|cache| &cache.side);
-            [pair.raw.as_ref(), cache]
-        });
-        let mut records = HashMap::new();
-        let ran = |side: &&Side| !matches!(cut(side), Ok(Some(_)));
-        let sides = sides.flatten().chain(&self.point).filter(ran);
-        for record in sides.flat_map(|side| [&side.record, &side.condition]) {
-            if let Some(other) = records.insert(&record.sha256, &record.name) {
-                let why = format!("{} and {other} are one record of two sides", record.name);
-                return Err(refusal("doubled", why));
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn raw_rate(&self, record: &Doc) -> Result<f64, String> {
@@ -490,7 +506,6 @@ impl Series {
             return Err(refusal("count", why));
         }
         self.ordered()?;
-        self.distinct()?;
         let ceiling = self.held_ceiling()?;
         let (mut build, mut whole, mut voids) = (None, Vec::new(), Vec::new());
         for (at, pair) in self.pairs.iter().enumerate() {
