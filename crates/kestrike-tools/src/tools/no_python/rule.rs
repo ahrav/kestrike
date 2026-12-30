@@ -845,17 +845,17 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// spells in pieces, with an escape or builds at run time, a name that a `let`, a parameter or
 /// a field holds, as in `let python = "python3"; Command::new(python)`, a constant of another
 /// source that no constant of this source shares its name with, a
-/// program that a function looks up on the `PATH`, a string literal that spells the name as an
-/// argument of a function of another name than `new`, as in
-/// `Command::new("sh").arg("-c").arg("python3")` and `host_program("python3")`, a line of a
+/// program that a function looks up on the `PATH`, the name handed to another function than
+/// `Command::new` in `Command::new("sh").arg("-c").arg("python3")`, `host_program("python3")`
+/// and `Path::new("python3")`, a line of a
 /// script's text that the shell itself joins with the next, a literal in parentheses, a
 /// `Command::new` in parentheses that close ahead of its call, as in
 /// `(Command::new)("python3")`, and the code of a doctest, which stands in a comment. As cases
 /// pin, three starts by the `new` of
 /// another type pass, `Pair::<Command, u8>::new("python3")`,
 /// `<Factory<Command>>::new("python3")` and `(<&Command>::new)("python3")`, and two draw their
-/// lines: `Factory::<Command>::new("python3")` and `<&Command>::new("python3")`, whose type in
-/// angle brackets ends in the word `Command` and is no path to it. Behind
+/// lines: `Factory::<Command>::new("python3")` and, with a type in angle brackets that ends in
+/// the word `Command` and is no path to it, `<&Command>::new("python3")`. Behind
 /// either receiver a generic list of `new` is read by the count of `<` and `>` alone, so
 /// `<&Command>::new::<fn() -> u8>("python3")` passes and `<&Command>::new::<u8>("python3")`
 /// draws its line. One list is read otherwise behind the second receiver, where its

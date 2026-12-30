@@ -2683,7 +2683,8 @@ text is out of its reach. For the class on a program's name the rule cuts a Rust
 pieces only where the source's bytes, its comments among them, spell the name directly behind a
 `/`, or directly behind a `"` where they hold `Command` as well, as a word or inside a longer one,
 and behind either mark with or without a backslash at a line's end between the
-two; every other source is held whole and read no further for that class. For the two forms of a
+two, also where a lone carriage return ends that line; every other source is held whole and read
+no further for that class. For the two forms of a
 literal's text and the second form in a source's code the rule cuts a source, and reads a
 literal's bytes, only where the
 source's bytes hold the letters in a place a form may hold them: in the bytes
@@ -2713,8 +2714,9 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   pieces or builds at run time, a name that a `let`, a parameter or a field holds, as in
   `let python = "python3"; Command::new(python)`, a constant of another file that no constant of
   this file shares its name with, a program that a function looks up on
-  the `PATH`, a string literal that spells the name as an argument of a function of another name
-  than `new`, as in `Command::new("sh").arg("-c").arg("python3")` and `host_program("python3")`,
+  the `PATH`, the name handed to another function than `Command::new` in
+  `Command::new("sh").arg("-c").arg("python3")`, `host_program("python3")`, `Path::new("python3")`,
+  `Pair::<Command, u8>::new("python3")` and `<Factory<Command>>::new("python3")`,
   a line of a script's text that the shell itself joins with the next, the code of a
   doctest, which stands in a comment, a start by `Command::new` with its literal in parentheses, a
   `Command::new` in parentheses that close ahead of its call, as in `(Command::new)("python3")`,
@@ -2818,8 +2820,8 @@ without a row. A line of a Rust source that a form of a literal's text or of the
 starting line passes on a row
 as every starting line does; the list holds none, and the case
 `no_python::rule::each_row_of_the_port_list_is_a_starting_line_of_a_file_the_rule_reads` holds each
-row of the checkout's list to two tests of the rule: the test of a file read line by line, asked of
-the row's path alone, and the reading by lines, asked of the row's line. A change that lists a row
+row of the checkout's list to two functions of `rule.rs`: `scanned`, asked of the row's path with
+an empty first line, and `starts`, asked of the row's line. A change that lists a row
 which either refuses, as the row of such a starting line of a source outside `scripts/`, changes
 the case with it. A line that holds the first form of a literal's text can wait in no row,
 since a row's text ends at the first `"#` and such a line holds one: its cure is its removal.
@@ -2851,7 +2853,7 @@ readings of the checkout's list to the same rows.
 | Entry | Tree | Started by |
 | --- | --- | --- |
 | `no-python --staged` | The whole index, from any directory of the work tree; an unmerged path once, at its stage 2, the side of the branch being merged into, and where that side holds none at stage 3, else at stage 1 | `.githooks/pre-commit`, behind the comment-marker scan and the tool `tracker-references` |
-| `no-python --pushed` | The tree that each ref line on standard input names by its local id, the id of a commit, of an annotated tag or of a tree, a deleted ref's line aside | `.githooks/pre-push`, ahead of `pre-push-checks` |
+| `no-python --pushed` | The tree that each ref line on standard input names by its local id, the id of a commit, of a tree or of an annotated tag that leads to one of the two, each id once and a deleted ref's line aside | `.githooks/pre-push`, ahead of `pre-push-checks` |
 | The build script of `crates/no-python` | The index of the checkout Cargo builds, read as `--staged` reads it | A build that selects the whole workspace, as `cargo check --workspace`, `cargo clippy --workspace` and `cargo test --workspace`; a build of named packages (`-p kestrike`) leaves the package out |
 | `no-python --commit HEAD --since BASE` | The tree of the checkout's head, a pull request's test merge, and the tree of each other commit on the head's first-parent chain that `BASE` does not reach. `BASE` is the test merge's first parent on a pull request, the commit `main` held before a push, and `origin/main` on the schedule and on a manual start | The step `No Python` of the job `comment-policy` of `.github/workflows/agent-checks.yml` |
 

@@ -118,15 +118,15 @@ fn help() -> String {
          is such a literal; a constant or static whose value is a literal that spells an\n\
          absolute path to such a name; and a literal that spells a script's text, opening with\n\
          #! and a word that does not open with [, in which the word behind an exec on a later\n\
-         line is such an absolute path. A comment\n\
+         line is such an absolute path, its name on one line of the file. A comment\n\
          passes, and so does a start the file spells in no such form.\n\n\
          A line of a file whose name ends in .rs, outside the rule's own directories\n\
          crates/kestrike-tools/src/tools/no_python/ and crates/kestrike-tools/tests/no_python/,\n\
          starts a Python interpreter as well, and passes on a row of the port list as every\n\
          starting line does, where it holds one of two forms in a string literal's text and\n\
          names no interpreter as a program to start: the opening of a literal whose first line\n\
-         opens with #! and a word that does not open with [, and holds the letters python in\n\
-         any case; or exec or env,\n\
+         opens with #!, directly behind the quote, and a word that does not open with [, and\n\
+         holds the letters python in any case, on one line of the file; or exec or env,\n\
          spaces or tabs, and python, alone or with a version, as the executable's one shell\n\
          word, by itself or as the last part of a path. The text is read one line at a time,\n\
          with the escapes \\n, \\r, \\t, \\0, \\\\, \\' and \\\" as the bytes they spell, and the\n\
@@ -150,8 +150,8 @@ fn help() -> String {
          parent's file at the path of each row that the parent's list lacks. Such a commit fails\n\
          as well for each shell file it adds against its first parent: a path that ends in .sh,\n\
          or a file whose first line opens with #! and a word that does not open with [, and\n\
-         holds a piece that ends in sh,\n\
-         cut at white space, /, = and quote marks. A commit whose stored header names no parent\n\
+         holds a piece that ends in sh, cut at ASCII white space, /, = and quote marks. A commit\n\
+         whose stored header names no parent\n\
          is read by its tree alone. A range that a shallow history cuts has no verdict: where the\n\
          repository leaves out a parent of a commit of the range, and where it cuts BASE's\n\
          history at a commit from which the range's oldest commit does not descend. Fetch the\n\
