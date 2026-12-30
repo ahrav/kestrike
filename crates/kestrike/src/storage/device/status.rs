@@ -55,6 +55,13 @@ impl DeviceStatus {
         matches!(self, Self::Nvme(raw) if raw & NVME_STATUS_MASK == (2 << 9) | (0x81 << 1))
     }
 
+    /// The driver treats Invalid Log Page (command-specific 0x09) and Invalid Field in Command (generic 0x02) as log page refusals.
+    pub(crate) fn refuses_log_page(self) -> bool {
+        const INVALID_LOG_PAGE: u16 = (1 << 9) | (0x09 << 1);
+        const INVALID_FIELD: u16 = 0x02 << 1;
+        matches!(self, Self::Nvme(raw) if matches!(raw & NVME_STATUS_MASK, INVALID_LOG_PAGE | INVALID_FIELD))
+    }
+
     /// Classifies a completion for a command that requested `requested` bytes.
     /// NVMe succeeds only when status code and status code type are both zero, and has no partial success.
     /// A kernel result succeeds only when it equals `requested`; a smaller non-negative result is `Short`; a negative or larger one is `Failed`.

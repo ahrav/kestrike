@@ -142,7 +142,7 @@ fn a_stop_not_shown_under_a_supervisor_that_ends_its_process_names_the_files_and
         ended.release.expect_err("the release is held");
         assert_eq!(lines.finish(DEADLINE), tally(1, 0, 1, 0), "{stage:?}");
         let line = kept.text();
-        let act = "; this process ends with its files left in the hugepage pool and the mark of this boot in place: this owner's next start proves the devices quiet, or asks for a reboot of the host\n";
+        let act = "; this process ends and removes nothing more: this owner's next start proves the devices quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on where it finds none\n";
         assert!(line.ends_with(act), "{stage:?}: {line}");
     }
 }
