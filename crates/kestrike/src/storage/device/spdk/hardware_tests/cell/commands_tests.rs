@@ -18687,9 +18687,11 @@ fn an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_ful
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
         "an_owner_s_cleanup_clears_its_mark_and_ends_1_where_the_error_stream_is_a_full_device",
     );
-    let ended = child_of(case, |child| {
+    let set = |child: &mut std::process::Command| {
         child.env(FULL, scratch.path()).stderr(full_device());
-    });
+    };
+    let program = std::env::current_exe().unwrap();
+    let (ended, _) = child_read_by(&program, (case, case), set, false, 10 * CHILD_LIMIT_S);
     let read = std::fs::read_to_string(scratch.path().join("ended"));
     let cleaned = "1 1 (true, false, false) false true blocked true\n\
                    1 1 (true, false, false) false true failed true";

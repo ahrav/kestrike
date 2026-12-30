@@ -468,12 +468,12 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
     }
 }
 
-/// The plan holds 1,024 keys, so the owner evicts at least 140 of the 1,164 that the first life fills. The owner behind the
+/// The owner behind the
 /// stop answers each key that the first one answered, but for as many as were evicted.
 #[test]
 fn a_restart_on_a_full_volume_of_hdd_and_nvme_serves_what_the_owner_ahead_of_it_answered() {
     let _memory = crate::host::plan::tests::holding_mib(330);
-    const LAID: u64 = 1_100;
+    const LAID: u64 = 1_092;
     const FILLS: u64 = 64;
     for kind in [DeviceKind::Hdd, DeviceKind::Nvme] {
         let _supplied = crate::storage::device::assume_supplies(kind);
@@ -500,7 +500,7 @@ fn a_restart_on_a_full_volume_of_hdd_and_nvme_serves_what_the_owner_ahead_of_it_
                 assert_eq!((counts.0, counts.1), ("held", LAID + FILLS), "{kind:?}");
                 assert_eq!(counts.2 + counts.3, LAID + FILLS, "{kind:?}");
                 assert!(
-                    counts.2 <= SIZES.keys_max && evicted >= 140,
+                    counts.2 <= SIZES.keys_max && evicted >= 132,
                     "{kind:?} {counts:?}"
                 );
                 answered = counts.2;

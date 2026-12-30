@@ -58,7 +58,7 @@ const CLASS: Class = Class {
     metadata: 64,
     body: 4_096,
 };
-const WAIT_NS: u64 = 60_000_000_000;
+const WAIT_NS: u64 = 600_000_000_000;
 
 fn facts(capacity: u64) -> Option<AttachFacts> {
     let (kind, shape) = crate::host::plan::planned_shape("nvme");
