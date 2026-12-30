@@ -66,7 +66,9 @@ fn order(run: &Return) -> Vec<u64> {
 
 #[test]
 fn a_rollback_takes_each_host_off_the_build_where_each_standby_waits_on_an_unhealthy_host() {
-    for (hosts, shards_a_host) in [(8, 1), (8, 3), (96, 1), (96, 3)] {
+    let rows = [(8, 1), (8, 3), (96, 1), (96, 3)];
+    crate::failover::sim::on_threads(rows.len(), |at| {
+        let (hosts, shards_a_host) = rows[at];
         for (cap, built) in [(1, hosts / 2), (3, hosts / 2)] {
             let name = format!("{hosts} hosts of {shards_a_host}, cap {cap}, {built} on the build");
             let zone = Zone {
@@ -87,7 +89,7 @@ fn a_rollback_takes_each_host_off_the_build_where_each_standby_waits_on_an_unhea
             let end = (run.last, run.on_the_build(), run.admitted.len());
             assert_eq!(end, ((State::Done, None), 0, restarts), "{name}");
         }
-    }
+    });
 }
 
 #[test]
