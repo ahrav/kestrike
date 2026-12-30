@@ -960,8 +960,8 @@ owner opened with no hold, where the directory's sync failed and where its line 
 `FILLED` and exits 1 with no `INSTANT`. While a call of the fill is outstanding, the fill's limit is the end
 of that call: one limit behind a reading of the clock that the fill takes ahead of the request, so no later
 than the end the channel holds the call to. A hold whose confirmed record the fill first reads at or behind
-that end gives no line: the call ends at its limit and the fill exits 1. Such a record gives no line also
-where that call is acknowledged behind the read. An owner whose end of the fill's
+that end gives no line, and the fill exits 1, whether the call then ends at its limit or is acknowledged
+behind the read. An owner whose end of the fill's
 connection reads as closed at the fill's look gives no line either, also where a reply of that owner still
 waits unread: the fill takes no hold and exits 1, behind the channel's error of the call that is outstanding
 or of its next call, or as a fill with no hold inside its limit where every act was acknowledged. A look
@@ -1137,8 +1137,11 @@ RetainedRefusal at the head of `crates/kestrike/src/failover/fresh.rs`). A tenur
 activation write has refused nothing, so the next start takes the cache's restart sequence and opens cold.
 The definition of the exercise `power-interruption` at its version 2 states a cycle of `activation-write` as
 one whose second `start` is refused with `local` and `Retained`. That refusal does not occur at this tree.
-Such a cycle gets its `INSTANT` line and no verdict: no fill ran in it, so no pattern record stands, and its
-`check` exits 2 with no `RESULT`.
+Such a cycle gets its `INSTANT` line. Where its next `start` opened, as in the simulated cold recovery, no
+fill ran in it and it inherited no pattern, so no pattern record stands and its `check` exits 2 with no
+`RESULT`. A next `start` whose open was refused needs no pattern record: where the check's other reads, the
+publication of its report and its output succeed, that `check` can print a failing `RESULT` with `check:open`
+and exit 0.
 
 ### What the device must hold ahead of a cycle
 

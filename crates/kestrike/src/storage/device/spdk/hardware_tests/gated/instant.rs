@@ -96,11 +96,13 @@ state's word as one flushed line: the line is the signal for a power cut, and it
 of the held write stands on stable storage and that the owner had not ended when the command looked, by the
 units' listing for the start and by the end of its own connection for the fill.
 Under activation-write and root-slot-write that is the start of the cycle's first tenure, whose owner parks
-ahead of its open: beside a row of the units' listing that shows its unit as active it prints no OPEN, sends
+ahead of its open: beside a row of the units' listing that shows its unit as active, where that unit's
+environment states the state directory the start locks, it prints no OPEN, sends
 its unit no stop, releases nothing and exits 3. Under the six states of a fill
 it is the cell's fill behind the open record of the start that armed the state, under its own word for that
-state: a fill that printed the line exits 0 where every act was acknowledged, with FILLED ahead of INSTANT or
-behind it, and where a call ended with no reply or at its limit, and 1 for another error of a call. A hold
+state: a fill that printed the line exits 0 where every act was acknowledged and it wrote each act's row of
+the ledger and its FILLED line, ahead of INSTANT or behind it, and where a call ended with no reply or at its
+limit, and 1 for another error of a call and for a row or a FILLED line that it could not write. A hold
 that the command does not read inside its limit gives no such line, and the command exits 1; while a call of
 the fill is outstanding that limit is the call's end, and a record first read at or behind it gives no line.
 At their admission, a start and an owner whose words name a state exit 2 for a

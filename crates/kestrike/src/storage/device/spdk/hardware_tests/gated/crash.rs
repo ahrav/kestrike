@@ -1139,7 +1139,8 @@ fn plain(state: Option<State>, exercise: &Exercise, admitted: &Opening) -> Resul
 /// the act's acknowledgment. While a
 /// call is outstanding it takes a hold only where it reads the confirmed record inside the end of that call, and
 /// behind a pattern it sent whole only inside one limit more. A record that it first reads at or behind that end
-/// gives no `INSTANT`: the call ends at its limit and the fill exits 1, as it does behind a whole pattern, whose
+/// gives no `INSTANT`, and the fill exits 1, whether the call then ends at its limit or is acknowledged behind the
+/// read. It exits 1 as well behind a whole pattern with no hold inside one limit more, whose
 /// `FILLED` line it printed, and where the trip record is another start's or state's. It exits 2 where the
 /// standing fill does, and ahead of its connection for records that leave open what the last start armed. Where
 /// the second look of the connection it hands back finds such records, or the arming, that fill exits 1.
