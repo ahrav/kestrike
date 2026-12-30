@@ -418,7 +418,7 @@ fn a_turn_that_unwinds_contains_the_runtime_and_its_release_still_runs_to_its_en
 }
 
 /// A get of [`KEY`] in flight over the simulated link, behind a gate its caller holds shut: the owner takes no turn from here on, the polling thread is stepped until the link took the GET, and the get has no terminal. The gate stays shut behind the premise, so no turn runs the client's retry ladder and the get does not end by itself.
-fn get_in_flight(handle: &Handle, gate: &Gate) -> Ticket {
+pub(super) fn get_in_flight(handle: &Handle, gate: &Gate) -> Ticket {
     gate.silent.store(true, Ordering::SeqCst);
     let sent = gate.requests.load(Ordering::SeqCst);
     let ticket = get(handle, KEY);

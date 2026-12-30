@@ -104,9 +104,13 @@ impl Bench<'_, '_> {
 }
 
 fn bench(put_ahead: u16, body: impl FnOnce(Bench<'_, '_>)) {
-    let shared = arena(2);
+    bench_over(4, put_ahead, body);
+}
+
+fn bench_over(slots: u32, put_ahead: u16, body: impl FnOnce(Bench<'_, '_>)) {
+    let shared = arena(slots);
     let mut budget = EngineBudget::new(1 << 20);
-    let slots = sources(&shared, 2, &mut budget).unwrap();
+    let slots = sources(&shared, slots, &mut budget).unwrap();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let mut requests =
         ClientRequests::new(RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
@@ -250,6 +254,62 @@ fn a_ready_with_the_flag_keeps_the_fragment_and_one_without_it_sends_it_again_at
         assert!(bench.reply(Kind::PutResult, 30, |_| {}));
         assert_eq!(bench.outcome(), Some(UploadOutcome::Published));
     });
+}
+
+#[test]
+fn the_last_free_slot_takes_a_fragment_behind_its_ready_alone() {
+    bench(1, |mut bench| {
+        let mut waiting = Vec::new();
+        for _ in 0..3 {
+            assert_eq!(bench.lengths(), Ok(()));
+            assert_eq!(bench.fragment(), Ok(LEN as usize));
+            waiting.push(bench.id);
+            let put = (SESSION, key(6), CacheVersion(0));
+            bench.id = (bench.core)
+                .put(bench.requests, put.0, put.1, put.2, 0, 1_000_000)
+                .unwrap();
+        }
+        assert_eq!(bench.lengths(), Ok(()));
+        assert_eq!(bench.fragment(), Err(SupplyRefused::Slots));
+        bench.round(0, 8);
+        assert!(bench.reply(Kind::PutAuthority, 10, |_| {}));
+        assert_eq!(bench.fragment(), Err(SupplyRefused::Slots));
+        assert!(bench.reply(Kind::PutReady, 20, |header| {
+            header.flags = PUT_AHEAD;
+            header.grant = 1;
+        }));
+        assert_eq!(bench.fragment(), Ok(LEN as usize));
+        assert_eq!(bench.round(20, 8), (vec![], vec![DATA_NAMED]));
+        assert!(bench.reply(Kind::PutAck, 30, |ack| ack.index = 1));
+        assert!(bench.reply(Kind::PutResult, 40, |_| {}));
+        assert_eq!(bench.outcome(), Some(UploadOutcome::Published));
+        for id in waiting {
+            assert_eq!(bench.core.outcome(bench.requests, id), None);
+        }
+    });
+}
+
+#[test]
+fn a_client_of_three_slots_makes_the_exchange_of_a_session_that_takes_none_ahead() {
+    let exchange = |slots: u32, put_ahead: u16| {
+        let mut seen = Vec::new();
+        bench_over(slots, put_ahead, |mut bench| {
+            let replies = [Kind::PutAuthority, Kind::PutReady, Kind::PutAck];
+            for (now_us, reply) in (0..).step_by(10).zip(replies) {
+                let taken = (bench.lengths(), bench.fragment());
+                seen.push((taken, bench.round(now_us, 8)));
+                assert!(bench.reply(reply, now_us + 5, |header| {
+                    header.grant = u32::from(reply == Kind::PutReady);
+                    header.index = u32::from(reply == Kind::PutAck);
+                }));
+            }
+        });
+        seen
+    };
+    let behind = exchange(4, 0);
+    assert_eq!(behind[2].1, (vec![], vec![DATA_NAMED]), "{behind:?}");
+    assert_eq!(exchange(3, 1), behind);
+    assert_ne!(exchange(4, 1), behind);
 }
 
 #[test]

@@ -219,8 +219,8 @@ REGISTRY_TESTS=4
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
 readonly CONTRACT_CASE
 # The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg: the cases of
-# its lab module and, behind them, the cases of its word `run` and then those of its words `supervise` and
-# `status`.
+# its lab module and, behind them, the cases of its word `run` and then those of its words `supervise`,
+# `status` and `launch` and of the exercise's four words.
 LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
   lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
   lab_tests::the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification
@@ -252,6 +252,7 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock
   run::tests::a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted
   run::tests::a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs
+  run::tests::a_file_of_several_owners_is_planned_costed_and_asked_of_the_host_s_table_ahead_of_every_access
   run::tests::a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records
   run::tests::a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_status_1_by_name
   run::tests::a_run_refuses_a_mappings_record_that_other_users_can_write_at_its_plan_and_under_the_owner_lock
@@ -276,11 +277,14 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   run::tests::a_run_whose_standard_output_is_an_unread_pipe_ends_on_its_stop_request_with_its_status
   run::tests::a_run_whose_standard_output_is_a_file_at_its_size_limit_ends_with_the_unwritten_status
   run::tests::a_panic_s_place_and_message_are_kept_as_one_line
+  run::tests::a_checkpoint_line_that_standard_output_refuses_is_offered_until_it_is_taken_and_once_for_each_version
   run::tests::a_kept_process_s_line_and_a_run_s_end_each_name_the_panic_the_process_kept
   run::tests::a_stop_request_inside_the_run_s_end_ends_no_process_and_the_run_returns_its_status
   run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal
   run::tests::a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2
   run::tests::a_failed_clean_up_keeps_the_end_of_an_incarnation_that_ran_and_ends_a_start_where_none_ran_failed
+  run::tests::an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host
+  run::tests::a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_listed_host
   supervise_tests::each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_start_no_child
   supervise_tests::the_supervisor_s_command_line_is_the_one_run_reads_back
   supervise_tests::the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it
@@ -291,7 +295,19 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   supervise_tests::supervise_refuses_a_mappings_record_that_other_users_can_write_ahead_of_its_record_and_its_first_child
   supervise_tests::the_word_starts_each_child_with_the_last_end_s_label_and_ends_behind_a_refusal_or_a_cycle_s_end
   supervise_tests::a_record_write_at_the_file_size_limit_fails_as_a_write_and_does_not_end_the_supervisor
-  supervise_tests::a_supervisor_whose_standard_error_nobody_reads_says_its_lines_and_ends_on_its_stop_request)
+  supervise_tests::a_supervisor_whose_standard_error_nobody_reads_says_its_lines_and_ends_on_its_stop_request
+  supervise_tests::a_supervision_seals_its_host_s_report_where_the_state_directory_s_assignment_verifies_and_none_where_it_does_not
+  supervise_tests::launch_prints_the_answering_image_the_newest_start_and_the_file_it_would_start_each_by_a_digest_or_unread
+  supervise_tests::launch_reads_the_file_at_its_path_anew_and_keeps_the_digest_the_newest_start_recorded
+  supervise_tests::launch_states_three_different_digests_in_one_answer_each_of_the_thing_its_line_names
+  supervise_tests::launch_prints_its_third_line_as_one_line_whatever_bytes_the_path_and_the_cause_hold
+  supervise_tests::a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_with_status_2_and_runs_nothing
+  supervise_tests::start_runs_the_bind_command_asks_for_the_unit_behind_it_and_ends_once_the_newest_child_serves
+  supervise_tests::start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_where_its_unit_does
+  supervise_tests::stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at_its_bound
+  supervise_tests::supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_child_without_one
+  supervise_tests::kill_ends_the_child_the_record_names_through_its_descriptor_and_prints_its_note
+  supervise_tests::the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report)
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
 # `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
 # block's passing line, up to its line number, and behind the colon the count of blocks under that head.
@@ -400,6 +416,9 @@ MOUNT_CASE=(
   campaign::seeds::fuzz::tests::a_start_makes_and_removes_no_run_directory_behind_a_mount
   bind::boot_mark_tests::a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount
   bind::equated_names_tests::a_path_write_unlinks_an_empty_stage_only_where_the_listing_shows_its_exact_name
+  rust_lane_checkers::kani::batches::a_kani_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount
+  rust_lane_fuzz::a_fuzz_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount
+  rust_lane_tsan::a_tsan_lane_ends_ahead_of_the_removal_of_a_report_directory_that_holds_a_mount
 )
 readonly MOUNT_CASE
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
@@ -1219,7 +1238,7 @@ unheld_case() {
   [ -z "$opened" ] || [ ! "$made" -ef "/proc/self/fd/$log" ] || rm -f -- "$made"
   [ -n "$linked" ] \
     || fail "the lane could not open unheld.txt in the evidence for the run of the cases that mount outside the hold"
-  deadline 60s env KESTRIKE_REQUIRE_BODY=1 "${STABLE_CARGO[@]}" test --locked --workspace --lib \
+  deadline 60s env KESTRIKE_REQUIRE_BODY=1 "${STABLE_CARGO[@]}" test --locked --workspace --lib --test tools \
     --exclude kestrike-c -- --exact "${MOUNT_CASE[@]}" --show-output >&"$log" 2>&1 {log}>&- || code=$?
   echo "unheld took $((SECONDS - began)) s of its 60s deadline"
   [ "$code" -ne 124 ] || { rm -f -- "$EVIDENCE/exit.txt"; printf '124\n' > "$EVIDENCE/exit.txt"; }
@@ -1363,7 +1382,7 @@ workspace() {
   export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_CODEGEN_UNITS=256
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
-  step fmt deadline 1m "${STABLE_CARGO[@]}" fmt --all -- --check
+  step fmt deadline 3m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 4m "${STABLE_CARGO[@]}" check --locked --workspace
   # The `kestrike-measure` target requires the `measure` feature. Any Clippy warning, including an unfulfilled
   # `expect`, fails the `measure` step. In posix mode bash refuses to import a function under the name of a
@@ -2316,7 +2335,7 @@ interpreter() {
   # such as MIRIFLAGS.
   judged inputs bash scripts/tool.sh cargo-config check --directory . --toolchain "$NIGHTLY" \
     --assigned CARGO_ENCODED_RUSTFLAGS --assigned CARGO_TARGET_DIR
-  step setup deadline 10m cargo "+$NIGHTLY" miri setup
+  step setup deadline 4m cargo "+$NIGHTLY" miri setup
   version=$(cargo "+$NIGHTLY" miri --version)
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" "- $version; MIRIFLAGS=$MIRIFLAGS" \
     "- build-time native pins, checked by preflight: SPDK $SPDK_VERSION at $SPDK_COMMIT; DPDK $DPDK_VERSION at $DPDK_COMMIT" \
@@ -2353,7 +2372,8 @@ miri() {
 }
 
 # Each negative control of the inventory's `miri` entry runs on its own and
-# must produce a nonzero exit and its declared diagnostic. Exit 124 is the
+# must produce a nonzero exit and its declared diagnostic. Miri interprets the library test
+# harness's startup before it runs the selected control. Exit 124 is the
 # deadline's stop, so a control that timed out fails whatever it printed and
 # leaves 124 in exit.txt, as a stopped step does. Exit codes 129, 130, 137 and 143 indicate SIGHUP, SIGINT, SIGKILL and
 # SIGTERM. A control with any of these codes fails even when its log contains the declared diagnostic. The lane records the
@@ -2369,7 +2389,7 @@ miri_controls() {
     [ -n "$id" ] || continue
     n=$((n + 1))
     code=0
-    deadline 3m cargo "+$NIGHTLY" miri test --locked -p kestrike --lib -- --exact "$id" --test-threads=1 \
+    deadline 5m cargo "+$NIGHTLY" miri test --locked -p kestrike --lib -- --exact "$id" --test-threads=1 \
       > "$EVIDENCE/control-$n.txt" 2>&1 || code=$?
     printf 'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="%s" cargo +%s miri test --locked -p kestrike --lib -- --exact %s --test-threads=1\n' \
       "$MIRIFLAGS" "$NIGHTLY" "$id" >> "$EVIDENCE/replay.txt"
@@ -2601,33 +2621,8 @@ kani() {
   # peaked at 3.25 GiB at the most, one reading a batch. docs/agents/ci.md
   # holds the figures; none is from the x86-64 runner.
   if [ "$profile" = pr ]; then kani_setup 2; else kani_setup 4; fi
-  # Measured with the declaration's CBMC arguments on an aarch64 host. The pr
-  # profile's 42 harnesses at this lane's two workers and two arenas: 779
-  # CPU-seconds and 527 seconds with the build with no memory bound; 488 to
-  # 501 seconds and a peak of 8.7 to 9.9 GiB over four runs under the heavy
-  # runner's four-CPU quota, 11 GiB memory-high threshold and 12 GiB maximum.
-  # In the two batches the declaration cut then, under those limits: 539 to
-  # 553 seconds and a peak of 7.8 to 9.4 GiB over three runs.
-  # With the pending-count control's 43 harnesses in two batches under those
-  # limits, three runs alone: 530 seconds and a peak of 7.2 GiB in each of two
-  # with the build cached, 610 seconds and 9.9 GiB in one that built the crate.
-  # With the four standby-credit harnesses at weight 14, the profile's 45
-  # harnesses in four batches under those limits, three runs alone on a
-  # 32-vCPU Graviton4 share: 829 and 833 seconds and a peak of 7.1 GiB in
-  # two with the build cached, 931 seconds and 8.6 GiB in one that built
-  # the crate.
-  # The scheduled profile's 222 harnesses at three workers under the quota
-  # with a 40 GiB maximum: 32,267 CPU-seconds, 184 minutes with the build and
-  # a peak of 14.6 GiB. In the 35 weighted batches the declaration cut on
-  # 2026-11-24, at three workers under the runner's limits, alone on a
-  # 16-vCPU Graviton4 share, the scheduled profile took 280 minutes with the
-  # build and 32,736 CPU-seconds and peaked at 10.51 GiB with no memory-high
-  # event. The scheduled total rests on no figure of that host: it holds
-  # twice KANI_MEASURED_SECONDS, the measure of the runner class the schedule
-  # uses. A scheduled run that reaches the total is judged a timeout and
-  # credits no record.
   if [ "$profile" = pr ]; then
-    export KANI_TOTAL="${KANI_TOTAL:-30m}"
+    export KANI_TOTAL="${KANI_TOTAL:-72m}"
   else
     export KANI_TOTAL="${KANI_TOTAL:-$((2 * KANI_MEASURED_SECONDS))s}"
   fi

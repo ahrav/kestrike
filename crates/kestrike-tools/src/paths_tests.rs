@@ -11,7 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use crate::ownership::{SHARED, real_uid};
+use crate::ownership::{SHARED, real_uid, shared_directories};
 use crate::paths::{
     DEPTH, Leaves, Outside, confined, plain, reached, realpath, realpath_spelled, resolve,
     resolve_naming, resolve_spelled, resolve_spelled_text, single, within,
@@ -121,6 +121,35 @@ impl Scratch {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, said));
         }
         Self::unchecked(&resolved, label, uid)
+    }
+
+    /// `secluded` is [`Scratch::among`] over the temporary directory and the test executable's own.
+    pub(crate) fn secluded(label: &str) -> Self {
+        let exe = std::env::current_exe().expect("the test executable has a path");
+        let beside = exe.parent().expect("the test executable has a directory");
+        Self::among([std::env::temp_dir(), beside.to_path_buf()], label)
+    }
+
+    /// `among` makes the directory in the first of `candidates` for which [`shared_directories`]
+    /// returns an empty list, so a sticky directory that others write, such as `/tmp`, is passed
+    /// over.
+    pub(crate) fn among(candidates: impl IntoIterator<Item = PathBuf>, label: &str) -> Self {
+        for tried in candidates {
+            let Ok(parent) = tried.canonicalize() else {
+                continue;
+            };
+            if !shared_directories(&parent).is_ok_and(|shared| shared.is_empty()) {
+                continue;
+            }
+            if let Ok(scratch) = Self::made(&parent, label) {
+                return scratch;
+            }
+        }
+        panic!(
+            "premise: this user or root owns each directory on the route of the temporary \
+             directory or of the test executable's directory, only its owner writes it, and \
+             this user can make a directory in it"
+        );
     }
 }
 

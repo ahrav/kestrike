@@ -187,7 +187,10 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         hold_full: false,
         read_buffers: None,
         write_buffers: None,
+        read_buffer_bytes: None,
         fills: None,
+        gets: None,
+        packets: None,
         kept_tails: false,
     };
     assert_eq!((absent.values(), filed.values()), (default, default));
@@ -703,9 +706,14 @@ fn a_record_s_best_fit_and_hold_full_reach_the_plan_and_the_ebs_kind_s_record_st
         number.as_ref().is_some_and(|text| text.ends_with(why)),
         "{number:?}"
     );
-    for (kind, set) in [("ebs", true), ("hdd", false), ("nvme", false)] {
+    let rows = [
+        ("ebs", (true, true)),
+        ("hdd", (false, false)),
+        ("nvme", (true, false)),
+    ];
+    for (kind, row) in rows {
         let values = Record::selected(kind, None).unwrap().expect(kind).values();
-        assert_eq!((values.best_fit, values.hold_full), (set, set), "{kind}");
+        assert_eq!((values.best_fit, values.hold_full), row, "{kind}");
     }
 }
 
@@ -1414,7 +1422,7 @@ fn the_input_check_refuses_a_record_where_its_clean_stop_leaves_under_a_hundredt
 }
 
 #[test]
-fn the_kind_nvme_admits_the_record_of_131072_byte_buffers_that_each_other_kind_refuses() {
+fn nvme_and_hdd_admit_the_record_of_131072_byte_buffers_that_each_other_kind_refuses() {
     let Some(nvme) = committed("nvme") else {
         return;
     };
@@ -1430,8 +1438,8 @@ fn the_kind_nvme_admits_the_record_of_131072_byte_buffers_that_each_other_kind_r
     );
     let stop = |shape: &Shape| charge_of(shape, Some(stop_units(shape).unwrap()));
     let own = super::binding::attach_budget("nvme");
-    assert_eq!(own, 1 << 30);
-    let others = ["ebs", "hdd", "io2", "io2-served"];
+    assert_eq!((own, super::binding::attach_budget("hdd")), (1 << 30, own));
+    let others = ["ebs", "io2", "io2-served"];
     for shape in [&at_population, &sized] {
         let keys = shape.keys;
         assert_eq!(dry_checked(shape, own, Arena::Cell), Ok(()), "{keys}");

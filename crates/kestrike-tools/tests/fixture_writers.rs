@@ -964,13 +964,16 @@ const WRITERS: [Writer; 31] = [
     Writer {
         tool: "displaced_fixtures",
         style: Style::Record,
-        count: 11,
+        count: 14,
         recipes: &[
             "room-at-the-late-success",
             "resend-beside-its-first-attempt",
             "no-resend-behind-a-made-up-end",
             "slot-behind-a-bad-end",
             "slot-behind-an-unanswered-publication",
+            "slot-behind-the-write-that-settles",
+            "slot-of-a-publication-that-can-land-no-more",
+            "writes-with-no-answer-settle-nothing",
             "granted-room-behind-the-bad-end-of-an-earlier-block",
             "granted-room-behind-the-bad-end-of-a-slot",
             "granted-room-over-an-earlier-tenure-s-place",
