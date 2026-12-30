@@ -76,7 +76,8 @@ serial names another volume, or while the state root's file system holds under 9
 the measure as KESTRIKE_CELL_COMMIT the commit CAMPAIGN_PERF_BASE_COMMIT names, or else the Git tree
 id of the checkout's files, and names it with its source on its first line and in check-commit of
 the run directory. It exits 0 for a verified run, 101 by an assertion for a refused result, and 128
-where it compared no byte or could not write one of its lines to standard output.";
+where it compared no byte, where the run's record or its samples are of another launch, or where it
+could not write one of its lines to standard output.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Parsed {

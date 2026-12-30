@@ -1519,6 +1519,29 @@ fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) -> String {
     stderr
 }
 
+#[test]
+fn a_start_whose_principal_is_not_its_key_file_s_names_both_principals_on_its_line() {
+    let dir = scratch("other-principal");
+    let [bound, state] = ["bound", "state"].map(|name| dir.join(name));
+    for made in [&bound, &state] {
+        fs::create_dir(made).unwrap();
+        mode(made, 0o700);
+    }
+    let mappings = bound.join("mappings");
+    for step in ["serve", "start-fail"] {
+        let mut words = start(step, &state, &mappings);
+        let principal = words.iter().position(|word| *word == "--principal");
+        words[principal.expect("a start names its principal") + 1] = "3090".as_ref();
+        let output = client(&words);
+        let line = "kestrike-client: --key-file: Ring(Unknown { principal: 3089 }): the file holds a line of principal 3089, and --principal names 3090\n";
+        assert_eq!(said(&output.stderr), line, "{step}");
+        assert_eq!(output.status.code(), Some(1), "{step}");
+        assert!(output.stdout.is_empty(), "{step}");
+        assert!(entries(&state).is_empty(), "{step}: no lock was taken");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A start whose state directory holds a whole end record of a held
 /// release ends at 1 on that record, for `serve` and for `start-fail`
 /// alike, with the one line that names the record's run and the stage and
@@ -1797,7 +1820,7 @@ fn a_start_over_a_record_of_format_5_ends_as_over_the_same_record_of_format_4_an
     assert_ne!(output.status.code(), Some(0), "{stderr}");
     let unmarked = format!(
         "kestrike-client: the mappings: {mappings:?}: the file's `eni.mark` is missing, repeated, unknown \
-         or malformed\n"
+         or malformed, or holds a value this read refuses\n"
     );
     assert_eq!(stderr, unmarked);
     let _ = fs::remove_dir_all(&root);

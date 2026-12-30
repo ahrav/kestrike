@@ -139,7 +139,7 @@ use serde_json::Value;
 use super::IO_UNIT;
 use super::capture_replay_tests::{int, parsed};
 use super::checkpoint::tests::{
-    Inline, SESSION, entry, layout, load_limits, prefix, read, slot_reader, tenure, tenure_of,
+    SESSION, entry, layout, load_limits, prefix, read, tenure, tenure_of, whole_entries,
 };
 use super::checkpoint::{
     CaptureEpoch, Checkpoint, PossiblyNamed, StagedCheckpoint, certify, encode, publish,
@@ -155,7 +155,7 @@ use super::recovery::delta::{self, Cause, PART_HEADER, Record, identity_of, room
 use super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
 use super::recovery::suffix_tests::take;
 use super::recovery::{
-    Capture, CaptureEntry, CaptureError, CutIntact, GuardedLoad, LSN_SHIFT, SideCap, reusable,
+    Capture, CaptureEntry, CaptureError, CutIntact, LSN_SHIFT, SideCap, reusable,
 };
 use super::store::Client;
 use super::store::sim::{MemLog, Shared};
@@ -544,10 +544,11 @@ fn replay_layout() -> Layout {
 
 fn replay_limits(uncertified: u64) -> SuffixLimits {
     SuffixLimits {
-        flush_ns: u64::MAX - 1,
+        flush_ns: u32::MAX - 1,
         queue_blocks: usize::MAX,
         oldest_ns: u64::MAX,
         uncertified,
+        rest_ns: 50_000_000,
     }
 }
 
@@ -572,6 +573,16 @@ impl Start {
     }
 }
 
+fn empty_image(layout: &Layout, named: NamedCheckpoint) -> Vec<u8> {
+    let empty = Checkpoint {
+        shard: shard(),
+        session: named.session,
+        capture: named.capture,
+    };
+    let units = encode(Crc32c::detect(), empty, &[], layout.slot_units).unwrap();
+    prefix(layout, named.slot, &units)
+}
+
 /// The model's start: a store whose record names an empty checkpoint at cut 0 and holds the tenure's own suffix, the
 /// log opened at that suffix under the uncertified limit `uncertified`, and an image of the layout's prefix that holds
 /// the empty checkpoint alone.
@@ -592,15 +603,9 @@ fn opened(uncertified: u64) -> Start {
     let log = &mut capture.suffix;
     let opened = log.open((Crc32c::detect(), shard()), (limits, &layout), suffix, 0);
     assert!(opened, "the log opens at the model's start");
-    let empty = Checkpoint {
-        shard: shard(),
-        session: named.session,
-        capture: named.capture,
-    };
-    let units = encode(Crc32c::detect(), empty, &[], layout.slot_units).unwrap();
     Start {
         capture,
-        image: prefix(&layout, named.slot, &units),
+        image: empty_image(&layout, named),
         client,
         possible,
         own,
@@ -638,23 +643,6 @@ impl World<'_> {
     fn set_over(&mut self, named: Option<NamedCheckpoint>) {
         let (tenure, layout) = (tenure_of(self.possible), *self.possible.layout());
         *self.possible = PossiblyNamed::new(tenure, layout, named);
-    }
-
-    /// The entries of the checkpoint `named` as the slot reader loads them from the image with no suffix behind them,
-    /// in [`canonical`] order; `None` where the slot does not decode whole, the reader withholds an entry for its
-    /// session or the load's guard refuses them. `checkpoint_tests.rs` keeps its own loop over a reader private.
-    fn checkpoint(&self, named: NamedCheckpoint) -> Option<Vec<CaptureEntry>> {
-        let mut reader = slot_reader(self.possible.layout(), named, load_limits(SLOTS), 1);
-        while let Some(range) = reader.next_read() {
-            let start = range.start() as usize;
-            reader.complete(range, &self.image[start..start + range.byte_len() as usize]);
-        }
-        let load = reader.load();
-        let whole = load.damage.is_none() && load.slot_withheld == 0;
-        match load.load() {
-            GuardedLoad::Warm(entries) if whole => Some(entries),
-            _ => None,
-        }
     }
 }
 
@@ -897,7 +885,7 @@ impl Replay {
             Step::StartPass => self.start(world),
             Step::PublishPass => {
                 if matches!(self.driver, Driver::PassAtPublish) {
-                    drop(world.capture.finish());
+                    world.capture.finish();
                     self.start(world)?;
                 }
                 self.publish(world)
@@ -938,7 +926,7 @@ impl Replay {
         capture.advance(end)?;
         entries.extend(capture.take_saved()?);
         let proof = capture.intact(tenure, CaptureEpoch::default())?;
-        drop(capture.finish());
+        capture.finish();
         Ok((proof, entries))
     }
 
@@ -1025,6 +1013,7 @@ impl Replay {
             match &mut record {
                 Record::Insert(new) | Record::Replace { new, .. } => new.version += 1,
                 Record::Remove { identity, .. } => identity.version += 1,
+                Record::Move(moved) => moved.identity.version += 1,
             }
         }
         if let (Driver::AnotherLastExtent, Record::Insert(new) | Record::Replace { new, .. }) =
@@ -1047,7 +1036,7 @@ impl Replay {
                     if self.members.remove(&m.old) && !matches!(self.driver, Driver::RemovalUnsaved)
                     {
                         let removed = self.entries[&m.old].clone();
-                        world.capture.removed(m.old, removed);
+                        world.capture.removed(m.old, removed, None);
                     }
                     world.capture.left(m.old, true);
                 }
@@ -1168,16 +1157,27 @@ impl Replay {
     }
 
     /// The block that `log` hands a write attempt, handed back through `failed`, once the log prints as it did ahead
-    /// of the take.
+    /// of the take. When `outstanding` is `None`, the comparison allows `sent` to change because `failed` preserves
+    /// the send count.
     fn offered(&self, log: &mut SuffixLog) -> Result<Offered, String> {
-        let before = format!("{log:?}");
+        let printed = |log: &SuffixLog| {
+            let print = format!("{log:?}");
+            match print.split_once("outstanding: None, sent: ") {
+                Some((ahead, behind)) => {
+                    let behind = behind.trim_start_matches(|digit: char| digit.is_ascii_digit());
+                    format!("{ahead}{behind}")
+                }
+                None => print,
+            }
+        };
+        let before = printed(log);
         let offered = take(log);
         if let Some((lsn, _)) = offered
             && !matches!(self.driver, Driver::FrontKept)
         {
             log.failed(lsn);
         }
-        match format!("{log:?}") == before {
+        match printed(log) == before {
             true => Ok(offered),
             false => Err("the read of the front block changed the log".into()),
         }
@@ -1333,7 +1333,9 @@ impl Replay {
             brought.then(|| self.entries[&m.id].clone())
         });
         let base: Option<Vec<_>> = base.collect();
-        match base.is_some() && base.map(canonical) == world.checkpoint(named) {
+        let (layout, limits) = (world.possible.layout(), load_limits(SLOTS));
+        let loaded = || whole_entries(layout, named, limits, world.image);
+        match base.is_some() && base.map(canonical) == loaded() {
             true => Ok(()),
             false => Err("checkpoint entries".into()),
         }

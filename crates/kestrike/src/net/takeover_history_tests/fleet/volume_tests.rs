@@ -457,6 +457,11 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
     // version at the bumped count between the two that names another volume, which the takeover's write then
     // keeps, misses both witnesses.
     let mut switched = taken.clone();
+    hosts::renumber(&mut switched, S3);
+    assert_eq!(
+        switched.evidence.shard_versions, taken.evidence.shard_versions,
+        "a history with a store version for each version keeps its numbers"
+    );
     let other = switched.shards[FAULTED + 1].placement.volume;
     let mut histories = switched.evidence.histories.iter_mut();
     let (_, versions) = histories.find(|(of, _)| of.get() == S3).unwrap();
@@ -469,6 +474,7 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
     for version in &mut versions[at + 1..] {
         version.active = other;
     }
+    hosts::renumber(&mut switched, S3);
     let reached = hosts::situations(&switched);
     for witness in [hosts::CURRENT_TAKEOVER, hosts::SUPERSEDED_UNSERVED] {
         assert!(
@@ -2002,6 +2008,13 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
     let (_, from, _) = stall;
     let at = from.max(1);
     assert_eq!(hosts::moved_in_stall(&stalled, stall), Some(0));
+    let mut numbered = stalled.clone();
+    hosts::renumber(&mut numbered, S3);
+    hosts::renumber(&mut numbered, S4);
+    assert_eq!(
+        numbered.evidence.shard_versions, stalled.evidence.shard_versions,
+        "a history with a store version for each version keeps its numbers"
+    );
     // One change of hands inside the stall's window, to the standby the record names.
     let take = |r: &mut Report| {
         let versions = &mut r.evidence.histories[FAULTED].1;
@@ -2015,6 +2028,7 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
         for record in &mut versions[at + 1..] {
             (record.owner, record.standby) = (taken.owner, None);
         }
+        hosts::renumber(r, S3);
     };
     let moved = altered(&stalled, take);
     assert_eq!(moved, missing(hosts::NO_TAKEOVER));
@@ -2053,6 +2067,7 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
         for record in &mut versions[2..] {
             (record.owner, record.standby) = (taken.owner, None);
         }
+        hosts::renumber(r, S4);
         r.volumes.stalled.push(S4);
         r.volumes.stall_versions.push((S4, 1, None));
         let moves: Vec<Option<usize>> = (r.volumes.stall_versions.iter())
@@ -2075,6 +2090,7 @@ fn the_volume_scenarios_fail_their_rules_by_name_and_read_a_missing_witness_unru
             ..last
         });
         versions.push(last);
+        hosts::renumber(r, S3);
     });
     let rule = "a shard on a stalled volume changed hands more than once";
     let twice = format!("shard {S3} moved 2 times");
@@ -2988,6 +3004,10 @@ fn a_damaged_root_raises_no_retirement_request_and_misses_the_earlier_format_wit
                 let last = history(&report, S3).last().expect("a record");
                 assert_eq!(last.standby, None, "{summary}");
                 assert!(fired(&report).contains("moved-unserved"), "{summary}");
+                // The owner's recovery ended early over the unsupported root, under the phase `recovering` with the
+                // label of a hold. The row reads the metadata of a report's entry: it fired, so a final status of an
+                // early end over that root reached an agent and a report sealed its entry.
+                assert!(fired(&report).contains("metadata-unsupported"), "{summary}");
                 assert_eq!(report.credit(), Verdict::Fail(cold_start, at), "{summary}");
             }
         }

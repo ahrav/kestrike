@@ -6,7 +6,7 @@
 //!   (`RetirementRequested`), `ReplacementHeld` (`CorrelatedHold`) or `Replacing` from a receipt of a later
 //!   generation, `LossUnconfirmed` (`LossUnconfirmed`), `Replacing`, `ReplacementHeld` or `ReplacementExhausted`
 //!   (`ReplacementExhausted`) from a lost active volume, `VolumeImpaired` (`VolumeImpaired`), `LossUnconfirmed`
-//!   (`LossUnconfirmed`) for a record of `Instance` or `Attached` reach whose owner's report is stale or absent
+//!   for a record of `Instance` or `Attached` reach whose owner's report is stale or absent
 //!   outside warm-up, `Initial` for a record at `E = 0`, `Protected` or `StandbyUnknown` (`LossUnconfirmed`) for a shard with no need, `OwnerUnknown`
 //!   (`OwnerNotReady`), `NoCandidate` (`DeviceFailureHold`) from the device-hold guard, then `Enrolling`,
 //!   `NoCandidate` or `Closed` (`AttachClosed`) from the enrollment. A shard whose named standby reads silent
@@ -248,11 +248,12 @@ pub enum Blocker {
     StandbyStalled,
     /// `MoveBound` applies when the shard needs a standby and `walk.count >= MOVES_MAX`.
     MoveBound,
+    OwnerRetired,
 }
 
 impl Blocker {
     /// The number of blockers.
-    pub const COUNT: usize = 23;
+    pub const COUNT: usize = 24;
 
     /// Every blocker, at its [`Blocker::position`].
     pub const ALL: [Self; Self::COUNT] = [
@@ -279,6 +280,7 @@ impl Blocker {
         Self::ForeignVolume,
         Self::StandbyStalled,
         Self::MoveBound,
+        Self::OwnerRetired,
     ];
 
     /// The blocker's position in [`Blocker::ALL`], the closed table the reconciler status counts blockers by. The
@@ -309,6 +311,7 @@ impl Blocker {
             foreign_volume,
             standby_stalled,
             move_bound,
+            owner_retired,
         ] = positions::<{ Self::COUNT }>();
         match self {
             Self::CensusFull => census_full,
@@ -334,6 +337,7 @@ impl Blocker {
             Self::ForeignVolume => foreign_volume,
             Self::StandbyStalled => standby_stalled,
             Self::MoveBound => move_bound,
+            Self::OwnerRetired => owner_retired,
         }
     }
 }
@@ -475,6 +479,7 @@ pub struct ZoneStatus {
     /// [`ZoneView::unnamed`](crate::failover::zone_loop::observe::ZoneView::unnamed) of the tick's observation,
     /// `None` without one.
     pub unnamed: Option<u32>,
+    pub unjudged: u32,
     /// The deploy gate's state and reason at the loop's last deploy phase, `None` while the phase is not open.
     pub gate: Option<GateReading>,
     /// `owed` counts the entries in the zone loop's `replace::Owed` at survey time.

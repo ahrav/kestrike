@@ -30,8 +30,8 @@ use kestrike::storage::store::StoreError;
 use serde_json::{Value, json};
 
 use super::{
-    Context, DirectoryRead, JSON, Run, SEALED, Unread, Unstamped, document, line, name, publish,
-    sealed_stamp,
+    Context, DirectoryRead, Held, JSON, Run, SEALED, Unread, Unstamped, document, line, name,
+    publish, sealed_stamp,
 };
 use crate::check;
 use crate::directory::DirectoryError;
@@ -121,6 +121,14 @@ fn zone_config() -> ZoneConfig {
 
 static RUN: LazyLock<Run> = LazyLock::new(|| Run::of(&zone_config(), Some(OsStr::new(INVOCATION))));
 
+const HELD_SHA256: &str = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a";
+const READ_SHA256: &str = "8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b";
+
+static HELD: LazyLock<Held> = LazyLock::new(|| Held {
+    version: 7,
+    sha256: HELD_SHA256.to_owned(),
+});
+
 /// A context for the six rows of [`status`].
 fn context(alarm: StoreAlarm) -> Context<'static> {
     Context {
@@ -128,6 +136,8 @@ fn context(alarm: StoreAlarm) -> Context<'static> {
         alarm,
         run: &RUN,
         read: &DirectoryRead::Admitted(7),
+        read_sha256: Some(HELD_SHA256),
+        held: Some(&HELD),
         now_us: 90,
         ended_us: 140,
         tick_us: 50,
@@ -214,6 +224,7 @@ fn status() -> ZoneStatus {
             store: true,
         },
         unnamed: None,
+        unjudged: 0,
         gate: None,
         owed: 0,
         tick: 5,
@@ -254,7 +265,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     assert_eq!(
         rendered,
         json!({
-            "format": 13, "status_schema": SCHEMA, "zone": 1, "tick": 5, "started_us": 10,
+            "format": 14, "status_schema": SCHEMA, "zone": 1, "tick": 5, "started_us": 10,
             "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "run": {
@@ -262,6 +273,7 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
                 "debt_max_us": 1_000_000_007_u64, "detach_settle_us": 400_000_003,
             },
             "directory_version": 7, "directory_read": { "outcome": "admitted", "version": 7 },
+            "directory_held": { "version": 7, "sha256": HELD_SHA256 },
             "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
             "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1,
             "unit_holders": [{ "shard": 2, "host": 12 }], "owed": 0,
@@ -320,13 +332,17 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
     let members = |read: &DirectoryRead| {
         let context = Context {
             read,
+            read_sha256: Some(READ_SHA256),
             ..context(StoreAlarm::Clear)
         };
         let rendered = document(&status(), &part(), &context);
         let member = |name: &str| rendered.get(name).expect(name).clone();
         (member("directory_read"), member("directory_version"))
     };
-    let refused = |check: &str| (json!({ "outcome": "refused", "check": check }), Value::Null);
+    let refused = |check: &str| {
+        let read = json!({ "outcome": "refused", "check": check, "sha256": READ_SHA256 });
+        (read, Value::Null)
+    };
     let host = Host::new(12).unwrap();
     let secret = "the report key of host 12: 1212".to_owned();
     let failures = [
@@ -384,7 +400,7 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
     assert_eq!(
         observed(Source::Succession(SuccessionRefusal::Departed(host))),
         (
-            json!({ "outcome": "refused", "succession": "Departed(Host(12))" }),
+            json!({ "outcome": "refused", "succession": "Departed(Host(12))", "sha256": READ_SHA256 }),
             Value::Null
         )
     );
@@ -392,6 +408,58 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
     assert_eq!(
         observed(Source::Store(StoreError::Unavailable)),
         (Value::Null, Value::Null)
+    );
+}
+
+#[test]
+fn directory_held_states_the_loop_s_version_and_digest_under_every_read_and_null_where_it_holds_none()
+ {
+    let member = |read: &DirectoryRead, read_sha256, held| {
+        let context = Context {
+            read,
+            read_sha256,
+            held,
+            ..context(StoreAlarm::Clear)
+        };
+        let mut rendered = document(&status(), &part(), &context);
+        (
+            rendered["directory_read"].take(),
+            rendered["directory_held"].take(),
+        )
+    };
+    let loop_holds = json!({ "version": 7, "sha256": HELD_SHA256 });
+    let host = Host::new(12).unwrap();
+    let by_succession = DirectoryRead::Succession(SuccessionRefusal::Unretired(host));
+    assert_eq!(
+        member(&by_succession, Some(READ_SHA256), Some(&*HELD)),
+        (
+            json!({ "outcome": "refused", "succession": "Unretired(Host(12))", "sha256": READ_SHA256 }),
+            loop_holds.clone()
+        )
+    );
+    let ahead_of_the_read = DirectoryRead::Check("Owner".to_owned());
+    assert_eq!(
+        member(&ahead_of_the_read, None, Some(&*HELD)),
+        (
+            json!({ "outcome": "refused", "check": "Owner", "sha256": null }),
+            loop_holds.clone()
+        )
+    );
+    let unread = DirectoryRead::Unread(io::ErrorKind::NotFound);
+    assert_eq!(
+        member(&unread, None, Some(&*HELD)),
+        (
+            json!({ "outcome": "unread", "kind": "NotFound" }),
+            loop_holds
+        )
+    );
+    let first = DirectoryRead::Check("Syntax".to_owned());
+    assert_eq!(
+        member(&first, Some(READ_SHA256), None),
+        (
+            json!({ "outcome": "refused", "check": "Syntax", "sha256": READ_SHA256 }),
+            Value::Null
+        )
     );
 }
 

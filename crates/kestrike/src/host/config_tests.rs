@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::{
-    AGREED, CLIENTS_MAX, Client, Config, ConfigError, FIELDS, FILE_BYTES, FileError, Key, admit,
-    agreed, lines_of, mapped, read, user,
+    AGREED, CLIENTS_MAX, Client, ClockSource, Config, ConfigError, FIELDS, FILE_BYTES, FileError,
+    Key, admit, agreed, lines_of, mapped, read, user,
 };
 use crate::bind::fixture::StandInOverflow;
 use crate::failover::attachments::InstanceId;
@@ -289,6 +289,36 @@ fn rows() -> Vec<Row> {
             and("engine_bytes="),
             ConfigError::Value(field("engine_bytes")),
             "",
+        ),
+        row(
+            "an owners of zero",
+            and("owners=0"),
+            ConfigError::Value(field("owners")),
+            "=0",
+        ),
+        row(
+            "an owners above eight bits",
+            and("owners=256"),
+            ConfigError::Value(field("owners")),
+            "256",
+        ),
+        row(
+            "an owners that is no number",
+            and("owners=two"),
+            ConfigError::Value(field("owners")),
+            "two",
+        ),
+        row(
+            "a repeated owners",
+            and("owners=2\nowners=3"),
+            ConfigError::Repeated(field("owners")),
+            "=3",
+        ),
+        row(
+            "owners whose last endpoint number passes 32 bits",
+            format!("{}owners=2\n", with("endpoint", "4294967295")),
+            ConfigError::Endpoints([field("endpoint"), field("owners")]),
+            "4294967295",
         ),
         row(
             "an attachment outside its type and an engine_bytes that is no number",
@@ -572,8 +602,11 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
         keys_max: 1024,
         object_bytes: 1 << 20,
         engine_bytes: 1 << 28,
+        clock: ClockSource::Fixture,
+        store_call_us: 0,
         volume_iops: None,
         volume_bytes_per_sec: None,
+        owners: 1,
         attachment: InstanceId::new("i-0123456789abcdef0").unwrap(),
     };
     assert_eq!(Config::load(&path), Ok(expected.clone()));
@@ -638,6 +671,72 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
     assert_eq!(listed.map(|config| config.put), Ok(vec![12, 11, 12]));
 }
 
+#[test]
+fn the_key_owners_is_a_count_of_1_to_255_and_a_file_without_it_names_one_owner() {
+    let owners = |text: &str| parse(text).map(|config| config.owners);
+    let field = Key::Field;
+    assert_eq!(owners(VALID), Ok(1));
+    assert_eq!(parse(&and("owners=1")), parse(VALID));
+    for (value, count) in [("2", 2), ("4", 4), ("255", 255), ("+3", 3), ("004", 4)] {
+        let stated = parse(&and(&format!("owners={value}"))).expect("a count of 1 to 255");
+        assert_eq!(stated.owners, count, "{value}");
+        let one = Config {
+            owners: 1,
+            ..stated
+        };
+        assert_eq!(Ok(one), parse(VALID), "{value}");
+    }
+    for value in ["0", "256", "", "-1", "1.5", "two", " 2", "2 "] {
+        let refused = owners(&and(&format!("owners={value}")));
+        assert_eq!(refused, Err(ConfigError::Value(field("owners"))), "{value}");
+    }
+    let twice = owners(&and("owners=2\nowners=2"));
+    assert_eq!(twice, Err(ConfigError::Repeated(field("owners"))));
+    let last = |endpoint: &str, count: &str| {
+        owners(&format!("{}owners={count}\n", with("endpoint", endpoint)))
+    };
+    let passed = ConfigError::Endpoints([field("endpoint"), field("owners")]);
+    assert_eq!(last("4294967295", "1"), Ok(1));
+    assert_eq!(last("4294967295", "2"), Err(passed.clone()));
+    assert_eq!(last("4294967293", "3"), Ok(3));
+    assert_eq!(last("4294967293", "4"), Err(passed.clone()));
+    assert_eq!(last("4294967041", "255"), Ok(255));
+    assert_eq!(last("4294967042", "255"), Err(passed));
+}
+
+#[test]
+fn owner_k_of_several_keeps_its_state_under_owner_k_and_answers_at_the_endpoint_plus_k() {
+    let one = parse(VALID).unwrap();
+    assert_eq!(one.owner(0), Some(one.clone()));
+    assert_eq!(one.owner(1), None);
+    let three = parse(&and("owners=3")).unwrap();
+    let states = [
+        "/var/lib/kestrike/owner-1/owner.0",
+        "/var/lib/kestrike/owner-1/owner.1",
+        "/var/lib/kestrike/owner-1/owner.2",
+    ];
+    for (index, (state, endpoint)) in (0..3u8).zip(states.into_iter().zip([7, 8, 9])) {
+        let own = three.owner(index).expect("an owner of the three");
+        assert_eq!(
+            (own.state.as_path(), own.endpoint),
+            (Path::new(state), endpoint)
+        );
+        let file = Config {
+            state: three.state.clone(),
+            endpoint: three.endpoint,
+            ..own
+        };
+        assert_eq!(file, three, "owner {index}");
+    }
+    assert_eq!(three.owner(3), None);
+    let top = Config {
+        endpoint: u32::MAX - 1,
+        ..three
+    };
+    let endpoints = [0, 1, 2].map(|index| top.owner(index).map(|own| own.endpoint));
+    assert_eq!(endpoints, [Some(u32::MAX - 1), Some(u32::MAX), None]);
+}
+
 /// The two rates of the volume are stated together or left out together. A file with neither loads as it did,
 /// and one with both loads each as the count it holds, up to the widest value of its type, and changes no
 /// other field. One rate without the other is refused by both keys: a loader that took one alone would bind
@@ -684,6 +783,60 @@ fn the_two_rates_of_the_volume_are_stated_together_and_each_is_a_count_above_zer
     }
 }
 
+/// The key `clock` names the owner's clock provider by one of two words, matched byte for byte. A value that
+/// is neither word is refused by the key's name, the fixture's test name, an empty value, a word in another
+/// case and a word ahead of a space among them: a loader that read an unknown word as either clock would
+/// start an owner under a provider its file does not name. A second line is refused as a repeated key, also
+/// where both lines hold the same word. A file with no line of the key loads as the fixture, so a file
+/// written ahead of the key keeps the provider its volume was written under. Each word loads as the source it
+/// names and changes no other field: the load equals the load of the file without the line, the clock apart.
+#[test]
+fn the_key_clock_takes_one_of_two_words_and_a_file_without_it_reads_the_fixture() {
+    let field = Key::Field;
+    let clock = |text: &str| parse(text).map(|config| config.clock);
+    for value in ["scripted", "", "Segment", "fixture "] {
+        let refused = clock(&and(&format!("clock={value}")));
+        assert_eq!(
+            refused,
+            Err(ConfigError::Value(field("clock"))),
+            "clock={value}"
+        );
+    }
+    let twice = clock(&and("clock=segment\nclock=segment"));
+    assert_eq!(twice, Err(ConfigError::Repeated(field("clock"))));
+    let bare = parse(VALID).expect("the file with no line of the key");
+    assert_eq!(bare.clock, ClockSource::Fixture);
+    let words = [
+        ("segment", ClockSource::Segment),
+        ("fixture", ClockSource::Fixture),
+    ];
+    for (word, source) in words {
+        let loaded = parse(&and(&format!("clock={word}"))).expect("a word of the key");
+        assert_eq!(loaded.clock, source, "clock={word}");
+        let apart = Config {
+            clock: bare.clock,
+            ..loaded
+        };
+        assert_eq!(apart, bare, "clock={word} changes no other field");
+    }
+}
+
+/// A build without the lab cfg opens no file store, so it refuses the key `store_call_us` by its name, at 0 as well,
+/// and a file without the key loads with none. A loader that took the key here would let a file that a lab run wrote
+/// start under a build that keeps no such pace.
+#[test]
+fn the_key_store_call_us_is_refused_by_name_outside_a_lab_build() {
+    for value in ["0", "5000", "", "x"] {
+        assert_eq!(
+            parse(&and(&format!("store_call_us={value}"))),
+            Err(ConfigError::Value(Key::Field("store_call_us"))),
+            "store_call_us={value}"
+        );
+    }
+    let bare = parse(VALID).expect("the file with no line of the key");
+    assert_eq!(bare.store_call_us, 0);
+}
+
 /// Each number is read into the whole width of its type. The widest value a constructor takes loads, and so
 /// does the widest value of the type for the endpoint, the ports, the principals and the three sizing values,
 /// which the loader holds to their type alone. The four periods load at the widest values `Periods::new` takes
@@ -714,10 +867,10 @@ fn each_number_is_read_into_the_whole_width_of_its_type() {
         ("put", "4294967295"),
         ("registrant_max", "65535"),
         ("retry_max", "4294967295"),
-        ("window_us", "18446744073709551615"),
-        ("report_deadline_us", "4294967296"),
-        ("report_period_us", "4294967297"),
-        ("clock_error_us", "4294967298"),
+        ("window_us", "75758564"),
+        ("report_deadline_us", "30000000"),
+        ("report_period_us", "30000001"),
+        ("clock_error_us", "15758562"),
         ("preempt_deadline_us", "18446744073709551615"),
         ("volume_bytes", "18446744073709551615"),
         ("keys_max", "18446744073709551614"),
@@ -732,10 +885,10 @@ fn each_number_is_read_into_the_whole_width_of_its_type() {
     let bounds = Bounds::new(
         65_535,
         u32::MAX,
-        u64::MAX,
-        ABOVE_32_BITS,
-        ABOVE_32_BITS + 1,
-        ABOVE_32_BITS + 2,
+        75_758_564,
+        30_000_000,
+        30_000_001,
+        15_758_562,
     )
     .unwrap();
     let address = |host, port| SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, host), port);
@@ -753,9 +906,9 @@ fn each_number_is_read_into_the_whole_width_of_its_type() {
             },
         ],
         put: vec![u32::MAX],
-        limits: ReservationLimits::new(65_535, 2, ABOVE_32_BITS, u64::MAX).unwrap(),
+        limits: ReservationLimits::new(65_535, 2, 30_000_000, u64::MAX).unwrap(),
         bounds,
-        clock_error_us: ABOVE_32_BITS + 2,
+        clock_error_us: 15_758_562,
         periods: Periods::new(&bounds, 2_500_000, 117_250_000, (749_999, 1_000_000)).unwrap(),
         volume_bytes: u64::MAX,
         keys_max: u64::MAX - 1,
@@ -770,6 +923,30 @@ fn each_number_is_read_into_the_whole_width_of_its_type() {
                 matches!(parse(&raised), Err(ConfigError::Periods(_, named)) if named == refusal);
             assert!(refused, "{key} at {above}");
         }
+    }
+    let raised = |key: &str, held: u64| parse(&with(key, &(held + ABOVE_32_BITS).to_string()));
+    assert_eq!(
+        raised("window_us", 10_000_000),
+        Err(ConfigError::WindowSettle(Key::Field("window_us")))
+    );
+    for (key, held, needed_above) in [
+        (
+            "report_deadline_us",
+            100_000,
+            2 * (ABOVE_32_BITS + 100_000) + 1_000,
+        ),
+        ("report_period_us", 90_000, ABOVE_32_BITS + 90_000 + 101_000),
+        ("clock_error_us", 1_000, ABOVE_32_BITS + 1_000 + 200_000),
+    ] {
+        let short = BoundsError::WindowTooShort {
+            window: 10_000_000,
+            needed_above,
+        };
+        let refused = raised(key, held);
+        assert!(
+            matches!(&refused, Err(ConfigError::Bounds(_, named)) if *named == short),
+            "{key}: {refused:?}"
+        );
     }
 }
 
@@ -1012,6 +1189,22 @@ fn a_window_at_or_below_the_renewal_bound_is_refused_through_the_owner_file() {
     assert_eq!(loaded(1_000, 2_000, 1, 3_900), short(3_900, 4_001));
     // `2 * report_deadline_us` passes `u64::MAX` while the period plus the deadline fits.
     assert_eq!(loaded(1, 1 << 63, 0, u64::MAX), Err(BoundsError::Overflow));
+}
+
+#[test]
+fn an_owner_file_that_no_zone_file_could_state_is_refused_by_its_key() {
+    let pairs = |value: &str| parse(&with("registrant_max", value)).map(|_| ());
+    let pair_cap = Err(ConfigError::PairCap(Key::Field("registrant_max")));
+    assert_eq!(pairs("1"), pair_cap);
+    assert_eq!(pairs("2"), pair_cap);
+    assert_eq!(pairs("3"), Ok(()));
+    let window = |value: &str| parse(&with("window_us", value)).map(|_| ());
+    let settle = Err(ConfigError::WindowSettle(Key::Field("window_us")));
+    // 75,758,564 × 1.226 = 92,879,999.464 and 75,758,565 × 1.226 = 92,880,000.69, against 120,000,000 × 0.774 =
+    // 92,880,000.
+    assert_eq!(window("75758564"), Ok(()));
+    assert_eq!(window("75758565"), settle);
+    assert_eq!(window("10000000000"), settle);
 }
 
 /// The file's limits and bounds come from the same two keys, so the disagreement is reached through the check

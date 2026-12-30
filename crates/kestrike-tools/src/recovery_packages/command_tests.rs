@@ -17,11 +17,11 @@ use super::{
     CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, USAGE, Unbuffered, command, exit, lane,
     run,
 };
-use crate::heap::limited;
-use crate::hit_gate::READ_LIMIT;
+use crate::heap::{asked, limited};
 use crate::hit_gate::run_support::as_object as members;
 use crate::hit_gate::test_support::sparse;
 use crate::hit_gate::test_support::{UNFIT_LIMIT, top};
+use crate::hit_gate::{READ_LIMIT, Refusal};
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::paths::single;
@@ -504,6 +504,10 @@ fn a_refused_manifest_is_refused_ahead_of_the_campaign() {
         (packages.exit, packages.out.as_str(), packages.err),
         (2, "", refused(PACKAGES_REFUSED))
     );
+    // A row that gives the command a manifest of its own holds that manifest as a fixture. Later changes of
+    // the committed manifest were carried into it, so it is no byte-for-byte copy of the manifest its row was
+    // recorded over. The comparison below is of the package check's output for the two paths, the explicit
+    // one and the default, and not of the manifests' bytes.
     let control = held("check_manifest_given");
     assert_eq!(
         (control.exit, control.out),
@@ -1311,4 +1315,32 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
             true
         )
     );
+}
+
+/// Under a limit that refuses every request of the allocator, the command's `refused` writes the
+/// line of a marked refusal and returns 2, returns 120 where the stream refuses the write, and asks
+/// for no byte.
+#[test]
+fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
+    let mark = Refusal::unfit();
+    let mut err = Vec::with_capacity(64);
+    let mut full = Sink {
+        stream: Stream::Fails,
+        bytes: Vec::new(),
+    };
+    let ((taken, failed), bytes) = limited(0, || {
+        asked(|| {
+            (
+                super::refused(&mut err, &mark),
+                super::refused(&mut full, &mark),
+            )
+        })
+    });
+    assert_eq!(taken, 2, "the written line's exit");
+    assert_eq!(
+        std::str::from_utf8(&err),
+        Ok("recovery-packages: refused: \n")
+    );
+    assert_eq!(failed, 120, "the failed write's exit");
+    assert_eq!(bytes, 0, "bytes asked");
 }

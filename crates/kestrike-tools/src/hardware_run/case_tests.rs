@@ -21,6 +21,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::super::entry::{Prepared, RoleHost, cases, object};
+use super::super::held::{Held, held};
 use super::super::kill::tests::{Cue, Group, fifo, kinds, parsed, until, writer};
 use super::super::lane::tests::Place;
 use super::super::options::Options;
@@ -333,9 +334,15 @@ fn text(value: &str) -> Value {
 
 /// The outputs the tool states in its own words for a recorded row, each under the mark of the
 /// head's `in_source` that gives the reason. A name `entry.<member>` is a member the tool's entry
-/// holds beside the recorded ones.
-const OWN: [(&str, &[&str], &str); 4] = [
+/// holds beside the recorded ones, and a name `entry.<member>.<inner>` a member that the object
+/// under `<member>` of the tool's entry holds beside the recorded ones.
+const OWN: [(&str, &[&str], &str); 5] = [
     ("evidence-closed", &["failure"], "evidence-closed"),
+    (
+        "mappings-bound",
+        &["entry.end.mappings_unchanged"],
+        "mappings-unchanged",
+    ),
     ("witnesses-number", &["failure"], "witnesses-number"),
     ("deadline-contained", &["entry.reaped"], "reaped"),
     ("kill-stopped", &["entry.reaped"], "reaped"),
@@ -399,6 +406,41 @@ fn a_profile_s_evidence_gate_runs_a_case_only_with_a_regular_file_and_records_it
     each(&["evidence-unnamed", "evidence-directory", "evidence-pipe"]);
     let ran = replayed("evidence-file");
     assert!(matches!(ran.get("evidence"), Value::Object(_)));
+}
+
+/// With the variable that the profile names for the abrupt-death evidence unset, the case is
+/// unrun and its entry holds no `evidence`: the recorded row holds the entry whole. A lane that
+/// opens a path of its own for the unset variable leaves the same entry where no regular file
+/// stands there, so the case shows the absence of that open by the source: outside its comments
+/// the module spells no path from the root, the literal closing behind each `"/` of it, as in
+/// its test of an absolute path input. A run that counts the lane's opens could show it as well,
+/// as the fixture `answering` of the crate's integration cases reports each call of one system
+/// call number; this case attempts none, since that count is of every open of the thread and
+/// names no path. The case observes no open, and the gate has no seam through which a case
+/// could hand it an opener to count, so the check lets through each of these, which leave the
+/// same entry: a default text in the variable's place, which opens the working directory; a
+/// relative literal; the root itself, whose literal closes behind its `/` and which is no
+/// regular file; a path that the code joins from parts; and a path that another file of the
+/// lane spells. It also fails for a path from the root that the module would spell for
+/// another use than this gate's.
+#[test]
+fn an_unset_evidence_variable_leaves_the_case_unrun_and_the_module_spells_no_path_to_open() {
+    let ran = replayed("evidence-unnamed");
+    assert_eq!(ran.entry.get("evidence"), None);
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hardware_run/case.rs");
+    let file = fs::read_to_string(&source).expect("the module's file reads");
+    let code = crate::rust_text::code_text(&file, &source).expect("the file's comments close");
+    let spelled: Vec<&str> = code
+        .split("\"/")
+        .skip(1)
+        .filter(|behind| !behind.starts_with('"'))
+        .map(|behind| behind.lines().next().unwrap_or_default())
+        .collect();
+    assert!(
+        spelled.is_empty(),
+        "{} spells a path from the root: {spelled:?}",
+        source.display()
+    );
 }
 
 #[test]
@@ -621,6 +663,12 @@ fn a_path_input_that_the_role_s_env_alone_names_comes_under_the_lane_s_path_chec
     };
     assert_eq!(mappings.get("sha256"), Some(&digest));
     assert_eq!(ran.get("mappings_after"), digest);
+    // Both reads gave that digest, so the exit event holds it, and no word of a second one.
+    let Value::Object(end) = ran.get("end") else {
+        panic!("the entry records its exit event: {:?}", ran.entry)
+    };
+    let held = ["mappings_unchanged", "mappings_changed"].map(|member| end.get(member));
+    assert_eq!(held, [Some(&digest), None]);
 }
 
 #[test]
@@ -970,6 +1018,109 @@ fn a_closing_line_in_the_output_of_a_passing_case_fails_the_case() {
     assert_eq!(ran.get("exit"), integer(0));
 }
 
+const CLOSING: &str = "close requested by SIGTERM";
+
+/// A profile whose role declares [`CLOSING`] as its closing line.
+fn closing() -> Object {
+    profile(&format!(r#"{{"closing":"{CLOSING}"}}"#), "{}")
+}
+
+/// The stand-in prints the role's closing line on one stream and the passing summary on the
+/// other, puts a directory in the place of the first stream's transcript and exits 0. The lane's
+/// read of that transcript behind the case gives no text, for the superuser as well, and the case
+/// fails by a sentence that names the transcript. Its entry holds its exit and its exit event and
+/// none of `summary`, `executed`, `witness_counts`, `missing_witnesses` and `closed`. A lane that
+/// takes the unread stream as an empty one records `closed` as null and fails nothing here.
+#[test]
+fn a_transcript_the_lane_cannot_read_fails_the_case_and_its_entry_holds_none_of_the_five_members() {
+    for (stream, printed, other) in [("stdout", "out", "err"), ("stderr", "err", "out")] {
+        let ran = went(&format!("unread-{stream}"), closing(), &[], |bench| {
+            let run = format!("{}/artifacts/ci-7-1-hardware-host-pair-owner", bench.root());
+            let transcript = format!("{run}/the-case.{stream}");
+            bench.set(printed, &format!("{CLOSING}\n"));
+            bench.set(other, PASSED);
+            let replace = format!(
+                "/usr/bin/unlink '{transcript}' && /usr/bin/mkdir '{transcript}'\nexit 0\n"
+            );
+            bench.set("then", &replace);
+        });
+        ran.failed(&format!(
+            "the::case has a transcript at \
+             '{{root}}/artifacts/ci-7-1-hardware-host-pair-owner/the-case.{stream}' that cannot be read"
+        ));
+        let members = [
+            "command",
+            "end",
+            "exit",
+            "expected",
+            "id",
+            "ignored",
+            "inputs",
+            "listed",
+            "mappings",
+            "mappings_after",
+            "registry_cause",
+            "restoration",
+            "seconds",
+            "start",
+        ];
+        assert_eq!(ran.names(), members, "{stream}");
+        assert_eq!(ran.get("exit"), integer(0), "{stream}");
+        let Value::Object(end) = ran.get("end") else {
+            panic!("{stream}: the entry records its exit event");
+        };
+        let exited = (Some(&text("exit")), Some(&integer(0)));
+        assert_eq!((end.get("kind"), end.get("status")), exited, "{stream}");
+        assert_eq!(ran.kinds, ["start", "exit"], "{stream}");
+    }
+}
+
+/// The read of the transcripts stands ahead of the kill's and the stop's verdicts. Each row calls
+/// `after_case` with a directory in the place of standard error's transcript: for a role with a
+/// `kill` whose entry holds no `killed`, and for an entry with a `stop` and no exit status. The
+/// role's failure is the transcript's sentence, and the entry keeps what it held, gains its
+/// `exit` and its `end`, and holds no `summary`, `executed`, `witness_counts`,
+/// `missing_witnesses` or `closed`. A lane that gives the kill's or the stop's verdict first
+/// fails the first row's role by `was not killed at its declared point` and the second's by
+/// `stopped by deadline`.
+#[test]
+fn an_unread_transcript_fails_the_role_ahead_of_the_kill_s_and_the_stop_s_verdicts() {
+    let killing = r#"{"ready":"READY","kill":0}"#;
+    for (role, status, before, after) in [
+        (
+            killing,
+            Some(0),
+            r#"{"id":"the::case"}"#,
+            r#"{"id":"the::case","exit":0}"#,
+        ),
+        (
+            "{}",
+            None,
+            r#"{"id":"the::case","stop":"deadline"}"#,
+            r#"{"id":"the::case","stop":"deadline","exit":null}"#,
+        ),
+    ] {
+        let bench = Bench::new("unread-ahead", profile(role, "{}"));
+        let host = bench.host();
+        let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+        let case = object(&cases(execution.role())[0]).clone();
+        let mut entry = parsed(before);
+        let id = Text::from("the::case");
+        let (out, err) = (bench.at("out"), bench.at("unread"));
+        fs::create_dir(&err).expect("the directory is made");
+        let ended = execution.after_case(&case, &id, &mut entry, status, &out, &err, false);
+        assert!(ended.is_ok(), "{role}");
+        let failure = execution.first_failure().map(ToString::to_string);
+        let unread = format!(
+            "the::case has a transcript at '{}/unread' that cannot be read",
+            bench.root()
+        );
+        assert_eq!(failure, Some(unread), "{role}");
+        assert!(entry.remove("end").is_some(), "{role}");
+        assert_eq!(entry, parsed(after), "{role}");
+    }
+}
+
 #[test]
 fn a_declared_input_whose_name_is_no_utf_8_is_read_and_forwarded_by_its_os_form() {
     let bench = Bench::new(
@@ -1181,6 +1332,95 @@ fn a_kill_role_s_group_that_outlives_its_sigkill_fails_the_case_and_is_held() {
         ran.markers,
         [format!("{pid}.json"), "killed-e1.json".to_owned()]
     );
+}
+
+/// `killed_at_its_point` runs a kill role's case whose leader leaves a member in its group
+/// ahead of its readiness line, with the lane's boot identity at a FIFO: each marker the lane
+/// writes by that identity waits in its read until a second thread writes one. The thread
+/// answers the sentinel's write at the case's start, waits for the marker of the case's group
+/// and then for the kill marker's read, which stands behind the kill's first read of the
+/// group. Where `dead` holds, it sends the leader a SIGKILL of its own ahead of its second
+/// answer and waits for the leader's end, so the lane's read just ahead of its send finds the
+/// leader ended beside the living member.
+fn killed_at_its_point(label: &str, dead: bool) -> Ran {
+    let bench = Bench::new(label, killing(r#"{"witnesses":["READY"]}"#));
+    bench.set("out", "");
+    let then = format!(
+        "/usr/bin/sleep 600 &\necho READY\nread line < '{}/cue'\n",
+        bench.root()
+    );
+    bench.set("then", &then);
+    let boot = bench.at("boot-fifo");
+    fifo(&boot);
+    let line = fs::read(&bench.place.boot).expect("the boot identity reads");
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+    let lane = execution.lane.as_mut().expect("the bench makes the lane");
+    lane.boot.clone_from(&boot);
+    let place = &bench.place;
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut identity = writer(&boot);
+            identity.write_all(&line).expect("the identity is written");
+            drop(identity);
+            let marked = || {
+                let group = |name: &String| name.strip_suffix(".json")?.parse::<u32>().ok();
+                place.markers().iter().find_map(group)
+            };
+            until("the lane marks the case's group", || marked().is_some());
+            let pid = marked().expect("the group's marker stands");
+            let mut identity = writer(&boot);
+            if dead {
+                let leader = libc::pid_t::try_from(pid).expect("a PID is positive");
+                // SAFETY: `kill` takes no pointer, and this process holds the leader unreaped,
+                // so the PID names the leader.
+                let sent = unsafe { libc::kill(leader, libc::SIGKILL) };
+                assert_eq!(sent, 0, "{}", std::io::Error::last_os_error());
+                until("the leader ends by its signal", || {
+                    held(pid).ok() == Some(Held::Ended(-libc::SIGKILL))
+                });
+            }
+            identity.write_all(&line).expect("the identity is written");
+        });
+        run(&mut execution, &bench)
+    })
+}
+
+/// A kill role is credited only where the lane's read just ahead of its send found the leader
+/// running. The leader of the case
+/// takes a SIGKILL of its own beside a living member of its group, between the kill's first
+/// read of the group and its read just ahead of the send: the lane still kills the group and
+/// appends the `killed` event, which holds the leader's status as `ended`, and the case exits
+/// -9. The role fails, in the words of a case that was not killed at its declared point: that
+/// kill did not end the leader. The control arm, a leader that runs at that read, leaves a
+/// `killed` event with no such member and a credited case. A verdict that takes a `killed`
+/// member beside an exit of -9 for the declared kill credits both arms.
+#[test]
+fn a_kill_role_whose_leader_had_ended_ahead_of_the_lane_s_kill_is_failed() {
+    assert!(!mark(&document(), "kill-ended").is_empty());
+    let ended = |ran: &Ran| match ran.get("killed") {
+        Value::Object(killed) => {
+            assert_eq!(killed.get("kind"), Some(&text("killed")), "{killed:?}");
+            killed.get("ended").cloned()
+        }
+        other => panic!("the kill is recorded, not {other:?}"),
+    };
+    let sigkill = integer(-i64::from(libc::SIGKILL));
+    let running = killed_at_its_point("case-kill-running", false);
+    assert_eq!((running.halt, running.failure.as_deref()), (None, None));
+    assert_eq!(
+        (running.get("exit"), ended(&running)),
+        (sigkill.clone(), None)
+    );
+    let dead = killed_at_its_point("case-kill-ended", true);
+    assert_eq!(
+        (dead.get("exit"), ended(&dead)),
+        (sigkill.clone(), Some(sigkill)),
+        "{:?}",
+        dead.entry
+    );
+    assert_eq!(dead.kinds, ["start", "ready", "killed", "exit"]);
+    dead.failed("the::case was not killed at its declared point; exit -9");
 }
 
 #[test]
@@ -1520,11 +1760,13 @@ const FAMILIES: [Family; 1] = [Family {
 
 /// The marks of the head's `in_source`, one for each value this file holds in the place of a
 /// recorded one.
-const MARKS: [&str; 7] = [
+const MARKS: [&str; 9] = [
     "after-signal",
     "evidence-closed",
     "integer-bound",
+    "kill-ended",
     "listing-signal",
+    "mappings-unchanged",
     "outlived",
     "reaped",
     "witnesses-number",
@@ -1667,7 +1909,8 @@ fn leveled(value: &Value, root: &str, group: Option<&str>) -> Value {
 
 /// `agrees` compares what the tool left with each recorded output of `row` but those of `own`,
 /// which the tool states in its own words. A name `entry.<member>` of `own` is a member that the
-/// tool's entry holds and the comparison leaves out.
+/// tool's entry holds and the comparison leaves out, and `entry.<member>.<inner>` one that the
+/// object under `<member>` of that entry holds.
 fn agrees(row: &Object, ran: &Ran, own: &[&str]) {
     let name = said(output(row, "name"));
     let asked = match ran.entry.get("containment") {
@@ -1687,7 +1930,14 @@ fn agrees(row: &Object, ran: &Ran, own: &[&str]) {
         entry.insert("seconds", Value::Null);
     }
     for member in own.iter().filter_map(|own| own.strip_prefix("entry.")) {
-        assert!(entry.remove(member).is_some(), "{name}: {member}");
+        let removed = match member.split_once('.') {
+            None => entry.remove(member),
+            Some((holder, inner)) => match entry.get_mut(holder) {
+                Some(Value::Object(holder)) => holder.remove(inner),
+                _ => None,
+            },
+        };
+        assert!(removed.is_some(), "{name}: {member}");
     }
     let texts = |items: Vec<String>| Value::Array(items.iter().map(|item| text(item)).collect());
     let left = [

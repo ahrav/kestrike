@@ -14,7 +14,7 @@ fn first_sends<'m, D: Datagrams<'m>>(client: &Client<'m, D>) -> u64 {
 #[test]
 fn first_taken_answers_only_for_a_decided_get_that_has_not_retired() {
     let (pool, releases) = (receive_pool(), releases());
-    let (client_end, mut owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 31, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let mut client = client(&pool, &releases, client_end);
     client.session(0);
@@ -103,7 +103,7 @@ fn first_taken_answers_only_for_a_decided_get_that_has_not_retired() {
 #[test]
 fn abandon_opening_ends_a_pending_opening_and_leaves_every_other_client_as_it_is() {
     let (pool, releases) = (receive_pool(), releases());
-    let (client_end, mut owner_end, net) = network(64, 8384, 32, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 32, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![([1; 32], object(5_000, 8))]);
     let mut client = client(&pool, &releases, client_end);
     client.abandon_opening();
@@ -191,7 +191,7 @@ fn abandon_opening_ends_a_pending_opening_and_leaves_every_other_client_as_it_is
 fn a_ready_of_an_abandoned_opening_is_a_counted_mismatch_and_completes_nothing() {
     const HELD: u64 = 200;
     let (pool, releases) = (receive_pool(), releases());
-    let (client_end, mut owner_end, net) = network(64, 8384, 33, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 33, [Faults::default(); 2]);
     let held = Rule::new(Selector::Kind(Kind::Ready), Effect::Delay(HELD));
     let chain = Chain::new(vec![held], &[], &MANIFEST).expect("a chain within the manifest");
     net.borrow_mut().set_rules(chain);

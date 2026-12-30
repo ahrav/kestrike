@@ -417,6 +417,7 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
     warm.suffix_tails = 5;
     warm.suffix_dropped = 6;
     warm.suffix_unread = 8;
+    warm.suffix_wide = 15;
     warm.slot_superseded = 9;
     warm.slot_withheld = 10;
     warm.installed = 41;
@@ -438,6 +439,7 @@ fn the_retention_account_reads_each_loss_count_in_its_own_field() {
             suffix_tails: 5,
             suffix_dropped: 6,
             suffix_unread: 8,
+            suffix_wide: Some(15),
             slot_superseded: 9,
             slot_withheld: 10,
         }

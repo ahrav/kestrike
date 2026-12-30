@@ -77,6 +77,7 @@ use super::disk::{
 };
 use super::geometry::{DeviceGeometry, DeviceRange};
 use super::identify::AttachFacts;
+use super::parts::{self, PartEnd, Parts};
 use super::profile::PersistenceProfile;
 use super::spdk::Slice;
 use super::status::{Classification, DeviceStatus};
@@ -557,6 +558,9 @@ struct Command {
     /// A gray delay the command still serves; its execution ends it.
     delay: Option<Delay>,
     awaits_cover: Option<u64>,
+    /// `gathered` owns the write-list bytes in piece order and keeps `memory` valid while the command is pending.
+    gathered: Option<Box<[u8]>>,
+    pieces: Vec<DmaRange>,
 }
 
 /// A pending command's progress.
@@ -613,6 +617,9 @@ struct Entry {
 fn slot(op: Operation) -> usize {
     usize::from(op == Operation::Write)
 }
+
+/// The device records accepted-write counts for the first [`RUNG`] doorbell rings.
+const RUNG: usize = 16;
 
 /// A completion waiting for a pick, with its provenance and delivery gate.
 #[derive(Debug, Clone, Copy)]
@@ -699,9 +706,13 @@ struct Core {
     calls: usize,
     /// Loss queries the disk half received, an unwinding one included.
     loss_queries: usize,
+    lane: Option<(u32, u64)>,
+    named_writes: usize,
     /// Commands accepted and device completions delivered over the device's life, by operation, read first; unlike the event ring they never drop an entry.
     accepted: [usize; 2],
     delivered: [usize; 2],
+    /// The count of accepted writes at each of the first [`RUNG`] doorbell rings, in ring order, and the count of rings.
+    rung: ([usize; RUNG], usize),
     /// Injected completions delivered over the device's life.
     delivered_injections: usize,
     /// Submit refusals over the device's life, by origin, model first.
@@ -734,7 +745,24 @@ struct Core {
     admissions: usize,
     /// The volume carries its configured attach rule and timing state across controllers.
     attach: Option<Attach>,
+    /// `long_write` is the maximum write size in bytes the device accepts as one command.
+    long_write: u32,
+    part: u32,
+    parts: Parts,
+    long: Vec<Long>,
+    part_ordinal: u64,
+    refuse_part: Option<(u32, SubmitRefusal)>,
 }
+
+#[derive(Debug)]
+struct Long {
+    parent: CommandToken,
+    len: u32,
+    parts: Vec<CommandToken>,
+}
+
+/// Part tokens set bit 63, which a command table's tokens reach only at generation `1 << 47`.
+const PART: u64 = 1 << 63;
 
 /// [`SimControl::host_id_wait_us`] returns `None` for `attach == None`. With a rule, it returns `Some(u64::MAX)`
 /// if `doublings > first_us.leading_zeros()`; otherwise it evaluates `first_us << doublings` for the wait. With an
@@ -937,6 +965,26 @@ impl Fill {
 
 thread_local! {
     static FILL: std::cell::Cell<Fill> = const { std::cell::Cell::new(Fill::Zero) };
+    static RUN: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// A [`Run`] guard scopes the calling thread's run seed. Each device built under it seeds its generator from the run's seed and its configured seed.
+#[must_use = "the guard's drop restores the run it replaced"]
+pub(crate) struct Run(Option<u64>);
+
+impl Run {
+    const DEVICE: u64 = 0x2D15_C0DE_7A1E_5EED;
+
+    /// Sets the calling thread's run to `seed`. Dropping the guard restores the run it replaced.
+    pub(crate) fn hold(seed: u64) -> Self {
+        Self(RUN.replace(Some(seed)))
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        RUN.set(self.0);
+    }
 }
 
 #[must_use = "the guard's drop restores the fill it replaced"]
@@ -1068,8 +1116,11 @@ fn built(config: SimConfig, store: Media, slice: Slice) -> (SimDisk, SimControl)
     let posted = VecDeque::with_capacity(depth + config.script.injections as usize);
     let refusals = VecDeque::with_capacity(config.script.refusals as usize);
     let footprint = Footprint::default();
+    let seed = RUN.get().map_or(config.seed, |run| {
+        config.seed ^ SplitMix64::new(run ^ Run::DEVICE).next_u64()
+    });
     let core = Rc::new(RefCell::new(Core {
-        rng: SplitMix64::new(config.seed),
+        rng: SplitMix64::new(seed),
         store,
         slice,
         host,
@@ -1105,8 +1156,11 @@ fn built(config: SimConfig, store: Media, slice: Slice) -> (SimDisk, SimControl)
         evicted: 0,
         calls: 0,
         loss_queries: 0,
+        lane: None,
+        named_writes: 0,
         accepted: [0; 2],
         delivered: [0; 2],
+        rung: ([0; RUNG], 0),
         delivered_injections: 0,
         refused: [0; 2],
         ordinals: 0,
@@ -1124,6 +1178,12 @@ fn built(config: SimConfig, store: Media, slice: Slice) -> (SimDisk, SimControl)
         statement_reads: 0,
         admissions: 0,
         attach: None,
+        long_write: config.max_transfer,
+        part: config.max_transfer,
+        parts: Parts::holding(depth),
+        long: Vec::new(),
+        part_ordinal: 0,
+        refuse_part: None,
         config,
     }));
     (SimDisk(Rc::clone(&core), None), SimControl(core))
@@ -1536,7 +1596,7 @@ impl Core {
             || device.byte_len() != memory.byte_len()
         {
             Some(model(RefusalReason::InvalidRange))
-        } else if self.device_records() >= self.config.queue_depth as usize {
+        } else if self.device_records() >= self.room() {
             Some(model(RefusalReason::QueueFull))
         } else {
             None
@@ -1565,6 +1625,8 @@ impl Core {
             ordinal: self.ordinals,
             delay: None,
             awaits_cover: None,
+            gathered: None,
+            pieces: Vec::new(),
         });
         self.capture(Captured::Submitted {
             token,
@@ -1593,6 +1655,146 @@ impl Core {
         if self.unwind.take_if(|scripted| *scripted == at).is_some() {
             std::panic::resume_unwind(Box::new("the driver unwound"));
         }
+    }
+
+    fn submit_long(
+        &mut self,
+        op: Operation,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        let most = match device.byte_len() > self.config.max_transfer {
+            true => self.config.max_transfer,
+            false => self.part,
+        };
+        let transfer = parts::share(device.byte_len(), most);
+        let count = parts::count(device.byte_len(), most);
+        let full = self.device_records() + count as usize > self.room();
+        if !self.gone && (full || !self.parts.room()) {
+            self.calls += 1;
+            let reason = RefusalReason::QueueFull;
+            self.refused[origin_slot(Origin::Model)] += 1;
+            self.log(Event::Refused {
+                token,
+                reason,
+                origin: Origin::Model,
+            });
+            return Err(SubmitRefusal { reason, code: None });
+        }
+        let mut taken = Vec::with_capacity(count as usize);
+        let mut refused = None;
+        for part in 0..count {
+            let offset = part * transfer;
+            let len = (device.byte_len() - offset).min(transfer);
+            let range = DeviceRange::new(device.start() + u64::from(offset), len)
+                .expect("the transfer limit is a whole number of units");
+            // SAFETY: `offset + len` is at most the length of `memory`.
+            let addr = unsafe { memory.addr().add(offset as usize) };
+            let bytes = DmaRange::new(addr, memory.offset() + offset as usize, len);
+            let name = CommandToken::from_raw(PART | self.part_ordinal);
+            self.part_ordinal += 1;
+            let scripted = (self.refuse_part)
+                .take_if(|(nth, _)| *nth == part)
+                .map(|(_, refusal)| refusal);
+            let result = match scripted {
+                Some(refusal) => {
+                    self.refused[origin_slot(Origin::Script)] += 1;
+                    self.log(Event::Refused {
+                        token: name,
+                        reason: refusal.reason,
+                        origin: Origin::Script,
+                    });
+                    Err(refusal)
+                }
+                None => self.submit(op, name, range, bytes),
+            };
+            match result {
+                Ok(()) => taken.push(name),
+                Err(refusal) => {
+                    refused = Some(refusal);
+                    break;
+                }
+            }
+        }
+        match (taken.is_empty(), refused) {
+            (true, Some(first)) => Err(first),
+            (_, refused) => {
+                (self.parts).open(token.raw(), taken.len() as u32, refused.is_some());
+                self.long.push(Long {
+                    parent: token,
+                    len: device.byte_len(),
+                    parts: taken,
+                });
+                Ok(())
+            }
+        }
+    }
+
+    fn parent_of(&self, part: CommandToken) -> Option<CommandToken> {
+        let holds = |long: &&Long| long.parts.contains(&part);
+        self.long.iter().find(holds).map(|long| long.parent)
+    }
+
+    fn room(&self) -> usize {
+        let (depth, transfer) = (self.config.queue_depth, self.config.max_transfer);
+        let long = self.long_write.max(transfer);
+        let parts = match self.part < transfer {
+            true => parts::of_table(
+                depth,
+                parts::count(transfer, self.part),
+                parts::count(long, transfer),
+            ),
+            false => None,
+        };
+        parts.unwrap_or(depth) as usize
+    }
+
+    /// `pick_part` delivers the posted end of one part at `posted[at]` and returns `true`, or returns `false` with
+    /// the part still posted when it is the write's last part and the sink is full. The last part pushes the
+    /// write's one completion under `parent`.
+    fn pick_part(
+        &mut self,
+        at: usize,
+        parent: CommandToken,
+        sink: &mut CompletionSink<'_>,
+    ) -> bool {
+        let posted = self.posted[at];
+        let Provenance::Device { op, len, .. } = posted.provenance else {
+            unreachable!("a part's completion is the device's own")
+        };
+        let held = self.long.iter().position(|long| long.parent == parent);
+        let Some(held) = held else {
+            unreachable!("parent_of found the write")
+        };
+        let last = self.long[held].parts.len() == 1;
+        if last && sink.remaining() == 0 {
+            return false;
+        }
+        self.posted.remove(at);
+        let (part, status) = (posted.completion.token, posted.completion.status);
+        self.long[held].parts.retain(|name| *name != part);
+        self.delivered[slot(op)] += 1;
+        self.capture(Captured::Delivered {
+            token: part,
+            status,
+        });
+        self.log(Event::Delivered(part));
+        let success = status.classify(len) == Classification::Success;
+        let status = match self.parts.ended(parent.raw(), status, success) {
+            PartEnd::Out => return true,
+            PartEnd::Whole => self.success(self.long[held].len),
+            PartEnd::Posted(posted) => posted,
+            PartEnd::Unsent => DeviceStatus::Unsent,
+            PartEnd::Single => unreachable!("the ledger holds every long write the device holds"),
+        };
+        self.long.swap_remove(held);
+        let pushed = sink.push(Completion {
+            token: parent,
+            status,
+        });
+        debug_assert!(pushed.is_ok());
+        true
     }
 
     fn position(&self, token: CommandToken) -> Option<usize> {
@@ -1802,6 +2004,8 @@ impl Core {
     fn drop_all(&mut self) {
         self.pending.clear();
         self.posted.clear();
+        self.parts.clear();
+        self.long.clear();
         self.injected = 0;
         self.turn_gone();
     }
@@ -1834,8 +2038,29 @@ impl Core {
         result
     }
 
+    fn gather(&mut self, at: usize) {
+        let command = &mut self.pending[at];
+        let (Progress::Waiting, Some(gathered)) = (command.progress, command.gathered.as_mut())
+        else {
+            return;
+        };
+        let mut filled = 0;
+        for piece in &command.pieces {
+            // SAFETY: The caller of `submit_write_list` keeps each piece mapped and its bytes unchanged while the command is outstanding.
+            let bytes =
+                unsafe { slice::from_raw_parts(piece.addr().as_ptr(), piece.byte_len() as usize) };
+            gathered[filled..filled + bytes.len()].copy_from_slice(bytes);
+            filled += bytes.len();
+        }
+        let addr = std::ptr::NonNull::from(&gathered[..]).cast();
+        command.memory = DmaRange::new(addr, command.memory.offset(), command.memory.byte_len());
+    }
+
     /// The cut lands pending writes in descending acceptance order, then journaled writes in reverse execution order. It then drops every command and completion and marks the device gone.
     fn cut(&mut self, seed: u64) -> Cut {
+        for at in 0..self.pending.len() {
+            self.gather(at);
+        }
         let report = match self.cache.as_ref().map(Cache::setting) {
             Some(setting) if setting.delivery != Delivery::Covered => Report::Lying,
             _ => Report::Honest,
@@ -1948,6 +2173,7 @@ impl Core {
     /// Moves the command's bytes, applying its fault, records the status to post, and returns it.
     /// A dropped command leaves the queue here and returns `None`; an omitted one stays pending and returns `None` on every call.
     fn execute(&mut self, at: usize) -> Option<DeviceStatus> {
+        self.gather(at);
         let command = &mut self.pending[at];
         match command.progress {
             Progress::Waiting => {}
@@ -2181,9 +2407,12 @@ unsafe impl Disk for SimDisk {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        self.0
-            .borrow_mut()
-            .submit(Operation::Read, token, device, memory)
+        let mut core = self.0.borrow_mut();
+        let len = device.byte_len();
+        if len > core.part && len <= core.config.max_transfer {
+            return core.submit_long(Operation::Read, token, device, memory);
+        }
+        core.submit(Operation::Read, token, device, memory)
     }
 
     unsafe fn submit_write(
@@ -2192,9 +2421,46 @@ unsafe impl Disk for SimDisk {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        self.0
-            .borrow_mut()
-            .submit(Operation::Write, token, device, memory)
+        let mut core = self.0.borrow_mut();
+        let len = device.byte_len();
+        if len > core.part && len <= core.long_write.max(core.config.max_transfer) {
+            core.submit_long(Operation::Write, token, device, memory)?;
+        } else {
+            core.submit(Operation::Write, token, device, memory)?;
+        }
+        core.named_writes += usize::from(core.lane.is_some());
+        Ok(())
+    }
+
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        let mut core = self.0.borrow_mut();
+        let (Mode::Direct, Some(first)) = (core.config.mode, pieces.first()) else {
+            return Err(SubmitRefusal {
+                reason: RefusalReason::Unsupported,
+                code: None,
+            });
+        };
+        let len: usize = pieces.iter().map(|piece| piece.byte_len() as usize).sum();
+        let gathered = vec![0; len].into_boxed_slice();
+        let addr = std::ptr::NonNull::from(&gathered[..]).cast();
+        let memory = DmaRange::new(addr, first.offset(), u32::try_from(len).unwrap_or(u32::MAX));
+        core.submit(Operation::Write, token, device, memory)?;
+        core.named_writes += usize::from(core.lane.is_some());
+        if let Some(command) = core.pending.last_mut() {
+            command.gathered = Some(gathered);
+            command.pieces = pieces.to_vec();
+        }
+        Ok(())
+    }
+
+    fn long_write(&self) -> u32 {
+        let core = self.0.borrow();
+        core.long_write.max(core.config.max_transfer)
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
@@ -2209,6 +2475,13 @@ unsafe impl Disk for SimDisk {
             if !core.open(&posted) {
                 at += 1;
                 continue;
+            }
+            if let Some(parent) = core.parent_of(posted.completion.token) {
+                if core.pick_part(at, parent, sink) {
+                    continue;
+                }
+                left = true;
+                break;
             }
             if sink.push(posted.completion).is_err() {
                 left = true;
@@ -2299,6 +2572,10 @@ unsafe impl Disk for SimDisk {
         self.1.as_ref()
     }
 
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.0.borrow_mut().lane = lane;
+    }
+
     fn quiesce(&mut self) -> QuiesceStatus {
         let mut core = self.0.borrow_mut();
         core.calls += 1;
@@ -2336,6 +2613,22 @@ unsafe impl Disk for SimDisk {
             }
         }
     }
+
+    fn ring(&mut self) -> u32 {
+        let kept = |command: &&Command| command.unrung;
+        let kept = self.0.borrow().pending.iter().filter(kept).count();
+        let writes = self.0.borrow().accepted[slot(Operation::Write)];
+        {
+            let mut core = self.0.borrow_mut();
+            let rings = core.rung.1;
+            if let Some(at) = core.rung.0.get_mut(rings) {
+                *at = writes;
+            }
+            core.rung.1 += 1;
+        }
+        SimDisk::ring(self);
+        u32::try_from(kept).unwrap_or(u32::MAX)
+    }
 }
 
 impl SimDisk {
@@ -2355,6 +2648,10 @@ impl SimDisk {
 
     pub(crate) fn count_model_refusal(&mut self) {
         self.0.borrow_mut().refused[origin_slot(Origin::Model)] += 1;
+    }
+
+    pub(crate) fn turn_gone(&mut self) {
+        self.0.borrow_mut().turn_gone();
     }
 }
 
@@ -2486,6 +2783,16 @@ impl SimControl {
     /// Commands of `op` the device accepted, over its life.
     pub(crate) fn accepted(&self, op: Operation) -> usize {
         self.0.borrow().accepted[slot(op)]
+    }
+
+    /// The count of accepted writes at each doorbell ring, in ring order.
+    ///
+    /// # Panics
+    ///
+    /// If the device was rung more than [`RUNG`] times.
+    pub(crate) fn rung(&self) -> Vec<usize> {
+        let rung = self.0.borrow().rung;
+        rung.0[..rung.1].to_vec()
     }
 
     /// Completions the device produced for `op` commands and the driver delivered to its caller, over its life.
@@ -2650,7 +2957,11 @@ impl SimControl {
         self.0.borrow().calls
     }
 
-    /// [`Disk::lost`] calls the disk half has received.
+    pub(crate) fn named_writes(&self) -> (usize, Option<(u32, u64)>) {
+        let core = self.0.borrow();
+        (core.named_writes, core.lane)
+    }
+
     pub(crate) fn loss_queries(&self) -> usize {
         self.0.borrow().loss_queries
     }
@@ -3006,6 +3317,35 @@ impl SimControl {
         core.refusals.push_back(refusal);
         core.mark();
         Ok(())
+    }
+
+    /// `set_long_write` sets the maximum write size in bytes the device accepts as one command.
+    pub(crate) fn set_long_write(&self, bytes: u32) {
+        self.0.borrow_mut().long_write = bytes;
+    }
+
+    pub(crate) fn set_part(&self, bytes: u32) {
+        let mut core = self.0.borrow_mut();
+        assert!(
+            bytes > 0 && bytes.is_multiple_of(core.block_size),
+            "a part is a positive number of blocks"
+        );
+        core.part = bytes.min(core.config.max_transfer);
+    }
+
+    pub(crate) fn parts(&self, token: CommandToken) -> Vec<CommandToken> {
+        let core = self.0.borrow();
+        let held = core.long.iter().find(|long| long.parent == token);
+        held.map_or_else(Vec::new, |long| long.parts.clone())
+    }
+
+    pub(crate) fn long_parts(&self) -> Vec<Vec<CommandToken>> {
+        let core = self.0.borrow();
+        core.long.iter().map(|long| long.parts.clone()).collect()
+    }
+
+    pub(crate) fn refuse_part(&self, nth: u32, refusal: SubmitRefusal) {
+        self.0.borrow_mut().refuse_part = Some((nth, refusal));
     }
 
     /// [`try_refuse_next`](Self::try_refuse_next), panicking on a refusal.

@@ -39,6 +39,71 @@ fn a_host_that_states_itself_unhealthy_takes_no_restart_and_hands_a_shard_off() 
     }
 }
 
+#[test]
+fn a_rollback_restarts_no_owner_that_does_not_serve_as_a_start_restarts_none() {
+    let installs: [fn(Color, Release) -> Command; 2] = [start, rollback];
+    let dark: [fn(&mut World); 2] = [
+        |world| world.entry(1).serving = Some(Serving::Recovering),
+        |world| world.entry(1).phase = Some(Phase::Parked),
+    ];
+    let not_serving = (State::Held, Some(Reason::OwnerNotServing));
+    for install in installs {
+        for spoil in dark {
+            let mut world = solo();
+            spoil(&mut world);
+            let mut gate = gate();
+            let held = tick(&mut gate, &mut world, vec![install(A, release(1, NEW))]);
+            assert_eq!(held.decisions, [Decision::Accepted]);
+            assert_eq!((held.state, held.reason), not_serving);
+            assert_eq!(held.admitted, []);
+            world.later(20);
+            let still = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!((still.state, still.reason), not_serving);
+            assert_eq!(still.admitted, []);
+            let mut serving = solo();
+            serving.now_us = world.now_us + 20;
+            let cleared = tick(&mut gate, &mut serving, Vec::new());
+            assert_eq!(admitted_pairs(&cleared), [(1, 1)]);
+        }
+    }
+}
+
+#[test]
+fn a_rollback_restarts_no_owner_whose_report_shows_a_roll_as_a_start_restarts_none() {
+    let installs: [fn(Color, Release) -> Command; 2] = [start, rollback];
+    let rolling = (State::Verifying, Some(Reason::Busy));
+    for install in installs {
+        let mut world = solo();
+        world.entry(1).roll_active = Some(true);
+        let mut gate = gate();
+        let waits = tick(&mut gate, &mut world, vec![install(A, release(1, NEW))]);
+        assert_eq!(waits.decisions, [Decision::Accepted]);
+        assert_eq!((waits.state, waits.reason), rolling);
+        assert_eq!(waits.admitted, []);
+        world.later(20);
+        let still = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((still.state, still.reason), rolling);
+        assert_eq!(still.admitted, []);
+        let mut ended = solo();
+        ended.now_us = world.now_us + 20;
+        let cleared = tick(&mut gate, &mut ended, Vec::new());
+        assert_eq!(admitted_pairs(&cleared), [(1, 1)]);
+    }
+}
+
+#[test]
+fn a_rollback_restarts_an_owner_beside_another_host_s_own_roll_as_a_start_does() {
+    let installs: [fn(Color, Release) -> Command; 2] = [start, rollback];
+    for install in installs {
+        let mut world = solo();
+        world.entry(2).roll_active = Some(true);
+        let mut gate = gate();
+        let steps = tick(&mut gate, &mut world, vec![install(A, release(1, NEW))]);
+        assert_eq!(steps.decisions, [Decision::Accepted]);
+        assert_eq!(admitted_pairs(&steps), [(1, 1)]);
+    }
+}
+
 /// The gate admits the restart of shard 1 on host 1, and host 1 states itself unhealthy ahead of the delivery:
 /// the restart is undeliverable `HostUnhealthy` on that view and deliverable again on the first view whose report
 /// of host 1 states no unhealthy bit.

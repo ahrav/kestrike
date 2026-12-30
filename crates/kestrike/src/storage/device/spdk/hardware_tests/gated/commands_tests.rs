@@ -1079,7 +1079,7 @@ fn the_gated_tenure_withdraws_the_ready_writer_between_the_serving_loop_s_return
         body.find(text).unwrap()
     };
     let withdrawn = at("readying.withdraw();");
-    assert!(at("super::hold::tenured(") < withdrawn, "{body}");
+    assert!(at("takeover::tenured(") < withdrawn, "{body}");
     assert!(withdrawn < at("hand.until("), "{body}");
 }
 
@@ -3581,7 +3581,7 @@ fn the_gated_tenure_s_guarded_span_holds_a_nested_queue_that_drops_ahead_of_its_
     let (tenure, _) = tenure.split_once("\n}\n").unwrap();
     let begun = "\n    let guard = AbortOnUnwind;\n    let unwound = Deferred::begin();\n";
     let ended = "\n    drop(rig);\n    drop(unwound);\n    drop(guard);\n";
-    let serving = "super::hold::tenured(&mut rig, direct, arming, gated);\n";
+    let serving = "takeover::tenured(&mut rig, direct, arming, gated, taking);\n";
     let places = [begun, serving, ended].map(|span| {
         assert_eq!(tenure.matches(span).count(), 1, "{span}");
         tenure.find(span)
@@ -3594,8 +3594,18 @@ fn the_gated_tenure_s_guarded_span_holds_a_nested_queue_that_drops_ahead_of_its_
 
 struct Shown(Result<Vec<super::super::cell::units::Live>, String>);
 
+thread_local! {
+    /// [`Shown::active`] runs this on its calling thread. A wipe reads its units under its lifecycle hold and its
+    /// owner lock, so the call stands inside both.
+    static UNDER_THE_HOLDS: Cell<Option<Box<dyn FnMut()>>> = const { Cell::new(None) };
+}
+
 impl super::super::cell::units::Units for Shown {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<super::super::cell::units::Live>, String> {
+        if let Some(mut under) = UNDER_THE_HOLDS.take() {
+            under();
+            UNDER_THE_HOLDS.set(Some(under));
+        }
         self.0.clone()
     }
 
@@ -3618,6 +3628,7 @@ fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_
     use super::super::cell::units::{Live, unit_name};
     use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};
     use super::commands::{unused, wiped};
+    let _live = crate::bind::fixture::Live::enter();
     let cycle = custody::Cycle::new();
     let (base, dir) = (cycle.base(), cycle.state.as_path());
     let mappings = std::fs::read(dir.join("mappings")).unwrap();
@@ -3735,6 +3746,114 @@ fn a_released_lifecycle_lock_that_a_copy_of_its_descriptor_keeps_for_300_ms_read
         .map_err(|error| error.kind());
     keeper.join().unwrap();
     assert_eq!(asked, Ok(()), "asked again until the copy is closed");
+}
+
+/// For pipe input, `noted` returns `Err(UnexpectedEof)` when the pipe is empty and all writers have closed.
+fn noted(notes: &mut impl std::io::Read) -> Result<char, std::io::ErrorKind> {
+    let mut note = [0];
+    notes.read_exact(&mut note).map_err(|error| error.kind())?;
+    Ok(char::from(note[0]))
+}
+
+/// The wipe case runs with a hook under the holds of its last wipe, the last of the `READS` reads of its units.
+/// The hook starts a thread that waits for the quiet guard and then spawns a child, which stops at a `pre_exec`
+/// hook, after its fork and before its `execve`. The pipe carries `w` each time the thread's wait finds a
+/// membership live and `c` from the child at its hook, and the hook returns with the first of the two. A child
+/// cloned under the wipe's holds keeps the state directory's locked description until it executes, so the wipe
+/// case's next take of the lifecycle lock reads `WouldBlock` and the case fails at that take. A spawn that waits
+/// for the wipe case's membership clones its child behind the case's last hold, and the case passes.
+#[test]
+fn a_child_spawned_beside_the_wipe_case_s_last_wipe_is_cloned_behind_the_case() {
+    const READS: usize = 11;
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "a_child_spawned_beside_the_wipe_case_s_last_wipe_is_cloned_behind_the_case",
+    );
+    crate::exact_child::run(case, Duration::from_secs(120), || {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        let (notes, note) = std::io::pipe().unwrap();
+        let (gate, mut go) = std::io::pipe().unwrap();
+        let (note_fd, gate_fd, go_fd) = (note.as_raw_fd(), gate.as_raw_fd(), go.as_raw_fd());
+        let mut command = std::process::Command::new("true");
+        // SAFETY: the hook runs in the forked child ahead of its `execve`. `close`, `write` and `read` are
+        // async-signal-safe. The hook writes from the static byte string `b"c"` and reads into a stack buffer,
+        // on descriptors the child inherited; its error carries a raw number and allocates nothing. The
+        // spawning thread holds `note` and `gate` open until `Command::spawn` returns, and this case keeps `go`
+        // open until it has read the child's `c` note or unwinds, so each number names an open pipe end at the
+        // fork. The hook closes its copy of the gate's write end first, so its read ends when this case drops
+        // `go` with the gate unwritten.
+        unsafe {
+            command.pre_exec(move || {
+                let mut byte = [0_u8];
+                let let_go = libc::close(go_fd) == 0
+                    && libc::write(note_fd, b"c".as_ptr().cast(), 1) == 1
+                    && libc::read(gate_fd, byte.as_mut_ptr().cast(), 1) == 1;
+                if let_go {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::from_raw_os_error(libc::ECANCELED))
+                }
+            });
+        }
+        let (reads, seen) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
+        let (read, told) = (Rc::clone(&reads), Rc::clone(&seen));
+        let mut start = Some((notes, note, gate, command));
+        UNDER_THE_HOLDS.set(Some(Box::new(move || {
+            read.set(read.get() + 1);
+            let Some((mut notes, note, gate, mut command)) = start.take_if(|_| read.get() == READS)
+            else {
+                return;
+            };
+            let spawner = std::thread::spawn(move || {
+                let expired = AtomicBool::new(false);
+                let wait = Duration::from_secs(60);
+                let quiet = crate::bind::fixture::quiet_noting(wait, &expired, || {
+                    (&note).write_all(b"w").unwrap();
+                });
+                let child = command.spawn();
+                drop((quiet, note, gate));
+                child
+            });
+            told.set(Some((noted(&mut notes), notes, spawner)));
+        })));
+        a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_mark_of_this_boot();
+        drop(UNDER_THE_HOLDS.take());
+        let Some((under_the_holds, mut notes, spawner)) = seen.take() else {
+            panic!(
+                "premise: the wipe case reads its units {READS} times, the last under its wipe: {} reads",
+                reads.get()
+            );
+        };
+        let mut last = under_the_holds;
+        while last == Ok('w') {
+            last = noted(&mut notes);
+        }
+        let let_go = go.write_all(b"g").map_err(|error| error.kind());
+        drop(go);
+        let exited = match spawner.join() {
+            Ok(spawned) => spawned
+                .and_then(|mut child| child.wait())
+                .map_err(|error| error.to_string()),
+            Err(_) => Err("the spawning thread panicked".to_owned()),
+        };
+        assert_eq!(
+            reads.get(),
+            READS,
+            "premise: the hook ran under the wipe case's last read of its units"
+        );
+        assert!(
+            exited.as_ref().is_ok_and(|status| status.success()),
+            "the spawn's child runs `true` once let go: {exited:?}, behind notes that end in {last:?} and a gate \
+             write of {let_go:?}"
+        );
+        assert_eq!(
+            under_the_holds,
+            Ok('w'),
+            "the spawn waits for the wipe case to end, where `c` is a child cloned under the holds of its wipe"
+        );
+    });
 }
 
 pub(super) struct Lingering {
@@ -4302,6 +4421,7 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
             let wide = sizing::Wide {
                 shape: &shape,
                 width,
+                cut: None,
             };
             let layout = sizing::sized(&wide, pattern, &BOUNDS).unwrap().layout;
             let built = sizing::storage(&wide, pattern, &layout);
@@ -4455,6 +4575,7 @@ fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_
     let handed = sizing::Wide {
         shape: &shape,
         width,
+        cut: None,
     };
     let config = super::owner::endpoint(&handed, &roomy);
     assert_eq!(
@@ -4468,6 +4589,90 @@ fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_
         (Opened::Cold, "opened fresh", &None),
         "{tenured:?}"
     );
+}
+
+#[test]
+fn each_committed_workload_file_of_a_plain_measure_sizes_and_attaches_the_gated_owner_of_its_kind_and_the_composed_file_ends_at_its_parse()
+ {
+    use super::super::cell::inputs::Reader;
+    use super::owner_reach_tests::{bound, checking, facts_of};
+    use crate::bind::DeviceKind;
+    use crate::storage::PoolKind;
+    let targets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../verification/measurement/targets");
+    let composed = "KESTRIKE_CELL_WORKLOAD: composition: the key is unknown";
+    let rows = [
+        ("workload-nvme.json", Some(DeviceKind::Nvme), None),
+        ("workload-ebs.json", None, None),
+        ("workload-hdd.json", Some(DeviceKind::Hdd), None),
+        ("workload-ebs-full.json", None, Some(composed)),
+    ];
+    let least = crate::net::owner_tests::OWNER.put.puts;
+    for (file, kind, refused) in rows {
+        let committed = std::fs::read(targets.join(file)).unwrap();
+        let stated: serde_json::Value = serde_json::from_slice(&committed).unwrap();
+        let word = kind.map_or_else(|| "ebs".to_owned(), |kind| kind.to_string());
+        assert_eq!(stated["kind"], word.as_str(), "{file}: the file's kind");
+        let width = u32::try_from(stated["rates"]["concurrency"].as_u64().unwrap()).unwrap();
+        let bytes = stated["sizes"]["volume_gib"].as_u64().unwrap() << 30;
+        let mut cycle = custody::Cycle::new();
+        std::fs::write(cycle.root.join("workload.json"), &committed).unwrap();
+        let given = [("BYTES", bytes.to_string()), ("KEYS", "32".to_owned())];
+        cycle
+            .vars
+            .extend(given.map(|(name, value)| (Reader::name(name), value)));
+        let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+        let digest = super::super::cell::tools::sha256_of(&committed);
+        let crash = super::instants::Given::default();
+        let _supplied = kind.map(crate::storage::device::assume_supplies);
+        assert_eq!(sizing::selected(), kind, "{file}: the thread's kind");
+        let carried = super::commands::carried(&exercise, &digest, &crash, None);
+        if let Some(refused) = refused {
+            assert!(stated["composition"].is_object(), "{file}");
+            assert_eq!(carried, Err(refused.to_owned()), "{file}");
+            continue;
+        }
+        assert_eq!(stated.get("composition"), None, "{file}");
+        let (pattern, puts) = carried.unwrap_or_else(|why| panic!("{file}: {why}"));
+        let planned = kind.and_then(|_| super::super::cell::binding::puts(&word, None).unwrap());
+        assert_eq!(kind.is_some(), planned.is_some(), "{file}: the plan's PUTs");
+        let held = planned.map_or(width.max(least), |planned| width.clamp(least, planned));
+        assert_eq!(puts, held, "{file}: the PUTs in flight");
+        let (_, shape) = exercise.shaped(&committed, None).unwrap();
+        let kinded = sizing::kinded(shape).unwrap();
+        assert_eq!(kinded.record.is_some(), kind.is_some(), "{file}");
+        let (handed, _) = super::commands::handed(&kinded, (pattern, puts));
+        let placed = kinded.arena(TestPlatform::heap(4096));
+        let buffers = placed.config().pool(PoolKind::ReceiveWrite).count;
+        assert!(
+            sizing::put_cap(&handed) < buffers,
+            "{file}: {puts} PUTs and one more on {buffers} receive-write buffers"
+        );
+        let mut rig = Sim::shaped(&placed, &kinded);
+        let run = Run {
+            shape: kinded.clone(),
+            width: Some(puts),
+            pattern,
+            keys: exercise.keys,
+            ..Run::of(1)
+        };
+        let tenured = match kind {
+            Some(kind) => {
+                let mapped = super::owner_tests::entry(kind);
+                rig.facts = Some(match kind {
+                    DeviceKind::Nvme => |capacity| facts_of(DeviceKind::Nvme, capacity, 131_072),
+                    _ => |capacity| facts_of(DeviceKind::Hdd, capacity, 262_144),
+                });
+                tenured_by(&mut rig, &mut checking(&mapped), &bound(&mapped), run)
+            }
+            None => tenured_by(&mut rig, &mut Doubled::new(), &owner_setup(), run),
+        };
+        assert_eq!(
+            (tenured.open, tenured.code.as_str(), &tenured.ended),
+            (Opened::Cold, "opened fresh", &None),
+            "{file}: {tenured:?}"
+        );
+    }
 }
 
 /// The command's handoff runs its tenure at the width [`super::commands::carried`] returned, where a handoff of
@@ -4666,7 +4871,7 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
     let line = |value: serde_json::Value| format!("{value}\n");
     let record = |owner: &str, named: serde_json::Value| {
         line(serde_json::json!({
-            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
+            "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
             "why": "w", "checkpoint_named": named, "seeded": [], "played": ["attachment-listing"],
             "seed": SEED, "keys": KEYS, "queue": null,
             "first_publish": {"cause": "time-ceiling", "turn_us": 1},
@@ -5012,9 +5217,11 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "carried(exercise, loaded.1, crash, shape.cpus)",
         "let (base, of) = (&exercise.base, (ordinal, exercise.keys));",
         "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
-        "Armed::lodged(&base.state, base, ordinal, crash)",
+        "Armed::unopposed(&base.state, base, ordinal, crash)",
+        "clock::entered(clock, &base.state, base, ordinal)",
         "let watching = instants::watching(watch);",
-        "commands::owner_held(&exercise.base, ordinal, |lock| {\n        let clean = tenure(",
+        "takeover::lodged(base, ordinal, crash.takeover)?;\n        Armed::lodged(&base.state, base, ordinal, crash)\n    };",
+        "commands::owner_held(&exercise.base, ordinal, Some(&lodge), |lock| {\n        let clean = tenure(",
         "            (armed, clock, &mut road),\n        );\n        commands::Parted {\n            clean,\n            cause: road.0,\n        }\n",
         "    });\n    drop(watching);\n    exit",
     ];
@@ -5202,15 +5409,18 @@ fn opened_at(cycle: &custody::Cycle, ordinal: u64, accepted: bool) {
 
 /// `streamed` is the cycle that an armed gated start 1 leaves behind a stream of two rounds and a clean end:
 /// its start record, an accepted open with the four records of [`BESIDE_AN_OPEN`], and its armed record of two
-/// rounds. Each of the four holds a line that no reader ahead of a launch opens.
+/// rounds. The tenure record is the cell's own line, which the rule on a takeover's form opens ahead of a
+/// launch. Each of the other three holds a line that no reader ahead of a launch opens.
 fn streamed() -> custody::Cycle {
-    use super::super::cell::exercise::{Exercise, record_name};
+    use super::super::cell::exercise::{Exercise, record_name, tenure_record};
     let mut cycle = custody::Cycle::new();
     cycle.started(1);
     opened_at(&cycle, 1, true);
     for kind in BESIDE_AN_OPEN {
         std::fs::write(cycle.state.join(record_name(kind, 1)), b"{}\n").unwrap();
     }
+    let tenure = tenure_record(&cycle.base(), 1);
+    std::fs::write(cycle.state.join(record_name("tenure", 1)), tenure).unwrap();
     let exercise = Exercise::read(&cycle.var()).unwrap();
     assert_eq!(super::commands::armed(&exercise, &stream_of(2)), 0);
     cycle
@@ -5280,7 +5490,7 @@ fn a_start_is_refused_ahead_of_its_launch_where_an_endings_entry_stands_with_no_
 #[test]
 fn a_start_ahead_of_its_launch_answers_as_before_where_each_open_record_stands_down_to_the_one_it_answers()
  {
-    use super::super::cell::exercise::{Exercise, composing, record_name};
+    use super::super::cell::exercise::{Exercise, composing, record_name, tenure_record};
     let _words = composing(Composition::Cache { named: None });
     let admitted = |cycle: &custody::Cycle| ahead_of(cycle).map(|answer| answer.is_ok());
     let same = [false, false, true, false];
@@ -5300,6 +5510,8 @@ fn a_start_ahead_of_its_launch_answers_as_before_where_each_open_record_stands_d
     for kind in ["tenure", "end"] {
         std::fs::write(cycle.state.join(record_name(kind, 2)), b"{}\n").unwrap();
     }
+    let tenure = tenure_record(&cycle.base(), 2);
+    std::fs::write(cycle.state.join(record_name("tenure", 2)), tenure).unwrap();
     assert_eq!(
         admitted(&cycle),
         same,
@@ -5472,7 +5684,7 @@ fn the_gated_tenure_hands_its_road_the_cause_with_the_halted_driver_s_event_and_
     let body = &source[source.find("\nfn tenure(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];
     let handed = concat!(
-        "    let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);\n",
+        "    let (tenured, latched) = takeover::tenured(&mut rig, direct, arming, gated, taking);\n",
         "    let stop_requested = requested.load(Ordering::Acquire);\n",
         "    road.caused(cause(\n",
         "        tenured.ended.as_deref(),\n",

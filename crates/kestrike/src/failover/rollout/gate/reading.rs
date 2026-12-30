@@ -52,7 +52,6 @@ pub struct Installed {
 pub struct GateReading {
     pub state: State,
     pub reason: Option<Reason>,
-    /// True when a hold has stood for the hold-alarm bound at this tick.
     pub hold_alarm: bool,
     pub unreleased: usize,
     pub transfers: usize,
@@ -179,7 +178,10 @@ pub fn published(state: State, reason: Option<Reason>) -> bool {
         | R::ReplacementHeld
         | R::ProgressUnverified
         | R::ResumedTwice
-        | R::Halted => &[State::Halted],
+        | R::Halted
+        | R::OwnerEnded
+        | R::HitsLost => &[State::Halted],
+        R::HitsUnread => &[State::Done],
         R::Order | R::Unknown | R::HostMove | R::Owns | R::Overtaken => &[],
     };
     beside.contains(&state)

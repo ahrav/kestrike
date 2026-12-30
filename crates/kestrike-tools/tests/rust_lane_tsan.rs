@@ -26,7 +26,7 @@ use crate::host_stop_controller::listing_top;
 use crate::pre_push_checks::push::{Run, fresh, top, which};
 use crate::readiness_access::scans::{owned, pairs as stale, text_at};
 use crate::restart::{executable, shell_word};
-use crate::rust_lane::{Lane, led_by};
+use crate::rust_lane::Lane;
 use crate::rust_lane_hosts::{AARCH64_CPUINFO, lane_copy, native_pins, new_dir, new_file, uname};
 use crate::suite_with_selection::{committed, member, texts};
 
@@ -268,6 +268,7 @@ struct Tsan {
     linked: bool,
     evidence_name: &'static str,
     early: bool,
+    held: Option<&'static str>,
 }
 
 impl Default for Tsan {
@@ -289,6 +290,7 @@ impl Default for Tsan {
             linked: false,
             evidence_name: "evidence",
             early: false,
+            held: None,
         }
     }
 }
@@ -336,36 +338,6 @@ fn logged(path: &Path) -> String {
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => panic!("{}: {error}", path.display()),
     }
-}
-
-/// `tsan_system` makes `lane`'s `tsan-system`, with one link for each command name on the
-/// support's `PATH` to the first directory entry of that name, leaving out `llvm-symbolizer` so the
-/// host's symbolizer stays off the lane's `PATH`. It creates the directory exclusively, so a second
-/// call for one `Lane` panics in [`new_dir`].
-fn tsan_system(lane: &Lane) -> PathBuf {
-    let system = lane.path("tsan-system");
-    new_dir(&system);
-    let path = led_by(&lane.bin());
-    for directory in std::env::split_paths(&path) {
-        if !directory.is_dir() {
-            continue;
-        }
-        let entries = fs::read_dir(&directory)
-            .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
-        for entry in entries {
-            let entry = entry.unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
-            let name = entry.file_name();
-            if name == "llvm-symbolizer" {
-                continue;
-            }
-            match symlink(directory.join(&name), system.join(&name)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => panic!("{}: {error}", system.join(&name).display()),
-            }
-        }
-    }
-    system
 }
 
 /// `symbolizer_stub` writes `directory/llvm-symbolizer`, whose `--version` reports LLVM 22.1.8
@@ -441,8 +413,8 @@ fn stand_in_cargo(options: &Tsan, run_dir: &Path, calls: &Path, ready: &str) -> 
 /// `root` that reads the run's `cpuinfo` and, under a cut, gives that phase `deadline 1`, and
 /// starts `bash scripts/rust-lane.sh tsan` in `root`. The stand-in `sleep` holds a one-second
 /// deadline until the cut phase has touched `ready`, so the phase writes its reports before that
-/// deadline starts. The lane's `PATH` starts with the run's `bin`, followed by the directory from
-/// [`tsan_system`], and `HOME` contains a space. The environment sets `CARGO_ENCODED_RUSTFLAGS`
+/// deadline starts. The lane's `PATH` starts with the run's `bin`, followed by [`Lane::led_by`]'s
+/// directories, and `HOME` contains a space. The environment sets `CARGO_ENCODED_RUSTFLAGS`
 /// and requests colored, quiet and verbose output, and the lane clears or overrides each.
 ///
 /// The stand-in test executable logs its call, writes the texts of `report` to
@@ -589,7 +561,7 @@ fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
     }
     let mut path = OsString::from(&bin);
     path.push(":");
-    path.push(tsan_system(lane));
+    path.push(lane.led_by(&lane.bin()));
     let named: OsString = if options.relative {
         format!("../{}", options.evidence_name).into()
     } else {
@@ -607,6 +579,13 @@ fn tsan_lane<'a>(lane: &'a Lane, options: &Tsan) -> Ran<'a> {
         .env("CARGO_TERM_COLOR", "always")
         .env("CARGO_TERM_QUIET", "true")
         .env("CARGO_TERM_VERBOSE", "true");
+    if let Some(held) = options.held {
+        let held = evidence.join(held);
+        let held = held
+            .strip_prefix(lane.dir())
+            .expect("the evidence is in lane scratch");
+        command = lane.over_mount(&command, utf8(held));
+    }
     let step = lane.run_within(command, LIMIT);
     Ran {
         step,
@@ -635,6 +614,26 @@ fn replay(ran: &Ran) -> Vec<Vec<String>> {
 }
 
 #[test]
+fn a_tsan_lane_ends_ahead_of_the_removal_of_a_report_directory_that_holds_a_mount() {
+    const ID: &str = "rust_lane_tsan::a_tsan_lane_ends_ahead_of_the_removal_of_a_report_directory_that_holds_a_mount";
+    let lane = Lane::new();
+    let options = Tsan {
+        held: Some("tsan-control/held"),
+        ..Tsan::default()
+    };
+    let ran = tsan_lane(&lane, &options);
+    let evidence = ran
+        .evidence
+        .strip_prefix(lane.dir())
+        .expect("in lane scratch");
+    let held = evidence.join("tsan-control/held");
+    let tree = ran.evidence.join("tsan-control");
+    if lane.mount_kept(&ran.step, utf8(evidence), utf8(&held), &tree) {
+        println!("body ran {ID}");
+    }
+}
+
+#[test]
 fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     let lane = Lane::new();
     let ran = tsan_lane(&lane, &Tsan::default());
@@ -656,8 +655,9 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     assert!(calls.contains(&selected), "{calls}");
     let run_reports = utf8(&evidence.join("tsan-run/report")).to_owned();
     let control_reports = utf8(&evidence.join("tsan-control/report")).to_owned();
-    let run_options =
-        format!("TSAN_OPTIONS=halt_on_error=0 allocator_may_return_null=1 log_path={run_reports}");
+    let run_options = format!(
+        "TSAN_OPTIONS=halt_on_error=0 allocator_may_return_null=1 report_thread_leaks=0 log_path={run_reports}"
+    );
     assert!(calls.contains(&run_options), "{calls}");
     let sanitized =
         format!("{selected} RUSTFLAGS=-Zsanitizer=thread -C target-feature=+lse | {run_options} |");
@@ -739,7 +739,7 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     let control = vec![
         "env".to_owned(),
         format!(
-            "TSAN_OPTIONS=halt_on_error=1 allocator_may_return_null=1 log_path={control_reports}"
+            "TSAN_OPTIONS=halt_on_error=1 allocator_may_return_null=1 report_thread_leaks=0 log_path={control_reports}"
         ),
         utf8(&exe).to_owned(),
         "--exact".to_owned(),
@@ -748,7 +748,7 @@ fn the_tsan_step_runs_the_selection_then_requires_the_control_to_race() {
     assert_eq!(replay(&ran), [selection, control]);
     assert_eq!(executions.matches('\n').count(), 1, "{executions}");
     let alone = Regex::new(&format!(
-        r"kestrike-0000000000000003 --exact {} \| halt_on_error=1 allocator_may_return_null=1 log_path={}\n",
+        r"kestrike-0000000000000003 --exact {} \| halt_on_error=1 allocator_may_return_null=1 report_thread_leaks=0 log_path={}\n",
         regex::escape(TSAN_CONTROL),
         regex::escape(&control_reports)
     ))

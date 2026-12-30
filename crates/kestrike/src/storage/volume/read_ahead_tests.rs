@@ -7,6 +7,7 @@ use super::volume_tests::TestVolume;
 use super::volume_tests::{
     CHUNK, Record, SESSION, TICK, arena_with_read_len, arena_with_reads, attach, last_submitted,
     place, queue_full, record, storage_reading_ahead, storage_reading_ahead_by,
+    storage_shared_reading_ahead,
 };
 use super::{Grant, ReadEvent, ReadOp, ReadStatus};
 use crate::sim::round::{catch_up, turn_until};
@@ -114,6 +115,71 @@ fn granted_reads_stream_two_commands_at_a_time_in_payload_order() {
     assert_eq!(status, ReadStatus::Complete);
     assert_eq!(bytes, placed.payload);
     assert_eq!(most, 2, "two commands outstanding at once");
+}
+
+/// `places_through_a_read` returns the minimum observed count of unlent places and the count at `ReadStatus::Complete`. It attempts two grants per nonterminal tick.
+fn places_through_a_read(
+    volume: &mut TestVolume<'_, '_>,
+    control: &SimControl,
+    body: u32,
+) -> (usize, usize) {
+    let placed = record(0, 0, body, SESSION, 1);
+    place(volume.storage(), control, &placed);
+    let op = volume.read_raw(&placed.read, u64::MAX).expect("admitted");
+    let (mut bytes, mut fewest) = (Vec::new(), volume.places.len());
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..64 {
+        step(volume, control, 0, &mut out);
+        for event in out.drain(..) {
+            match event {
+                ReadEvent::Chunk { chunk, .. } => bytes.extend_from_slice(chunk.bytes()),
+                ReadEvent::Done { status, .. } => {
+                    assert_eq!(status, ReadStatus::Complete);
+                    assert_eq!(bytes, placed.payload);
+                    return (fewest, volume.places.len());
+                }
+            }
+        }
+        let _ = volume.grant_read(op);
+        let _ = volume.grant_read(op);
+        fewest = fewest.min(volume.places.len());
+    }
+    panic!("no Done\n{}", control.describe());
+}
+
+#[test]
+fn a_read_with_a_command_ahead_borrows_one_of_the_volume_s_places_until_it_ends_and_a_read_of_one_command_none()
+ {
+    let storage = storage_reading_ahead(2);
+    let arena = arena_with_read_len(2 * CHUNK);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    assert_eq!(volume.places.len(), 2, "one for each read operation");
+    // Three reads borrowing from two places must reuse a returned place.
+    for _ in 0..3 {
+        assert_eq!(
+            places_through_a_read(&mut volume, &control, 5 * CHUNK),
+            (1, 2)
+        );
+    }
+    assert_eq!(places_through_a_read(&mut volume, &control, CHUNK), (2, 2));
+}
+
+#[test]
+fn a_volume_that_reads_no_command_ahead_keeps_no_places_and_a_read_s_record_fits_eight_cache_lines()
+{
+    let storage = super::volume_tests::storage_shared(2, 2);
+    let arena = arena_with_read_len(2 * CHUNK);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    assert_eq!(
+        places_through_a_read(&mut volume, &control, 5 * CHUNK),
+        (0, 0)
+    );
+    let bytes = size_of::<super::read::ReadRecord<'_>>();
+    assert!(
+        bytes <= 8 * 64,
+        "a read's record holds {bytes} bytes: seven lines for the owner's road, and an eighth for the tickets \
+         of the checking thread's jobs in its stage, its commands ahead and the bytes it keeps behind its end"
+    );
 }
 
 /// A grant whose command ahead the device queue refused as full keeps the grant in the waiting set, and the next tick with room submits that command ahead while the current command is still outstanding.
@@ -583,7 +649,7 @@ fn kept(volume: &TestVolume<'_, '_>, op: ReadOp) -> bool {
     volume
         .reads
         .get(op.slot, op.generation)
-        .is_some_and(|record| record.granted)
+        .is_some_and(|record| record.granted())
 }
 
 /// Whether a command remains for the read `op` to submit.
@@ -748,14 +814,18 @@ fn a_sweeping_tick_retries_a_command_ahead_the_queue_refused_as_full() {
 /// Bound, from `poll_storage`'s doc ("an operation whose deadline is at or below it ends `TimedOut` before it verifies or submits"): the tick submits no command ahead for the expired read, and the next tick ends it `TimedOut`.
 #[test]
 fn a_sweep_stopped_for_output_room_submits_no_command_ahead_past_its_deadline() {
-    let storage = storage_reading_ahead(2);
-    let arena = arena_with_read_len(2 * CHUNK);
+    let storage = storage_shared_reading_ahead(2, 3);
+    let arena = arena_with_reads(3, 2 * CHUNK);
     let (mut volume, control) = attach(&storage, &arena, TICK);
     let placed = record(0, 0, 5 * CHUNK, SESSION, 1);
     place(&storage, &control, &placed);
     let op = volume.read_raw(&placed.read, 50).expect("admitted");
     let current = last_submitted(&control);
     control.hold(current);
+    // A tick between the two starts: a second read of several commands that starts in the first one's turn leaves its first command to the tick.
+    let mut out = Vec::with_capacity(16);
+    volume.poll_storage(0, &mut out);
+    assert!(out.is_empty(), "premise: the first command is held");
     let timing = record(100, 0, 5 * CHUNK, SESSION, 2);
     place(&storage, &control, &timing);
     let timed = volume.read_raw(&timing.read, 50).expect("admitted");

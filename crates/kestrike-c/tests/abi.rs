@@ -21,10 +21,12 @@
 //! compilers and, but for the rows of [`LITERAL`], by Rust. The interface's
 //! generation, the table's `KESTRIKE_ABI_VERSION`, moves in every change
 //! that moves a committed row, a row of the table or the list. No case here
-//! enforces that rule: the number reads 5 since the change that gave a
-//! client's refused fetch boxes their row. The controls plant a defect
-//! for each check and show that it then fails, and [`pins::PLANTS`] names
-//! three stored patches, each beside the case that reads it red.
+//! enforces that rule: the cases hold the table's number, 5, equal to the
+//! boundary's constant, the header's, its initializer's second head word and
+//! the version call's answer, and they pass a change that moves a row and
+//! not the number. The controls plant a defect for each check and show
+//! that it then fails, and [`pins::PLANTS`] names three stored patches, each
+//! beside the case that reads it red.
 //!
 //! The header, the probe, the committed rows and the plants are read from
 //! the checkout under test at run time. The Rust readings are the ones
@@ -618,6 +620,7 @@ const VALUES: &[Value] = values! {
     KESTRIKE_POOL_PACKET_RECEIVE = 4, boundary::pool_kind(PoolKind::PacketReceive);
     KESTRIKE_POOL_PACKET_HEADER = 5, boundary::pool_kind(PoolKind::PacketHeader);
     KESTRIKE_POOL_RESERVATION = 6, boundary::pool_kind(PoolKind::Reservation);
+    KESTRIKE_POOL_RECEIVE_SMALL = 7, boundary::pool_kind(PoolKind::ReceiveSmall);
     KESTRIKE_PAGE_2M = 1, boundary::page(HugepageSize::TwoMiB);
     KESTRIKE_PAGE_1G = 2, boundary::page(HugepageSize::OneGiB);
     KESTRIKE_NO_IOMMU_REFUSED = 1, boundary::no_iommu(false);

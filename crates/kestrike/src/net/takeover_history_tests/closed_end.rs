@@ -120,7 +120,7 @@ struct Ran {
 }
 
 /// The slot and the device unit of object `n`'s entry in the tenure's index.
-fn placed(serving: &Serving<'_>, n: u8) -> Option<(usize, u64)> {
+pub(super) fn placed(serving: &Serving<'_>, n: u8) -> Option<(usize, u64)> {
     let (_, _, fingerprint) = serving.storage.fingerprint_of(&object_key(n))?;
     let mut facts = Vec::new();
     (serving.storage.slot_facts_into(&mut facts)).expect("premise: a live pool");

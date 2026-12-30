@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::vec::Vec;
 
 use crate::metadata::{
-    Answers, ENA_PROBE_MARK, ENA_STATISTICS_MARK, LinkPlan, SPDK_VERSION, answers,
+    Answers, ENA_PROBE_MARK, ENA_START_MARK, ENA_STATISTICS_MARK, LinkPlan, SPDK_VERSION, answers,
     check_archive_members, check_doorbell_request, check_ena_metrics_result,
     check_ena_queue_release, check_env_init_log, check_kept_controllers, check_sigbus_chain,
     check_spdk_version, ena_marked, link_plan, modules_link_from,
@@ -637,6 +637,7 @@ fn an_environment_archive_that_names_err_print_errors_fp_is_refused() {
 fn an_ena_archive_is_marked_only_where_a_record_defines_the_mark_asked_for() {
     const STATISTICS: &str = "ena_xstats_return_failed_command";
     const PROBE: &str = "ena_probe_reset_before_free";
+    const START: &str = "ena_start_keeps_held_queues";
     let member = |name: &str, records: &str| {
         std::format!("/opt/spdk/lib/librte_net_ena.a[{name}]:\n{records}")
     };
@@ -646,6 +647,7 @@ fn an_ena_archive_is_marked_only_where_a_record_defines_the_mark_asked_for() {
     for (mark, name, other) in [
         (ENA_STATISTICS_MARK, STATISTICS, PROBE),
         (ENA_PROBE_MARK, PROBE, STATISTICS),
+        (ENA_START_MARK, START, PROBE),
     ] {
         let defining = |name: &str| {
             member(

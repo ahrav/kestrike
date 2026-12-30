@@ -520,7 +520,7 @@ impl Watermark {
     }
 
     /// `adopt` preserves or raises each mark field independently for the selected `keys`.
-    #[cfg(any(test, feature = "measure"))]
+    #[cfg(any(test, feature = "measure", kestrike_lab))]
     pub(crate) fn adopt(&mut self, from: &Self, keys: &[Key]) -> bool {
         let entries = keys.iter().copied().filter_map(Entry::of);
         let raised = entries.filter_map(|entry| Some((entry, from.marks.get(&entry)?)));
@@ -542,7 +542,7 @@ impl Watermark {
         })
     }
 
-    #[cfg(any(test, feature = "measure"))]
+    #[cfg(any(test, feature = "measure", kestrike_lab))]
     fn merge(&mut self, entry: Entry, mark: &Mark) {
         let held = self.marks.entry(entry).or_insert_with(|| mark.clone());
         // `seen` records the presence observed at `version`. The incoming observation wins ties.
@@ -1612,34 +1612,37 @@ impl FileLog {
     }
 }
 
-/// Replaces the file at `path` whole with `mark` in a table of `slots` slots, as [`Watermark::encoded`] lays it
-/// out, through the crate's atomic writer, and returns the written file with the slot of each mark. With [`Published::Over`],
-/// the file a converting reload read at `path`, the writer replaces that file and no other: it exchanges the new
-/// file with the entry at the path and unlinks the entry it displaced only where that is the file read
-/// (`Mappings::write_kept_over`); a record passes [`Published::Replace`] and replaces whatever file the path names,
-/// since the marks it writes are the client's own.
+/// Replaces the entry `name` of the held directory `dir` whole with `mark` in a table of `slots` slots, as
+/// [`Watermark::encoded`] lays it out, through the crate's atomic writer, and returns the written file with
+/// the slot of each mark. With [`Published::Over`], the file a converting reload read under that name, the
+/// writer replaces that file and no other: it exchanges the new file with the entry at the name and unlinks
+/// the entry it displaced only where that is the file read (`Mappings::write_kept_over`); a record passes
+/// [`Published::Replace`] and replaces whatever file the name links, since the marks it writes are the
+/// client's own.
 ///
 /// The writer set the new file's mode to 0600 and read it back ahead of the file's link. Behind the writer's
 /// return `written` reads the file once through the returned descriptor and keeps it only where it passes the
 /// log's one rule of owner and mode ([`private`]), with `owner` the user the log runs as, and its link count
 /// is not above one. The count is read apart from that rule, and is the new file's own: the file it replaced
 /// may have
-/// other names. A count of 0 passes this look: the file then has no name and the path names another file or
-/// none, which the callers' looks at the path answer. Each is read at that look and held against no change
-/// behind it.
+/// other names. A count of 0 passes this look: the file then has no name and the entry `name` links another
+/// file or none, which the callers' looks at the name answer. Each is read at that look and held against no
+/// change behind it.
 ///
 /// # Errors
 ///
 /// `InvalidInput`, before any write, for a table of more than `MAX_SLOTS` slots, which a load would refuse;
-/// with [`Published::Over`], `NotFound`, with the path naming what it named, where the path names another file than the file read
-/// or none: nothing of the record is left where the error carries the writer's `Displaced`, and where it
+/// with [`Published::Over`], `NotFound`, with the name linking what it linked, where the name links another
+/// file than the file read or none: nothing of the record is left where the error carries the writer's
+/// `Displaced`, and where it
 /// carries `DisplacedUncleared` the writer's cleanup failed and its file may stand, at the displaced name or
 /// at the staging name, where the sweep of the log's next open
 /// ([`FileLog::swept`]) keeps it while it holds marks and the log beside it does not load, and that open is
-/// refused; with [`Published::Over`], `AlreadyExists` where an entry stands at the log's displaced name, and the exchange's
-/// own error on a file system that refuses it, each with the file read at the path and nothing of the record left;
+/// refused; with [`Published::Over`], `AlreadyExists` where an entry stands at the log's displaced name, and
+/// the exchange's own error on a file system that refuses it, each with the file read at the name and nothing
+/// of the record left;
 /// `PermissionDenied`, with no rename made and nothing staged, where the new file's mode did not
-/// read back as 0600 ahead of its link; `PermissionDenied`, with the new file in place at the path, where it
+/// read back as 0600 ahead of its link; `PermissionDenied`, with the new file in place at the name, where it
 /// is not `owner`'s with mode 0600 or it has a second name at `written`'s look; that look's own error; the
 /// writer's error
 /// otherwise.

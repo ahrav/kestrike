@@ -9,7 +9,9 @@
 //!
 //! Discovery reads only the install's static pkg-config metadata, from
 //! `SPDK_PKG_CONFIG_PATH` (default `/usr/local/lib/pkgconfig`), through the
-//! reader of `native/answer.rs`: it starts each query, holds the answer to
+//! reader of `pkg-config`'s answers, the tools crate's
+//! `src/tools/native_install/reader.rs`, which this script includes by its path:
+//! it starts each query, holds the answer to
 //! the closed form that file states as a table, and fails the build by the
 //! query's name for every other answer, so each step below takes an answer's
 //! words and splits none. The variable is unset only where it is absent: a
@@ -23,7 +25,16 @@
 //! prerequisite, when the metadata, an archive, the pinned version or the
 //! headers the checked-in bindings were generated from are absent or differ,
 //! and reruns when the metadata, a linked archive or an installed header
-//! changes.
+//! changes. The headers differ where the digest of the install's headers is
+//! not the selected record's, by the stream the paragraph on the header check
+//! below states, and the check claims no more. The `cc` that `PATH` names must
+//! be GCC, whose form of a listing alone `native/header-digest.sh` reads: the
+//! build fails by row L1 of that script's table for a driver whose probe fails
+//! or answers otherwise than GCC's does, and the row proves no more of the
+//! driver. A change
+//! of `PATH` alone, and a header that appears in the crate directory, where a
+//! compiler looks for a forced include first, rerun no script: the script's
+//! next run reads them.
 //!
 //! The build reads the symbols of the ENA driver's archive for the two marks
 //! that patches of `native/patches` define: one beside the driver's two reads
@@ -133,8 +144,9 @@
 //! names fails the build. The header digest is taken with the install's
 //! prefix replaced by the record's in each quoted path that opens with it,
 //! so an install that holds the record's headers under another prefix passes
-//! this check, and one whose headers differ in a byte outside the quoted
-//! lead of such a path fails the build. A path that a header holds as a
+//! this check. The digest is the SHA-256 of the stream of each header's
+//! name, a NUL byte and the header's bytes, and the check claims no more
+//! than that the install's stream is the record's. A path that a header holds as a
 //! fixed literal under one of the two prefixes is read the same way, and
 //! "Prerequisite install" of `src/lib.rs` states which installs that refuses
 //! and which it accepts.
@@ -164,7 +176,7 @@ use std::process::{Child, Command, Stdio};
 // bytes. `LANE` and `listed` are dead code here: they serve the word `answer` of the tool
 // `native-install`, which looks up the query a script asks.
 #[expect(dead_code)]
-#[path = "native/answer.rs"]
+#[path = "../kestrike-tools/src/tools/native_install/reader.rs"]
 mod answer;
 #[path = "native/metadata.rs"]
 mod metadata;
@@ -241,7 +253,7 @@ fn main() {
         println!("cargo::rerun-if-changed={}", directory.display());
     }
 
-    // `native/answer.rs` starts the queries and holds each answer to its closed form, and
+    // The reader starts the queries and holds each answer to its closed form, and
     // `metadata::answers` names the words the build keeps of each.
     let asked = answer::asked(OsStr::new(&pc_path), &answer::BUILD);
     let metadata::Answers {
@@ -495,6 +507,7 @@ fn main() {
     emit_ena_marks(
         metadata::ena_marked(&symbols, metadata::ENA_STATISTICS_MARK),
         metadata::ena_marked(&symbols, metadata::ENA_PROBE_MARK),
+        metadata::ena_marked(&symbols, metadata::ENA_START_MARK),
     );
     let linked = out.join(COPIES);
     println!("cargo::rustc-link-search=native={}", linked.display());
@@ -857,7 +870,7 @@ fn bindings_only(name: &str, target: &str) {
     println!("cargo::rustc-env=SPDK_SYS_GENERATED={}", output.display());
     println!("cargo::rustc-env=SPDK_SYS_INSTALL={}", record.display());
     println!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=");
-    emit_ena_marks(false, false);
+    emit_ena_marks(false, false, false);
     println!("cargo::rustc-env=SPDK_SYS_PINS=bindings of {name}, no install read.");
     println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");
     println!("cargo::rustc-link-lib=static=spdk_sys_bindings_only");
@@ -867,10 +880,11 @@ fn bindings_only(name: &str, target: &str) {
 /// archive defines it: the name once more for an archive that does, and no bytes for one that
 /// does not. Where the archive defines the probe's mark the crate compiles with
 /// `cfg(spdk_sys_ena_probe_marked)`, under which its case on the driver's failed probe stands.
-fn emit_ena_marks(statistics: bool, probe: bool) {
+fn emit_ena_marks(statistics: bool, probe: bool, start: bool) {
     for (name, mark, marked) in [
         ("STATISTICS", metadata::ENA_STATISTICS_MARK, statistics),
         ("PROBE", metadata::ENA_PROBE_MARK, probe),
+        ("START", metadata::ENA_START_MARK, start),
     ] {
         println!("cargo::rustc-env=SPDK_SYS_ENA_{name}_MARK={mark}");
         println!(
@@ -878,9 +892,14 @@ fn emit_ena_marks(statistics: bool, probe: bool) {
             if marked { mark } else { "" }
         );
     }
-    println!("cargo::rustc-check-cfg=cfg(spdk_sys_ena_probe_marked)");
-    if probe {
-        println!("cargo::rustc-cfg=spdk_sys_ena_probe_marked");
+    for (configuration, marked) in [
+        ("spdk_sys_ena_probe_marked", probe),
+        ("spdk_sys_ena_start_marked", start),
+    ] {
+        println!("cargo::rustc-check-cfg=cfg({configuration})");
+        if marked {
+            println!("cargo::rustc-cfg={configuration}");
+        }
     }
 }
 
@@ -901,7 +920,14 @@ fn emit_sanitizer(target: &str, sanitizer: Option<&str>) {
 }
 
 /// Sources archived into the shim library besides [`REGISTRY_SOURCE`].
-const SHIM_SOURCES: [&str; 4] = ["shim.c", "log.c", "mbuf.c", "mbuf_free.c"];
+const SHIM_SOURCES: [&str; 6] = [
+    "shim.c",
+    "log.c",
+    "mbuf.c",
+    "mbuf_free.c",
+    "pages.c",
+    "registers.c",
+];
 /// The registry query's source, which compiles with the installed PCI bus
 /// object's size as `SPDK_SYS_PCI_BUS_SIZE`.
 const REGISTRY_SOURCE: &str = "registry.c";
@@ -936,6 +962,13 @@ fn checks_cpu(target: &str) -> bool {
 /// the final link drop unused shims, and `-pipe` overlaps each source's
 /// assembly with its compilation. Compiler stderr becomes cargo warnings
 /// only when every source compiles.
+///
+/// `native/header-digest.sh` starts its compiler in the form of these
+/// compiles: in the crate directory, with `-Inative` ahead of the install's
+/// flags and the source by its path under `native/`. A change of one of the
+/// three here changes it there, since a forced include must be one file to
+/// both; the script does not search the build's copy of the output, which
+/// these compiles search between `-Inative` and the flags.
 fn compile_shim(
     out: &Path,
     generated: &Path,

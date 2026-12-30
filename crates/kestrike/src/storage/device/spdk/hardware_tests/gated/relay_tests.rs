@@ -35,6 +35,29 @@ fn relayed() -> (Relayed<SimDisk>, SimControl) {
 }
 
 #[test]
+fn a_ring_through_the_relay_the_sampling_wrapper_and_the_cap_polls_the_driver_s_pair() {
+    use super::super::super::disk_tests::{Call, Kind, calls};
+    use super::super::super::pairs_tests::{driver, limits_of, named_from, submit_at};
+    let mut pages = vec![0u8; 4 * BLOCK as usize];
+    let mut disk = driver("scripted:ring-relayed", limits_of(8, 10, 2), 2, &mut pages);
+    assert_eq!(
+        submit_at(&mut disk, Kind::Write, (0, 3), &mut pages),
+        Ok(())
+    );
+    let cap = disk.geometry().capacity;
+    let capped = Capped::new(disk, cap)
+        .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
+    let mut relayed = Relayed::over(capped);
+    let mark = calls().len();
+    assert_eq!(relayed.ring(), 1);
+    assert_eq!(
+        named_from(Call::Poll, mark),
+        [0],
+        "the driver polls the pair that took the write"
+    );
+}
+
+#[test]
 fn the_sampling_wrapper_forwards_its_simulated_device_s_loss_and_word() {
     reports::<Sampled<SimDisk>>(|| {
         let (disk, control) = simulated();
@@ -66,6 +89,42 @@ fn a_relay_over_a_driver_whose_word_behind_the_fault_no_loss_sets_fails_the_loss
 fn pick(disk: &mut Relayed<SimDisk>) {
     let mut scratch = Vec::with_capacity(1);
     disk.pick_completions(&mut CompletionSink::new(&mut scratch, 1));
+}
+
+#[test]
+fn the_relay_forwards_a_write_list_to_its_driver_and_samples_the_loss_once_behind_it() {
+    let wide = SimConfig {
+        max_transfer: 2 * BLOCK,
+        ..config(Mode::Direct)
+    };
+    let (disk, control) = sim(wide);
+    let capped = Capped::new(disk, 32 * u64::from(BLOCK))
+        .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
+    let mut disk = Relayed::over(capped);
+    let arena = crate::storage::gate_fixture::arena();
+    let filled = |byte: u8| {
+        let mut buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        buffer.bytes_mut().fill(byte);
+        buffer
+    };
+    let (first, second) = (filled(0xA1), filled(0xB2));
+    let pieces = [first.range(BLOCK).unwrap(), second.range(BLOCK).unwrap()];
+    let device = DeviceRange::new(u64::from(BLOCK), 2 * BLOCK).unwrap();
+    let queries = control.loss_queries();
+    // SAFETY: The simulated device accesses `first` and `second` only during driver and control calls on this thread. Both buffers remain live and unchanged during those calls.
+    let submitted = unsafe { disk.submit_write_list(CommandToken::from_raw(1), device, &pieces) };
+    assert_eq!(
+        (submitted, control.loss_queries() - queries),
+        (Ok(()), 1),
+        "the simulated device took the list, and the call sampled the loss once"
+    );
+    control.tick(64);
+    pick(&mut disk);
+    let expected = [[0xA1; BLOCK as usize], [0xB2; BLOCK as usize]].concat();
+    assert!(
+        control.device(BLOCK as usize, 2 * BLOCK as usize) == expected,
+        "the device holds the first piece, then the second"
+    );
 }
 
 #[test]
@@ -308,4 +367,65 @@ fn each_sampled_call_of_the_relay_keeps_the_loss_its_one_sample_reads() {
             drop(buffer);
         }
     }
+}
+
+/// An armed sampling wrapper hands on what its driver pushed ahead of an unwind, and it stays armed: the completion
+/// reaches the caller's sink, and the ring states that pick and the pick behind it. A wrapper that let go of its
+/// buffer and its ring at the unwind would lose the completion and sample no later pick.
+#[test]
+fn an_armed_relay_hands_on_what_its_driver_pushed_ahead_of_an_unwind_and_samples_the_next_pick() {
+    use super::cut::{self, ring::Stated};
+    let setup = crate::bind::authority_tests::owner_setup();
+    let rated = r#"{"queue":48,"operations":16000,"bytes":4194304000,"gets":160,"puts":32}"#;
+    let text = format!(
+        r#"{{"listen":"127.0.0.1:0","peer":"127.0.0.1:9","fills":7,"rated":{rated},"ring":{{"end_fulls":null,"tell":null}}}}"#
+    );
+    std::fs::write(setup.state.join(cut::ARMING), text).unwrap();
+    let armed = cut::armed_in(&setup.state, 1, &("r".to_owned(), 3)).unwrap();
+    assert!(armed.is_some(), "premise: the thread holds an arming");
+    let (mut disk, control) = relayed();
+    let arena = crate::storage::gate_fixture::arena();
+    let buffers = [1, 2].map(|_| arena.acquire(PoolKind::ReadResponse).unwrap());
+    let write = |disk: &mut Relayed<SimDisk>, token: u64| {
+        let device = DeviceRange::new(token * u64::from(BLOCK), BLOCK).unwrap();
+        let memory = buffers[token as usize - 1].range(BLOCK).unwrap();
+        // SAFETY: The case holds both buffers past its last driver call, gives each to one write, and names each
+        // write by a token of its own. The simulated device reads a write's memory at a tick on this thread alone.
+        let submitted = unsafe { disk.submit_write(CommandToken::from_raw(token), device, memory) };
+        assert_eq!(
+            submitted,
+            Ok(()),
+            "the simulated device takes write {token}"
+        );
+    };
+    let mut sink = Vec::with_capacity(8);
+    let mut picked = |disk: &mut Relayed<SimDisk>| {
+        let pick = || disk.pick_completions(&mut CompletionSink::new(&mut sink, 8));
+        let returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pick)).is_ok();
+        let tokens: Vec<u64> = sink.iter().map(|done| done.token.raw()).collect();
+        (returned, tokens)
+    };
+    write(&mut disk, 1);
+    control.tick(64);
+    control.unwind_next(Some(Unwind::Pushed));
+    assert_eq!(
+        picked(&mut disk),
+        (false, vec![1]),
+        "the pick that unwinds hands on the completion its driver pushed ahead of the unwind"
+    );
+    write(&mut disk, 2);
+    assert_eq!(
+        picked(&mut disk),
+        (true, vec![1]),
+        "the next pick returns and hands on nothing"
+    );
+    let ring = std::fs::read(setup.state.join("cell-cut-ring.1")).unwrap();
+    let open: Vec<u16> = (Stated::read(&ring).unwrap().entries.iter())
+        .map(|(_, held)| held.writes)
+        .collect();
+    assert_eq!(
+        open,
+        [0, 1],
+        "the ring states the pick that unwound, with its write ended, and the next pick, with the write behind it open"
+    );
 }

@@ -345,7 +345,7 @@ fn config_error(error: &ConfigError) -> i32 {
         Refused::Clients => 110,                     // `clients`
         Refused::Principal => 111,                   // `principal`
         Refused::Batch | Refused::Endpoint(Endpoint::Batch) => 112, // `clients.batch`
-        Refused::Endpoint(Endpoint::Receive(Packets::Reserve)) => 113, // `dataplane.reserve`
+        Refused::Endpoint(Endpoint::Receive(Packets::Reserve) | Endpoint::Ring { .. }) => 113, // `dataplane.reserve`
         Refused::Endpoint(
             Endpoint::NoPeers
             | Endpoint::RequestSlots
@@ -355,14 +355,14 @@ fn config_error(error: &ConfigError) -> i32 {
         | Refused::Caps => 114, // `clients.caps`
         Refused::FetchLadder(FetchLadderError::RetryUs { .. }) => 115, // `clients.fetch.retry_us`
         Refused::FetchLadder(FetchLadderError::Attempts { .. }) => 116, // `clients.fetch.attempts`
-        Refused::BootstrapAttempts => 117,           // `clients.bootstrap_attempts`
-        Refused::BootstrapRetry => 118,              // `clients.bootstrap_retry_us`
-        Refused::BackoffCeiling => 119,              // `backoff_ceiling_us`
-        Refused::SilenceFloor => 120,                // `silence_floor_us`
-        Refused::EntryRoom => 121,                   // `body_cap`
+        Refused::BootstrapAttempts => 117, // `clients.bootstrap_attempts`
+        Refused::BootstrapRetry => 118,    // `clients.bootstrap_retry_us`
+        Refused::BackoffCeiling => 119,    // `backoff_ceiling_us`
+        Refused::SilenceFloor => 120,      // `silence_floor_us`
+        Refused::EntryRoom => 121,         // `body_cap`
         Refused::Entries | Refused::EntryBytes(_) => START_CONFIG_ENTRIES, // `entries`
-        Refused::EngineBytes { .. } => 123,          // `dataplane.engine_bytes`
-        Refused::Slots => 124,                       // `slots`
+        Refused::EngineBytes { .. } => 123, // `dataplane.engine_bytes`
+        Refused::Slots => 124,             // `slots`
         // A later client's refusal has the number of its kind's field: the record has no member for the client's index.
         Refused::Client { refusal, .. } => config_error(refusal),
         // `supervisor`: the record has no member for it and the boundary's build names the parking one, so no start through the boundary is refused for a controller's endpoint.
@@ -416,7 +416,7 @@ pub fn release_stage(stage: ReleaseStage) -> u32 {
     }
 }
 
-/// The number of a pool kind, 1 to 6 in the order of `PoolKind::ALL`.
+/// `pool_kind` returns the 1-based position of `kind` in `PoolKind::ALL`.
 pub fn pool_kind(kind: PoolKind) -> u32 {
     match kind {
         PoolKind::ReadResponse => 1,
@@ -425,6 +425,7 @@ pub fn pool_kind(kind: PoolKind) -> u32 {
         PoolKind::PacketReceive => 4,
         PoolKind::PacketHeader => 5,
         PoolKind::Reservation => 6,
+        PoolKind::ReceiveSmall => 7,
     }
 }
 
@@ -437,7 +438,8 @@ pub fn pool_kind_of(word: u32) -> Option<PoolKind> {
         4 => Some(PoolKind::PacketReceive),
         5 => Some(PoolKind::PacketHeader),
         6 => Some(PoolKind::Reservation),
-        0 | 7..=u32::MAX => None,
+        7 => Some(PoolKind::ReceiveSmall),
+        0 | 8..=u32::MAX => None,
     }
 }
 

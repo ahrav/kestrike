@@ -1,5 +1,5 @@
-//! `Drive` is a whole block device whose serial the caller named. While a `Drive` lives, the command
-//! holds the device open with `O_EXCL` and holds its `flock`.
+//! `Drive` is a whole block device whose serial the caller named. From `marked` or `retake` to
+//! `let_go` the command holds the device open with `O_EXCL` and holds its `flock`.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -7,15 +7,18 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind::{NotADirectory, NotFound};
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use super::super::bounded::until;
 use super::super::state::pinned;
 use super::asked::SIZE_LEAST;
 use super::settle::{Limits, OVERWRITE_S};
+use crate::hardware_host::{Clocks, System};
 use crate::measure::input;
 use crate::process::INTERRUPT;
 use crate::tools::measure_judge::{self, DeviceHold};
@@ -25,15 +28,27 @@ const LOCKED_WITHIN: Duration = Duration::from_secs(60);
 
 /// `root` is the parent of `sys` and `proc`. `moved` counts 512-byte sectors read and written by the
 /// command's reaped children.
+/// `file_size` returns the process's soft file-size limit in bytes, or `u64::MAX` for an unlimited
+/// limit.
 pub(super) struct Host {
     pub(super) root: PathBuf,
     pub(super) number: fn(&Path) -> Result<u64, String>,
     pub(super) hold: fn(&Path) -> Result<(DeviceHold, u64), String>,
     pub(super) moved: fn(&Path) -> io::Result<[u64; 2]>,
+    pub(super) files: fn(&Path) -> io::Result<u64>,
     pub(super) program: fn(&Path) -> Result<(), String>,
     pub(super) read: fn(&Path, u64) -> Result<Vec<u8>, String>,
     pub(super) overwrites: Limits,
     pub(super) clock: fn(Instant, Duration) -> Duration,
+    pub(super) now_us: fn() -> Result<u64, String>,
+    pub(super) pause: fn(Duration),
+    pub(super) file_size: fn() -> io::Result<u64>,
+}
+
+pub(super) fn now_us() -> Result<u64, String> {
+    let now = System.monotonic_ns();
+    let now = now.map_err(|error| format!("the monotonic clock is not read: {error}"))?;
+    Ok(now / 1_000)
 }
 
 impl Host {
@@ -43,6 +58,7 @@ impl Host {
             number: block_device,
             hold: measure_judge::admitted,
             moved: |_| reaped_sectors(),
+            files: |_| open_files(),
             program: elf,
             read: input::file,
             overwrites: Limits {
@@ -50,6 +66,9 @@ impl Host {
                 most: Duration::from_secs(5_400),
             },
             clock: |begun, _| begun.elapsed(),
+            now_us,
+            pause: std::thread::sleep,
+            file_size: soft_file_size,
         }
     }
 
@@ -58,12 +77,38 @@ impl Host {
     }
 }
 
+fn soft_file_size() -> io::Result<u64> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which refers to a live local.
+    match unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } {
+        0 => Ok(limit.rlim_cur),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 fn line(path: &Path) -> Result<String, String> {
+    attribute(path, str::trim_end)
+}
+
+fn field(path: &Path) -> Result<String, String> {
+    attribute(path, unpadded)
+}
+
+fn unpadded(text: &str) -> &str {
+    text.strip_suffix('\n')
+        .unwrap_or(text)
+        .trim_end_matches(' ')
+}
+
+fn attribute(path: &Path, shown: fn(&str) -> &str) -> Result<String, String> {
     let mut text = String::new();
     File::open(path)
         .and_then(|file| file.take(TEXT_MAX_BYTES).read_to_string(&mut text))
         .map_err(|error| format!("{path:?} does not read: {error}"))?;
-    match text.trim() {
+    match shown(&text) {
         "" => Err(format!("{path:?} states nothing")),
         _ if text.len() as u64 == TEXT_MAX_BYTES => Err(format!("{path:?} states too much")),
         stated => Ok(stated.to_owned()),
@@ -92,7 +137,7 @@ pub(super) fn elf(program: &Path) -> Result<(), String> {
 
 /// udev reads a drive again when a writer closes it, unless another process holds the drive's
 /// `flock`. `locked` waits up to `LOCKED_WITHIN` for a lock that udev holds during such a read.
-fn locked(path: &str, file: &File, end: Instant) -> Result<(), String> {
+fn locked(path: &str, file: &File, (end, bound): (Instant, &str)) -> Result<(), String> {
     let cutoff = end.min(Instant::now() + LOCKED_WITHIN);
     let taken = until(cutoff, &|| INTERRUPT.recorded().is_some(), || {
         match file.try_lock() {
@@ -103,7 +148,7 @@ fn locked(path: &str, file: &File, end: Instant) -> Result<(), String> {
     });
     let ended = || match INTERRUPT.recorded() {
         Some(signal) => format!("signal {signal} arrived"),
-        None if cutoff == end => "the command's limit".to_owned(),
+        None if cutoff == end => bound.to_owned(),
         None => format!("{} s passed", LOCKED_WITHIN.as_secs()),
     };
     match taken.map_err(|error| format!("{path:?} takes no lock: {error}"))? {
@@ -115,9 +160,55 @@ fn locked(path: &str, file: &File, end: Instant) -> Result<(), String> {
     }
 }
 
-pub(super) fn held_name(file: &File) -> io::Result<PathBuf> {
-    let own = Path::new("/proc").join(fs::read_link("/proc/self")?);
-    Ok(own.join("fd").join(file.as_raw_fd().to_string()))
+/// `inherited` clears close-on-exec on `pin` and returns the name of `pin` under `/proc/self/fd`.
+/// A child that inherits `pin` at the same descriptor number reaches the file of `pin` by that name
+/// across `exec` while that descriptor stays open in the process that resolves the name.
+pub(super) fn inherited(pin: &File) -> io::Result<PathBuf> {
+    let number = pin.as_raw_fd();
+    kept(number).map(|()| Path::new("/proc/self/fd").join(number.to_string()))
+}
+
+pub(super) fn kept(number: RawFd) -> io::Result<()> {
+    // SAFETY: `fcntl` with `F_SETFD` takes a descriptor and a word of flags and reads no memory of
+    // the caller.
+    match unsafe { libc::fcntl(number, libc::F_SETFD, 0) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+pub(super) fn descriptors(
+    path: &str,
+    (pin, lock): (&File, &File),
+    named: fn(&Path) -> io::Result<fs::Metadata>,
+) -> Result<Vec<RawFd>, String> {
+    let unread = |error: io::Error| format!("{path:?}: its descriptors do not read: {error}");
+    let own = pin.metadata().map_err(unread)?;
+    let known = [pin.as_raw_fd(), lock.as_raw_fd()];
+    let (mut claim, mut count) = (None, known.len() as u64);
+    for entry in fs::read_dir("/proc/self/fd").map_err(unread)? {
+        let entry = entry.map_err(unread)?;
+        let name = entry.file_name();
+        let number = name.to_str().and_then(|name| name.parse::<RawFd>().ok());
+        let Some(number) = number.filter(|number| !known.contains(number)) else {
+            continue;
+        };
+        match named(&entry.path()) {
+            Ok(named) if (named.dev(), named.ino()) == (own.dev(), own.ino()) => {
+                (claim, count) = (Some(number), count + 1);
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == NotFound => {}
+            Err(error) => return Err(unread(error)),
+        }
+    }
+    match claim.filter(|_| count == Drive::HELD) {
+        Some(claim) => Ok(vec![known[0], known[1], claim]),
+        None => Err(format!(
+            "{path:?}: {count} descriptors of the command name the drive, and it holds {}",
+            Drive::HELD
+        )),
+    }
 }
 
 fn numbered(name: &OsStr, ahead: &str) -> Option<u32> {
@@ -173,13 +264,14 @@ impl Facts {
             let read = text.parse::<u64>();
             read.map_err(|_| format!("{path:?}: its {name} reads {text:?}, which is no count"))
         };
-        let serial = stated("device/serial")?;
+        let serial =
+            field(&node.join("device/serial")).map_err(|why| format!("{path:?}: {why}"))?;
         let (all, own) = (host.root.join("sys/class/nvme"), node.join("device"));
         let controllers = entries(&all, &|entry| {
             let stated = entry.join("serial");
             let read = fs::read_to_string(&stated);
             let read = read.map_err(|error| format!("{stated:?} does not read: {error}"))?;
-            Ok(read.trim() == serial)
+            Ok(unpadded(&read) == serial)
         })?;
         let namespaces = entries(&own, &|entry| {
             let nsid = entry.join("nsid");
@@ -209,6 +301,12 @@ impl Facts {
                 "{path:?} takes blocks of {block} bytes, above the least request of {SIZE_LEAST}"
             ));
         }
+        let zoned = stated("queue/zoned")?;
+        if zoned != "none" {
+            return Err(format!(
+                "{path:?}: its queue/zoned reads {zoned:?} and not \"none\""
+            ));
+        }
         Ok(Facts {
             serial,
             nsid: counted("nsid")?,
@@ -234,22 +332,41 @@ pub(super) struct Drive {
     pub(super) facts: Facts,
     pub(super) bytes: u64,
     pinned: String,
-    hold: DeviceHold,
-    _locked: File,
-    _pin: File,
+    hold: Option<(DeviceHold, File, File)>,
+    held: Vec<RawFd>,
+}
+
+/// The kernel's `queue_count` counts one admin queue plus `io_queues` I/O queues.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Controller {
+    pub(super) model: String,
+    pub(super) address: String,
+    pub(super) io_queues: u64,
 }
 
 impl Drive {
+    /// `HELD` counts the descriptors of one drive that a child prepared by `handed` inherits: the
+    /// pin, the `O_EXCL` claim and the `flock`.
+    pub(super) const HELD: u64 = 3;
+
+    /// The child that `command` starts clears close-on-exec on the descriptors of `drives` between
+    /// `fork` and `exec` and inherits their `O_EXCL` claims and `flock`s.
+    pub(super) fn handed(drives: &[Drive], command: &mut Command) {
+        let held: Vec<RawFd> = drives.iter().flat_map(|drive| drive.held.clone()).collect();
+        // SAFETY: the closure calls `fcntl`, which is async-signal-safe, and allocates no memory.
+        unsafe { command.pre_exec(move || held.iter().try_for_each(|number| kept(*number))) };
+    }
+
     pub(super) fn marked(
         host: &Host,
         path: &str,
         serial: &str,
-        end: Instant,
+        end: (Instant, &str),
     ) -> Result<Drive, String> {
         let unopened = |error: io::Error| format!("{path:?} does not open: {error}");
         let pin = fs::canonicalize(path).and_then(|place| pinned(&place));
         let pin = pin.map_err(unopened)?;
-        let name = held_name(&pin).map_err(unopened)?;
+        let name = Path::new("/proc/self/fd").join(pin.as_raw_fd().to_string());
         let facts = Facts::of(host, path, &name)?;
         if facts.serial != serial {
             return Err(format!(
@@ -266,20 +383,89 @@ impl Drive {
             .open(&name)
             .map_err(unopened)?;
         locked(path, &file, end)?;
+        let held = descriptors(path, (&pin, &file), |name| fs::metadata(name))?;
         let drive = Drive {
             path: path.to_owned(),
             facts,
             bytes,
             pinned: name.display().to_string(),
-            hold,
-            _locked: file,
-            _pin: pin,
+            hold: Some((hold, file, pin)),
+            held,
         };
         drive.unchanged(host).map(|()| drive)
     }
 
     pub(super) fn word(&self) -> &str {
         &self.pinned
+    }
+
+    pub(super) fn controller(&self) -> Result<Controller, String> {
+        let stated = |name: &str| line(&self.facts.node.join("device").join(name));
+        let (address, count) = (stated("address")?, stated("queue_count")?);
+        let digits = |c: char| c.is_ascii_hexdigit() || matches!(c, ':' | '.');
+        if !address.chars().all(digits) {
+            return Err(format!("{:?} is at {address:?}, no PCI address", self.path));
+        }
+        let io_queues = count.parse::<u64>().ok().and_then(|all| all.checked_sub(1));
+        Ok(Controller {
+            model: field(&self.facts.node.join("device/model"))?,
+            address,
+            io_queues: io_queues
+                .filter(|count| *count > 0)
+                .ok_or_else(|| format!("{:?}: its queue_count reads {count:?}", self.path))?,
+        })
+    }
+
+    pub(super) fn let_go(&mut self) {
+        self.hold = None;
+        self.held.clear();
+    }
+
+    /// `retake` can reacquire the same drive after its block-device name changes by matching its
+    /// serial, namespace ID, and PCI address.
+    pub(super) fn retake(
+        &mut self,
+        host: &Host,
+        address: &str,
+        cutoff: Instant,
+    ) -> Result<(), String> {
+        let blocks = host.root.join("sys/block");
+        let unread = |error: io::Error| format!("{blocks:?} does not read: {error}");
+        for entry in fs::read_dir(&blocks).map_err(unread)? {
+            let entry = entry.map_err(unread)?;
+            let states =
+                |name: &str, own: &str| line(&entry.path().join(name)).map(|stated| stated == own);
+            if !states("device/address", address).unwrap_or(false)
+                || field(&entry.path().join("device/serial"))? != self.facts.serial
+                || !states("nsid", &self.facts.nsid.to_string())?
+            {
+                continue;
+            }
+            let path = host.root.join("dev").join(entry.file_name());
+            let path = path.to_str().ok_or(format!("{path:?} is not UTF-8"))?;
+            let end = (cutoff, "the wait for its return is over");
+            let now = Drive::marked(host, path, &self.facts.serial, end)?;
+            let then = Facts {
+                node: now.facts.node.clone(),
+                ..self.facts.clone()
+            };
+            if now.facts != then || now.bytes != self.bytes {
+                return Err(format!(
+                    "{path:?} came back changed: {then:?} of {} bytes then, {:?} of {} now",
+                    self.bytes, now.facts, now.bytes
+                ));
+            }
+            let at = now.controller()?.address;
+            if at != address {
+                return Err(format!("{path:?} came back at {at} and not at {address}"));
+            }
+            *self = now;
+            return Ok(());
+        }
+        Err(format!(
+            "no block device of serial {:?} stands at {address}",
+            self.facts.serial
+        ))
     }
 
     pub(super) fn queues(&self, cpus: &[u32]) -> Result<Vec<u64>, String> {
@@ -316,7 +502,9 @@ impl Drive {
 
     pub(super) fn unchanged(&self, host: &Host) -> Result<(), String> {
         let texts = ["at the hold", "at this read"];
-        let bytes = self.hold.read_again("behind the command's hold", texts)?;
+        let let_go = || format!("the command let go of {:?}", self.path);
+        let (hold, ..) = self.hold.as_ref().ok_or_else(let_go)?;
+        let bytes = hold.read_again("behind the command's hold", texts)?;
         for name in [&self.path, &self.pinned] {
             let now = Facts::of(host, &self.path, Path::new(name))?;
             if (&now, bytes) != (&self.facts, self.bytes) {
@@ -338,9 +526,9 @@ impl Drive {
             let read = read.collect::<Option<Vec<u64>>>();
             read.ok_or_else(|| format!("{:?}: its {name} reads {text:?}", self.path))
         };
-        let flying: u64 = read("inflight", &[0, 1])?.iter().sum();
+        let flying = read("inflight", &[0, 1])?;
         let stat = read("stat", &[8, 2, 6, 13, 15])?;
-        match flying.max(stat[0]) {
+        match flying[0].saturating_add(flying[1]).max(stat[0]) {
             0 => Ok(Counts {
                 read: stat[1],
                 written: stat[2],
@@ -369,4 +557,16 @@ fn reaped_sectors() -> io::Result<[u64; 2]> {
         u64::try_from(count).map_err(|_| io::Error::other("the children's count of blocks is none"))
     };
     Ok([sectors(usage.ru_inblock)?, sectors(usage.ru_oublock)?])
+}
+
+fn open_files() -> io::Result<u64> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which names `limit`.
+    match unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } {
+        0 => Ok(limit.rlim_cur),
+        _ => Err(io::Error::last_os_error()),
+    }
 }

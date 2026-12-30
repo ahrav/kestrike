@@ -474,13 +474,18 @@ fn judged(
 
 /// `placed` adds a second line to `refusal` where the runbook index or the inputs check names the
 /// member at fault behind it ([`rd::index_place`], [`rd::inputs_place`]): `readiness: the runbook
-/// index: ` or `readiness: the inputs file: ` and the place. `check` passes no `inputs`.
+/// index: ` or `readiness: the inputs file: ` and the place. `check` passes no `inputs`. A refusal
+/// of [`Refusal::unfit`] returns as it came, ahead of both lookups: it names no member to place, and
+/// a lookup asks the allocator that has just refused.
 fn placed(
     refusal: Refusal,
     record: &Value,
     inputs: Option<&Value>,
     committed: &Committed,
 ) -> Refusal {
+    if refusal.is_unfit() {
+        return refusal;
+    }
     let indexed = rd::index_place(&refusal, committed).map(|place| ("runbook index", place));
     let found = indexed.or_else(|| {
         let place = rd::inputs_place(&refusal, record, inputs?, committed)?;
@@ -558,13 +563,20 @@ fn revised(inputs: &Value, root: &Path, environ: &Environ) -> Result<Option<Stri
         )));
     }
     let changed = modified_files(root, environ)?;
-    if !changed.is_empty() {
-        let listed = Value::Array(changed.into_iter().map(Value::String).collect());
+    if changed.left_out > 0 || !changed.names.is_empty() {
+        let mut listed: Vec<String> = Vec::new();
+        if !changed.names.is_empty() {
+            let names = changed.names.into_iter().map(Value::String).collect();
+            listed.push(python::repr(&Value::Array(names)));
+        }
+        if changed.left_out > 0 {
+            listed.push(format!("{} left out of the work tree", changed.left_out));
+        }
         return Err(Refusal::refused(text!(
             "tracked files of this checkout differ from commit ",
             head.as_str(),
             " or are hidden from git's comparison: ",
-            python::repr(&listed),
+            listed.join(" and "),
             ": judge reads the revision's own bytes"
         )));
     }
@@ -659,9 +671,15 @@ fn written(stream: &mut dyn Write, text: &str) -> io::Result<()> {
 }
 
 /// `refused` writes the refusal line of `refusal` to `err` and returns 2, or 120 where the write fails.
+/// The line of [`Refusal::unfit`] is fixed text, for which `refused` itself asks nothing of the
+/// allocator; every other line is formatted.
 fn refused(err: &mut dyn Write, refusal: &Refusal) -> u8 {
-    let line = format!("{TOOL}: refused: {refusal}\n");
-    written(err, &line).map_or(STREAM_FAILED, |()| 2)
+    let wrote = if refusal.is_unfit() {
+        written(err, "readiness: refused: \n")
+    } else {
+        written(err, &format!("{TOOL}: refused: {refusal}\n"))
+    };
+    wrote.map_or(STREAM_FAILED, |()| 2)
 }
 
 #[cfg(test)]

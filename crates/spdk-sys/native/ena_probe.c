@@ -29,6 +29,28 @@
  * of the zones the device held at the last reset it took are reserved at the
  * probe's return.
  *
+ * Under a word that opens with `start-` the stand-in completes a probe, and
+ * the program then configures one queue pair over a receive pool and starts
+ * the port. The stand-in completes the two creates of the receive queue and
+ * holds each buffer the driver then posts. `start-silent-cq` leaves the
+ * create of the transmit completion queue without a completion and
+ * `start-silent-sq` that of the transmit submission queue. `start-refused`
+ * refuses the create of the transmit completion queue and completes the
+ * deletes of the unwind, and `start-refused-deletes` refuses those deletes
+ * too. The stand-in holds a ring's address from a create it took and did not
+ * refuse, and a posted buffer's, until a delete it completed with success.
+ * The program prints the start's result, the rings the stand-in holds at the
+ * start's return and how many of them name no reserved zone, the buffers it
+ * holds and the buffers out of the pool, and the zones reserved since the
+ * start. It then joins the stand-in's thread, stops the port and prints the
+ * stop's result with the last two counts again.
+ *
+ * The two words `start-stop-close` and `start-stop-reset-close` start the
+ * port, stop it and close it beside the running stand-in, the second with a
+ * reset through `spdk_sys_eth_register_write` ahead of the close. The
+ * program prints the addresses that the device holds behind the close and
+ * how many of them name no reserved zone.
+ *
  * The register offsets and the admin entries' layouts are the device's
  * interface. The exit status is 2 where the program could not start the
  * probe, with the reason on the error stream.
@@ -46,7 +68,12 @@
 #include <unistd.h>
 
 #include <rte_interrupts.h>
+#include <rte_devargs.h>
+#include <rte_ethdev.h>
+#include <rte_mbuf.h>
+#include <rte_memory.h>
 #include <rte_memzone.h>
+#include <rte_timer.h>
 #include <spdk/env.h>
 
 #include "pci_bus.h"
@@ -65,6 +92,8 @@ enum {
 	REG_DEV_STS = 0x58,
 	REG_MMIO_REG_READ = 0x5c,
 	REG_MMIO_RESP = 0x60,
+	REG_IO_SQ_DB = 0x100,
+	REG_IO_CQ_UNMASK = 0x110,
 };
 
 enum {
@@ -99,14 +128,26 @@ enum {
 	PAGE = 4096,
 	/* The size of an admin command and of its completion. */
 	ENTRY = 64,
+	OPCODE_CREATE_SQ = 1,
+	OPCODE_DESTROY_SQ = 2,
+	OPCODE_CREATE_CQ = 3,
+	OPCODE_DESTROY_CQ = 4,
 	OPCODE_GET_FEATURE = 8,
 	OPCODE_SET_FEATURE = 9,
+	STATUS_RESOURCE_ALLOCATION_FAILURE = 1,
 	STATUS_UNSUPPORTED_OPCODE = 3,
+	STATUS_ILLEGAL_PARAMETER = 5,
 	FEATURE_DEVICE_ATTRIBUTES = 1,
 	FEATURE_MAX_QUEUES_NUM = 2,
 	FEATURE_STATELESS_OFFLOAD_CONFIG = 11,
+	FEATURE_RSS_INDIRECTION_TABLE_CONFIG = 12,
 	FEATURE_AENQ_CONFIG = 26,
 	FEATURE_HOST_ATTR_CONFIG = 28,
+	DIRECTION_RECEIVE = 2,
+	RECEIVE_DESCRIPTOR = 16,
+	IO_QUEUES = 2,
+	IO_DEPTH = 256,
+	IO_BUFFERS = 512,
 };
 
 /* How the stand-in answers admin commands. */
@@ -122,6 +163,7 @@ enum admin {
 	 * takes that command and completes neither it nor a later one.
 	 */
 	ADMIN_NO_DEBUG_AREA_ANSWER,
+	ADMIN_STARTS,
 };
 
 /* The count of addresses the device can hold, which `held` lists. */
@@ -160,6 +202,17 @@ struct device {
 	unsigned freed_at_reset;
 	/* The names of the zones the device held at the last reset it took. */
 	char let_go[HELD][RTE_MEMZONE_NAMESIZE];
+	unsigned io_taken;
+	unsigned io_refused;
+	unsigned io_quiet_from;
+	bool refuses_deletes;
+	uint64_t io_cq[IO_QUEUES];
+	uint64_t io_sq[IO_QUEUES];
+	bool io_receive[IO_QUEUES];
+	uint16_t io_depth[IO_QUEUES];
+	uint32_t io_read[IO_QUEUES];
+	uint64_t posted[IO_DEPTH];
+	unsigned posts;
 	atomic_bool stop;
 };
 
@@ -311,6 +364,10 @@ static void reset(struct device *d)
 		store(d, REG_AQ_DB, 0);
 		d->host_info = 0;
 		d->debug_area = 0;
+		memset(d->io_cq, 0, sizeof(d->io_cq));
+		memset(d->io_sq, 0, sizeof(d->io_sq));
+		memset(d->io_read, 0, sizeof(d->io_read));
+		d->posts = 0;
 		d->taken = 0;
 		d->quiet = false;
 		d->unanswered = 0;
@@ -392,14 +449,16 @@ static void feature(const struct device *d, uint8_t feature, uint8_t *answer)
 	if (feature == FEATURE_DEVICE_ATTRIBUTES) {
 		put32(answer, 16,
 		      1u << FEATURE_MAX_QUEUES_NUM | 1u << FEATURE_STATELESS_OFFLOAD_CONFIG |
-			      1u << FEATURE_AENQ_CONFIG);
+			      1u << FEATURE_AENQ_CONFIG |
+			      (d->admin == ADMIN_STARTS ? 1u << FEATURE_RSS_INDIRECTION_TABLE_CONFIG : 0));
 		put32(answer, 24, 48);
 		put32(answer, 28, 48);
 		answer[32] = 2;
 		answer[37] = 1;
 		put32(answer, 40, 1500);
 	} else if (feature == FEATURE_MAX_QUEUES_NUM &&
-		   (d->admin == ADMIN_NO_RSS || d->admin == ADMIN_NO_DEBUG_AREA_ANSWER)) {
+		   (d->admin == ADMIN_NO_RSS || d->admin == ADMIN_NO_DEBUG_AREA_ANSWER ||
+		    d->admin == ADMIN_STARTS)) {
 		put32(answer, 8, 1);
 		put32(answer, 12, 1024);
 		put32(answer, 16, 1);
@@ -407,6 +466,74 @@ static void feature(const struct device *d, uint8_t feature, uint8_t *answer)
 		put32(answer, 32, 96);
 		put16(answer, 36, 32);
 		put16(answer, 38, 32);
+	} else if (feature == FEATURE_RSS_INDIRECTION_TABLE_CONFIG && d->admin == ADMIN_STARTS) {
+		put16(answer, 8, 1);
+		put16(answer, 10, 1);
+	}
+}
+
+static void io_command(struct device *d, const uint8_t *command, uint8_t *answer)
+{
+	unsigned ordinal = ++d->io_taken;
+	bool create = command[2] == OPCODE_CREATE_CQ || command[2] == OPCODE_CREATE_SQ;
+	uint16_t queue;
+
+	if (d->io_quiet_from != 0 && ordinal >= d->io_quiet_from) {
+		d->quiet = true;
+	}
+	if (ordinal == d->io_refused) {
+		answer[2] = STATUS_RESOURCE_ALLOCATION_FAILURE;
+		return;
+	}
+	if (!create && (d->refuses_deletes || d->quiet)) {
+		answer[2] = STATUS_ILLEGAL_PARAMETER;
+		return;
+	}
+	if (command[2] == OPCODE_CREATE_CQ) {
+		for (queue = 0; queue < IO_QUEUES - 1 && d->io_cq[queue] != 0; queue++) {
+		}
+		d->io_cq[queue] = command_address(command, 12);
+		put16(answer, 8, queue);
+		memcpy(answer + 10, command + 6, 2);
+		put32(answer, 20, REG_IO_CQ_UNMASK + 4 * queue);
+		return;
+	}
+	memcpy(&queue, command + (command[2] == OPCODE_CREATE_SQ ? 8 : 4), sizeof(queue));
+	if (queue >= IO_QUEUES) {
+		answer[2] = STATUS_ILLEGAL_PARAMETER;
+	} else if (command[2] == OPCODE_CREATE_SQ) {
+		d->io_sq[queue] = command_address(command, 12);
+		d->io_receive[queue] = command[4] >> 5 == DIRECTION_RECEIVE;
+		memcpy(&d->io_depth[queue], command + 10, 2);
+		d->io_read[queue] = 0;
+		store(d, REG_IO_SQ_DB + 4 * queue, 0);
+		put16(answer, 8, queue);
+		put32(answer, 12, REG_IO_SQ_DB + 4 * queue);
+	} else if (command[2] == OPCODE_DESTROY_SQ) {
+		d->io_sq[queue] = 0;
+		d->posts = d->io_receive[queue] ? 0 : d->posts;
+	} else {
+		d->io_cq[queue] = 0;
+	}
+}
+
+static void receive(struct device *d)
+{
+	unsigned queue;
+
+	for (queue = 0; queue < IO_QUEUES; queue++) {
+		const uint8_t *ring = (const uint8_t *)(uintptr_t)d->io_sq[queue];
+		uint32_t posted = load(d, REG_IO_SQ_DB + 4 * queue);
+
+		if (ring == NULL || !d->io_receive[queue] || d->io_depth[queue] == 0) {
+			continue;
+		}
+		for (; d->io_read[queue] != posted && d->posts < IO_DEPTH; d->io_read[queue]++) {
+			const uint8_t *descriptor =
+				ring + RECEIVE_DESCRIPTOR * (d->io_read[queue] % d->io_depth[queue]);
+
+			d->posted[d->posts++] = command_address(descriptor, 8);
+		}
 	}
 }
 
@@ -459,6 +586,11 @@ static void admin(struct device *d)
 			d->host_info = command_address(command, 20);
 			d->debug_area = command_address(command, 28);
 			d->quiet |= d->admin == ADMIN_NO_DEBUG_AREA_ANSWER && d->debug_area != 0;
+		} else if (d->admin == ADMIN_STARTS && command[2] == OPCODE_SET_FEATURE &&
+			   command[17] == FEATURE_AENQ_CONFIG) {
+		} else if (d->admin == ADMIN_STARTS && command[2] >= OPCODE_CREATE_SQ &&
+			   command[2] <= OPCODE_DESTROY_CQ) {
+			io_command(d, command, answer);
 		} else {
 			answer[2] = STATUS_UNSUPPORTED_OPCODE;
 		}
@@ -481,6 +613,7 @@ static void *device_thread(void *arg)
 		reset(d);
 		read_less(d);
 		admin(d);
+		receive(d);
 		sched_yield();
 	}
 	return NULL;
@@ -502,13 +635,201 @@ static uint32_t capabilities(unsigned reset, unsigned admin)
 	return reset << 1 | ADDRESS_BITS << 8 | admin << 16;
 }
 
+static const struct {
+	const char *word;
+	unsigned refused;
+	unsigned quiet_from;
+	bool refuses_deletes;
+} STARTS[] = {
+	{"start-silent-cq", 0, 3, false},
+	{"start-silent-sq", 0, 4, false},
+	{"start-refused", 3, 0, false},
+	{"start-refused-deletes", 3, 0, true},
+	{"start-stop-close", 0, 0, false},
+	{"start-stop-reset-close", 0, 0, false},
+	{"start-stop-rings", 0, 0, false},
+};
+
+struct started {
+	uint16_t port;
+	struct rte_mempool *pool;
+	unsigned zones;
+	int rc;
+};
+
+static void count_zone(const struct rte_memzone *zone, void *count)
+{
+	(void)zone;
+	++*(unsigned *)count;
+}
+
+static unsigned zones(void)
+{
+	unsigned count = 0;
+
+	rte_memzone_walk(count_zone, &count);
+	return count;
+}
+
+static unsigned io_rings(const struct device *d, unsigned *freed)
+{
+	unsigned queue, count = 0;
+
+	*freed = 0;
+	for (queue = 0; queue < IO_QUEUES; queue++) {
+		if (d->io_cq[queue] != 0) {
+			count++;
+			*freed += !reserved(d->io_cq[queue]);
+		}
+		if (d->io_sq[queue] != 0) {
+			count++;
+			*freed += !reserved(d->io_sq[queue]);
+		}
+	}
+	return count;
+}
+
+static int start(const char *name, struct started *started)
+{
+	static struct rte_eth_conf conf;
+
+	if (rte_eth_dev_get_port_by_name(name, &started->port) != 0) {
+		return refused("the probe left no port");
+	}
+	/* The driver's stop stops its watchdog timer, which needs the timer library's state. */
+	rte_timer_subsystem_init();
+	started->pool = rte_pktmbuf_pool_create("ena-start-rx", IO_BUFFERS, 0, 0,
+						RTE_MBUF_DEFAULT_BUF_SIZE, SOCKET_ID_ANY);
+	if (started->pool == NULL || rte_eth_dev_configure(started->port, 1, 1, &conf) != 0 ||
+	    rte_eth_tx_queue_setup(started->port, 0, IO_DEPTH, SOCKET_ID_ANY, NULL) != 0 ||
+	    rte_eth_rx_queue_setup(started->port, 0, IO_DEPTH, SOCKET_ID_ANY, NULL,
+				   started->pool) != 0) {
+		return refused("the port did not configure");
+	}
+	started->zones = zones();
+	started->rc = rte_eth_dev_start(started->port);
+	return 0;
+}
+
+/* The caller joins the device thread before report() reads queue and buffer counts. */
+static void report(const struct device *d, const struct started *started)
+{
+	unsigned freed, rings = io_rings(d, &freed);
+
+	printf("start: %d\n", started->rc);
+	printf("rings-held: %u\n", rings);
+	printf("rings-freed: %u\n", freed);
+	printf("buffers-held: %u\n", d->posts);
+	printf("buffers-out: %u\n", rte_mempool_in_use_count(started->pool));
+	printf("zones-kept: %d\n", (int)(zones() - started->zones));
+	printf("stop: %d\n", rte_eth_dev_stop(started->port));
+	printf("zones-kept-behind-the-stop: %d\n", (int)(zones() - started->zones));
+	printf("buffers-out-behind-the-stop: %u\n", rte_mempool_in_use_count(started->pool));
+}
+
+int spdk_sys_eth_register_read(uint16_t port_id, uint64_t offset, uint32_t *value);
+int spdk_sys_eth_register_write(uint16_t port_id, uint64_t offset, uint32_t value);
+void *spdk_sys_eth_receive_completions(uint16_t port_id, size_t len);
+
+static int awaited(uint16_t port, uint32_t in_progress)
+{
+	uint32_t status;
+	unsigned i;
+
+	for (i = 0; i < 1000; i++) {
+		if (spdk_sys_eth_register_read(port, REG_DEV_STS, &status) != 0) {
+			return refused("the status did not read");
+		}
+		if ((status & DEV_STS_RESET_IN_PROGRESS) == in_progress) {
+			return 0;
+		}
+		usleep(1000);
+	}
+	return refused("the status did not change");
+}
+
+int spdk_sys_keep_pages(void);
+void eal_memalloc_mem_event_notify(enum rte_mem_event event, const void *start, size_t len);
+
+static int kept_pages(void)
+{
+	const struct rte_memzone *zone = rte_memzone_reserve_aligned("kept-pages", 4 * PAGE, SOCKET_ID_ANY, 0, PAGE);
+	struct rte_memseg *pages[3];
+	unsigned i;
+
+	if (zone == NULL) {
+		return refused("no zone of four pages");
+	}
+	for (i = 0; i < 3; i++) {
+		pages[i] = rte_mem_virt2memseg((char *)zone->addr + i * PAGE, NULL);
+		if (pages[i] == NULL || pages[i]->hugepage_sz != PAGE) {
+			return refused("the zone does not lie in pages of 4 KiB");
+		}
+		pages[i]->flags = 0;
+	}
+	eal_memalloc_mem_event_notify(RTE_MEM_EVENT_ALLOC, pages[0]->addr, 2 * PAGE);
+	for (i = 0; i < 3; i++) {
+		printf("page-%u-kept: %d\n", i, (pages[i]->flags & RTE_MEMSEG_FLAG_DO_NOT_FREE) != 0);
+	}
+	return 0;
+}
+
+static int rings(const struct device *d, const struct started *started)
+{
+	unsigned receive = d->io_receive[0] ? 0 : 1;
+	const void *ring = spdk_sys_eth_receive_completions(started->port, 16 * IO_DEPTH);
+	const struct rte_memzone *given = zone_of(d->io_cq[receive]);
+
+	printf("start: %d\n", started->rc);
+	printf("receive-completions-found: %d\n", given != NULL && ring == given->addr);
+	printf("of-another-length: %d\n", spdk_sys_eth_receive_completions(started->port, 16) != NULL);
+	printf("of-another-port: %d\n",
+	       spdk_sys_eth_receive_completions(started->port + 1, 16 * IO_DEPTH) != NULL);
+	printf("stop: %d\n", rte_eth_dev_stop(started->port));
+	printf("behind-the-stop: %d\n",
+	       spdk_sys_eth_receive_completions(started->port, 16 * IO_DEPTH) != NULL);
+	return 0;
+}
+
+static int stopped(const struct device *d, const struct started *started, bool resets)
+{
+	unsigned freed, holding;
+	uint32_t low, high;
+
+	printf("start: %d\n", started->rc);
+	printf("stop: %d\n", rte_eth_dev_stop(started->port));
+	printf("rings-behind-the-stop: %u\n", io_rings(d, &freed));
+	if (resets) {
+		if (spdk_sys_eth_register_write(started->port, REG_DEV_CTL, DEV_CTL_RESET) != 0 ||
+		    awaited(started->port, DEV_STS_RESET_IN_PROGRESS) != 0 ||
+		    spdk_sys_eth_register_write(started->port, REG_DEV_CTL, 0) != 0 ||
+		    awaited(started->port, 0) != 0) {
+			return refused("the reset did not complete");
+		}
+	}
+	if (spdk_sys_eth_register_read(started->port, REG_AENQ_BASE, &low) != 0 ||
+	    spdk_sys_eth_register_read(started->port, REG_AENQ_BASE + 4, &high) != 0) {
+		return refused("the event queue's address did not read");
+	}
+	printf("event-queue-ahead-of-the-close: %d\n", low != 0 || high != 0);
+	printf("close: %d\n", rte_eth_dev_close(started->port));
+	holding = holds(d, &freed);
+	printf("held-behind-the-close: %u\n", holding);
+	printf("freed-behind-the-close: %u\n", freed);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	struct spdk_env_opts opts = {.opts_size = sizeof(opts)};
 	static struct rte_pci_device pci;
 	static struct device device;
+	static struct rte_devargs polled = {.args = "control_path_poll_interval=1000"};
+	struct started started = {0};
+	bool starts = false;
 	struct rte_pci_driver *driver;
 	unsigned freed, holding;
+	unsigned i;
 	unsigned admin_timeout;
 	uint32_t controller = CONTROLLER_VERSION;
 	sigset_t alarms;
@@ -518,13 +839,23 @@ int main(int argc, char **argv)
 
 	if (argc != 3 && argc != 4) {
 		return refused(
-			"usage: silent|no-queues|no-rss|no-debug-area-answer|no-event-queue|deaf|old-version RESETS [mute]");
+			"usage: silent|no-queues|no-rss|no-debug-area-answer|no-event-queue|deaf|old-version|start-silent-cq|start-silent-sq|start-refused|start-refused-deletes RESETS [mute]");
 	}
 	if (argc == 4 && strcmp(argv[3], "mute") != 0) {
 		return refused("the third word is not mute");
 	}
 	device.mute = argc == 4;
-	if (strcmp(argv[1], "no-queues") == 0) {
+	for (i = 0; i < sizeof(STARTS) / sizeof(STARTS[0]); i++) {
+		if (strcmp(argv[1], STARTS[i].word) == 0) {
+			starts = true;
+			device.admin = ADMIN_STARTS;
+			device.io_refused = STARTS[i].refused;
+			device.io_quiet_from = STARTS[i].quiet_from;
+			device.refuses_deletes = STARTS[i].refuses_deletes;
+		}
+	}
+	if (starts) {
+	} else if (strcmp(argv[1], "no-queues") == 0) {
 		device.admin = ADMIN_NO_QUEUES;
 	} else if (strcmp(argv[1], "no-rss") == 0) {
 		device.admin = ADMIN_NO_RSS;
@@ -534,7 +865,8 @@ int main(int argc, char **argv)
 		device.deaf = true;
 	} else if (strcmp(argv[1], "old-version") == 0) {
 		controller = CONTROLLER_VERSION_REFUSED;
-	} else if (strcmp(argv[1], "silent") != 0 && strcmp(argv[1], "no-event-queue") != 0) {
+	} else if (strcmp(argv[1], "silent") != 0 && strcmp(argv[1], "no-event-queue") != 0 &&
+		   strcmp(argv[1], "kept-pages") != 0) {
 		return refused("the first word names no stand-in");
 	}
 	device.takes = (unsigned)strtoul(argv[2], NULL, 10);
@@ -574,8 +906,14 @@ int main(int argc, char **argv)
 	opts.no_huge = true;
 	opts.mem_size = 64;
 	opts.shm_id = -1;
+	if (spdk_sys_keep_pages() != 0) {
+		return refused("the event of the library's memory did not register");
+	}
 	if (spdk_env_init(&opts) != 0) {
 		return refused("the environment did not initialize");
+	}
+	if (strcmp(argv[1], "kept-pages") == 0) {
+		return kept_pages();
 	}
 	driver = spdk_sys_pci_driver("net_ena");
 	if (driver == NULL) {
@@ -611,6 +949,10 @@ int main(int argc, char **argv)
 	pci.mem_resource[0].len = PAGE;
 	pci.intr_handle = rte_intr_instance_alloc(RTE_INTR_INSTANCE_F_PRIVATE);
 	pci.driver = driver;
+	pci.kdrv = RTE_PCI_KDRV_UIO_GENERIC;
+	pci.device.driver = &driver->driver;
+	/* During start runs, the driver polls for admin command completions from the stand-in. */
+	pci.device.devargs = starts ? &polled : NULL;
 	if (pci.intr_handle == NULL) {
 		return refused("no interrupt instance");
 	}
@@ -633,6 +975,16 @@ int main(int argc, char **argv)
 	}
 	pthread_setaffinity_np(thread, sizeof(cpus), &cpus);
 	rc = driver->probe(driver, &pci);
+	if (starts && rc == 0 && start(pci.name, &started) != 0) {
+		return 2;
+	}
+	if (rc == 0 && strncmp(argv[1], "start-stop-", 11) == 0) {
+		rc = strcmp(argv[1], "start-stop-rings") == 0
+			     ? rings(&device, &started)
+			     : stopped(&device, &started, strcmp(argv[1], "start-stop-reset-close") == 0);
+		fflush(stdout);
+		_exit(rc);
+	}
 	atomic_store(&device.stop, true);
 	pthread_join(thread, NULL);
 
@@ -644,5 +996,8 @@ int main(int argc, char **argv)
 	printf("held-at-the-return: %u\n", holding);
 	printf("freed-at-the-return: %u\n", freed);
 	printf("reserved-behind-the-reset: %u\n", still_reserved(&device));
+	if (starts && rc == 0) {
+		report(&device, &started);
+	}
 	return 0;
 }

@@ -15,15 +15,15 @@ use crate::host::link::{Inbound, Link, Message, Request, Run, Status, decode, en
 use crate::host::serve::loop_tests::{ROUND_US, Rounds, Stage, read_held, staged, staged_over};
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, HostGate, Rerun};
-use crate::net::{Outcome as Fetched, SessionState};
+use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
 use crate::storage::checkpoint::SuffixDue;
 use crate::storage::device::sim::{Fault, Media};
 use crate::storage::device::{RefusalReason, SubmitRefusal};
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{layout, region, shard_store_with};
-use crate::storage::{DeviceStatus, VolumeReport};
+use crate::storage::warm_sim::{layout, object_key, region, shard_store_with};
+use crate::storage::{CacheVersion, DeviceStatus, VolumeReport};
 
 type LinkedDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
 
@@ -558,10 +558,12 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
         let control = stage.rounds.control.clone();
         let sent = Cell::new(None);
         let held = Cell::new(None::<(Status, u64)>);
-        let fetched = Cell::new(false);
+        let fetched = Cell::new(None::<u64>);
+        let round = Cell::new(0);
         let answered = Cell::new(None::<(Status, VolumeReport)>);
         let (served, _) = stage.serve_until(
-            |rounds, _, stop| {
+            |rounds, turn, stop| {
+                round.set(turn);
                 if held.get().is_none() {
                     let mut id = sent.get();
                     read_held(rounds, &mut id);
@@ -569,10 +571,12 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
                     return;
                 }
                 rounds.frozen.set(false);
-                if !fetched.get() {
+                if fetched.get().is_none() {
                     let id = sent.get().expect("the GET was sent");
                     let outcome = rounds.fetched(id, &mut Vec::new());
-                    fetched.set(outcome == Some(Fetched::Complete));
+                    if outcome == Some(Fetched::Complete) {
+                        fetched.set(Some(turn));
+                    }
                 }
                 if answered.get().is_some() {
                     stop.store(true, Ordering::Release);
@@ -583,11 +587,13 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
                 let Some(status) = link.status.take() else {
                     return exit;
                 };
+                let acked = (fetched.get())
+                    .is_some_and(|at| round.get() >= at + crate::net::owner_tests::RECEIPT_TURNS);
                 if held.get().is_none() {
                     if sent.get().is_some() && control.pending() > 0 {
                         held.set(Some((status, outstanding(&owner.volume_report()))));
                     }
-                } else if fetched.get() && answered.get().is_none() {
+                } else if acked && answered.get().is_none() {
                     answered.set(Some((status, owner.volume_report())));
                 }
                 exit
@@ -602,9 +608,7 @@ fn a_status_counts_an_answered_request_once_and_a_held_one_in_flight() {
             commands + 1,
             "the payload and metadata commands at the device and the one GET"
         );
-        let (answered, report) = answered
-            .get()
-            .expect("a status after the client's COMPLETE");
+        let (answered, report) = answered.get().expect("a status behind the GET's final ACK");
         assert_eq!(answered.completions, 1, "the one GET, answered once");
         assert!(report.reads_done > 0, "the GET's read ended: {report:?}");
         assert_eq!(
@@ -638,7 +642,7 @@ fn a_status_counts_the_frames_of_another_version_and_no_other_drop() {
             |rounds, _, stop| {
                 if !sent.replace(true) {
                     rounds.inject_toward_owner(&versioned(3));
-                    rounds.inject_toward_owner(&versioned(5));
+                    rounds.inject_toward_owner(&versioned(6));
                     rounds.inject_toward_owner(&[0; 192]);
                 }
                 if counted.get().is_some() {
@@ -667,22 +671,24 @@ fn a_status_counts_the_frames_of_another_version_and_no_other_drop() {
 fn count_bytes(status: &Status) -> [u8; 25] {
     let mut bytes = vec![0; crate::host::link::STATUS_LEN];
     let len = encode_status(status, &mut bytes).unwrap();
-    bytes[len - 33..len - 8].try_into().unwrap()
+    bytes[len - 71..len - 46].try_into().unwrap()
 }
 
 /// `got` sends one GET for each object in `objects` after the previous GET's answer. It returns the client's
-/// outcomes and the first status published after the last answer.
+/// outcomes, the first status with `entry.is_some()` after all GETs have answers, and the storage eviction count from that status's turn.
 fn got<'w>(
     stage: &mut Stage<'w>,
     duties: &mut LinkedDuties<'w>,
     link: &Link,
     objects: &[u8],
     wait: u64,
-) -> (Vec<Fetched>, Status) {
+) -> (Vec<Fetched>, Status, u64) {
     let began = Cell::new(None::<u64>);
     let sent = Cell::new(None);
     let outcomes = RefCell::new(Vec::new());
     let last = Cell::new(None::<Status>);
+    let evicted = Cell::new(0);
+    let storage = stage.storage;
     let (served, _) = stage.serve_until(
         |rounds, turn, stop| {
             let first = began.get().unwrap_or(turn);
@@ -709,13 +715,14 @@ fn got<'w>(
             let status = link.status.take().filter(|status| status.entry.is_some());
             if outcomes.borrow().len() == objects.len() && last.get().is_none() {
                 last.set(status);
+                evicted.set(storage.maintain_totals().evicted);
             }
             exit
         },
     );
     assert_eq!(served.exit, Exit::Stopped);
     let last = last.get().expect("a status behind the last answer");
-    (outcomes.into_inner(), last)
+    (outcomes.into_inner(), last, evicted.get())
 }
 
 fn each_turn<'w>(stage: &Stage<'w>, link: &'w Link) -> LinkedDuties<'w> {
@@ -730,7 +737,7 @@ fn a_status_counts_a_get_that_ends_whole_in_served_and_each_answer_of_missing_in
     staged(|mut stage| {
         let link = leaked();
         let mut duties = each_turn(&stage, link);
-        let (outcomes, status) = got(&mut stage, &mut duties, link, &[1, 9, 9], 0);
+        let (outcomes, status, _) = got(&mut stage, &mut duties, link, &[1, 9, 9], 0);
         assert_eq!(
             outcomes,
             [Fetched::Complete, Fetched::Missing, Fetched::Missing]
@@ -898,12 +905,11 @@ fn a_status_counts_each_evicted_object_and_the_miss_of_its_next_get() {
     staged_over_on(warm_volume(), own_holds(), pressed, |mut stage| {
         let link = leaked();
         let mut duties = each_turn(&stage, link);
-        let (outcomes, status) = got(&mut stage, &mut duties, link, &[1, 2, 3, 4], 2_000);
+        let (outcomes, status, evicted) = got(&mut stage, &mut duties, link, &[1, 2, 3, 4], 2_000);
         let missing = outcomes.iter().filter(|got| **got == Fetched::Missing);
         let missing = missing.count() as u64;
         let whole = outcomes.iter().filter(|got| **got == Fetched::Complete);
         assert_eq!(missing + whole.count() as u64, 4, "{outcomes:?}");
-        let evicted = stage.storage.maintain_totals().evicted;
         assert!(
             missing > 0 && evicted > 0,
             "premise: the pressure evicted an object the client then asked for: {outcomes:?}"
@@ -929,7 +935,7 @@ fn a_restart_s_status_names_its_own_tenure_and_counts_from_zero() {
     let (first, volume, registry) = staged(|mut stage| {
         let link = leaked();
         let mut duties = each_turn(&stage, link);
-        let (outcomes, status) = got(&mut stage, &mut duties, link, &[1, 9], 0);
+        let (outcomes, status, _) = got(&mut stage, &mut duties, link, &[1, 9], 0);
         assert_eq!(outcomes, [Fetched::Complete, Fetched::Missing]);
         let volume = (stage.store.clone(), stage.media.clone());
         (status, volume, stage.registry.clone())
@@ -1650,6 +1656,7 @@ struct Churned {
     open: Open,
     published: u32,
     refused: Vec<crate::storage::FillPublishError>,
+    unreserved: u32,
     captured: u64,
 }
 
@@ -1750,6 +1757,7 @@ fn churned_over_each(
             open: duties.open(),
             published: churn.published,
             refused: churn.refused,
+            unreserved: churn.unreserved,
             captured: (duties.capture.as_ref()).map_or(0, |capture| capture.published),
         }
     })
@@ -1999,15 +2007,106 @@ pub(super) fn refusing((store, media): (Shared, Media), refused: Refused) -> (Sh
     (store, media)
 }
 
-/// What a tenure over a [`refusing_volume`] published: its exit, the entries of its statuses in order, whether its
-/// open settled with the log closed, the Publishes of its capture that committed, and at its end its open state,
-/// whether the log was open and how many suffixes the stored record named.
+/// What a tenure over a [`refusing_volume`] published: its exit, the entries of its statuses in order, each under its
+/// status's phase and exit label as the host agent seals it, whether its open settled with the log closed, the
+/// Publishes of its capture that committed, and at its end its open state, whether the log was open and how many
+/// suffixes the stored record named.
 struct Owing {
     exit: Exit,
     entries: Vec<VolumeEntry>,
     closed: bool,
     published: u64,
     ended: (Open, bool, usize),
+    held: Option<(
+        Option<crate::storage::FillReserveError>,
+        Option<crate::storage::HeldCause>,
+    )>,
+    taken: Option<bool>,
+    waits: Option<(String, u64, Option<u64>)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    GetUnderTheHold,
+    GetBehindIt,
+    PutAlone,
+}
+
+fn lines_of(sent: Sent) -> (Vec<String>, String) {
+    let serve = || staged(|mut stage| lines_on(&mut stage, sent));
+    crate::host::serve::tests::inline(serve)
+}
+
+fn lines_on(stage: &mut Stage<'_>, sent: Sent) -> (Vec<String>, String) {
+    let mut duties = linked_duties(stage, leaked());
+    let storage = stage.storage;
+    let open = || storage.with_suffix(|log| log.is_open()) == Ok(true);
+    let (released, mut request, mut left) = (Cell::new(false), None, 8);
+    let (mut prepared, mut published) = (false, false);
+    let mut opened = None;
+    let (served, record) = stage.serve_until(
+        |rounds, turn, stop| {
+            let lines = rounds.lines().len();
+            let mut client = rounds.client.borrow_mut();
+            let active = client.state() == SessionState::Active;
+            match (sent, request) {
+                (Sent::PutAlone, Some(id)) => {
+                    prepared = prepared || client.prepare(id, 0, 0, 60_000).is_ok();
+                    published |= client.put_outcome(id) == Some(UploadOutcome::Published);
+                }
+                (Sent::PutAlone, None) if active => {
+                    let now = turn * ROUND_US;
+                    let put = client.put(object_key(200), CacheVersion(0), now, 30_000_000);
+                    request = put.ok();
+                }
+                (_, None) if active && open() == (sent == Sent::GetBehindIt) => {
+                    drop(client);
+                    request = Some(rounds.get(1));
+                }
+                _ => {}
+            }
+            let (due, ended) = match sent {
+                Sent::GetUnderTheHold => (lines > 0, lines == 2),
+                Sent::GetBehindIt => (true, lines == 2),
+                Sent::PutAlone => (request.is_some(), published),
+            };
+            released.set(due);
+            left -= u32::from(ended);
+            stop.store(left == 0 || turn > 4_000, Ordering::Release);
+        },
+        |owner, now| {
+            let exit = released.get().then(|| duties.turn(owner, now));
+            if opened.is_none() && open() {
+                let (g, a) = owner.authority_report().tenure;
+                opened = Some(format!("fills-open g {} a {} at {now}", g.get(), a.get()));
+            }
+            exit.flatten()
+        },
+    );
+    assert_eq!(served.exit, Exit::Stopped);
+    assert_eq!(published, sent == Sent::PutAlone);
+    let lines = record.lines().map(str::to_owned).collect();
+    (lines, opened.expect("the log opened"))
+}
+
+#[test]
+fn a_hold_on_the_fills_ends_in_one_line_at_its_turn_ahead_of_a_get_behind_it_and_with_none() {
+    let (lines, opened) = lines_of(Sent::GetUnderTheHold);
+    let [recovery, open] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert!(recovery.contains(" until-log-opens "), "{recovery}");
+    assert_eq!(*open, opened);
+
+    let (lines, opened) = lines_of(Sent::GetBehindIt);
+    let [open, recovery] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert_eq!(*open, opened);
+    assert!(recovery.contains(" fills-held 0 none "), "{recovery}");
+
+    let (lines, opened) = lines_of(Sent::PutAlone);
+    assert_eq!(lines, [opened]);
 }
 
 /// Serves a tenure of duties under `policy` over [`refusing_volume`] until `limit` statuses carried an entry or the
@@ -2030,13 +2129,52 @@ fn owed_on(
     let (storage, store) = (stage.storage, stage.store.clone());
     let mut entries = Vec::new();
     let mut closed = false;
+    let (mut held, mut taken, mut waits) = (None, None, None);
     let (served, _) = stage.serve_until(
         |_, _, _| {},
         |owner, now| {
             let exit = duties.turn(owner, now);
             closed |= duties.open_again;
+            let key = object_key(60);
+            let fill = || {
+                let version = CacheVersion(0);
+                crate::storage::owner_fixture::reserve_at(storage, &key, version, 4, 40)
+            };
+            let open = storage.with_suffix(|log| log.is_open()) == Ok(true);
+            if duties.open_again && !open && held.is_none() {
+                held = Some((fill().err(), owner.fills_held().map(|held| held.cause)));
+                let ended = (owner.recovery_report())
+                    .phase(crate::storage::RecoveryPhase::Initialization)
+                    .end;
+                waits = crate::host::serve::fills_wait(owner).map(|wait| {
+                    let units = owner.fills_held().map_or(0, |held| held.units);
+                    (wait.to_string(), units, ended)
+                });
+            }
+            if closed && open && taken.is_none() {
+                taken = Some(fill().is_ok());
+            }
             if let Some(status) = link.status.take() {
-                entries.extend(status.entry);
+                // A status with no entry behind the first collected entry would join two runs of reports
+                // into one window, so the case fails on one.
+                assert!(
+                    status.entry.is_some() || entries.is_empty(),
+                    "a published status with no entry behind the first entry"
+                );
+                // The host agent seals a status's entry, one of the status's tenure, volume and shard, under
+                // the status's phase and exit label (`Agent::seal`).
+                entries.extend(status.entry.map(|entry| {
+                    assert_eq!(
+                        (entry.tenure, entry.volume, entry.shard),
+                        (status.tenure, status.volume, status.shard),
+                        "the entry is its status's"
+                    );
+                    VolumeEntry {
+                        phase: Some(status.phase),
+                        ended: status.ended,
+                        ..entry
+                    }
+                }));
             }
             if exit.is_some() {
                 return exit;
@@ -2055,7 +2193,77 @@ fn owed_on(
             open,
             shard_record(&store).ancestry.as_slice().len(),
         ),
+        held,
+        taken,
+        waits,
     }
+}
+
+/// The serving plateau the sealed `entries` of an [`owing`] tenure hold, read from what each status sampled: every
+/// entry reads phase `serving` with no exit label, the owner's role, one tenure and a served count of zero. The
+/// tenure serves no request, so the count stays at zero, and the entries are a baseline and at least the window of
+/// `owner-stalled` of flat reports.
+fn plateau(entries: &[VolumeEntry]) {
+    use crate::failover::report::RecordedRole;
+    use crate::failover::report::alarm_tests::window_of;
+    let first = entries.first().expect("a sealed entry");
+    assert!(first.tenure.is_some(), "{first:?}");
+    for entry in entries {
+        let sampled = (entry.phase, entry.ended, entry.role);
+        let serving = (Some(Phase::Serving), None, Some(RecordedRole::Owner));
+        assert_eq!(sampled, serving, "{entry:?}");
+        let counted = (entry.tenure, entry.served);
+        assert_eq!(counted, (first.tenure, Some(0)), "{entry:?}");
+    }
+    assert!(entries.len() > window_of("owner-stalled"), "{entries:?}");
+}
+
+/// Every firing over `entries` of the shipped report rows that read an entry signal on a window of reports, one id
+/// a firing, sorted. The rows are judged for a monitor whose first report of the writer boot carries the tenure's
+/// first status, so each tenure count's first reading is its baseline; a monitor that holds the writer's report one
+/// sequence below with no entry of the tenure counts that first reading from zero, and no case here judges it.
+/// `store-unknown-rate`, `store-refused-rate` and `store-unavailable-rate`, the three such rows whose window is a
+/// time and not a count of reports, measure gains in `entries.store.unknown`, `entries.store.refused` and
+/// `entries.store.unavailable`: the first entry reads each of the three counts, and every entry reads them the
+/// same, so each rate is zero.
+fn fired_rows(entries: &[VolumeEntry]) -> Vec<String> {
+    use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries};
+    let (counted, timed) = entry_rows();
+    let mut fired = Vec::new();
+    for id in &counted {
+        fired.extend(std::iter::repeat_n(
+            id.clone(),
+            fired_on_entries(id, entries),
+        ));
+    }
+    for row in ["publication-stuck", "chain-at-cap", "owner-stalled"] {
+        assert!(counted.iter().any(|id| id == row), "{row} is judged");
+    }
+    let timed: Vec<(&str, &str)> = (timed.iter())
+        .map(|(id, signal)| (id.as_str(), signal.as_str()))
+        .collect();
+    assert_eq!(
+        timed,
+        [
+            ("store-unknown-rate", "entries.store.unknown"),
+            ("store-refused-rate", "entries.store.refused"),
+            ("store-unavailable-rate", "entries.store.unavailable"),
+        ]
+    );
+    let counts = |entry: &VolumeEntry| {
+        let store = entry.store;
+        (store.unknown, store.refused, store.unavailable)
+    };
+    let first = counts(&entries[0]);
+    assert!(
+        first.0.is_some() && first.1.is_some() && first.2.is_some(),
+        "the three store counts on the first entry: {first:?}"
+    );
+    for entry in entries {
+        assert_eq!(counts(entry), first, "{entry:?}");
+    }
+    fired.sort_unstable();
+    fired
 }
 
 /// `publication-stuck` after a suffix reservation refused for `refused`. A capturing tenure whose reservation
@@ -2063,26 +2271,67 @@ fn owed_on(
 /// start is refused, every status reads the row's control value, from the first one on and with the suffix backlog
 /// unavailable, so the row fires once inside its window; `chain-at-cap` fires beside it only at the cap. The same
 /// tenure under a policy whose starts run publishes, reserves its suffix and opens the log inside the window: its
-/// statuses from the open log on read the clean value and the row stays silent.
+/// statuses from the open log on read the clean value and the row stays silent. Each tenure's entries hold the
+/// serving [`plateau`], so `owner-stalled` fires once on both, and each tenure's firings are compared whole. The
+/// held tenure's count of refused capture starts rises from status to status, so `replacement-refused` fires once
+/// on it and stays silent on its twin.
 fn a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(refused: Refused) {
     use super::capture_tests::policy_bounded;
     use super::step_tests::NEVER;
     use crate::failover::report::Gauge;
     use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
     let window = window_of("publication-stuck");
-    let limit = 2 * window + 4;
+    // Twice the window of `publication-stuck`, and no fewer entries than a baseline and the window of
+    // `owner-stalled`.
+    let limit = (2 * window + 4).max(window_of("owner-stalled") + 1);
     let full = |entry: &VolumeEntry| entry.pressure.ancestry == Gauge::known(4, 4);
+    let (held, committed): (&[&str], &[&str]) = match refused {
+        Refused::Cap => (
+            &[
+                "chain-at-cap",
+                "owner-stalled",
+                "publication-stuck",
+                "replacement-refused",
+            ],
+            &["chain-at-cap", "owner-stalled"],
+        ),
+        Refused::Region => (
+            &["owner-stalled", "publication-stuck", "replacement-refused"],
+            &["owner-stalled"],
+        ),
+    };
     // The storage holds more slots than the policy's bound admits, so every capture start is refused.
     let stuck = owing(refused, Some(policy_bounded(NEVER, 1)), limit);
     let entries = &stuck.entries;
     assert_eq!(stuck.exit, Exit::Stopped, "{refused:?}");
     assert!(stuck.closed, "{refused:?}: the open settled closed");
     assert_eq!(
-        fired_on_entries("publication-stuck", entries),
-        1,
-        "{refused:?}: {entries:?}"
+        (stuck.held, stuck.taken),
+        (
+            Some((
+                Some(crate::storage::FillReserveError::Bootstrapping),
+                Some(crate::storage::HeldCause::Tail)
+            )),
+            None
+        ),
+        "{refused:?}: behind an open that settled with the log closed a FILL is refused its reservation"
+    );
+    let (line, units, ended) = stuck
+        .waits
+        .clone()
+        .expect("the held tenure states its hold");
+    let tick = ended.expect("the load ended");
+    assert!(
+        units > 0
+            && line
+                == format!(
+                    "fills: {units} units held until the log opens, since the load ended at tick {tick}"
+                ),
+        "{refused:?}: {line}"
     );
     assert_eq!(entries.len(), limit, "{refused:?}");
+    plateau(entries);
+    assert_eq!(fired_rows(entries), held, "{refused:?}: {entries:?}");
     for entry in entries {
         assert_eq!(entry.publication_due, Some(true), "{refused:?}: {entry:?}");
         assert_eq!(entry.suffix.blocks, Gauge::Unavailable, "{refused:?}");
@@ -2094,15 +2343,18 @@ fn a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(refused: Ref
     }
     let refusals = entries.last().unwrap().captures.refused;
     assert!(refusals >= Some(window as u64), "{refused:?}: {refusals:?}");
+    // The count of refused capture starts rises on each status behind the first, which is the one run that
+    // `replacement-refused` fires on.
+    for pair in entries.windows(2) {
+        let rose = pair[0].captures.refused < pair[1].captures.refused;
+        assert!(
+            pair[0].captures.refused.is_some() && rose,
+            "{refused:?}: {pair:?}"
+        );
+    }
     assert_eq!(
         (stuck.published, stuck.ended.0, stuck.ended.1),
         (0, Open::Opened, false),
-        "{refused:?}"
-    );
-    let at_cap = usize::from(refused == Refused::Cap);
-    assert_eq!(
-        fired_on_entries("chain-at-cap", entries),
-        at_cap,
         "{refused:?}"
     );
 
@@ -2110,6 +2362,11 @@ fn a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(refused: Ref
     let entries = &commits.entries;
     assert_eq!(commits.exit, Exit::Stopped, "{refused:?}");
     assert!(commits.closed, "{refused:?}: the open settled closed");
+    assert_eq!(
+        commits.taken,
+        Some(true),
+        "{refused:?}: behind the Publish and the log's open the FILL reserves"
+    );
     assert!(commits.published >= 1, "{refused:?}: the Publish commits");
     assert_eq!(
         commits.ended,
@@ -2127,25 +2384,125 @@ fn a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(refused: Ref
         clean: entries.last().unwrap().publication_due,
     };
     assert_eq!(twin, controls::publication_stuck(), "{refused:?}");
-    assert_eq!(
-        fired_on_entries("publication-stuck", entries),
-        0,
-        "{refused:?}: {entries:?}"
-    );
+    // At the cap the full chain is reported on the statuses ahead of the open log alone, so `chain-at-cap` has
+    // fired by then; the whole list below holds it to that one firing.
+    if refused == Refused::Cap {
+        let ahead = fired_on_entries("chain-at-cap", &entries[..opened]);
+        assert_eq!(ahead, 1, "{refused:?}: {entries:?}");
+    }
+    plateau(entries);
+    assert_eq!(fired_rows(entries), committed, "{refused:?}: {entries:?}");
 }
 
-/// A chain at its cap refuses the reservation: `chain-at-cap` fires once, and `publication-stuck` once while the
-/// owed Publish is held.
+/// A chain at its cap refuses the reservation: `chain-at-cap` and `owner-stalled` fire once each on both tenures,
+/// and `publication-stuck` and `replacement-refused` once each while the owed Publish is held.
 #[test]
 fn a_held_publication_at_a_chain_at_its_cap_gives_the_publication_stuck_row() {
     a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(Refused::Cap);
 }
 
 /// A required history that fills the delta region refuses the reservation with the chain below its cap:
-/// `chain-at-cap` stays silent, and `publication-stuck` fires once while the owed Publish is held.
+/// `chain-at-cap` stays silent, `owner-stalled` fires once on both tenures, and `publication-stuck` and
+/// `replacement-refused` once each while the owed Publish is held.
 #[test]
 fn a_held_publication_at_a_full_delta_region_gives_the_publication_stuck_row() {
     a_held_publication_fires_the_row_and_a_committed_one_is_its_twin(Refused::Region);
+}
+
+/// A wire PUT under a tenure whose suffix reservation was refused. The record's required history fills the delta
+/// region, so the open settles with the log closed and the capture owes the Publish that reopens it. Every capture
+/// start is refused, so the Publish stays owed and the owner's entry reads `publication_due` true, the value the
+/// row `publication-stuck` fires on. The log is required and never opened, and the client's PUT of an empty object
+/// waits for the open ahead of its grant: the owner counts one PREPARE that began a wait for journal room and no
+/// reservation refused under a cause of the log, so the PUT reached its PREPARE and was granted nothing, and from
+/// its start to its end the volume submits no payload write, where a granted PUT of an empty object submits the
+/// write of its record's header.
+#[test]
+fn a_put_under_a_refused_suffix_reservation_waits_ahead_of_its_grant_while_the_publish_is_owed() {
+    use super::capture_tests::policy_bounded;
+    use super::step_tests::NEVER;
+    /// Rounds the upload gets from its start.
+    const ROUNDS: u64 = 4_000;
+    /// The upload's wait. The owner's deadline counts whole milliseconds from the BEGIN, so it follows the client's.
+    const WAIT_US: u64 = 200_500;
+    let volume = refusing_volume(Refused::Region);
+    let serve = || {
+        staged_over(volume, |mut stage| {
+            let link = leaked();
+            let duties = super::step_tests::step_duties(&stage, Some(policy_bounded(NEVER, 1)));
+            let mut duties = duties.linked(linked(link));
+            let storage = stage.storage;
+            // What each turn of the owner shows the client's side: whether the open settled closed with its
+            // Publish owed, the payload writes the volume submitted, the PREPAREs that began a wait for journal
+            // room and the reservations the owner refused under a cause of the log so far, the log's requirement
+            // and opening, and the entry's `publication_due`.
+            let (owed, counts) = (Cell::new(false), Cell::new((0_u64, 0_u64, 0_u64)));
+            let (log, due) = (Cell::new(None), Cell::new(None));
+            // The upload, with whether it is prepared, its first round and the three counts at its start.
+            let mut upload = None;
+            let mut ended = None;
+            let mut waited = None;
+            let (served, _) = stage.serve_until(
+                |rounds, turn, stop| {
+                    let mut client = rounds.client.borrow_mut();
+                    if !owed.get() || client.state() != SessionState::Active {
+                        return;
+                    }
+                    let (id, prepared, from, before) = upload.get_or_insert_with(|| {
+                        let begun =
+                            client.put(object_key(200), CacheVersion(0), turn * ROUND_US, WAIT_US);
+                        let id = begun.expect("premise: the client starts its PUT");
+                        (id, false, turn, counts.get())
+                    });
+                    *prepared = *prepared || client.prepare(*id, 0, 0, 60_000).is_ok();
+                    if let Some(outcome) = client.put_outcome(*id) {
+                        let (writes, waits, causes) = counts.get();
+                        let rose = (writes - before.0, waits - before.1, causes - before.2);
+                        ended = Some((outcome, rose, owed.get(), log.get(), due.get()));
+                        waited = Some(turn - *from);
+                        stop.store(true, Ordering::Release);
+                    }
+                    assert!(turn < *from + ROUNDS, "the client decides its PUT");
+                },
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    let owes = (duties.capture.as_ref()).is_some_and(|capture| capture.publish_due);
+                    owed.set(duties.open_again && owes);
+                    let puts = owner.put_report();
+                    counts.set((
+                        owner.volume_report().writes_submitted,
+                        puts.journal_waits,
+                        puts.reserve_refused_history_unready + puts.reserve_refused_history_full,
+                    ));
+                    log.set((storage.with_suffix(|log| (log.required(), log.is_open()))).ok());
+                    let entry = owner.report_entry(now, &duties.observed());
+                    due.set(entry.and_then(|entry| entry.publication_due));
+                    exit
+                },
+            );
+            (served.exit, ended, waited)
+        })
+    };
+    let (exit, ended, waited) = crate::host::serve::tests::inline(serve);
+    assert_eq!(exit, Exit::Stopped);
+    let deadline = WAIT_US.div_ceil(ROUND_US);
+    assert!(
+        waited.is_some_and(|rounds| (deadline - 40..deadline).contains(&rounds)),
+        "the owner answers each PREPARE that comes again and refuses the upload inside the 4 ms ahead of its \
+         deadline, {deadline} rounds from its start; the wrong form leaves the PREPAREs unanswered and the upload \
+         ends at the client's resend budget, 63 ms: {waited:?}"
+    );
+    assert_eq!(
+        ended,
+        Some((
+            UploadOutcome::Failed(crate::net::Status::Contended),
+            (0, 1, 0),
+            true,
+            Some((true, false)),
+            Some(true)
+        )),
+        "the PUT's outcome, its payload writes, its wait for journal room and its refusals under a cause of the log, the owed Publish, the log required and unopened, and the entry's publication_due"
+    );
 }
 
 #[test]
@@ -2273,18 +2630,17 @@ fn the_entry_reads_a_publication_the_capture_owes_or_the_last_step_sampled() {
 
 /// An owner with no capture policy cannot publish, so a chain at its cap stops its open: no suffix step runs, every
 /// status reads `publication_due` and `roll_due` unavailable, and `publication-stuck` stays silent through twice its
-/// window. `chain-at-cap` fires once and is the one row that reports the tenure: every other row of the shipped
-/// catalog that reads an entry signal stays silent over these statuses. The rows are judged for a monitor whose
-/// first report of the writer boot carries the tenure's first status, so each tenure count's first reading is its
-/// baseline. `store-unknown-rate`, `store-refused-rate` and `store-unavailable-rate` measure gains in
-/// `entries.store.unknown`, `entries.store.refused` and `entries.store.unavailable` over time windows. All three
-/// counters stay constant across status entries, so each rate is zero. A
-/// monitor that holds the writer's report one sequence below with no entry of the tenure counts that first reading
-/// from zero, and this case does not judge it.
+/// window. The tenure keeps serving and serves no request, so its entries hold the serving [`plateau`].
+/// `chain-at-cap` and `owner-stalled` fire once each and are the two rows that report the tenure: every other row
+/// of the shipped catalog that reads an entry signal on a window of reports stays silent over these statuses, as
+/// [`fired_rows`] judges them, and the three rows on a window of time read counts that stay constant across the
+/// status entries.
 #[test]
-fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alone() {
-    use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries, window_of};
-    let limit = 2 * window_of("publication-stuck") + 4;
+fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_and_owner_stalled() {
+    use crate::failover::report::alarm_tests::window_of;
+    // Twice the window of `publication-stuck`, and no fewer entries than a baseline and the window of
+    // `owner-stalled`.
+    let limit = (2 * window_of("publication-stuck") + 4).max(window_of("owner-stalled") + 1);
     let stopped = owing(Refused::Cap, None, limit);
     let entries = &stopped.entries;
     assert_eq!(stopped.exit, Exit::Stopped);
@@ -2298,33 +2654,8 @@ fn an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_alon
         let flags = (entry.publication_due, entry.roll_due);
         assert_eq!(flags, (None, None), "{entry:?}");
     }
-    let (counted, timed) = entry_rows();
-    let mut fired: Vec<(&str, usize)> = (counted.iter())
-        .map(|id| (id.as_str(), fired_on_entries(id, entries)))
-        .collect();
-    for row in ["publication-stuck", "chain-at-cap"] {
-        assert!(fired.iter().any(|(id, _)| *id == row), "{row} is judged");
-    }
-    fired.retain(|(_, count)| *count != 0);
-    assert_eq!(fired, [("chain-at-cap", 1)]);
-    let timed: Vec<(&str, &str)> = (timed.iter())
-        .map(|(id, signal)| (id.as_str(), signal.as_str()))
-        .collect();
-    assert_eq!(
-        timed,
-        [
-            ("store-unknown-rate", "entries.store.unknown"),
-            ("store-refused-rate", "entries.store.refused"),
-            ("store-unavailable-rate", "entries.store.unavailable"),
-        ]
-    );
-    let counts = |entry: &VolumeEntry| {
-        let store = entry.store;
-        (store.unknown, store.refused, store.unavailable)
-    };
-    for entry in entries {
-        assert_eq!(counts(entry), counts(&entries[0]), "{entry:?}");
-    }
+    plateau(entries);
+    assert_eq!(fired_rows(entries), ["chain-at-cap", "owner-stalled"]);
 }
 
 /// The roll and publication flags of `entry`, in the order `roll_due`, `roll_active`, `publication_due`.
@@ -2439,7 +2770,6 @@ fn a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_
  {
     use crate::failover::report::alarm_tests::window_of;
     use crate::failover::rollout::tests::admitted_pairs;
-    use crate::storage::FillPublishError;
     let limit = 2 * window_of("handoff-due") + 4;
     let volume = warm_volume_certified(1);
     let restarted =
@@ -2476,9 +2806,9 @@ fn a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_
         "the bound stands: no FILL is acknowledged"
     );
     assert!(
-        !second.refused.is_empty()
-            && (second.refused.iter()).all(|refused| *refused == FillPublishError::History),
-        "the storage refuses each FILL History: {:?}",
+        second.unreserved > 0 && second.refused.is_empty(),
+        "the storage refuses each FILL at its reservation, since the stopped open left the log closed: {} refused there, {:?} at their publication",
+        second.unreserved,
         second.refused
     );
     let (_, _, freed) = standby_wave(roll_flags(second.entries.last().unwrap()));

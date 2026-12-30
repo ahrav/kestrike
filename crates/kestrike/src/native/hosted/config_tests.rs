@@ -17,7 +17,7 @@ use super::super::containment::{EndpointError, FRAME};
 use super::super::dataplane::SOURCE_PORTS;
 use super::super::ena::EnaPort;
 use super::super::env::EnvError;
-use super::super::env::init_tests::scripted;
+use super::super::env::init_tests::{POOL, scripted};
 use super::super::mempool::PacketMempool;
 use super::super::watchdog::Supervisor as _;
 use super::super::wire::{Station, Wire, WireError};
@@ -31,8 +31,8 @@ use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::driver::table::RECORD_BYTES;
 use crate::net::{
     CONFIRM_REPEATS, Caps, ClientConfig, EndpointConfigError, FRAGMENT_LEN, FetchBoxesError,
-    FetchConfig, FetchLadderError, MAX_WINDOW, PacketPool, PacketPoolError, SourceSlot,
-    UploadConfig,
+    FetchConfig, FetchLadderError, MAX_SLOT_CAP, MAX_WINDOW, PacketPool, PacketPoolError,
+    SourceSlot, UploadConfig,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
@@ -257,6 +257,11 @@ pub(super) const ROWS: &[Row] = &[
         change: |config| config.mappings = PathBuf::from("bind/mappings"),
     },
     Row {
+        bound: "a relative mappings path that holds a line feed",
+        field: "mappings",
+        change: |config| config.mappings = PathBuf::from("bind\n/mappings"),
+    },
+    Row {
         bound: "a path that names no mappings file",
         field: "mappings",
         change: |config| config.mappings = PathBuf::from("/var/lib/kestrike/bind/"),
@@ -407,6 +412,14 @@ pub(super) const ROWS: &[Row] = &[
         change: |config| {
             paired(config);
             config.slots[0].endpoints.clear();
+        },
+    },
+    Row {
+        bound: "a slot that leaves the standby out beside two clients and two peers",
+        field: "slots",
+        change: |config| {
+            paired(config);
+            config.slots[0].endpoints = vec![0];
         },
     },
     Row {
@@ -646,18 +659,41 @@ fn engine_s_refusal(valid: &Valid) -> Option<PacketPoolError> {
     PacketPool::new(&arena, PoolKind::PacketReceive, dataplane.reserve).err()
 }
 
-/// `row`'s change to a valid configuration is refused with the row's field. A row that passes is followed to the engine, whose own refusal of it is the failure's text.
-fn refused(row: &Row) {
+/// Asserts that `line`, a printed line of `row`'s refusal, opens with the row's field and a colon, so the field stands in a log that holds the line alone, and that it holds no carriage return and no line feed, so it is one line of that log.
+fn opens_with_its_field(row: &Row, line: &str) {
+    let opening = format!("{}: ", row.field);
+    assert!(
+        line.starts_with(&opening),
+        "{}: the line opens with `{opening}`: {line}",
+        row.bound
+    );
+    assert!(
+        !line.contains(['\r', '\n']),
+        "{}: the line is one line: {line:?}",
+        row.bound
+    );
+}
+
+/// `row`'s change to a valid configuration is refused with the row's field, and the text `printed` gives for the refusal opens with that field. A row that passes is followed to the engine, whose own refusal of it is the failure's text. The table's case and the control of its lines run this one check and differ in `printed` alone.
+fn refused_as(row: &Row, printed: impl Fn(&ConfigError) -> String) {
     let mut config = config();
     (row.change)(&mut config);
     match config.validate() {
-        Err(error) => assert_eq!(error.field(), row.field, "{}: {error:?}", row.bound),
+        Err(error) => {
+            assert_eq!(error.field(), row.field, "{}: {error:?}", row.bound);
+            opens_with_its_field(row, &printed(&error));
+        }
         Ok(valid) => panic!(
             "{}: a refused row reached the engine's own refusal: {:?}",
             row.bound,
             engine_s_refusal(&valid)
         ),
     }
+}
+
+/// `row`'s change to a valid configuration is refused with the row's field, and the refusal's printed line opens with that field.
+fn refused(row: &Row) {
+    refused_as(row, ConfigError::to_string);
 }
 
 /// The scripted stages' configuration passes the checks and lends the bring-up its own form. The case holds the configuration's view alone: it builds no client and no driver, so the client's own check of the transport's receive ring is not run here, and the value is no example a writing service can copy.
@@ -841,6 +877,195 @@ fn negative_control_a_reserve_let_through_reaches_the_receive_view_s_own_refusal
     refused(&RESERVE);
 }
 
+/// The control of `b-refusal-line-names-its-field-or-file`: the refusal's `Debug` form, which prints the kind alone and is the one printed form a refusal has where the configuration's error has no text of its own, is handed to the table's check in the line's place, and the check fails at the table's first row. The control runs the check the table's case runs, [`refused_as`], so it fails only while that check holds the printed text to its opening.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(
+    expected = "a node mask of no node: the line opens with `dataplane.nodes: `: Arena(EmptyNodeMask)"
+)]
+fn negative_control_a_text_that_prints_the_kind_alone_fails_the_check_of_the_line_s_opening() {
+    refused_as(&ROWS[0], |error| format!("{error:?}"));
+}
+
+/// The printed line of the refusal of the row of [`ROWS`] whose bound reads `bound`.
+fn line_of(bound: &str) -> String {
+    let row = ROWS.iter().find(|row| row.bound == bound);
+    let mut config = config();
+    (row.expect("a row of the table").change)(&mut config);
+    let refused = config.validate().expect_err("the row is refused");
+    refused.to_string()
+}
+
+/// A refusal's line states its bound behind its field: a bound between two fields names the other field by its path, a bound a constant states holds that constant's number, and a kind that carries the value its check read prints it. The rows are the standing table's, read by their bound, and the budget's refusal is formed here with a use above zero, so the bytes needed, 60 charged and 50 more, differ from the last charge. A refusal of a client behind the first is formed here too, a standby whose batch passes the request driver's bound: its line opens with the field of the refusal it holds, names the client by its index, and then reads as the owner's same refusal reads. So is a refusal of the fetch resends at a retry time whose low end is not the engine's constant.
+///
+/// The case rejects a line that prints the kind's name behind the field, one that reads a bound's number from another constant, as the slot cap's for the window's, one that prints the budget's last charge where the bytes needed stand, one that prints a later client's refusal with no index, one that prints the constant of the fetch resends where the low end of the ladder's own retry time stands, and a line of the slots that names no cause of a slot that leaves an endpoint out.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refusal_s_line_states_its_bound_with_its_constant_s_number_and_names_both_fields() {
+    let (retry, attempts) = (FetchConfig::MIN_RETRY_US, FetchConfig::MIN_ATTEMPTS);
+    // The engine's own function gives the low end of the resends for the fixture's retry time.
+    let retry_us = client().fetch.retry_us;
+    let least = FetchConfig::least_attempts(retry_us);
+    let lines = [
+        (
+            "a session window one above the engine's largest",
+            format!(
+                "clients.caps: a session cap lies outside the engine's range: `slots` in 1 through {MAX_SLOT_CAP}, `window` in 1 through {MAX_WINDOW}"
+            ),
+        ),
+        (
+            "a fetch retry time under the engine's low end",
+            format!(
+                "clients.fetch.retry_us: a retry time of {} microseconds is below the engine's low end, {retry}",
+                retry - 1
+            ),
+        ),
+        (
+            "fetch resends under the engine's low end",
+            format!(
+                "clients.fetch.attempts: {} resends are below {least}, the engine's low end for a retry time, `clients.fetch.retry_us`, of {retry_us} microseconds",
+                attempts - 1
+            ),
+        ),
+        (
+            "a controller's endpoint of no byte",
+            "supervisor: the controller's endpoint id is empty, so a request of the containment channel would name nothing"
+                .to_owned(),
+        ),
+        (
+            "a controller's endpoint of two lines",
+            "supervisor: the controller's endpoint id holds a line break, so a request of the containment channel would span frames"
+                .to_owned(),
+        ),
+        (
+            "a controller's endpoint one byte past the longest its acknowledgement frames",
+            "supervisor: the controller's endpoint id is too long for the containment channel's frames"
+                .to_owned(),
+        ),
+        (
+            "a slot of an owner and its standby with no client for the standby",
+            "clients: the list is not the one the runtime's one slot names: the slot of `slots` lists an owner and its standbys, with one client for each, and it stands over the peers of `dataplane.peers` and not over this list, so an endpoint the slot lists has no client or a client stands that the slot does not list"
+                .to_owned(),
+        ),
+        (
+            "a slot of an owner and its standby with no peer for the standby",
+            "dataplane.peers: the list is not one the clients and the wire take: it holds another count of peers than `clients` holds clients, where client `i` serves peer `i`, more peers than a peer index names, or two peers at one address whose source ports overlap"
+                .to_owned(),
+        ),
+        (
+            "a slot that leaves the standby out beside two clients and two peers",
+            "slots: the list is not one slot, under a shard number from 1, that lists each endpoint that may serve its shard once, the owner and its standbys: it holds no slot or a second one, the slot declares shard zero, or the slot lists no endpoint, an endpoint twice, or an endpoint that neither a client of `clients` nor a peer of `dataplane.peers` stands for, or leaves out an endpoint that a client and a peer stand for"
+                .to_owned(),
+        ),
+        (
+            "a batch above the request driver's bound, inside a reserve that holds it",
+            format!(
+                "clients.batch: the batch lies outside 1 through {INVALIDATED_INBOX}, the INVALIDATED frames the engine keeps between two turns"
+            ),
+        ),
+        (
+            "a batch above the reserve",
+            "clients.batch: the batch is zero or above the receive reserve, `dataplane.reserve`"
+                .to_owned(),
+        ),
+        (
+            "a reserve at the receive pool's count",
+            "dataplane.reserve: the reserve is not below the count of the `PacketReceive` pool of `dataplane.pools`"
+                .to_owned(),
+        ),
+        (
+            "bootstrap resends at the engine's CONFIRM repeats",
+            format!(
+                "clients.bootstrap_attempts: the bootstrap resends do not exceed the engine's CONFIRM repeats, {CONFIRM_REPEATS}"
+            ),
+        ),
+        (
+            "a backoff ceiling one microsecond below the opening time",
+            "backoff_ceiling_us: the ceiling lies below the client's opening time: `clients.bootstrap_attempts` resends and one more, each `clients.bootstrap_retry_us` microseconds apart"
+                .to_owned(),
+        ),
+        (
+            "a silence floor one microsecond below the larger retry interval",
+            "silence_floor_us: the floor lies below the larger of the client's two retry intervals, `clients.fetch.retry_us` and `clients.upload.retry_us`"
+                .to_owned(),
+        ),
+        (
+            "a base port whose last source port is past the port numbers",
+            format!(
+                "dataplane.port: the last of the {SOURCE_PORTS} consecutive source ports that start at this host's base port lies above the last port number, 65535"
+            ),
+        ),
+        (
+            "a peer's base port whose last source port is past the port numbers",
+            format!(
+                "dataplane.peers: the last of the {SOURCE_PORTS} consecutive source ports that start at a peer's base port lies above the last port number, 65535"
+            ),
+        ),
+        (
+            "read-response buffers shorter than one fragment",
+            format!(
+                "dataplane.pools: the list holds no `ReadResponse` buffer of at least one fragment, {FRAGMENT_LEN} bytes, for a put of each client of `clients` to send from: no buffer of that kind, fewer buffers than clients, or buffers shorter than one fragment"
+            ),
+        ),
+        (
+            "fewer entries than request slots",
+            "entries: fewer entries than a client's request slots, `clients.caps.slots`"
+                .to_owned(),
+        ),
+        (
+            "no pool",
+            "dataplane.pools: the list holds no pool".to_owned(),
+        ),
+    ];
+    let short = ConfigError::EngineBytes {
+        exceeded: EngineBudgetExceeded {
+            limit: 100,
+            used: 60,
+            requested: 50,
+        },
+        part: "entries",
+    };
+    let (mut read, mut held): (Vec<_>, Vec<_>) = lines
+        .into_iter()
+        .map(|(bound, line)| (line_of(bound), line))
+        .unzip();
+    // A standby's refusal, under its index: the owner's batch stands at the request driver's bound and the standby's passes it, inside a reserve that holds both.
+    let mut standby = config();
+    roomy(&mut standby, INVALIDATED_INBOX + 1);
+    standby.clients[0].batch = INVALIDATED_INBOX;
+    paired(&mut standby);
+    standby.clients[1].batch = INVALIDATED_INBOX + 1;
+    let later = standby
+        .validate()
+        .expect_err("the standby's batch is refused");
+    read.push(later.to_string());
+    held.push(format!(
+        "clients.batch: the client at index 1 of `clients`: the batch lies outside 1 through {INVALIDATED_INBOX}, the INVALIDATED frames the engine keeps between two turns"
+    ));
+    // A retry time whose low end of resends lies above the constant: at 3,000 microseconds a waiting read's answer comes behind 35 waits, of which the first three resends cover 7 and each resend behind them 8, so the low end is 3 and 4 more, 7, worked by hand. One resend fewer is refused.
+    let mut quick = config();
+    quick.clients[0].fetch.retry_us = 3_000;
+    quick.clients[0].fetch.attempts = 6;
+    let few = quick.validate().expect_err("six resends are refused");
+    read.push(few.to_string());
+    held.push("clients.fetch.attempts: 6 resends are below 7, the engine's low end for a retry time, `clients.fetch.retry_us`, of 3000 microseconds".to_owned());
+    read.push(short.to_string());
+    held.push("dataplane.engine_bytes: the limit does not hold the whole of what the start charges, and `entries` is the first part past it: 110 bytes are needed, 60 charged and 50 more, and the limit is 100".to_owned());
+    assert_eq!(read, held);
+    let handed: Box<dyn std::error::Error> = Box::new(short);
+    assert_eq!(
+        handed.to_string(),
+        read[read.len() - 1],
+        "the refusal is an error"
+    );
+}
+
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -880,6 +1105,17 @@ fn each_refusal_carries_the_validator_s_own_error() {
     assert_eq!(
         refusal(RESERVE.change),
         ConfigError::Endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve))
+    );
+    let ring = EndpointConfigError::Ring {
+        reserve: 23,
+        ring: 16,
+        batch: 8,
+    };
+    assert_eq!(ConfigError::Endpoint(ring).field(), "dataplane.reserve");
+    // Three values that differ, so a line that exchanges two of them reads another sentence.
+    assert_eq!(
+        ConfigError::Endpoint(ring).to_string(),
+        "dataplane.reserve: the reserve of 23 buffers is below the stated receive ring of 16 plus one batch, `clients.batch`, of 8"
     );
     assert_eq!(refusal(|config| config.entries = 1), ConfigError::Entries);
     assert_eq!(
@@ -1256,7 +1492,7 @@ fn a_debit_whose_sum_overflows_names_entries_though_its_product_can_be_formed() 
     assert_eq!(budget.used(), 0, "a refused debit leaves the use unchanged");
 }
 
-/// A PAYLOAD POOL OF NO DESCRIPTOR IS REFUSED AHEAD OF THE SUM: a payload pool of no descriptor has no size by the pool's own function, and no such value reaches the sum. The bring-up's validator of native values refuses it ahead of the sum, so the load and the sizing call both read `Descriptors`, naming `dataplane.descriptors`. A load that left the value to its stage would pass it, and a sum that met the value and took the missing size for the largest count would refuse it by `dataplane.engine_bytes`.
+/// A PART WITH NO SIZE IS THE BRING-UP'S TO REFUSE: a payload pool of no descriptor has no size by the pool's own function, and the sum counts it at no byte. The value passes the checks under the fixture's limit, so its refusal stays the bring-up's, by its own check of its values, and the public sum of that value is the fixture's less the fixture's payload pool, by the pool's own function at the fixture's descriptors. A sum that refused such a part at load, or one that took the missing size for the largest count, would refuse the value by `dataplane.engine_bytes`.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1266,9 +1502,11 @@ fn a_payload_pool_of_no_descriptor_has_no_size_and_is_refused_ahead_of_the_sum()
     assert_eq!(PacketMempool::payload_charge(0), None);
     let mut config = config();
     config.dataplane.descriptors = 0;
-    assert_eq!(config.engine_bytes_needed(), Err(ConfigError::Descriptors));
-    let refused = config.validate().map(drop);
-    assert_eq!(refused, Err(ConfigError::Descriptors));
+    assert_eq!(whole(&config), whole(&fixture) - payload);
+    assert!(
+        config.validate().is_ok(),
+        "the bring-up refuses, not the checks"
+    );
 }
 
 /// THE SOURCE SLOTS STOP AT 65,536: the sum counts one source slot for each `ReadResponse` buffer up to the 65,536 a frame's slot index names and none past it, while the arena and the burst keep growing with the pool. The case sizes values alone, at the fixture's count and at 65,535, 65,536 and 65,537 buffers: it takes the arena's own charge and the burst's own charge at the pool's count off each public sum, and holds what is left to the fixture's by the case's own count of slots times one slot's size. A sum that sized the slots by the pool's raw count grows by a slot at 65,537, and a sum with another cap, or none, misses a figure. No arena is built and nothing is started.
@@ -1609,7 +1847,7 @@ fn a_hugepage_directory_s_form_is_refused_at_load_and_its_encoding_by_the_initia
     let fixture = config().dataplane.hugepage_dir;
     assert!(fixture.is_absolute() && fixture.to_str().is_some());
     assert_eq!(loaded(&fixture), Ok(()));
-    let (started, steps) = scripted(&fixture);
+    let (started, steps) = scripted(Path::new(POOL));
     assert_eq!(started, Ok(()));
     assert!(steps > 0, "the initialization ran its steps");
     for dir in [not_utf8(), PathBuf::from(NUL_INSIDE)] {

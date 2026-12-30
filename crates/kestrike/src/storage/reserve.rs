@@ -71,7 +71,8 @@ use super::allocation::{AllocationId, ExtentReservation};
 use super::blocks::{Block, BlockArena};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 use super::extent::{ExtentAllocator, ExtentLocator, ExtentRefusal, HeldPhase};
-use super::free::window_of;
+use super::failed_writes::ReadFault;
+use super::free::{FreeSlots, window_of};
 use super::gate::GateError;
 use super::held::Held;
 use super::layout::{AllocationLayout, IO_UNIT, LayoutError};
@@ -81,9 +82,9 @@ use super::pending::unmark_parked_slot;
 use super::portable::PortableExpiry;
 use super::probe::{self, Primitive};
 use super::tables::{
-    EXTENT_REFUSED, PoolAccess, SEQUENCE_REFUSED, SlotIndex, SlotState, Tables, hold_extent,
-    release_extent,
+    EXTENT_REFUSED, PoolAccess, SEQUENCE_REFUSED, SlotIndex, SlotState, Tables, release_extent,
 };
+use super::tail_page::leave_tail_unit;
 use super::word::{
     self, FLAGS, INCARNATION, MARKER, POLICY, RANGE_DROPPED, STATE, VISITED, WRITE_FAILED,
     WRITE_MARKS,
@@ -121,6 +122,7 @@ pub enum ReserveError {
     /// spent, so the refusal changes nothing; it lasts until service returns
     /// retired extents.
     RetiredPressure,
+    WritesFailed,
     /// The attached volume's gate, load or replay is unfinished.
     Bootstrapping,
 }
@@ -327,24 +329,41 @@ impl<P: Platform> Storage<P> {
             return Err(refusal);
         }
         budget.debit(WorkKind::Update)?;
-        // Under the gate, so a gate exchange that waits for hints has
-        // completed; the claim's record exchange, the revalidation's shard-gate
-        // exchange and the bind's gate exchange then wait once for every line
-        // the claim, the place claim and the bind store through, the window's
-        // records and tables and the bucket's summary and both bucket lines,
-        // in parallel.
-        if let Some(fingerprint) = fingerprint {
-            live.prefetch_claim(fingerprint);
-            self.prefetch_bucket(fingerprint, true);
-        }
+        // The prefetches target the lines that claim and bind will write: the selected slot's record and table entries, the bucket summary, and both bucket lines.
+        let mut access = access.poison_on_unwind();
         let window = fingerprint
             .and_then(|fingerprint| window_of(fingerprint, live.descriptor().slot_count));
+        if let Some(fingerprint) = fingerprint {
+            if let Some(slot) =
+                window.and_then(|start| placed_slot(&access.tables().free_slots(), start))
+            {
+                live.prefetch_slot_claim(slot);
+            }
+            self.prefetch_bucket(fingerprint, true);
+        }
         // Both outcomes of the claim end the hold through `release`, one
         // release store, so from here the hold's drop is a panic of the
         // claim, and that drop poisons the gate also in a reservation made by
         // a thread that was already unwinding.
-        let mut access = access.poison_on_unwind();
         let claimed = claim(&mut access, live, &layout, window, budget);
+        if claimed.is_ok() {
+            let kept = live.telemetry().kept_run();
+            self.maintain.take_runs(kept, layout.units() as u64, 1);
+        }
+        // A claim refused for room while a slot is retired asks the store for a certified end, and says that a
+        // slot awaits its return.
+        if matches!(
+            claimed,
+            Err(ReserveError::RetiredPressure
+                | ReserveError::CleanReserve
+                | ReserveError::ObjectSlotsFull
+                | ReserveError::PayloadFull)
+        ) && access.tables().state.ledger.retired != 0
+        {
+            self.returns.asks.store(true, Ordering::Relaxed);
+            self.returns.presses.store(true, Ordering::Relaxed);
+            self.returns.awaited.store(true, Ordering::Relaxed);
+        }
         access.release();
         let claim = claimed?;
         let id = AllocationId::new(SlotIndex(claim.slot), claim.incarnation);
@@ -410,18 +429,15 @@ fn claim(
     // `AllocationLayout::new` holds a layout to one extent, at most 63 units:
     // `EXTENT_PAYLOAD` bytes behind a header of at most one unit.
     let units = layout.units() as u32;
+    if live.fills_stopped() {
+        return Err(ReserveError::WritesFailed);
+    }
     // The retired allowance, then the clean reserve, before any mutation:
     // the free units read under the gate are the actual ones, so concurrent
     // claims serialize on this check and none spends the reserve or a
     // promise.
-    let pressure = retired_pressure(tables, live);
-    let short = u64::from(units) > claimable_units(tables, live);
-    if pressure | short {
-        return Err(if pressure {
-            ReserveError::RetiredPressure
-        } else {
-            ReserveError::CleanReserve
-        });
+    if let Some(refusal) = claim_refusal(tables, live, u64::from(units)) {
+        return Err(refusal);
     }
     let (slot, incarnation) = take_slot(tables, live, window, budget)?;
     let payload = layout.payload();
@@ -475,6 +491,22 @@ fn claim(
         slot,
         incarnation,
         locator,
+    })
+}
+
+/// `RetiredPressure` takes precedence over `CleanReserve` when both conditions hold.
+#[inline(always)]
+pub(super) fn claim_refusal(
+    tables: &mut Tables<'_>,
+    live: &Pool,
+    units: u64,
+) -> Option<ReserveError> {
+    let pressure = retired_pressure(tables, live);
+    let short = units > claimable_units(tables, live);
+    (pressure | short).then_some(if pressure {
+        ReserveError::RetiredPressure
+    } else {
+        ReserveError::CleanReserve
     })
 }
 
@@ -594,10 +626,17 @@ pub(crate) enum RestoreRefusal {
     NotFree,
     /// The read predicate refuses the record session for the attaching writer's session.
     Session,
+    TailRows,
 }
 
 /// Steps one slot take needs affordable before it runs: the take and the give-back that restores the slot when its extent is refused.
 pub(crate) const TAKE_BUNDLE: usize = 2;
+#[inline(always)]
+fn placed_slot(free: &FreeSlots<'_>, start: usize) -> Option<usize> {
+    free.first_in_window(start)
+        .or_else(|| free.next_from(start))
+}
+
 /// Takes free slots from the set, the lowest free slot of `window` or the
 /// first free slot after it, or the first at or after the claim cursor
 /// without a window, until one can advance its incarnation, quarantining
@@ -628,9 +667,7 @@ pub(super) fn take_slot(
         let cursor = tables.state.cursor_claim;
         let free = tables.free_slots();
         let found = match window {
-            Some(start) => free
-                .first_in_window(start)
-                .or_else(|| free.next_from(start)),
+            Some(start) => placed_slot(&free, start),
             None => free.next_from(cursor),
         };
         let Some(slot) = found else {
@@ -731,17 +768,24 @@ pub(crate) fn return_extent(
     if previous & (word::ABANDONED | word::RETIRED) == word::ABANDONED {
         unmark_parked_slot(pool.parked_slots(), slot);
     }
+    // A slot whose record keeps no tail leaves its place zero, a line that the return then does not touch. A member of
+    // a tail page keeps bytes at any count of units, so a pool that shares pages clears each place.
+    let mut keeps = true;
     if let Held::Direct(locator) = tables.held(slot) {
         pool.place.unlink(slot, locator.start_unit());
         if phase == HeldPhase::Reserved {
             tables.extents().record_in(locator.start_unit());
         }
+        keeps = super::kept::keeps(locator.len_units()) || !pool.tail_places().is_empty();
     }
     // The record's locator, fixed since the claim, names what the allocator
     // and, for a sequence, the arena take back; an extent whose units are not all held is corrupt, and the
     // panic poisons the gate the caller holds.
-    let returned = return_held(tables, pool, slot, phase, previous & WRITE_MARKS);
+    let mut returned = return_held(tables, pool, slot, phase, previous & WRITE_MARKS);
     let units = returned.units;
+    if let Some(place) = pool.tail_places().take(slot) {
+        returned.visits += leave_tail_unit(tables, pool, place, 1);
+    }
     #[cfg(test)]
     RETURN_VISITS.with(|total| total.set(total.get() + returned.visits));
     // The extent's return ends membership: a still-linked slot leaves its
@@ -750,6 +794,9 @@ pub(crate) fn return_extent(
     // starts clean.
     tables.queue().clear(slot, units, previous);
     tables.clear_naming(slot);
+    if keeps {
+        pool.kept().clear(slot);
+    }
     tables.state.ledger.free += 1;
     release_slot(tables, slot);
     match phase {
@@ -789,12 +836,15 @@ fn return_held(
     phase: HeldPhase,
     failed: u64,
 ) -> Returned {
-    let tail = tables.tails[slot];
+    let tail = tables.tail(slot);
     let returned = match tables.held(slot) {
         Held::Direct(locator) => {
             let payload = pool.extent_payload(locator, Some(tail));
             let extents = &mut tables.extents();
-            let marked = failed & WRITE_FAILED != 0;
+            let marked = match failed & WRITE_FAILED != 0 {
+                true => Some(Failed::Write),
+                false => pool.failed_writes.take_read(locator).map(Failed::Read),
+            };
             let (freed, visits) = give_back(extents, pool, locator, (phase, payload), marked);
             Returned {
                 units: locator.len_units(),
@@ -810,6 +860,7 @@ fn return_held(
         }
     };
     tables.bound_runs();
+    pool.note_room();
     returned
 }
 
@@ -911,7 +962,7 @@ pub(crate) struct ReturnedExtent {
 /// of the slot is its final one. The extent's charge moves to free:
 /// its payload from `phase`, its padding from waste. On a slot whose word
 /// holds [`WRITE_FAILED`], an extent that shares a unit with a recorded
-/// failed write goes to [`hold_extent`] first. The slot, its word,
+/// failed write reaches the hold set first. The slot, its word,
 /// its incarnation, its pending membership and its block stay as they
 /// are, and a slot in flight has its in-flight units shrink by the
 /// extent's. The caller holds the gate, has validated that no accessor
@@ -943,7 +994,7 @@ pub(crate) fn return_last(
         "an extent returned while a right or the anchor is outstanding, or with a malformed word"
     );
     let owner = AllocationId::new(SlotIndex(slot), word::incarnation(current));
-    let tail = tables.tails[slot];
+    let tail = tables.tail(slot);
     let (mut arena, mut extents) = tables.blocks_and_extents();
     let mut prefix = arena.open(block, owner, count).expect(SEQUENCE_REFUSED);
     // A prefix of one is left for the final return.
@@ -967,6 +1018,7 @@ pub(crate) fn return_last(
         visits: 1 + visits,
     };
     tables.bound_runs();
+    pool.note_room();
     tables.queue().returned_part(extent.units, current);
     if phase == HeldPhase::Retired {
         tables.uncharge(slot, extent.units, false);
@@ -976,23 +1028,29 @@ pub(crate) fn return_last(
     Some(extent)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Failed {
+    Read(ReadFault),
+    Write,
+}
+
 #[inline(always)]
-fn take_failed(pool: &Pool, failed: u64, locator: ExtentLocator) -> bool {
+pub(super) fn take_failed(pool: &Pool, failed: u64, locator: ExtentLocator) -> Option<Failed> {
     if failed & WRITE_FAILED == 0 {
-        return false;
+        return pool.failed_writes.take_read(locator).map(Failed::Read);
     }
     let recorded = pool.failed_writes.take(locator);
-    recorded || failed & RANGE_DROPPED != 0
+    (recorded || failed & RANGE_DROPPED != 0).then_some(Failed::Write)
 }
 
 /// Returns the units freed and the visits counted.
 #[inline(always)]
-fn give_back(
+pub(super) fn give_back(
     extents: &mut ExtentAllocator<'_>,
     pool: &Pool,
     locator: ExtentLocator,
     (phase, payload): (HeldPhase, usize),
-    offered: bool,
+    offered: Option<Failed>,
 ) -> (u32, usize) {
     match try_hold(extents, pool, locator, (phase, payload), offered) {
         Some(visits) => (0, visits),
@@ -1003,23 +1061,37 @@ fn give_back(
     }
 }
 
+/// FAILED-PLACE-KEPT: the extent of a failed write stays taken. The hold set records it, or the pool counts its units
+/// and stops fills.
 #[inline(always)]
 fn try_hold(
     extents: &mut ExtentAllocator<'_>,
     pool: &Pool,
     locator: ExtentLocator,
     (phase, payload): (HeldPhase, usize),
-    offered: bool,
+    offered: Option<Failed>,
 ) -> Option<usize> {
-    if !offered {
-        return None;
+    let failed = offered?;
+    let held = extents.hold(locator, phase, payload, pool.hold_floor());
+    if held != Ok(true) {
+        match failed {
+            Failed::Read(fault) => {
+                assert!(held.is_ok(), "{EXTENT_REFUSED}");
+                if fault != ReadFault::Place {
+                    return None;
+                }
+                extents.keep(locator, phase, payload);
+                pool.keep_unreadable(locator.len_units());
+            }
+            Failed::Write => {
+                let refused = pool.holds_refused.load(Ordering::Relaxed);
+                (pool.holds_refused).store(refused.saturating_add(1), Ordering::Relaxed);
+                extents.keep(locator, phase, payload);
+                pool.stop_fills(locator.len_units());
+            }
+        }
     }
-    let held = hold_extent(extents, locator, phase, payload, pool.hold_floor());
-    if held.is_none() {
-        let refused = pool.holds_refused.load(Ordering::Relaxed);
-        (pool.holds_refused).store(refused.saturating_add(1), Ordering::Relaxed);
-    }
-    held
+    Some(extents.visits())
 }
 
 /// Returns the run `(low, high, payload)` of adjoining extents from phase
@@ -1886,7 +1958,7 @@ mod tests {
     fn a_placed_claim_hints_the_lines_its_claim_and_bind_store_through() {
         use super::super::prefetch::WRITE_HINTS;
         use super::super::publish_tests::{index_config, storage as indexed};
-        const CLAIM_HINTS: usize = 5;
+        const CLAIM_HINTS: usize = 4;
         const BUCKET_HINTS: usize = 3;
         let limits = [8usize];
         let storage = indexed(16, &index_config(&limits, (1, 1), 1));

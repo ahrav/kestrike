@@ -11,12 +11,17 @@
 //!   its incarnation lies above the one the slot's `Free` word last issued, so a refusal leaves the tables as the
 //!   lane found them.
 //! - FOLD-ONCE: [`Tables::fold_lanes`] applies every effect a lane leaves pending exactly once: the summary bits of
-//!   each level-0 word a lane emptied, the lane's policy sublist spliced at the domain head in lane order, the slot
-//!   ledger, the capture membership count, the insertion clock at the last step a lane gave, the earliest
+//!   each level-0 word a lane emptied, the lane's policy sublists spliced in lane order, the slot ledger, the capture membership count, the insertion clock at the last step a lane gave, the earliest
 //!   deadline and, as the pool's kept run, the units of the longest `Held::Direct` extent a lane installed.
-//!   A lane installs with the capture lock and the pool gate held by the caller, so a fold whose `turn` is `None`
-//!   equals installing the same bindings one at a time in lane order.
-//! - ORDER-BY-PLACE: A warm load links a single-place volume's members in extent order.
+//!   A lane installs with the capture lock and the pool gate held by the caller, so a fold equals
+//!   installing the same bindings one at a time in lane order.
+//! - ORDER-BY-READING: lanes that [`ByReading`] ranks give each member the insertion step of its rank and keep one
+//!   sublist for each of its parts. Each fold leaves the members of every fold so far in the order of their parts, the
+//!   oldest at the tail, and those of one part in the order of their installs. Lanes without ranks keep one sublist,
+//!   which the fold splices at the domain head.
+//! - ORDER-BY-PLACE: on a single-place volume, [`Tables::order_by_place`] moves a warm load's members to the head by
+//!   their extents' first units, from the allocator's cursor on, a bounded count a step. A step ends with every
+//!   member linked.
 
 use std::sync::MutexGuard;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,13 +30,14 @@ use super::super::recovery::Capture;
 
 use super::super::held::Held;
 use super::super::owner::Pool;
-use super::super::policy::{POLICY_NONE, PolicySlot};
+use super::super::place::{PlaceLists, REGION_UNITS};
+use super::super::policy::{POLICY_NONE, PolicySlot, Queue};
 use super::super::record::{RecordIdentity, admits};
 use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::slot::Record;
 use super::super::tables::SlotState;
 use super::super::word::{self, INCARNATION, LINKED, MARKER, POLICY, VISITED};
-use super::Tables;
+use super::{ByReading, TAIL_BITS, Tables};
 
 /// One lane's share of the slot tables for slots `[start, end)`.
 pub(crate) struct Lane<'t> {
@@ -49,7 +55,22 @@ pub(crate) struct Lane<'t> {
     steps: &'t [AtomicU64],
     /// The lane's insertion steps: the last it gave, or the clock it started from, and the last reserved for it.
     step: (u64, u64),
+    ranks: Option<&'t ByReading>,
     folded: Folded,
+}
+
+/// A policy sublist, its newest member and its oldest, or [`POLICY_NONE`] in both where it is empty.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Links {
+    head: u32,
+    tail: u32,
+}
+
+impl Links {
+    const EMPTY: Self = Self {
+        head: POLICY_NONE,
+        tail: POLICY_NONE,
+    };
 }
 
 /// What a lane leaves for [`Tables::fold_lanes`].
@@ -62,20 +83,34 @@ pub(crate) struct Folded {
     longest: u32,
     /// The level-0 free words the lane emptied, the first inline, so a lane of one binding allocates nothing.
     emptied: (Option<usize>, Vec<usize>),
-    /// The lane's policy sublist, newest first.
-    head: u32,
-    tail: u32,
+    /// The policy sublist of a lane without ranks.
+    list: Links,
+    /// The policy sublist of each part of a lane with ranks.
+    parts: Vec<Links>,
     earliest: u32,
     /// The last insertion step the lane gave, or the clock it started from.
     last: u64,
 }
 
-/// The slot index where [`Tables::fold_lanes`] starts its search for the list's tail: `slots` scaled by bits 32 to
-/// 63 of `writer * floor(2^64 / φ)`, where φ is the golden ratio. For positive `slots`, the result lies in
-/// `0..slots`.
-fn drawn_slot(writer: u64, slots: usize) -> usize {
-    let fraction = writer.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
-    ((fraction * slots as u64) >> 32) as usize
+/// [`Tables::order_by_place`] budgets this many region visits per movable member.
+const REGIONS_A_MEMBER: usize = 64;
+
+/// A warm load's walk of the lists by place: the allocator's cursor at the first visit and the region visits made.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Walk {
+    cursor: Option<u64>,
+    visits: usize,
+}
+
+/// How a step of [`Tables::order_by_place`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ordered {
+    /// The allocator returned no memory for the lists by place.
+    Refused,
+    /// The walk continues in a later step.
+    Paused,
+    /// The walk visited every region.
+    Whole,
 }
 
 /// The lane length for `slots` slots over `lanes` lanes: a multiple of 64.
@@ -85,7 +120,7 @@ pub(crate) fn lane_len(slots: usize, lanes: usize) -> usize {
 
 impl<'t> Tables<'t> {
     /// Splits the slot tables into lanes of `len` slots, a value of [`lane_len`] or, for one lane, the slot count, each with `reserve[k]` insertion
-    /// steps from the pool's clock reserved in lane order. The lanes borrow the capture guard, which serializes the
+    /// steps from the pool's clock reserved in lane order. `ranks` give each member its step and its place in the list. The lanes borrow the capture guard, which serializes the
     /// membership words the lanes and the fold write, so the lock stays held while any lane lives.
     ///
     /// # Panics
@@ -98,6 +133,7 @@ impl<'t> Tables<'t> {
         _capture: &'l MutexGuard<'_, Capture>,
         len: usize,
         reserve: &'l [u64],
+        ranks: Option<&'l ByReading>,
     ) -> impl Iterator<Item = Lane<'l>> + 'l {
         let slots = self.records.len();
         let mut step = live.insert_step.load(Ordering::Relaxed);
@@ -143,13 +179,14 @@ impl<'t> Tables<'t> {
                 versions: &versions[shared.clone()],
                 steps: &steps_of[shared],
                 step: (step, last),
+                ranks,
                 folded: Folded {
                     installed: 0,
                     rows: 0,
                     longest: 0,
                     emptied: (None, Vec::new()),
-                    head: POLICY_NONE,
-                    tail: POLICY_NONE,
+                    list: Links::EMPTY,
+                    parts: vec![Links::EMPTY; ranks.map_or(0, ByReading::parts)],
                     earliest: u32::MAX,
                     last: step,
                 },
@@ -160,33 +197,33 @@ impl<'t> Tables<'t> {
     }
 
     /// Folds the lanes' pending effects into the tables, in lane order, consuming each, and returns whether the earliest deadline
-    /// lowered, which the caller publishes. `turn` holds the writer session at the load's last install tick and is
-    /// `None` at every earlier fold.
+    /// lowered, which the caller publishes. `ranks` are those of the lanes, which each fold of a load receives. A
+    /// single-place volume's load has none, and [`Tables::order_by_place`] orders its members behind the last fold.
     pub(in crate::storage) fn fold_lanes(
         &mut self,
         live: &Pool,
         _capture: &MutexGuard<'_, Capture>,
         folds: impl IntoIterator<Item = Folded>,
-        turn: Option<u64>,
+        mut ranks: Option<&mut ByReading>,
     ) -> bool {
         let slots = self.records.len();
-        let mut free = super::super::free::FreeSlots::attach(self.free_slots, slots);
         let (mut installed, mut rows, mut earliest, mut clock) =
             (0, 0, u32::MAX, live.insert_step.load(Ordering::Relaxed));
         let mut longest = 0;
         for fold in folds {
+            let mut free = super::super::free::FreeSlots::attach(self.free_slots, slots);
             for &emptied in fold.emptied.0.iter().chain(&fold.emptied.1) {
                 free.emptied(emptied);
             }
             if fold.installed > 0 {
-                let head = self.domain.head;
-                self.policy_next[fold.tail as usize] = head;
-                if head == POLICY_NONE {
-                    self.domain.tail = fold.tail;
-                } else {
-                    self.records[head as usize].set_prev(fold.tail);
+                self.splice(fold.list, self.domain.head);
+                if let Some(ranks) = ranks.as_deref_mut() {
+                    for (part, &list) in fold.parts.iter().enumerate() {
+                        if list.head != POLICY_NONE {
+                            self.splice(list, ranks.behind(part, list.head));
+                        }
+                    }
                 }
-                self.domain.head = fold.head;
                 self.domain.members += fold.installed as u32;
             }
             installed += fold.installed;
@@ -197,13 +234,6 @@ impl<'t> Tables<'t> {
         }
         self.state.ledger.free -= installed;
         self.state.ledger.resident += installed;
-        if let Some(writer) = turn.filter(|_| self.domain.head != self.domain.tail) {
-            if self.places() != 0 {
-                self.link_by_place();
-            } else {
-                self.link_from(drawn_slot(writer, slots));
-            }
-        }
         live.insert_step.store(clock, Ordering::Relaxed);
         live.eligible.fetch_add(installed, Ordering::Relaxed);
         live.member_rows.fetch_add(rows, Ordering::Relaxed);
@@ -214,60 +244,81 @@ impl<'t> Tables<'t> {
         installed > 0 && self.state.note_deadline(earliest)
     }
 
-    fn link_by_place(&mut self) {
-        let records = self.records;
-        let start = |slot: u32| match Held::decode(records[slot as usize].locator()) {
-            Some(Held::Direct(extent)) => extent.start_unit(),
-            Some(Held::Sequence { .. }) => u64::MAX,
-            None => panic!("a linked slot's locator names neither an extent nor a sequence"),
-        };
-        let mut members = Vec::with_capacity(self.domain.members as usize);
-        members.extend(
-            (0..records.len() as u32)
-                .filter(|&slot| word::checked(records[slot as usize].word()) & LINKED != 0),
-        );
-        assert_eq!(
-            members.len() as u64,
-            u64::from(self.domain.members),
-            "the linked slots are the domain's members"
-        );
-        members.sort_unstable_by_key(|&slot| start(slot));
-        let cursor = self.extent_root.cursor();
-        let oldest = members.partition_point(|&slot| start(slot) < cursor) % members.len();
-        let (low, high) = members.split_at(oldest);
-        let mut order = high.iter().chain(low).copied().peekable();
-        let mut older = POLICY_NONE;
-        while let Some(slot) = order.next() {
-            let newer = order.peek().copied().unwrap_or(POLICY_NONE);
-            self.policy_next[slot as usize] = older;
-            records[slot as usize].set_prev(newer);
-            older = slot;
+    /// If `place` is unbuilt, `order_by_place` attempts a full build and returns `Ordered::Paused` on `Some` or
+    /// `Ordered::Refused` on `None`, before visiting any region. Starting at the cursor and wrapping around,
+    /// `order_by_place` moves queue members with `Held::Direct` extents to the head in order of their extents'
+    /// first units. A region visit can move more than `run` members because `order_by_place` checks the limit only
+    /// before each visit.
+    pub(in crate::storage) fn order_by_place(
+        &mut self,
+        live: &Pool,
+        walk: &mut Walk,
+        run: usize,
+    ) -> Ordered {
+        let (records, place) = (self.records, &live.place);
+        if !place.built() {
+            return match place.build(records, usize::MAX) {
+                Some(_) => Ordered::Paused,
+                None => Ordered::Refused,
+            };
         }
-        (self.domain.tail, self.domain.head) = (high[0], older);
-        self.domain.hand = POLICY_NONE;
-    }
-
-    /// Links the domain's members in the order of the slots `from..slots` and then `0..from`: the first linked
-    /// slot in scan order becomes the tail, and `link_from` clears `domain.hand`.
-    fn link_from(&mut self, from: usize) {
-        let slots = self.records.len();
-        let (mut tail, mut newest) = (POLICY_NONE, POLICY_NONE);
-        for slot in (from..slots).chain(0..from) {
-            if word::checked(self.records[slot].word()) & LINKED == 0 {
+        let regions = place.regions();
+        let cursor = *walk.cursor.get_or_insert(self.extent_root.cursor());
+        let first = PlaceLists::region(cursor).min(regions.saturating_sub(1));
+        let split = cursor.saturating_sub(first as u64 * REGION_UNITS);
+        let split = split.min(REGION_UNITS) as usize;
+        let mut queue = Queue::new(records, self.policy_next, self.domain);
+        let (mut moved, mut visited) = (0, 0);
+        while walk.visits <= regions && regions != 0 {
+            if moved >= run || visited >= REGIONS_A_MEMBER * run {
+                return Ordered::Paused;
+            }
+            let region = (first + walk.visits) % regions;
+            let range = match walk.visits {
+                0 => split..REGION_UNITS as usize,
+                last if last == regions => 0..split,
+                _ => 0..REGION_UNITS as usize,
+            };
+            (walk.visits, visited) = (walk.visits + 1, visited + 1);
+            let mut member = place.first(region);
+            if member.is_none() {
                 continue;
             }
-            self.policy_next[slot] = newest;
-            match newest {
-                POLICY_NONE => tail = slot as u32,
-                older => self.records[older as usize].set_prev(slot as u32),
+            let mut starts = [POLICY_NONE; REGION_UNITS as usize];
+            while let Some(slot) = member {
+                if let Some(Held::Direct(extent)) = Held::decode(records[slot].locator()) {
+                    starts[(extent.start_unit() % REGION_UNITS) as usize] = slot as u32;
+                }
+                member = place.behind(slot);
             }
-            newest = slot as u32;
+            for &slot in starts[range].iter().filter(|&&slot| slot != POLICY_NONE) {
+                queue.renew(slot as usize);
+                moved += 1;
+            }
         }
-        if newest != POLICY_NONE {
-            self.records[newest as usize].set_prev(POLICY_NONE);
+        Ordered::Whole
+    }
+
+    /// Links `list` into the domain ahead of `older`, on its head side, or at the tail where `older` is
+    /// [`POLICY_NONE`].
+    fn splice(&mut self, list: Links, older: u32) {
+        if list.head == POLICY_NONE {
+            return;
         }
-        (self.domain.tail, self.domain.head) = (tail, newest);
-        self.domain.hand = POLICY_NONE;
+        let newer = match older {
+            POLICY_NONE => std::mem::replace(&mut self.domain.tail, list.tail),
+            older => {
+                let newer = self.records[older as usize].prev();
+                self.records[older as usize].set_prev(list.tail);
+                newer
+            }
+        };
+        self.policy_next[list.tail as usize] = older;
+        self.records[list.head as usize].set_prev(newer);
+        match newer {
+            POLICY_NONE => self.domain.head = list.head,
+            newer => self.policy_next[newer as usize] = list.head,
+        }
     }
 }
 
@@ -280,7 +331,7 @@ fn cut<'s, T>(rest: &mut &'s mut [T], n: usize) -> &'s mut [T] {
 
 impl Lane<'_> {
     /// Installs `restored` for writer session `writer` within this lane: the slot leaves the free set, takes the restored
-    /// facts and the lane's next insertion step, joins the lane's policy sublist and becomes
+    /// facts and the insertion step of its rank, or else the lane's next, joins the lane's policy sublist and becomes
     /// `incarnation | Resident | LINKED | MARKER | 1 REF`.
     ///
     /// # Errors
@@ -354,7 +405,7 @@ impl Lane<'_> {
         record.set_locator(restored.locator);
         record.set_fingerprint(restored.fingerprint);
         record.set_expires_at_s(restored.expires_at_s);
-        self.tails[local] = restored.tail;
+        self.tails[local] = restored.tail & TAIL_BITS;
         self.generations[local].store(restored.session, Ordering::Relaxed);
         self.versions[local].store(restored.version, Ordering::Relaxed);
         assert_eq!(
@@ -366,16 +417,23 @@ impl Lane<'_> {
         self.deadlines[local] = restored.expiry.deadline_ns;
         self.lifetimes[local] = restored.expiry.lifetime_ms;
         self.step.0 += 1;
-        self.steps[local].store(self.step.0, Ordering::Relaxed);
         let folded = &mut self.folded;
         folded.earliest = folded.earliest.min(restored.expires_at_s);
-        if folded.head == POLICY_NONE {
-            folded.tail = slot as u32;
+        let (step, list) = match self.ranks {
+            None => (self.step.0, &mut folded.list),
+            Some(ranks) => {
+                let part = ranks.part(restored.expiry.reading());
+                (ranks.step(part), &mut folded.parts[part])
+            }
+        };
+        self.steps[local].store(step, Ordering::Relaxed);
+        if list.head == POLICY_NONE {
+            list.tail = slot as u32;
         } else {
-            self.records[folded.head as usize - self.start].set_prev(slot as u32);
+            self.records[list.head as usize - self.start].set_prev(slot as u32);
         }
-        self.next[local] = folded.head;
-        folded.head = slot as u32;
+        self.next[local] = list.head;
+        list.head = slot as u32;
         let mark = if restored.visited { VISITED } else { 0 };
         let resident = SlotState::Resident.bits() | MARKER | word::REF | LINKED;
         let installed = u64::from(id.incarnation()) | resident | mark;
