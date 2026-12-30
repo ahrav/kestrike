@@ -17,6 +17,7 @@ use super::held::{document_in, flat_in, held_in};
 use super::read::{Form, read_file, read_text};
 use super::walking::{Kind, tbd_holds, walk, word_rows_hold};
 use super::{Cut, Reading, Region, Row, Step, cut, document, hand, held, table, top, written};
+use crate::pre_push_checks::file_size::soft_file_size_at_least;
 use crate::scratch_support::{Held, scratch_root};
 
 /// `Tree` holds a newly created mode-0700 directory open under a fresh name in the scratch root.
@@ -32,7 +33,11 @@ impl Tree {
         Self(made, held)
     }
 
+    /// `write` fails the case ahead of the write where the test process's soft file size limit is
+    /// below the length of `bytes`: a write past that limit raises `SIGXFSZ`, whose default action
+    /// ends the process and every case in it.
     pub(super) fn write(&self, path: &str, bytes: &[u8]) -> PathBuf {
+        soft_file_size_at_least(u64::try_from(bytes.len()).expect("a length"));
         assert!(
             below(path),
             "{path:?} names no path below the case's directory"
@@ -2159,12 +2164,14 @@ fn the_walk_refuses_a_table_one_byte_over_sixteen_mib_and_reads_one_at_the_limit
 
 #[test]
 fn a_file_far_over_the_limit_is_refused_from_its_first_bytes() {
+    let length = 1 << 40;
+    soft_file_size_at_least(length);
     let tree = Tree::new();
     let long = tree.write("long.txt", b"");
     OpenOptions::new()
         .write(true)
         .open(&long)
-        .and_then(|file| file.set_len(1 << 40))
+        .and_then(|file| file.set_len(length))
         .expect("the sparse file is made");
     assert_eq!(
         read_file(&tree.0, Path::new("long.txt")),
