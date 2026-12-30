@@ -998,6 +998,12 @@ a report of schema 15 or later. No alarm reads them. The status is what the clie
 | `class`, `client` | 7 | The puts of one size class, or of one client. A sound owner at its planned load reads above 0. |
 | `other` | 3, 5, 7, 9 or 25, and the status of any other end ahead of the put's reservation | A cause with no count of its own. A full key chain reads 5 here and not in `journal`; the contract's note of the field lists the rest. |
 
+The seven count refusals ahead of the owner's grant. A put that the owner
+granted and that fails at its publication counts in none of them, and no other
+field of the report counts it: one that waited for the journal's room behind its
+written body ends with status 5 at the end of that wait, or 3 under a log that never
+opened, while `journal` stands still.
+
 **Three more counts that no alarm of their own reads.** `entries.fills_waiting`
 is a level: the puts that the owner has taken and that wait for room. By its plan
 and its store a sound owner reads above 0 in none or in nearly all of its
