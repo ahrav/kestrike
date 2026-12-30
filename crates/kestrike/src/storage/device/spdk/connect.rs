@@ -13,7 +13,7 @@
 //! registered (`hold`), since a command the controller still owns may write its buffer.
 
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
@@ -63,7 +63,10 @@ pub enum ConnectError<D> {
 ///
 /// On [`ConnectError::Attach`] the connect keeps what its partial attach acquired: it ends those resources, and a
 /// controller that stays attached, as [`SpdkAttachError`] describes, remains with the connect's caller; the SPDK
-/// connectors park the thread in that case. On [`ConnectError::Unready`] the attached driver comes back for its stop.
+/// connectors park the thread in that case. A fencer whose connect returned that error holds no driver and says
+/// so in its release, and the incarnation hands its caller's stop a custody that says the connect ran and refused
+/// (`host::incarnation::Held::Refused`), on every exit: that stop settles or proves the controller the connect
+/// kept, and a park follows only its `Ok`. On [`ConnectError::Unready`] the attached driver comes back for its stop.
 pub type Connected<D> = Result<(D, Pair), ConnectError<D>>;
 
 pub struct Compared(());
@@ -85,8 +88,7 @@ pub enum Unready {
     Reservations(SubmitRefusal),
     /// The install of an authority on a withheld attachment refused, with the refusal its checks share with the
     /// standing attach. The driver that comes back holds no authority and withholds the medium.
-    /// A fencer takes that driver and drops this reason, so the caller's connect closure records the refusal
-    /// before returning it.
+    /// A fencer takes that driver and keeps this refusal as the cause of the ready step that fails behind it.
     Install(SpdkAttachError),
 }
 
@@ -249,6 +251,79 @@ pub fn connect_single_fresh<'l, N: Native>(
     readied(disk, registration).map(|(disk, pair)| (disk, pair, Compared(())))
 }
 
+/// [`admit_fresh`] for a range that this process's holder lends as `entry`. The holder's attach checked the device's
+/// identity, geometry and kernel driver, so the admission holds the owner's record to that entry in every field.
+///
+/// # Errors
+///
+/// `SpdkAttachError::Config` for an invalid `config`; `SpdkAttachError::Authority` with the admission's refusal, and
+/// with `AdmissionError::Binding` for a record of another entry than `entry`.
+#[cfg(any(test, kestrike_lab))]
+#[cfg_attr(
+    not(any(test, feature = "measure")),
+    expect(dead_code, reason = "the measuring program alone lends a range")
+)]
+pub(crate) fn admit_lent(
+    host: &Host,
+    lock: &OwnerLock,
+    metadata: &dyn Metadata,
+    config: SpdkConfig,
+    entry: &crate::bind::NvmeBinding,
+) -> Result<FreshAdmission, SpdkAttachError> {
+    use crate::failover::admission::AdmissionError;
+    if !config.is_valid() {
+        return Err(SpdkAttachError::Config);
+    }
+    let authority = lock.prepare_authority(host, metadata);
+    let authority = authority.map_err(SpdkAttachError::Authority)?;
+    match authority.mapped() == entry {
+        true => Ok(FreshAdmission { authority, config }),
+        false => Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+    }
+}
+
+/// The driver of a lent range as `lock`'s stored record names it, over a `registration` whose every page is verified.
+/// `admitted` is the entry that the fencer admitted, and `seat` has to lend that entry.
+///
+/// # Errors
+///
+/// As [`connect_single_fresh`]. On [`ConnectError::Attach`] the seat is dropped, and its holder frees the range.
+#[cfg(any(test, kestrike_lab))]
+#[cfg_attr(
+    not(any(test, feature = "measure")),
+    expect(dead_code, reason = "the measuring program alone lends a range")
+)]
+pub(crate) fn connect_lent<'l, N: Native>(
+    host: &Host,
+    lock: &'l OwnerLock,
+    registration: &mut ArenaRegistration<'_>,
+    admitted: &crate::bind::NvmeBinding,
+    seat: super::Seat<N>,
+) -> SingleConnected<SpdkDisk<'l, N, super::Lent>> {
+    use crate::failover::admission::AdmissionError;
+    let refused = |why| ConnectError::Attach(SpdkAttachError::Authority(why));
+    if seat.entry() != admitted {
+        return Err(refused(AdmissionError::Binding));
+    }
+    let record = crate::failover::restart::LocalSource::local(lock);
+    let record = record.map_err(|_| refused(AdmissionError::Record))?;
+    let disk = SpdkDisk::lent(seat, (host, lock), registration, record);
+    let mut disk = disk.map_err(ConnectError::Attach)?;
+    if !disk.reach_ready() {
+        return Err(ConnectError::Controller(Box::new(disk)));
+    }
+    match disk.enable_reservations(registration) {
+        Ok(()) => {
+            let pair = disk.own();
+            Ok((disk, pair, Compared(())))
+        }
+        Err(refused) => {
+            let unready = Unready::Reservations(refused);
+            Err(ConnectError::Unready(Box::new(disk), unready))
+        }
+    }
+}
+
 /// The fresh first acquisition's connect: [`SpdkDisk::attach`], which authenticates the assignment, reads the local
 /// record the fresh path persisted under `lock` and confirms the instance and availability zone through `metadata`,
 /// then [`ready`]. The fresh path calls it only after its acknowledged `E` bump.
@@ -281,24 +356,33 @@ pub fn connect_fresh<'l, N: Native>(
     readied(disk, registration)
 }
 
+/// Runs `calls`, which attach a controller, hold one or stop one. An unwind out of them drops the driver with its
+/// controller as it stands, and no register read of this process shows that controller disabled behind it. An
+/// unwind that went on would end the process, which gives its pages back while the controller may still write
+/// them. So [`hold`] parks the thread, with the panic payload still in scope, behind a notice that gives the
+/// panic's text and says that the `name` unwound.
+pub(crate) fn or_hold<T>(name: &str, calls: impl FnOnce() -> T) -> T {
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(calls));
+    ran.unwrap_or_else(|panic| {
+        let cause = (panic.downcast_ref::<String>().map(String::as_str))
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("a panic that carries no text");
+        hold(&format!(
+            "{name}: {cause}\nkestrike: the {name} unwound with its controller's stop unproven"
+        ))
+    })
+}
+
 /// If `attach` fails with the device count of `registration` above its value before the call, [`hold`] parks the
 /// thread and keeps `registration` alive for the attached controller. `attach` leases its device before it
 /// configures the controller, and a failure must leave that lease counted only for a controller it left attached.
-/// If `attach` unwinds, [`hold`] parks the thread with the panic payload still in scope.
+/// If `attach` unwinds, [`or_hold`] parks the thread.
 pub(crate) fn attach_or_hold<D>(
     registration: &mut ArenaRegistration<'_>,
     attach: impl FnOnce(&mut ArenaRegistration<'_>) -> Result<D, SpdkAttachError>,
 ) -> Result<D, SpdkAttachError> {
     let leased = registration.devices();
-    let attached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| attach(registration)));
-    let attached = attached.unwrap_or_else(|panic| {
-        let cause = (panic.downcast_ref::<String>().map(String::as_str))
-            .or_else(|| panic.downcast_ref::<&str>().copied())
-            .unwrap_or("a panic that carries no text");
-        hold(&format!(
-            "attach: {cause}\nkestrike: the attach unwound with its controller's stop unproven"
-        ))
-    });
+    let attached = or_hold("attach", || attach(registration));
     attached.inspect_err(|error| {
         if registration.devices() > leased {
             let kept = match registration.kept() {
@@ -589,12 +673,46 @@ pub(super) fn admit_within(deadline: Option<&Watchdog>, late: &str) {
     }
 }
 
+/// The signal set that holds `signal` alone.
+pub(crate) fn only(signal: libc::c_int) -> libc::sigset_t {
+    // SAFETY: all-zero bytes are a valid `sigset_t`, which `sigemptyset` empties and `sigaddset`
+    // extends by `signal`; an invalid `signal` leaves the set empty.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, signal);
+        set
+    }
+}
+
+/// Whether a park set the terminal's signals ignored for good. Who installs or restores the action of SIGINT or SIGHUP
+/// holds the lock over it, and leaves the action as it is while the value is `true`.
+static PARKED: Mutex<bool> = Mutex::new(false);
+
+/// Locks [`PARKED`]. A caller that installs or restores the action of SIGINT or SIGHUP holds the returned lock across
+/// the change, and makes none while the value is `true`.
+pub(crate) fn signals_ignored() -> MutexGuard<'static, bool> {
+    PARKED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Sets SIGINT, SIGHUP and SIGQUIT ignored for the process, ahead of a park. SIGINT and SIGHUP stay so, since each caller
+/// of [`signals_ignored`] leaves their actions alone behind it.
+pub(crate) fn ignore_terminal_signals() {
+    let mut parked = signals_ignored();
+    *parked = true;
+    for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+        // SAFETY: `SIG_IGN` selects the kernel's ignore disposition, and the call changes the disposition
+        // of `signal` alone.
+        unsafe { libc::signal(signal, libc::SIG_IGN) };
+    }
+}
+
 /// `file_size_signal_blocked` returns `true` if the call to block `SIGXFSZ` on the calling thread succeeds. While
 /// the calling thread blocks `SIGXFSZ`, `write` fails with `EFBIG` if the soft file size limit prevents it from
 /// writing even one byte. The block stays on the thread behind the call: the kernel leaves the signal of a refused
 /// write pending on the thread, and an unblock would deliver it.
 pub(crate) fn file_size_signal_blocked() -> bool {
-    let signal = crate::net::serving::only(libc::SIGXFSZ);
+    let signal = only(libc::SIGXFSZ);
     // SAFETY: `signal` is an initialized set, a null old mask is valid, and `pthread_sigmask` changes the mask of
     // the calling thread alone.
     unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &signal, std::ptr::null_mut()) == 0 }
@@ -652,10 +770,27 @@ pub(crate) fn hold(why: &str) -> ! {
 
 /// The park of the hosted client, whose contract with the program that embeds it states one attempt at its
 /// notice:
-/// it parks the calling thread for good behind one attempt at its notice and makes none later. [`parked`] states
+/// it parks the calling thread for good behind one attempt at its notice and makes none later, and its every
+/// wait is [`waited`], which asks for no thread handle. [`parked`] states
 /// what every park does.
 pub(crate) fn hold_once(why: &str) -> ! {
     parked(why, None)
+}
+
+/// The lock, the word and the condition of [`waited`]. The word is false but where a case of the connect module
+/// sets it to return one wait; no other code sets it or signals the condition.
+pub(super) static WAIT: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Waits on the condition of [`WAIT`], under its lock, until the word is set, and sets the word false again as
+/// it returns, so one setting returns one wait. [`parked`] states why a park waits here and what the wait asks
+/// of its thread.
+fn waited() {
+    let (lock, condition) = &WAIT;
+    let mut word = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    while !*word {
+        word = condition.wait(word).unwrap_or_else(PoisonError::into_inner);
+    }
+    *word = false;
 }
 
 /// When `blocked` is true and `AHEAD_OF_A_PARK.try_lock()` succeeds, the thread takes any pending lines and
@@ -676,15 +811,26 @@ pub(crate) fn hold_once(why: &str) -> ! {
 ///
 /// Under a period the thread waits in [`crate::bind::idle`], on no path through the standard library's sleep,
 /// which panics on an error answer of its system call, as a host's system call policy can give one. Where that
-/// wait answers an error the thread waits in `std::thread::park`, as a park with no period does, so a refused
-/// wait is followed by no attempt until that park returns.
+/// wait answers an error the thread waits in [`waited`], as a park with no period does, so a refused
+/// wait is followed by no attempt until that wait returns. [`waited`] waits on the condition of [`WAIT`] under
+/// its lock until the word of [`WAIT`] is set, which no code outside the cases does. A wait on the condition
+/// that returns with the word unset is followed by another, so a host that refuses that wait's system call as
+/// well keeps the thread inside [`waited`], where a return to the park's loop would write notices with no wait
+/// between them. The thread waits there and not in `std::thread::park`, which asks for the
+/// calling thread's handle: a thread that the standard library did not spawn, and that asked for no handle
+/// before, has none, and the library then makes one out of the system allocator, where a refused allocation
+/// ends the process with the custody the park exists to keep. The lock and the condition belong to no thread
+/// and take, on Linux, no memory but the static's own, where the library waits on them, so the wait asks for no
+/// handle and allocates nothing, whichever runtime started the thread. It does not unwind either: a poisoned
+/// lock is taken as it stands, at the lock and behind each wait, and the library's wait states a panic only for
+/// a condition waited on under more than one lock, which this one never is.
 fn parked(why: &str, period: Option<Duration>) -> ! {
     #[cfg(test)]
     if let Some((ahead, open, wait)) = SCRIPTED_PARK.take() {
         noticed(why, period, ahead, open, wait)
     }
     let blocked = write_signals_blocked();
-    crate::net::serving::ignore_terminal_signals();
+    ignore_terminal_signals();
     let ahead = if blocked {
         (AHEAD_OF_A_PARK.try_lock().ok()).and_then(|mut ahead| ahead.take())
     } else {
@@ -701,7 +847,7 @@ fn parked(why: &str, period: Option<Duration>) -> ! {
                 held(why);
             }
             if period.is_none_or(|period| crate::bind::idle(period).is_err()) {
-                std::thread::park();
+                waited();
             }
         },
     )

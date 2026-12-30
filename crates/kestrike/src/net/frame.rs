@@ -55,7 +55,7 @@ pub const MAX_SLOT_CAP: u32 = 1 << 16;
 
 const VERSION_AT: usize = 8;
 pub(crate) const KIND_AT: usize = 10;
-const FLAGS_AT: usize = 11;
+pub(crate) const FLAGS_AT: usize = 11;
 const HEADER_LEN_AT: usize = 12;
 const RESERVED_AT: usize = 14;
 const PRINCIPAL_AT: usize = 16;
@@ -613,7 +613,20 @@ pub fn parse(crc: Crc32c, bytes: &[u8], truncated: bool) -> Result<Frame<'_>, Fr
     checked(crc, bytes, truncated)
 }
 
-pub(super) fn parse_apart<'b>(
+/// The PUT DATA frame of a header copied from a datagram that passed [`parse`], and of the bytes behind that datagram's header. It repeats no check of `parse`. `None` for a header of another kind, or where `rest` ends inside the frame's lead.
+#[inline]
+pub(super) fn accepted_put_data<'b>(
+    head: &'b [u8; HEADER_LEN],
+    rest: &'b [u8],
+) -> Option<Frame<'b>> {
+    let kind = Kind::PutData;
+    let whole = head[KIND_AT] == kind as u8 && rest.len() >= lead_len(kind, head);
+    whole.then_some(Frame { kind, head, rest })
+}
+
+/// The frame of a header that stands apart from the bytes behind it, for a cell's client that takes a DATA frame in pieces.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn parse_apart<'b>(
     crc: Crc32c,
     head: &'b [u8; HEADER_LEN],
     rest: &'b [u8],
@@ -652,6 +665,14 @@ pub(super) fn raw_body_crc(bytes: &[u8]) -> u32 {
 /// - If `bytes` ends before the field does.
 pub(super) fn raw_index(bytes: &[u8]) -> u32 {
     be32(bytes, INDEX_AT)
+}
+
+/// Callers can read the fragment count and flags before header validation. `raw_count_and_flags` returns `None` when `bytes.len() < COUNT_AT + 4`.
+#[inline]
+pub(super) fn raw_count_and_flags(bytes: &[u8]) -> Option<(u32, u8)> {
+    bytes
+        .get(..COUNT_AT + 4)
+        .map(|head| (be32(head, COUNT_AT), head[FLAGS_AT]))
 }
 
 /// The kind of a whole 192-byte header that passes every check [`checked`] makes from the magic through the field constraints, else `None`; [`parse`] applies the truncation flag and the 192-byte minimum before it.
@@ -1266,7 +1287,7 @@ fn put_count(count: u32, total: u64) -> bool {
 
 /// The PUT DATA offset field stores the fragment's payload offset (`start`) in its low 48 bits and the first fragment's byte deficit (`FRAGMENT_LEN - first`) in its high 16 bits. `first` must be in `1..=FRAGMENT_LEN`.
 #[inline(always)]
-pub(super) fn put_offset(start: u64, first: u32) -> u64 {
+pub(crate) fn put_offset(start: u64, first: u32) -> u64 {
     debug_assert!(start >> PUT_SHORT_SHIFT == 0 && (1..=FRAGMENT_LEN).contains(&first));
     start | u64::from(FRAGMENT_LEN - first) << PUT_SHORT_SHIFT
 }
@@ -1283,7 +1304,7 @@ const PUT_SHORT_SHIFT: u32 = 48;
 
 /// The pad of a PUT DATA frame whose offset field is `offset`, in an upload of `count` fragments. The fragment at payload offset zero of an upload of two fragments or more carries the bytes its length is short of [`FRAGMENT_LEN`], so that it ends where a whole fragment ends. Every other fragment carries none, and so does a frame whose offset field names no first fragment length.
 #[inline(always)]
-pub(super) fn put_pad(offset: u64, count: u32) -> usize {
+pub(crate) fn put_pad(offset: u64, count: u32) -> usize {
     let short = offset >> PUT_SHORT_SHIFT;
     let first = offset << (u64::BITS - PUT_SHORT_SHIFT) == 0;
     if first && count > 1 && short < u64::from(FRAGMENT_LEN) {

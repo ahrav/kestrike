@@ -21,7 +21,7 @@
 //! - Loss: a table admission of `Lost` or unwinding from a tick or `close` permanently loses the volume. A lost volume returns `Lost` from `read` and `receive`, and [`WritableFill::publish`](super::WritableFill::publish) refuses a fill's publication on it with `Lost` at its precheck, whether or not the fill's writes ended, and with `Closed` for a loss it first reads inside the visibility bracket. Operations end `Lost` at the next tick with output room when nothing is outstanding or bytes are under verification, including while a command ahead is outstanding. Operations awaiting their current command end `Lost` at that command's terminal. A read whose driver call unwound during submission stays held until a proven stop.
 //!   A write whose submit's driver call unwound stays counted in its set, so the set keeps its right until the first tick or `release` after the proven stop fails the set and releases the right.
 //! - Early drop: dropping the volume before a proven quiesce frees nothing, so every buffer a command holds stays owned, the arena refuses release, and each operation's right stays counted, which keeps finalization blocked; a new storage, whose attach writes a new, higher tenure session, is the recovery.
-//!   Reads occupy at most `read_commands` table slots in total, one token per slot. Writes retain at least `depth - read_commands - metadata_commands - report_commands` slots and can use unclaimed metadata slots (WRITE-ROOM, `write` module). `read_ops` bounds the number of read records, which can exceed `depth`.
+//!   Reads occupy at most `read_commands` table slots in total, one token per slot. Writes retain at least `depth - read_commands - metadata_commands - report_commands` slots, one of which a checkpoint-unit command takes while the other cells claim every reserved slot (UNIT-BESIDE-JOURNAL, `metadata` module), and can use unclaimed metadata slots (WRITE-ROOM, `write` module). `read_ops` bounds the number of read records, which can exceed `depth`.
 //!   The `ebs` kind uses `ReadShare::Lent`: when all reads are idle and all metadata cells are unclaimed, writes may borrow up to `read_free.saturating_sub(1)` read slots, preserving the last free slot for an arriving read. The `nvme` and `hdd` kinds use `ReadShare::Kept` and reserve the full read share for reads.
 //! - ResponseInIncarnation and NoStaleEpochWriteLands: serving admission checks the current token and Report window before reads, fills, metadata submissions and replies. Serving outside the window preserves writer state and command custody; Withdrawn refuses every admission and medium command and preserves command custody; after a deposing status it submits only the Reports of STATUS-REJUDGE, and after a lapsed deferral's withdrawal (`Cause::Unverified`) only its periodic Reports, while the flip stays open.
 //! - Bootstrap: authority-admitted ticks after attach pass the attach gate (the `fence` module) on a restart's fencing-boundary value or, under a serving machine that holds a token, through its Register, Acquire and Report, whose pass admits the driver's medium commands, then probe both root slots and RESET both slots before any payload write, as the `metadata` module states, or install a guarded slot load and commit allocation readiness with no root write (the `warm` module); fills refuse `Bootstrapping` until the readiness reaches `Live`, at `begin_replay` over no restored binding or at `complete_replay` after a warm bootstrap, and every record a fill writes carries the tenure's session.
@@ -47,6 +47,8 @@ mod authority;
 mod authority_tests;
 #[cfg(test)]
 mod reclaim_tests;
+#[cfg(test)]
+pub(crate) use authority::SAMPLE_ASKS;
 #[cfg(test)]
 pub(crate) use authority::fault_plant;
 #[cfg(test)]
@@ -84,7 +86,7 @@ mod config_tests;
 mod coverage_tests;
 mod cpus;
 #[cfg(test)]
-mod cpus_tests;
+pub(crate) mod cpus_tests;
 #[cfg(test)]
 mod cursor_tests;
 #[cfg(test)]
@@ -105,7 +107,7 @@ mod first_attach_tests;
 #[cfg(test)]
 mod first_format_tests;
 #[cfg(test)]
-mod label_tests;
+pub(crate) mod label_tests;
 #[cfg(test)]
 pub(crate) use fence::gated;
 #[cfg(test)]
@@ -204,6 +206,8 @@ mod read_ahead_tests;
 #[cfg(test)]
 mod read_closed_refusal_tests;
 #[cfg(test)]
+mod read_count_tests;
+#[cfg(test)]
 mod read_drained_tests;
 #[cfg(test)]
 mod read_end_tests;
@@ -233,6 +237,13 @@ mod report_tests;
 #[cfg(test)]
 mod reuse_tests;
 #[cfg(test)]
+mod reused_place_tests;
+mod rewrite;
+#[cfg(test)]
+mod rewrite_cases_tests;
+#[cfg(test)]
+mod rewrite_tests;
+#[cfg(test)]
 mod root_area_tests;
 #[cfg(test)]
 mod sealed_bounds_tests;
@@ -251,6 +262,8 @@ pub(crate) use sealed_older_root_tests::older_root;
 #[cfg(test)]
 pub(crate) use sealed_sim_tests::wide_root;
 #[cfg(test)]
+mod side_by_side_tests;
+#[cfg(test)]
 mod single_reach_gate_tests;
 #[cfg(test)]
 mod suffix_chain_replay_tests;
@@ -265,12 +278,17 @@ mod suffix_retry_tests;
 #[cfg(test)]
 mod suffix_rewrite_tests;
 #[cfg(test)]
+mod tail_unit_tests;
+#[cfg(test)]
 mod terminal_burst_tests;
 mod tick;
+#[cfg(test)]
+pub(crate) use tick::{UNREAD, Unread};
 #[cfg(test)]
 mod tick_room_tests;
 #[cfg(test)]
 mod tick_tests;
+mod touches;
 #[cfg(test)]
 mod turn_clock_tests;
 #[cfg(test)]
@@ -338,6 +356,8 @@ pub use fence::{Basis, Fenced, GateRefusal, GateStep};
 #[cfg(test)]
 pub(crate) use helpers::ENCODE_PANIC;
 pub use helpers::RecoveryLimits;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use helpers::WAIT as WAIT_RECOVERY;
 pub(crate) use helpers::contain;
 #[cfg(test)]
 pub(crate) use helpers::{INLINE as INLINE_RECOVERY, PARK as PARK_RECOVERY};
@@ -345,8 +365,11 @@ pub(crate) use helpers::{INLINE as INLINE_RECOVERY, PARK as PARK_RECOVERY};
 pub(crate) use helpers_tests::helpers_run_on_one_thread;
 #[cfg(test)]
 pub(crate) use helpers_tests::{Bomb, Dropped};
+#[cfg(test)]
+pub(crate) use hit_checks::take_ring_words;
 pub use hit_checks::{
-    ChecksApartRefusal, HitChunk, HitFold, HitNote, HitResult, HitTaker, NOTE_WORDS, RESULT_WORDS,
+    CUT_EDGE, ChecksApartRefusal, HitChunk, HitFold, HitNote, HitResult, HitTaker, NOTE_WORDS,
+    RESULT_WORDS, result_words,
 };
 #[cfg(test)]
 pub(crate) use read::RawRead;
@@ -360,5 +383,6 @@ pub use report::{
     FillHold, HeldCause, PhaseReport, RECOVERY_PHASES, RECOVERY_TRANSITIONS, RecoveryPhase,
     RecoveryReport, Transition,
 };
+pub use touches::ReadCount;
 pub use write::WriteProgress;
 pub(crate) use write::WriteSet;

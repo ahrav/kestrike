@@ -20,7 +20,9 @@
 //! - The connect closure carries the device work before the first reservation command (see [`Connected`]): the
 //!   fencer builds its table over the driver the closure returned ready, and the host-ID step compares the supplied
 //!   host ID with the host ID of the pair the closure returned. A closure that attached and then failed a readiness
-//!   step hands its driver back, and `release` returns it.
+//!   step hands its driver back, and `release` returns it. A closure that returned an attach error handed no
+//!   driver back: `release` answers [`Release::Refused`], and a controller the closure kept is its caller's
+//!   stop to settle.
 //! - The fencer builds the table only when the driver reports the validated limits the fencer was given.
 //! - Each Register, Acquire and Preempt-and-Abort names the connected pair as its issuer; a command for another pair
 //!   refuses before its submit.
@@ -36,6 +38,8 @@
 //!   terminal, returns `Failed`, which each sequence turns into its refusal. A step that ends with its command
 //!   outstanding closes the table's admission, so every later submit refuses, and detaches a Report with
 //!   [`CommandTable::timeout_report`]; its late terminal ends custody and exposes status alone.
+//! - DEADLINE-NAMED: [`Fencer::passed_deadline`] returns true once a step's wait ended because the clock passed
+//!   the step's deadline. The table is closed from that step on, so the answer holds for the fencer's life.
 //! - DEVICE-LOSS-HOLD: a step returns `Failed` with no status when its poll leaves a device loss in the table's
 //!   record (`CommandTable::recorded_loss`), including a poll that delivered the command's successful terminal.
 //! - REPORT-JUDGED: a successful Report whose identity check gave no judgement (`ReportError::Unchecked`) fails its
@@ -109,6 +113,8 @@ pub struct Fencer<'a, P: Platform, D: Disk, C> {
     /// `unconfirmed` preserves the host-ID failure distinction so `ready()` can return `Ok(())` in
     /// `Mode::Reserving` even in `State::Unready`.
     unconfirmed: bool,
+    /// A step's wait ended because the clock passed the step's deadline (DEADLINE-NAMED).
+    late: bool,
 }
 
 /// The attach's admission a single-reach fencer runs at `Device::admit`.
@@ -178,8 +184,10 @@ enum State<'a, D: Disk, C> {
     /// [`Driver::of_attach`] names one, and with the error itself otherwise, which the reserving [`Fencer::start`]
     /// reads as `Ok`, so `ready` refuses.
     Refused(SpdkAttachError),
-    /// The connect attached the driver and a readiness step failed; `release` returns the driver.
-    Unready(D),
+    /// The connect attached the driver and a readiness step failed; `release` returns the driver. Where that step
+    /// was an install that refused with an attach error, the fencer keeps the error for
+    /// [`Fencer::refused_attach`].
+    Unready(D, Option<SpdkAttachError>),
     Connected {
         disk: D,
         pair: Pair,
@@ -208,9 +216,14 @@ pub enum Release<'a, D: Disk> {
     /// The fencer's table, closed to admission, which still owns a pending or abandoned command; the caller ends it
     /// through a proven stop.
     Outstanding(CommandTable<'a, D>),
-    /// Before the connect, or after a connect closure that returned an attach error, whose effects [`Connected`]
-    /// states; the connect closure retains custody of any controller that still requires cleanup.
+    /// Before the connect: the connect closure was never called, or its call unwound and returned nothing. The
+    /// fencer took no controller and holds none.
     Unconnected,
+    /// After a connect closure that returned an attach error, whose effects [`Connected`] states. The fencer
+    /// holds no driver, and the connect closure retains custody of any controller that still requires cleanup:
+    /// the incarnation hands its caller's stop the custody that says so (`incarnation::Held::Refused`), and that
+    /// stop settles or proves the controller.
+    Refused,
 }
 
 /// One command the fencer runs through its table.
@@ -252,6 +265,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             built: None,
             admitted: None,
             unconfirmed: false,
+            late: false,
         }
     }
 
@@ -320,6 +334,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             built: Some(mapped.clone()),
             admitted: None,
             unconfirmed: false,
+            late: false,
         })
     }
 
@@ -331,23 +346,34 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     pub(super) fn holds_device(&self) -> bool {
         match &self.state {
             State::Unconnected(_) | State::Refused(_) => false,
-            State::Unready(_)
+            State::Unready(..)
             | State::Connected { .. }
             | State::Ready { .. }
             | State::Stated { .. } => true,
         }
     }
 
-    /// The attach error the connect closure returned, `None` before the connect and after a connect that attached.
+    /// The attach error the connect closure returned, or the one its install on an attached driver refused with
+    /// ([`Unready::Install`]); `None` before the connect and after a connect that gave neither.
     /// A sequence whose check names the refusal keeps that check as its cause: the restart's and the takeover's
     /// `Check::Driver` for a driver condition, and the single-reach check that wraps the error. Every other step
-    /// that refuses behind the failed connect names no cause of its own (`Check::Ready`, and the fresh path's
-    /// `Check::HostId` for any attach error), and this error is that refusal's cause. A connect that attached and
-    /// then failed a readiness step keeps no reason: the refusal carries its sequence's `Check::Ready`, the fresh
-    /// path's `Check::HostId`, or a single-reach sequence's `SingleReachCheck::Ready`, and nothing more.
+    /// that refuses behind the failed connect names no cause of its own (`Check::Ready`; `Check::HostId`, which
+    /// a reserving sequence reaches behind an install that could not confirm the host identifier; and the fresh
+    /// path's `Check::HostId` for any attach error), and this error is that refusal's cause: a Host Identifier
+    /// command that did not end in the driver's admin timeout reads
+    /// `SpdkAttachError::HostIdUnconfirmed failure=Timeout` there. A connect that attached and then failed another readiness step keeps no reason: the refusal carries
+    /// its sequence's `Check::Ready`, the fresh path's `Check::HostId`, or a single-reach sequence's
+    /// `SingleReachCheck::Ready`, and nothing more.
+    /// Returns true when a step's command passed its deadline (DEADLINE-NAMED). A refused submit, a terminal
+    /// without success, a device loss and a clock without a reading each fail their step and leave it false.
+    pub(super) fn passed_deadline(&self) -> bool {
+        self.late
+    }
+
     pub(super) fn refused_attach(&self) -> Option<&SpdkAttachError> {
         match &self.state {
             State::Refused(error) => Some(error),
+            State::Unready(_, install) => install.as_ref(),
             _ => None,
         }
     }
@@ -373,10 +399,11 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// successful sequence permits volume attachment.
     pub fn release(self) -> Release<'a, D> {
         match self.state {
-            State::Unconnected(_) | State::Refused(_) => Release::Unconnected,
-            State::Unready(disk) | State::Connected { disk, .. } | State::Stated { disk, .. } => {
-                Release::Driver(disk)
-            }
+            State::Unconnected(_) => Release::Unconnected,
+            State::Refused(_) => Release::Refused,
+            State::Unready(disk, _)
+            | State::Connected { disk, .. }
+            | State::Stated { disk, .. } => Release::Driver(disk),
             State::Ready { table, .. } => {
                 #[cfg(test)]
                 let table = kept(table, self.ordinal);
@@ -392,7 +419,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     }
 
     /// Runs the connect closure on the first call. A driver condition refuses this start and every later one; any
-    /// other attach error leaves the fencer unconnected with the error kept ([`Fencer::refused_attach`]), and a
+    /// other attach error leaves the fencer with no driver and the error kept ([`Fencer::refused_attach`]), and a
     /// failed readiness step keeps the attached driver.
     fn start(&mut self) -> Result<(), Driver> {
         match self.connect() {
@@ -409,7 +436,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         let connect = match &mut self.state {
             State::Refused(error) => return Err(refused(error)),
             State::Unconnected(connect) => connect.take(),
-            State::Unready(_)
+            State::Unready(..)
             | State::Connected { .. }
             | State::Ready { .. }
             | State::Stated { .. } => None,
@@ -421,7 +448,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         let kept = admitted.or_else(|| self.built.clone().map(Kept::Built));
         match connect.connect(kept) {
             Ok((disk, pair)) => self.state = State::Connected { disk, pair },
-            Err(ConnectError::Controller(disk)) => self.state = State::Unready(*disk),
+            Err(ConnectError::Controller(disk)) => self.state = State::Unready(*disk, None),
             Err(ConnectError::Unready(disk, unready)) => {
                 self.unconfirmed = matches!(
                     unready,
@@ -429,7 +456,11 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
                         SpdkAttachError::HostIdUnconfirmed(_) | SpdkAttachError::HostIdMismatch
                     )
                 );
-                self.state = State::Unready(*disk);
+                let install = match unready {
+                    Unready::Install(error) => Some(error),
+                    Unready::Map(_) | Unready::Verify(_) | Unready::Reservations(_) => None,
+                };
+                self.state = State::Unready(*disk, install);
             }
             Err(ConnectError::Attach(error)) => {
                 let start = refused(&error);
@@ -465,11 +496,13 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             CommandTable::<D>::metadata_bytes(depth)
                 .saturating_add(CommandTable::<D>::reservation_metadata_bytes(disk)),
         );
-        // Everything the table's build reads of the driver and takes of the arena runs here, through a borrow,
-        // while the state still holds the driver: where a call of the driver unwinds, the state is as it was, the
-        // release returns the driver and the caller's stop still runs. The driver then leaves the state for the
-        // table's assembly alone, which calls no method of it: once the driver has left the state, no call can
-        // unwind before the table holds it, so the caller's stop runs for every controller the fencer acquired.
+        // Everything the table's build reads of the driver, takes of the arena and allocates runs here, through
+        // a borrow, while the state still holds the driver: where a call of the driver unwinds, the state is as
+        // it was, the release returns the driver and the caller's stop still runs. The driver then leaves the
+        // state for the table's assembly alone, which calls nothing: once the driver has left the state, no
+        // call can unwind before the table holds it, so the caller's stop runs for every controller the fencer
+        // acquired. An unwind of the build leaves this step's own budget, which drops with the step's frame,
+        // and returns to the arena the reservation buffers the build had taken.
         let Ok(planned) = CommandTable::<D>::planned(disk, self.arena, depth, &mut budget) else {
             return Err(Failed(None));
         };
@@ -478,7 +511,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         else {
             unreachable!("the state was connected above")
         };
-        let table = CommandTable::assembled(disk, self.arena, depth, planned);
+        let table = CommandTable::assembled(disk, planned);
         self.state = State::Ready { table, pair };
         Ok(())
     }
@@ -596,6 +629,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
                 late = now - *heard.get_or_insert(now) > deadline;
                 continue;
             }
+            self.late |= late;
             let State::Ready { table, .. } = &mut self.state else {
                 unreachable!("the state stays ready while a step waits")
             };

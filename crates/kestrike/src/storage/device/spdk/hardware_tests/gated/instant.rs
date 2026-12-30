@@ -43,9 +43,10 @@ reads the first two for a state of a fill:
   KESTRIKE_CELL_INSTANT      unset, or one of activation-write, root-slot-write, root-slot-landed, segment-write,
                              segment-landed, header-write, header-landed, suffix-write, suffix-landed; another word
                              exits 2 at the start and the owner, and so does root-slot-landed on the network-disk
-                             kind under the event arm; under segment-write and segment-landed the start also exits 2
-                             for a workload with a class whose record is at most the tenure's buffer or longer than
-                             one extent's payload; the cell's fill refuses no word behind a gated owner's open
+                             kind under the event arm; under segment-write and segment-landed the start, and the
+                             owner of the cycle's first tenure, also exit 2 for a workload with a class whose
+                             record, header included, is at most the tenure's buffer, or whose payload is longer
+                             than one extent's; the cell's fill refuses no word behind a gated owner's open
                              record, and is the plain fill under each word but a state of a fill that the last
                              start armed; an empty
                              word and a
@@ -95,17 +96,20 @@ state's word as one flushed line: the line is the signal for a power cut, and it
 of the held write stands on stable storage and that the owner had not ended when the command looked, by the
 units' listing for the start and by the end of its own connection for the fill.
 Under activation-write and root-slot-write that is the start of the cycle's first tenure, whose owner parks
-ahead of its open: beside a row of the units' listing that shows its unit as active it prints no OPEN, sends
+ahead of its open: beside a row of the units' listing that shows its unit as active, where that unit's
+environment states the state directory the start locks, it prints no OPEN, sends
 its unit no stop, releases nothing and exits 3. Under the six states of a fill
 it is the cell's fill behind the open record of the start that armed the state, under its own word for that
-state: a fill that printed the line exits 0 where every act was acknowledged, with FILLED ahead of INSTANT or
-behind it, and where a call ended with no reply or at its limit, and 1 for another error of a call. A hold
+state: a fill that printed the line exits 0 where every act was acknowledged and it wrote each act's row of
+the ledger and its FILLED line, ahead of INSTANT or behind it, and where a call ended with no reply or at its
+limit, and 1 for another error of a call and for a row or a FILLED line that it could not write. A hold
 that the command does not read inside its limit gives no such line, and the command exits 1; while a call of
 the fill is outstanding that limit is the call's end, and a record first read at or behind it gives no line.
 At their admission, a start and an owner whose words name a state exit 2 for a
 cell-trip beside no cell-writes, one beside cell-trip-pending, one that is no trip record's line, and one
 of another tenure than
-cell-writes states; the fill reads no trip record there. In the wait a record beside the mark is read again,
+cell-writes states, and for a cell-writes whose arming line is not the line its writer appends; the fill
+reads no trip record there. In the wait a record beside the mark is read again,
 and a confirmed one of another tenure ends the command with exit 1. The start that
 finds its cycle's cell-writes reads the held unit behind the record's pieces, and the gated check prints
 check:held-unit where that unit does not read whole as its hold requires, as it stood at the hold for a kept

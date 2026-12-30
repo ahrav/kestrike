@@ -122,6 +122,7 @@ fn picks_of(view: &ZoneView, moving: &Moves, read: &DiskRecords, due: &[Due]) ->
         unissued: &BTreeMap::new(),
         debts: &Debts::default(),
         moving,
+        unproven: &BTreeSet::new(),
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
         replacing: &BTreeSet::new(),
@@ -543,6 +544,10 @@ mod pass {
 
         fn namespace(&self) -> Namespace {
             self.inner.namespace()
+        }
+
+        fn request_us(&self) -> Option<u64> {
+            self.inner.request_us()
         }
     }
 

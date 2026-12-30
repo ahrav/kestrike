@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-a-shared-page-takes-three-rows",
+  "kind": "contract-change",
+  "changed": "One clause is new in the invariant of the record deploy-gate-admission-grading-and-halts, behind its clauses on the checkpoint unit, with two test names; no other clause changes. The clause: the forms of a page that several objects share take one version each in three rows of the format table, record header version 4, checkpoint version 4 and suffix run version 5, and this build reads and writes none of them; the reader of the forms, whose three reads rise together and whose writes are this build's, is admitted beside this build and beside their writer, in both orders, at a Start and at a Rollback, and a build that declares a write of one of the three is refused Incompatible at both commands beside each build that does not read it, as the present build, as the target and as the build that a standby's host reports, with the first such row and the side that does not read it; so the gate also admits a return from the reader to this build, behind which a slot of checkpoint form 2 holds its start (refused-warm-load-reopens-cold); and a table that declares writes of the forms and no reads of them does not compile.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "A build that does not read these forms loses the saved objects of a volume that holds them, or leaves its shard with no owner until a person acts, so a zone reaches a writer through a wave of the reader. The numbers stand ahead of the reader and the writer, so both take their rows from one place."
+  }
+}

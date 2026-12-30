@@ -95,17 +95,25 @@ pub(crate) trait Call {
 
     /// `ending` hands out a look at whether the connection's peer has ended. Another thread than the caller's may
     /// take the look while a call is outstanding: it reads none of the connection's bytes and waits for nothing.
-    /// `None` where the connection gives no such look.
+    /// A look gives `Ok(false)` for a peer that has not ended, `Ok(true)` for one that has, and its words where
+    /// it could not tell: a look that fails is no knowledge that the peer stands. `None` where the connection
+    /// gives no such look.
     #[cfg(test)]
-    fn ending(&self) -> Option<Box<dyn Fn() -> bool + Send>> {
+    fn ending(&self) -> Option<Box<dyn Fn() -> Result<bool, String> + Send>> {
         None
     }
 }
 
 /// Whether the peer of `stream` has closed its end, or the socket holds an error, asked with no read and no
-/// wait: bytes that the peer wrote ahead of its close stay with the stream's reader.
+/// wait: bytes that the peer wrote ahead of its close stay with the stream's reader. Only a poll that reports no
+/// event reads as a peer that has not ended.
+///
+/// # Errors
+///
+/// The kind of the poll's error, an interrupted poll's among them, which is not asked again; and the events of a
+/// poll that reports the descriptor as not open, an event that is none of an end's three, or none.
 #[cfg(test)]
-pub(super) fn hung_up(stream: &UnixStream) -> bool {
+pub(super) fn hung_up(stream: &UnixStream) -> Result<bool, String> {
     use std::os::fd::AsRawFd;
     let gone = libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR;
     let mut asked = libc::pollfd {
@@ -115,7 +123,18 @@ pub(super) fn hung_up(stream: &UnixStream) -> bool {
     };
     // SAFETY: `asked` is one initialized entry that lives through the call, and the count passed is 1.
     let polled = unsafe { libc::poll(&raw mut asked, 1, 0) };
-    polled > 0 && asked.revents & gone != 0
+    if polled < 0 {
+        let kind = std::io::Error::last_os_error().kind();
+        return Err(format!("the poll of the connection: {kind:?}"));
+    }
+    let events = asked.revents;
+    match polled {
+        0 => Ok(false),
+        _ if events & !gone != 0 || events & gone == 0 => {
+            Err(format!("the poll of the connection: events {events:#06x}"))
+        }
+        _ => Ok(true),
+    }
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
@@ -917,9 +936,25 @@ impl<C: FnMut() -> Option<u64>> Call for Remote<C> {
         self.reply(id)
     }
 
+    /// The look of a remote whose call ended its stream reads as ended: the remote closed that connection
+    /// itself. A stream whose descriptor cannot be copied for the look gives a look that fails with the copy's
+    /// error each time it is asked.
     #[cfg(test)]
-    fn ending(&self) -> Option<Box<dyn Fn() -> bool + Send>> {
-        let stream = self.stream.as_ref()?.try_clone().ok()?;
-        Some(Box::new(move || hung_up(&stream)))
+    fn ending(&self) -> Option<Box<dyn Fn() -> Result<bool, String> + Send>> {
+        let Some(stream) = self.stream.as_ref() else {
+            return Some(Box::new(|| Ok(true)));
+        };
+        match stream.try_clone() {
+            Ok(stream) => Some(Box::new(move || hung_up(&stream))),
+            Err(error) => {
+                let kind = error.kind();
+                let uncopied = move || {
+                    Err(format!(
+                        "the connection's descriptor was not copied: {kind:?}"
+                    ))
+                };
+                Some(Box::new(uncopied))
+            }
+        }
     }
 }

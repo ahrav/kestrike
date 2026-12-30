@@ -2613,6 +2613,7 @@ fn a_debug_build_stops_a_sent_reply_that_names_an_active_put() {
         status: Status::Cancelled as u16,
         index: 0,
         offset: 0,
+        flags: 0,
     };
     serve.queue_put(Some(id), peer, 4, wire.wire(), [9; 32], error);
     serve.poll(&mut requests, 0, 64, |frames| frames.count());
@@ -2648,6 +2649,7 @@ fn the_first_put_result_count_follows_a_full_ring_a_retired_peer_and_a_send() {
         status: 0,
         index: 0,
         offset: 0,
+        flags: 0,
     };
     for request in 1..=3 {
         core.serve

@@ -167,6 +167,7 @@ impl Ring {
             let word = match deposed {
                 Some(DeviceStatus::Nvme(raw)) => u64::from(raw),
                 Some(DeviceStatus::Kernel(result)) => (1 << 32) | u64::from(result.unsigned_abs()),
+                Some(DeviceStatus::Unsent) => unreachable!("an unsent command deposes no owner"),
                 None => 2 << 32,
             };
             self.set(SHUT_AT, index);

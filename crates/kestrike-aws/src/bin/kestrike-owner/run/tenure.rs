@@ -18,9 +18,10 @@
 //!   host the records name standby from one they name in no role. A stop request that lands in that turn
 //!   ends the run with the same status.
 //! - STOP-ORDER: the stop takes the disk side to its proven stop first, the driver or the fencer's table it
-//!   is handed or the controller no connect took, and then the port, whose stop proves its DMA off. Behind
-//!   either stop unproven, and behind a custody that holds its driver or dropped it, the process is kept
-//!   (`hold`): no later command is issued, nothing is released and no park follows. A park therefore
+//!   is handed or the controller no connect took, and then the port, whose stop proves its DMA off. A custody
+//!   that says the connect ran and refused names that same controller: the connect returns an attach error
+//!   only where it took no handle from the stage: where the stage held one it still holds it, and where it
+//!   held none the connect kept none. A park therefore
 //!   follows two proven stops, and a parked process holds a stopped controller and a stopped port until
 //!   the body returns them to the release.
 //! - CYCLE-ENDS-THE-RUN: a store request that ended unknown or failed as unavailable ends the cycle, also
@@ -63,6 +64,10 @@
 //!   driver's watchdog runs inside the port's service on that thread, outside the capture, and its
 //!   `Keep alive timeout` and `Trigger reset is on` lines go the same way, so a write of one waits on no
 //!   reader. The body formats no open line: the library writes each open's one line.
+//! - COUNT-APART: the thread that rereads the configuration ahead of a planned restart also makes each read of
+//!   the network card's count of packets past the bandwidth allowance, for which the card's driver holds the
+//!   calling thread. The body lends it the port's read ahead of the incarnation, so no turn of the owner makes
+//!   one. A run whose thread did not start says so once, and its owner's egress is not shaped.
 //! - STATUSES-RELAYED: a run that was given a status descriptor publishes through the incarnation
 //!   function's link with the status period, its `Starting` status first, and a relay on a thread of the
 //!   incarnation's scope takes each status of the link's cell and writes it to the descriptor as one frame
@@ -99,9 +104,10 @@ use kestrike::failover::record::LocalRecord;
 use kestrike::failover::records::{EXECUTION, Execution, Host, ShardRecord, VolumeRecord};
 use kestrike::failover::report::{Ended as Label, RecoveryStatus};
 use kestrike::failover::restart::LocalSource;
+use kestrike::host::cause::Cause;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
-use kestrike::host::duties::{STATUS_US, StrayedRoll};
+use kestrike::host::duties::{NamedVersion, STATUS_US, StoppedFills, StrayedRoll};
 use kestrike::host::incarnation::{
     Announce, Composition, Device, Ending, Held, Opening, Serving, Stopped,
 };
@@ -117,10 +123,12 @@ use kestrike::native::{Burst, Dataplane, EnaPort, Handoff, Port, Returned};
 use kestrike::net::{Keys, Owner, OwnerConfig};
 use kestrike::storage::device::connect::ConnectError;
 use kestrike::storage::store::{Client, Store, WatermarkLog};
-use kestrike::storage::{BootClock, CpuSet, LinuxPlatform, ServingClock, SpdkAttachError, Storage};
+use kestrike::storage::{
+    BootClock, CpuSet, DeviceNotes, LinuxPlatform, ServingClock, SpdkAttachError, Storage,
+};
 
-use super::hold::hold;
-use super::lines::{kept_panic, said};
+use super::hold::Unproven;
+use super::lines::{kept_panic, said, tell};
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
@@ -129,7 +137,9 @@ use super::stage::Stage;
 const TRIES: NonZeroU32 = NonZeroU32::new(3).unwrap();
 /// The drain bound of each teardown, in microseconds of the turn clock.
 const PATIENCE_US: u64 = 30_000_000;
-/// How often a serving turn reads the store client's gain, in microseconds of the turn clock.
+/// How often a serving turn reads the store client's gain, in microseconds of the turn clock. The hook judges
+/// the period on the turn's sample, the one reading of the turn clock its turn hands it, so a read can come
+/// one turn late.
 const CHECK_US: u64 = 10_000;
 /// The longest one sleep of a park, in microseconds, so a stop request ends a park's call within it.
 const SLICE_US: u64 = 50_000;
@@ -168,6 +178,7 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) err: &'p Handoff,
     /// The write end of the supervisor's status pipe, where the run was given one (STATUSES-RELAYED).
     pub(crate) status: Option<&'p File>,
+    pub(crate) unproven: &'p Unproven,
 }
 
 /// How the body's incarnation ended.
@@ -184,8 +195,11 @@ pub(crate) enum Outcome {
         left: Option<Exit>,
         /// What the run holds of its store cycle.
         cycle: Cycle,
-        /// The refusal of the connect's install, of either kind, which the fencer does not keep.
+        /// The refusal of the connect's install, of either kind. The fencer keeps an install's attach error for
+        /// the open's cause and nothing of a readiness sample that failed.
         install: Option<String>,
+        /// The cause of a refused open whose fencer timed a command out at its step's deadline, as it prints.
+        late: Option<String>,
     },
 }
 
@@ -369,7 +383,7 @@ pub(crate) fn park(
 /// (ONE-COMPOSITION, STOP-ORDER).
 pub(crate) fn incarnation<'b, 'e, 'l, S, L>(
     parts: Parts<'_, 'l, S, L>,
-    dataplane: Dataplane<'b, 'e, LinuxPlatform>,
+    mut dataplane: Dataplane<'b, 'e, LinuxPlatform>,
     stage: &Stage<'l>,
 ) -> (Returned<'b, 'e>, Outcome)
 where
@@ -398,6 +412,7 @@ where
         out,
         err,
         status,
+        unproven,
     } = parts;
     let (arena, registration) = (dataplane.arena, dataplane.registration);
     let volume = inputs.holder().volume;
@@ -419,6 +434,7 @@ where
             kestrike::host::ranges::vet(plan, client, named, volume, shard)
         };
     let install = Cell::new(None::<String>);
+    let late = Cell::new(None::<String>);
     let connect = || {
         let unconnected = |refused| Err(ConnectError::Attach(SpdkAttachError::Authority(refused)));
         // A restart's record is read ahead of the handle's take: a read that refuses or unwinds leaves the
@@ -433,12 +449,20 @@ where
         let Some(pending) = stage.take() else {
             return unconnected(AdmissionError::Binding);
         };
-        if let Some((asked, granted)) = pending.short_pairs() {
+        let ((pairs, granted), (depth, kept)) = pending.queues();
+        said(
+            err,
+            format_args!(
+                "the controller granted {granted} of the {pairs} queue pairs the plan asked, and its driver \
+                 keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}"
+            ),
+        );
+        if let Some((part, commands)) = pending.part_grant() {
             said(
                 err,
                 format_args!(
-                    "the controller granted {granted} of the {asked} queue pairs the plan asked: this owner \
-                     serves over {granted}"
+                    "part_bytes={part}: a read or a write above {part} bytes leaves as equal parts of at most {part} \
+                     bytes, a write near the volume's full rate of at most twice that, and one queue pair holds {commands} commands"
                 ),
             );
         }
@@ -446,7 +470,8 @@ where
             None => pending.install_fresh(metadata, registration),
             Some(record) => pending.install_restart(registration, record),
         };
-        // The fencer keeps neither refusal of an install: the run's last line names it.
+        // The run's last line names either refusal of an install. The fencer keeps an install's attach error
+        // for the open's cause, and nothing of a readiness sample that failed.
         match &connected {
             Err(ConnectError::Unready(_, unready)) => install.set(Some(format!("{unready:?}"))),
             Err(ConnectError::Controller(_)) => {
@@ -462,13 +487,14 @@ where
     let mut attached = || false;
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
-    let (hosted, reader) = Hosted::read_at_once(
+    let (hosted, mut reader) = Hosted::read_at_once(
         lab_clock(),
         LinuxPlatform,
         Box::new(BootClock::default()),
         *dataplane.budget,
     )
     .rereading();
+    hosted.counts_of(&mut dataplane.transport, &mut reader);
     let file = path.to_path_buf();
     let reads = std::thread::Builder::new().spawn(move || {
         let placed = cpus.apply_current();
@@ -482,7 +508,9 @@ where
     if let Err(error) = reads {
         said(
             err,
-            format_args!("the reader of the configuration did not start: {error}"),
+            format_args!(
+                "the reader of the configuration did not start, and the owner's egress is not shaped: {error}"
+            ),
         );
     }
     said(
@@ -507,6 +535,7 @@ where
         execution: Execution::new([0; EXECUTION]),
         client,
         local: &mut local,
+        state: &config.state,
         plane: &mut listing,
         refusals: &mut refusals,
         device: Device {
@@ -558,6 +587,9 @@ where
     let mut checked = 0_u64;
     let mut held = None::<(&'static str, Option<String>)>;
     let mut rolling = None::<StrayedRoll>;
+    let mut stopped = None::<StoppedFills>;
+    let mut told = None::<NamedVersion>;
+    let mut noted = DeviceNotes::default();
     // The relay runs for as long as the incarnation holds this sender, which it drops at its return and
     // where it unwinds (STATUSES-RELAYED).
     let (publishing, published) = mpsc::channel::<Infallible>();
@@ -596,13 +628,20 @@ where
             };
             lane_behind(&cycle, client, start)
         };
-        // The library writes the open's line; the binary reports nothing of an open itself.
-        let opened = |_: &Opening| {};
+        // The library writes the open's line. The binary keeps the cause of a refused open whose command
+        // passed its deadline for the run's last line.
+        let opened = |opening: &Opening| {
+            if let Opening::Refused(cause @ Cause::Late(_)) = opening {
+                late.set(Some(cause.to_string()));
+            }
+        };
+        // This build keeps no restart's request to retire: the intake refuses, and the request comes back in the
+        // incarnation's end.
         incarnate(
             (gate, standby),
             composition,
             now_us,
-            (vet, lane, opened),
+            (vet, lane, opened, |_| false),
             |owner: &mut Owner<'_, '_, '_, _, _, _>, duties: &Duties<'_, _, _, _>, now: u64| {
                 if now.saturating_sub(checked) < CHECK_US {
                     return None;
@@ -614,6 +653,21 @@ where
                     if let Some(roll) = strayed {
                         said(err, format_args!("{roll}"));
                     }
+                }
+                let fills = duties.stopped_fills(owner);
+                if fills != stopped {
+                    stopped = fills;
+                    if let Some(fills) = fills {
+                        said(err, format_args!("{fills}"));
+                    }
+                }
+                tell(out, &mut told, duties.named_version(owner));
+                let notes = owner.device_notes();
+                if notes != noted {
+                    for line in notes.since(&noted) {
+                        said(err, line);
+                    }
+                    noted = notes;
                 }
                 if duties.start_changed(&mut held)
                     && let Some(refusal) = duties.start_refused()
@@ -638,19 +692,32 @@ where
                 let (handed, transport) = match held {
                     Held::Driver { disk, transport } => (Some(LabHanded::Driver(disk)), transport),
                     Held::Table { table, transport } => (Some(LabHanded::Table(table)), transport),
-                    Held::Transport(transport) => (stage.take().map(LabHanded::Pending), transport),
-                    Held::Volume { .. } => hold("a volume that did not quiesce keeps its driver"),
-                    Held::Owner(_) => hold("an owner that did not shut down keeps its driver"),
-                    Held::Unwound(_) => hold("a release that unwound dropped its driver unstopped"),
+                    // Behind a connect that ran and refused, as where no connect ran, the handle the stage
+                    // holds is the controller to stop: the connect returns an attach error only where it
+                    // took no handle from the stage, and a refused install hands its driver back. Where
+                    // the stage held a handle it still holds it, and where it held none the connect kept
+                    // none.
+                    Held::Transport(transport) | Held::Refused(transport) => {
+                        (stage.take().map(LabHanded::Pending), transport)
+                    }
+                    Held::Volume { .. } => {
+                        unproven.hold("a volume that did not quiesce keeps its driver")
+                    }
+                    Held::Owner(_) => {
+                        unproven.hold("an owner that did not shut down keeps its driver")
+                    }
+                    Held::Unwound(_) => {
+                        unproven.hold("a release that unwound dropped its driver unstopped")
+                    }
                 };
                 if let Some(handed) = handed
                     && let Err(cause) = stage.halt(handed)
                 {
-                    hold(&cause);
+                    unproven.hold(&cause);
                 }
                 let mut port = transport.into_port();
                 if port.stop().is_err() {
-                    hold("the port's stop stayed unproven");
+                    unproven.hold("the port's stop stayed unproven");
                 }
                 stopped_port.set(Some(port));
                 Ok::<(), Infallible>(())
@@ -658,7 +725,7 @@ where
             |bound_us: u64| park(&parking, stop, &parked, bound_us, std::thread::sleep),
         )
     });
-    let install = install.take();
+    let (install, late) = (install.take(), late.take());
     // The relay has returned: each status the cell still holds and, behind them, the final status the
     // incarnation returned unpublished are the run's last frames (STATUSES-RELAYED).
     let last_frames = |unpublished: Option<&Status>| {
@@ -699,6 +766,7 @@ where
             exit,
             left,
             install,
+            late,
         },
     };
     let returned = match (returned, stopped_port.take()) {
@@ -706,7 +774,7 @@ where
         (None, Some(port)) => Returned::Port(port),
         // A stop that returned handed its port over first, so no end reaches this arm with a port at
         // large; an end that did would have no port to give the release.
-        (None, None) => hold("the incarnation's stop handed no port back"),
+        (None, None) => unproven.hold("the incarnation's stop handed no port back"),
     };
     (returned, outcome)
 }

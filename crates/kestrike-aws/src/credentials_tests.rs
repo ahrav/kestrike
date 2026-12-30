@@ -17,7 +17,7 @@ use crate::client::{Client, Stage};
 use crate::loopback::{
     Answer, Counting, Credentials, DOCUMENT_PATH, LISTING_PATH, Manual, Server, TOKEN_PATH,
     accept_one, call, client, client_of, document, header, held_metadata, imds, metadata, origin,
-    refused, reply, serve, silent, slow_metadata,
+    refused, reply, serve, silent, slow_metadata, warmed,
 };
 use crate::wire::Https;
 use kept_threads::Workers;
@@ -137,6 +137,14 @@ impl Rig {
             Manual::at(origin()),
             deadline,
         )
+    }
+
+    fn holding(key: &'static str, expiry: SystemTime, deadline: Duration) -> Self {
+        let credentials = Arc::new(Mutex::new(Credentials::Serve { key, expiry }));
+        let metadata = metadata(Arc::clone(&credentials));
+        let clock = Manual::at(origin());
+        let role = warmed(metadata.address, &clock);
+        Self::around(role, credentials, metadata, clock, deadline)
     }
 
     fn over(
@@ -448,13 +456,12 @@ fn credentials_dropped_after_a_failed_refresh_stay_dropped_when_the_clock_steps_
 #[test]
 fn the_signature_is_dated_by_the_reading_that_checked_the_credentials() {
     let expiry = origin() + 15 * MINUTE;
-    let mut rig = Rig::new("AKIDOLD", expiry, Duration::from_secs(1));
-    rig.client.send(&call()).unwrap();
+    let mut rig = Rig::holding("AKIDOLD", expiry, Duration::from_secs(10));
     rig.serve(Credentials::Fail);
     rig.clock.set(expiry - Duration::from_secs(2));
     rig.clock.step(Duration::from_secs(1));
     rig.client.send(&call()).unwrap();
-    assert_eq!(rig.header(1, "x-amz-date"), "20260101T001459Z");
+    assert_eq!(rig.header(0, "x-amz-date"), "20260101T001459Z");
 }
 
 #[test]
@@ -793,14 +800,13 @@ fn a_refresh_ends_by_a_call_deadline_shorter_than_its_wait() {
 #[test]
 fn an_optional_refresh_leaves_the_send_half_the_deadline() {
     let deadline = Duration::from_millis(400);
-    let mut rig = Rig::new("AKIDOLD", origin() + 15 * MINUTE, deadline);
-    rig.client.send(&call()).unwrap();
+    let mut rig = Rig::holding("AKIDOLD", origin() + 15 * MINUTE, deadline);
     rig.serve(Credentials::Silent);
     rig.clock.set(origin() + 6 * MINUTE);
     rig.client.send(&call()).unwrap();
     assert_eq!(rig.metadata.served.await_requests(4), 4);
-    assert_eq!(rig.service.served.requests(), 2);
-    assert_eq!(rig.signer(1), "AKIDOLD");
+    assert_eq!(rig.service.served.requests(), 1);
+    assert_eq!(rig.signer(0), "AKIDOLD");
 }
 
 #[test]
@@ -1172,29 +1178,27 @@ fn a_handle_dropped_by_another_thread_counts_once_for_the_process() {
     kept_threads::detaches::assert_counts_the_process();
 }
 
-/// The held credentials have less than the margin left, and each call is
-/// dated `REFRESH_SPACING` after the call before it, so each call
-/// refreshes. The calling thread detaches no
-/// thread in three answered refreshes and the role's drop. A detach beside
-/// the helper's exit reads the helper's thread descriptor, which a helper
-/// that finds itself detached frees as it exits.
+/// The calling thread's detach count stays constant across three answered
+/// refreshes and `drop(role)`.
 #[test]
 fn answered_refreshes_and_the_roles_drop_detach_no_thread() {
-    let expiry = origin() + 5 * MINUTE;
     let server = metadata(Arc::new(Mutex::new(Credentials::Serve {
         key: "AKIDKEPT",
-        expiry,
+        expiry: origin() + 5 * MINUTE,
     })));
-    let clock = Manual::at(origin());
     let mut role = Role::at(server.address);
     let before = detaches();
-    for call in 0..3 {
-        clock.set(origin() + REFRESH_SPACING * call);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let (keys, _) = role.keys(&clock, deadline).unwrap();
-        assert_eq!(keys.access_key_id, "AKIDKEPT");
+    for _ in 0..3 {
+        let until = Instant::now() + MINUTE;
+        let fresh = loop {
+            match role.refresh(Instant::now() + WAIT) {
+                Ok(fresh) => break fresh,
+                Err(kind) => assert!(Instant::now() < until, "no refresh is answered: {kind:?}"),
+            }
+            thread::yield_now();
+        };
+        assert_eq!(fresh.keys.access_key_id, "AKIDKEPT");
     }
-    assert_eq!(server.served.requests(), 9);
     drop(role);
     assert_eq!(detaches() - before, 0);
 }

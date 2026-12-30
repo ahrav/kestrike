@@ -2,7 +2,7 @@ use crate::failover::reconcile::{Binding, Reconciler, StandbyGate};
 use crate::failover::records::{ERA, Host, ShardRecord, VolumeId};
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::ZonePart;
-use crate::failover::report::{Ended, Metadata, Phase, RecordedRole, VolumeEntry};
+use crate::failover::report::{Ended, Metadata, Phase, RecordedRole, Refusal, VolumeEntry};
 use crate::failover::sim::host;
 use crate::failover::standbys::{Need, Population};
 use crate::failover::zone_loop::plan::{Step, Survey};
@@ -162,6 +162,24 @@ fn a_served_tenure_of_the_present_owner_ends_the_bound() {
     assert_eq!(moved, None);
     cell.run_until(TICKS, enrolled);
     cell.clean();
+}
+
+#[test]
+fn a_tenure_in_phase_serving_ends_the_bound_where_its_entry_withholds_hits_or_states_a_refusal() {
+    let denials: [fn(&mut VolumeEntry); 2] = [
+        |entry| entry.withheld = true,
+        |entry| entry.refusal = Some(Refusal::ReportTimeout),
+    ];
+    for deny in denials {
+        let (mut cell, ..) = at_the_bound(1);
+        let record = cell.shard(1);
+        let mut entry = serving(&record);
+        deny(&mut entry);
+        let survey = round(&mut cell, record.owner, &[entry]);
+        let (state, moved) = row(&survey);
+        assert!(matches!(state.0, ShardState::Enrolling { .. }), "{state:?}");
+        assert_eq!(moved, None);
+    }
 }
 
 /// A serving entry counts as served only from the record's owner, at the record's tenure, in a fresh report.

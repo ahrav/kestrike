@@ -26,6 +26,7 @@ use crate::net::owner_tests::{Mux, collect, sourced_client};
 use crate::net::ownership::{ActivatedEpoch, session_of};
 use crate::net::{Client, Outcome as Fetched, Owner, Releases, RequestId, SessionState, Status};
 use crate::storage::device::sim::{Fault, Media, SimControl, SimDisk, Stage as Ready, Unwind};
+use crate::storage::device::{Call, DeviceNotes, Grown, ScriptedAdmin, calls, statistics_page};
 use crate::storage::gate_fixture::Ticking;
 use crate::storage::gate_fixture::{Control, OwnerClock, Reserving, Strategy, arena_with};
 use crate::storage::portable::scripted::{ClockScript, ScriptedClock, TEST_EARLIEST};
@@ -912,6 +913,7 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
         let mut hit = None;
         let mut tenure = None;
         let mut report: Option<RecoveryReport> = None;
+        let mut held = None;
         let served = stage.serve(
             |rounds, _, stop| {
                 let active = rounds.client.borrow().state() == SessionState::Active;
@@ -938,6 +940,7 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
                 if hit.is_none() && first_hit(owner).is_some() {
                     hit = Some(now);
                     report = Some(owner.recovery_report());
+                    held = owner.fills_held();
                 }
                 tenure = Some(owner.authority_report().tenure);
             },
@@ -1005,7 +1008,7 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             "no fill was submitted by the first hit"
         );
         let warm = report.warm;
-        let counts: [(&str, u64); 11] = [
+        let counts: [(&str, u64); 12] = [
             ("installed", warm.installed),
             ("omitted", warm.omitted),
             ("expired", warm.expired),
@@ -1017,16 +1020,78 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             ("suffix-unread", warm.suffix_unread),
             ("slot-superseded", warm.slot_superseded),
             ("slot-withheld", warm.slot_withheld),
+            ("omitted-places", warm.omitted_places),
         ];
         let failed = ["failed-reads", "0", "failed-read-units", "-"].map(str::to_owned);
+        let held = held.expect("a warm tenure whose log is closed holds its fills");
+        assert!(
+            held.cause == crate::storage::HeldCause::Tail && held.units > 0,
+            "{held:?}"
+        );
+        let waits = [
+            "fills-held",
+            &held.units.to_string(),
+            "until-log-opens",
+            "fills-waiting",
+            "0",
+            "silent-asks",
+            "-",
+            "slow-store-calls",
+            "-",
+            "longest-store-call-us",
+            "-",
+        ]
+        .map(str::to_owned);
         let expected: Vec<String> = counts
             .iter()
             .flat_map(|(label, count)| [(*label).to_owned(), count.to_string()])
             .chain(failed)
+            .chain(waits)
             .collect();
         assert_eq!(fields[HEAD + PHASE * phases.len()..], expected[..]);
         assert_eq!((warm.installed, warm.omitted), (4, 0));
     });
+}
+
+#[test]
+fn what_the_fills_wait_for_reads_as_one_line_for_each_cause() {
+    use crate::storage::{FillHold, HeldCause};
+    let line = |cause: Option<HeldCause>, held_since, waiting, awaits_certified| {
+        let wait = super::FillsWait {
+            held: cause.map(|cause| FillHold {
+                cause,
+                units: 4_096,
+            }),
+            held_since,
+            waiting,
+            awaits_certified,
+        };
+        wait.to_string()
+    };
+    assert_eq!(
+        line(Some(HeldCause::Tail), Some(77), None, false),
+        "fills: 4096 units held until the log opens, since the load ended at tick 77"
+    );
+    assert_eq!(
+        line(Some(HeldCause::Unit), None, None, false),
+        "fills: 4096 units held until the first Publish, behind a checkpoint unit that failed its check, since \
+         the load"
+    );
+    assert_eq!(
+        line(
+            Some(HeldCause::LeftOut),
+            Some(9),
+            Some((3, 1_250_000)),
+            true
+        ),
+        "fills: 4096 units held until the first Publish, as units the load left out, since the load ended at \
+         tick 9; 3 uploads wait for room behind a removal that waits for the certified end, the first since \
+         1250000 us"
+    );
+    assert_eq!(
+        line(None, None, Some((1, 40)), false),
+        "fills: 1 uploads wait for room, the first since 40 us"
+    );
 }
 
 /// A duty that unwinds on the turn whose poll closed the first-safe-hit span ends the tenure `Rerun(Unwound)`, and
@@ -1381,6 +1446,240 @@ fn a_takeover_the_report_shows_first_ends_deposed_at_the_next_view_and_the_next_
         assert_eq!(commands(&stage.registry).len(), before);
         assert_eq!(control.driver_calls(), 0);
     });
+}
+
+/// The stage's driver routes statistics requests through `ScriptedAdmin`.
+fn plant_admin(stage: &Stage<'_>, address: &str, page: Option<[u8; 4096]>) {
+    stage.registry.borrow_mut().admin = Some(ScriptedAdmin::attached(address, page));
+}
+
+fn admin_calls() -> [usize; 3] {
+    let calls = calls();
+    [Call::LogPage, Call::ChangedList, Call::Admin]
+        .map(|wanted| calls.iter().filter(|&&call| call == wanted).count())
+}
+
+fn a_millisecond_a_round(rounds: &Rounds<'_>) {
+    rounds.skip.set(rounds.skip.get() + 1_000 - ROUND_US);
+}
+
+#[test]
+fn a_namespace_that_shrinks_under_a_serving_owner_ends_the_tenure_and_one_that_grows_serves_on() {
+    type Row = (&'static str, fn(u64) -> u64, Exit);
+    let rows: [Row; 2] = [
+        (
+            "shrinks",
+            |sectors| sectors - 8,
+            Exit::Rerun(Rerun::ControllerEvent),
+        ),
+        ("grows", |sectors| 2 * sectors, Exit::Stopped),
+    ];
+    for (name, resized, exit) in rows {
+        staged(|mut stage| {
+            let page = Some(statistics_page(3, &[]));
+            plant_admin(&stage, &format!("scripted:serve-{name}"), page);
+            let start = stage.rounds.turn.get();
+            let (changed, last) = (Cell::new(None), Cell::new(0));
+            let notes = Cell::new(DeviceNotes::default());
+            let served = stage.serve(
+                |rounds, turn, stop| {
+                    a_millisecond_a_round(rounds);
+                    if turn == start + 1_500 {
+                        ScriptedAdmin::resize_namespace_at_next_admin_poll(resized);
+                        changed.set(Some(last.get()));
+                    }
+                    if turn == start + 6_000 {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    last.set(now);
+                    notes.set(owner.volume_report().notes);
+                },
+            );
+            assert_eq!(served.exit, exit, "{name}");
+            assert!(served.teardown.is_ok(), "{name}");
+            let waited = last.get() - changed.get().expect("the namespace changed");
+            let bound = 1 << 30;
+            let grown = (exit == Exit::Stopped).then_some(Grown {
+                bound,
+                now: 2 * bound,
+            });
+            assert_eq!(notes.get().grown, grown, "{name}");
+            if grown.is_none() {
+                assert!(
+                    waited <= 1_010_000,
+                    "{name}: ended {waited} us behind the change"
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn a_statistics_page_that_fails_or_never_comes_leaves_the_tenure_serving() {
+    let answered = Some(statistics_page(3, &[]));
+    let mut instance = statistics_page(3, &[]);
+    instance[..4].copy_from_slice(&0xEC2C_0D7E_u32.to_le_bytes());
+    type Case = (&'static str, Option<[u8; 4096]>, fn());
+    let cases: [Case; 6] = [
+        ("never", None, || {}),
+        ("failed", answered, || ScriptedAdmin::fail_next_page(0x0004)),
+        ("refused", answered, || {
+            ScriptedAdmin::refuse_next_page(-libc::ENOMEM)
+        }),
+        ("unparsed", Some([0; 4096]), || {}),
+        ("instance", Some(instance), || {}),
+        ("listless", answered, || {
+            ScriptedAdmin::refuse_changed_list((1 << 9) | (0x09 << 1))
+        }),
+    ];
+    for (name, page, plant) in cases {
+        staged(|mut stage| {
+            plant_admin(&stage, &format!("scripted:serve-page-{name}"), page);
+            plant();
+            let start = stage.rounds.turn.get();
+            let (mut get, mut outcome) = (None, None);
+            let served = stage.serve(
+                |rounds, turn, stop| {
+                    a_millisecond_a_round(rounds);
+                    if turn == start + 4_500 {
+                        get = Some((rounds.get(1), Vec::new()));
+                    }
+                    if let Some((id, bytes)) = &mut get
+                        && let Some(fetched) = rounds.fetched(*id, bytes)
+                    {
+                        outcome = Some(fetched);
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                idle,
+            );
+            assert_eq!(served.exit, Exit::Stopped, "{name}");
+            assert!(served.teardown.is_ok(), "{name}");
+            assert_eq!(outcome, Some(Fetched::Complete), "{name}");
+            assert_eq!(get.expect("a GET").1, content(1, 1), "{name}");
+            let [pages, lists, _] = admin_calls();
+            let expected = match name {
+                "never" | "instance" => 1..=1,
+                _ => 4..=5,
+            };
+            assert!(expected.contains(&pages), "{name}: {pages} page commands");
+            match name {
+                "listless" => assert_eq!(lists, 1, "{name}"),
+                "instance" => assert!((4..=5).contains(&lists), "{name}: {lists} lists"),
+                _ => {}
+            }
+        });
+    }
+}
+
+#[test]
+fn a_serving_owner_reads_its_device_s_statistics_once_a_second_and_none_behind_its_withdrawal() {
+    staged(|mut stage| {
+        let page = Some(statistics_page(3, &[]));
+        plant_admin(&stage, "scripted:serve-cadence", page);
+        let registry = stage.registry.clone();
+        let services = || registry.borrow().services;
+        let before = services();
+        let start = stage.rounds.turn.get();
+        let turn_of = Cell::new(0);
+        let serving = Cell::new(None);
+        let mut asked: Vec<u64> = Vec::new();
+        let served = stage.serve(
+            |rounds, turn, stop| {
+                a_millisecond_a_round(rounds);
+                turn_of.set(turn - start);
+                if turn == start + 8_000 {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                if admin_calls()[0] > asked.len() {
+                    asked.push(now);
+                }
+                if turn_of.get() == 5_000 {
+                    let counters = owner.volume_report().statistics;
+                    serving.set(Some((admin_calls(), services() - before, counters)));
+                    owner.authority_event(Event::Withdraw(Cause::Unheld), now);
+                }
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let ([pages, lists, polls], calls, counters) =
+            serving.get().expect("five seconds of serving");
+        assert!((4..=5).contains(&pages), "{pages} pages in five seconds");
+        for pair in asked.windows(2) {
+            let gap = pair[1] - pair[0];
+            assert!(
+                (1_006_000..=1_010_000).contains(&gap),
+                "{gap} us between two asks"
+            );
+        }
+        assert_eq!((lists, polls), (pages, 2 * pages));
+        assert!(
+            calls <= 3 * pages,
+            "{calls} service calls for {pages} pages"
+        );
+        assert_eq!(
+            services() - before,
+            calls,
+            "a withdrawn owner services nothing"
+        );
+        let counters = counters.expect("a reading behind the last page");
+        assert_eq!(counters.sequence, pages as u64);
+        assert_eq!(
+            [
+                counters.read_ops,
+                counters.write_ops,
+                counters.read_bytes,
+                counters.write_bytes,
+                counters.read_time_us,
+                counters.write_time_us,
+                counters.volume_exceeded_iops_us,
+                counters.volume_exceeded_throughput_us,
+                counters.instance_exceeded_iops_us,
+                counters.instance_exceeded_throughput_us,
+                counters.queue_length,
+            ],
+            [3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33]
+        );
+    });
+}
+
+#[test]
+fn the_first_statistics_page_is_asked_ahead_of_the_live_owner() {
+    let registry = own_holds();
+    let page = Some(statistics_page(3, &[]));
+    registry.borrow_mut().admin = Some(ScriptedAdmin::attached("scripted:bring-up", page));
+    staged_over_on(
+        warm_volume(),
+        registry,
+        || storage(1),
+        |stage| {
+            assert_eq!(admin_calls()[0], 1);
+            let owner = stage.owner.as_ref().expect("a live owner");
+            assert_eq!(owner.volume_report().notes, DeviceNotes::default());
+        },
+    );
+}
+
+#[test]
+fn a_namespace_that_changed_ahead_of_the_live_owner_ends_the_bring_up_short() {
+    let registry = own_holds();
+    let page = Some(statistics_page(3, &[]));
+    registry.borrow_mut().admin = Some(ScriptedAdmin::attached("scripted:bring-up-lost", page));
+    ScriptedAdmin::resize_namespace_at_next_admin_poll(|sectors| sectors - 8);
+    let ended = staged_short_on(
+        warm_volume(),
+        registry,
+        || storage(1),
+        |staged| staged.err().map(|(exit, _)| exit),
+    );
+    assert!(
+        matches!(ended, Some(Exit::Held { .. })),
+        "the exit of a device lost ahead of `Live`: {ended:?}"
+    );
 }
 
 /// NoEpochReuse: a controller event leaves the driver refusing every submit, so the volume loses its device at
@@ -2087,7 +2386,10 @@ fn a_tenure_that_refused_gets_writes_their_counts_by_cause_once_at_its_end() {
                 }
                 _ => {}
             },
-            |owner, _| tenure.set(Some(owner.authority_report().tenure)),
+            |owner, _| {
+                let volume = owner.tenure().active();
+                tenure.set(Some((owner.authority_report().tenure, volume)));
+            },
         );
         assert_eq!(served.exit, Exit::Stopped);
         assert!(served.teardown.is_ok(), "the owner shut down");
@@ -2095,13 +2397,14 @@ fn a_tenure_that_refused_gets_writes_their_counts_by_cause_once_at_its_end() {
             pressed, 2,
             "the client read `RequestPressure` for both GETs"
         );
-        let (generation, epoch) = tenure.get().expect("a serving turn ran the duties");
+        let ((generation, epoch), volume) = tenure.get().expect("a serving turn ran the duties");
         assert_eq!(
             stage.rounds.lines(),
             [format!(
-                "get-refusals g {} a {} busy 0 peer 2 table 0 reads 0 deadline 0",
+                "get-refusals g {} a {} busy 0 peer 2 table 0 reads 0 deadline 0 volume {}",
                 generation.get(),
-                epoch.get()
+                epoch.get(),
+                volume.as_str()
             )],
             "one line, with both refusals under the cause of a peer that holds its two GET places"
         );

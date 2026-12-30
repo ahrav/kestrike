@@ -13,12 +13,19 @@
 //! - LOSS-BOUND: the next owner answers with a fill's version only when that fill's `sent` row precedes the
 //!   first lost fill's acknowledgment. The lost fills and the acknowledged or served fills whose `sent` row
 //!   follows that acknowledgment number at most [`most_lost`] together.
+//! - BYTES-DERIVED: a GET's end keeps its line's word only where the line's `took` equals the length and the
+//!   SHA-256 of bytes the judge generates from the profile, the key and the line's version: the class's whole
+//!   length for a `hit`, and for every other word zero bytes or the opening bytes of a version that
+//!   [`Key::sent`] holds for that key. Every other GET end reads `mismatched`.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
+use super::super::super::cell::ops::{STAGED_LIMIT, content};
+use super::super::super::cell::tools::sha256_of;
 use super::super::covered::REFUSED_AS;
 use super::super::sizing::CUT_BOUNDS;
-use super::load::{Line, Profile};
+use super::load::{Ended, FORM, Line, Profile};
 use super::ring::{Held, Named, Stated, UNSET};
 use crate::failover::evidence::PREEMPT_ABORTED;
 use crate::storage::{DeviceStatus, delta_room};
@@ -205,7 +212,11 @@ fn read(log: &str, end: &str) -> Result<(Profile, Vec<Line>), String> {
         }
     }
     match (!rows.is_empty()).then(|| rows.remove(0)) {
-        Some(Line::Profile(profile)) => Ok((profile, rows)),
+        Some(Line::Profile(profile)) if profile.form == FORM => Ok((profile, rows)),
+        Some(Line::Profile(profile)) => Err(format!(
+            "log is of form {} and the judge reads form {FORM}",
+            profile.form
+        )),
         _ => Err("log opens with no profile".to_owned()),
     }
 }
@@ -230,6 +241,13 @@ fn paired<'l>(
         if !paired {
             return Err(format!(
                 "log row {row:?} names a key beyond the profile's or pairs with no row"
+            ));
+        }
+        if let Line::Ended(end) = row
+            && (end.op == "get") != end.took.is_some()
+        {
+            return Err(format!(
+                "log row {row:?} is a GET's end that states no bytes taken, or another end that states them"
             ));
         }
         each(row)?;
@@ -260,6 +278,61 @@ impl Key {
     }
 }
 
+/// `digests` maps a key, a version and a length to the SHA-256 of that version's first `length` generated
+/// bytes. Each digest cache miss charges `length` against the judgment's [`STAGED_LIMIT`] byte budget.
+struct Generated<'p> {
+    profile: &'p Profile,
+    digests: BTreeMap<(u64, u64, u64), String>,
+    left: u64,
+}
+
+impl<'p> Generated<'p> {
+    fn of(profile: &'p Profile) -> Self {
+        Self {
+            profile,
+            digests: BTreeMap::new(),
+            left: STAGED_LIMIT as u64,
+        }
+    }
+
+    /// `word` returns `end.out`, or `mismatched` for a GET's end whose `took` fails BYTES-DERIVED. `told`
+    /// holds fills for `end.key` that the log records as sent before `end`.
+    fn word<'e>(&mut self, told: &Key, end: &'e Ended) -> Result<&'e str, String> {
+        let Some((length, digest)) = &end.took else {
+            return Ok(&end.out);
+        };
+        let (metadata, body) = self.profile.class;
+        let class = metadata.saturating_add(body) as u64;
+        let hit = end.out == "hit";
+        let derived = match *length {
+            length if length > class || (hit && length < class) => false,
+            0 => *digest == sha256_of(&[]),
+            length => {
+                (hit || told.sent(end.version))
+                    && self.digest((end.key, end.version, length))? == digest
+            }
+        };
+        Ok(if derived { &end.out } else { "mismatched" })
+    }
+
+    fn digest(&mut self, of: (u64, u64, u64)) -> Result<&String, String> {
+        let (key, version, length) = of;
+        match self.digests.entry(of) {
+            Entry::Occupied(held) => Ok(held.into_mut()),
+            Entry::Vacant(free) => {
+                let left = self.left.checked_sub(length).ok_or_else(|| {
+                    format!(
+                        "log's GETs state more bytes than the {STAGED_LIMIT} that the judge generates"
+                    )
+                })?;
+                self.left = left;
+                let bytes = content(self.profile.seed, key, version, length as usize);
+                Ok(free.insert(sha256_of(&bytes)))
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Load {
     keys: BTreeMap<u64, Key>,
@@ -270,8 +343,8 @@ struct Load {
     fail: Option<(u8, String)>,
 }
 
-fn walked(rows: &[Line], keys: u64) -> Result<Load, String> {
-    let mut load = Load::default();
+fn walked(rows: &[Line], generated: &mut Generated<'_>) -> Result<Load, String> {
+    let (mut load, keys) = (Load::default(), generated.profile.keys);
     // `floors` records each GET's minimum valid hit version by sequence number at send time.
     let mut floors = BTreeMap::new();
     paired((rows, keys, false), |row| {
@@ -305,10 +378,11 @@ fn walked(rows: &[Line], keys: u64) -> Result<Load, String> {
         };
         let (key, version) = (end.key, end.version);
         let told = load.keys.entry(key).or_default();
+        let out = generated.word(told, end)?;
         let fill = (told.fills.iter_mut().rev()).find(|fill| fill.version == version);
         let (mut counted, floor) = (None, floors.remove(&end.seq));
         let served = |how| format!("the former owner served key {key} at version {version}, {how}");
-        match (end.op.as_str(), end.out.as_str(), fill) {
+        match (end.op.as_str(), out, fill) {
             ("fill", "acked", Some(fill)) => {
                 counted = Some(FILLS);
                 fill.acked = Some((load.acked[FILLS] + 1, end.at_ns));
@@ -386,9 +460,12 @@ fn judged_of(evidence: &Evidence<'_>, judged: &mut Judged, found: &mut Found) {
             None
         }
     };
-    let walked = read(evidence.load, "silent")
-        .and_then(|(profile, rows)| Ok((walked(&rows, profile.keys)?, profile)));
-    let (mut load, profile) = match walked {
+    let (profile, rows) = match read(evidence.load, "silent") {
+        Ok(read) => read,
+        Err(why) => return found.void(format!("the load's {why}")),
+    };
+    let mut generated = Generated::of(&profile);
+    let mut load = match walked(&rows, &mut generated) {
         Ok(load) => load,
         Err(why) => return found.void(format!("the load's {why}")),
     };
@@ -447,12 +524,14 @@ fn judged_of(evidence: &Evidence<'_>, judged: &mut Judged, found: &mut Found) {
         }
         Err(why) => return found.void(format!("the verification's {why}")),
     };
+    let (unsent, mut kept, mut lost) = (Key::default(), 0, Vec::new());
     let mut answers = BTreeMap::<u64, Vec<(&str, &str, u64)>>::new();
     let answered = paired((&rows, profile.keys, true), |row| {
         if let Line::Ended(end) = row {
+            let told = load.keys.get(&end.key).unwrap_or(&unsent);
             let out = match end.refused_as.as_deref() {
                 Some(REFUSED_AS) if end.out == "refused" => "covered",
-                _ => end.out.as_str(),
+                _ => generated.word(told, end)?,
             };
             let rows = answers.entry(end.key).or_default();
             rows.push((end.op.as_str(), out, end.version));
@@ -462,7 +541,6 @@ fn judged_of(evidence: &Evidence<'_>, judged: &mut Judged, found: &mut Found) {
     if let Err(why) = answered {
         return found.void(format!("the verification's {why}"));
     }
-    let (unsent, mut kept, mut lost) = (Key::default(), 0, Vec::new());
     for key in 0..profile.keys {
         let told = load.keys.get(&key).unwrap_or(&unsent);
         let below = told.invalidated;

@@ -154,7 +154,7 @@ fn a_whole_fragment_and_a_short_one_pass_with_the_crc32c_of_their_bytes() {
                 "form {cpu:?}, {len} bytes"
             );
             assert_eq!(verdict.checksum, Crc32c::detect().checksum(&body));
-            let frame = verdict.frame(Crc32c::detect(), lease.bytes());
+            let frame = verdict.frame(lease.bytes());
             let frame = frame.expect("the datagram parses");
             let authenticated = ring.authenticate_checked(&frame, PEER, &verdict);
             let authenticated = authenticated.expect("a passed verdict of the ring's epoch");
@@ -188,7 +188,7 @@ fn a_changed_body_a_changed_tag_and_another_key_fail_and_authenticate_nothing() 
             let lies = Crc32c::detect().checksum(&datagram[HEADER_LEN + HEADER_TAG_LEN..]);
             assert_eq!(verdict.checksum, lies);
             assert_eq!(lies == Crc32c::detect().checksum(&body), intact);
-            let frame = verdict.frame(Crc32c::detect(), lease.bytes());
+            let frame = verdict.frame(lease.bytes());
             let frame = frame.expect("the datagram parses");
             let refused = ring
                 .authenticate_checked(&frame, PEER, &verdict)
@@ -213,7 +213,7 @@ fn a_verdict_authenticates_the_frame_at_its_own_address_alone() {
         checker.publish();
         let verdict = taken(&mut checker);
         let frame = |lease: &PacketLease<'_>| {
-            let frame = verdict.frame(Crc32c::detect(), lease.bytes());
+            let frame = verdict.frame(lease.bytes());
             let frame = frame.expect("it parses");
             ring.authenticate_checked(&frame, PEER, &verdict)
                 .map(|_| ())
@@ -244,7 +244,7 @@ fn a_verdict_of_an_earlier_epoch_authenticates_no_frame_behind_the_ring_s_rekey(
             let verdict = taken(&mut checker);
             assert_eq!((verdict.passed, verdict.key_epoch), (true, 1));
             rekeyed(&mut ring, next, 2);
-            let frame = verdict.frame(Crc32c::detect(), lease.bytes());
+            let frame = verdict.frame(lease.bytes());
             let frame = frame.expect("the datagram parses");
             let refused = ring
                 .authenticate_checked(&frame, PEER, &verdict)
@@ -374,7 +374,10 @@ fn a_header_altered_in_the_packet_behind_the_verdict_changes_nothing_of_the_verd
         lease.buffer_mut()[..BODY_AT].fill(0xEE);
         assert!(verdict.passed, "form {cpu:?}");
         assert!(parse(crc, lease.bytes(), false).is_err());
-        let frame = verdict.frame(crc, lease.bytes()).expect("the kept header");
+        for short in [0, HEADER_LEN - 1, HEADER_LEN, BODY_AT - 1] {
+            assert!(verdict.frame(&lease.bytes()[..short]).is_none(), "{short}");
+        }
+        let frame = verdict.frame(lease.bytes()).expect("the kept header");
         let settled = ring.authenticate_checked(&frame, PEER, &verdict);
         let settled = settled.expect("the verdict's own frame");
         assert_eq!(settled.header(), sent.header(), "form {cpu:?}");
@@ -701,7 +704,7 @@ fn a_take_returns_its_slot_at_the_release_and_a_consumer_s_drop_releases() {
 }
 
 #[test]
-fn the_thread_publishes_a_burst_s_verdicts_behind_its_last_pass_and_behind_eight_at_the_latest() {
+fn the_thread_publishes_a_burst_s_verdicts_behind_its_last_pass_and_behind_two_at_the_latest() {
     let ring = keyed(&KEY, 1);
     let pool = test_pool(16, 1).unwrap();
     let (gate, passes) = (
@@ -730,34 +733,34 @@ fn the_thread_publishes_a_burst_s_verdicts_behind_its_last_pass_and_behind_eight
         leases
     };
 
-    let leases = held_at(&mut checker, 3, 0);
+    let leases = held_at(&mut checker, 2, 0);
     std::thread::sleep(Duration::from_millis(20));
     assert!(
         checker.take().is_none(),
         "a verdict ahead of its burst's end"
     );
     gate.store(u32::MAX, Ordering::Release);
-    for place in 0..3 {
+    for place in 0..2 {
         assert_eq!(taken(&mut checker).place, place);
     }
     drop(leases);
 
-    let leases = held_at(&mut checker, 10, 3);
-    for place in 0..8 {
-        assert_eq!(taken(&mut checker).place, place, "the first eight");
+    let leases = held_at(&mut checker, 4, 2);
+    for place in 0..2 {
+        assert_eq!(taken(&mut checker).place, place, "the first two");
     }
     std::thread::sleep(Duration::from_millis(20));
     assert!(
         checker.take().is_none(),
-        "the ninth ahead of its burst's end"
+        "the third ahead of its burst's end"
     );
     gate.store(u32::MAX, Ordering::Release);
-    for place in 8..10 {
+    for place in 2..4 {
         assert_eq!(taken(&mut checker).place, place);
     }
     drop(leases);
 
-    let leases = held_at(&mut checker, 3, 13);
+    let leases = held_at(&mut checker, 2, 6);
     let open = Arc::clone(&gate);
     let opener = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(20));
@@ -766,8 +769,8 @@ fn the_thread_publishes_a_burst_s_verdicts_behind_its_last_pass_and_behind_eight
     let rest: Vec<_> = checker.end().iter().map(|v| v.place).collect();
     assert_eq!(
         rest,
-        [0, 1, 2],
-        "a stop with two jobs taken and their verdicts unpublished"
+        [0, 1],
+        "a stop with one job taken and its verdict unpublished"
     );
     opener.join().expect("the opener");
     drop(leases);

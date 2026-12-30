@@ -7,7 +7,9 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
-use super::exercise::{ending, entered, last_start, opening, ordinals, record_name, started};
+use super::exercise::{
+    DISK, OWNED, ending, entered, last_start, opening, ordinals, record_name, started,
+};
 use super::inputs::{Base, Launch, Reader};
 use super::measure::{clock_us, inside};
 use super::owner::{FORM, Opened};
@@ -914,7 +916,7 @@ pub(crate) enum Awaited<W> {
     /// The start's open record and its line, or `None` where the unit ended and left no open record.
     Open(Option<(Opening, String)>),
     /// The confirmed record of the hold of this word stood with no open record, and the listing showed the
-    /// start's unit as active.
+    /// start's unit as active. That unit's environment stated the state directory of the start's launch.
     Hold(W),
 }
 
@@ -950,6 +952,13 @@ pub(crate) fn awaited(
 /// show that the owner still runs behind it. A record that a poll read
 /// counts only where the clock reading behind it is below `limit_us`.
 ///
+/// When the listing names the start's active unit and the hold is standing, `awaited_by` reads the unit's
+/// environment with [`Units::launched_over`] under `limit_us`. It takes the hold only if the environment states
+/// the device and inode of the launch's state directory. If the read fails, or the environment states another
+/// directory, `awaited_by` continues polling. `launched` in `cell/commands.rs` sets `launch: Some(launch)` in
+/// the base of every command's start. A base with no launch takes no hold: `awaited_by` makes no read for it and
+/// polls on.
+///
 /// # Errors
 ///
 /// `awaited_by` returns the error of `hold`, a record or listing error before it reads the clock. Where `hold`
@@ -984,7 +993,13 @@ pub(crate) fn awaited_by<W>(
             };
             let parked = live.iter().any(parks);
             match held {
-                Hold::Standing(word) if parked && opening(dir, ordinal, base)?.is_none() => {
+                Hold::Standing(word)
+                    if parked
+                        && opening(dir, ordinal, base)?.is_none()
+                        && (base.launch.as_ref()).is_some_and(|launch| {
+                            units.launched_over(&unit, launch.state, limit_us).is_ok()
+                        }) =>
+                {
                     Some(Awaited::Hold(word))
                 }
                 _ if live.iter().any(|live| live.may_be(&unit)) => None,
@@ -1026,7 +1041,7 @@ pub(crate) fn awaited_by<W>(
 
 /// `ended` sends a stop request to each listed unit that [`Units::launched_over`] accepts for `state`, the device
 /// and inode of the state directory whose lifecycle lock the caller holds. It polls until the listing holds none
-/// of those units. `ended` records the unit name and reason when [`Units::launched_over`] returns `Err`.
+/// of those units, and between two listings it sleeps for the smaller of `POLL` and the time left to `limit_us`. `ended` records the unit name and reason when [`Units::launched_over`] returns `Err`.
 ///
 /// After each listing, `ended` keeps a recorded unit and its reason if a row of that listing names the unit or
 /// names no unit ([`Live::may_be`]). `ended` applies the same rule to each name whose stop request returned
@@ -1077,13 +1092,13 @@ pub(crate) fn ended_by(
         asked.retain(shown);
         let kept = |live: &Live| live.named && left.iter().any(|(unit, _)| *unit == live.unit);
         let live: Vec<Live> = listed.into_iter().filter(|live| !kept(live)).collect();
-        if !clock().is_some_and(|now| now < limit_us) {
+        let Some(now) = clock().filter(|&now| now < limit_us) else {
             let late = match live.is_empty() {
                 true => "the cycle's units were listed at or past the limit",
                 false => "a unit of the cycle stayed active past the limit",
             };
             return Err(beside(late.to_owned(), &left));
-        }
+        };
         if live.is_empty() {
             return match left.is_empty() {
                 true => Ok(ended_now),
@@ -1118,7 +1133,7 @@ pub(crate) fn ended_by(
         if !refused.is_empty() {
             return Err(beside(refused.join("; "), &left));
         }
-        pause(POLL);
+        pause(POLL.min(Duration::from_micros(limit_us - now)));
     }
 }
 
@@ -1127,14 +1142,16 @@ fn unread(error: std::io::Error) -> String {
 }
 
 /// `none_above` refuses an entry above the last start `last` at the name of a record that only an owner of a
-/// start writes: the open, end, tenure, took and ready records and a gated owner's endings record. Such an
-/// entry is of a tenure that this history holds no start of.
+/// start writes: the open, end, tenure, took and ready records, a gated owner's endings, instant, successor,
+/// returned and gated records and its record of its last status, the pending, fence, overwrite and readback
+/// records of its recording disk, and the fixture owner's hold record. Such an entry is of a tenure that this
+/// history holds no start of.
 ///
 /// # Errors
 ///
 /// `none_above` names the first such entry it finds, and returns the failure of a kind's listing.
 pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
-    for kind in ["open", "end", "tenure", "took", "ready", "endings"] {
+    for kind in ["tenure"].into_iter().chain(OWNED) {
         let found = ordinals(dir, kind).map_err(unread)?;
         if let Some(&above) = found.iter().find(|&&ordinal| ordinal > last) {
             let name = record_name(kind, above);
@@ -1192,12 +1209,14 @@ pub(crate) fn stop_exit_with(
         }
     }
     let mut opened = false;
-    for ordinal in ordinals(dir, "ready").map_err(unread)? {
-        if opening(dir, ordinal, base)?.is_none() {
-            let name = ready_name(ordinal);
-            return Err(format!("{name} stands with no open record of its start"));
+    for kind in ["ready"].into_iter().chain(DISK) {
+        for ordinal in ordinals(dir, kind).map_err(unread)? {
+            if opening(dir, ordinal, base)?.is_none() {
+                let name = record_name(kind, ordinal);
+                return Err(format!("{name} stands with no open record of its start"));
+            }
+            opened = true;
         }
-        opened = true;
     }
     if last > 0 {
         started(dir, last, base)?;

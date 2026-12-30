@@ -1711,8 +1711,6 @@ impl Zone {
 /// falls due 20 s after each copy. A host that is neither the shard's owner nor its standby suspects itself for three
 /// ticks after the first copy, which holds the gate and fails no admission check of the transfer: the resend due on
 /// the second of them leaves on the tick the hold clears. The first zone sends its final copy 600 s after its first.
-/// The next tick halts the transfer. Counting the halt as tick one, a resend on ticks two and three
-/// is due. The second zone's first copy reads `Delivered` and no second copy follows it.
 #[test]
 fn a_halted_or_held_gate_resends_nothing_and_a_delivered_request_is_final() {
     let mut zone = Zone::new();
@@ -3381,6 +3379,15 @@ pub(super) fn surveyed_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) 
 }
 
 fn surveyed_keeping(cell: &mut Actuated, keep: impl Fn(&mut VolumeEntry) -> bool) -> Survey {
+    surveyed_waiting(cell, keep, |_, _| true)
+}
+
+/// A host publishes its standby entry only if `waits(host_number, shard)` returns true.
+fn surveyed_waiting(
+    cell: &mut Actuated,
+    keep: impl Fn(&mut VolumeEntry) -> bool,
+    waits: impl Fn(u64, u32) -> bool,
+) -> Survey {
     let records: Vec<ShardRecord> = (1..=cell.fixture.shards)
         .map(|number| cell.shard(number))
         .collect();
@@ -3408,7 +3415,7 @@ fn surveyed_keeping(cell: &mut Actuated, keep: impl Fn(&mut VolumeEntry) -> bool
                 if keep(&mut owned) {
                     entries.push(owned);
                 }
-            } else if record.standby == Some(host(number)) {
+            } else if record.standby == Some(host(number)) && waits(number, shard) {
                 entries.push(VolumeEntry {
                     shard: record.shard,
                     named: Some(true),
@@ -7966,6 +7973,7 @@ fn view_with_a_held_row(rows: u8, held: Option<u32>) -> (Vec<(u32, Option<Blocke
     view.shards = (1..=12)
         .map(|number| ShardView {
             shard: shard(number),
+            owner: Some(records.record.owner),
             records: Ok(Some(records.clone())),
         })
         .collect();

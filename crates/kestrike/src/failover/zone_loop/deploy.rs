@@ -153,6 +153,7 @@ use crate::failover::zone_loop::plan::{
 use crate::failover::zone_loop::replace::admits;
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
+use crate::host::plan::ROLL_US;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Alarm, Store, WatermarkLog};
 
@@ -568,6 +569,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// The hosts of the open phase's restarts in flight (UNPROVEN-LAST in `zone_loop::plan`).
+    pub(super) fn unproven(&self) -> BTreeSet<Host> {
+        let gate = self.deploy.as_ref().map(|deploy| &deploy.gate);
+        gate.into_iter().flat_map(Gate::unproven).collect()
+    }
+
     /// DESIGNATING for `survey`, under the loss run `ZoneLoop::replace` reads.
     pub(crate) fn designates(&self, survey: &Survey) -> bool {
         designating(survey, &self.bounds)
@@ -778,6 +785,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             && !super::tests::deploy::planted(super::tests::deploy::Plant::UnreportedUnread);
         View {
             now_us,
+            roll_us: ROLL_US.saturating_add(self.bounds.config().report_period_us),
             zone: self.bounds.config().zone,
             directory: view.directory.version(),
             hosts,

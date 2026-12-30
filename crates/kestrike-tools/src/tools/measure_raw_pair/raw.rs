@@ -456,6 +456,113 @@ pub struct Counters {
 /// gave none, as the raw volume case writes it for one that failed, did not return or was not asked.
 pub type Page = Result<Counters, String>;
 
+/// The states of a reading that gave no page, the closed set of the raw volume case's `state`.
+pub const STATES: [&str; 5] = ["unanswered", "out-of-sequence", "unasked", "lost", "failed"];
+
+/// The first line of one reading of the volume's statistics page, as [`reading`] takes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// A reading that returned a page: its stamps, its sequence number and its counts. The page's two
+    /// lists of bins stand on the two lines behind this one, as [`bins`] takes them, and are empty here.
+    Returned(Counters),
+    /// A reading that gave no page: its `state`, where the line holds that member, and its reason, a text
+    /// of one character or more.
+    Failed {
+        state: Option<String>,
+        reason: String,
+    },
+}
+
+/// The word of `page` and the reading that `value` states, where `value` is the first line of a reading in
+/// one of the forms the module's text gives, its members in the form's order: the line of a returned page's
+/// stamps and counts, or the line of a reading that gave none, with its `state` or without. `None` for
+/// every other value. The word, the state and the stamps are held to nothing here: each reader holds them to
+/// its own file's rules.
+pub fn reading(value: &Value) -> Option<(&str, Reading)> {
+    let three = |value: &Value| {
+        let [ops, bytes, time] = members(value, ["ops", "bytes", "time_us"])?;
+        Some([integer(ops)?, integer(bytes)?, integer(time)?])
+    };
+    let four = |value: &Value| {
+        let keys = [
+            "volume_iops_us",
+            "volume_throughput_us",
+            "instance_iops_us",
+            "instance_throughput_us",
+        ];
+        let [first, second, third, fourth] = members(value, keys)?;
+        Some([
+            integer(first)?,
+            integer(second)?,
+            integer(third)?,
+            integer(fourth)?,
+        ])
+    };
+    let failed = |state: Option<&Value>, reason: &Value| {
+        let state = match state {
+            Some(state) => Some(word(state)?.to_owned()),
+            None => None,
+        };
+        let reason = word(reason).filter(|reason| !reason.is_empty())?;
+        let reason = reason.to_owned();
+        Some(Reading::Failed { state, reason })
+    };
+    if let Some([page, state, reason]) = members(value, ["page", "state", "failed"]) {
+        return Some((word(page)?, failed(Some(state), reason)?));
+    }
+    if let Some([page, reason]) = members(value, ["page", "failed"]) {
+        return Some((word(page)?, failed(None, reason)?));
+    }
+    let keys = [
+        "page",
+        "asked_us",
+        "returned_us",
+        "sequence",
+        "read",
+        "write",
+        "exceeded",
+    ];
+    let [page, asked, returned, sequence, read, write, exceeded] = members(value, keys)?;
+    let counters = Counters {
+        asked_us: integer(asked)?,
+        returned_us: integer(returned)?,
+        sequence: integer(sequence)?,
+        read: three(read)?,
+        write: three(write)?,
+        exceeded: four(exceeded)?,
+        read_latency: Vec::new(),
+        write_latency: Vec::new(),
+    };
+    Some((word(page)?, Reading::Returned(counters)))
+}
+
+/// The bins of `value`, one line of a histogram's bins behind a reading's counters,
+/// `{NAME:[[LOWER_US,UPPER_US,COUNT],...]}`: [`PAGE_BINS`] bins at the most, each two bounds and a count that
+/// fits the page's four bytes.
+///
+/// # Errors
+///
+/// The words of the refusal, for no value, where the file ended there, and for a line of another form.
+pub fn bins(value: Option<&Value>, name: &str) -> Result<Vec<[u64; 3]>, String> {
+    let bin = |bin: &Value| match bin {
+        Value::Array(bin) => match bin.as_slice() {
+            [lower, upper, count] => {
+                let count = integer(count).filter(|count| *count <= u64::from(u32::MAX))?;
+                Some([integer(lower)?, integer(upper)?, count])
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let bins: Option<Vec<[u64; 3]>> = match value.and_then(|value| members(value, [name])) {
+        Some([Value::Array(bins)]) if bins.len() <= PAGE_BINS => bins.iter().map(bin).collect(),
+        _ => None,
+    };
+    bins.ok_or_else(|| {
+        format!("is no line {name} of at most {PAGE_BINS} bins behind a reading's counters")
+    })
+}
+
 /// The reason the reader states for each reading of a volume's file whose failed page lines hold no `state`:
 /// the file's own reasons and page values are not read.
 pub const STATELESS: &str = "the file's failed page lines hold no state, the form the raw volume case wrote ahead of that member, and no reading is read from it";
@@ -1540,73 +1647,28 @@ impl<R: BufRead> Opened<R> {
         let formless = format!(
             "is no {at} reading of the statistics page of the part {name}, and the file holds both readings of every part"
         );
-        let Some(value) = self.lines.value()? else {
+        let line = self.lines.value()?;
+        let read = line.as_ref().and_then(reading);
+        let Some((_, read)) = read.filter(|(stated, _)| *stated == at) else {
             return Err(self.lines.refused(formless));
         };
-        let three = |value: &Value| {
-            let [ops, bytes, time] = members(value, ["ops", "bytes", "time_us"])?;
-            Some([integer(ops)?, integer(bytes)?, integer(time)?])
-        };
-        let four = |value: &Value| {
-            let keys = [
-                "volume_iops_us",
-                "volume_throughput_us",
-                "instance_iops_us",
-                "instance_throughput_us",
-            ];
-            let [first, second, third, fourth] = members(value, keys)?;
-            Some([
-                integer(first)?,
-                integer(second)?,
-                integer(third)?,
-                integer(fourth)?,
-            ])
-        };
-        let stated = |value: &Value| word(value) == Some(at);
-        let reasoned = |page: &Value, reason: &Value| {
-            let reason = word(reason).filter(|reason| !reason.is_empty());
-            reason.filter(|_| stated(page)).map(str::to_owned)
-        };
-        if let Some([page, state, reason]) = members(&value, ["page", "state", "failed"]) {
-            let (Some(state), Some(reason)) = (word(state), reasoned(page, reason)) else {
-                return Err(self.lines.refused(formless));
-            };
-            self.failed(name, at, state)?;
-            self.failures += 1;
-            return Ok(Err(reason));
-        }
-        if let Some([page, reason]) = members(&value, ["page", "failed"]) {
-            let Some(reason) = reasoned(page, reason) else {
-                return Err(self.lines.refused(formless));
-            };
-            if self.latch.stated == Some(true) {
-                return Err(self.lines.refused(
-                    "is a failed page line with no state, and the file holds one with a state: a file states it at each failed line or at none",
-                ));
+        let page = match read {
+            Reading::Returned(page) => page,
+            Reading::Failed { state, reason } => {
+                match state {
+                    Some(state) => self.failed(name, at, &state)?,
+                    None if self.latch.stated == Some(true) => {
+                        return Err(self.lines.refused(
+                            "is a failed page line with no state, and the file holds one with a state: a file states it at each failed line or at none",
+                        ));
+                    }
+                    None => self.latch.stated = Some(false),
+                }
+                self.failures += 1;
+                return Ok(Err(reason));
             }
-            self.latch.stated = Some(false);
-            self.failures += 1;
-            return Ok(Err(reason));
-        }
-        let keys = [
-            "page",
-            "asked_us",
-            "returned_us",
-            "sequence",
-            "read",
-            "write",
-            "exceeded",
-        ];
-        let read = members(&value, keys).and_then(
-            |[page, asked, returned, sequence, read, write, exceeded]| {
-                let stamps = (integer(asked)?, integer(returned)?, integer(sequence)?);
-                let counts = (three(read)?, three(write)?, four(exceeded)?);
-                stated(page).then_some((stamps, counts))
-            },
-        );
-        let Some(((asked_us, returned_us, sequence), (read, write, exceeded))) = read else {
-            return Err(self.lines.refused(formless));
         };
+        let (asked_us, returned_us, sequence) = (page.asked_us, page.returned_us, page.sequence);
         if returned_us < asked_us || sequence == 0 {
             let fault = format!(
                 "the {at} reading of the part {name} returns ahead of its request or holds the sequence number 0"
@@ -1653,47 +1715,21 @@ impl<R: BufRead> Opened<R> {
         (self.sequence, self.failures) = (sequence, 0);
         let read_latency = self.bins("page_read_latency")?;
         let write_latency = self.bins("page_write_latency")?;
-        let page = Counters {
-            asked_us,
-            returned_us,
-            sequence,
-            read,
-            write,
-            exceeded,
+        Ok(Ok(Counters {
             read_latency,
             write_latency,
-        };
-        Ok(Ok(page))
+            ..page
+        }))
     }
 
-    /// Reads one line of a histogram's bins behind a reading's counters, `{NAME:[[LOWER_US,UPPER_US,COUNT],...]}`:
-    /// [`PAGE_BINS`] bins at the most, each two bounds and a count that fits the page's four bytes.
+    /// Reads one line of a histogram's bins behind a reading's counters, as [`bins`] takes it.
     ///
     /// # Errors
     ///
     /// A file that ends there and a line of another form.
     fn bins(&mut self, name: &str) -> Result<Vec<[u64; 3]>, Refused> {
         let value = self.lines.value()?;
-        let bins = value.as_ref().and_then(|value| members(value, [name]));
-        let bin = |bin: &Value| match bin {
-            Value::Array(bin) => match bin.as_slice() {
-                [lower, upper, count] => {
-                    let count = integer(count).filter(|count| *count <= u64::from(u32::MAX))?;
-                    Some([integer(lower)?, integer(upper)?, count])
-                }
-                _ => None,
-            },
-            _ => None,
-        };
-        let bins: Option<Vec<[u64; 3]>> = match bins {
-            Some([Value::Array(bins)]) if bins.len() <= PAGE_BINS => bins.iter().map(bin).collect(),
-            _ => None,
-        };
-        bins.ok_or_else(|| {
-            self.lines.refused(format!(
-                "is no line {name} of at most {PAGE_BINS} bins behind a reading's counters"
-            ))
-        })
+        bins(value.as_ref(), name).map_err(|reason| self.lines.refused(reason))
     }
 
     /// Reads the rows of the part `name`, which begins at `begin_us` and has the depth `depth`, up to its

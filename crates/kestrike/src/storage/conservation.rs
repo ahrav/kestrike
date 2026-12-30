@@ -20,8 +20,8 @@
 //! - every held unit has an index below `payload_units` and belongs to
 //!   exactly one slot or allocator hold-set entry. The snapshot copies each
 //!   hold-set entry as an [`Extent`] whose `slot` is [`HOLD_SET`];
-//! - the allocator's free runs are exactly the maximal runs of unheld
-//!   units;
+//! - the allocator's free runs are maximal and cover the unheld units
+//!   except for exactly `kept_units`;
 //! - the slot ledger counts each state's words, the free-slot set holds
 //!   exactly the `Free` slots, with every bit past the last slot clear,
 //!   and the raw ledger's free term is the free units' bytes;
@@ -41,6 +41,7 @@
 //! decoders the return path uses, so a defect the two share passes the
 //! judge.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use super::AllocationId;
@@ -85,8 +86,12 @@ pub(crate) enum Fault {
     Overlap {
         slot: u32,
     },
-    /// The allocator's free runs differ from the maximal runs of unheld
-    /// units.
+    /// More slots name the tail unit than it counts holds.
+    TailHolds {
+        unit: u64,
+    },
+    /// `FreeRuns` signals a held-unit overlap, a maximality violation, or a mismatch between `kept_units` and the
+    /// count of uncovered unheld units.
     FreeRuns,
     /// A slot ledger count differs from the number of words in its state.
     SlotCounts,
@@ -130,6 +135,9 @@ pub(crate) struct Holdings {
     pub(super) free_runs: Vec<(u64, u64)>,
     pub(super) slots: SlotPartition,
     pub(super) raw: RawPartition,
+    pub(super) kept_units: u64,
+    /// Each counted tail unit's holds less the slots that name it.
+    pub(super) tail_holds: BTreeMap<u64, i64>,
     /// The bound slots in ascending order, which the judge fills.
     bound: Vec<u32>,
 }
@@ -145,6 +153,8 @@ impl Default for Holdings {
             free_runs: Vec::new(),
             slots: SlotPartition::default(),
             raw: RawPartition::default(),
+            kept_units: 0,
+            tail_holds: BTreeMap::new(),
             bound: Vec::new(),
         }
     }
@@ -155,6 +165,8 @@ const UNTAKEN: &str = "no snapshot filled the buffers";
 pub(crate) const HOLD_SET: u32 = u32::MAX;
 
 pub(crate) const LEFT_OUT: u32 = u32::MAX - 1;
+
+pub(crate) const TAIL_UNIT: u32 = u32::MAX - 2;
 
 const fn level0_words(slots: usize) -> usize {
     let words = slots.div_ceil(u64::BITS as usize);
@@ -227,6 +239,7 @@ impl<P: Platform> Storage<P> {
         out.extents.clear();
         out.free_slots.clear();
         out.free_runs.clear();
+        out.tail_holds.clear();
         let Some(pool) = self.live_pool() else {
             out.unreadable = Some(NOT_LIVE);
             return;
@@ -241,6 +254,8 @@ impl<P: Platform> Storage<P> {
             return;
         }
         out.payload_units = pool.descriptor().geometry.payload_units();
+        out.kept_units =
+            pool.kept_units.load(Ordering::Relaxed) + pool.unreadable_units.load(Ordering::Relaxed);
         let mut tables = access.tables();
         out.slots = tables.state.ledger;
         let extents = tables.extents();
@@ -254,12 +269,21 @@ impl<P: Platform> Storage<P> {
             }));
         let left = (self.left.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         out.extents
-            .extend(left.runs.iter().map(|&(start, end)| Extent {
+            .extend(left.runs.iter().flatten().map(|&(start, end)| Extent {
                 start,
                 len: end - start,
                 slot: LEFT_OUT,
             }));
         drop(left);
+        pool.tail_units().for_each(|unit, holds| {
+            let (start, slot) = (unit, TAIL_UNIT);
+            out.extents.push(Extent {
+                start,
+                len: 1,
+                slot,
+            });
+            out.tail_holds.insert(unit, i64::from(holds));
+        });
         let free = tables.free_slots();
         let records = pool.records();
         // Level 0 holds whole words, at least one, so the copy reaches the
@@ -268,6 +292,10 @@ impl<P: Platform> Storage<P> {
         out.free_slots
             .extend((0..bits).map(|slot| free.contains(slot)));
         out.unreadable = copy_slots(records, &mut tables, out).err();
+        let joined = (0..records.len()).filter_map(|slot| pool.tail_places().get(slot));
+        for place in joined {
+            *out.tail_holds.entry(place.unit()).or_default() -= 1;
+        }
         access.release();
     }
 }
@@ -363,24 +391,32 @@ impl Holdings {
         {
             return Err(Fault::Overlap { slot: pair[1].slot });
         }
-        // The gaps before each held extent and before the volume's end are
-        // the unheld runs, in address order.
-        let (mut runs, mut cursor, mut free_units) = (0, 0, 0);
+        if let Some((&unit, _)) = self.tail_holds.iter().find(|(_, holds)| **holds < 0) {
+            return Err(Fault::TailHolds { unit });
+        }
+        // The gaps before each held extent and before the volume's end hold
+        // the free runs and the kept units, in address order.
+        let (mut runs, mut cursor, mut free_units, mut kept) = (0, 0, 0, 0);
         for at in 0..=self.extents.len() {
             let (start, end) = match self.extents.get(at) {
                 Some(extent) => (extent.start, extent.start + extent.len),
                 None => (self.payload_units, self.payload_units),
             };
-            if start > cursor {
-                if self.free_runs.get(runs) != Some(&(cursor, start - cursor)) {
+            let (mut low, mut taken) = (cursor, start - cursor);
+            while let Some(&(from, len)) = self.free_runs.get(runs)
+                && from < start
+            {
+                if from < low || len == 0 || len > start - from {
                     return Err(Fault::FreeRuns);
                 }
+                (low, taken) = (from + len + 1, taken - len);
+                free_units += len;
                 runs += 1;
-                free_units += start - cursor;
             }
+            kept += taken;
             cursor = end;
         }
-        if runs != self.free_runs.len() {
+        if (runs, kept) != (self.free_runs.len(), self.kept_units) {
             return Err(Fault::FreeRuns);
         }
         if counted != self.slots {
