@@ -1279,7 +1279,8 @@ fn a_standing_failure_of_rule_1_or_2_stands_ahead_of_a_missing_fence() {
 /// Reports, as each restart over a standing reservation does. So `successor` prints no line and asks for nothing, and
 /// the arm `event` withholds a verdict that holds. The same history behind a failed end is a takeover, whose check is a
 /// result only behind the restart's `overwrite` and `readback`: ahead of the two, with neither record, it is withheld by
-/// the readback record's name. The pending
+/// the readback record's name. The readback is the judged start's own: behind a second restart the first restart's
+/// readback stands, and a rule that took any start's readback would pass the check of the second. The pending
 /// record that the arm asks for is the interrupted start's own: behind a second restart the first start's record serves
 /// no more.
 #[test]
@@ -1340,7 +1341,7 @@ fn a_restart_behind_a_former_that_stopped_clean_is_no_takeover() {
     rig.grant = Some(12);
     let commands = |_: &AtomicBool| {
         let check = || checked(exercise, Arm::Event, OWN.takeover, 3);
-        let fenced = (succeeded(exercise).0, reread(exercise));
+        let fenced = succeeded(exercise).0;
         let without_its_own = check();
         let left = state::read(dir, &record_name("pending", 1)).unwrap();
         let mut own: Pending = serde_json::from_str(&left.unwrap()).unwrap();
@@ -1348,11 +1349,17 @@ fn a_restart_behind_a_former_that_stopped_clean_is_no_takeover() {
         (own.of.ordinal, own.of.session) = (2, fence.of.session);
         own.of.started = fence.of.started;
         state::publish(dir, &record_name("pending", 2), line(&own).as_bytes()).unwrap();
-        (fenced, without_its_own, check())
+        // The readback of start 2 stands, and start 3 has left none.
+        let unread = (standing(dir, "readback", 2).is_some(), check());
+        ((fenced, reread(exercise)), without_its_own, unread, check())
     };
     let rigs = (&mut rig, &mut doubled);
     let (third, done, _) = tenure_over(&cycle, rigs, (3, &OWN), untouched(), commands);
-    let (fenced, (withheld, none, report), (exit, result, whole)) = done;
+    let (fenced, (withheld, none, report), unread, (exit, result, whole)) = done;
+    let (earlier, (unread, none_read, another)) = unread;
+    assert_eq!((earlier, unread, none_read), (true, 1, None), "{another}");
+    let asked = "cell-readback.3 does not stand: the step readback asks for it";
+    assert_eq!(another["no_result"], asked);
     assert_eq!(
         (fenced, withheld, none),
         ((0, [0; 2]), 1, None),
