@@ -527,6 +527,13 @@ impl Publisher {
         Some((self.endpoint?, nonce, tenure))
     }
 
+    /// Whether `later`, the owner of the put behind this one's, shows an owner change: two endpoints that were both read and differ, whatever was read of their sessions, or two owners read whole that differ in owner boot nonce or tenure. A session that was not read shows no change at one endpoint.
+    fn changed(self, later: Self) -> bool {
+        let moved = self.endpoint.zip(later.endpoint);
+        let whole = self.whole().zip(later.whole());
+        moved.is_some_and(|(was, now)| was != now) || whole.is_some_and(|(was, now)| was != now)
+    }
+
     /// `<endpoint>:<nonce>:<generation>.<epoch>`, the nonce as 32 lowercase hexadecimal digits, with `-` for the endpoint, and for the nonce and the tenure, where they were not read.
     fn text(self) -> String {
         let endpoint = (self.endpoint).map_or("-".to_owned(), |endpoint| endpoint.to_string());
@@ -601,13 +608,10 @@ impl Service {
         (passed, Record::default().with(fact, text).with("us", us))
     }
 
-    /// Keeps `object`, which a put of this service published at `publisher`, the put's word taken at `took_us`: the object joins the published ones and the last two puts the status states, and where `publisher` is another endpoint, another owner boot nonce or another tenure than the one that published the put before it, this object is the first put from an owner change on and the time to the first hit counts from `took_us`. A put whose owner was not read whole, or that follows such a put, shows no change.
+    /// Keeps `object`, which a put of this service published at `publisher`, the put's word taken at `took_us`: the object joins the published ones and the last two puts the status states, and where `publisher` shows an owner change against the one that published the put before it ([`Publisher::changed`]), this object is the first put from an owner change on and the time to the first hit counts from `took_us`. A restart whose session was not read stays unseen: its endpoint does not differ, and the put behind such a put shows no change at that endpoint either.
     fn kept(&mut self, object: Object, publisher: Publisher, took_us: u64) {
-        let before = self.last.last().and_then(|(_, before)| before.whole());
-        if before
-            .zip(publisher.whole())
-            .is_some_and(|(before, now)| before != now)
-        {
+        let before = self.last.last().map(|(_, before)| *before);
+        if before.is_some_and(|before| before.changed(publisher)) {
             self.changed = Some(self.published.len());
             self.met_us = Some(took_us);
         }
@@ -669,11 +673,11 @@ impl Service {
                 }
                 let (passed, pairs) = self.wrote("put", &[(object, ended)]);
                 let pairs = pairs.with("attempts", attempts);
+                // The owner's status of the latest attempt that ended `Failed`: the put fact names the last attempt's ending alone, and no status.
                 let pairs = match refused {
                     Some(status) => pairs.with("refused", status),
                     None => pairs,
                 };
-                // The owner's status of the latest attempt that ended `Failed`: the put fact names the last attempt's ending alone, and no status.
                 reply(passed, "put", pairs)
             }
             Ask::Get { seed, limit } => {
@@ -1311,10 +1315,9 @@ fn owners(session: Option<&str>, puts: &[Object], arm: Arm) -> (bool, bool) {
         Some([before, later]) => (before, later),
         _ => return (false, true),
     };
+    let unchanged = !before.1.changed(later.1);
     let Some((was, now)) = before.1.whole().zip(later.1.whole()) else {
-        let endpoints = before.1.endpoint.zip(later.1.endpoint);
-        let moved = endpoints.is_some_and(|(was, now)| was != now);
-        return (arm == Arm::Control && !moved, true);
+        return (arm == Arm::Control && unchanged, true);
     };
     let named = puts.len() >= 2 && {
         let last = puts[puts.len() - 2..].iter().map(|put| put.name());
@@ -1322,7 +1325,7 @@ fn owners(session: Option<&str>, puts: &[Object], arm: Arm) -> (bool, bool) {
     };
     let ((was_endpoint, was_nonce, was_tenure), (endpoint, nonce, tenure)) = (was, now);
     match arm {
-        Arm::Control => (was == now, true),
+        Arm::Control => (unchanged, true),
         Arm::Restart => (
             named && endpoint == was_endpoint && nonce != was_nonce,
             tenure > was_tenure,

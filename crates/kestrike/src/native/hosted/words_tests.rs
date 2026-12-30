@@ -738,6 +738,51 @@ fn a_put_refused_and_then_left_unanswered_names_the_status_of_its_latest_refusal
     drop(runtime);
 }
 
+/// WHAT A STEP PASSES ON: the service takes a put published by another endpoint than the put before it as the first from an owner change on, whatever was read of the two sessions, as the check does. Over a loopback the owner holds the second of two objects alone, as a cold standby holds what was put behind its takeover. A service that kept the first under an owner read whole at endpoint 0 and then the second at endpoint 1 with no session read passes the `Missing` of the first object in its `get`, and its status states `first_hit_us`. At one endpoint a session that was not read shows no change: a service that kept the second at endpoint 0 with no session read fails the same `get` with `check:get` and states no first hit.
+///
+/// The case rejects a service that sees a change only between two owners read whole, whose `get` reads `check:get` behind a takeover whose session was not read; and one that takes any two owners that differ as a change.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_at_another_endpoint_is_kept_as_an_owner_change_whatever_was_read_of_its_session() {
+    let gate = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let (first, second) = (Object::put(SEED, CYCLE, 0), Object::put(SEED, CYCLE, 1));
+    let deadline_us = handle.now_us() + 30_000_000;
+    let published = settled(&handle, deadline_us, || {
+        lend_put(&handle, second, deadline_us)
+    });
+    assert!(is(&published, Outcome::Published), "the owner holds it");
+    drop(published);
+    let whole = Publisher {
+        endpoint: Some(0),
+        session: Some((0xa0, (1, 2))),
+    };
+    for (endpoint, passes) in [(1, true), (0, false)] {
+        let unread = Publisher {
+            endpoint: Some(endpoint),
+            session: None,
+        };
+        let mut service = Service::default();
+        service.kept(first, whole, handle.now_us());
+        service.kept(second, unread, handle.now_us());
+        let got = step(&mut service, &handle, "get --seed 7 --limit-ms 30000");
+        let told = step(&mut service, &handle, "status");
+        let code = if passes {
+            "ok "
+        } else {
+            "failed code=check:get "
+        };
+        assert!(got.starts_with(code), "endpoint {endpoint}: {got}");
+        let hit = pairs(&told).contains_key("first_hit_us");
+        assert_eq!(hit, passes, "endpoint {endpoint}: {told}");
+    }
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
 /// WHAT A STEP PASSES ON: which gets of the puts a `get` walks may end `Missing` behind an owner change. A put ahead of the change may, where its object stands at no place from the change on. An object that was put ahead of the change and again behind it stands twice in the walk and may miss at neither place: the owner behind the change holds it. The case rejects a rule by place alone, under which `Missing` at the first place and `Complete` at the second pass for one key.
 #[test]
 fn an_object_put_again_behind_an_owner_change_may_miss_at_no_place_of_the_walk() {
