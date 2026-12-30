@@ -1237,8 +1237,9 @@ fn holds_open(pid: libc::pid_t, log: &Path) -> bool {
     entries.filter_map(Result::ok).any(same)
 }
 
-/// `interrupt_behind_the_case` sends the lane SIGTERM behind its last case and ahead of the
-/// check at the role's end, whatever the two processes' timing. It waits until the observer's
+/// `interrupt_behind_the_case` sends the lane SIGTERM ahead of the check at the role's end,
+/// whatever the two processes' timing, and arranges that the signal comes behind the role's
+/// last case. It waits until the observer's
 /// log `log` holds the case's start event and an event of kind `observed` for each
 /// `observe: ` line of the stand-in's `plan.err` under `root`, so that the lane's relay has no
 /// event left to append, and until the stand-in has named the lane's process in the file
@@ -1247,7 +1248,7 @@ fn holds_open(pid: libc::pid_t, log: &Path) -> bool {
 /// stand-in waits, so the case ends and the lane's append of the case's exit event waits on
 /// that lock. Once the pinned process holds the log open, by [`holds_open`], the helper sends
 /// it SIGTERM where one thread of it alone, the role's, does not block the signal, and only
-/// then frees the lock: the role's thread takes the signal behind the case's end and ahead of
+/// then frees the lock: the role's thread takes the signal ahead of
 /// the end of that append. It waits until the role has written its exit code or `returned`
 /// has lost its sender, which the caller drops where the lane's call returns or unwinds. Each
 /// wait ends, with a panic, two minutes after the call, and a panic ahead of the role's exit
@@ -1319,7 +1320,8 @@ fn interrupt_behind_the_case(root: &Path, log: &Path, returned: &Receiver<()>) {
 /// one that takes it. A thread of this case takes the log's lock, lets the case end, waits
 /// until the lane's process holds the log open, as it does while its append of the case's exit
 /// event waits on that lock, sends the lane SIGTERM and only then frees the lock, so the role
-/// takes the signal behind its last case and ahead of the check at its end. The lane exits 5
+/// takes the signal ahead of the check at its end, and behind its last case as the thread
+/// arranges it and does not measure. The lane exits 5
 /// with the signal as the role's first failure, and the last line
 /// of the log is the role's `end` event with the
 /// status 5. The judge refuses the receipt as the lane left it by the pass's sentence. The
