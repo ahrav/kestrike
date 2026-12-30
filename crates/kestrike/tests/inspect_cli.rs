@@ -3305,7 +3305,7 @@ mod plan_word {
   --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; with nvme or hdd it is the plan of an owner's start on that kind, which takes neither rate, so a rate beside it is refused by both keys, as at a start
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values and the kind where it is given
   every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and a plan of kind ebs is of a volume with no mapped device: exit 0 judges these values for the planned kind alone
-  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, kept_places, the object slots of an ebs or nvme owner that such a place backs, and tails_lack_bytes, the bytes by which engine_bytes falls short of the tables of shared tail pages, 0 where no figure is known, and - where the plan has the tables or its kind asks for none: a volume with an object on such a page refuses a start whose plan lacks them; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
+  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, kept_places, the object slots of an ebs or nvme owner that such a place backs, and tails_lack_bytes, the bytes by which engine_bytes falls short of the tables of shared tail pages, 0 where no figure is known, and - where the plan has the tables or its kind asks for none: a volume with an object on such a page refuses a start whose plan lacks them; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, placed_bytes, the bytes of each with its metadata, which is the largest object the storage places, and fills_a_second, the fills a second whose removals the free slots of a full table hold for 132 ms, three calls of a store of 44 ms; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind=, body_check_threads=, the checking threads that the plan asks, and tails_lack_bytes=, as on the line engine; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
@@ -3376,7 +3376,7 @@ mod plan_word {
              layout units=4228 slots=4 slot_units=30 entries=1156 delta_blocks=4099\n\
              engine charge_bytes={} budget_bytes=268435456 kept_places=1156 tails_lack_bytes=-\n\
              budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2415919104\n\
-             rest objects=1024 placed_bytes=253952\n\
+             rest objects=1024 placed_bytes=253952 fills_a_second=1000\n\
              journal ebs_blocks_a_second={} nvme_blocks_a_second={} hdd_blocks_a_second={}\n\
              arena pages=21 page_bytes=2097152 bytes=44040192\n",
             charge(1 << 30, 1024, 253_888),
@@ -3391,7 +3391,7 @@ mod plan_word {
         let units_bind = plan("1073741824", "8192", "253888").1;
         assert_eq!(
             units_bind.lines().nth(4),
-            Some("rest objects=3826 placed_bytes=253952")
+            Some("rest objects=3826 placed_bytes=253952 fills_a_second=4393")
         );
         let (ended, bodiless, _) = plan("1073741824", "1024", "0");
         let lines: Vec<&str> = bodiless.lines().collect();
@@ -3400,7 +3400,7 @@ mod plan_word {
             (
                 Some(0),
                 "layout units=4228 slots=4 slot_units=30 entries=1156 delta_blocks=4099",
-                "rest objects=1024 placed_bytes=64"
+                "rest objects=1024 placed_bytes=64 fills_a_second=1000"
             )
         );
     }

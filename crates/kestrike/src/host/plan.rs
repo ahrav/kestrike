@@ -138,7 +138,8 @@
 //! - Maintenance reduces the owner's resident count to `min(S - F, (P - floor) / c)` objects of the largest size
 //!   its storage places. `S` is the layout's entry count. `F` is the free-slot floor `min_free_slots`: the greater
 //!   of the slots above `keys_max`, and the device kind's share of `keys_max + SPARE` plus the slots that removals
-//!   hold (`free_slots`). `S - F` is at most `keys_max`. The index
+//!   hold (`free_slots`). On NVMe, `Storage::follow_fills` can raise the free-slot reserve when the fill rate calls
+//!   for more slots than the mark. `S - F` is at most `keys_max`. The index
 //!   admits an entry for each object slot, and the free-slot floor limits the volume's growth at its keys.
 //!   Maintenance evicts for slot headroom while `free_slots + filling_slots + in_flight < min_free_slots`.
 //!   The placeable ceiling is the storage's count for the empty payload,
@@ -1267,6 +1268,9 @@ pub struct Plan {
     /// The interval between the units of a pass that nothing waits for, 0 where it is the paced one.
     spread_unit_ns: u64,
     rest: Rest,
+    /// Maintenance reserves up to `(slots - above) / Rest::SHARE` free slots when the device kind has `follows_fills` and
+    /// `rest != Rest::NONE`; otherwise the limit is 0.
+    slots_most: usize,
     keeps: bool,
     writes_tails: bool,
     every_place: u64,
@@ -1746,6 +1750,10 @@ impl Plan {
                 (Rest::NONE, bare.map_err(&sizing)?)
             }
         };
+        let slots_most = match AttachShape::facts(kind).follows_fills && rest != Rest::NONE {
+            true => (slots - above) / Rest::SHARE as usize,
+            false => 0,
+        };
         let index = index(&storage, requests.puts as usize).map_err(&sizing)?;
         let charges = StorageCharges::of(&storage, Some(&index));
         let charges = charges.map_err(|error| sizing(format!("storage: {error:?}")))?;
@@ -1856,6 +1864,7 @@ impl Plan {
             walk_slots,
             spread_unit_ns,
             rest,
+            slots_most,
             keeps,
             writes_tails: shared_tails && AttachShape::shares_tails(kind),
             every_place,
@@ -2364,6 +2373,7 @@ impl Plan {
         })?;
         let rested = storage.rest_until_certified(self.rest);
         rested.map_err(|refused| format!("storage: the rest of {:?}: {refused:?}", self.rest))?;
+        storage.follow_fills(self.slots_most);
         Ok(storage)
     }
 

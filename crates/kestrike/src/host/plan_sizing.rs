@@ -10,7 +10,9 @@ use crate::failover::bounds::Bounds;
 use crate::failover::records::{Layout, delta_blocks};
 use crate::host::config::{Client, ClockSource, Config, ENGINE_BYTES, RESERVATION_COMMANDS};
 use crate::host::duties::Periods;
-use crate::storage::{AttachShape, CpuSet, ReservationLimits, StorageCharges, ValidatedConfig};
+use crate::storage::{
+    AttachShape, CpuSet, ReservationLimits, Rest, StorageCharges, ValidatedConfig,
+};
 
 /// The capacity figures of one plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +32,8 @@ pub struct Sizing {
     pub placed_bytes: u64,
     /// The most objects of `placed_bytes` at rest.
     pub rest: u64,
+    /// The fills a second whose removals the free slots of a full table hold for [`Rest::CALLS_WAIT_MS`].
+    pub fills: u64,
     /// The name of each device kind and its pressed journal rate in blocks per second.
     pub journal: [(&'static str, u64); 3],
     /// Bytes of the huge pages that the arena maps, a multiple of `arena_page`.
@@ -91,6 +95,8 @@ impl Sizing {
                 "the plan lacks an engine charge or watermarks".to_owned(),
             ));
         };
+        let marks = plan.storage.volume().maintenance;
+        let slots = marks.map_or(0, |marks| marks.min_free_slots.max(plan.slots_most));
         let rates = (config.volume_iops, config.volume_bytes_per_sec);
         let journal = AttachShape::passes(rates.1).map(|(kind, (paced, pressed))| {
             let interval = (unit_ns(paced), unit_ns(pressed));
@@ -125,6 +131,7 @@ impl Sizing {
             budgets: plan.budgets,
             placed_bytes: first.end - first.start,
             rest,
+            fills: slots as u64 * 1_000 / Rest::CALLS_WAIT_MS,
             journal: [ebs, nvme, hdd],
             arena_bytes: plan.backing().map_err(unkeyed)?,
             arena_page: plan.arena().hugepage.bytes() as u64,

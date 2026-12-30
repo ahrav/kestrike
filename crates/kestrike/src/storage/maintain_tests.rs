@@ -5098,6 +5098,33 @@ fn a_volume_that_owes_over_an_eighth_of_a_mark_takes_each_64th_read_resident_in_
 }
 
 #[test]
+fn a_mark_that_the_fill_rate_raised_takes_no_64th_read_resident_in_a_row() {
+    let burst = at_a_mark_of_eighty(false);
+    burst.storage.follow_fills(100);
+    burst.storage.await_runs(0, 0, 1_000_000);
+    maintain(&burst.storage);
+    burst.publish(10);
+    let (first, _) = removed_until_met(&burst, 1 << 16);
+    assert_eq!(first, (0..10).collect::<Vec<u32>>(), "premise");
+    read_each(&burst, 10..1_010);
+    burst.publish(10);
+    burst.storage.await_runs(0, 0, 1_020_000);
+    let (removed, _) = removed_until_met(&burst, 1 << 16);
+    assert_eq!(
+        burst.storage.domain_report().unwrap().min_free_slots,
+        100,
+        "premise: 20 fills in 20 ms ask 132 slots, and 100 are the most"
+    );
+    assert_eq!(
+        removed,
+        (10..40).collect::<Vec<u32>>(),
+        "10 fills owe the configured mark of 80 one part in eight, so the hand passes every read resident and takes \
+         the 30 oldest behind it. The form that reads the raised mark there owes 30 of 100 and takes the 64th read \
+         resident of 15 rows"
+    );
+}
+
+#[test]
 fn a_row_of_read_residents_runs_on_through_calls_that_fund_fewer_visits_than_it_holds() {
     let burst = at_a_mark_of_eighty(false);
     read_each(&burst, 0..1_000);

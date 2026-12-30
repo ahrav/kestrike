@@ -154,7 +154,9 @@ impl Rest {
 
     /// What a plan's marks hold for removals: half of [`Rest::WAIT_MS`] until a step is asked, and three calls of a store
     /// of 44 ms, the call that is out, the view or the publication that goes next, and the step's own.
-    pub(crate) const KEPT_WAIT_MS: u64 = Self::WAIT_MS / 2 + 3 * 44;
+    pub(crate) const KEPT_WAIT_MS: u64 = Self::WAIT_MS / 2 + Self::CALLS_WAIT_MS;
+
+    pub(crate) const CALLS_WAIT_MS: u64 = 3 * 44;
 
     /// The most objects one owner removes in a second: one for each fill on a full table, at the 108,000 fills of
     /// 4,096 bytes that one owner's thread was read to take on a volume of 256,000 operations a second.
@@ -332,6 +334,7 @@ pub(crate) struct KindFacts {
     pub(crate) put_ahead: u32,
     /// The plan states this value as `PutConfig::ahead_large`.
     pub(crate) put_ahead_large: u32,
+    pub(crate) follows_fills: bool,
 }
 
 /// A large write leaves in `parts` commands where at most `others` other write commands stand open.
@@ -892,6 +895,7 @@ impl AttachShape {
                 read_count: false,
                 put_ahead: 1,
                 put_ahead_large: 1,
+                follows_fills: false,
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
@@ -922,6 +926,7 @@ impl AttachShape {
                 read_count: true,
                 put_ahead: 1,
                 put_ahead_large: 16,
+                follows_fills: true,
             },
             DeviceKind::Hdd => KindFacts {
                 transfer: 262_144,
@@ -955,6 +960,7 @@ impl AttachShape {
                 read_count: false,
                 put_ahead: 0,
                 put_ahead_large: 0,
+                follows_fills: false,
             },
         }
     }

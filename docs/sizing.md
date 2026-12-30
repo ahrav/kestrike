@@ -68,8 +68,10 @@ journal queue of 128 blocks hold 2,816 slots at 22 fills a block and those
 of 1,100 blocks 24,200, above the share on a rotating disk
 (`free_slot_share` in `crates/kestrike/src/storage/device/shape.rs`). A
 PUT takes a free slot while the slot of
-the object it evicts waits for the journal's block. An owner's start with
-objects of 1,000 bytes on 64 GiB rests:
+the object it evicts waits for the journal's block. On `nvme` the mark is higher
+while small fills come faster than the kind's rate
+([What small fills ask of a local drive](#on-a-local-nvme-device)). An owner's
+start with objects of 1,000 bytes on 64 GiB rests:
 
 | `keys_max` | `ebs`, no stated rate | `ebs`, 4,000,000,000 stated bytes a second | `nvme` | `hdd` |
 | --- | --- | --- | --- | --- |
@@ -107,7 +109,9 @@ kestrike-inspect plan --volume-bytes 68719476736 --keys-max 1817671 --object-byt
 
 The command builds the plan of the three values and opens no device. Its
 line `rest` gives the most objects that rest, each counted at
-`placed_bytes`, its line `engine` the engine
+`placed_bytes`, and as `fills_a_second` the fills a second whose removals the
+free slots of a full table hold for 132 ms
+([What small fills ask of a local drive](#on-a-local-nvme-device)), its line `engine` the engine
 charge beside its budget, and its line `layout` the `units`, `slots`,
 `slot_units` and `entries` of the volume record's layout with its delta
 blocks. Its line `journal` gives the blocks a second of the journal that a
@@ -1904,6 +1908,34 @@ store: a longer `view_us` admits a longer `store_deadline_us` (`Periods::new`
 in `crates/kestrike/src/host/duties.rs`), and the reserve follows neither. An
 `ebs` volume that is mapped to no kind and whose file states no rate keeps the
 removals of 80 ms.
+
+**What small fills ask of a local drive.** The mark counts the kind's rate in
+objects of 68,400 bytes, 87,700 a second. A local drive takes small fills
+faster, and each fill on a full table takes a free slot. So on `nvme` the
+free-slot mark follows the fills. The owner reads their
+rate each 20 ms, and maintenance keeps free the slots that they take in 132 ms,
+three calls of a store of 44 ms, where those are more than the mark. It keeps at
+most one slot in 16. At 250,000 fills a second those are 33,000 slots, and a
+table under 528,000 slots meets the one in 16 first. At the kind's rate the
+mark stands as the plan sets it, and it falls back to that within two readings
+once the fills slow down. The bound of one part in 8, past which the hand takes
+marked objects, goes by the plan's mark alone. On `ebs` and on `hdd` the mark never
+moves, and on no kind do the free units follow.
+
+In simulation an owner of 956,874 keys took 250,000 fills of 1,000 bytes a
+second for 6 s. Beside a store of 40 ms a call up to 198 of the 1,500,000 puts
+waited for a slot and none was refused; with the mark held as the plan sets it
+up to 1,716 were refused. While that rate stands the owner rests 1.4 in 100
+fewer objects. With one get a fill that cost 0.15 in 100 of its hits over
+4,000,000 keys of Zipf 0.9, and 0.95 in 100 over 2,000,000 keys read evenly.
+
+The line `rest` of `kestrike-inspect plan` prints the limit as
+`fills_a_second`: 453,090 for an `nvme` owner of 956,874 keys on 24 GiB. Above
+that rate, or beside a slower store, a full owner refuses fills: a put that finds
+no free slot waits for one, up to 60 ms, and ends `StoragePressure`. The
+first removals of a burst are not back for two calls or more, so until then it
+has the mark's own slots alone: 18,822 on that table, 75 ms at 250,000 fills a
+second.
 
 On `nvme` that room is a sixteenth of a payload under 15.38 GiB and 984 MiB of
 a larger one: 1.53 in 100 of a volume of 64 GiB and 0.26 of one of 400 GB. A

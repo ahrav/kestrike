@@ -2783,6 +2783,42 @@ fn the_sizing_page_states_the_plan_s_figures() {
         full[1] % 100,
         (told.units * unit + (1 << 19)) >> 20
     ));
+    let fills = |kind| {
+        let mapped = crate::host::recover_reach_tests::mapped(kind);
+        let sizing = Sizing::on_kind(24 * GIB, 956_874, 1_000, ENGINE_BYTES, None, Some(&mapped));
+        sizing.expect("the sizing plans").fills
+    };
+    // One in 16 of 956,938 slots, 59,808, on `nvme`; the mark alone on the others: 64 and 7,016 slots on `ebs`, 3,738
+    // and 7,016 on `hdd`.
+    assert_eq!(
+        [DeviceKind::Nvme, DeviceKind::Ebs, DeviceKind::Hdd].map(fills),
+        [59_808, 7_080, 10_754].map(|slots| slots * 1_000 / 132)
+    );
+    let second = AttachShape::rest_over(DeviceKind::Nvme, 1_000, u64::MAX, usize::MAX);
+    page.states(&format!(
+        "The mark counts the kind's rate in objects of {} bytes, {} a second.",
+        grouped(crate::storage::Rest::OBJECT_BYTES),
+        grouped(second.slots as u64)
+    ));
+    page.states(
+        "maintenance keeps free the slots that they take in 132 ms, three calls of a store of 44 ms, where those are \
+         more than the mark. It keeps at most one slot in 16. At 250,000 fills a second those are 33,000 slots, and a \
+         table under 528,000 slots meets the one in 16 first.",
+    );
+    page.states(&format!(
+        "`fills_a_second`: {} for an `nvme` owner of 956,874 keys on 24 GiB.",
+        grouped(fills(DeviceKind::Nvme))
+    ));
+    page.states(
+        "it has the mark's own slots alone: 18,822 on that table, 75 ms at 250,000 fills a second.",
+    );
+    page.states(
+        "Beside a store of 40 ms a call up to 198 of the 1,500,000 puts waited for a slot and none was refused; with the \
+         mark held as the plan sets it up to 1,716 were refused.",
+    );
+    page.states(
+        "over 4,000,000 keys of Zipf 0.9, and 0.95 in 100 over 2,000,000 keys read evenly.",
+    );
     let start_rests = |kind| {
         let config = configured(16 * GIB, 1_831_821, 1_000, ENGINE_BYTES).unwrap();
         rest(&mapped_plan(&config, kind).storage).expect("the plan's watermarks")

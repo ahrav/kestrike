@@ -3539,6 +3539,7 @@ thread_local! {
     static CLOCK: Cell<Option<u64>> = const { Cell::new(None) };
     /// The rounds of the clock that each turn of a tenure takes. Above one, the owner turns less often in the same time.
     static TURN_ROUNDS: Cell<u64> = const { Cell::new(1) };
+    static ROUND_LASTS_US: Cell<u64> = const { Cell::new(ROUND_US) };
     /// The reservation limits the cases' driver states, where a case sets them in place of the fixture's.
     static LIMITS: Cell<Option<ReservationLimits>> = const { Cell::new(None) };
     /// The PUTs the tenure's owner counted published: at its latest turn, and in its shutdown's report once it
@@ -3684,7 +3685,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let mut budget = EngineBudget::new(plan.allowance()).stating(side);
     let round = || {
         turn.set(turn.get() + TURN_ROUNDS.get());
-        let now = turn.get() * ROUND_US;
+        let now = time.get() + TURN_ROUNDS.get() * ROUND_LASTS_US.get();
         time.set(now);
         now
     };
