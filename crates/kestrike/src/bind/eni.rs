@@ -125,12 +125,14 @@
 //! entry than the tool's listing holds routes of it, and a line beyond
 //! them refuses with `"routes"` as well. The listing names one device
 //! a line, and the capture takes a line for the device's by that name.
-//! For a route through a nexthop group, whose hops can stand on several
-//! devices, no case here shows which device its line names: where such
-//! a route stands in the listing under another hop's device, at a
-//! place that the tool's dump skips, neither view shows it on the
-//! device. The capture then admits the device, and the group loses its
-//! member on it, as stated below for a group that spans devices. A listing that
+//! It prints a route through a nexthop group, whose hops can stand on
+//! several devices, on one line under the device of the group's first
+//! hop: a run on Linux 6.1.193 with iproute2 6.10.0 shows it, on that
+//! one kernel. A route through a group whose hop on the device is a
+//! later one, at a place that the tool's dump skips, is therefore seen
+//! by neither view. The capture then admits the device, and the group
+//! loses its member on it, as stated below for a group that spans
+//! devices. A listing that
 //! cannot be read, of which no two readings under a still census agree,
 //! or that is larger than the bound of a mount table refuses with
 //! `"ipv6_route"`, with a witness in the tool's listing and with none. Where the IPv6
