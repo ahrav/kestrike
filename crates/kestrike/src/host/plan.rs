@@ -178,7 +178,7 @@ use super::incarnation::{PassShape, Serving};
 use super::inputs::Inputs;
 use super::lane::Plane;
 use super::supervise::{SPACED_NAME, spaced_of};
-use crate::bind::{NvmeBinding, identity_reach};
+use crate::bind::{DeviceKind, NvmeBinding, identity_reach};
 use crate::failover::bounds::Bounds;
 use crate::failover::identity::Split;
 use crate::failover::planned::Deadline;
@@ -337,8 +337,9 @@ const COMMAND_BYTES: usize = 1 << 20;
 /// the command table is computed under.
 const RATE: [&str; 3] = ["volume_iops", "volume_bytes_per_sec", "report_deadline_us"];
 const STATED: [&str; 2] = [RATE[0], RATE[1]];
-/// `WINDOW` sets the PUT window in fragments. The owner advertises [`GET_WINDOW`] as its session window.
+/// `WINDOW` sets the PUT window in fragments on `ebs` and `hdd`. The owner advertises [`GET_WINDOW`] as its session window.
 const WINDOW: u32 = 16;
+const RECEIVE_WHOLE: (u32, u32) = (2_048, 1_056);
 const RESERVE_UNITS: u64 = 1;
 const WARM_AN_ENTRY: usize = 136;
 const CUT_AN_ENTRY: usize = 88;
@@ -1336,6 +1337,7 @@ impl Plan {
         };
         let facts = AttachShape::facts(kind);
         (caps.put.ahead, caps.put.ahead_large) = (facts.put_ahead, facts.put_ahead_large);
+        caps.put.window = window(kind);
         let spare = form.spare(config.keys_max);
         let layout =
             layout(config.keys_max, largest as u64, spare, most).map_err(refused(&ENTRIES))?;
@@ -1488,7 +1490,7 @@ impl Plan {
                  {MAX_COMMAND} bytes"
             )));
         }
-        let receive = receive(&shaped, &grant, &AttachShape::facts(kind));
+        let receive = receive(&shaped, &grant, &AttachShape::facts(kind), caps.put.window);
         let maintenance = AttachShape::maintenance_bytes(kind, shaped.shape.buffer_bytes);
         let pools = pools(commands, report, &shaped, (receive, maintenance));
         let backing = arena_of(&storage, &pools).validate();
@@ -1624,7 +1626,7 @@ impl Plan {
             peers: u16::try_from(self.peers.len()).unwrap_or(u16::MAX),
             request_slots: self.owner.request_slots,
             peer_requests: self.owner.peer_requests,
-            receive_reserve: RECEIVE.1,
+            receive_reserve: receive_of(self.owner.put.window).1,
             batch: self.owner.batch,
         };
         let judged = shape.validate::<()>(arena);
@@ -1738,7 +1740,7 @@ impl Plan {
     }
 
     pub fn lends(&self) -> bool {
-        let data = self.receive() - RECEIVE.1;
+        let data = self.receive() - receive_of(self.owner.put.window).1;
         self.owner.put.lends(data, FRAGMENT_LEN)
     }
 
@@ -1905,11 +1907,12 @@ impl Plan {
     /// lists its host (`no_iommu`) and nowhere else. A start that hands such a policy to the bring-up lays the
     /// mark of the boot ahead of it.
     pub fn dataplane(&self) -> DataplaneConfig<'_> {
-        let ring_most = RECEIVE.1.saturating_sub(self.owner.batch);
+        let reserve = receive_of(self.owner.put.window).1;
+        let ring_most = reserve.saturating_sub(self.owner.batch);
         DataplaneConfig {
             arena: self.arena(),
             receive: self.receive().min(2 * ring_most),
-            reserve: RECEIVE.1,
+            reserve,
             descriptors: 256,
             batch: self.owner.batch as usize,
             port: self.port,
@@ -2278,17 +2281,33 @@ impl Composes for Next {
     }
 }
 
-fn receive(shaped: &Shaped, grant: &HostGrant, row: &KindFacts) -> u32 {
+fn window(kind: DeviceKind) -> u32 {
+    match kind {
+        DeviceKind::Nvme => GET_WINDOW,
+        DeviceKind::Ebs | DeviceKind::Hdd => WINDOW,
+    }
+}
+
+fn receive_of(window: u32) -> (u32, u32) {
+    if window > WINDOW {
+        RECEIVE_WHOLE
+    } else {
+        RECEIVE
+    }
+}
+
+fn receive(shaped: &Shaped, grant: &HostGrant, row: &KindFacts, window: u32) -> u32 {
     let backed = AttachShape::puts_backed(row.puts, shaped.write_buffers, grant.free_slots);
-    let lent = |puts| u32::try_from(PutConfig::lent_buffers(puts, WINDOW)).unwrap_or(u32::MAX);
+    let lent = |puts| u32::try_from(PutConfig::lent_buffers(puts, window)).unwrap_or(u32::MAX);
     let large = match (shaped.shape.write_join, row.lends_large) {
         (0, _) => lent(shaped.puts),
         _ if row.pages_out.is_some() => lent(shaped.puts),
         (_, true) => lent(backed),
-        (_, false) => backed.saturating_mul(WINDOW),
+        (_, false) => backed.saturating_mul(window),
     };
     let data = large.saturating_add(shaped.small_puts.saturating_mul(SMALL_FRAGMENTS));
-    RECEIVE.0.max(RECEIVE.1.saturating_add(data))
+    let (least, reserve) = receive_of(window);
+    least.max(reserve.saturating_add(data))
 }
 
 fn pools(

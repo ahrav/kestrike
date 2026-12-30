@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use super::{
     DeviceKind, Fetched, LAB, LIMITS, PUTS, ROUND_US, Reach, Role, Round, SLOTS, SOURCES,
-    STORE_STOPPED, Status, Stepping, Upload, UploadOutcome, Volume, VolumeRecord, created,
+    STORE_STOPPED, Status, Stepping, Upload, UploadOutcome, Volume, VolumeRecord, WINDOW, created,
     first_generation, fresh_tests, get, lab, media, object_key, planned, planned_on, put,
     shared_table, single, single_reach_tenure, six_keys, tenure_under, turning_key, volume_record,
 };
@@ -185,15 +185,22 @@ fn a_larger_body_s_prepare_leaves_with_its_begin_toward_a_planned_owner_on_a_loc
     };
     let words = [DeviceKind::Nvme, DeviceKind::Ebs, DeviceKind::Hdd].map(|kind| {
         let put = planned_on(&config, kind).expect("the kind plans").owner.put;
-        (put.ahead, put.ahead_large)
+        (put.ahead, put.ahead_large, put.window)
     });
-    assert_eq!(words, [(1, 1), (1, 0), (0, 0)], "nvme, ebs and hdd");
+    assert_eq!(
+        words,
+        [(1, 1, 32), (1, 0, 16), (0, 0, 16)],
+        "nvme, ebs and hdd"
+    );
     let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
     let record = VolumeRecord {
         layout: plan.layout(),
         ..volume_record()
     };
-    for len in [9_192, 241_011] {
+    WINDOW.set(Some(32));
+    SLOTS.set(Some(4));
+    SOURCES.set(Some(33));
+    for (len, fragments) in [(9_192, 2), (241_011, 30), (253_888, 32)] {
         let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
         let volume = Volume {
             store: created(shard, |shared| fresh_tests::store(shared, record.clone())),
@@ -202,17 +209,23 @@ fn a_larger_body_s_prepare_leaves_with_its_begin_toward_a_planned_owner_on_a_loc
         };
         let object = vec![0x5A_u8; len];
         let (mut upload, mut early, mut ended) = (None, None, None);
+        let (mut begun, mut granted) = (None, 0);
         let script = &mut |round: &mut Round<'_, '_>| {
             let client = &mut round.clients[0];
             if upload.is_none() {
-                let begun = client.put(object_key(1), CacheVersion(0), round.now, 2_000_000);
-                upload = begun.ok().map(|id| {
+                begun = (client.put(object_key(1), CacheVersion(0), round.now, 2_000_000)).ok();
+                upload = begun.map(|id| {
                     let taken = client.prepare(id, 0, len as u32, 60_000).is_ok();
                     early = Some(taken);
                     (id, taken, 0)
                 });
                 return;
             }
+            let receipt = begun.and_then(|id| client.put_receipt(id));
+            granted = match receipt {
+                Some((_, 0, grant)) => grant,
+                _ => granted,
+            };
             ended = put(client, &mut upload, (object_key(1), 0), &object, round.now).0;
             round.stop.store(ended.is_some(), Ordering::Relaxed);
         };
@@ -223,5 +236,12 @@ fn a_larger_body_s_prepare_leaves_with_its_begin_toward_a_planned_owner_on_a_loc
             (Some(true), Some(UploadOutcome::Published)),
             "{len} bytes: the client takes the lengths ahead of PUT AUTHORITY"
         );
+        assert_eq!(
+            granted, fragments,
+            "{len} bytes: READY grants the whole body"
+        );
     }
+    WINDOW.set(None);
+    SLOTS.set(None);
+    SOURCES.set(None);
 }

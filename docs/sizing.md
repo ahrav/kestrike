@@ -306,8 +306,8 @@ lifts the largest object.
 
 On local NVMe drives those two ways buy two zones of different size:
 200,000,000 objects of 1,000 bytes take 110 owners of 1,831,821 keys on 110
-drives, with 550 CPUs and 590 GB of memory for their starts, or 20 owners of
-10,004,096 keys on 20 drives, with 100 CPUs and 211 GB. The first owner lays
+drives, with 550 CPUs and 591 GB of memory for their starts, or 20 owners of
+10,004,096 keys on 20 drives, with 100 CPUs and 212 GB. The first owner lays
 out a volume of 16 GiB, and the second one of 64 GiB under an `engine_bytes`
 of 1,557,237,088. No device has run an owner of 10,004,096 keys. On a
 simulated drive one filled, served 20,000 gets a second and published 1,000
@@ -769,8 +769,9 @@ puts that wait.
 
 A get's window is 32 fragments of 8,192 bytes, one more than the 31 of the
 largest object, so an owner sends a whole object ahead of the client's first
-receipt. A put's window is 16 fragments, 131,072 bytes. Each holds where both
-ends advertise 32: a session takes the lesser of its two ends' windows, so a
+receipt. A put's window is 32 fragments on `nvme`, a whole object
+too, and 16 on `ebs` and `hdd`, 131,072 bytes. Each holds where both ends
+advertise 32: a session takes the lesser of its two ends' windows, so a
 client that advertises 16 keeps 16
 ([Sizing a get](agents/hosted-client.md#sizing-a-get-the-window-and-the-boxes)).
 The owner takes 16 datagrams in a poll and sends as many.
@@ -1126,8 +1127,8 @@ the metadata command. It holds 168 gets and 23 puts, 191 request slots, and
 gives each of two clients a share of 95 and a session 95 slots, 11 of them
 for a client's puts. At most 24 writes stand open at the device at once: the
 23 write slots and the metadata slot. Its arena holds 288 read buffers and 64
-write buffers of 131,072 bytes, 16 maintenance buffers and 1,336 receive
-buffers: 73,400,320 bytes, 35 pages of 2 MiB. On `nvme` the owner takes 32
+write buffers of 131,072 bytes, 16 maintenance buffers and 2,048 receive
+buffers: 85,983,232 bytes, 41 pages of 2 MiB. On `nvme` the owner takes 32
 datagrams in a poll and sends as many.
 
 A record of one page, as an object of 1,000 bytes gives, shares its write
@@ -1474,10 +1475,10 @@ record, so a return to that build takes a new volume, which starts cold.
   2,277,516,648 bytes to the most a start charges, since a warm start is
   charged the records of every block of a full region: on `hdd`
   3,741,285,240 bytes over 65,539 blocks where 16,387 take 1,463,768,592,
-  and on `nvme` 3,718,264,704 where they take 1,440,748,056. The three
+  and on `nvme` 3,731,255,517 where they take 1,453,738,869. The three
   budgets of an owner of 16,384 such keys sum to 4,704,275,766 bytes on
-  `hdd` and 4,691,908,356 on `nvme`, where 2,426,759,118 on `hdd` and
-  2,415,919,104 on `nvme` held a region of 16,387 blocks. A start whose host reports less memory available than that
+  `hdd` and 4,704,899,169 on `nvme`, where 2,426,759,118 on `hdd` and
+  2,427,382,521 on `nvme` held a region of 16,387 blocks. A start whose host reports less memory available than that
   sum ends ahead of its storage, with both counts in its line.
 - **What a restart reads.** A restart behind a tenure that filled the longer
   region reads 268,447,744 bytes of delta blocks, in 1,025 commands of
