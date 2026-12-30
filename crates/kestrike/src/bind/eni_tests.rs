@@ -6966,6 +6966,9 @@ fn a_mount_over_the_kernel_s_routes_behind_the_first_listing_refuses_the_capture
             scope.spawn(|| {
                 use std::io::Write as _;
                 use std::os::unix::fs::OpenOptionsExt as _;
+                // The writer owns the one sender: where it ends with no send, as by a panic behind
+                // its open, the sender ends with it and the case's receive returns at once.
+                let ended = ended;
                 // A writer's open of a FIFO that does not block succeeds once a reader's open stands,
                 // and the capture's stands once it has judged the mounts and opens its first listing.
                 // The writer tries for as long as the capture runs, so a capture that stands at that
