@@ -762,22 +762,22 @@ pub(crate) fn return_extent(
     if previous & (word::ABANDONED | word::RETIRED) == word::ABANDONED {
         unmark_parked_slot(pool.parked_slots(), slot);
     }
-    // A slot whose record keeps no tail leaves its place zero, a line that the return then does not touch. A member of
-    // a tail page keeps bytes at any count of units, so a pool that shares pages clears each place.
+    // A slot whose record keeps no tail leaves its place zero, a line that the return then does not touch.
+    let apart = !pool.tail_places().is_empty() && tables.may_end_apart(slot);
     let mut keeps = true;
     if let Held::Direct(locator) = tables.held(slot) {
         pool.place.unlink(slot, locator.start_unit());
         if phase == HeldPhase::Reserved {
             tables.extents().record_in(locator.start_unit());
         }
-        keeps = super::kept::keeps(locator.len_units()) || !pool.tail_places().is_empty();
+        keeps = super::kept::keeps(locator.len_units()) || apart;
     }
     // The record's locator, fixed since the claim, names what the allocator
     // and, for a sequence, the arena take back; an extent whose units are not all held is corrupt, and the
     // panic poisons the gate the caller holds.
     let mut returned = return_held(tables, pool, slot, phase, previous & WRITE_MARKS);
     let units = returned.units;
-    if let Some(place) = pool.tail_places().take(slot) {
+    if apart && let Some(place) = pool.tail_places().take(slot) {
         returned.visits += leave_tail_unit(tables, pool, place, 1);
     }
     #[cfg(test)]

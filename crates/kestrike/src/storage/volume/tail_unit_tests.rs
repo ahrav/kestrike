@@ -74,7 +74,7 @@ fn joined(
     place: TailPlace,
 ) -> ExtentReservation<'_, TestPlatform> {
     let budget = &mut WorkBudget::new(1 << 16);
-    let member = storage.reserve(Some(0), Some(40), budget).unwrap();
+    let member = storage.reserve(Some(0), Some(8), budget).unwrap();
     storage.pool().tail_places().join(member.id(), place);
     member
 }
@@ -94,9 +94,9 @@ fn member<'s, 'a>(
     place: TailPlace,
 ) {
     let named = key(n);
-    let mut fill = try_reserve_at(storage, &named, 4, 40).expect("a fill of one unit");
+    let mut fill = try_reserve_at(storage, &named, 4, 8).expect("a fill of one unit");
     storage.pool().tail_places().join(fill.id(), place);
-    dev.fill(&mut fill, &payload(&named, &[n; 40]));
+    dev.fill(&mut fill, &payload(&named, &[n; 8]));
     let published = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget());
     drop(published.expect("the member publishes"));
     service_fills(storage);

@@ -287,7 +287,7 @@ fn a_member_s_first_hit_sends_its_units_and_its_page_at_once_and_its_second_hit_
 }
 
 #[test]
-fn a_member_invalidated_ahead_of_its_page_s_end_answers_its_own_bytes_and_leaves_no_kept_bytes() {
+fn a_member_invalidated_ahead_of_its_page_s_end_answers_its_own_bytes() {
     let storage = storage_sharing(8);
     let buffers = arena();
     let mut dev = Device::new(&storage, &buffers);
@@ -316,9 +316,6 @@ fn a_member_invalidated_ahead_of_its_page_s_end_answers_its_own_bytes_and_leaves
     assert_eq!(delivered.status, ReadStatus::Complete);
     assert!(delivered.bytes == payload);
     assert!(missing(&storage, 1));
-    drain(&storage);
-    let kept = storage.live_pool().unwrap().kept();
-    assert_eq!(kept.len(id), None, "the return empties the place");
 }
 
 #[test]
@@ -1057,7 +1054,7 @@ fn a_page_that_waits_leaves_while_another_read_of_its_record_holds_it_for_a_rewr
 crate::storage::volume_fixture::sealed_too! {
     a_row_of_another_allocation_ends_the_read_with_no_byte_and_its_second_read_removes_that_member_alone,
     a_member_s_first_hit_sends_its_units_and_its_page_at_once_and_its_second_hit_its_units_alone,
-    a_member_invalidated_ahead_of_its_page_s_end_answers_its_own_bytes_and_leaves_no_kept_bytes,
+    a_member_invalidated_ahead_of_its_page_s_end_answers_its_own_bytes,
     a_header_of_version_4_on_a_record_with_no_page_is_refused_by_its_version_and_removes_that_record,
     a_page_of_another_session_unit_or_allocation_never_answers_for_a_member,
     a_member_in_a_slot_past_the_kept_places_sends_two_commands_at_every_hit,

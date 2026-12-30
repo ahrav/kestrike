@@ -1037,8 +1037,13 @@ fn a_fill_is_answered_ahead_of_its_page_and_recorded_behind_it() {
         built(&storage, named, &body(1))
     );
     assert_eq!(judged(&storage), Ok(()));
+    let kept = || storage.pool().kept().len(id);
+    assert_eq!(kept(), Some(TAIL as u8));
     emptied(&storage, &mut dev, &[1]);
     assert_eq!(free(&storage), whole);
+    assert_eq!(kept(), None, "the return empties the place");
+    let word = storage.pool().tail_places().get(id.slot_index());
+    assert_eq!(word, None, "the return empties the slot's word");
 }
 
 #[test]

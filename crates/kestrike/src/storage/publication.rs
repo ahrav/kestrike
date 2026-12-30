@@ -457,8 +457,9 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             record: self.record(),
         };
         let mut busy = 0;
-        let paged = storage.pool().tail_places().is_answering(id.slot_index());
-        let page = (paged, volume.answered());
+        let member = self.layout().is_member();
+        let paged = member && storage.pool().tail_places().is_answering(id.slot_index());
+        let page = (member, paged, volume.answered());
         let installed = install(
             storage,
             candidate,
@@ -509,7 +510,7 @@ fn install<'s, P: Platform>(
     tries: usize,
     budget: &mut WorkBudget,
     busy: &mut u8,
-    (paged, answered): (bool, usize),
+    (member, paged, answered): (bool, bool, usize),
     authorized: impl Fn() -> bool,
 ) -> Result<ExtentLease<'s, P>, FillPublishError> {
     let record = candidate.record;
@@ -749,7 +750,7 @@ fn install<'s, P: Platform>(
     let expires_at_s = candidate.completed.expires_at_s();
     let verdict = if closed {
         Err(FillPublishError::Closed)
-    } else if pool.tail_places().is_lost(id.slot_index()) {
+    } else if member && pool.tail_places().is_lost(id.slot_index()) {
         Err(FillPublishError::Incomplete)
     } else {
         match sample {
