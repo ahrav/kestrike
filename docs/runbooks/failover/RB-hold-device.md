@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 122 |
+| Revision | 123 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -839,7 +839,12 @@ the driver, and no host report carries it. A serving owner's entry shows the req
   by the number step F1 listed; no live attach loses its registration. One removal gives room for the restarting
   host's pair only at the counts step F0 names: `N_reg - 1` where its pair is not listed, and `N_reg` where its
   pair holds. Above them the restart holds again, and step F1 runs for another key.
-- **Timeout:** `{recovery_wait}`.
+- **Timeout:** `{recovery_wait}`, from the removal's return. The supervisor starts the rerun within 8 s behind the end
+  of the refused run. Where by the Timeout `E` stands and no report shows another entry of that owner, the restart ran
+  and was refused ahead of its bump again, or its start has not ended, or no process of it runs. None of the three
+  says that the removal failed: the Report behind the removal says that. Make no second removal and leave the process
+  as it stands. One tick period later read that Report, the record and the entry once more, and escalate to
+  `{escalation_owner}` with both readings.
 - **Deviation:** the record-named owner's pair does not hold alone (the two `Lineage::Full` paths of this
   section), or it holds while its entry reads held with check `unobserved` and not `serving`: the protocol names
   no issuer for the removal; stop and escalate to `{escalation_owner}`. The hold then stands until the standby
