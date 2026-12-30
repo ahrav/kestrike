@@ -25,7 +25,7 @@ use super::vocabulary::{
 use crate::hit_gate::judgment::reason;
 use crate::hit_gate::{Kind, Lane, ObligationIds, Refusal, parse, worst};
 use crate::json::{self, Integer, Object, Value};
-use crate::python::{equal, repr, str_of, truthy};
+use crate::python::{equal, hexdigest, repr, str_of, truthy};
 use crate::text::{Text, text};
 
 /// A blob at a campaign's commit and a repository path, as [`held_show`] reads it from `sources`:
@@ -178,8 +178,13 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// contrast without a baseline, or a baseline or a target on a campaign without a revision contrast;
 /// blocks, a calibration or a safety manifest without a contrast. Under another policy pin than the
 /// records', where [`registration`] gives no reason: a refusal of the second held read of the policy
-/// record, a read returning `Ok(None)`, invalid JSON, a non-object value, or an object naming
-/// another frame or statistics. Under the records' policy: another frame or statistics pin, header
+/// record, a read returning `Ok(None)`, a second read whose SHA-256 is not the campaign's policy
+/// pin (`commit <commit> does not hold policy version <version> at the report's second read of
+/// its record: its SHA-256 is <found>, not the campaign's <pin>`), invalid JSON, a non-object
+/// value, or an object naming another frame or statistics. [`registration`] hashes each record it
+/// reads and keeps no bytes, so the second read is held to the pin before it is parsed, and
+/// `retained` rests on bytes of the pinned digest. Under the records' policy: another frame or
+/// statistics pin, header
 /// keys other than those of [`HEADER`], and a refusal of the binding. The held policy record is
 /// invalid JSON where it nests past [`json::MAX_DEPTH`] levels or holds an integer of more than
 /// 4,300 digits (`json::MAX_INTEGER_DIGITS`).
@@ -594,6 +599,21 @@ fn report_with(
             let Some(data) = held(sources, commit, &path)? else {
                 return Err(refused(UNHELD));
             };
+            // `retained` rests on the bytes the campaign pins. The registration hashed its own
+            // read of this record and kept none of its bytes, so this read is hashed as well.
+            let found = hexdigest(&data);
+            if *digests[2] != found.as_str() {
+                return Err(Refusal::refused(text!(
+                    "commit ",
+                    commit,
+                    " does not hold policy version ",
+                    str_of(index(get("policy"), "campaign's policy", "version")?),
+                    " at the report's second read of its record: its SHA-256 is ",
+                    found,
+                    ", not the campaign's ",
+                    digests[2]
+                )));
+            }
             let policy_record = parse(&data, &Text::from("the campaign's policy record"))?;
             let pinned = |key: &str| match &policy_record {
                 Value::Object(members) => equal(members.get(key).unwrap_or(&Value::Null), get(key)),

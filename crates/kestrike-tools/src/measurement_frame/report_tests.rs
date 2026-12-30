@@ -2446,6 +2446,66 @@ fn the_policy_record_is_read_again_after_the_registration_and_its_refusal_ends_t
     assert_eq!(verdict(&receipt), "retained");
 }
 
+/// `retained` rests on bytes of the digest the campaign pins. The registration hashes its read of
+/// the policy record and keeps none of its bytes, and the report reads the record a second time.
+/// The fourth read here gives other bytes than the first three: the committed record's object
+/// with one member more, so its `version`, `frame` and `statistics` are the pinned record's. The
+/// report refuses with the commit, the pin's version and both digests, and writes no receipt.
+/// Where the fourth read gives the committed bytes, the receipt reads `retained`. That rejects a
+/// report that parses its second read unhashed, under which bytes the campaign never pinned end
+/// `retained`.
+#[test]
+fn a_second_read_of_the_policy_record_that_holds_other_bytes_than_the_pin_is_refused() {
+    let (later, log) = build(None, None, Some(&fill_window), true);
+    let files = committed_files();
+    let path = Text::from(format!("{RECORDS_PATH}/policy.json"));
+    let pinned = files
+        .get(&path)
+        .expect("the commit holds the policy record");
+    let text = std::str::from_utf8(pinned).expect("the policy record is UTF-8");
+    let mut record = json::parse_unique(text).expect("the policy record is JSON");
+    object(&mut record).insert("remark", word("bytes the campaign did not pin"));
+    let other = json::dump(&record).into_bytes();
+    assert_eq!(
+        string(at(&policy_pin(), "sha256")),
+        hexdigest(pinned),
+        "the campaign pins the committed record's bytes"
+    );
+    for (fourth, expected) in [
+        (
+            other.clone(),
+            Err(format!(
+                "commit {COMMIT} does not hold policy version {} at the report's second read of \
+                 its record: its SHA-256 is {}, not the campaign's {}",
+                version(RecordKind::Policy),
+                hexdigest(&other),
+                hexdigest(pinned)
+            )),
+        ),
+        (pinned.clone(), Ok("retained")),
+    ] {
+        let mut c = Campaign::new(&later);
+        c.fields().insert("policy", policy_pin());
+        c.fields()
+            .insert("campaign", Value::String(id_of(records(), NO_PATCH)));
+        let calls = Cell::new(0);
+        let registered = files.clone();
+        let seams = Seams::default().held(move |_, _, path| {
+            calls.set(calls.get() + 1);
+            if calls.get() <= 3 {
+                Ok(registered.get(path).cloned())
+            } else {
+                Ok(Some(fourth.clone()))
+            }
+        });
+        let found = c.report(&log, manifest(), seams);
+        match expected {
+            Err(sentence) => assert_eq!(refused(found), sentence),
+            Ok(read) => assert_eq!(verdict(&taken(found)), read),
+        }
+    }
+}
+
 #[test]
 fn another_frame_or_statistics_pin_under_the_records_policy_is_refused() {
     let mut c = campaign();
