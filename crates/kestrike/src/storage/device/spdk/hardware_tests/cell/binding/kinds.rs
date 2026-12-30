@@ -969,12 +969,22 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
         self.kernel.start(program, args)
     }
 
+    fn start_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: Option<usize>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.kernel.start_listing(program, args, stdout)
+    }
+
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<crate::bind::Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        self.kernel.start_settled_listing(program, args)
+        self.kernel.start_settled_listing(program, args, census)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {

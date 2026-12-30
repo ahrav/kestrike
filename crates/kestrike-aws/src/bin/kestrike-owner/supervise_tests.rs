@@ -2,12 +2,13 @@
 //! `run` names,
 //! the command line the supervisor starts an incarnation with, the statuses of a supervision's end, the
 //! refusals ahead of the record, the read of a record, a supervision over stub children that end with
-//! statuses of `run`, the two duties of the calling process that a process shows: a record write at the
+//! statuses of `run`, the report a supervision seals over a state directory `init` provisioned, the two
+//! duties of the calling process that a process shows: a record write at the
 //! file size limit that fails as a write, and a standard error that nobody reads, and the three lines of
 //! `launch` over records the cases write and from a copy of the test executable whose file is replaced.
 //!
-//! No case starts an owner: the shell's own cases, over stub children, stand in the kernel crate. The five
-//! process cases run a word in a fresh process of this test executable. One gives the word a stub script
+//! No case starts an owner: the shell's own cases, over stub children, stand in the kernel crate. The six
+//! process cases run a word in a fresh process of this test executable. Two give the word a stub script
 //! as its program. In two the test executable is the executable the supervisor starts as its
 //! child: it answers the words of `run` as libtest answers an option it does not know, with one line on
 //! standard error and a status that is no end of `run`. The last two answer `launch` through the module's
@@ -21,9 +22,11 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use kept_threads::child;
-use kestrike::bind::supervise::{Exited, Failed, LABELS, RECORD_NAME, Stopped};
-use kestrike::failover::report::Ended as Label;
+use kestrike::bind::supervise::{Exited, Failed, LABELS, RECORD_NAME, REPORT_NAME, Stopped};
+use kestrike::bind::{LOCK_NAME, Mappings, OwnerLock};
+use kestrike::failover::report::{Ended as Label, Reader, ReportKey};
 use kestrike::host::config::Config;
+use kestrike::host::lab::lab_client;
 use kestrike::host::link::Incarnation;
 
 use crate::lab_tests::{lab_host, locking};
@@ -39,6 +42,10 @@ use crate::supervise::{
 /// The unit file of the supervisor, beside the binary's crate.
 const UNIT: &str = include_str!("../../../kestrike-owner@.service");
 
+/// The one line the shell says over a lab host's state directory that holds the mappings alone: its one
+/// read refuses for the host key, and the supervision builds no agent.
+const NO_AGENT: &str = "kestrike-owner: supervise: agent none: host key\n";
+
 /// Only a refusal and the cycle's end suppress the next child start.
 #[test]
 fn each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_start_no_child() {
@@ -48,8 +55,8 @@ fn each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_star
         .collect();
     assert_eq!(
         statuses,
-        (0..=11).collect::<Vec<i32>>(),
-        "the table's twelve statuses"
+        (0..=11).chain([13]).collect::<Vec<i32>>(),
+        "the table's thirteen statuses"
     );
     for carried in [None, Some(Label::Held), Some(Label::Fault)] {
         let named = [
@@ -65,6 +72,7 @@ fn each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_star
             (9, Some(Label::Fault), true),
             (10, carried, false),
             (11, Some(Label::Rerun), false),
+            (13, None, false),
             (101, None, false),
             (127, None, false),
             (255, None, false),
@@ -336,9 +344,12 @@ fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_sta
 /// `supervise` that finds its stop request set ahead of its first start ends with status 0, and one over a
 /// state directory whose lock another supervisor holds ends with status 1 and the line that says so: neither
 /// starts a child, so the program, which does not exist, is never started, and the record holds no line.
+/// The first has taken the supervisor's lock, so it makes its one read ahead of the stop: over a state
+/// directory with no host key it says the refused read's line and leaves the owner lock's file. The second
+/// is refused ahead of the read and says its refusal alone.
 /// The case holds the directory's lock as a supervisor does, on a descriptor of the directory, and the
 /// supervision behind the held lock has its stop asked as well: a word that went on behind a held lock would
-/// find the stop, end with status 0 and say nothing.
+/// find the stop, end with status 0 and say the read's line.
 #[test]
 fn supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahead_of_its_first_start()
  {
@@ -355,7 +366,8 @@ fn supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahe
         let ended = word.run(&config, &loaded);
         (ended, String::from_utf8(err).expect("lines of text"))
     };
-    assert_eq!(supervised(true), (0, String::new()));
+    assert_eq!(supervised(true), (0, NO_AGENT.to_owned()));
+    assert!(state.join(LOCK_NAME).exists(), "the owner lock's file");
     let record = state.join(RECORD_NAME);
     let made = std::fs::read(&record).expect("the record the first supervision made");
     assert_eq!(made, b"");
@@ -378,9 +390,12 @@ fn supervise_refuses_a_mappings_record_that_other_users_can_write_ahead_of_its_r
         let bits = std::fs::Permissions::from_mode(bits);
         std::fs::set_permissions(path, bits).expect("the entry's mode");
     };
-    for (row, directory) in [
-        ("supervise-ruled-0755", 0o755),
-        ("supervise-ruled-0700", 0o700),
+    // The line the shell says over each row's directory, which holds the mappings alone: its one read
+    // refuses, for a state directory that others can read or for the host key, and builds no agent.
+    let open = "kestrike-owner: supervise: agent none: state directory\n";
+    for (row, directory, said) in [
+        ("supervise-ruled-0755", 0o755, open),
+        ("supervise-ruled-0700", 0o700, NO_AGENT),
     ] {
         let (files, state, config) = lab_host(row, None);
         let loaded = Config::load(&config).expect("the configuration");
@@ -414,7 +429,7 @@ fn supervise_refuses_a_mappings_record_that_other_users_can_write_ahead_of_its_r
         mode(&mappings, 0o600);
         assert_eq!(
             supervised(),
-            (0, String::new()),
+            (0, said.to_owned()),
             "{row}: a record of mode 0600 passes to the stop request"
         );
         assert_eq!(std::fs::read(&record).expect("the record"), b"", "{row}");
@@ -468,11 +483,17 @@ fn tabled() {
         let ended = word.run(&config, &loaded);
         let written = format!("{}.words", program.display());
         let written = std::fs::read_to_string(written).expect("the stub's words");
-        (
-            ended,
-            String::from_utf8(err).expect("a line of text"),
-            written,
-        )
+        // The state directory holds no host key, so the shell's first line is the refused read's, whole and
+        // once, and the case is handed what the word said behind it.
+        let said = String::from_utf8(err).expect("a line of text");
+        let behind = said.strip_prefix(NO_AGENT).map(str::to_owned);
+        let behind =
+            behind.unwrap_or_else(|| panic!("the first line is not the refused read's: {said}"));
+        assert!(
+            !behind.contains(NO_AGENT),
+            "the refused read's line twice: {said}"
+        );
+        (ended, behind, written)
     };
     let held_then_refused = supervised("held-then-refused", "4 2");
     let cycle = supervised("cycle", "9");
@@ -670,6 +691,82 @@ fn unread() {
 fn a_supervisor_whose_standard_error_nobody_reads_says_its_lines_and_ends_on_its_stop_request() {
     let deadline = Duration::from_secs(60);
     child::run_through(alone, UNREAD_CASE, deadline, unread);
+}
+
+/// The case whose child supervises over state directories that `init` provisioned.
+const SEALED_CASE: &str = "supervise_tests::a_supervision_seals_its_host_s_report_where_the_state_directory_s_assignment_verifies_and_none_where_it_does_not";
+
+/// The word over two state directories that `init` provisioned, each with one stub child that ends its
+/// store cycle, in a process that runs this case alone. Over the first the shell's one read passes: the
+/// shell builds its agent under the lab build's gate and says no line of its own, and the report file
+/// holds a seal that the report's reader accepts under the key derived from the directory's host key.
+/// The report's writer is the host that the lab client hands its holder over the same directory, so the
+/// shell's host number is the lab holder's. Over the second, whose host key was replaced behind `init`,
+/// the assignment does not verify: the shell says the refusal's class, supervises its child as over the
+/// first, and no report file stands.
+fn sealed() {
+    let provisioned = |row: &str| {
+        let (files, state, config) = lab_host(row, None);
+        let loaded = Config::load(&config).expect("the configuration");
+        let words = ["init", "--config", config.to_str().expect("a path of text")];
+        let attachment = Some(loaded.attachment.as_str());
+        let (status, _, said) = crate::lab_tests::invoked(&words, attachment);
+        assert_eq!((status, said.as_str()), (Some(0), ""), "init over {row}");
+        (files, state, config, loaded)
+    };
+    let supervised = |files: &Path, config: &Path, loaded: &Config| {
+        let program = stub(files, "cycle", "9");
+        let (stop, mut err) = (AtomicBool::new(false), Vec::new());
+        let word = Supervise {
+            program: &program,
+            stop: &stop,
+            err: &mut err,
+        };
+        let ended = word.run(config, loaded);
+        (ended, String::from_utf8(err).expect("lines of text"))
+    };
+    let ending =
+        "kestrike-owner: supervise: the child ended with status 9, the end of its store cycle";
+    let (files, state, config, loaded) = provisioned("supervise-sealed");
+    let (ended, said) = supervised(&files, &config, &loaded);
+    assert!(ended == 9 && said.starts_with(ending), "{ended}: {said}");
+    let key = std::fs::read(state.join("host.key")).expect("the host key");
+    let key: [u8; 32] = key.try_into().expect("a key's length");
+    let sealed = std::fs::read(state.join(REPORT_NAME)).expect("the report file");
+    let report = Reader::default()
+        .accept(&sealed, |_| Some(ReportKey::derive(&key)))
+        .expect("the report's reader accepts the file");
+    let mappings = Mappings::ruled_at(&state).expect("the mappings");
+    let nvme = mappings.nvme.expect("the mappings' volume");
+    let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let holder = lab_client(&mut lock, &nvme).map(|(_, _, (_, host, _))| host);
+    assert_eq!(holder, Ok(report.writer.host));
+    drop(lock);
+    removed([files, state]);
+    let (files, state, config, loaded) = provisioned("supervise-unsealed");
+    std::fs::write(state.join("host.key"), [0x24; 32]).expect("another host key");
+    let (ended, said) = supervised(&files, &config, &loaded);
+    let refused = "kestrike-owner: supervise: agent none: verification\n";
+    let behind = said.strip_prefix(refused);
+    assert!(
+        ended == 9 && behind.is_some_and(|behind| behind.starts_with(ending)),
+        "{ended}: {said}"
+    );
+    assert!(!state.join(REPORT_NAME).exists(), "a report file");
+    removed([files, state]);
+}
+
+/// A supervision over a state directory whose assignment verifies builds its host agent under the lab
+/// build's gate and seals its host's report, and one over a state directory whose assignment does not
+/// verify builds none and says so ([`sealed`]): the word hands the shell the configuration's attachment as
+/// its instance. A word that named another instance would end the first supervision's read as `instance`
+/// and leave no report file, and a shell whose agent ran under another host number than the lab holder's
+/// would seal a report of another writer.
+#[test]
+fn a_supervision_seals_its_host_s_report_where_the_state_directory_s_assignment_verifies_and_none_where_it_does_not()
+ {
+    let deadline = Duration::from_secs(60);
+    child::run_through(alone, SEALED_CASE, deadline, sealed);
 }
 
 /// The case whose child answers `launch` over the records it writes.
