@@ -338,6 +338,11 @@
      "path": "crates/kestrike/src/storage/store/contract.rs",
      "symbol": "pub const ITEM_LIMIT",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/mod.rs",
+     "symbol": "fn supervised_agent",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -556,6 +561,11 @@
     {
      "path": "crates/kestrike/src/storage/device/spdk/connect.rs",
      "symbol": "pub(crate) fn hold",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/owners_root.rs",
+     "symbol": "pub enum RootRule",
      "sha256": null
     }
    ],
@@ -1400,8 +1410,18 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/storage/device/spdk/quiet_port.rs",
+     "symbol": "pub(crate) fn admitted",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/bind/supervise/shell.rs",
      "symbol": "pub const POLICY",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/owners.rs",
+     "symbol": "pub struct Ending",
      "sha256": null
     }
    ],
@@ -2262,6 +2282,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/host/duties_capture.rs",
+     "symbol": "pub fn named_version",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/config.rs",
      "symbol": "pub enum ConfigError",
      "sha256": null
@@ -2269,6 +2294,11 @@
     {
      "path": "crates/kestrike/src/host/plan.rs",
      "symbol": "pub fn starting",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate/way_back.rs",
+     "symbol": "pub(super) fn admits",
      "sha256": null
     }
    ],
@@ -2574,9 +2604,11 @@
     "read-defect",
     "read-failed",
     "read-failed-byte",
+    "serving-window-closed",
     "unit-disputed",
     "volume-lost",
     "volume-slot-bound",
+    "volume-unjudged",
     "write-failed",
     "write-failed-byte"
    ],
@@ -3212,6 +3244,11 @@
     {
      "path": "crates/kestrike/src/net/owner.rs",
      "symbol": "pub const INVALIDATIONS",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/held.rs",
+     "symbol": "const REPEATED_KEYS",
      "sha256": null
     },
     {
@@ -4231,6 +4268,11 @@
     {
      "path": "crates/kestrike/src/failover/records.rs",
      "symbol": "pub(crate) fn within_limit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate/spells.rs",
+     "symbol": "pub(super) fn hear",
      "sha256": null
     }
    ],

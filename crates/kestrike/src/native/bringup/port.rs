@@ -7,6 +7,7 @@ use super::{
 use crate::bind::Mappings;
 use crate::native::burst::{BurstRefusal, Port, Unproven};
 use crate::native::dataplane::{DataplaneError, StartupReport};
+use crate::native::dma::DmaMode;
 use crate::native::ena::{EnaPort, PortReading};
 use crate::native::env::Registrations;
 use crate::native::handoff::Handoff;
@@ -64,6 +65,7 @@ pub(super) fn attached<'e, P: Platform, S: Stages<P>>(
     if let Some(lines) = lines {
         port.replay_to(lines);
     }
+    port.contained(registration.report().mode == DmaMode::Iommu);
     Ok(port)
 }
 
@@ -171,9 +173,9 @@ pub(super) fn lent<'b, 'e, P, S, C, E, B, O, R>(
     port: EnaPort<'e>,
     over: Over<'b, '_, P>,
     ran: &mut Vec<ReleaseStage>,
-    caller: &mut C,
+    caller: &'b mut C,
     told: fn(&mut C, Stage),
-    body: impl FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (B, R),
+    body: impl FnOnce(Dataplane<'b, 'e, P>, &'b mut C) -> (B, R),
     back: impl FnOnce(&mut S, &mut Vec<ReleaseStage>, B) -> O,
 ) -> (Result<R, StartError<E>>, O)
 where

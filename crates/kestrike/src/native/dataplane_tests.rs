@@ -8,8 +8,8 @@ use std::os::unix::fs::MetadataExt;
 use super::PATCHES;
 use super::burst::Unproven;
 use super::dataplane::{
-    DataplaneError, POOLS, SOURCE_PORTS, StartupReport, Stop, allowed_devices, claim, current_eni,
-    marked_eni, owner_pools, owners_devices, stations, stop_allowed, stop_functions,
+    DataplaneError, POOLS, SOURCE_PORTS, StartupReport, Stop, Unstopped, allowed_devices, claim,
+    current_eni, marked_eni, owner_pools, owners_devices, stations, stop_allowed, stop_functions,
 };
 use super::dma::{DmaMode, DmaReport, IovaMode};
 use super::ena::{Llq, PortError, PortReading, PortReport};
@@ -208,12 +208,11 @@ fn stop_of(
     host: &Host,
     mappings: &Mappings,
     port: impl Fn(&str) -> PortReading,
-    controller: bool,
     open: impl Fn(&Host, &str) -> io::Result<Command>,
     probed: bool,
 ) -> Result<(), Unproven> {
     let card = |_: &str| Ok(Card::default());
-    stop_allowed(host, mappings, port, controller, open, card, |_| probed).map_err(|_| Unproven)
+    stop_allowed(host, mappings, port, open, card, |_| probed).map_err(|_| Unproven)
 }
 
 /// The MAC the fixture's inventory records for its ENI.
@@ -221,17 +220,14 @@ const RECORDED_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
 
 /// The stop writes a recorded function only where the start is shown to control it, and reads it where not.
 ///
-/// The network function, on `vfio-pci`, by the reading of the port at its recorded address, which the stop asks once and of that address alone, each row with the caller's hold of a controller given as held:
+/// The network function, on `vfio-pci`, by the reading of the port at its recorded address, which the stop asks once and of that address alone:
 ///
 /// - A port of the ENA driver, with the recorded MAC or with another: cleared, and the stop is proven.
 /// - On no driver the rule is the same one: with a port of the ENA driver the function is cleared, and with no port it takes no write and the stop is unproven.
 ///
-/// The volume's controller, on `vfio-pci` beside the ENI, by the caller's hold alone, each row with the start's own port at the ENI's address:
+/// The volume's controller, beside the ENI on `vfio-pci`, on a UIO driver and on none, with its bus mastering on: the stop opens it on no driver, writes nothing to it, and is proven by the ENI alone. That bit is on behind a controller's own disable as well, and off on a controller that still writes, so it says nothing of a controller.
 ///
-/// - Held: cleared.
-/// - Not held: no write. With bus mastering on the stop is unproven, and the ENI behind that controller is cleared all the same; with it off the controller counts as stopped.
-///
-/// The case rejects a stop that clears a function by its driver link alone, which writes a function another holder drives; one that takes the caller's hold for the network function, or a port for the controller; one that asks the recorded MAC of the port, which leaves enabled the function of a start whose port's attach refused for its MAC; one that takes any port's name for the ENA driver's; one that counts a function with no control shown as stopped whatever its register reads; one that ends at the first function with no control shown; and one that clears a function on no driver whatever shows of the start's control.
+/// The case rejects a stop that clears a function by its driver link alone, which writes a function another holder drives; one that takes a port for the controller's, or a controller's bus mastering for its stop; one that asks the recorded MAC of the port, which leaves enabled the function of a start whose port's attach refused for its MAC; one that takes any port's name for the ENA driver's; one that counts a function with no control shown as stopped whatever its register reads; one that ends at the first function with no control shown; and one that clears a function on no driver whatever shows of the start's control.
 #[test]
 fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to_control_it() {
     let recorded = mappings(false);
@@ -260,7 +256,7 @@ fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to
             reading.clone()
         };
         let seen = (
-            stop_of(host, &recorded, port, true, file_backed, probed),
+            stop_of(host, &recorded, port, file_backed, probed),
             command_at(&host.pci(BDF)),
         );
         assert_eq!(seen, (stopped, Some(ends)), "row {row}: {reading:?}");
@@ -277,7 +273,7 @@ fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to
         function_files(&host.pci(BDF), LIVE, Some(true));
         let port = |_: &str| reading.clone();
         let seen = (
-            stop_of(host, &recorded, port, true, file_backed, false),
+            stop_of(host, &recorded, port, file_backed, false),
             command_at(&host.pci(BDF)),
         );
         assert_eq!(seen, (stopped, Some(ends)), "on no driver: {reading:?}");
@@ -290,31 +286,52 @@ fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to
         .expect("an owner's inventory")
         .bdf
         .clone();
-    for (held, starts, stopped, ends) in [
-        (true, LIVE, Ok(()), QUIET),
-        (false, LIVE, Err(Unproven), LIVE),
-        (false, QUIET, Ok(()), QUIET),
-    ] {
+    let unopened = |host: &Host, bdf: &str| {
+        assert_eq!(bdf, BDF, "the stop opens no controller");
+        file_backed(host, bdf)
+    };
+    for driver in [Some(VFIO), Some("uio_pci_generic"), None] {
         let scratch = Scratch::new("");
         let host = scratch.host();
         std::fs::create_dir_all(host.pci(&controller)).unwrap();
-        function_files(&host.pci(&controller), starts, Some(false));
-        bound(host, &controller, VFIO);
+        function_files(&host.pci(&controller), LIVE, Some(false));
+        if let Some(driver) = driver {
+            bound(host, &controller, driver);
+        }
         bound(host, BDF, VFIO);
         let port = |bdf: &str| {
             assert_eq!(bdf, BDF, "no port is read for the controller");
             ena_port(RECORDED_MAC)
         };
         let seen = (
-            stop_of(host, &owner, port, held, file_backed, false),
+            stop_of(host, &owner, port, unopened, false),
             command_at(&host.pci(&controller)),
             command_at(&host.pci(BDF)),
         );
-        let shown = (stopped, Some(ends), Some(QUIET));
-        assert_eq!(
-            seen, shown,
-            "the caller's hold reads {held}, from {starts:#06x}"
-        );
+        let left = (Ok(()), Some(LIVE), Some(QUIET));
+        assert_eq!(seen, left, "the controller on {driver:?}");
+    }
+}
+
+#[test]
+fn a_probe_that_left_no_port_is_told_apart_from_a_port_that_did_not_read() {
+    let recorded = mappings(false);
+    let rows = [
+        (PortReading::Absent, true, true),
+        (PortReading::Failed, true, false),
+        (PortReading::Absent, false, false),
+    ];
+    for (reading, probed, unported) in rows {
+        let scratch = Scratch::new("");
+        let host = scratch.host();
+        function_files(&host.pci(BDF), LIVE, Some(true));
+        bound(host, BDF, VFIO);
+        let port = |_: &str| reading.clone();
+        let card = |_: &str| Ok(Card::default());
+        let stopped = stop_allowed(host, &recorded, port, file_backed, card, |_| probed);
+        let told = matches!(stopped, Err(Unstopped::Unported(_)));
+        assert_eq!(told, unported, "{reading:?} {probed}: {stopped:?}");
+        assert!(stopped.is_err());
     }
 }
 
@@ -332,7 +349,7 @@ fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to
 ///
 /// Under a mount the table lists at the function's `driver` link, over a function on the kernel's driver, the link cannot be read; under one at its `config`, over a function that shows none and over one whose `config` stands, the function cannot be judged. The stop is unproven under each, and a register that stands reads as it did.
 ///
-/// Over an owner's inventory, whose controller stands on the kernel's driver ahead of its ENI on `vfio-pci`, the controller takes no write and the ENI is cleared; under a mount at the controller's driver link the stop is unproven, and the ENI behind that controller is cleared all the same. With the controller on `vfio-pci` too, the stop over a client's inventory clears the ENI and leaves the controller, which that inventory does not record, and the stop over the owner's clears both. A record whose address parses to the ENI's and names the controller's directory, and one whose address parses to the ENI's and names no directory, are no canonical addresses: the stop reads no link through either, writes nothing and is unproven. An inventory that records no device has nothing to stop, is proven and writes no function, though one stands enabled on `vfio-pci`.
+/// Over an owner's inventory, whose controller stands on the kernel's driver ahead of its ENI on `vfio-pci`, the controller takes no write and the ENI is cleared, also under a mount at the controller's driver link and with the controller on `vfio-pci` too. A record whose address parses to the ENI's and names the controller's directory, and one whose address parses to the ENI's and names no directory, are no canonical addresses: the stop reads no link through either, writes nothing and is unproven. An inventory that records no device has nothing to stop, is proven and writes no function, though one stands enabled on `vfio-pci`.
 ///
 /// The case rejects a stop that clears nothing and reports the opens alone; one that goes by the recorded address alone, which writes a function on the kernel's driver; one that leaves a function with no driver enabled; one that counts a function with no driver that did not open, or whose `config` it cannot judge or does not find, as gone from the bus; one that counts a function on a UIO driver as stopped, or opens it; one that reads a link without the mount table's judgment or ahead of the judgment of its address, which passes over a function whose link reads as another's; and one whose walk ends at the first function it passes over.
 #[test]
@@ -347,16 +364,9 @@ fn the_stop_of_the_allowed_functions_clears_one_on_vfio_pci_or_on_no_driver_and_
         Option<u16>,
     );
     let live = Some(LIVE);
-    // The rows of this case turn on a function's driver link and paths: each runs with the start's own port at the ENI's address and with the caller's hold of the controller, so a function that is opened is cleared.
+    // The rows of this case turn on a function's driver link and paths: each runs with the start's own port at the ENI's address, so a function that is opened is cleared.
     let stop = |host: &Host, mappings: &Mappings, open: fn(&Host, &str) -> io::Result<Command>| {
-        stop_of(
-            host,
-            mappings,
-            |_| ena_port(RECORDED_MAC),
-            true,
-            open,
-            false,
-        )
+        stop_of(host, mappings, |_| ena_port(RECORDED_MAC), open, false)
     };
     let rows: [Row; 11] = [
         (Some(VFIO), live, true, file_backed, Ok(()), Some(QUIET)),
@@ -462,33 +472,28 @@ fn the_stop_of_the_allowed_functions_clears_one_on_vfio_pci_or_on_no_driver_and_
     }
 
     cover(host, &controller, "driver");
+    let cleared = (Ok(()), (live, Some(QUIET)));
     let seen = (stop(host, &owner, file_backed), both(host));
-    let behind_a_refusal = (Err(Unproven), (live, Some(QUIET)));
-    assert_eq!(
-        seen, behind_a_refusal,
-        "the ENI behind an unjudged controller"
-    );
+    assert_eq!(seen, cleared, "a mount at the controller's driver link");
     mounted(host, TABLE);
     enable(host, BDF);
 
     let seen = (stop(host, &owner, file_backed), both(host));
-    assert_eq!(seen, (Ok(()), (live, Some(QUIET))));
+    assert_eq!(seen, cleared);
 
     bound(host, &controller, VFIO);
     std::fs::write(host.pci(&controller).join("device"), "0x8061\n").unwrap();
-    enable(host, BDF);
-    let seen = (stop(host, &recorded, file_backed), both(host));
-    assert_eq!(seen, (Ok(()), (live, Some(QUIET))), "a client's inventory");
-    enable(host, BDF);
-    let seen = (stop(host, &owner, file_backed), both(host));
-    let cleared = (Ok(()), (Some(QUIET), Some(QUIET)));
-    assert_eq!(seen, cleared, "an owner's inventory, both on `vfio-pci`");
+    for inventory in [&recorded, &owner] {
+        enable(host, BDF);
+        let seen = (stop(host, inventory, file_backed), both(host));
+        assert_eq!(seen, cleared, "both on `vfio-pci`");
+    }
 
     let mut empty = mappings(false);
     empty.eni = None;
     enable(host, BDF);
     let seen = (stop(host, &empty, file_backed), both(host));
-    assert_eq!(seen, (Ok(()), (Some(QUIET), live)), "an empty inventory");
+    assert_eq!(seen, (Ok(()), (live, live)), "an empty inventory");
 }
 
 /// This host and each peer get eight source ports at their base port, the peer through its recorded next hop; a peer without one is refused.
@@ -522,7 +527,7 @@ fn stations_come_from_the_inventory() {
     );
 }
 
-/// The startup report names the DMA posture, the port's effective settings, the low-latency prefix, the checked module and the native build pins, and it states a port's allowance counters as the read gave them: the five counts, or `None` for a read that gave none.
+/// The startup report names the DMA posture, the port's effective settings, the low-latency prefix, the checked module and, last, the native build pins: a start asks the card for no count.
 #[test]
 fn the_startup_report_records_every_setting() {
     let report = StartupReport {
@@ -560,7 +565,6 @@ fn the_startup_report_records_every_setting() {
         instance: "i-0123456789abcdef0".into(),
         eni: "eni-0123".into(),
         bdf: "0000:00:06.0".into(),
-        allowances: Some([0; 5]),
         configuration: None,
     };
     let text = report.to_string();
@@ -578,20 +582,13 @@ fn the_startup_report_records_every_setting() {
         "wc kernel 6.1.0-wc config aa patch wc-1 vfio_pci /lib/modules/6.1.0-wc/extra/vfio-pci.ko 4C1D bb",
         "mac 0a:11:22:33:44:55",
         "mappings 1",
-        "allowances Some([0, 0, 0, 0, 0])",
         &format!("native {}", spdk_sys::PINS),
     ] {
         assert!(text.contains(needle), "{needle} in {text}");
     }
-    let unread = StartupReport {
-        allowances: None,
-        ..report.clone()
-    }
-    .to_string();
-    assert!(
-        unread.ends_with("\nallowances None"),
-        "a read that gave no count states none: {unread}"
-    );
+    let last = text.lines().last();
+    let pins = format!("native {}", spdk_sys::PINS);
+    assert_eq!(last, Some(&*pins), "a start reads no count of the card");
     let budget = HostBudget {
         enis: 2,
         cores: 4,

@@ -4130,6 +4130,7 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
                 read: read.clone(),
                 own,
                 bounds: wide,
+                holds: (1_000, 1_000),
             };
             assert!(duties.lane.submit(job).is_ok(), "the lane is idle");
             let Some(Done::Step {

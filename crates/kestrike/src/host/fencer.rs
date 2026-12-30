@@ -20,7 +20,9 @@
 //! - The connect closure carries the device work before the first reservation command (see [`Connected`]): the
 //!   fencer builds its table over the driver the closure returned ready, and the host-ID step compares the supplied
 //!   host ID with the host ID of the pair the closure returned. A closure that attached and then failed a readiness
-//!   step hands its driver back, and `release` returns it.
+//!   step hands its driver back, and `release` returns it. A closure that returned an attach error handed no
+//!   driver back: `release` answers [`Release::Refused`], and a controller the closure kept is its caller's
+//!   stop to settle.
 //! - The fencer builds the table only when the driver reports the validated limits the fencer was given.
 //! - Each Register, Acquire and Preempt-and-Abort names the connected pair as its issuer; a command for another pair
 //!   refuses before its submit.
@@ -138,7 +140,7 @@ impl<D, F: FnOnce() -> Connected<D>> Connect<D> for F {
 }
 
 /// A single-reach connector: its closure takes the fencer's [`Kept`] and returns the [`SingleConnected`] of
-/// `connect_single_fresh` or `connect_single_restart`. The [`Connect`] implementation for `Admitted` requires that
+/// `connect_single_fresh`, `connect_single_restart` or a withheld attachment's single-reach install. The [`Connect`] implementation for `Admitted` requires that
 /// return type:
 ///
 /// ```compile_fail,E0277
@@ -214,9 +216,14 @@ pub enum Release<'a, D: Disk> {
     /// The fencer's table, closed to admission, which still owns a pending or abandoned command; the caller ends it
     /// through a proven stop.
     Outstanding(CommandTable<'a, D>),
-    /// Before the connect, or after a connect closure that returned an attach error, whose effects [`Connected`]
-    /// states; the connect closure retains custody of any controller that still requires cleanup.
+    /// Before the connect: the connect closure was never called, or its call unwound and returned nothing. The
+    /// fencer took no controller and holds none.
     Unconnected,
+    /// After a connect closure that returned an attach error, whose effects [`Connected`] states. The fencer
+    /// holds no driver, and the connect closure retains custody of any controller that still requires cleanup:
+    /// the incarnation hands its caller's stop the custody that says so (`incarnation::Held::Refused`), and that
+    /// stop settles or proves the controller.
+    Refused,
 }
 
 /// One command the fencer runs through its table.
@@ -392,7 +399,8 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// successful sequence permits volume attachment.
     pub fn release(self) -> Release<'a, D> {
         match self.state {
-            State::Unconnected(_) | State::Refused(_) => Release::Unconnected,
+            State::Unconnected(_) => Release::Unconnected,
+            State::Refused(_) => Release::Refused,
             State::Unready(disk, _)
             | State::Connected { disk, .. }
             | State::Stated { disk, .. } => Release::Driver(disk),
@@ -411,7 +419,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     }
 
     /// Runs the connect closure on the first call. A driver condition refuses this start and every later one; any
-    /// other attach error leaves the fencer unconnected with the error kept ([`Fencer::refused_attach`]), and a
+    /// other attach error leaves the fencer with no driver and the error kept ([`Fencer::refused_attach`]), and a
     /// failed readiness step keeps the attached driver.
     fn start(&mut self) -> Result<(), Driver> {
         match self.connect() {
@@ -488,11 +496,13 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             CommandTable::<D>::metadata_bytes(depth)
                 .saturating_add(CommandTable::<D>::reservation_metadata_bytes(disk)),
         );
-        // Everything the table's build reads of the driver and takes of the arena runs here, through a borrow,
-        // while the state still holds the driver: where a call of the driver unwinds, the state is as it was, the
-        // release returns the driver and the caller's stop still runs. The driver then leaves the state for the
-        // table's assembly alone, which calls no method of it: once the driver has left the state, no call can
-        // unwind before the table holds it, so the caller's stop runs for every controller the fencer acquired.
+        // Everything the table's build reads of the driver, takes of the arena and allocates runs here, through
+        // a borrow, while the state still holds the driver: where a call of the driver unwinds, the state is as
+        // it was, the release returns the driver and the caller's stop still runs. The driver then leaves the
+        // state for the table's assembly alone, which calls nothing: once the driver has left the state, no
+        // call can unwind before the table holds it, so the caller's stop runs for every controller the fencer
+        // acquired. An unwind of the build leaves this step's own budget, which drops with the step's frame,
+        // and returns to the arena the reservation buffers the build had taken.
         let Ok(planned) = CommandTable::<D>::planned(disk, self.arena, depth, &mut budget) else {
             return Err(Failed(None));
         };
@@ -501,7 +511,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         else {
             unreachable!("the state was connected above")
         };
-        let table = CommandTable::assembled(disk, self.arena, depth, planned);
+        let table = CommandTable::assembled(disk, planned);
         self.state = State::Ready { table, pair };
         Ok(())
     }

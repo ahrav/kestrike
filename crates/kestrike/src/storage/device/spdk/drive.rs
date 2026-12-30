@@ -487,9 +487,9 @@ impl Drop for LossAtDrop {
 impl<'l, N: Native> Drive<'l, N> {
     /// Splits the namespace of `disk` into `count` ranges, each named and placed by [`Split`] from
     /// `entry.volume` and `entry.capacity`, splits the queue pairs evenly over them, gives each range a
-    /// staging cell for `config.queue_depth` commands, and registers the controller's timeout callback over
-    /// the table from queue pair to cell. `disk` attached the whole namespace of `entry` with no pair and no
-    /// authority, and holds no command.
+    /// staging cell for `config.queue_depth` commands, and, where `config.timeout_io_us` is `Some`, registers
+    /// the controller's timeout callback over the table from queue pair to cell. `disk` attached the whole
+    /// namespace of `entry` with no pair and no authority, and holds no command.
     ///
     /// # Errors
     ///
@@ -553,28 +553,30 @@ impl<'l, N: Native> Drive<'l, N> {
                 since: None,
             })
             .collect();
-        let cell = |(index, pair): (usize, &NonNull<sys::spdk_nvme_qpair>)| {
-            (
-                pair.as_ptr().addr(),
-                ranges[index / per].slots.timeout_arg(),
-            )
-        };
-        let cells = (disk.pairs.iter().take(per * ranges.len()).enumerate()).map(cell);
-        let holder = disk.slots.as_ref().map(Slots::timeout_arg);
-        let table = Box::leak(Box::new(Timeouts {
-            cells: cells.collect(),
-            holder: holder.unwrap_or(std::ptr::null_mut()),
-        }));
-        // SAFETY: the controller is attached and polled on this thread alone, since nothing is lent yet. The
-        // table and the cells it names stay allocated for the life of the process.
-        unsafe {
-            N::register_timeout(
-                disk.ctrlr.as_ptr(),
-                config.timeout_io_us,
-                config.timeout_admin_us,
-                Some(timed_out),
-                std::ptr::from_mut(table).cast(),
-            );
+        if let Some(io_us) = config.timeout_io_us {
+            let cell = |(index, pair): (usize, &NonNull<sys::spdk_nvme_qpair>)| {
+                (
+                    pair.as_ptr().addr(),
+                    ranges[index / per].slots.timeout_arg(),
+                )
+            };
+            let cells = (disk.pairs.iter().take(per * ranges.len()).enumerate()).map(cell);
+            let holder = disk.slots.as_ref().map(Slots::timeout_arg);
+            let table = Box::leak(Box::new(Timeouts {
+                cells: cells.collect(),
+                holder: holder.unwrap_or(std::ptr::null_mut()),
+            }));
+            // SAFETY: the controller is attached and polled on this thread alone, since nothing is lent yet. The
+            // table and the cells it names stay allocated for the life of the process.
+            unsafe {
+                N::register_timeout(
+                    disk.ctrlr.as_ptr(),
+                    io_us,
+                    config.timeout_admin_us,
+                    Some(timed_out),
+                    std::ptr::from_mut(table).cast(),
+                );
+            }
         }
         let phases = ranges
             .iter()
@@ -645,6 +647,7 @@ impl<'l, N: Native> Drive<'l, N> {
             entries: self.limits.io_queue_size,
             commands: self.limits.commands,
             pairs: self.per as u32,
+            part: self.limits.transfer,
         });
         Ok(Seat {
             holder: Lent {
@@ -890,6 +893,9 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
             picks_to_removal_read: super::PICKS_BEFORE_REMOVAL_READ,
             slots: Some(seat.slots),
             limits: seat.limits,
+            part: seat.limits.transfer,
+            pace: super::super::super::parts::Pace::at(None),
+            attached: Instant::now(),
             slice: seat.slice,
             reservation_limits: None,
             own: None,

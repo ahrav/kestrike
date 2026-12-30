@@ -22,7 +22,8 @@ use super::{
     Ahead, Bound, Proven, Quieted, marked_ahead, port_certificates, quiet_boot, under_mark,
 };
 use crate::bind::{
-    DEVICE_LOCKS, DeviceLock, EniBinding, HeldRanges, Host, InstanceMark, Mappings, OwnerLock,
+    Custody, DEVICE_LOCKS, DeviceLock, EniBinding, HeldRanges, Host, InstanceMark, Mappings,
+    OwnerLock, guarded,
 };
 use crate::native::{Unopened, registration_tests};
 
@@ -306,7 +307,7 @@ fn a_start_under_a_mark_of_the_running_boot_lifts_it_behind_the_proof_and_ends_a
 
     let first = read(&place, &double, place.shown(), Place::bound());
     let lifted = Read {
-        marked: Some(LIFTED.to_owned()),
+        marked: Some(lifted_bare(LIFTED, &place)),
         native_at_lift: Some(0),
         address_locked: vec![true, true],
     };
@@ -447,7 +448,7 @@ fn a_proof_under_the_mark_of_a_format_5_record_refuses_another_function_and_lift
     let recorded = bound.rig.setup.lock.mappings().unwrap().marks.nvme;
     let double = Double::over(Scene::killed());
     let lifted = read(&bound, &double, bound.shown(), recorded);
-    assert_eq!(lifted.marked.as_deref(), Some(LIFTED));
+    assert_eq!(lifted.marked, Some(lifted_bare(LIFTED, &bound)));
     assert_eq!(lifted.native_at_lift, Some(0));
     assert_eq!(bound.standing(), None);
 }
@@ -707,7 +708,11 @@ fn a_start_that_read_the_mark_before_its_memory_ends_where_the_mark_is_gone_unde
     assert_eq!(second, Ahead(Ok(true)), "the running boot's id");
     let double = Double::over(Scene::killed());
     let first = read(&place, &double, place.shown(), Place::bound());
-    assert_eq!(first.marked.as_deref(), Some(LIFTED), "the first start");
+    assert_eq!(
+        first.marked,
+        Some(lifted_bare(LIFTED, &place)),
+        "the first start"
+    );
     assert_eq!(place.standing(), None, "the first start's proof lifted it");
     let late = Read {
         marked: Some(GONE.to_owned()),
@@ -757,6 +762,16 @@ fn a_refused_start_under_the_mark_names_the_directory_the_files_and_their_bytes_
         names
     };
     assert_eq!(names(&dead), ["arena", "library-0"], "the files stand");
+}
+
+fn lifted_bare(line: &str, place: &Place) -> String {
+    let pool = place.pool();
+    let words = format!(
+        "; no file of an earlier start stood under {}, and what one left under another mount stays until the \
+         host boots; the next start",
+        pool.display()
+    );
+    line.replace("; the next start", &words)
 }
 
 fn lifted_with(words: &str) -> String {
@@ -960,6 +975,79 @@ fn a_start_killed_at_any_step_of_the_removal_leaves_the_mark_and_the_next_one_en
     );
 }
 
+/// The end of an owner on a listed host whose stop of a device was not proven, and of its process.
+fn left_unproven(place: &Place) -> PathBuf {
+    wired(place);
+    let pool = place.pool();
+    let mut lock = &place.rig.setup.lock;
+    let up = |lock: &mut &OwnerLock| {
+        let files = lock.held_memory(&pool).unwrap();
+        for (name, len) in [("arena", 8192), ("library-0", 4096)] {
+            files.mapped(name, len, |_| Ok(())).unwrap();
+        }
+        Custody::Left(files.killed())
+    };
+    match guarded(&mut lock, Some(&place.boot), true, up) {
+        Ok((Custody::Left(files), None)) => files,
+        _ => panic!("an unproven stop leaves the start"),
+    }
+}
+
+fn start_over(place: &Place, function: port::Scene) -> Option<String> {
+    let double = Double::over(Scene::killed());
+    let device = port::Double::over(function);
+    let (wired, clear) = (Wired::over(&device), Ahead(Ok(false)));
+    read_wired(place, &double, Some(&wired), place.shown(), &clear).marked
+}
+
+#[test]
+fn an_owner_that_ended_with_a_stop_unproven_is_lifted_by_its_next_start_and_the_one_behind_it_serves()
+ {
+    let place = Place::new("0000:c8:1b.0");
+    let left = left_unproven(&place);
+    assert!(place.standing().is_some(), "the mark stays");
+    assert_eq!(names(&left), ["arena", "library-0"], "the files stay");
+
+    let words =
+        "; 2 files of 12288 bytes in length of this owner's earlier starts went back to the pool";
+    let lifted = LIFTED_EACH.replace("; the next start", &format!("{words}; the next start"));
+    assert_eq!(start_over(&place, port::Scene::killed()), Some(lifted));
+    assert_eq!((place.standing(), left.exists()), (None, false));
+
+    assert_eq!(start_over(&place, port::Scene::killed()), None);
+    let mut lock = &place.rig.setup.lock;
+    let served = guarded(&mut lock, Some(&place.boot), true, |_| {
+        let mut registration = registration_tests::registered(&place.rig.env, &place.rig.arena);
+        let pending = place.rig.checked(&mut registration);
+        assert!(place.standing().is_some(), "the start serves under a mark");
+        released(Handed::Pending(pending), registration);
+        Custody::Released(calls().contains(&Call::Connect))
+    });
+    assert!(matches!(served, Ok((Custody::Released(true), None))));
+    assert_eq!(place.standing(), None);
+}
+
+#[test]
+fn an_owner_that_ended_with_a_stop_unproven_over_a_card_that_never_answers_waits_for_the_reboot() {
+    let place = Place::new("0000:c8:1a.0");
+    let left = left_unproven(&place);
+    let mark = place.standing();
+    for start in ["the next start", "the start behind it"] {
+        let mut mute = port::Scene::killed();
+        mute.starts = None;
+        let line = start_over(&place, mute).expect("the start is refused");
+        let why = "the network function at 0000:00:06.0: step 6 (the device's reset): reset in progress stayed \
+                   clear in DEV_STS for 2s; 2 files of 12288 bytes in length stand in ";
+        assert!(line.contains(why), "{start}: {line}");
+        assert!(
+            line.ends_with("; reboot the host before the next start"),
+            "{start}: {line}"
+        );
+        assert_eq!(place.standing(), mark, "{start}: the mark stands");
+        assert_eq!(names(&left), ["arena", "library-0"], "{start}: the files");
+    }
+}
+
 #[test]
 fn a_refused_proof_gives_back_no_file_of_an_earlier_start() {
     let place = Place::new("0000:c9:1f.0");
@@ -1045,6 +1133,38 @@ fn refused_pair(place: &Place, scene: Scene, function: port::Scene) -> Pair {
     }
 }
 
+pub(crate) struct NextOwner(Place);
+
+impl NextOwner {
+    pub(crate) fn over(bdf: &str, state: &Path) -> Self {
+        let mut place = Place::new(bdf);
+        wired(&place);
+        let setup = &mut place.rig.setup;
+        fs::copy(setup.state.join("mappings"), state.join("mappings")).unwrap();
+        setup.lock = OwnerLock::acquire(state).unwrap();
+        setup.state = state.to_owned();
+        Self(place)
+    }
+
+    pub(crate) fn pool(&self) -> PathBuf {
+        self.0.pool()
+    }
+
+    pub(crate) fn held(&self) -> (&Host, &OwnerLock) {
+        (self.0.rig.setup.host(), &self.0.rig.setup.lock)
+    }
+
+    pub(crate) fn start(&self, answers: bool) -> Option<String> {
+        let mut function = port::Scene::killed();
+        if !answers {
+            function.ends = None;
+        }
+        let (double, device) = (Double::over(Scene::killed()), port::Double::over(function));
+        let (wired, clear) = (Wired::over(&device), Ahead(Ok(false)));
+        read_wired(&self.0, &double, Some(&wired), self.0.shown(), &clear).marked
+    }
+}
+
 #[test]
 fn a_start_under_a_mark_lifts_it_behind_a_certificate_of_each_recorded_function() {
     let place = Place::new("0000:c9:12.0");
@@ -1058,7 +1178,7 @@ fn a_start_under_a_mark_lifts_it_behind_a_certificate_of_each_recorded_function(
     let clear = Ahead(Ok(false));
     let first = read_wired(&place, &double, Some(&function), place.shown(), &clear);
     let lifted = Read {
-        marked: Some(LIFTED_EACH.to_owned()),
+        marked: Some(lifted_bare(LIFTED_EACH, &place)),
         native_at_lift: Some(0),
         address_locked: vec![true, true],
     };
@@ -1140,7 +1260,7 @@ fn a_record_of_two_functions_keeps_the_mark_where_either_proof_is_refused() {
     let mut function = port::Scene::killed();
     function.ends = None;
     let why = "the network function at 0000:00:06.0: step 6 (the device's reset): reset in progress stayed \
-               set through 200 reads of DEV_STS";
+               set in DEV_STS for 2s";
     let left = refused_pair(&stuck, Scene::killed(), function);
     assert_eq!(left.refused, kept(why, CALLS));
     assert_eq!(left.port_writes, port::WRITES);
@@ -1671,4 +1791,75 @@ fn a_lift_in_a_directory_that_was_renamed_under_its_lock_reads_the_owners_below_
         planted.is_some() && place.standing() == planted,
         "the mark stays while an owner's function is not asked: {line}"
     );
+}
+
+/// The root was bound for four owners and the process serves two. In the boot of the four binds the lift asks every
+/// function, the two that nobody served among them. Behind a reboot the owners that serve are bound again, and the
+/// two spare records are of the earlier boot: they refuse the lift until each is released.
+#[test]
+fn a_lift_in_a_root_that_was_bound_for_more_owners_than_it_serves_asks_each_record_and_names_a_spare_one_s_release()
+ {
+    let killed = |bdf: &str, spare: fn(&Path)| {
+        let place = Place::new(bdf);
+        place.killed();
+        stated(&place, Place::bound());
+        let host = place.rig.setup.host();
+        let functions: Vec<String> = (0..4).map(|k| format!("0000:00:1{k}.0")).collect();
+        for (owner, bdf) in (0..).zip(&functions) {
+            let state = place.card(owner);
+            fs::create_dir_all(host.pci(bdf)).unwrap();
+            stamp_pci(host, bdf, (0x1d0f, 0xec20));
+            stamp_mark(host, bdf, MARK);
+            let path = state.join("mappings");
+            let mut record = Mappings::read(&path).unwrap();
+            record.eni.as_mut().unwrap().eni.bdf = bdf.clone();
+            record.write(&path).unwrap();
+            if owner >= 2 {
+                spare(&path);
+            }
+        }
+        let start = place.held_by_range(2);
+        let planted = place.standing();
+        let double = Double::over(Scene::killed());
+        let asked = RefCell::new(Vec::new());
+        let controller = |bound: Bound<'_>, lift: super::Lift<'_>| {
+            let function = bound.on(|_| Exchanging {
+                function: &double,
+                exchange: None,
+            });
+            function.admitted(|interval| double.paused(interval), lift)
+        };
+        let port = |function: &EniBinding, mark: InstanceMark, lift: super::PortLift<'_>| {
+            let at = function.eni.bdf.clone();
+            asked.borrow_mut().push(at.clone());
+            let card = port::Double::over(port::Scene::killed());
+            let addressed = Addressed { card: &card, at };
+            quiet_port::admitted(&addressed, mark, |interval| card.paused(interval), lift)
+        };
+        let (lock, clear) = (&place.rig.setup.lock, Ahead(Ok(false)));
+        let pool = place.pool();
+        let ended = under_mark(host, lock, place.shown(), &clear, &pool, controller, port);
+        let line = ended.expect_err("a start under the mark ends with a line");
+        let stands = planted.is_some() && place.standing() == planted;
+        assert_eq!(
+            stands,
+            start.exists(),
+            "the files stay with the mark: {line}"
+        );
+        (line, asked.into_inner() == functions, stands)
+    };
+    let (line, each, stands) = killed("0000:ec:04.0", |_| {});
+    assert!(
+        each && !stands,
+        "the four functions are asked and the mark goes: {line}"
+    );
+    let (line, _, stands) = killed("0000:ec:05.0", |path| {
+        let mut record = Mappings::read(path).unwrap();
+        record.boot = EARLIER.to_owned();
+        record.write(path).unwrap();
+    });
+    let act = "/owner.2 where the next start serves no owner 2; ";
+    assert!(stands && line.contains(act), "{line}");
+    let (line, _, stands) = killed("0000:ec:06.0", |path| fs::remove_file(path).unwrap());
+    assert!(!stands, "a released directory names no function: {line}");
 }

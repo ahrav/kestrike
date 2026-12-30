@@ -97,7 +97,7 @@ use std::net::Ipv4Addr;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -135,7 +135,7 @@ use crate::storage::owner_fixture::{
     Device, SimControl, TestPlatform, arena_on, heap_storage_on, publish,
 };
 use crate::storage::{
-    BufferArena, BufferConfig, CacheVersion, Crc32c, EngineBudget, HugepageSize, NodeMask,
+    BufferArena, BufferConfig, CacheVersion, CpuSet, Crc32c, EngineBudget, HugepageSize, NodeMask,
     Platform, PoolKind, PoolSpec,
 };
 
@@ -618,10 +618,6 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
 
     fn stop(&mut self) -> Result<Option<DeviceStopped>, C::Error> {
         self.0.stop()
-    }
-
-    fn holds(&self, bdf: &str) -> bool {
-        self.0.holds(bdf)
     }
 
     fn detach(&mut self, undone: &Unregistered<'_>) -> Result<(), C::Error> {
@@ -1120,7 +1116,7 @@ pub(super) fn served_alone(
 pub(super) const SPDK: crate::storage::SpdkConfig = crate::storage::SpdkConfig {
     queue_depth: 10,
     queue_pairs: 1,
-    timeout_io_us: 30_000_000,
+    timeout_io_us: Some(30_000_000),
     timeout_admin_us: 30_000_000,
     slice: None,
 };
@@ -2117,15 +2113,40 @@ fn the_owner_serves() {
     });
 }
 
+/// Has the reads of `burst`'s egress count made by a thread of the case's process, as an owner's process has, on every CPU but the calling thread's. The thread ends once the burst drops.
+pub(super) fn count_apart<P: Port>(burst: &mut Burst<'_, P>) {
+    let (marks, marked) = mpsc::sync_channel(1);
+    let wake = move || !matches!(marks.try_send(()), Err(mpsc::TrySendError::Full(())));
+    let reader = burst.read_apart(wake).expect("the port reads a count");
+    // SAFETY: both calls read plain values of the host and of this thread.
+    let (cpus, here) = unsafe {
+        (
+            libc::sysconf(libc::_SC_NPROCESSORS_ONLN),
+            libc::sched_getcpu(),
+        )
+    };
+    let others: Vec<usize> = (0..cpus.max(0) as usize)
+        .filter(|cpu| i32::try_from(*cpu) != Ok(here))
+        .collect();
+    std::thread::spawn(move || {
+        let placed = CpuSet::from_cpus(&others).map(|cpus| cpus.apply_current());
+        eprintln!("egress count: read apart, placed {placed:?}");
+        while marked.recv().is_ok() {
+            reader.answer();
+        }
+    });
+}
+
 /// The body of [`the_owner_serves`] over the started `dataplane`: it serves
 /// for `seconds`, closes, drains and shuts down, and returns the port.
 fn serve_bodies<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, seconds: u64) -> EnaPort<'e> {
     let Dataplane {
-        transport: burst,
+        transport: mut burst,
         view,
         arena,
         ..
     } = dataplane;
+    count_apart(&mut burst);
     let storage = heap_storage_on(3 << 20, 512 << 10);
     let mut device = Device::new(&storage, arena);
     for n in 0..BODIES.len() {

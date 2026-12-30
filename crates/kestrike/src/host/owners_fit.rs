@@ -1,6 +1,6 @@
 //! Admission uses one owner's planned budgets for all `config.owners` owners.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::config::Config;
 use super::plan::Plan;
@@ -37,12 +37,10 @@ pub fn fits(
         standing,
         controller: drive.map(|drive| drive.bdf.as_str()),
         arena: plan.backing()?,
+        checks: plan.body_checkers(),
         bind: &|_| Ok(None),
     };
-    let states = (0..config.owners).filter_map(|owner| Some(config.owner(owner)?.state));
-    let states: Vec<PathBuf> = states.collect();
-    let names: Vec<&Path> = states.iter().map(PathBuf::as_path).collect();
-    OwnerBudgets::admits(host, locks, &names, plan.budgets(), &seating)
+    OwnerBudgets::admits(host, locks, config.owners, plan.budgets(), &seating)
         .map_err(|refused| refused.to_string())
 }
 

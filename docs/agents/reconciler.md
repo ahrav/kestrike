@@ -410,17 +410,22 @@ configuration, and no command ends by that signal.
   that the directory lists for the number:
   ``host 12 is retired with no drain under `--lost 12`, the word for a host whose instance i-0123456789abcdef0 reads terminated; this command reads no instance``.
   Hold that instance to the one whose end was read. Both commands refuse a
-  `--lost` that names any other host, a host that the compared directory
-  lists `draining` among them, and each `--lost` under a first file or
-  `--uncompared`, where no earlier directory lists a state:
-  ``refused by the retirement rule: `--lost 12` names a host that it does not set to `retired` over a compared directory that does not list it `draining`; every later directory keeps a retired host retired``.
+  `--lost` that names any other host, and the refusal names the cause. For
+  a host that the candidate does not set to `retired` it reads
+  ``refused by the retirement rule: `--lost 12` names a host that it does not set to `retired`; every later directory keeps a retired host retired``.
+  For a host that the compared directory lists `draining` its middle part
+  reads
+  `` `--lost 12` names a host that the compared directory lists `draining`, which `--retire 12` alone retires ``,
+  and for each `--lost` under a first file or `--uncompared`
+  `` `--lost 12` names a host where the candidate is compared with no earlier directory, which lists no state for it ``.
   One refusal holds every part of both rules that the command line fails.
   The directory file lists hosts and shards and no owner, and neither
   command reads the store, so neither knows which shards a host owns:
   `--retire` is asked for every retirement, and the state that the compared
   directory lists is the one fact of a host that they read. A host that is retired while it owns a
-  shard of single reach leaves that shard's row of the status document as
-  it read before the edit and fires no alarm of its own, so read the shard
+  shard of single reach leaves that shard with no owner that can act: its
+  row of the status document takes the blocker `OwnerRetired`, unless an
+  earlier rule names another, and no alarm fires for it, so read the shard
   records that name the host owner ahead of the retirement, as
   [RB-host-replacement](../runbooks/failover/RB-host-replacement.md) step 4
   does.
@@ -437,19 +442,27 @@ configuration, and no command ends by that signal.
   Under `--uncompared` both commands compare what the failing file lets
   them read. Where its format, its shape and its values read, as in a file
   whose listing fails a check, a file of another zone and a file that
-  lists `disks` under format 2, they hold the candidate to its hosts.
+  lists `disks` under format 2, they hold the candidate to its hosts, its
+  shards, its `zone_hold` and its `host_roles_max`.
   Every host that the failing file lists stays listed, a host that it
   lists twice among them. Every listed host but the one that the file's
   error names keeps its row, which is its instance, zone, partition, color
   and state, and keeps its report key and its request key. The candidate
   lists no host beside those, apart from the host that the error names.
-  The refusal names each host with what changed:
-  ``refused: under `--uncompared` a candidate keeps every host that directory file <path> lists, with its row and its keys, and changes only the host that the file's error names; it changes the instance of host 11; the error reads: refused: DuplicateInstance(Host(13)): host 13 names the instance of a lower-numbered host``,
+  Every shard that the failing file lists stays listed, one that it lists
+  twice among them, every shard but the one that the error names keeps its
+  layout, and the candidate lists no further shard. `zone_hold` stays as it
+  is, and so does `host_roles_max` where the error does not name it.
+  The refusal names each host, shard and value with what changed:
+  ``refused: under `--uncompared` a candidate keeps every host and every shard that directory file <path> lists, with its row and its keys, and the file's `zone_hold` and `host_roles_max`, and changes only what the file's error names; it changes the instance of host 11; the error reads: refused: DuplicateInstance(Host(13)): host 13 names the instance of a lower-numbered host``,
   with `it leaves out host 13` for a host whose row is gone and
-  `it adds host 14` for a further one. So the instance that the error's
-  host shares goes to no other host, and no host leaves the listing. An
-  error that names a shard or no entry names no host, and every host then
-  keeps its row. A failing file whose format, shape or values do not read, and one
+  `it adds host 14` for a further one, `it leaves out shard 2`,
+  `it changes the units of shard 1` and `it changes zone_hold`. So the
+  instance that the error's host shares goes to no other host, and no host
+  and no shard leaves the listing: the loop gives a shard that its
+  directory leaves out no row, no takeover and no alarm. The rows of
+  `disks` are compared with nothing here, so hold them to the file as
+  found by the printed listing. A failing file whose format, shape or values do not read, and one
   that fails a check of the file itself, is compared with nothing.
 
   A repair's `version` lies above the `version` of the file at the
@@ -1614,9 +1627,15 @@ slow seal prints it behind a survey in time, and a survey of exactly
 reads the count itself and tickets on the status whose count reads above
 2, and routes to the same section: it joins no late ticks that stand
 apart and no count of an earlier run, and one late survey, or two in a
-row, raise nothing. A zone whose surveys run late, late and in time
-without end reads 1, 2 and 0 and raises no row: it acts on each third
-tick. The rows that the missing steps leave behind them fire
+row, raise nothing. A run of exactly three late surveys may show its 3
+for one survey only, since the tick behind a late tick starts with no
+wait; the ticket ends on the first survey in time and fires again three
+late surveys later, and a ticket that returns under one standing cause
+is one condition. A zone whose surveys run late, late and in time
+without end reads 1, 2 and 0 and raises no `surveys-late`: it acts on
+each third tick, and `status-late` can fire there on each late survey
+that follows one in time, where the two publishes stand more than its
+window apart. The rows that the missing steps leave behind them fire
 later, `enrolling-past-stuck-bound` and `shard-unserved` among them: in
 the loop's double a zone of 2,672 shards on 167 hosts at 20 ms a store
 call, whose every survey outlasts its tick, raises `surveys-late` at tick
@@ -2067,7 +2086,8 @@ read reads the shard record once more (`Client::read_view` in
 `crates/kestrike/src/storage/store/client.rs`), so an owner makes one read
 more for each of its views that meets a commit of its volume record, and at
 most `3 / view_us` a second beside one view for each run of failed step
-writes (below): 60 at a `view_us` of 50,000 microseconds and
+writes and, on a shard of single reach, one for each run of failed views
+(both below): 60 at a `view_us` of 50,000 microseconds and
 1.2 at 2,500,000. Each of these reads is one strongly consistent `GetItem`
 of an item below 4 KB, which DynamoDB counts as one read capacity unit: a
 volume record encodes to at most 951 bytes and a shard record to at most
@@ -2077,12 +2097,15 @@ one owner at a `view_us` of 50,000 asks 133 times this service's rate for
 its shard.
 
 An owner also writes the shard record. Once its suffix is open, a step is
-due each view period, and sooner once 128 blocks stand uncertified or the
-head comes within 128 blocks of the reserved end, and a step sends at most
+due each view period, and sooner once 1,024 blocks stand uncertified, once
+the head comes within 1,024 blocks of the reserved end, or while a PUT
+that found no room waits for the certified end that returns a removed
+object's place (`Duties::needed` in `crates/kestrike/src/host/duties.rs`).
+A step sends at most
 one write, which raises the certified end, the reserved end or both: the
 certified end to the suffix's durable prefix, where that prefix passed it,
 and the reserved end, where the head came
-within the margin of it or the step certifies because 128 blocks stand
+within the margin of it or the step certifies because 1,024 blocks stand
 uncertified (`suffix_step` in
 `crates/kestrike/src/storage/checkpoint.rs`). A step is due behind each
 checkpoint the owner publishes as well, and writes only where it finds blocks
@@ -2091,15 +2114,19 @@ one step due too. Each checkpoint the owner
 publishes is one write more, beside those of the step behind it. So an owner's writes follow its changes, about
 one for each change while they come further apart than a view period. Under
 a steady load one step is due each view period, and one more comes sooner
-each time the head comes within 128 blocks of the reserved end, which a step
-sets 256 blocks past the head (`SUFFIX` in `crates/kestrike/src/host/plan.rs`):
-once for each 128 blocks the journal grows. So the writes stay at or below
-one a view period and one for each 128 blocks of growth, which is 1.0625 a view
-period where the journal grows by 8 blocks in it,
-and come to about one for each 128 blocks under a faster load,
+each time the head comes within 1,024 blocks of the reserved end, which a
+step sets 2,048 blocks past the head (`suffix_bounds` in
+`crates/kestrike/src/host/plan.rs`):
+once for each 1,024 blocks the journal grows. So where no PUT waits for room
+the writes stay at or below
+one a view period and one for each 1,024 blocks of growth, which is 1.05 a
+view period where the journal grows by 50 blocks in it,
+and come to about one for each 1,024 blocks under a faster load,
 beside the writes of its checkpoints, its purges, its rolls and its starts.
-In a delta region of fewer than 1,024 blocks each 128 here reads 32 and the
-256 reads 64 (`SUFFIX_SMALL`).
+These counts are those of a delta region of 8,192 blocks or more, a
+`keys_max` of 2,048 or more. In a smaller region of 1,024 blocks or more
+each 1,024 here reads 128 and the 2,048 reads 256 (`SUFFIX`), and in one of
+fewer blocks 32 and 64 (`SUFFIX_SMALL`).
 A purge that no page the owner committed
 already fences costs a write of its own: the owner acknowledges an invalidate
 only once it wrote the key's coverage page, whole, with the other invalidates
@@ -2109,9 +2136,10 @@ shard's `page_cap`, and DynamoDB counts a write by the item's size, so such a
 write takes many times the capacity of a shard record's. A change is a
 publication, an invalidation, an eviction or an expiry
 (`crates/kestrike/src/host/plan.rs`): a workload's changes a second are its
-puts, its purges, a save's and a delete's among them, its expiries, the
-objects that reach their time to live, and, once the cache is full, the
-evictions that make room for its puts.
+puts, its purges, a save's and a delete's among them, and, once the volume
+is short of room, the removals that make room for its puts, each an expiry
+or an eviction. An object that reaches its time to live on a volume with
+room stays in place and is no change.
 
 A table in the provisioned mode therefore takes a read capacity at or above
 `2 / view_us` for each owner and each waiting host, and one read more for
@@ -2126,7 +2154,11 @@ their periods, and behind a second such write before a step commits it
 waits for the period (`Duties::stepped` in
 `crates/kestrike/src/host/duties.rs`). So each run of failed step writes
 costs one view's reads and one write more, and an owner whose every write
-fails sends one view and one step each view period. A start whose role read
+fails sends one view and one step each view period. An owner of single reach
+serves inside the window that its last answered view opened, so behind a view
+whose read of the shard record failed it sends one view 1 ms later, and
+behind a second such view it waits for the period (`Duties::viewed` in the
+same file). A start whose role read
 fails ends `Rerun::Records` and comes up no sooner than its supervisor's
 next run (`crates/kestrike/src/host/incarnation.rs`), so a table below the
 owners' rate costs starts, the planned restarts among them. On a shard of
@@ -2235,26 +2267,40 @@ pages, 15,020 a second with the tenth, and 960,000 for 2,400 pages,
 35,200 a second. The read capacities beside them are 9,012 and 21,120
 units a second.
 
-A zone's owners start again and again, so the table takes their rent as
-well. An owner whose objects change ends its tenure in a restart once its
-changes fill the journal: at 4,096 keys or more that is 2,709.7 s at 6
-journal blocks a second and about 301 s at 54
-([How a tenure ends](../sizing.md#how-a-tenure-ends)), and each restart
-writes every page. `N` owners of one shape therefore ask the table
-`N x pages x KB a page / tenure` write units a second for their starts
-alone, and at least `N x fence time / tenure` of them fence at one time.
-Size the table at that rent with room above it, and at the capacity of
-one start at the least. Starts that overlap share what the table admits:
+An owner ends no tenure by its changes: a tenure takes each journal block
+and each checkpoint slot again
+([How a tenure ends](../sizing.md#how-a-tenure-ends)), so the table takes
+no start at the pace of a zone's changes. In one run of another session on
+a simulated NVMe device an owner of 10,000,000 objects under 1,000 changes
+a second ran one tenure for the run's 1,600 s, over 2,430,472 journal
+blocks, 37 times its region. While objects change the table takes three
+things:
+
+- **The certified ends.** They are the steps' writes of the shard record,
+  as stated above, one write unit each. At 1,000 journal blocks a second
+  and a `view_us` of 50,000 an owner asks at most 21 a second where no PUT
+  waits for room, and one write more for each checkpoint.
+- **The pages.** A purge that no page the owner committed already fences
+  takes a write of its key's whole page, shared with the purges that the
+  owner then holds for that page, up to 64 of them: 400 write units on a
+  page of 400 KB.
+- **The views.** An owner and a waiting host each take two read units a
+  view period, and an owner one more for each view that meets a commit of
+  its volume record.
+
+A start writes every page beside them where a person or a build restarts an
+owner, where a standby takes over, where a process ends, and once behind a
+write of the metadata area that ended without a success the device posted.
+Size the table at what the owners ask while they serve and, above it, at the
+capacity of one start at the least. Starts that overlap share what the table
+admits:
 each fence then ends later than 30 s, and all of them end where the
 table admits each a page inside each 30 s and all its pages inside
-600 s. Under the rent the table admits less than the starts ask, and by
-the units alone each shard is then dark for at least the share of time
-by which the table falls short of the rent. In the model below, whose
-tenures of 303 s are those of an owner of 54 blocks a second, four
+600 s. In the model below, with owners that each start once in 303 s, four
 owners of 430 pages of 400 KB on 6,307 units a second, the capacity of
-one start and 2.8 times their rent, end each start of ten tenures where
-two of their starts overlap, and 48 such owners on 54,494 units, twice
-their rent, end each start of 600 s behind ten shards that restart
+one start, end each start of ten in a row where
+two of their starts overlap, and 48 such owners on 54,494 units
+end each start of 600 s behind ten shards that restart
 together.
 
 A start that the fence ended shows as a row: the host's entry reads
@@ -2419,10 +2465,10 @@ that [Deployment](#deployment) states for an upgrade and for a way back.
 | `pages` | The most pages one zone listing reads per describe action, 1 to 65535. It must cover every volume and instance the account holds in the zone. The volume listing asks for at most 100 volumes a page and EC2 may return fewer, so the zone's volume count divided by 100 is a lower bound. Every page of one listing also shares EC2's 10 s deadline for that read: the volume listing spends one deadline on the pages of both `DescribeVolumes` and `DescribeVolumeStatus`, and the instance listing has its own. A listing whose pages do not arrive within its deadline leaves its source out of `complete` on that tick, whatever `pages` is. Write twice that lower bound, and 8 at the least: a listing asks for a further page only behind the token of the page ahead of it, so a `pages` above the need sends no request more, and one below it ends the listing at the bound on every tick, with `<action> holds a further page behind the page bound of <pages>` on the tick's line for its source ([Failed reads](#failed-reads)). The factor and the floor are this guide's choice: no run against EC2 stands behind them. The factor covers pages down to half their size: 800 volumes in pages of 50 read complete under a `pages` of 16, and in pages of 40 they end at the bound. A listing whose last full page carries a token needs one page more than its count gives. The deadline is a second limit, and no setting moves it or the page size: the pages of both volume actions have to arrive inside the 10 s, which leaves 217 ms a page for 4,100 volumes of every workload (46 pages), 109 ms for 8,200 (91), 45 ms for 20,000 (220) and 18 ms for 50,000 (550). The service prints neither the pages a complete listing took nor, on a tick that kept to `tick_us`, the listing's own time: the document's `ended_us - observed_us` is the whole tick's. A `verdict` run gives both for the volume listing ([Verdict output](#verdict-output)): `listed=<n>` is the zone's volume count, and the run's duration is one listing's time and its credential read's. |
 | `writer` | The nonzero host number the reconciler status names as its writer. The number is this process's own: two reconcilers that run at one time never share one, on one zone or on two, the reconcilers of the other zones on the same table among them ([Status output](#status-output)). |
 | `status_key` | The absolute path of the status key file, which holds no control character, such as a line feed. A line on the status key file prints this path. |
-| `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. The service holds `name` to its form alone: 1 to 63 lowercase letters, digits and hyphens that extend `region` in the shape of a zone name. No check reads whether the account holds a zone of that name, or whether it is the zone of the directory file's instances. Under the name of another zone the zone listings return that zone's volumes and instances, and under a name the account lacks they return none; both read as complete listings. What a person then sees: `init`'s line of the times and the first line of each run print the configured name as `name=<name>`, between the zone's number and the `writer`; the ticks print `complete=instances,volumes,store` as under the zone's own name; and each `status.json` reads `part.volumes.available` 0 and `part.volumes.unknown` at the count of the shards the tick read, one for each shard's active volume. A volume that fails in the zone the file was written for stays under `unknown` and never reaches `part.volumes.lost`, the signal of the page `volume-lost`, and no row of the alarm catalog reads `part.volumes.unknown`. So read the printed name against the zone in which the directory file's instances run, at `init` and at each start. |
+| `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. The service holds `name` to its form alone: 1 to 63 lowercase letters, digits and hyphens that extend `region` in the shape of a zone name. No check reads whether the account holds a zone of that name, or whether it is the zone of the directory file's instances. Under the name of another zone the zone listings return that zone's volumes and instances, and under a name the account lacks they return none; both read as complete listings. What a person then sees: `init`'s line of the times and the first line of each run print the configured name as `name=<name>`, between the zone's number and the `writer`; the ticks print `complete=instances,volumes,store` as under the zone's own name; and each `status.json` reads `part.volumes.available` 0 and `part.volumes.unknown` at the count of the shards the tick read, one for each shard's active volume. A volume that fails in the zone the file was written for stays under `unknown` and never reaches `part.volumes.lost`, the signal of the page `volume-lost`. The ticket `volume-unjudged` fires at the thirty-sixth such status in a row, and it names no volume and no cause. Under such a listing no host of the zone reads `live` and none is confirmed lost, so the loop takes over no lost host: a shard whose owner died stays without an owner until a start under the right name. No other row of the alarm catalog fires for the name itself, and behind a lost host `shard-unserved` is the next that does. So read the printed name against the zone in which the directory file's instances run, at `init`, at each start and in the first line of a `verdict`. |
 | `directory` | The absolute path of the fleet directory file, which holds no control character, such as a line feed. `run` and `check` print this path in their lines. |
 | `report_period_us` | The host report producers' sealing period. A file with a period of 3000000, three seconds, or less is refused with `zone configuration refused: ReportPeriod`. The check stands ahead of the check of `Tick`, so such a file reads this line also where it states no `tick_us`, whose default of 10 s is above the period. A period that an earlier build admitted can be refused so: change it here before the new executable starts, by the repair that [RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service) gives for this refusal. On a zone that holds a shard of shared reach, the loop names a standby one step a shard a survey, behind a report of the candidate that advanced at or behind the first survey of that tenure, and each step carries the shard record's `(g, owner, E)` and refuses `Stale` at another: at one `E`, one tick to read the tenure, a report period and a tick to reserve, and a tick to designate, three ticks and one report period in all. A rise of `E` between two surveys, as a roll or a restart of the owner makes, delays that by no tick while the in-flight limit leaves the shard a unit and `writes_per_tick` covers every step of the tick's plan with the shard's step added: the plan then reserves a standby need's census slot again at the record's `E` and holds the step its host is due behind that reservation (`Start::next` in `crates/kestrike/src/failover/zone_loop/plan.rs`; the entry of 2026-12-29 on a reservation at a later attempt in `docs/DECISIONS.md`), so the reservation, the attach record and the attach request each take the tick they take at one `E`. On a tick whose plan holds `writes_per_tick` steps or more the reservation stands alone, behind the other steps, and the shard's step waits for a tick that covers it. The designation waits, as at one `E`, for a report of the candidate that advanced at or behind the first survey of the record's tenure (`Zone::undated`): beside an owner whose `E` rises ahead of each survey that is a survey on which the candidate's report advances, one report period later at the most. A rise between a survey and its actuation refuses that tick's reservation `Stale`, the step behind it waits, and the next survey goes on. A fresh need's slot, and a slot of another generation or owner, take the reservation alone and their next step on the survey behind it. A zone of single-reach shards, which take no standby, runs at any period the other checks admit. |
-| `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. The service holds `window` to `detach_settle_us`, both read as microseconds, the unit of an owner's `window_us`: `window` times 1226000 stays below `detach_settle_us` times 774000, which takes the window on a clock 226,000 parts per million slow and the settle time on a clock 226,000 parts per million fast (`CLOCK_RATE_PPM` in `crates/kestrike/src/failover/single_reach.rs`; WINDOW-BELOW-SETTLE at the field `detach_settle_us` of `ZoneConfig` states what a window that reaches the settle time leaves open). The default `detach_settle_us` of 300 s admits a `window` up to 189396411, and a file with a `window` of 189396412 is refused with `zone configuration refused: WindowSettle { window: 189396412, detach_settle_us: 300000000 }`: raise `detach_settle_us`, or lower `window_us` at each owner and `window` with it. A file that an earlier build admitted can be refused so. The service reads `window` as this file states it and opens no owner's file, so it stays with the operator to keep `window` at the longest `window_us` of the zone's owners: an owner whose own file states a longer window serves under it, and no check of the service reads that. |
+| `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. The service holds `window` to `detach_settle_us`, both read as microseconds, the unit of an owner's `window_us`: `window` times 1226000 stays below `detach_settle_us` times 774000, which takes the window on a clock 226,000 parts per million slow and the settle time on a clock 226,000 parts per million fast (`CLOCK_RATE_PPM` in `crates/kestrike/src/failover/single_reach.rs`; WINDOW-BELOW-SETTLE at the field `detach_settle_us` of `ZoneConfig` states what a window that reaches the settle time leaves open). The default `detach_settle_us` of 300 s admits a `window` up to 189396411, and a file with a `window` of 189396412 is refused with `zone configuration refused: WindowSettle { window: 189396412, detach_settle_us: 300000000 }`: raise `detach_settle_us`, or lower `window_us` at each owner and `window` with it. A file that an earlier build admitted can be refused so. The service reads `window` as this file states it and opens no owner's file, so it stays with the operator to keep `window` at the longest `window_us` of the zone's owners: an owner whose own file states a longer window serves under it, and no check of the service reads that. The owner's own loader refuses a `window_us` of 75758565 or more and a `registrant_max` below 3, whatever this file states, so a window below that and above `window` is what is left for the operator to compare. |
 
 A whole file follows, this guide's one example of it, with the paths of
 [Deployment](#deployment). It states the twelve fields that every file
@@ -2607,10 +2653,12 @@ store table.
 
 Behind that line `run` prints the table its store client opened: the
 `table` word, the endpoint of the `region` word and the `TableId` of the
-`DescribeTable` reply, which is the client's namespace for the run:
+`DescribeTable` reply, which is the client's namespace for the run. The
+line ends with the state directory whose watermark the run holds that table
+to:
 
 ```text
-kestrike-reconciler: store table "kestrike-store" at dynamodb.zz-fixture-1.amazonaws.com: opened, TableId 07070707-0707-0707-0707-070707070707
+kestrike-reconciler: store table "kestrike-store" at dynamodb.zz-fixture-1.amazonaws.com: opened, TableId 07070707-0707-0707-0707-070707070707, state /var/lib/kestrike-reconciler
 ```
 
 A run that opened its table names it in this line alone: the status
@@ -2622,7 +2670,9 @@ the line of the run before it in the journal. Another `table` word or
 another endpoint is a change of the configuration file. Another `TableId`
 under the same word and endpoint is another table under that name, one
 made again ([State directory](#state-directory)) or restored
-([Deployment](#deployment)).
+([Deployment](#deployment)). Another path behind `state` is a change of the
+configuration file too, and the run read the marks of another service or of
+an earlier time.
 
 ## Directory file
 
@@ -2699,7 +2749,22 @@ A shard's `layout` is the layout of the shard's volumes: the `units`,
 `slots`, `slot_units` and `entries` of its owner's plan, which
 `kestrike-inspect plan` prints on its line `layout` for the owner's
 `volume_bytes`, `keys_max` and `object_bytes`, under the owner's
-`engine_bytes` where its file states one. Every host that owns the volume or
+`engine_bytes` where its file states one. That line is of an `ebs` volume.
+For an owner of kind `nvme` or `hdd` take `slots`, `slot_units` and
+`entries` from it, and work out `units`, which hold a longer delta region
+([The delta region of a local volume](../sizing.md#the-delta-region-of-a-local-volume)):
+the line's `units` at a `keys_max` of 4,096 or fewer, four units more for
+each key above 4,096 up to 16,384 keys, and 49,152 units more from there on.
+For 1,831,821 keys of 1,000 bytes on 16 GiB the line gives 195,124 units and
+the start of such an owner plans 244,276. A volume record made from the
+line's own `units` starts as well, on a quarter of the region from 16,384
+keys on, and no line of that start says so. In two runs of another session
+an owner of 10,004,096 keys under 1,000 changes a second published each
+11.62 s on that region and each 53.29 s on its own. For a volume whose record
+stands, take the record's `layout:` line
+(`kestrike-record 'volume#<volume id>'`). A start whose plan does not lay
+out its volume's record ends refused, and its line names the record's layout
+and then the plan's. Every host that owns the volume or
 stands by for it states the same `engine_bytes`: a standby whose file omits
 the key refuses a sizing past the default at its plan, ahead of the volume.
 A build from before the key refuses a file that states it. So on a wave the
@@ -2768,8 +2833,8 @@ either: a deployment takes each shard's `layout` from its owner's plan and
 example state. Neither `check` nor `install` reads the store, so a layout
 copied from the example passes both. Over this file as the candidate,
 with no file at the
-configured path, `check` exits 0 and prints, behind `candidate <path>: `,
-a line that opens
+configured path, `check` exits 0 and prints a line that opens, behind
+`candidate <path>: ` and `zone 1; `,
 `no directory file stands at /etc/kestrike-reconciler/directory/directory.json, so the candidate is compared with no earlier directory and passes the directory file's checks: version 1; zone_hold false; host_roles_max 10;`
 and goes on with each host, the SHA-256 of each of its two keys among its
 values, and each shard with its layout; a second line gives the SHA-256
@@ -2782,10 +2847,36 @@ that keeps the rows of another zone, as one made from that zone's file
 does, loads, and no line of the start or of a tick names it. Its sign
 stands in `status.json`. `part.volumes.unknown` counts each such row on
 every tick while `complete.volumes` reads true, since the zone's volume
-listing shows no volume that the records of the row's shard name. A lost
+listing shows no volume that the records of the row's shard name, and the
+ticket `volume-unjudged` fires at the thirty-sixth such status in a row. A lost
 volume of this zone that no listed row's records name counts under
 `part.unnamed_volumes` and raises the ticket `volume-unnamed` at its third
 status, where a row of its own shard would page `volume-lost`.
+
+`part.volumes.unknown` also counts an active volume of this zone that the
+tick's complete listing leaves out, as it does a deleted volume, or shows
+in a state other than `error` with no status value: the status
+`insufficient-data`, or no row in the status listing. The loop gives such
+a volume no health. Its shard's row reads as it does over an available
+volume, and no line of the tick names it. The ticket `volume-unjudged`
+fires once the count stands above zero on 36 statuses in a row. At the
+default tick of 10 s that is 6 minutes, one more than the 5 minutes between
+two of EC2's volume status checks, so a new volume's wait for its first
+check raises none. A status whose volume listing failed counts every read
+shard's volume and counts toward the row, so a listing that fails now and
+then ends no run. A listing that fails on 36 statuses in a row raises the
+row beside `volumes-unread`, which came at the sixth: read the count from a
+document that prints `complete.volumes` true. The count takes the volumes
+of the shards a tick read, so the row guards on `complete.store`: a status
+that prints it false counts where it counts a volume and is skipped
+otherwise. A
+volume in state `error` reads by its state under every status: impaired
+on its first complete listing and lost from the `loss_ticks`-th in a row,
+the second by default, where
+`volume-lost` pages. A lost volume that is deleted leaves the lost count
+on the first complete listing that omits it, which stops the firing of
+`volume-lost`, and counts here from then on while its shard's record
+names it.
 
 A host's `instance` is the instance that holds the host's volume
 attachments. The zone loop's gated actuation, which only test builds and a
@@ -3707,12 +3798,34 @@ made again: keep the unit stopped and take the zone to the escalation that
 step W1 names.
 
 The table is the zone. A loop that starts over a table that holds records
-takes them for its own zone's, whatever its directory lists and over an
-empty watermark too: the key of a shard record holds the shard's number and
+takes them for its own zone's, over an empty watermark too, once one live
+attach entry of a shard's active volume binds an instance that its
+directory lists, in any state, or once none of those entries binds an
+instance: the key of a shard record holds the shard's number and
 no zone, and a record made in the table that the loop opened passes the
 client's `Namespace` check
 ([Store restore](../runbooks/failover/RB-store-degraded.md#store-restore)).
 A zone that shall begin empty needs a table of its own.
+
+A loop whose table binds instances, and none that its directory lists,
+holds every step: its warm-up hold stays on, `warm-up-unended` fires,
+`shard-unserved` pages for each shard whose owner's report it reads and
+finds not serving, and the journal reads once
+`tick <n>: no live attach entry in store table "<table>" names an instance of directory file <path>, so the loop holds every step`.
+The `table` or `region` word then names another fleet's table, or the
+directory file is another zone's or was written anew without the zone's
+retired hosts. A zone's own directory passes, since each later version
+keeps every host with its instance.
+
+Settle first whose table it is, by the operator's own record of the zone's
+table and Region. Where it is another fleet's, stop the unit and set the
+word right: the watermark then holds that table's marks, as below. Add no
+row to the directory there. One listed instance ends the hold for every
+record of the table, and a loop that writes then moves that fleet's
+standbys. Where the table is the zone's own, the hold ends in the same run
+at a directory that lists one of those instances, and a retired host
+counts. List each host that the entries bind, since the end of the hold
+shows one right row and says nothing of the others.
 
 Nothing binds the watermark's marks to a table. The client holds a shard
 record to the opened table's `TableId` and each marked record to its mark.
@@ -4406,8 +4519,9 @@ reads `Silent`, or `Fresh` where its owner reads `Lost`. An owner that
 holds or parks therefore does not make its shard's row read `Blocked`.
 While the admitted directory lists a host in the zone,
 `complete` never lists `reports`. The warm-up hold ends once the settle
-time has passed and each source has read complete on some tick of the run
-(the store: answered, as below), so it stays on for a run whose every
+time has passed, each source has read complete on some tick of the run
+(the store: answered, as below) and one such tick read the table's records
+as this zone's ([State directory](#state-directory)), so it stays on for a run whose every
 admitted directory listed a host in the zone. An admitted directory with no host in the zone counts as a
 complete report read, and a later directory that adds hosts does not
 restore the hold.
@@ -4695,7 +4809,7 @@ columns read this way:
 | `.part.budgets.generation` | used / limit >= 0.9 | 1 | - | `.part.flags.store` false | - | `budget-generation` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the gauge names no shard | decision table of RB-route-ownership: record the gauge with the tick and escalate |
 | `.part.budgets.lsn` | used / limit >= 0.9 | 1 | - | `.part.flags.store` false | - | `budget-lsn` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the gauge names no shard | decision table of RB-route-ownership: record the gauge with the tick and escalate |
 | `.part.census` | used / limit >= 0.9 | 1 | - | `.part.flags.store` false | `.part.flags["cap-below"]` true | `census-near-cap` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | the zone; `.part.census` prints `used` and `limit` | RB-census step 1: read the census |
-| `.part.classes.blocked` | > 0 | 3; again after 30 clear | - | `.part.flags.store` false | - | `shard-blocked` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | `.shards[] \| select(.class == "Blocked") \| .shard`, or `.part.rows[] \| select(.class == "blocked")` | RB-blocker step 1: find the blocked shard |
+| `.part.classes.blocked` | > 0 | 3; again after 30 clear | - | `.part.flags.store` false; `.part.flags.volumes` false | - | `shard-blocked` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | `.shards[] \| select(.class == "Blocked") \| .shard`, or `.part.rows[] \| select(.class == "blocked")` | RB-blocker step 1: find the blocked shard |
 | `.part.classes.recovering` | > 0 | 6 | - | `.part.flags.store` false | - | `shard-recovering` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart | `.shards[] \| select(.class == "Recovering") \| .shard`, or `.part.rows[] \| select(.class == "recovering")` | RB-blocker.md, a shard that stays recovering |
 | `.part.classes.silent` | > 0 | 6 | `.part.flags["warm-up"]` true | - | - | `shard-silent` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart | `.shards[] \| select(.class == "Silent") \| .shard`, or `.part.rows[] \| select(.class == "silent")` | decision table of RB-route-telemetry: read .part.classes.silent, .part.rows and .part.omitted; an unread shard goes by its row's source |
 | `.part.enrolling_past` | > 0 | 1 | `.part.flags["warm-up"]` true | `.part.flags.store` false | - | `enrolling-past-stuck-bound` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | near: `.shards[] \| select(.state == "Enrolling") \| {shard, need, phase, host, blocker, exposure_us}`; the document prints no enrollment time | decision table of RB-route-standby-capacity: read the Enrolling rows on this document and the ones before it, then go by the row's blocker, or by its phase where it prints none |
@@ -4733,6 +4847,7 @@ columns read this way:
 | `.part.tick` | no new status is accepted | - | - | - | - | `status-late` (ticket) | its own age: `observed_at_us`, the service's wall clock at the tick's start, against the reader's clock. The row needs one accepted status of the zone, and fires once more than 20 s pass behind the last one on the evaluator's clock | the zone and the service: `.observed_at_us` is the document's wall-clock time | RB-control-plane step 1: tell an outage from a stopped service; beside a unit that is active, its section on a late status |
 | `.part.unnamed_volumes` | > 0 | 3 | - | `.part.flags.store` false; `.part.flags.volumes` false | - | `volume-unnamed` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | none: no shard names the volume, and the document prints no id of the stranded volume | RB-volume-unnamed step 1: find the stranded volume |
 | `.part.volumes.lost` | > 0 | 1 | - | - | - | `volume-lost` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | near: a shard row's `state` is a clue (`Replacing`, `ReplacementHeld`, `LossUnconfirmed`, `ReplacementExhausted`, `RetirementRequested` in front of a lost volume, `VolumeImpaired` where the count is carried, or `Protected` or `Initial` for a retained loss), and a counted shard can read a state with no sign of loss; the shard record's `active:` line names the volume, and the document prints no id of the lost volume | decision table of RB-route-device: read the shard rows' state, then step G1 (the zone's volumes joined with their status checks) |
+| `.part.volumes.unknown` | > 0 | 36 | - | `.part.flags.store` false | - | `volume-unjudged` (ticket) | the condition on this tick. The row needs 36 accepted statuses in a row that meet it: read 35 more documents one tick apart | no shard and no volume: the count is the zone's. The zone's joined volume listing names each volume with no status value, and a shard record's `active:` line that names no listed volume names one the listing leaves out | decision table of RB-route-device: read complete.volumes, then step G1's joined listing and its rows 6 and 8 for each active volume with no status value or no row |
 
 ## Failed reads
 
@@ -4894,11 +5009,11 @@ that standard error refuses ends nothing, as the lines of
 name, as `status.json` prints the loop's values. The first line:
 
 ```text
-kestrike-reconciler: verdict zone=<zone> volumes=<complete|incomplete> observations=1 loss_run=<k>
+kestrike-reconciler: verdict zone=<zone> name=<name> volumes=<complete|incomplete> observations=1 loss_run=<k>
 ```
 
 A complete read adds ` listed=<n>` to that line. `<zone>` is the zone's
-number. `volumes` is the loop's completeness of a volume read, in one word
+number and `<name>` its `name`, whose volumes the listing named. `volumes` is the loop's completeness of a volume read, in one word
 for both describe actions: `complete` when the listing's result is whole and
 names each volume in one form, the read behind `complete.volumes` of a tick:
 the command and the loop's tick make it through one function, the one that
@@ -4912,11 +5027,11 @@ the same capacity and the same layout. An attachment entry is the
 the record: its state, device and time are no part of the entry. Rows that
 repeat one form count as one volume, and two rows that differ name the
 volume in two forms. `<k>` is
-the number of consecutive complete observations of state `error` with a
-status value that the loop needs ahead of `Lost`, `loss_run` of the
+the number of consecutive complete observations of state `error` that the
+loop needs ahead of `Lost`, `loss_run` of the
 `loss_ticks` the command loaded
-(`crates/kestrike/src/failover/zone_loop/evidence.rs`): an `error` row under
-`InsufficientData` starts the volume's count again. `<n>` counts the volume
+(`crates/kestrike/src/failover/zone_loop/evidence.rs`): an `error` row
+counts under every status, `InsufficientData` included. `<n>` counts the volume
 lines.
 
 For a complete read one line follows for each listed volume:
@@ -4934,10 +5049,12 @@ order where the IDs differ in length.
 `Error`, and `<status>` is `Ok`, `Warning`, `Impaired` or
 `InsufficientData`. The verdict is the health value the loop's volume memory
 holds for the volume at one observation (`VolumeMemory::health`), or `none`
-where it holds no value. A volume in state `InUse` or `Available` reads
+where it holds no value. A volume in state `Error` reads `Impaired` under
+every status. A volume in state `InUse` or `Available` reads
 `Available` under `Ok` and `Impaired` under `Warning` or `Impaired`; a volume
-in any other state reads `Impaired` under each of those three statuses; and
-every state reads `none` under `InsufficientData`. The zone filter selects
+in state `Creating`, `Deleting` or `Deleted` reads `Impaired` under each of
+those three statuses; and every state but `Error` reads `none` under
+`InsufficientData`. The zone filter selects
 the account's volumes of every workload, so the lines name each volume
 `DescribeVolumes` lists for the account in the zone and not the cache's
 alone. `DescribeVolumeStatus` gives those volumes their status, and a
@@ -4977,10 +5094,10 @@ volume line.
 The command has two limits:
 
 - One observation a run. The loop reads `Lost` only behind `loss_run`
-  consecutive complete observations of state `error` with a status value,
+  consecutive complete observations of state `error`,
   two at the least, and the command keeps no count from one run to the
   next: a kept count would be a write. A volume in state `error` therefore
-  prints `Impaired`, or `none` under `InsufficientData`, and no run prints
+  prints `Impaired`, whatever its status reads, and no run prints
   `Lost`. The count that reaches `Lost` runs in the service's loop alone.
   The shard's row of `status.json` shows the plan the loop made, which can
   stand ahead of a loss: read it as
@@ -4990,7 +5107,8 @@ The command has two limits:
 - `InsufficientData` covers two cases. The volume listing returns one result
   for both describe actions, and a listed volume that the status listing
   leaves out reads `InsufficientData` as a volume the provider reports so
-  does. The read stays complete and the verdict is `none` for both.
+  does. The read stays complete and the verdict is the same for both: `none`
+  in every state but `Error`.
 
 The command reads the volume listing and nothing else: no instance, no host
 report and no store record. It judges no shard, since a shard's judgement
@@ -5760,7 +5878,10 @@ new file with
 which replaces the name; `cp` over the name of a file that runs fails
 with `Text file busy`. Bring the new build's unit file where it differs,
 with the site's own settings carried over, and reload the service manager
-(`systemctl daemon-reload`). Restart the unit
+(`systemctl daemon-reload`). Ahead of the restart make the read that
+`docs/runbooks/failover/RB-control-plane.md` gives for a planned restart
+under "What the code does": `part.owners_ended` beside
+`part.flags.store` of the last `status.json`. Restart the unit
 (`systemctl restart kestrike-reconciler`), since without a restart the
 former file runs until its next exit. Read the new run as step 3 of
 `docs/runbooks/failover/RB-control-plane.md` reads a start. Where the new

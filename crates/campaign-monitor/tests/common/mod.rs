@@ -147,7 +147,7 @@ impl Harness {
             assert!(Instant::now() < deadline, "the monitor did not exit");
             self.pump(Duration::from_millis(20));
         };
-        while let Ok(bytes) = self.output.recv_timeout(Duration::from_millis(100)) {
+        while let Ok(bytes) = self.output.recv_timeout(Duration::from_secs(10)) {
             self.parser.process(&bytes);
             self.raw.extend_from_slice(&bytes);
         }

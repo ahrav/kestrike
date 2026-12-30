@@ -14,7 +14,8 @@
 //!
 //! Down, every end gives the controller to one stop, and the stop has one of two callers. The incarnation's
 //! own stop, where one runs, takes the driver or the fencer's table it is handed, or the handle of the
-//! withheld attach where it is handed the transport alone, as ahead of an exit's park, and leaves the
+//! withheld attach where it is handed the transport alone, as ahead of an exit's park, or in the custody
+//! of a connect that ran and refused, and leaves the
 //! stopped controller in the stage's place. A stop that stays unproven there keeps the process in the stop
 //! itself and never comes back to the release. Where no stop of the incarnation ran, as behind a bring-up
 //! that ended ahead of its body or a standby's run that returned its transport, the handle is still the
@@ -26,11 +27,16 @@
 use std::cell::Cell;
 use std::time::Duration;
 
-use kestrike::bind::{Host, Mappings, OwnerLock};
+use kestrike::bind::{Host, Mappings, Metadata, OwnerLock};
+use kestrike::failover::admission::AdmissionError;
+use kestrike::failover::records::Reach;
 use kestrike::host::lab::{LabHanded, LabPending, LabStopped, lab_withheld_attach};
 use kestrike::native::{ArenaRegistration, CallerStage, DeviceStopped, Unregistered, marked_eni};
 use kestrike::storage::device::BoundClaim;
-use kestrike::storage::{BufferArena, LinuxPlatform, ReservationLimits, SpdkConfig};
+use kestrike::storage::device::connect::FreshAdmission;
+use kestrike::storage::{
+    BufferArena, LinuxPlatform, ReservationLimits, SpdkAttachError, SpdkConfig,
+};
 
 /// How long a stop of the controller keeps polling for its proof.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -78,6 +84,19 @@ impl<'l> Stage<'l> {
         self.pending.take()
     }
 
+    pub(crate) fn admit(
+        &self,
+        metadata: &dyn Metadata,
+        reach: Reach,
+    ) -> Result<FreshAdmission, SpdkAttachError> {
+        let Some(pending) = self.pending.take() else {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        };
+        let admitted = pending.admit(metadata, reach);
+        self.pending.set(Some(pending));
+        admitted
+    }
+
     /// Stops what `handed` holds to its proven stop and keeps the stopped controller for the release.
     ///
     /// # Errors
@@ -99,10 +118,9 @@ impl<'l> Stage<'l> {
     }
 }
 
-/// The stage answers the default of `CallerStage::holds`, that it holds no device claim of the controller, so
-/// the stop of the allowed functions that a release makes for a start refused with no port attached reads
-/// the controller's command register and writes nothing: a controller that reads bus mastering on holds
-/// that release as unproven, and `run` keeps the process.
+/// The stop of the allowed functions that a release makes for a start refused with no port attached reads and
+/// writes no controller. Behind an attach, the release goes past this stage's stop only with the controller's
+/// own disable read back, and behind a refused attach only where the registration counts no lease of it.
 impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
     type Error = String;
 
@@ -154,7 +172,7 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
     }
 
     fn stop(&mut self) -> Result<Option<DeviceStopped>, String> {
-        // A controller that no end of the incarnation stopped: the handle of a connect that never ran.
+        // A controller that no end of the incarnation stopped: the handle that no connect took.
         if let Some(pending) = self.pending.take() {
             self.halt(LabHanded::Pending(pending))?;
         }

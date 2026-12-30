@@ -51,6 +51,7 @@ pub const RUN_TABLE: &[&str] = &[
     "standbys",
     "starting",
     "suffix",
+    "tail",
     "tenure",
     "visit",
     "watchdog",

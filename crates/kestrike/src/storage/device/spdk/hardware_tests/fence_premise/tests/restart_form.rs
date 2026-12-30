@@ -648,10 +648,12 @@ const PARKED_FOR: Duration = Duration::from_secs(1);
 /// The life of a child of the finish cases that no parent reaps. A parent that a signal ended leaves its parked
 /// children behind, and each then ends by itself.
 const STRAY: Duration = Duration::from_secs(600);
-/// Four of the five ends of the restart's form that its last stop takes: a successor's driver, the driver of a
-/// restart that failed, a fencer released unconnected, and no stop. The fifth, a restart that failed and released
-/// a table that still owns a command, shares the failed release's arm of the last stop and has no child here, and
-/// no child runs an unregistration that outlasts its deadline.
+/// Four of the six ends of the restart's form that its last stop takes: a successor's driver, the driver of a
+/// restart that failed, a fencer released unconnected, and no stop. The other two have no child here. A restart
+/// that failed and released a table that still owns a command shares the failed release's arm of the last stop.
+/// A fencer released with the word that its connect refused shares the unconnected release's arm, and the last
+/// stop's control runs it beside these four as `refused`. No child runs an unregistration that outlasts its
+/// deadline.
 const ENDS: [&str; 4] = ["successor", "failed", "unconnected", "none"];
 
 /// Ends the calling child with status 4 behind [`STRAY`], from a thread of its own.
@@ -662,8 +664,9 @@ fn end_a_stray_child() {
     });
 }
 
-/// Gives the end `end` of [`ENDS`] to the form's last stop, over the scripted driver at `bdf` where the end
-/// holds one and over a registration on `env`, and returns the watchdog the last stop returned.
+/// Gives the end `end` to the form's last stop, over the scripted driver at `bdf` where the end holds one and
+/// over a registration on `env`, and returns the watchdog the last stop returned. The end is one of [`ENDS`]
+/// or `refused`, a fencer released with the word that its connect refused.
 fn last_stop_at(
     end: &str,
     bdf: &str,
@@ -685,6 +688,10 @@ fn last_stop_at(
         "unconnected" => {
             let registration = registration_tests::registered(env, arena);
             last_stop::<Scripted>(None, Some((Release::Unconnected, registration)))
+        }
+        "refused" => {
+            let registration = registration_tests::registered(env, arena);
+            last_stop::<Scripted>(None, Some((Release::Refused, registration)))
         }
         "none" => last_stop::<Scripted>(None, None),
         other => panic!("no end of the restart's form is named {other}"),
@@ -777,10 +784,14 @@ fn a_finish_of_the_restarts_form_that_outlasts_its_deadline_ends_parked_at_each_
 /// under an expired watchdog, whose drop parks ahead of the finish's result. This control runs in the test
 /// process under the watchdog the last stop returned, which parks where it expires: a pause of the process past
 /// that watchdog's bound between the last stop and the finish parks the test binary where the case should fail.
+/// One more end runs here beside those of [`ENDS`]: a fencer released with the word that its connect refused,
+/// which holds a registration and no driver as an unconnected one does and ends through the same
+/// unregistration. A last stop that sent that word to the stop of a released driver, which takes a driver or a
+/// table alone, would not return here.
 #[test]
 fn the_restarts_last_stop_leaves_no_driver_attached_and_no_registration_live_at_each_end() {
     const BDF: &str = "scripted:restart-last-stop-ends";
-    for end in ENDS {
+    for end in ENDS.into_iter().chain(["refused"]) {
         let (env, arena) = (
             Environment::detached(),
             arena_on(TestPlatform::heap(4096), 16, 5),

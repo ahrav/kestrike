@@ -55,6 +55,10 @@ pub trait Supervisor: Send + Sync {
     fn verified(&self) -> bool {
         false
     }
+
+    fn leaves(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Default)]

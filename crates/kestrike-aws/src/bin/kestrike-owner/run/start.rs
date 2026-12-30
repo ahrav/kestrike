@@ -48,12 +48,6 @@
 //!   store's client, and only then brings the dataplane up, whose owner stage takes its bound claim ahead of
 //!   every acquisition and, behind a claim that held, attaches the volume's controller with the medium
 //!   withheld. The incarnation is the bring-up's body.
-//! - KEPT-IN-REACH: an end that left a device in reach keeps the process (`hold`) and returns no status, on
-//!   a host with an IOMMU and on one without, and so does a bring-up that unwinds, or whose body, the
-//!   incarnation, unwinds: no whole release is proven behind it. A kept process keeps what its stage held:
-//!   the stage is never dropped. An end whose release was held with no device left in reach returns its
-//!   status, and the start never gives the owner lock back ahead of it: the lock ends with the process, as
-//!   the bring-up asks of its caller behind a held release.
 //! - DRAINED: the run's end offers its last line to the handoff in front of standard error and ends both
 //!   handoffs behind a bounded wait for their drain threads, standard output's first, so a line a handoff
 //!   took is written before the process ends, the open's line among them. The stop guard stands from ahead
@@ -77,8 +71,8 @@ use std::sync::Arc;
 
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
-    BootMarkRefusal, DEVICE_LOCKS, FreshRecords, Host, Mappings, Metadata, NodePages, NvmeBinding,
-    OwnerBudgets, OwnerLock, Seat, Seating, node_of,
+    self, BootMarkRefusal, Custody, DEVICE_LOCKS, FreshRecords, Host, Mappings, Metadata,
+    NodePages, NvmeBinding, OwnerBudgets, OwnerLock, Seat, Seating, Unguarded, node_of,
 };
 use kestrike::failover::assignment::Content;
 use kestrike::failover::attachments::InstanceId;
@@ -92,17 +86,18 @@ use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabStop, lab_client, lab_provision};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
-use kestrike::host::several::{self, Road, Unfit, Unplanned};
+use kestrike::host::several::{self, Road, Unplanned};
+use kestrike::host::several_start::{Site, Unreadied, readied};
 use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, LabQualification};
-use kestrike::native::{Ended, MarkKeeper, bring_up, short_pool};
+use kestrike::native::{Ended, LEFT, MarkKeeper, bring_up, short_pool};
 use kestrike::net::OwnerConfig;
 use kestrike::soak::recorded_layout;
 use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
-use super::hold::{Parked, hold, in_reach};
+use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, quiet_panics, written};
 use super::stage::Stage;
 use super::tenure::{Cycle, Outcome, Parts, incarnation};
@@ -191,7 +186,7 @@ impl Words {
 }
 
 pub(crate) type Entered<'a> =
-    dyn Fn(&Config, &Path, (u64, u64), (CpuSet, u32)) -> Result<Seated, String> + 'a;
+    dyn Fn(&Config, &Path, (u64, u64, usize), (CpuSet, u32)) -> Result<Seated, String> + 'a;
 
 /// What one run reads and writes beside its files and devices: the host, the read of the host's instance and
 /// boot, its metadata, the one sample of its thread's CPUs, the stream that takes the lines of a run that
@@ -219,6 +214,8 @@ pub(crate) struct Start<'a> {
     pub(crate) err: &'a mut dyn Write,
     pub(crate) lines: &'a dyn Fn() -> io::Result<Lines>,
     pub(crate) rings: &'a dyn Fn() -> Result<(), String>,
+    /// `gate` answers whether this build serves the mapped drive for several owners.
+    pub(crate) gate: &'a dyn Fn(&NvmeBinding) -> Result<(), String>,
 }
 
 /// The process's own invocation, whose words behind its name are `words`: the status of `run`, or `None`
@@ -291,7 +288,7 @@ pub(crate) fn on(
         cpus: &plan::recovery_cpus,
         mapped: &|config| mapped(&config.state),
         memory: &|| host.available_memory().map_err(|error| error.to_string()),
-        entered: &|config, owner, (budgets, arena), (mut permitted, standing)| {
+        entered: &|config, owner, (budgets, arena, checks), (mut permitted, standing)| {
             permitted.insert(standing as usize);
             let permitted: Vec<u32> = permitted.cpus().map(|cpu| cpu as u32).collect();
             let mapped = Mappings::ruled_at(&config.state).ok();
@@ -302,6 +299,7 @@ pub(crate) fn on(
                 standing,
                 controller: controller.as_deref(),
                 arena,
+                checks,
                 bind: &bound,
             };
             let made = OwnerBudgets::enter(host, locks, owner, budgets, &seating);
@@ -314,6 +312,7 @@ pub(crate) fn on(
         err,
         lines,
         rings: &kestrike::native::rings_kept,
+        gate: &several::gated,
     };
     start.run(words)
 }
@@ -329,6 +328,8 @@ pub(crate) struct Seated {
     pub(crate) processor: u32,
     pub(crate) node: Option<u32>,
     pub(crate) recovery: CpuSet,
+    pub(crate) checks: Vec<usize>,
+    pub(crate) shares: Option<String>,
     pub(crate) said: Vec<String>,
 }
 
@@ -340,6 +341,8 @@ impl Seated {
             processor: seat.processor(),
             node: seat.node(),
             recovery: recovery.ok_or("a recovery CPU is beyond the affinity mask")?,
+            checks: seat.checks().iter().map(|cpu| *cpu as usize).collect(),
+            shares: seat.shares().map(str::to_owned),
             said: seat.said().to_vec(),
         })
     }
@@ -384,20 +387,10 @@ pub(crate) fn held(reading: Result<u64, String>, budgets: u64) -> Result<(), Unh
     }
 }
 
-/// What the dataplane's bring-up and its release left: `Released` with the end's value where no device is
-/// in reach of memory, and `Kept` with the cause where one is.
-pub(crate) enum Custody<T> {
-    Released(T),
-    Kept(String),
-}
-
-/// What `up`, the bring-up with the incarnation as its body and with its release, left behind it
-/// (KEPT-IN-REACH): the custody of its end, or of its unwind, which stops here. An unwind is kept, since it
-/// returned no whole release and where it began cannot be told, and so is an end that left a device in
-/// reach of memory (`hold::in_reach`), each with its cause. Every other end is released, with the run's end
-/// and its last line and with whether its release was held: behind a held release the bring-up's caller
-/// keeps the owner lock for the life of the process.
-pub(crate) fn left(up: impl FnOnce() -> Ended<Outcome, String>) -> Custody<((End, String), bool)> {
+pub(crate) fn left(
+    ends: bool,
+    up: impl FnOnce() -> Ended<Outcome, String>,
+) -> Custody<((End, String), bool)> {
     let ended = match catch_unwind(AssertUnwindSafe(up)) {
         Ok(ended) => ended,
         Err(unwound) => {
@@ -405,7 +398,10 @@ pub(crate) fn left(up: impl FnOnce() -> Ended<Outcome, String>) -> Custody<((End
             std::mem::forget(unwound);
             let why = "the dataplane's start, the incarnation behind it or its release unwound, and no whole \
                        release is proven; a device may be left in reach of memory";
-            return Custody::Kept(why.to_owned());
+            return match ends {
+                true => Custody::Left(((End::Left, format!("{why}; {LEFT}")), true)),
+                false => Custody::Kept(why.to_owned()),
+            };
         }
     };
     let reach = in_reach(&ended);
@@ -425,9 +421,11 @@ pub(crate) fn left(up: impl FnOnce() -> Ended<Outcome, String>) -> Custody<((End
         Ok(outcome) => closed(outcome),
     };
     line.push_str(&release);
-    match reach {
-        true => Custody::Kept(format!("{line}; a device is left in reach of memory")),
-        false => Custody::Released(((end, line), held)),
+    let reached = "a device is left in reach of memory";
+    match (reach, ends) {
+        (true, true) => Custody::Left(((end, format!("{line}; {reached}; {LEFT}")), held)),
+        (true, false) => Custody::Kept(format!("{line}; {reached}")),
+        (false, _) => Custody::Released(((end, line), held)),
     }
 }
 
@@ -446,27 +444,13 @@ pub(crate) fn guarded<T>(
     listed: bool,
     up: impl FnOnce(&mut OwnerLock) -> Custody<T>,
 ) -> Result<(Custody<T>, Option<BootMarkRefusal>), (End, String)> {
-    let failed = |what: String| (End::Failed, what);
-    lock.admit_boot(boot)
-        .map_err(|refused| (End::Marked, refused.to_string()))?;
-    let laid = match (listed, boot) {
-        (false, _) => None,
-        (true, Some(boot)) => {
-            let laid = lock.lay_boot_mark(boot);
-            Some(laid.map_err(|refused| failed(refused.to_string()))?)
-        }
-        (true, None) => {
-            let unread = "the host's boot id cannot be read, so no mark of the boot is laid, and this host \
-                          may run without an IOMMU";
-            return Err(failed(unread.to_owned()));
-        }
-    };
-    let custody = up(lock);
-    let unlifted = match (&custody, laid) {
-        (Custody::Released(_), Some(laid)) => lock.lift_boot_mark(laid).err(),
-        _ => None,
-    };
-    Ok((custody, unlifted))
+    bind::guarded(lock, boot, listed, up).map_err(|refused| {
+        let end = match refused {
+            Unguarded::Marked(_) => End::Marked,
+            Unguarded::Unlaid(_) => End::Failed,
+        };
+        (end, refused.to_string())
+    })
 }
 
 /// Ends a run behind its handoffs (DRAINED): offers the text of a panic the process kept, where one stands,
@@ -539,8 +523,9 @@ impl Start<'_> {
     }
 
     /// A mapping failure ends the run with [`End::Failed`]. After planning each owner's range, `of_ranges`
-    /// reports the process cost on one line of standard error, checks whole-process admission against the
-    /// host's table, and ends the run with [`End::Refused`].
+    /// reports the process cost on one line of standard error and runs the steps ahead of the first device in
+    /// the order of [`readied`], each refusal with the status of its kind. A start that took each step gives
+    /// what it laid back and ends with [`End::Refused`].
     fn of_ranges(&mut self, config: &Config, cpus: (CpuSet, u32)) -> u8 {
         let mapped = match (self.mapped)(config) {
             Ok(entry) => entry,
@@ -586,18 +571,44 @@ impl Start<'_> {
             standing,
             controller: Some(mapped.bdf.as_str()),
             arena: 0,
+            checks: 0,
             bind: &bound,
         };
-        match several.admitted(self.host, self.locks, &seating, (self.rings)()) {
-            Ok(_) => {}
-            Err(unfit @ Unfit::Rings(_)) => return self.ended(End::Refused, unfit),
-            Err(unfit) => return self.ended(End::Failed, unfit),
+        let identity = (self.identity)();
+        let shown = identity.as_ref();
+        let shown = shown.map(|(instance, boot)| (instance.as_str(), boot.as_str()));
+        let first = several.owners().first();
+        let pool = first.map_or(Path::new(""), |owner| owner.plan.dataplane().hugepage_dir);
+        let (host, state) = (self.host, config.state.as_path());
+        let site = Site {
+            host,
+            root: state,
+            mapped: &mapped,
+            locks: self.locks,
+            seating,
+            pool,
+            shown,
+            rings: (self.rings)(),
+            gate: (self.gate)(&mapped),
+        };
+        // The road of several owners takes no memory ahead of its lock, so no lift can have removed the mark behind
+        // such memory: the lift reads the mark under the lock alone.
+        let ahead = marked_ahead(state, None);
+        let ready = readied(&several, site, |lock| {
+            quiet_boot(host, lock, shown, &ahead, pool)
+        });
+        let ready = match ready {
+            Ok(ready) => ready,
+            Err(Unreadied::Refused(line)) => return self.ended(End::Refused, line),
+            Err(Unreadied::Marked(line)) => return self.ended(End::Marked, line),
+            Err(Unreadied::Failed(line)) => return self.ended(End::Failed, line),
+        };
+        let mut line = "the start of the owners took each step ahead of its first device; this build composes \
+                        no owner of a range"
+            .to_owned();
+        for refused in ready.undone() {
+            line.push_str(&format!("; {refused}"));
         }
-        if let Err(refused) = several::gated(&mapped) {
-            let line = format!("the host's table admits the owners, and {refused}");
-            return self.ended(End::Refused, line);
-        }
-        let line = "the host's table and the gate admit the owners; this build composes no owner of a range";
         self.ended(End::Refused, line)
     }
 
@@ -653,7 +664,7 @@ impl Start<'_> {
             Ok(arena) => arena,
             Err(refused) => return self.ended(End::Failed, refused),
         };
-        let sums = (plan.budgets(), arena);
+        let sums = (plan.budgets(), arena, plan.body_checkers());
         let entered = (self.entered)(&config, words.config.as_path(), sums, cpus);
         let seated = match entered {
             Ok(seated) => seated,
@@ -669,12 +680,13 @@ impl Start<'_> {
                  storage's {slots} slots"
             );
         }
-        let plan = match plan.seated(seated.recovery, seated.node) {
+        let checks = (seated.checks.as_slice(), seated.shares.as_deref());
+        let plan = match plan.seated(seated.recovery, checks, seated.node) {
             Ok(plan) => plan,
             Err(refused) => return self.ended(End::Failed, refused),
         };
         let apart = plan.body_checks_apart(seated.node, |cpu| node_of(self.host, cpu));
-        for line in [plan.body_check_shortfall(), apart].into_iter().flatten() {
+        if let Some(line) = apart {
             let _ = writeln!(self.err, "kestrike-owner: run: {line}");
         }
         let ahead = {
@@ -688,6 +700,14 @@ impl Start<'_> {
             Ok(storage) => storage,
             Err(failed) => return self.ended(End::Failed, failed),
         };
+        let shares: Vec<_> = (storage.huge_shares().iter())
+            .map(ToString::to_string)
+            .collect();
+        let _ = writeln!(
+            self.err,
+            "kestrike-owner: run: bytes in 2 MiB pages: {}",
+            shares.join(", ")
+        );
         let caps = match plan.owner(&storage) {
             Ok(caps) => caps,
             Err(refused) => {
@@ -863,7 +883,8 @@ impl Start<'_> {
             }
             let starved = OnceCell::new();
             let ran = Cell::new(false);
-            let custody = left(|| {
+            let unproven = Unproven::of(files.is_some(), &lines.err);
+            let custody = left(files.is_some(), || {
                 keys.with_view(|keys| {
                     let parts = Parts {
                         gate: &gate,
@@ -880,20 +901,20 @@ impl Start<'_> {
                         inputs,
                         client,
                         local,
-                        metadata,
                         storage,
                         cpus,
                         stop: stop.flag(),
                         out: &lines.out,
                         err: &lines.err,
                         status,
+                        unproven: &unproven,
                     };
                     let ended = bring_up(
                         &dataplane,
                         &mappings,
                         MarkKeeper::Caller(lock),
                         files.clone(),
-                        Arc::new(Parked),
+                        Arc::new(Parked(unproven.clone())),
                         &lines.err,
                         LinuxPlatform,
                         &mut budget,
@@ -911,7 +932,7 @@ impl Start<'_> {
                     ended
                 })
             });
-            if let Custody::Kept(_) = custody {
+            if !matches!(custody, Custody::Released(_)) {
                 // What the stage holds stays with the kept process: a bound claim's device lock, and a
                 // controller no stop was proven for.
                 std::mem::forget(stage);
@@ -937,6 +958,12 @@ impl Start<'_> {
                     };
                     Custody::Released(((end, line), held))
                 }
+                Custody::Left(((end, mut line), held)) => {
+                    if let Some(words) = starved.get() {
+                        line.push_str(&format!("; {words}"));
+                    }
+                    Custody::Left(((end, line), held))
+                }
                 kept => kept,
             }
         };
@@ -951,7 +978,11 @@ impl Start<'_> {
                 }
                 (end, line)
             }
-            Ok((Custody::Kept(why), _)) => hold(&why),
+            Ok((Custody::Left((ended, _)), _)) => {
+                std::mem::forget(lock);
+                ended
+            }
+            Ok((Custody::Kept(why), _)) => Unproven::Parks.hold(&why),
             Err(ended) => ended,
         }
     }

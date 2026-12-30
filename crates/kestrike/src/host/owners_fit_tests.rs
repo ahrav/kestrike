@@ -62,7 +62,7 @@ impl Drop for Scene {
 fn drive() -> Mappings {
     Mappings {
         nvme: Some(NvmeBinding {
-            volume: "vol-0123456789abcde".to_owned(),
+            volume: "vol-0123456789abcd".to_owned(),
             capacity: 5_625_000_000_000,
             ..mapped(DeviceKind::Nvme)
         }),

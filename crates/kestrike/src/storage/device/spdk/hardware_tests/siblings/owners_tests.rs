@@ -21,9 +21,9 @@ const LARGE: usize = 200_000;
 const STEP_US: u64 = 250;
 const FIRST_US: u64 = 1_000_000_000;
 
-pub(super) struct StateDir(PathBuf);
+pub(super) struct OwnedDir(PathBuf);
 
-impl StateDir {
+impl OwnedDir {
     pub(super) fn new() -> Self {
         let base = crate::bind::fixture::temp_base();
         Self(crate::scratch::own_dir(&base, "siblings", 0o700))
@@ -34,7 +34,7 @@ impl StateDir {
     }
 }
 
-impl Drop for StateDir {
+impl Drop for OwnedDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
@@ -70,6 +70,7 @@ pub(super) fn plan() -> Plan {
         limit_us: u64::MAX,
         samples_limit: FILE_LIMIT,
         fills: None,
+        full: false,
     }
 }
 
@@ -78,7 +79,7 @@ pub(super) type Phases<'b> = Box<dyn FnOnce(&mut Step) -> Ran + Send + 'b>;
 pub(super) struct Bench {
     pub(super) tape: Tape,
     clock: Mutex<Turns>,
-    pub(super) dirs: Vec<StateDir>,
+    pub(super) dirs: Vec<OwnedDir>,
 }
 
 struct Turns {
@@ -103,7 +104,7 @@ impl Bench {
         Self {
             tape: Tape::parse(TAPE).unwrap(),
             clock: Mutex::new(turns),
-            dirs: (0..owners).map(|_| StateDir::new()).collect(),
+            dirs: (0..owners).map(|_| OwnedDir::new()).collect(),
         }
     }
 
@@ -135,7 +136,7 @@ impl Bench {
 
     pub(super) fn range(&self, at: usize) -> Range {
         Range {
-            name: format!("vol-0123456789abcde{}{at}", self.dirs.len()),
+            name: format!("vol-0123456789abcd{}{at}", self.dirs.len()),
             base: at as u64 * GIB,
             length: GIB,
         }

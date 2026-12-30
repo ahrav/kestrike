@@ -397,45 +397,6 @@ fn an_unpin_takes_whole_pieces_and_a_stuck_slot_is_used_no_more() {
     assert_eq!(journal.events(), slots, "the second pin took another slot");
 }
 
-#[test]
-fn a_page_freed_beside_a_port_whose_reset_is_not_shown_keeps_its_pin_past_a_sibling_port_s_reset() {
-    let (mut pins, journal) = table();
-    let [first, second, third] = [3, 5, 7].map(|at| at << 30);
-    for base in [first, second, third] {
-        assert_eq!(pins.pin(base, PAGE), Ok(()));
-    }
-    let freed = |from: usize| journal.events()[from..].to_vec();
-    let from = journal.events().len();
-    let (one, other) = (4, 9);
-    pins.keep(one);
-    pins.unpin(first, PAGE);
-    pins.keep(other);
-    pins.unpin(second, PAGE);
-    pins.give_back(one);
-    assert_eq!(
-        freed(from),
-        [],
-        "the other port's card can still write its freed page"
-    );
-    pins.keep(one);
-    pins.keep(one);
-    pins.give_back(other);
-    assert_eq!(freed(from), [], "a port that keeps again is one keeper");
-    pins.give_back(one);
-    let back = [Event::Unpin(first, PAGE), Event::Unpin(second, PAGE)];
-    assert_eq!(
-        freed(from),
-        back,
-        "behind the last reset every kept page goes back"
-    );
-    pins.unpin(third, PAGE);
-    assert_eq!(
-        freed(from)[2..],
-        [Event::Unpin(third, PAGE)],
-        "with no keeper a page goes back at once"
-    );
-}
-
 /// In no-IOMMU mode the registration pins the arena's range ahead of its
 /// read of the arena's frames, and its undo, which stands behind every
 /// leased device's stop proof, ends that pin. A pin that fails ends the

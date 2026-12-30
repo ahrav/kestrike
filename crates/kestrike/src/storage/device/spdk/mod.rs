@@ -51,7 +51,8 @@
 //!   terminal. The driver keeps the raw CC and CSTS words of the latest
 //!   disable read, so the proving read is the stop's certificate. A
 //!   `Stopped` quiesce publishes `DeviceGone` for the statistics command and
-//!   requests. The timeout callback counts reports and records the last
+//!   requests. A configuration that names a report threshold registers the
+//!   timeout callback, which counts reports and records the last
 //!   `(qpair, command ID)`. The disable a quiesce starts is the driver's one
 //!   controller reset: the driver binds no other reset and no reconnect. A
 //!   controller keeps a host identifier until its reset, and SPDK sends none
@@ -176,7 +177,10 @@ pub use disk::drive::{
 pub(crate) use disk::held;
 pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
-pub(crate) use disk_tests::{Call, Scripted, calls, pause};
+pub(crate) use disk_tests::{
+    Call, Scripted, calls, pause, refuse_submit_as_gone, scripted_answers, scripted_freed,
+    scripted_medium, scripted_registrants, scripted_reservations, scripted_writes,
+};
 #[cfg(test)]
 pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
 #[cfg(all(feature = "measure", not(test)))]
@@ -187,6 +191,8 @@ pub(crate) use limits::MAX_COMMAND;
 pub use limits::{LimitsError, Slice};
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use marked_start::Proven as QuietProven;
+#[cfg(test)]
+pub(crate) use marked_start::tests::NextOwner;
 #[cfg(any(test, kestrike_lab))]
 pub use marked_start::{Ahead as MarkAhead, marked_ahead, quiet_boot};
 pub(crate) use native::{Native, Spdk};

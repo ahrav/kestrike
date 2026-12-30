@@ -200,6 +200,8 @@ impl Several {
         })
     }
 
+    /// The process asks this behind the lift of an earlier start's mark: files that still stand count, and the
+    /// refusal names them ahead of the process's first owner.
     pub fn admitted(
         &self,
         host: &Host,
@@ -211,19 +213,34 @@ impl Several {
         let cost = self.cost()?;
         let seating = Seating {
             arena: cost.arena,
+            checks: (self.owners.iter())
+                .map(|planned| planned.plan.body_checkers())
+                .max()
+                .unwrap_or(0),
             ..*seating
         };
-        let states = self.owners.iter().map(|planned| &*planned.config.state);
-        let names: Vec<&Path> = states.collect();
-        OwnerBudgets::admits(host, locks, &names, cost.budgets, &seating).map_err(Unfit::Host)?;
+        OwnerBudgets::admits(host, locks, cost.owners, cost.budgets, &seating)
+            .map_err(Unfit::Host)?;
         Ok(Admitted { cost })
     }
 
-    pub fn held(&self, lock: &OwnerLock, pool: &Path) -> Result<Option<HeldRanges>, String> {
+    /// Lays the ranges' directories of a process whose devices can reach memory without an IOMMU. `laid` is the
+    /// process's own mark of the boot, which stands ahead of the first directory.
+    ///
+    /// # Errors
+    ///
+    /// `held` refuses such a process that laid no mark, and a pool that is no mount of the arena's page size.
+    pub fn held(
+        &self,
+        lock: &OwnerLock,
+        pool: &Path,
+        laid: Option<&BootMark>,
+    ) -> Result<Option<HeldRanges>, String> {
         let first = self.owners.first().map(|planned| planned.plan.dataplane());
         let Some(first) = first.filter(|dataplane| dataplane.dma.allow_no_iommu) else {
             return Ok(None);
         };
+        laid.ok_or("the process laid no mark of the boot ahead of its ranges' directories")?;
         let page = u64::try_from(first.arena.hugepage.bytes()).unwrap_or(u64::MAX);
         let ranges = u32::try_from(self.owners.len()).ok();
         let ranges = ranges.and_then(NonZeroU32::new);
@@ -502,16 +519,13 @@ where
         running[at].store(true, Ordering::Release);
         let ending = contain(|| body(owner, start));
         running[at].store(false, Ordering::Release);
-        let ending = match ending {
+        let (ending, line) = match ending {
             Ok(ending) => {
-                if ending.held {
-                    said(stays(at, ranges.len(), ground));
-                }
-                ending
+                let line = ending.held.then(|| stays(at, ranges.len(), ground));
+                (ending, line)
             }
             Err(_) => {
-                said(unwound(at, ranges.len(), ground));
-                Ending {
+                let ending = Ending {
                     label: Some(Ended::Rerun),
                     planned: false,
                     unpublished: None,
@@ -520,11 +534,16 @@ where
                     held: true,
                     lost: !owner.port_stopped(at),
                     done: false,
-                }
+                };
+                (ending, Some(unwound(at, ranges.len(), ground)))
             }
         };
+        // The loss stands ahead of its line, so an owner that ends behind the line names the port.
         if ending.lost {
             let _ = lost.set(at);
+        }
+        if let Some(line) = line {
+            said(line);
         }
         if let Some(by) = lost.get().filter(|by| **by != at) {
             said(unstarted(at, *by));
@@ -820,7 +839,9 @@ impl<'a> Places<'a> {
             let said = entered.rebind(seating.bind).map_err(Unplaced::Host)?;
             return Ok((entered.seat().clone(), said));
         }
-        let entered = OwnerBudgets::enter(self.host, self.locks, name, bytes, seating);
+        let of = [self.entries.len(), owner].map(|count| u8::try_from(count).unwrap_or(u8::MAX));
+        let entered =
+            OwnerBudgets::enter_of(self.host, self.locks, name, bytes, seating, of.into());
         let entered = entered.map_err(Unplaced::Host)?;
         // The entry is the calling thread's, so its range's directory is named beside it here. A refused name drops
         // the entry, and the owner's next start enters again.
@@ -829,6 +850,12 @@ impl<'a> Places<'a> {
         let seat = entered.seat().clone();
         *entry = Some(entered);
         Ok((seat, None))
+    }
+
+    /// Ends the entry of an owner whose first start failed behind [`Places::seat`].
+    pub fn leave(&self, owner: usize) -> Result<(), Unplaced> {
+        *self.entry(owner)? = None;
+        Ok(())
     }
 
     pub fn grow(&self, owner: usize, kept: u64) -> Result<(), Unplaced> {

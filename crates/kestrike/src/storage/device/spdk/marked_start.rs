@@ -400,9 +400,14 @@ pub(crate) fn under_mark(
     let proven = Proven::for_record(&mappings, &cards.functions, proof, ports)
         .ok_or_else(|| refused(&UNCOVERED))?;
     let (gone, cleared) = lock.clear_earlier(pool, &proven);
-    let gone = match gone.is_empty() {
-        true => String::new(),
-        false => format!("; {gone} of this owner's earlier starts went back to the pool"),
+    let gone = match (gone.is_empty(), &cleared) {
+        (false, _) => format!("; {gone} of this owner's earlier starts went back to the pool"),
+        (true, Ok(())) => format!(
+            "; no file of an earlier start stood under {}, and what one left under another mount stays \
+             until the host boots",
+            pool.display()
+        ),
+        (true, Err(_)) => String::new(),
     };
     let stayed = cleared.err().map_or(String::new(), |error| {
         let pool = pool.display();
@@ -419,4 +424,4 @@ pub(crate) fn under_mark(
 
 #[cfg(test)]
 #[path = "marked_start_tests.rs"]
-mod tests;
+pub(crate) mod tests;

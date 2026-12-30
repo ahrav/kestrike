@@ -1566,7 +1566,7 @@ impl<K: Kernel> Binder<K> {
     /// finishes with the work before that read. A failed start leaves the
     /// read to start its own programs and report any failure from that attempt.
     fn start_ip(&self) -> Option<IpShows<'_>> {
-        IpShows::start(&self.kernel).ok()
+        IpShows::start(&self.kernel, &self.host).ok()
     }
 
     fn function(&self, bdf: &str) -> io::Result<HeldDirectory> {
@@ -2238,13 +2238,20 @@ impl<K: Kernel> Binder<K> {
     /// fails its `network` step with its record kept. The lock orders the
     /// replays and the binds that take it and is no snapshot of the host's
     /// routes. The capture reads its listings of routes and rules again until
-    /// two runs in a row
-    /// agree and hold each line of the runs before them
+    /// two runs that count agree, with no run that counts between them,
+    /// and hold each line of the runs before them
     /// ([`Kernel::start_settled_listing`]), so no one change of the
     /// route table between two of the kernel's replies hides a route from
-    /// both, and a route that leaves the table during the read refuses the
-    /// bind with `"ip"`: a route that every run of the read leaves out, and a route
-    /// that another program writes, pass the capture. An acquisition that
+    /// both. Two runs that agree and lack a route that a run of the read
+    /// before them printed, as a route that leaves the table between two
+    /// runs is, do not settle the read, which
+    /// refuses the bind with `"ip"` where no two later runs agree and hold
+    /// that route: a route that every run of the read
+    /// leaves out, one that left ahead of every run's listing of it among
+    /// them, and a route
+    /// that another program writes, pass the capture; on IPv6 the deletion
+    /// of a route that left so can still move the census and keep a run
+    /// from counting. An acquisition that
     /// fails, behind a wait of 180 seconds among others, fails the bind's
     /// `network` step ahead of the capture: the ENI is noted in no `moved`
     /// and gets no driver write.
@@ -2898,7 +2905,7 @@ impl<K: Kernel> Binder<K> {
         // The kernel flags no route listing whose table changed between two of its replies, so the
         // read is a settled one: `ip` runs again until two runs in a row agree and hold each line of
         // the runs before them.
-        let shown = (self.kernel.start_settled_listing("ip", &IP_SHOW))
+        let shown = (self.kernel.start_settled_listing("ip", &IP_SHOW, None))
             .and_then(|read| read.feed(&shows).finish())
             .map_err(failed)?;
         // The link listing behind the route listings shows the device at the index again, behind the

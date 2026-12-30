@@ -943,6 +943,61 @@ fn a_single_reach_shard_record_refuses_without_a_bump() {
     }
 }
 
+#[test]
+fn a_lab_owner_s_client_opens_over_a_single_reach_mapping_where_the_acceptance_serves_its_kind_alone()
+ {
+    use crate::bind::DeviceKind;
+    use crate::storage::device::assume_supplies;
+    let volume = crate::bind::serial_of("vol-0a").unwrap();
+    let rows = [
+        (
+            DeviceKind::Nvme,
+            0xcd01,
+            Reach::Instance,
+            "AWS1F2E3D4C5B6A7980",
+        ),
+        (DeviceKind::Hdd, 0x8061, Reach::Attached, volume.as_str()),
+    ];
+    for (kind, device, reach, serial) in rows {
+        let other = match kind {
+            DeviceKind::Nvme => DeviceKind::Hdd,
+            _ => DeviceKind::Nvme,
+        };
+        let state = state(&format!("lab-owner-{kind}"));
+        let nvme = crate::soak::bound_tests::binding(kind, device, serial);
+        let mappings = Mappings {
+            nvme: Some(nvme.clone()),
+            ..crate::bind::mappings_tests::sample(None)
+        };
+        mappings.write(&state.join("mappings")).unwrap();
+        let mut lock = lock(&state);
+        let refused = Err(format!(
+            "the mappings record kind {kind} on reach {reach:?}, which this build's device acceptance does not serve: SingleReachCheck::Unsupplied"
+        ));
+        assert_eq!(owner_client(&mut lock, &nvme).map(drop), refused, "{kind}");
+        let beside = assume_supplies(other);
+        assert_eq!(
+            owner_client(&mut lock, &nvme).map(drop),
+            refused,
+            "{kind} beside {other}"
+        );
+        drop(beside);
+        assert!(
+            !state.join(STORE_DIR).exists(),
+            "{kind}: no store directory"
+        );
+        let _assumed = assume_supplies(kind);
+        open(&mut lock, &nvme).expect("the soak's first run creates the record");
+        let (_, mut client, (shard, ..)) = owner_client(&mut lock, &nvme).unwrap();
+        let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+        assert_eq!(read.value().reach, reach, "{kind}");
+        drop(client);
+        drop(lock);
+        fs::remove_file(state.join("mappings")).unwrap();
+        remove(&state);
+    }
+}
+
 /// A shard record in the version-1 layout, the same fields with `beat` in place of the cut, namespace and
 /// ancestry, refuses the run with the conditional format step before any write, and the record keeps its bytes.
 #[test]
@@ -7436,6 +7491,21 @@ fn stray_cut(shard: bool, lone: Option<&str>, record: &str, refusal: &str) {
 fn a_reset_cut_ahead_of_its_last_entry_leaves_the_shard_record_and_no_stray_of_its_name_for_the_open_to_refuse()
  {
     stray_cut(true, None, "shard-1", "watermark");
+}
+
+/// The store's one holder is the host of [`HOST`], the number a reader inside the crate takes with no store
+/// opened: over a store a first run made, the test build's gated client hands its holder that host. A gated
+/// client that handed its holder another host than the number fails here.
+#[test]
+fn the_gated_client_hands_its_holder_the_host_of_the_store_s_host_number() {
+    let state = state("holder-host");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let (client, (_, named, _)) = gated_client(&lock).unwrap();
+    drop(client);
+    assert_eq!(named, Host::new(HOST).expect("a nonzero host number"));
+    drop(lock);
+    remove(&state);
 }
 
 /// The same over a store with no shard record, whose watermark holds the shard's mark: the open refuses it

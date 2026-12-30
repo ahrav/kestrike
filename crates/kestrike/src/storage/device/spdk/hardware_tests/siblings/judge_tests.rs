@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::count::ROWS;
 use super::judge::{PAIRS, command, entered, judged};
-use super::owners_tests::StateDir;
+use super::owners_tests::OwnedDir;
 use super::pairs::Bound;
 
 fn pair(row: &str, raw: u64, owners: &[(u64, u64)]) -> Value {
@@ -187,7 +187,7 @@ fn named(path: Option<OsString>) -> impl Fn(&str) -> Option<OsString> {
 
 #[test]
 fn the_command_exits_by_what_its_output_took() {
-    let scratch = StateDir::new();
+    let scratch = OwnedDir::new();
     let whole = scratch.path().join("pairs.json");
     let torn = scratch.path().join("torn.json");
     std::fs::write(&whole, table().to_string()).unwrap();

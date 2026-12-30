@@ -19,6 +19,10 @@ fn last_two() -> Vec<usize> {
     cpus[cpus.len().saturating_sub(2)..].to_vec()
 }
 
+fn owes(set: &BodyCheckers<'static, u32>) -> Vec<u64> {
+    set.owes().collect()
+}
+
 #[test]
 fn a_push_goes_to_the_checker_that_owes_the_fewer_bytes_and_each_place_comes_back_once() {
     let ring = keyed(&KEY, 1);
@@ -34,7 +38,7 @@ fn a_push_goes_to_the_checker_that_owes_the_fewer_bytes_and_each_place_comes_bac
             leases.push((lease, len));
             assert!(set.push(hold, pushed).is_ok(), "place {place}");
             if place == 2 && threads == 0 {
-                assert_eq!(set.owes(), [8392]);
+                assert_eq!(owes(&set), [8392]);
             }
         }
         set.publish();
@@ -66,7 +70,7 @@ fn two_inline_checkers_share_the_bytes_by_what_each_owes() {
     let one = || Checker::start(1, None, &ring).expect("an inline checker starts");
     let mut set: BodyCheckers<'static, u32> = Checkers::over(vec![one(), one()]);
     let mut refused = None;
-    for (place, len, owes) in [
+    for (place, len, expected) in [
         (0, 8192, [8192, 0]),
         (1, 100, [8192, 100]),
         (2, 100, [8192, 100]),
@@ -74,7 +78,7 @@ fn two_inline_checkers_share_the_bytes_by_what_each_owes() {
         let (lease, hold) = packet(&pool, &sealed(&ring, 1, &body(len)));
         let pushed = job(place, 1, &lease, &hold);
         refused = set.push(hold, pushed).err();
-        assert_eq!(set.owes(), owes, "behind place {place}");
+        assert_eq!(owes(&set), expected, "behind place {place}");
     }
     let refused = refused.expect("both checkers of one slot hold a job");
     set.publish();
@@ -84,10 +88,30 @@ fn two_inline_checkers_share_the_bytes_by_what_each_owes() {
     let pushed = job(3, 1, &lease, &hold);
     assert!(set.push(hold, pushed).is_ok());
     set.publish();
-    assert_eq!(set.owes(), [2048, 100], "the first checker owed nothing");
+    assert_eq!(owes(&set), [2048, 100], "the first checker owed nothing");
     assert_eq!(set.take().map(|verdict| verdict.place), Some(1));
     assert_eq!(set.take().map(|verdict| verdict.place), Some(3));
     assert_eq!(set.take().map(|verdict| verdict.place), None);
+}
+
+#[test]
+fn an_upload_s_fragment_goes_to_the_checker_that_owes_the_fewest_bytes_of_hits_and_uploads() {
+    let ring = keyed(&KEY, 1);
+    let pool = test_pool(8, 1).unwrap();
+    let one = || Checker::start(4, None, &ring).expect("an inline checker starts");
+    let mut set: BodyCheckers<'static, u32> = Checkers::over(vec![one(), one()]);
+    set.hits_owe([1_000, 0].into_iter());
+    for (place, len, expected) in [
+        (0, 600, [0, 600]),
+        (1, 500, [0, 1_100]),
+        (2, 300, [300, 1_100]),
+    ] {
+        let (lease, hold) = packet(&pool, &sealed(&ring, 1, &body(len)));
+        let pushed = job(place, 1, &lease, &hold);
+        assert!(set.push(hold, pushed).is_ok(), "place {place}");
+        assert_eq!(owes(&set), expected, "behind place {place}");
+    }
+    assert_eq!(set.owed(), 1_400, "the hits' bytes are no upload's");
 }
 
 /// Four jobs of 8,192 bytes go out with none taken: by the bytes owed the first and the third to one checker and the second and the fourth to the other. `end` returns four verdicts, each place once and each passed, and every buffer is free once the leases drop. A set that ended one checker alone would return two verdicts.
@@ -107,7 +131,7 @@ fn the_end_of_two_threads_returns_the_verdict_of_every_job_out() {
         assert!(set.push(hold, pushed).is_ok(), "place {place}");
     }
     if cpus.len() == 2 {
-        assert_eq!(set.owes(), [2 * 8192, 2 * 8192]);
+        assert_eq!(owes(&set), [2 * 8192, 2 * 8192]);
     }
     let rest = set.end();
     assert!(rest.iter().all(|verdict| verdict.passed));
@@ -147,7 +171,7 @@ fn a_thread_of_two_that_panics_fails_the_set_and_resumes_its_panic_in_take() {
     assert_eq!(back, Some(0));
     push(&mut set, 1, 8192);
     push(&mut set, 2, 100);
-    assert_eq!(set.owes(), [8192, 100]);
+    assert_eq!(owes(&set), [8192, 100]);
     within("the second thread's end", || set.failed());
     let resumed = catch_unwind(AssertUnwindSafe(|| set.take().map(|verdict| verdict.place)));
     let payload = resumed.expect_err("a take that reaches the ended thread with its job out");

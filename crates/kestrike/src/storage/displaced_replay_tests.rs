@@ -14,7 +14,7 @@ use super::checkpoint::tests::{
 };
 use super::checkpoint::{
     CaptureEpoch, Checkpoint, PLANT, Plant, PossiblyNamed, SlotReader, StagedCheckpoint,
-    WriteRefused, publish, reserve_unbound, settled_floor, suffix_start,
+    WriteRefused, confirm, publish, reserve_unbound, settled_floor, suffix_start,
 };
 use super::device::BlockWrite;
 use super::extent::ExtentLocator;
@@ -27,19 +27,22 @@ use super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
 use super::recovery::suffix_tests::take;
 use super::recovery::{Capture, CaptureEntry, GuardedLoad, JournalWords, LSN_SHIFT, SideCap};
 use super::store::sim::{Arm, MemLog, Shared};
-use super::store::{Client, StoreError};
+use super::store::{Client, Outcome, StoreError};
 use super::store_tests::{client, record, shard};
 use crate::failover::records::{Host, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
 use crate::replay_trace::{Trace, edited, fixtures, opened};
 
-const FIXTURES: [(&str, &str); 11] = fixtures![
+const FIXTURES: [(&str, &str); 14] = fixtures![
     "displaced_replay_fixtures";
     "room-at-the-late-success",
     "resend-beside-its-first-attempt",
     "no-resend-behind-a-made-up-end",
     "slot-behind-a-bad-end",
     "slot-behind-an-unanswered-publication",
+    "slot-behind-the-write-that-settles",
+    "slot-of-a-publication-that-can-land-no-more",
+    "writes-with-no-answer-settle-nothing",
     "granted-room-behind-the-bad-end-of-an-earlier-block",
     "granted-room-behind-the-bad-end-of-a-slot",
     "granted-room-over-an-earlier-tenure-s-place",
@@ -47,23 +50,25 @@ const FIXTURES: [(&str, &str); 11] = fixtures![
     "hole-ahead-of-a-whole-block",
     "hole-at-the-tail",
 ];
-const TAKEN: [(&str, usize); 16] = [
+const TAKEN: [(&str, usize); 18] = [
     ("abandonPass", 1),
-    ("ends", 11),
+    ("commits", 1),
+    ("confirms", 5),
+    ("ends", 14),
     ("fails", 7),
     ("hides", 2),
-    ("insert", 21),
+    ("insert", 24),
     ("lands", 4),
     ("opens", 3),
-    ("publish", 12),
+    ("publish", 18),
     ("raises", 1),
-    ("remove", 9),
+    ("remove", 10),
     ("resends", 4),
     ("sendNext", 1),
-    ("startFill", 21),
-    ("startPass", 14),
-    ("starts", 11),
-    ("succeeds", 75),
+    ("startFill", 24),
+    ("startPass", 20),
+    ("starts", 14),
+    ("succeeds", 94),
 ];
 const LEFT: [&str; 7] = [
     "init",
@@ -95,6 +100,8 @@ enum Fault {
     AttemptUnlanded,
     EndUnraised,
     PublicationForgotten,
+    SettledWithNoAnswer,
+    SettlingWriteUnsent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -369,6 +376,7 @@ struct Driver {
     out: Option<i64>,
     shut: bool,
     load: Option<Load>,
+    reserves_ahead: bool,
 }
 
 impl Driver {
@@ -414,6 +422,7 @@ impl Driver {
             out: None,
             shut: false,
             load: None,
+            reserves_ahead: false,
         };
         driver.start_pass(1)?;
         driver.part_lands(1)?;
@@ -491,7 +500,9 @@ impl Driver {
 
     fn append(&mut self, record: &Record) -> Result<(), String> {
         let (head, idle) = (self.log().head(), self.log().idle());
-        self.reserve(head + 1)?;
+        if self.log().reserved() <= head {
+            self.reserve(head + 1)?;
+        }
         let frame = self.log().frame(record.change());
         let frame = frame.map_err(|refused| format!("frame {refused:?}"))?;
         let taken = self.log().record(0, record.change(), frame);
@@ -670,9 +681,13 @@ impl Driver {
         Ok(())
     }
 
-    fn unanswered(&mut self) -> Result<(), String> {
+    fn unanswered(&mut self, end: &str) -> Result<(), String> {
+        if self.reserves_ahead {
+            let head = self.log().head();
+            self.reserve(head + 1)?;
+        }
         self.store.schedule(Arm::Pass);
-        self.store.schedule(Arm::Timeout { commit: true });
+        self.store.schedule(lost(end));
         let forgotten = self.fault == Fault::PublicationForgotten;
         PLANT.set(forgotten.then_some(Plant::AbandonUnknown));
         let answer = self.answer();
@@ -685,6 +700,40 @@ impl Driver {
         self.stage = None;
         self.capture.finish();
         Ok(())
+    }
+
+    fn landed(&self) -> usize {
+        let landed = self.store.release().into_iter();
+        let committed = landed.filter(|outcome| matches!(outcome, Outcome::Committed(_)));
+        committed.count()
+    }
+
+    fn commits(&mut self) -> Result<(), String> {
+        named(&[("landing", self.landed() == 1)])
+    }
+
+    fn confirms(&mut self, end: &str) -> Result<(), String> {
+        let held = read(&mut self.client);
+        let answered = end == "answered";
+        if answered && self.fault == Fault::SettlingWriteUnsent {
+            return Ok(());
+        }
+        if !answered {
+            self.store.schedule(lost(end));
+        }
+        let answer = confirm(&mut self.client, &mut self.possible, &held, self.own);
+        let unknown = Err(WriteRefused::Store(StoreError::Unknown));
+        let answer = answer.map(drop);
+        if answer != if answered { Ok(()) } else { unknown } {
+            return Err(format!("confirm {answer:?}"));
+        }
+        if !answered && self.fault == Fault::SettledWithNoAnswer {
+            let tenure = (shard(), session_of(self.session));
+            let named = held.value().checkpoint;
+            self.possible = PossiblyNamed::new(tenure, self.layout, named).drained(true);
+        }
+        self.cover();
+        named(&[("landing", !answered || self.landed() == 0)])
     }
 
     fn abandon(&mut self) -> Result<(), String> {
@@ -948,7 +997,9 @@ impl Driver {
             ("succeeds", ["slot", part]) => self.part_lands(number(part)?),
             ("fails", ["slot", part, ..]) => self.part_fails(number(part)?),
             ("publish", ["answered"]) => self.publish(),
-            ("publish", ["taken"]) => self.unanswered(),
+            ("publish", [end @ ("taken" | "open")]) => self.unanswered(end),
+            ("commits", []) => self.commits(),
+            ("confirms", [end @ ("answered" | "taken" | "open")]) => self.confirms(end),
             ("abandonPass", []) => self.abandon(),
             ("starts", [road]) => self.starts(road),
             ("raises", []) => self.raise(st.work.loaded_end),
@@ -961,6 +1012,20 @@ impl Driver {
 fn named(compared: &[(&str, bool)]) -> Result<(), String> {
     let differs = compared.iter().find(|(_, agrees)| !agrees);
     differs.map_or(Ok(()), |(name, _)| Err((*name).into()))
+}
+
+fn lost(end: &str) -> Arm {
+    match end {
+        "taken" => Arm::Timeout { commit: true },
+        _ => Arm::Hold,
+    }
+}
+
+fn records_ahead_of_an_answer(recipe: &[Value]) -> bool {
+    let steps = recipe.iter().filter_map(Value::as_str);
+    let mut steps =
+        steps.take_while(|step| !["ends", "confirms"].iter().any(|end| step.contains(end)));
+    steps.any(|step| step.contains("insert") || step.contains("remove"))
 }
 
 fn loads(load: Load, st: &State) -> bool {
@@ -1001,10 +1066,9 @@ struct Replayed {
 
 fn replay(json: &str, fault: Fault) -> Result<Replayed, String> {
     let trace = opened::<i64>(json, MODEL, "displaced")?;
-    let recipe = trace.meta["recipe"].as_array().map(Vec::len);
-    if recipe.map(|steps| steps + 1) != Some(trace.states.len()) {
-        return Err("fixture recipe".into());
-    }
+    let recipe = trace.meta["recipe"].as_array();
+    let recipe = recipe.filter(|steps| steps.len() + 1 == trace.states.len());
+    let recipe = recipe.ok_or("fixture recipe")?;
     let queue = trace.meta["constants"].as_str().and_then(|bound| {
         let (_, behind) = bound.split_once("QUEUE = ")?;
         behind.split(',').next()?.parse().ok()
@@ -1017,6 +1081,7 @@ fn replay(json: &str, fault: Fault) -> Result<Replayed, String> {
             if i > 0 {
                 let (action, arguments) = called(&trace, i).ok_or("recipe")?;
                 let picks = &trace.states[i]["mbt::nondetPicks"];
+                driver.reserves_ahead = records_ahead_of_an_answer(&recipe[i..]);
                 driver.act((action, &arguments), picks, &st)?;
                 *replayed.taken.entry(action.into()).or_default() += 1;
                 replayed.loads.extend(driver.load.map(|load| (i, load)));
@@ -1092,6 +1157,13 @@ fn committed_displaced_traces_replay() {
             ("resend-beside-its-first-attempt", 14, Load::Whole(2)),
             ("no-resend-behind-a-made-up-end", 10, Load::Tail(0)),
             ("slot-behind-an-unanswered-publication", 10, Load::Whole(0)),
+            ("slot-behind-the-write-that-settles", 17, Load::Whole(0)),
+            (
+                "slot-of-a-publication-that-can-land-no-more",
+                15,
+                Load::Whole(0)
+            ),
+            ("writes-with-no-answer-settle-nothing", 18, Load::Whole(0)),
             (
                 "granted-room-behind-the-bad-end-of-an-earlier-block",
                 18,
@@ -1180,6 +1252,16 @@ fn a_driver_that_breaks_one_rule_fails_at_the_state_that_shows_it() {
             "slot-behind-an-unanswered-publication",
             Fault::PublicationForgotten,
             "state 8: possible",
+        ),
+        (
+            "writes-with-no-answer-settle-nothing",
+            Fault::SettledWithNoAnswer,
+            "state 9: possible",
+        ),
+        (
+            "slot-behind-the-write-that-settles",
+            Fault::SettlingWriteUnsent,
+            "state 10: capacity",
         ),
     ] {
         assert_eq!(replay(trace(name), fault).unwrap_err(), error, "{fault:?}");

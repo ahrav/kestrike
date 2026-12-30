@@ -84,7 +84,7 @@ mod config_tests;
 mod coverage_tests;
 mod cpus;
 #[cfg(test)]
-mod cpus_tests;
+pub(crate) mod cpus_tests;
 #[cfg(test)]
 mod cursor_tests;
 #[cfg(test)]
@@ -346,6 +346,8 @@ pub use fence::{Basis, Fenced, GateRefusal, GateStep};
 #[cfg(test)]
 pub(crate) use helpers::ENCODE_PANIC;
 pub use helpers::RecoveryLimits;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use helpers::WAIT as WAIT_RECOVERY;
 pub(crate) use helpers::contain;
 #[cfg(test)]
 pub(crate) use helpers::{INLINE as INLINE_RECOVERY, PARK as PARK_RECOVERY};
@@ -353,8 +355,11 @@ pub(crate) use helpers::{INLINE as INLINE_RECOVERY, PARK as PARK_RECOVERY};
 pub(crate) use helpers_tests::helpers_run_on_one_thread;
 #[cfg(test)]
 pub(crate) use helpers_tests::{Bomb, Dropped};
+#[cfg(test)]
+pub(crate) use hit_checks::take_ring_words;
 pub use hit_checks::{
-    ChecksApartRefusal, HitChunk, HitFold, HitNote, HitResult, HitTaker, NOTE_WORDS, RESULT_WORDS,
+    CUT_EDGE, ChecksApartRefusal, HitChunk, HitFold, HitNote, HitResult, HitTaker, NOTE_WORDS,
+    RESULT_WORDS, result_words,
 };
 #[cfg(test)]
 pub(crate) use read::RawRead;

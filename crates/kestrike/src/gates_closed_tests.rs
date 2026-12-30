@@ -383,7 +383,7 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text. A test [`TEXT_CASES`] lists holds it
 /// as well and is clause 4's.
-const LAB_SOURCES: [&str; 29] = [
+const LAB_SOURCES: [&str; 35] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
     BIND_MOD,
     "crates/kestrike/src/bind/binder.rs",
@@ -410,6 +410,12 @@ const LAB_SOURCES: [&str; 29] = [
     PORTABLE,
     SCRIPTED,
     DISK,
+    "crates/kestrike/src/storage/device/spdk/connect.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/counted.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/loads.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/mod.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/shipped.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/gated/authority.rs",
     HELD,
     SPDK_MOD,
     WITHHELD,
@@ -3579,8 +3585,8 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             STORE,
-            "    let lock: &'l OwnerLock = lock;",
-            "    #![cfg_attr(kestrike_lab, cfg(debug_assertions))]\n    let lock: &'l OwnerLock = lock;",
+            "    owner_client(lock, nvme)\n",
+            "    #![cfg_attr(kestrike_lab, cfg(debug_assertions))]\n    owner_client(lock, nvme)\n",
             "clause 7: crates/kestrike/src/soak/store.rs: fn lab_client holds an inner cfg attribute, where the rule lists cfg(kestrike_lab) alone",
         ),
         (

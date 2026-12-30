@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use serde_json::{Value, json};
 
 use super::acts::{Kind, SPAN_US};
-use super::owners_tests::StateDir;
+use super::owners_tests::OwnedDir;
 use super::verdict::{RECORD, command, entered, judged};
 
 const PACE: u64 = 250_000;
@@ -440,7 +440,7 @@ impl std::io::Write for Refusing {
 
 #[test]
 fn the_command_exits_by_its_verdict_and_refuses_what_is_no_record() {
-    let scratch = StateDir::new();
+    let scratch = OwnedDir::new();
     let run = |name: &str, bytes: &[u8]| {
         let path = scratch.path().join(name);
         std::fs::write(&path, bytes).unwrap();

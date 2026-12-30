@@ -99,6 +99,8 @@ pub(crate) struct ExpiryReport {
     pub budget_exhausted: bool,
     /// The clock gave no sample; the stage was skipped.
     pub clock_unavailable: bool,
+    /// The sample the step judged the residents' deadlines on.
+    pub sampled: Option<u64>,
     pub at_bound: bool,
     pub pressed: bool,
 }
@@ -140,6 +142,7 @@ impl<P: Platform> Storage<P> {
             report.clock_unavailable = true;
             return Ok(report);
         };
+        report.sampled = Some(sample);
         let owed = live.sweep_owed.load(Ordering::Relaxed);
         if !expired(sample, bound) {
             if owed != 0 {
@@ -150,7 +153,8 @@ impl<P: Platform> Storage<P> {
         // An expired incumbent can never be served: no replacement check.
         let refuse_replacing = false;
         let mut next = None;
-        let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
+        let step = (refuse_replacing, report.sampled);
+        let framed = self.framed_step(live, step, budget, |tables, budget| {
             let mut most = usize::MAX;
             if let Some(marks) = marks {
                 budget

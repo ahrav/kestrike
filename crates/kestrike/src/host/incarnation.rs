@@ -88,14 +88,22 @@
 //!   refused capture policy ends the tenure before it serves.
 //! - STOP-BEFORE-WAIT: the caller's stop takes the custody an incarnation leaves, the transport beside the disk
 //!   side, before the store lane ends and before a park begins, so a stalled store job holds no driver back. An
-//!   incarnation that took no custody of a disk and parks hands its transport alone to the stop ahead of its
-//!   park, since a parked process holds no device. Where the caller's stage attached its controller ahead of the
+//!   incarnation whose connect never ran took no custody of a disk, and where it parks it hands its transport
+//!   alone to the stop ahead of its park ([`Held::Transport`]), since a parked process holds no device. Where
+//!   the caller's stage attached its controller ahead of the
 //!   records and no connect took it, the caller's stop quiesces that controller to its proven stop as well: that
 //!   withheld attach is the one device work ahead of the records (the WITHHELD invariant of
 //!   `storage::device::spdk::withheld`), which resets and connects this host's own
-//!   controller, with no host identifier, no reservation command and no read or write. A park follows only a
-//!   stop that returned `Ok`. An
-//!   incarnation that took no custody and does not park returns the transport
+//!   controller, with no host identifier, no reservation command and no read or write. An incarnation whose
+//!   connect ran and returned an attach error took no disk either, and its connect closure retains any
+//!   controller that its partial attach left attached ([`Connected`](super::fencer::Connected)): it hands the
+//!   stop its transport in the custody that says so ([`Held::Refused`]), once, on an exit that parks and on one
+//!   that does not, and the stop settles or proves that controller. A park follows only a
+//!   stop that returned `Ok`, and that `Ok` covers every device of the custody the stop was handed: the
+//!   transport's, the disk side's, the controller of the caller's stage that no connect took, and behind a
+//!   refused connect any controller the connect closure retained. An
+//!   incarnation whose connect never ran, or unwound and returned nothing, and that does not park returns the
+//!   transport
 //!   in the
 //!   result with no stop. The last driver call of a custody's release, the one that consumes a quiesced volume
 //!   or shuts an owner down, runs inside an unwind boundary: where it unwinds, the stop takes what the unwind
@@ -138,6 +146,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::cause::Cause;
@@ -185,8 +194,9 @@ use crate::net::{Blockers, Datagrams, Owner, Shutdown};
 use crate::storage::checkpoint::{Cut, SuffixBounds};
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
-    BufferArena, CaptureConfig, CapturePolicy, CommandTable, Disk, EngineBudget, OpenReason,
-    Platform, QuiesceProgress, ServingClock, SpdkAttachError, Volume, WarmSource, contain,
+    BufferArena, CaptureConfig, CaptureError, CapturePolicy, CommandTable, Disk, EngineBudget,
+    OpenReason, Platform, QuiesceProgress, ServingClock, SpdkAttachError, Volume, WarmSource,
+    contain,
 };
 
 pub use super::serve::{turn, unwound};
@@ -373,7 +383,8 @@ pub struct Unbegun<'a, D: Disk> {
     /// The class of the sequence's own refusal, as the volume's recovery status took it ([`Ended::refusal`]).
     pub refusal: Option<RecoveryRefusal>,
     /// What the sequence's fencer released. A standby's wait that started no takeover, or whose takeover ended
-    /// ahead of its connect, released [`Release::Unconnected`].
+    /// ahead of its connect, released [`Release::Unconnected`]; a sequence or a takeover whose connect returned
+    /// an attach error released [`Release::Refused`].
     pub device: Release<'a, D>,
     /// The role the records named for the host, `None` where the incarnation ended ahead of its role read, on an
     /// unwind of the caller's code ahead of the sequence, or on a volume read that returned another volume's
@@ -952,13 +963,22 @@ pub enum Held<'s, 'a, 'm, P: Platform, D: Disk, T> {
     },
     /// An owner that refused to shut down, with its blockers. The owner holds the transport.
     Owner(Box<(Owner<'s, 'a, 'm, P, D, T>, Blockers)>),
-    /// The transport alone, of an incarnation that took no custody of a disk and whose exit parks. A fencer that
+    /// The transport alone, of an incarnation whose connect never ran and whose exit parks. A fencer that
     /// released no disk says nothing of the device behind the transport its caller built, and a parked process
     /// holds no device, so the caller's stop takes the transport ahead of the park, and stops with it a
     /// controller that the caller's stage attached ahead of the records and no connect took: the withheld
     /// attach reset and connected that controller (WITHHELD of `storage::device::spdk::withheld`), and the
-    /// stop disables it again.
+    /// stop disables it again. The stop's `Ok` covers the transport's device and that controller of the stage;
+    /// no connect ran, so none kept another.
     Transport(T),
+    /// The transport alone, of an incarnation whose connect ran and returned an attach error
+    /// ([`Release::Refused`]), on an exit that parks and on one that does not. The fencer released no disk,
+    /// and the connect closure retains custody of any controller that its partial attach left attached
+    /// ([`Connected`](super::fencer::Connected)): the caller's stop settles or proves that controller, and its
+    /// `Ok` covers it beside the transport's device. Where the caller's stage attached its controller ahead of
+    /// the records and the connect refused ahead of its take of it, that controller is still the stage's: the
+    /// stop stops it as under [`Held::Transport`], and its `Ok` covers it too.
+    Refused(T),
     /// What is left of a custody whose consuming release unwound. A volume's release behind a drain that quiesced
     /// and an owner's last shutdown close and poll the driver once more, and an unwind there drops the volume or
     /// the owner in its frame, the driver with it. The transport is here where a volume's release unwound, and
@@ -986,11 +1006,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T> Held<'s, 'a, 'm, P, D, T> {
     }
 
     /// The exit of an incarnation that leaves this custody: [`Rerun::Unwound`] where its release unwound, and
-    /// `exit` otherwise.
+    /// `exit` otherwise. The match names every custody, so a later one fails to compile here until it is given
+    /// its exit.
     fn ending(&self, exit: Exit) -> Exit {
         match self {
             Self::Unwound(_) => Exit::Rerun(Rerun::Unwound),
-            _ => exit,
+            Self::Driver { .. }
+            | Self::Table { .. }
+            | Self::Volume { .. }
+            | Self::Owner(_)
+            | Self::Transport(_)
+            | Self::Refused(_) => exit,
         }
     }
 }
@@ -1170,6 +1196,32 @@ where
     }
 }
 
+/// What the capture policy of a tenure takes beside its configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassShape {
+    /// The most units of one pass command ([`CapturePolicy::in_runs`]).
+    pub run_units: u32,
+    /// The slots that one walk turn visits ([`CapturePolicy::walking`]).
+    pub walk_slots: u32,
+    /// [`CapturePolicy::deferring`].
+    pub defer_blocks: u64,
+    /// The most journal blocks a second that the volume's stated rates carry, 0 for a volume that states none
+    /// ([`CapturePolicy::carrying`]).
+    pub stated_blocks: u64,
+    /// [`CapturePolicy::spreading`].
+    pub spread_unit_ns: u64,
+}
+
+impl PassShape {
+    pub(super) fn shapes(self, policy: CapturePolicy) -> Result<CapturePolicy, CaptureError> {
+        let policy = policy.in_runs(self.run_units)?.walking(self.walk_slots)?;
+        let policy = policy.deferring(self.defer_blocks);
+        Ok(policy
+            .carrying(self.stated_blocks)
+            .spreading(self.spread_unit_ns))
+    }
+}
+
 /// What a serving tenure's duties are built from. Each builder's inputs are an option: the duties take a builder
 /// exactly where the caller gave its inputs.
 pub struct Serving {
@@ -1177,12 +1229,10 @@ pub struct Serving {
     pub plane: Option<Plane>,
     pub bounds: SuffixBounds,
     pub periods: Periods,
-    /// The capture policy's configuration, the capture's own headroom (`Duties::capturing`), and a tuple:
-    /// `run_units` limits the units per pass command, `walk_slots` counts the slots visited per walk turn, and the
-    /// final tuple element is `defer_blocks`. The policy's side
-    /// list is charged to the engine budget ([`Composition::budget`]), and its time ceiling starts at the turn
-    /// clock's reading behind the lane's start.
-    pub capture: Option<(CaptureConfig, EngineBudget, (u32, u32, u64))>,
+    /// The capture policy's configuration, the capture's own headroom (`Duties::capturing`) and the shape of the
+    /// tenure's passes. The policy's side list is charged to the engine budget ([`Composition::budget`]), and its
+    /// time ceiling starts at the turn clock's reading behind the lane's start.
+    pub capture: Option<(CaptureConfig, EngineBudget, PassShape)>,
     /// The cap of a roll at the tenure's bound (`Duties::rolling`).
     ///
     /// The tuple stores the roll cap and the `least_us` of `Duties::rolling` in microseconds.
@@ -1230,14 +1280,12 @@ fn unserved(
     if serving.next_start.is_none() && serving.requests.is_some() {
         return Err(Exit::Fault(UNCOMPOSED.to_owned()));
     }
-    let Some((config, headroom, (run_units, walk_slots, defer_blocks))) = serving.capture else {
+    let Some((config, headroom, shape)) = serving.capture else {
         return CaptureRefusal::of_arena(arena).map_or(Ok(0), |refused| Err(uncaptured(refused)));
     };
     let ahead = engine.used();
     let policy = CapturePolicy::new(config, 0, &mut engine)
-        .and_then(|policy| policy.in_runs(run_units))
-        .and_then(|policy| policy.walking(walk_slots))
-        .map(|policy| policy.deferring(defer_blocks))
+        .and_then(|policy| shape.shapes(policy))
         .map_err(uncaptured)?;
     let refused = CaptureRefusal::of(&policy, headroom, (arena, indexed));
     refused.map_or(Ok(engine.used().saturating_sub(ahead)), |refused| {
@@ -1285,13 +1333,11 @@ where
     let duties = built.insert(Duties::over(
         gates, started, records, plane, bounds, periods,
     ));
-    if let Some((config, headroom, (run_units, walk_slots, defer_blocks))) = capture {
+    if let Some((config, headroom, shape)) = capture {
         // The engine budget retains its original value if policy creation or installation fails.
         let mut charged = *budget;
         let policy = CapturePolicy::new(config, now_us.saturating_mul(1_000), &mut charged)
-            .and_then(|policy| policy.in_runs(run_units))
-            .and_then(|policy| policy.walking(walk_slots))
-            .map(|policy| policy.deferring(defer_blocks))
+            .and_then(|policy| shape.shapes(policy))
             .map_err(uncaptured)?;
         duties
             .set_capturing(policy, headroom, spare)
@@ -1334,6 +1380,7 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     pub execution: Execution,
     pub client: Client<S, L>,
     pub local: &'r mut R,
+    pub state: &'r Path,
     pub plane: &'r mut K,
     pub refusals: &'r mut Refusals,
     pub device: Device<'a, P, C>,
@@ -1395,9 +1442,10 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     ///
     /// ```text
     /// open volume=<id> incarnation=<n> opened warm|cold|fresh tenure=<g>.<a>
-    /// open volume=<id> incarnation=<n> refused <cause>
+    /// open volume=<id> incarnation=<n> refused <cause>[ file=<path>]
     /// ```
     ///
+    /// `<path>` is the file under `state` whose write a [`Cause`] reports ([`Cause::file`]).
     /// `<n>` is the incarnation of [`Announce::run`]. `<g>.<a>` is the `(g, a)` the tenure serves at, the pair a
     /// client's session carries: the shard's generation and the activated epoch of the tenure's attempt, twice
     /// the attempt counter. `<cause>` is the [`Cause`] as it prints: its first word, the text ahead of the first
@@ -1494,6 +1542,7 @@ pub const OPEN: &str = "open ";
 struct OpenLine<'o> {
     volume: VolumeId,
     incarnation: Incarnation,
+    state: &'o Path,
     open: &'o Opening,
 }
 
@@ -1507,7 +1556,10 @@ impl fmt::Display for OpenLine<'_> {
             Opening::Cold(g, a) => (OpenReason::OpenedCold, g, a),
             Opening::Fresh(g, a) => (OpenReason::OpenedFresh, g, a),
             Opening::Refused(cause) => {
-                let cause = cause.to_string().replace(['\n', '\r'], " ");
+                let file = cause.file().map(|name| self.state.join(name));
+                let file =
+                    file.map_or_else(String::new, |path| format!(" file={}", path.display()));
+                let cause = format!("{cause}{file}").replace(['\n', '\r'], " ");
                 return write!(f, "refused {cause}");
             }
         };
@@ -1573,7 +1625,10 @@ pub struct Ending<S, L, Z, T> {
 pub enum Stopped<Z, T> {
     /// The caller's stop took the custody and returned this.
     Custody(Result<(), Z>),
-    /// The incarnation took no custody and its exit does not park, so no stop ran and its transport returns.
+    /// The incarnation's connect never ran, or its call unwound and returned nothing, so it took no custody of
+    /// a disk, and its exit does not park: no stop ran and its transport returns. An end whose connect ran
+    /// and returned an attach error reads
+    /// [`Stopped::Custody`] on every exit, since its stop was handed [`Held::Refused`].
     Nothing(T),
 }
 
@@ -1598,7 +1653,8 @@ pub enum Stopped<Z, T> {
 /// phases at the same ends, behind the clock and inside a boundary of its own. LENT-DROPS in [`super`] lists
 /// these drops with their paths; every other value the caller lends drops outside those boundaries, and
 /// without unwinding. An end that holds no custody runs no
-/// stop, and the transport and the client return. A standby's end whose fencer released a driver or a table
+/// stop, and the transport and the client return. A standby's end whose fencer released a driver or a table,
+/// or whose takeover's connect returned an attach error,
 /// hands that custody to the caller's stop, and so does a standby's tenure, which such a drop ends ahead of
 /// its bring-up as a refused open whose cause is that exit, with its driver for the stop. `lane` starts the store lane over the
 /// client, which it takes from the place it is given, so a thread scope stays with the caller; a start that
@@ -1649,11 +1705,15 @@ pub enum Stopped<Z, T> {
 /// cell refused on that turn comes back unpublished where its hand-over fails too, and a request set behind
 /// that read ends the tenure one turn later.
 /// `stop` is the caller's proven stop of the custody the incarnation leaves (STOP-BEFORE-WAIT): it runs exactly
-/// once on each path that took a custody or that parks, ahead of the lane's end and of a park, and on no path
-/// that took none and does not park. A path that parks with no custody of a disk hands the stop its transport
-/// alone ([`Held::Transport`]), which is a custody like every other.
+/// once on each path that took a custody, whose connect ran and refused, or that parks, ahead of the lane's end
+/// and of a park, and on no path whose connect never ran, or unwound and returned nothing, and that does not
+/// park. A path that parks with its
+/// connect never run hands the stop its transport alone ([`Held::Transport`]), and a path whose connect ran and
+/// returned an attach error hands it its transport in the custody that says so ([`Held::Refused`]), on an exit
+/// that parks and on one that does not; each is a custody like every other.
 /// Its `Ok` is the caller's proof for every device of the custody it was handed, the transport beside the disk
-/// side: the driver parks on that word and checks no device itself.
+/// side, and behind a refused connect any controller the connect closure retained: the driver parks on that
+/// word and checks no device itself.
 /// Where it returns an error no park follows, the incarnation issues no later device command, and the result
 /// carries the error; the custody stays as the closure left it. The stop's error returns behind the lane's end,
 /// which waits for the whole job the lane runs, of whichever kind the duties submitted: each store call of it
@@ -1699,7 +1759,9 @@ pub enum Stopped<Z, T> {
 /// through [`bring_up`], the duties and [`serve`], and its open is warm or cold. A wait that ends ahead of a
 /// tenure is a refused open with the cause [`begin`] returned. No exit of the wait parks, so its end follows
 /// STOP-BEFORE-WAIT as every end ahead of a tenure does: a driver or a table its fencer released goes to the
-/// caller's stop with the transport, and an end that connected no disk took no custody and returns its
+/// caller's stop with the transport, an end whose takeover's connect returned an attach error hands the stop
+/// the custody that says so, and an end whose connect never ran, or unwound and returned nothing, took no
+/// custody and returns its
 /// transport with no stop.
 ///
 /// The open is accepted once the owner is `Live` and its duties are built, as [`Opening::accepted`] states.
@@ -1746,6 +1808,7 @@ where
         execution,
         mut client,
         local,
+        state,
         plane,
         refusals,
         device,
@@ -1777,6 +1840,7 @@ where
         let line = OpenLine {
             volume,
             incarnation: numbered,
+            state,
             open,
         };
         let _ = contain(|| written(&mut *opens, line));
@@ -1930,6 +1994,9 @@ where
                 let held = match device {
                     Release::Driver(disk) => Ok(Held::Driver { disk, transport }),
                     Release::Outstanding(table) => Ok(Held::Table { table, transport }),
+                    // A connect that ran and refused may have kept a controller, which the stop alone can
+                    // settle or prove: the end hands the stop the custody that says so, on every exit.
+                    Release::Refused => Ok(Held::Refused(transport)),
                     Release::Unconnected => Err(transport),
                 };
                 let fresh = role == Some(Role::Fresh) || matches!(cause, Cause::Fresh(_));
@@ -2138,8 +2205,11 @@ where
                 owner.withhold(),
             )
         };
+        // The serving loop's sample and the duties' readings behind it are readings of the one turn clock. Each
+        // borrows the clock for its one call, and neither reads inside the other.
+        let clock = std::cell::RefCell::new(&mut now_us);
         let turns = |owner: &mut Owner<'s, 'a, 'm, P, D, T>, now| {
-            let duty = duties.turn(owner, now);
+            let duty = duties.turn_reading(owner, now, &mut || (*clock.borrow_mut())());
             #[cfg(test)]
             if duty.is_some() {
                 at(Point::DutyEnds);
@@ -2178,8 +2248,8 @@ where
         // The serving loop ends in the owner's teardown, whose last shutdown makes the one driver call it leaves
         // unguarded: an unwind there drops the owner in its frame, and the tenure ends through its one exit with
         // nothing of the disk side left to hand over.
-        let served =
-            contain(|| serve(gate, owner, &stops, &mut now_us, turns, record, patience_us));
+        let sample = || (*clock.borrow_mut())();
+        let served = contain(|| serve(gate, owner, &stops, sample, turns, record, patience_us));
         let (exit, held) = match served {
             Ok(Served::Ended { exit, shutdown }) => (exit, Held::shut(*shutdown)),
             Ok(Served::Kept { ending, kept }) => (ending, Held::Owner(kept)),
@@ -2220,8 +2290,9 @@ where
     }
     let stopped = match held {
         Ok(held) => Stopped::Custody(stop(held)),
-        // An end that took no custody of a disk and parks hands its transport alone to the caller's stop, ahead
-        // of the park's status, wait and role reads; where that stop errs, no park follows.
+        // An end whose connect never ran, or unwound and returned nothing, took no custody of a disk. Where it
+        // parks, which an unwound connect's end never does, it hands its transport alone to the caller's stop,
+        // ahead of the park's status, wait and role reads; where that stop errs, no park follows.
         Err(transport) if exit.parks() => Stopped::Custody(stop(Held::Transport(transport))),
         Err(transport) => Stopped::Nothing(transport),
     };

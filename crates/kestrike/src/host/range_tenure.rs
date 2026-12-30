@@ -169,7 +169,7 @@ where
     let (driver, transport) = match held {
         Held::Driver { disk, transport } => (Some(devices.driver(disk)), Some(transport)),
         Held::Table { table, transport } => (Some(drained(devices, table)), Some(transport)),
-        Held::Transport(transport) => {
+        Held::Transport(transport) | Held::Refused(transport) => {
             let leased = devices.unconnected();
             (leased.map(|disk| devices.driver(disk)), Some(transport))
         }

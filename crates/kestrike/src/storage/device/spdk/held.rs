@@ -135,7 +135,7 @@ impl<'l, P: Platform, N: Native> DriveStage<'l, P, N> for HeldDrive<'l, N> {
             registration,
             buffer,
             units: self.units,
-            bound: Duration::from_micros(self.config.timeout_io_us),
+            bound: PATIENCE,
         };
         Drive::over(disk, self.config, entry, self.count, head).map_err(|(refusal, disk)| {
             self.place = Place::Attached(*disk);

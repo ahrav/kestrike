@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::{Places, Ported, Ports, Serial, Serialized, Several, ported};
-use crate::bind::{HeldDirectory, HeldRanges, HeldStart, OwnerLock, Seating};
+use crate::bind::{HeldRanges, HeldStart, OwnerLock, Seating};
 use crate::failover::report::Ended;
 use crate::host::config::Config;
 use crate::host::link::Incarnation;
@@ -16,6 +16,7 @@ use crate::host::owner_body::{End, Held, Kept, Owner, Report, Step, Tenure};
 use crate::host::owners::Holding;
 use crate::host::panic_note::Mark;
 use crate::host::plan::Plan;
+use crate::host::several_start::Cards;
 use crate::native::{
     ArenaRegistration, Asked, DeviceStopped, DmaPolicy, Registrations, Supervisor, Watchdog,
 };
@@ -109,8 +110,8 @@ struct Told {
 
 pub struct Parts<'a, F, Q, S> {
     pub several: &'a Several,
-    /// The directory that the process's lock of the drive holds. Each owner's own is opened through it.
-    pub root: &'a HeldDirectory,
+    /// The owners' records and the locks that they were read behind.
+    pub cards: &'a Cards,
     pub places: &'a Places<'a>,
     pub permitted: &'a [u32],
     pub standing: u32,
@@ -341,6 +342,7 @@ where
             standing: self.parts.standing,
             controller: self.parts.controller,
             arena: planned.plan.backing()?,
+            checks: planned.plan.body_checkers(),
             bind: self.parts.bind,
         };
         let (name, bytes) = (planned.config.state.as_path(), planned.plan.budgets());
@@ -356,16 +358,29 @@ where
         }
         let recovery: Vec<usize> = seat.recovery().iter().map(|cpu| *cpu as usize).collect();
         let recovery = CpuSet::from_cpus(&recovery);
-        let recovery = recovery.ok_or("a recovery CPU is beyond the affinity mask")?;
-        slot.plan = Some(planned.plan.clone().seated(recovery, seat.node())?);
+        let checks: Vec<usize> = seat.checks().iter().map(|cpu| *cpu as usize).collect();
+        let checks = (checks.as_slice(), seat.shares());
+        let plan = match recovery {
+            Some(recovery) => planned.plan.clone().seated(recovery, checks, seat.node()),
+            None => Err("a recovery CPU is beyond the affinity mask".to_owned()),
+        };
+        match plan {
+            Ok(plan) => slot.plan = Some(plan),
+            Err(refused) => {
+                if slot.plan.is_none() {
+                    let left = self.parts.places.leave(owner);
+                    left.map_err(|unplaced| format!("{refused}; {unplaced}"))?;
+                }
+                return Err(refused);
+            }
+        }
         Ok(owner)
     }
 
     fn lock(&self, owner: usize) -> Result<OwnerLock, String> {
         let planned = self.parts.several.owners().get(owner);
         let planned = planned.ok_or_else(|| format!("the process plans no owner {owner}"))?;
-        OwnerLock::acquire_below(self.parts.root, &planned.config.state, true)
-            .map_err(|error| format!("the lock of {}: {error}", planned.config.state.display()))
+        self.parts.cards.lock(owner, &planned.config.state)
     }
 
     fn storage(&self, owner: usize) -> Result<Storage<F::Platform>, String> {

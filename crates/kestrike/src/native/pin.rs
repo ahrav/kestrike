@@ -46,7 +46,7 @@
 //!   finish, a start ahead of its arena's release. A caller that met a
 //!   standing ring leaves it to its maker.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::{c_int, c_uint, c_void};
 use std::fmt;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -173,8 +173,6 @@ pub(crate) struct Pins<R> {
     free: Vec<u32>,
     /// The first slot that no pin has filled.
     next: u32,
-    keepers: BTreeSet<u16>,
-    kept: Vec<u32>,
 }
 
 impl<R: Ring> Pins<R> {
@@ -184,8 +182,6 @@ impl<R: Ring> Pins<R> {
             pieces: BTreeMap::new(),
             free: Vec::new(),
             next: 0,
-            keepers: BTreeSet::new(),
-            kept: Vec::new(),
         }
     }
 
@@ -282,28 +278,8 @@ impl<R: Ring> Pins<R> {
             .collect();
         for base in inside {
             let (slot, _) = self.pieces.remove(&base).expect("the piece was listed");
-            match self.keepers.is_empty() {
-                true => self.empty(slot),
-                false => self.kept.push(slot),
-            }
-        }
-    }
-
-    fn empty(&mut self, slot: u32) {
-        if self.ring.unpin(slot).is_ok() {
-            self.free.push(slot);
-        }
-    }
-
-    pub(crate) fn keep(&mut self, port: u16) {
-        self.keepers.insert(port);
-    }
-
-    pub(crate) fn give_back(&mut self, port: u16) {
-        self.keepers.remove(&port);
-        if self.keepers.is_empty() {
-            for slot in std::mem::take(&mut self.kept) {
-                self.empty(slot);
+            if self.ring.unpin(slot).is_ok() {
+                self.free.push(slot);
             }
         }
     }
@@ -604,19 +580,6 @@ pub(crate) fn covers(va: usize, len: usize) -> bool {
 pub(crate) fn release(va: usize, len: usize) {
     if let Some(process) = pins().as_mut() {
         process.pins.unpin(va, len);
-    }
-}
-
-/// When the library unmaps a page after [`keep`], the kernel retains its frame until [`give_back`].
-pub(crate) fn keep(port: u16) {
-    if let Some(process) = pins().as_mut() {
-        process.pins.keep(port);
-    }
-}
-
-pub(crate) fn give_back(port: u16) {
-    if let Some(process) = pins().as_mut() {
-        process.pins.give_back(port);
     }
 }
 

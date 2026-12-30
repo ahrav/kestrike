@@ -17,6 +17,7 @@ use crate::failover::record::Binding;
 use crate::failover::records::LabelState;
 use crate::host::ranges::tests::stated;
 use crate::native::{Environment, Readiness, RegistrationId, Unregistered, registration_tests};
+use crate::storage::device::connect::{ConnectError, connect_range};
 use crate::storage::device::disk::{
     CommandToken, Completion, CompletionSink, DmaRange, RefusalReason,
 };
@@ -31,12 +32,12 @@ const DEPTH: u32 = 8;
 const BDF: &str = "0000:00:1e.0";
 /// Half of the scripted drive's 4 GiB, which is one of its two ranges.
 const SLICE: u64 = 1 << 31;
-const DRIVE: &str = "vol-0123456789abcde";
-const NAMES: [&str; 2] = ["vol-0123456789abcde20", "vol-0123456789abcde21"];
+const DRIVE: &str = "vol-0123456789abcd";
+const NAMES: [&str; 2] = ["vol-0123456789abcd20", "vol-0123456789abcd21"];
 const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: DEPTH,
     queue_pairs: 4,
-    timeout_io_us: 1_000_000,
+    timeout_io_us: Some(1_000_000),
     timeout_admin_us: 1_000_000,
     slice: None,
 };
@@ -1142,6 +1143,19 @@ fn a_held_read_refused_for_want_of_a_request_ends_its_own_range_which_drains_and
 }
 
 #[test]
+fn a_drive_whose_configuration_names_no_report_threshold_registers_no_timeout_callback() {
+    let (disk, entry) = held("unreported", 4);
+    let config = SpdkConfig {
+        timeout_io_us: None,
+        ..CONFIG
+    };
+    let drive = over(disk, config, &entry, 2);
+    let drive = drive.map_err(|(refusal, _)| refusal).unwrap();
+    assert_eq!(drive.ranges.len(), 2);
+    assert_eq!(count(Call::RegisterTimeout), 0);
+}
+
+#[test]
 fn a_timeout_is_reported_to_the_cell_of_the_range_that_owns_its_pair_and_else_to_the_holder() {
     let mut drive = lender("timeouts");
     let (callback, arg) = SCRIPT.with_borrow(|script| script.timeout).unwrap();
@@ -1282,6 +1296,57 @@ fn a_lent_driver_takes_a_record_of_its_range_s_name_on_this_instance_alone() {
         .unwrap();
 }
 
+/// A connect that built its witness for any admitted entry passes the first refusal here.
+#[test]
+fn a_lent_range_connects_under_its_own_entry_and_its_owner_s_stored_record_alone() {
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let sample = crate::failover::assignment_tests::record();
+    let binding = Binding {
+        volume: NAMES[0].to_owned(),
+        ..sample.binding().clone()
+    };
+    let record = LocalRecord::fresh(binding, sample.pair().key, || Some([7; 16])).unwrap();
+    let _ = std::fs::remove_file(setup.state.join("authority"));
+    let (disk, entry) = held("lent-connect", 4);
+    let drive = over(disk, CONFIG, &entry, 2);
+    let mut drive = drive.map_err(|(refusal, _)| refusal).unwrap();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let own = drive.lend(0).unwrap().entry().clone();
+    assert_eq!(drive.turn(0), Turn::Lending);
+    let other = NvmeBinding {
+        volume: NAMES[1].to_owned(),
+        ..own.clone()
+    };
+    let refused = [
+        (&other, AdmissionError::Binding),
+        (&own, AdmissionError::Record),
+    ];
+    for (admitted, why) in refused {
+        let seat = drive.lend(0).unwrap();
+        let connected = connect_range(setup.host(), &setup.lock, &mut registration, admitted, seat);
+        let refusal = match connected.map(drop) {
+            Err(ConnectError::Attach(refusal)) => Err(refusal),
+            Err(_) => panic!("{why:?}: a driver came of the refusal"),
+            Ok(()) => Ok(()),
+        };
+        assert_eq!(refusal, Err(SpdkAttachError::Authority(why)));
+        assert_eq!(registration.devices(), 0, "a refusal takes no lease");
+        assert_eq!(drive.turn(0), Turn::Lending, "the seat's range is freed");
+    }
+    setup.lock.persist_local(&record).unwrap();
+    SCRIPT.with_borrow_mut(|script| script.registers.push_back((1, 1)));
+    let seat = drive.lend(0).unwrap();
+    let connected = connect_range(setup.host(), &setup.lock, &mut registration, &own, seat);
+    let Ok((mut disk, pair, _)) = connected else {
+        panic!("the range connects under its own entry");
+    };
+    assert_eq!((pair, disk.medium_withheld()), (record.pair(), true));
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    let stopped = registration.device_stopped(disk.stop_proof().unwrap());
+    stopped.unwrap();
+}
+
 #[test]
 fn the_device_lock_stays_with_the_holder_past_a_lent_driver_s_drop_and_goes_back_at_the_detach() {
     let mut drive = lender("lock");
@@ -1303,8 +1368,9 @@ fn the_device_lock_stays_with_the_holder_past_a_lent_driver_s_drop_and_goes_back
     stopped_within(&mut drive, 2);
     assert_eq!(again(), held, "a stopped drive is still attached");
     assert!(drive.detach(&Unregistered::scripted()).is_ok());
+    let freed = crate::bind::fixture::device_acquired_once_free(&dir, BDF);
     assert_eq!(
-        again(),
+        freed.map(drop).map_err(|error| error.kind()),
         Ok(()),
         "no lent share outlives the holder's detach"
     );

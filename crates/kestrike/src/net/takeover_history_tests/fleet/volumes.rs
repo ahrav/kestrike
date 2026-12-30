@@ -47,6 +47,9 @@ use super::{FIRST_KEY_EPOCH, Fleet, Live, Slots, Stopped, Stored};
 pub(crate) const RELEASE_ROUNDS: u64 = 20;
 const SWEEP_RESENDS: u32 = 3;
 
+pub(super) const UNREAD_AT_LOSS: &str =
+    "each object's answered GET by every tenure that read ahead of the volume's loss";
+
 thread_local! {
     /// `SEEDED` selects the initial contents of replacement media on the calling thread: `Some(seed)` selects `seeded_media(seed)`; `None` selects zeroed media.
     pub(super) static SEEDED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
@@ -478,7 +481,7 @@ impl Fleet<'_> {
             Device::Lost => {
                 self.volumes.lost.push(shard.get());
                 self.volumes.lost_at = Some(self.round);
-                self.cells[at].world.events.push(Event::VolumeLost);
+                self.record_loss(at)?;
                 let lost = condition(ListedVolumeState::Error, VolumeStatus::Impaired);
                 // The plant changes the run only where a zone double lists the volume.
                 let listed = self.config.planted_at(super::Plant::LostListedHealthy, at);
@@ -556,7 +559,8 @@ impl Fleet<'_> {
         live: &mut Live<'_>,
         at: usize,
     ) -> Result<(), Stopped> {
-        let mut asked = std::collections::BTreeSet::new();
+        let waited = "an answered GET ahead of the volume's loss";
+        let mut asked_in_round = std::collections::BTreeMap::new();
         let mut resends = SWEEP_RESENDS;
         let tenure = live[at].as_ref().map(|serving| serving.tenure);
         while let Some(tenure) = tenure
@@ -568,21 +572,42 @@ impl Fleet<'_> {
                 .map(|(_, n)| n)
                 .collect();
             let mut listed = world.objects.iter().map(|object| object.n);
-            let unasked = listed.clone().find(|n| !asked.contains(n));
+            let unasked = (listed.clone()).find(|n| !asked_in_round.contains_key(n));
             let unread = listed.find(|n| !read.is_empty() && !read.contains(n));
             let Some(n) = unasked.or(unread) else {
                 break;
             };
-            if !asked.insert(n) {
+            if let Some(&round) = asked_in_round.get(&n) {
                 if resends == 0 {
-                    let waited = "an answered GET ahead of the volume's loss";
                     return Err(self.stalled(Some(at), waited));
+                }
+                if round == self.round {
+                    self.turns_while(live, (Some(at), waited), |fleet, _| fleet.round == round)?;
+                    continue;
                 }
                 resends -= 1;
             }
+            asked_in_round.insert(n, self.round);
             self.send(live, at, n, super::Purpose::Sweep);
             self.drain(live)?;
         }
+        Ok(())
+    }
+
+    /// Records the loss of cell `at`'s whole volume in the shard's history. The history's grouped judgement needs an
+    /// answered read of every object the history names from each tenure with an answered read before the loss
+    /// (`World::unread_ahead`).
+    ///
+    /// # Errors
+    ///
+    /// `record_loss` returns `Stopped::Stalled` before it appends `Event::VolumeLost` when a tenure lacks a required
+    /// answered read.
+    pub(super) fn record_loss(&mut self, at: usize) -> Result<(), Stopped> {
+        let world = &mut self.cells[at].world;
+        if world.unread_ahead(world.events.len()).is_some() {
+            return Err(self.stalled(Some(at), UNREAD_AT_LOSS));
+        }
+        world.events.push(Event::VolumeLost);
         Ok(())
     }
 
@@ -1557,10 +1582,10 @@ impl Fleet<'_> {
                 let shard = record.shard.get();
                 let swapped = record.reach != crate::failover::records::Reach::Shared
                     && self.volumes.lost.contains(&shard);
-                let cell = &mut self.cells[at];
-                if swapped && cell.device != Device::Lost {
-                    cell.world.events.push(Event::VolumeLost);
+                if swapped && self.cells[at].device != Device::Lost {
+                    self.record_loss(at)?;
                 }
+                let cell = &mut self.cells[at];
                 cell.placement.volume = record.active;
                 (cell.owner, cell.holder, cell.device) = (of.host, member, Device::Up);
                 (cell.seeded_standby, cell.third) = (false, None);

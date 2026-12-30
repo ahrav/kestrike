@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 49 |
+| Revision | 50 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still, and a shard whose record stands in a store that no reconciler reads, as a lab owner's file store in its state directory is: no `status.json` holds a row of it, and the owner's word `status` is its read ([RB-activation](RB-activation.md)). Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -195,6 +195,12 @@ shard, and hears nothing of it while its clock stands still.
   page at tick 111. Open
   [a late status of RB-control-plane](RB-control-plane.md#a-late-status) for that cause beside the line taken from
   the table, which still names what the shard waits for once the loop acts again.
+  Where owners on two hosts or more went out of service during a deploy wave or behind it, compare the `standby:` lines
+  of their shard records with the builds that the hosts report. Where each line names a host that runs the wave's
+  target, that build takes out the owners beside it, and no act on the owners' own hosts ends it: take those hosts off
+  the build by [RB-rollback](RB-rollback.md), and one that no rollback restarts by
+  [the section of RB-blocker on it](RB-blocker.md#an-owner-that-no-rollback-restarts). At three such owner hosts
+  each takeover waits, as [what the code does](#what-the-code-does) says of three declarations.
 - **Expected invariant:** one line fits.
 - **Timeout:** none.
 - **Deviation:** no line fits, or the runbook it names ends at its own escalation or at an act marked

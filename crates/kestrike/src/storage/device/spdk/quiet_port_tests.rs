@@ -9,8 +9,8 @@ use super::{Certificate, Port, Refusal, Registers, Step, admitted};
 use crate::bind::InstanceMark;
 use crate::native::pci_tests::{Dir, set_pending};
 use crate::native::{
-    Command, DEV_RESET, DeviceFile, DeviceRegisters, QUEUE_ADDRESSES, READS, RESET_IN_PROGRESS,
-    Register, Unopened,
+    Command, DEV_RESET, DeviceFile, DeviceRegisters, QUEUE_ADDRESSES, RESET_IN_PROGRESS, Register,
+    Unopened,
 };
 
 pub(crate) const LEFT: u16 = 0x0016;
@@ -86,7 +86,7 @@ pub(crate) struct Scene {
     status: u32,
     queues: [u32; 6],
     forgets: bool,
-    starts: Option<Duration>,
+    pub(crate) starts: Option<Duration>,
     pub(crate) ends: Option<Duration>,
     planted: Vec<(Register, usize, Planted)>,
     recommanded: Option<(usize, u16)>,
@@ -115,8 +115,8 @@ impl Scene {
             status: READY,
             queues: SERVING,
             forgets: true,
-            starts: Some(Duration::from_millis(25)),
-            ends: Some(Duration::from_millis(25)),
+            starts: Some(Duration::from_millis(5)),
+            ends: Some(Duration::from_millis(5)),
             planted: Vec::new(),
             recommanded: None,
             pending_behind_open: false,
@@ -544,7 +544,7 @@ fn the_proof_resets_the_device_by_two_writes_in_the_table_s_order_and_lifts_the_
         mark: false,
         writes: WRITES.to_vec(),
         command: Some(OPENED),
-        waited: Duration::from_millis(60),
+        waited: Duration::from_millis(14),
         log: order(),
     };
     assert_eq!(left, expected);
@@ -572,10 +572,10 @@ fn each_wait_passes_on_its_last_permitted_read() {
     };
     let left = left_by(scene, proved);
     assert_eq!(left.refused, None);
-    assert_eq!(status_reads(&left), 402, "1 + 200 + 200 + 1");
+    assert_eq!(status_reads(&left), 408, "1 + 203 + 203 + 1");
     assert_eq!((left.certificate, left.mark), (named(), false));
     assert_eq!(left.writes, WRITES);
-    assert_eq!(left.waited, Duration::from_secs(4));
+    assert_eq!(left.waited, Duration::from_millis(4_010));
 }
 
 #[test]
@@ -815,10 +815,10 @@ fn a_reset_that_never_reads_in_progress_is_refused_behind_one_write() {
         starts: None,
         ..Scene::killed()
     };
-    let why = "reset in progress stayed clear through 200 reads of DEV_STS";
+    let why = "reset in progress stayed clear in DEV_STS for 2s";
     let left = refuses(scene, (Step::Reset, why), &[DEV_RESET]);
-    assert_eq!(left.waited, Duration::from_secs(2));
-    assert_eq!(status_reads(&left), 201, "step 5's and the wait's 200");
+    assert_eq!(left.waited, Duration::from_millis(2_005));
+    assert_eq!(status_reads(&left), 204, "step 5's and the wait's 203");
     assert_eq!(left.log.last(), Some(&"registers: DEV_STS"));
 }
 
@@ -828,33 +828,32 @@ fn a_reset_that_never_ends_is_refused_behind_both_writes() {
         ends: None,
         ..Scene::killed()
     };
-    let why = "reset in progress stayed set through 200 reads of DEV_STS";
+    let why = "reset in progress stayed set in DEV_STS for 2s";
     let left = refuses(scene, (Step::Reset, why), &WRITES);
-    assert_eq!(left.waited, Duration::from_millis(2_030));
-    assert_eq!(status_reads(&left), 204, "1 + 3 + the wait's 200");
+    assert_eq!(left.waited, Duration::from_millis(2_012));
+    assert_eq!(status_reads(&left), 207, "1 + 3 + the wait's 203");
     assert_eq!(left.log.last(), Some(&"registers: DEV_STS"));
 }
 
 #[test]
-fn a_wait_is_held_to_the_device_s_own_reset_timeout_and_to_the_count_of_reads() {
+fn a_wait_is_held_to_the_device_s_own_reset_timeout() {
     let timeout = |field: u32| (CAPS & !0x3e) | (field << 1);
     let scene = Scene {
         caps: timeout(1),
         starts: Some(Duration::from_millis(110)),
         ..Scene::killed()
     };
-    let why = "reset in progress stayed clear through 10 reads of DEV_STS";
+    let why = "reset in progress stayed clear in DEV_STS for 100ms";
     let left = refuses(scene, (Step::Reset, why), &[DEV_RESET]);
-    assert_eq!(left.waited, Duration::from_millis(100));
+    assert_eq!(left.waited, Duration::from_millis(105));
     let scene = Scene {
         caps: timeout(31),
-        starts: Some(Duration::from_millis(2_010)),
+        starts: Some(Duration::from_millis(3_110)),
         ..Scene::killed()
     };
-    let why = "reset in progress stayed clear through 200 reads of DEV_STS";
+    let why = "reset in progress stayed clear in DEV_STS for 3.1s";
     let left = refuses(scene, (Step::Reset, why), &[DEV_RESET]);
-    assert_eq!(left.waited, Duration::from_secs(2));
-    assert_eq!(READS, 200);
+    assert_eq!(left.waited, Duration::from_millis(3_105));
 }
 
 #[test]
@@ -868,13 +867,13 @@ fn an_invalid_or_failed_access_inside_the_reset_is_refused_where_it_is_made() {
             ..Scene::killed()
         };
         let left = refuses(scene, (Step::Reset, why), &[DEV_RESET]);
-        assert_eq!(left.waited, Duration::from_millis(20), "{why}");
+        assert_eq!(left.waited, Duration::from_millis(3), "{why}");
         let scene = Scene {
             planted: vec![(Register::DevSts, 5, planted)],
             ..Scene::killed()
         };
         let left = refuses(scene, (Step::Reset, why), &WRITES);
-        assert_eq!(left.waited, Duration::from_millis(50), "{why}");
+        assert_eq!(left.waited, Duration::from_millis(10), "{why}");
     }
     let scene = Scene {
         write_fails: Some(0),

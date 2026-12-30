@@ -64,7 +64,10 @@ pub enum ConnectError<D> {
 ///
 /// On [`ConnectError::Attach`] the connect keeps what its partial attach acquired: it ends those resources, and a
 /// controller that stays attached, as [`SpdkAttachError`] describes, remains with the connect's caller; the SPDK
-/// connectors park the thread in that case. On [`ConnectError::Unready`] the attached driver comes back for its stop.
+/// connectors park the thread in that case. A fencer whose connect returned that error holds no driver and says
+/// so in its release, and the incarnation hands its caller's stop a custody that says the connect ran and refused
+/// (`host::incarnation::Held::Refused`), on every exit: that stop settles or proves the controller the connect
+/// kept, and a park follows only its `Ok`. On [`ConnectError::Unready`] the attached driver comes back for its stop.
 pub type Connected<D> = Result<(D, Pair), ConnectError<D>>;
 
 pub struct Compared(());
@@ -158,7 +161,11 @@ pub fn connect_single_restart<'l, N: Native>(
         SpdkDisk::attach_single_restart(host, lock, registration, config, held, limits)
     })
     .map_err(ConnectError::Attach)?;
-    readied(disk, registration).map(|(disk, pair)| (disk, pair, Compared(())))
+    compared(readied(disk, registration))
+}
+
+pub(super) fn compared<D>(connected: Connected<D>) -> SingleConnected<D> {
+    connected.map(|(disk, pair)| (disk, pair, Compared(())))
 }
 
 pub struct FreshAdmission {
@@ -173,6 +180,10 @@ impl FreshAdmission {
 
     pub(crate) fn pair(&self) -> crate::failover::evidence::Pair {
         self.authority.pair()
+    }
+
+    pub(super) fn opened(self) -> (crate::bind::AttachAuthority, SpdkConfig) {
+        (self.authority, self.config)
     }
 
     #[cfg(test)]
@@ -206,11 +217,19 @@ pub fn admit_fresh(
     config: SpdkConfig,
     reach: crate::failover::records::Reach,
 ) -> Result<FreshAdmission, SpdkAttachError> {
+    admitted_over(host, lock, metadata, (config, reach), None)
+}
+
+pub(super) fn admitted_over(
+    host: &Host,
+    lock: &OwnerLock,
+    metadata: &dyn Metadata,
+    (config, reach): (SpdkConfig, crate::failover::records::Reach),
+    withheld: Option<&crate::bind::NvmeBinding>,
+) -> Result<FreshAdmission, SpdkAttachError> {
     let admitted = admit_lent(host, lock, metadata, config, reach)?;
     let mapped = admitted.entry();
-    if super::disk::address_attached(&mapped.bdf) {
-        return Err(SpdkAttachError::AlreadyAttached);
-    }
+    super::disk::unattached(mapped, withheld)?;
     if host.driver(&mapped.bdf).as_deref() != Some(crate::bind::VFIO) {
         return Err(SpdkAttachError::KernelBinding);
     }
@@ -306,13 +325,86 @@ pub fn connect_single_fresh<'l, N: Native>(
     reach: crate::failover::records::Reach,
     limits: ReservationLimits,
 ) -> SingleConnected<SpdkDisk<'l, N>> {
-    let FreshAdmission { authority, config } = admitted;
+    let (authority, config) = admitted.opened();
     let disk = attach_or_hold(registration, |registration| {
         let admitted = (authority, reach);
         SpdkDisk::attach_single_fresh(host, lock, metadata, registration, config, admitted, limits)
     })
     .map_err(ConnectError::Attach)?;
-    readied(disk, registration).map(|(disk, pair)| (disk, pair, Compared(())))
+    compared(readied(disk, registration))
+}
+
+/// [`admit_fresh`] for a range that this process's holder lends as `entry`. The holder's attach checked the device's
+/// identity, geometry and kernel driver, so the admission holds the owner's record to that entry in every field.
+///
+/// # Errors
+///
+/// `SpdkAttachError::Config` for an invalid `config`; `SpdkAttachError::Authority` with the admission's refusal, and
+/// with `AdmissionError::Binding` for a record of another entry than `entry`.
+#[cfg(any(test, kestrike_lab))]
+#[cfg_attr(
+    not(any(test, feature = "measure")),
+    expect(dead_code, reason = "the measuring program alone lends a range")
+)]
+pub(crate) fn admit_range(
+    host: &Host,
+    lock: &OwnerLock,
+    metadata: &dyn Metadata,
+    config: SpdkConfig,
+    entry: &crate::bind::NvmeBinding,
+) -> Result<FreshAdmission, SpdkAttachError> {
+    use crate::failover::admission::AdmissionError;
+    if !config.is_valid() {
+        return Err(SpdkAttachError::Config);
+    }
+    let authority = lock.prepare_authority(host, metadata);
+    let authority = authority.map_err(SpdkAttachError::Authority)?;
+    match authority.mapped() == entry {
+        true => Ok(FreshAdmission { authority, config }),
+        false => Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+    }
+}
+
+/// The driver of a lent range as `lock`'s stored record names it, over a `registration` whose every page is verified.
+/// `admitted` is the entry that the fencer admitted, and `seat` has to lend that entry.
+///
+/// # Errors
+///
+/// As [`connect_single_fresh`]. On [`ConnectError::Attach`] the seat is dropped, and its holder frees the range.
+#[cfg(any(test, kestrike_lab))]
+#[cfg_attr(
+    not(any(test, feature = "measure")),
+    expect(dead_code, reason = "the measuring program alone lends a range")
+)]
+pub(crate) fn connect_range<'l, N: Native>(
+    host: &Host,
+    lock: &'l OwnerLock,
+    registration: &mut ArenaRegistration<'_>,
+    admitted: &crate::bind::NvmeBinding,
+    seat: super::Seat<N>,
+) -> SingleConnected<SpdkDisk<'l, N, super::Lent>> {
+    use crate::failover::admission::AdmissionError;
+    let refused = |why| ConnectError::Attach(SpdkAttachError::Authority(why));
+    if seat.entry() != admitted {
+        return Err(refused(AdmissionError::Binding));
+    }
+    let record = crate::failover::restart::LocalSource::local(lock);
+    let record = record.map_err(|_| refused(AdmissionError::Record))?;
+    let disk = SpdkDisk::lent(seat, (host, lock), registration, record);
+    let mut disk = disk.map_err(ConnectError::Attach)?;
+    if !disk.reach_ready() {
+        return Err(ConnectError::Controller(Box::new(disk)));
+    }
+    match disk.enable_reservations(registration) {
+        Ok(()) => {
+            let pair = disk.own();
+            Ok((disk, pair, Compared(())))
+        }
+        Err(refused) => {
+            let unready = Unready::Reservations(refused);
+            Err(ConnectError::Unready(Box::new(disk), unready))
+        }
+    }
 }
 
 /// The fresh first acquisition's connect: [`SpdkDisk::attach`], which authenticates the assignment, reads the local
@@ -347,24 +439,33 @@ pub fn connect_fresh<'l, N: Native>(
     readied(disk, registration)
 }
 
+/// Runs `calls`, which attach a controller, hold one or stop one. An unwind out of them drops the driver with its
+/// controller as it stands, and no register read of this process shows that controller disabled behind it. An
+/// unwind that went on would end the process, which gives its pages back while the controller may still write
+/// them. So [`hold`] parks the thread, with the panic payload still in scope, behind a notice that gives the
+/// panic's text and says that the `name` unwound.
+pub(crate) fn or_hold<T>(name: &str, calls: impl FnOnce() -> T) -> T {
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(calls));
+    ran.unwrap_or_else(|panic| {
+        let cause = (panic.downcast_ref::<String>().map(String::as_str))
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("a panic that carries no text");
+        hold(&format!(
+            "{name}: {cause}\nkestrike: the {name} unwound with its controller's stop unproven"
+        ))
+    })
+}
+
 /// If `attach` fails with the device count of `registration` above its value before the call, [`hold`] parks the
 /// thread and keeps `registration` alive for the attached controller. `attach` leases its device before it
 /// configures the controller, and a failure must leave that lease counted only for a controller it left attached.
-/// If `attach` unwinds, [`hold`] parks the thread with the panic payload still in scope.
+/// If `attach` unwinds, [`or_hold`] parks the thread.
 pub(crate) fn attach_or_hold<D>(
     registration: &mut ArenaRegistration<'_>,
     attach: impl FnOnce(&mut ArenaRegistration<'_>) -> Result<D, SpdkAttachError>,
 ) -> Result<D, SpdkAttachError> {
     let leased = registration.devices();
-    let attached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| attach(registration)));
-    let attached = attached.unwrap_or_else(|panic| {
-        let cause = (panic.downcast_ref::<String>().map(String::as_str))
-            .or_else(|| panic.downcast_ref::<&str>().copied())
-            .unwrap_or("a panic that carries no text");
-        hold(&format!(
-            "attach: {cause}\nkestrike: the attach unwound with its controller's stop unproven"
-        ))
-    });
+    let attached = or_hold("attach", || attach(registration));
     attached.inspect_err(|error| {
         if registration.devices() > leased {
             let kept = match registration.kept() {

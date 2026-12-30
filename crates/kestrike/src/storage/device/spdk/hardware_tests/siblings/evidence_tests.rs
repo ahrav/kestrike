@@ -5,7 +5,7 @@ use super::director::Act;
 use super::evidence::{
     Got, Record, Resume, Stated, Tenure, act_line, gets, kill_line, resume, start_line,
 };
-use super::owners_tests::StateDir;
+use super::owners_tests::OwnedDir;
 use super::verdict::{Open, judged, lines};
 use super::verdict_tests::{start, text, whole};
 
@@ -224,7 +224,7 @@ fn a_process_goes_on_behind_its_boot_s_acts_and_no_process_starts_behind_its_boo
 
 #[test]
 fn the_record_appends_each_line_whole_to_one_regular_file_under_its_own_name() {
-    let scratch = StateDir::new();
+    let scratch = OwnedDir::new();
     let dir = scratch.path();
     let lines = [start("boot-a", 1, "first"), json!({ "line": "kill" })];
     let mut record = Record::open(dir, "acts.jsonl").unwrap();

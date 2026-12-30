@@ -600,8 +600,8 @@ struct Quiet {
     leaks: bool,
     unwinds: bool,
     deaf: bool,
-    bare: bool,
     unmapped: bool,
+    bare: bool,
     released: AtomicBool,
     places: [AtomicU64; 2],
     began: [AtomicU64; 2],
@@ -625,8 +625,8 @@ impl Quiet {
             leaks,
             unwinds: false,
             deaf: false,
-            bare: false,
             unmapped: false,
+            bare: false,
             released: AtomicBool::new(false),
             places: [AtomicU64::new(0), AtomicU64::new(0)],
             began: [AtomicU64::new(0), AtomicU64::new(0)],
@@ -644,13 +644,13 @@ impl Quiet {
         self
     }
 
-    fn bare(mut self) -> Self {
-        self.bare = true;
+    fn unmapped(mut self) -> Self {
+        self.unmapped = true;
         self
     }
 
-    fn unmapped(mut self) -> Self {
-        self.unmapped = true;
+    fn bare(mut self) -> Self {
+        self.bare = true;
         self
     }
 
@@ -1449,7 +1449,7 @@ struct Served {
     seen: Vec<Seen>,
     ports: [u64; 2],
     bound: Vec<(String, u32)>,
-    entries: Vec<String>,
+    entries: Vec<(String, String)>,
     up: bool,
     stopped: [bool; 2],
     calls: Vec<(usize, bool)>,
@@ -1457,6 +1457,54 @@ struct Served {
     under: bool,
     carried: Vec<(usize, Option<usize>)>,
     behind: [Option<u64>; 2],
+}
+
+/// Lays the state directories of two owners below `dir`, each with its record of an interface alone.
+fn owned(dir: &std::path::Path) {
+    for owner in 0..2 {
+        let mut made = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
+        made.create(dir.join(format!("owner.{owner}")))
+            .expect("the owner's state directory");
+        let sample = crate::bind::mappings_tests::sample(None);
+        let alone = crate::bind::Mappings {
+            nvme: None,
+            eni: Some(crate::bind::mappings_tests::eni(0)),
+            ..sample
+        };
+        let record = dir.join(format!("owner.{owner}")).join("mappings");
+        alone
+            .write(&record)
+            .expect("the owner's record of an interface alone");
+    }
+}
+
+fn planned(dir: &std::path::Path) -> crate::host::several::Several {
+    use crate::host::several::{Road, road};
+
+    let config = crate::host::config::Config {
+        state: dir.to_owned(),
+        ..crate::host::plan::shared_by(2)
+    };
+    let entry = NvmeBinding {
+        volume: DRIVE.to_owned(),
+        capacity: 5_625_000_000_000,
+        ..crate::host::recover_reach_tests::mapped_at(crate::failover::records::Reach::Instance)
+    };
+    match road(&config, crate::host::plan::cpus(), &entry) {
+        Ok(Road::Ranges(several)) => several,
+        other => panic!("two owners plan the ranges of the drive: {other:?}"),
+    }
+}
+
+fn carded(
+    several: &crate::host::several::Several,
+    dir: &std::path::Path,
+) -> crate::host::several_start::Cards {
+    let root = crate::bind::OwnerLock::acquire(dir).unwrap();
+    let record = crate::bind::mappings_tests::sample(None);
+    let shown = Some((&*record.instance, &*record.boot));
+    crate::host::several_start::Cards::read(several, &root, shown).unwrap()
 }
 
 fn served(case: &str, ground: Ground<'_>) -> Served {
@@ -1477,22 +1525,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
         None => drive,
     };
     let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "drive-ranged", 0o700);
-    for owner in 0..2 {
-        let mut made = std::fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700);
-        made.create(dir.join(format!("owner.{owner}")))
-            .expect("the owner's state directory");
-        let sample = crate::bind::mappings_tests::sample(None);
-        let alone = crate::bind::Mappings {
-            nvme: None,
-            eni: Some(crate::bind::mappings_tests::eni(0)),
-            ..sample
-        };
-        let record = dir.join(format!("owner.{owner}")).join("mappings");
-        alone
-            .write(&record)
-            .expect("the owner's record of an interface alone");
-    }
+    owned(&dir);
     let config = crate::host::config::Config {
         state: dir.clone(),
         no_iommu: ground.no_iommu,
@@ -1514,11 +1547,12 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
         standing: 64,
         controller: None,
         arena: 0,
+        checks: 0,
         bind: &bind,
     };
     let admitted = several.admitted(host, &locks, &seating, Ok(()));
     let admitted = admitted.unwrap_or_else(|unfit| panic!("the host holds two owners: {unfit}"));
-    let root = crate::bind::HeldDirectory::open(&dir).unwrap();
+    let cards = carded(&several, &dir);
     let places = Places::new(host, &locks, 2);
     let ports = Leased {
         lost: ground.lost,
@@ -1538,7 +1572,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
     let said = |line: String| lines.lock().unwrap().push(line);
     let ranged: Ranged<'_, Heap, Scripted, Leased, Waits> = Ranged::new(Parts {
         several: &several,
-        root: &root,
+        cards: &cards,
         places: &places,
         permitted: &permitted,
         standing: 64,
@@ -1604,11 +1638,15 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
         held: ran.held,
         holder: ran.holder.into_inner(),
     };
-    let entries: Vec<String> = std::fs::read_dir(&locks)
+    let mut entries: Vec<(String, String)> = std::fs::read_dir(&locks)
         .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name != "budgets.lock")
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let text = std::fs::read_to_string(entry.path()).unwrap();
+            (entry.file_name().into_string().unwrap(), text)
+        })
         .collect();
+    entries.sort();
     Served {
         ran,
         registration,
@@ -1681,7 +1719,11 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
             behind.split_once(' ').map(|(number, _)| number.to_owned())
         };
         let number = told.iter().find_map(number).unwrap_or_default();
+        let checks = [[4, 6, 8], [5, 7, 9]][owner];
         [
+            format!(
+                "owner {owner}: body checks: 3 of 3 threads on processors of their own, {checks:?}"
+            ),
             format!(
                 "owner {owner}: incarnation {number} on range {range} ended Stopped, as planned"
             ),
@@ -1728,11 +1770,24 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
         even % 2 == 0 && odd % 2 == 1 && *even < 12 && *odd < 12,
         "each owner's processor lies in its own share of the process's: {bound:?}"
     );
-    assert_eq!(
-        entries.len(),
-        2,
-        "each owner holds one entry of the host's table: {entries:?}"
-    );
+    let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
+    let table = [
+        "budgets.0",
+        "budgets.0.checks",
+        "budgets.1",
+        "budgets.1.checks",
+        "budgets.lock",
+    ];
+    assert_eq!(names, table);
+    let mut held = [0, 2].map(|at| {
+        let (_, owner) = (entries[at].1.trim_end())
+            .rsplit_once("/owner.")
+            .expect("the owner's name");
+        (owner.to_owned(), entries[at + 1].1.clone())
+    });
+    held.sort();
+    let own = |owner: &str, checks: &str| (owner.to_owned(), checks.to_owned());
+    assert_eq!(held, [own("0", "4 6 8\n"), own("1", "5 7 9\n")]);
     let closed = close(
         ran,
         || Ok(()),
@@ -1742,6 +1797,46 @@ fn the_owners_of_a_planned_process_each_serve_over_their_own_plan_directory_proc
     );
     assert!(closed.released());
     let _removed = std::fs::remove_dir_all(&dir);
+}
+
+/// Owner 0 has ten processors: one to poll on, three for its checks and the rest for its recovery, one of them beyond the
+/// affinity mask of 1,024 processors, so its first plan is refused behind the entry it made.
+#[test]
+fn an_owner_whose_first_plan_is_refused_behind_its_entry_leaves_the_host_s_table() {
+    use crate::host::owner_body::{Kept, Owner};
+    use crate::host::several::{Parts, Places, Ranged};
+
+    let setup = crate::bind::authority_tests::Setup::new();
+    let host = setup.host();
+    let locks = crate::host::several::tests::stated(host, 64 << 30, 4_096);
+    let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "drive-unplanned", 0o700);
+    owned(&dir);
+    let several = planned(&dir);
+    let cards = carded(&several, &dir);
+    let permitted: Vec<u32> = (0..12).chain(2_000..2_008).collect();
+    let places = Places::new(host, &locks, 2);
+    let (frames, ports, serves) = (Heap::default(), Leased::default(), Waits::default());
+    let bind = |_: u32| -> std::io::Result<Option<std::io::Error>> { Ok(None) };
+    let ranged: Ranged<'_, Heap, Scripted, Leased, Waits> = Ranged::new(Parts {
+        several: &several,
+        cards: &cards,
+        places: &places,
+        permitted: &permitted,
+        standing: 64,
+        controller: None,
+        bind: &bind,
+        frames: &frames,
+        held: None,
+        ports: &ports,
+        serves: &serves,
+        said: &|_| {},
+    });
+    let none = Kept::default();
+    let refused = "a recovery CPU is beyond the affinity mask";
+    assert_eq!(ranged.place(0, none), Err(refused.to_owned()));
+    let counted = crate::bind::OwnerBudgets::counted(&locks).unwrap();
+    assert_eq!(counted.len(), 0, "{counted:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 fn listed(case: &str, lost: Option<usize>) {
@@ -2053,10 +2148,9 @@ fn a_contained_panic_of_an_owner_whose_port_is_not_known_stopped_reads_a_lost_po
 
     let (drive, _registration) = leased_drive("several-unwinds-bare");
     let quiet = Quiet::new(true, false).unwinding().bare();
-    let mut behind = 0;
     let ran = looped(drive, &quiet, |stop| {
-        behind += u32::from(quiet.places[1].load(Ordering::Acquire) == 2);
-        stop.store(behind > 200, Ordering::Release);
+        let unwound = !quiet.said.lock().unwrap().is_empty();
+        stop.store(unwound, Ordering::Release);
     });
     assert_eq!(ran.held, [1]);
     assert_eq!(
@@ -2202,37 +2296,22 @@ fn a_lent_driver_s_stop_gives_its_proof_once_the_device_answered_and_none_past_f
 
 /// An owner that served through a link would leave its record where the root's mark bars no bind and no release.
 #[test]
-fn an_owner_s_directory_that_is_a_link_refuses_the_owner_s_start_by_name() {
-    use crate::host::several::{Parts, Places, Ranged, Road, road};
+fn an_owner_s_directory_that_became_a_link_refuses_the_owner_s_next_start_by_name() {
+    use crate::host::several::{Parts, Places, Ranged};
 
     let setup = crate::bind::authority_tests::Setup::new();
     let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "drive-linked", 0o700);
-    for name in ["owner.0", "one"] {
-        std::fs::create_dir(dir.join(name)).unwrap();
-    }
-    std::os::unix::fs::symlink("one", dir.join("owner.1")).unwrap();
-    let config = crate::host::config::Config {
-        state: dir.clone(),
-        ..crate::host::plan::shared_by(2)
-    };
-    let entry = NvmeBinding {
-        volume: DRIVE.to_owned(),
-        capacity: 5_625_000_000_000,
-        ..crate::host::recover_reach_tests::mapped_at(crate::failover::records::Reach::Instance)
-    };
-    let several = match road(&config, crate::host::plan::cpus(), &entry) {
-        Ok(Road::Ranges(several)) => several,
-        other => panic!("two owners plan the ranges of the drive: {other:?}"),
-    };
+    owned(&dir);
+    let several = planned(&dir);
     let locks = setup
         .host()
         .under_root(std::path::Path::new(crate::bind::DEVICE_LOCKS));
-    let root = crate::bind::HeldDirectory::open(&dir).unwrap();
+    let cards = carded(&several, &dir);
     let places = Places::new(setup.host(), &locks, 2);
     let (ports, serves, frames) = (Leased::default(), Waits::default(), Heap::default());
     let ranged: Ranged<'_, Heap, Scripted, Leased, Waits> = Ranged::new(Parts {
         several: &several,
-        root: &root,
+        cards: &cards,
         places: &places,
         permitted: &[],
         standing: 64,
@@ -2245,15 +2324,19 @@ fn an_owner_s_directory_that_is_a_link_refuses_the_owner_s_start_by_name() {
         said: &|_| {},
     });
     let locked = |owner| owner_body::Owner::lock(&ranged, owner).map(drop);
-    assert_eq!(
-        locked(0),
-        Ok(()),
-        "control: a directory of its own is locked"
-    );
+    for owner in [0, 1, 0, 1] {
+        assert_eq!(
+            locked(owner),
+            Ok(()),
+            "control: a directory of its own is locked"
+        );
+    }
+    let own = dir.join("owner.1");
+    std::fs::rename(&own, dir.join("one")).unwrap();
+    std::os::unix::fs::symlink("one", &own).unwrap();
     let refused = locked(1).expect_err("a link is no owner's directory");
     let named = format!("the lock of {}: a link ", dir.join("owner.1").display());
     assert!(refused.starts_with(&named), "{refused}");
-    assert!(!dir.join("one").join("bind.lock").exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
