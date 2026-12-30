@@ -628,9 +628,10 @@ rebind. On a detected entry step R2 comes at once when the store is shown to hav
 processes, by the observations its precondition lists. One client's `Regression` or `Checkpoint` shows only that
 this client's watermark and one record disagree, which a watermark file from another source also produces (see
 [a lost watermark file](#a-lost-watermark-file)), and so does the reconciler's own watermark behind a run whose
-configuration named another table, which the `opened` lines of its journal show
-([RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)); alone it licenses no stop,
-and step R3 then says that the fleet is not shown closed.
+configuration named another table, which the `opened` lines of its journal show, and behind a way back to a build
+that does not read the record's format
+([RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) reads both); alone it licenses no
+stop, and step R3 then says that the fleet is not shown closed.
 
 The reconciler exits 3 on a withdrawn client, and its unit does not restart on exit 3
 (`RestartPreventExitStatus=2 3 4 126`). No code reopens the fleet over a restored store: the reopen claim has
@@ -653,7 +654,9 @@ them.
 - **Effect:** REVERSIBLE
 - **Precondition:** a restore is planned, or a read shows, as in step 1, that a client whose configuration names
   `{store_table}` withdrew under `Regression`, `Checkpoint` or `Namespace`. A client that withdrew under `Log`
-  alone does not meet it. Where neither holds and a `withdrawn-regression` page opened this section, go to step
+  alone does not meet it, and neither does the reconciler's own client where
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) (exit 3) read another table,
+  another state path or a record of a later format than the stopped build reads. Where neither holds and a `withdrawn-regression` page opened this section, go to step
   R3.
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`, and such a unit on each host that a

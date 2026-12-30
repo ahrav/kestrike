@@ -1620,8 +1620,21 @@
     service's own, raised by a run over another table, and neither this runbook nor step W1 of
     [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file), which restores a lost file
     or one the service did not last write, holds an act for it. Where the lines name one `<table>` and
-    `<endpoint>` under two `<id>`s, the table was made again or restored between those runs. In that case,
-    wherever the lines name one table and one `<id>`, and where the journal holds no such line, follow
+    `<endpoint>` under two `<id>`s, the table was made again or restored between those runs.
+    Where they name one `<table>`, one `<id>` and one `<path>`, read the last `status.json` of the stopped run.
+    A shard row whose `error` reads `Regression(Value(Shard(...)))` can stand for a record of a later format
+    than that run's build reads, at the version that the watermark holds, as behind a way back of the
+    executable. Read that shard's record with the decoder of `main`'s head ([reading a store
+    record](README.md#reading-a-store-record)), hold its `ver:` to the version that
+    `sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler marks {state_dir}/watermark` prints for the
+    shard, and hold its `format:` line to the `reads=` range of the line `family=ShardRecord` that the stopped
+    run's own file prints for `--version`. A format above that range is a whole record, and no store went back:
+    keep the unit stopped and the `watermark` as it stands, open no step of the store restore, and escalate to
+    `{escalation_owner}` with both lines. The way out is an executable whose range holds the format, installed
+    by the status reader entry of [RB-activation step
+    11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) over the same
+    state directory.
+    In every other case of one table and one `<id>`, under two `<id>`s, and where the journal holds no such line, follow
     [RB-store-degraded](RB-store-degraded.md#store-restore).
     `Log`: first read the line `the watermark did not record: <error>` among the same lines. A run prints it
     once, for the watermark write whose failure withdrew its client, and `<error>` is that write's own error,
