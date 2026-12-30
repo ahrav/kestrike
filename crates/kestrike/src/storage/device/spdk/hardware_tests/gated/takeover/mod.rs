@@ -37,7 +37,8 @@
 //!   a cycle of these forms is read for the device's answer to the preempt and for no step of the product's takeover.
 //! - STORE-LISTED: nothing holds the former's store quiet in those two forms, and the successor reads a copy of it. So
 //!   each record of the former's stream states that store, at the answer to an ask and at the stream's end, beside the
-//!   listing of the copy in the successor's record. Three equal listings show one content at three instants alone.
+//!   listing of the copy in the successor's record. Three equal listings show one content at those three readings
+//!   alone, each of which takes one file behind the other.
 
 mod adapter;
 mod adapter_tests;

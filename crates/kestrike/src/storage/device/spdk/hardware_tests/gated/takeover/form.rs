@@ -24,7 +24,7 @@ pub(crate) enum Form {
     /// The former's own host starts again and preempts its own registration.
     #[serde(rename = "self")]
     Own,
-    /// The second host of the pair preempts the former, which submits nothing behind its loss.
+    /// The second host of the pair preempts the former, which tries nothing more as its tenure hands the driver back.
     #[serde(rename = "foreign")]
     Foreign,
     /// The second host preempts the former, which then writes once more to each named extent.
