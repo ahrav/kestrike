@@ -22,6 +22,7 @@ use crate::failover::report::{
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
 use crate::host::fallback::{Fallback, fall_back};
+use crate::host::inputs_tests::Windowed;
 use crate::host::lane::Lane;
 use crate::host::link::{Incarnation, Link, Status};
 use crate::host::recover_tests::{Identity, own_holds};
@@ -118,6 +119,7 @@ struct Plan {
     /// Each mutating turn attempts `removes` REMOVE appends before its own mutation.
     removes: u64,
     once: bool,
+    stop: Option<u64>,
     aged: bool,
 }
 
@@ -141,6 +143,7 @@ impl Plan {
             covered: 0,
             removes: 0,
             once: false,
+            stop: None,
             aged: false,
         }
     }
@@ -213,6 +216,7 @@ struct Ran {
     after: ShardRecord,
     left: Option<Left>,
     stopped: Option<StoppedFills>,
+    left_by_the_stop: u64,
     asked: Option<([u64; 2], (u32, u64))>,
 }
 
@@ -513,6 +517,10 @@ fn tenure(
         let (mut stopped, mut asked) = (None, None);
         let (mut behind_end, mut writes_at_end, mut covers_acked) = (0_u64, 0_usize, 0_usize);
         let (mut pass_at_end, mut named_at_end) = (None, None);
+        let skips = Cell::new(false);
+        if plan.stop.is_some() {
+            stage.patience = 80 * WINDOW_US;
+        }
         let (mut turn, mut serial) = (0_u64, 0_u64);
         let (ending, _) = stage.serve_until(
             |rounds, _, stop| {
@@ -613,6 +621,9 @@ fn tenure(
                     ended.set(true);
                 }
                 if ended.get() {
+                    if skips.get() {
+                        rounds.skip.set(rounds.skip.get() + 2 * WINDOW_US);
+                    }
                     stop.store(true, Ordering::Release);
                 }
             },
@@ -672,7 +683,7 @@ fn tenure(
                     entries.extend(status.entry);
                     statuses.push(status);
                 }
-                if owner.held_invalidations() == 0 {
+                if owner.held_invalidations() == 0 && owner.authority_state() == State::Serving {
                     covers_acked = mutations.covers.len();
                 }
                 let log = storage.with_suffix(|log| {
@@ -724,6 +735,15 @@ fn tenure(
                 }
                 if plan.cut.is_some_and(|(at, _)| turn == at) {
                     cut_now.set(true);
+                } else if plan.stop == Some(turn) {
+                    ended.set(true);
+                    match plan.meeting {
+                        Some(Meeting::Withdraws(cause)) => {
+                            owner.authority_event(Event::Withdraw(cause), now);
+                        }
+                        Some(Meeting::Closes) => skips.set(true),
+                        _ => {}
+                    }
                 } else if turn <= plan.mutating_turns {
                     serial += 1;
                     for _ in 0..plan.removes {
@@ -747,6 +767,9 @@ fn tenure(
         if probing.is_some() {
             *probes.entry("unanswered".to_owned()).or_insert(0_u64) += 1;
         }
+        let left_by_the_stop = storage
+            .with_suffix_counted(|log| log.pending_records())
+            .unwrap_or(u64::MAX);
         let accepted = control.accepted(Operation::Write);
         assert!(
             ending.exit != Exit::Rerun(Rerun::Metadata)
@@ -794,6 +817,7 @@ fn tenure(
             before,
             after: shard_record(&stage.store),
             left,
+            left_by_the_stop,
             stopped,
             asked,
         }
@@ -912,6 +936,8 @@ const NONE: [String; 0] = [];
 const HOUR_US: u64 = 3_600_000_000;
 
 const ASKED_US: u64 = 50_000;
+
+const WINDOW_US: u64 = 2_000_000;
 
 const EVERY_PAYLOAD_WRITE: Span = Span::Burst {
     turns: u64::MAX / 2,
@@ -2275,5 +2301,75 @@ fn a_journal_block_that_takes_no_write_ends_each_tenure_that_reaches_it_once_the
         );
         assert_eq!(firing(&ran.entries).last(), Some(&("write-failed", 1)));
         assert_eq!(metadata_of(ran.ending.as_ref()), Some(FAILED), "{again}");
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Lost {
+    Block,
+    Authority,
+    Window,
+}
+
+#[test]
+fn a_stop_that_leaves_its_last_block_names_the_count_and_the_next_start_serves_no_acknowledged_invalidate()
+ {
+    let _window = Windowed::of(WINDOW_US);
+    for lost in [Lost::Block, Lost::Authority, Lost::Window] {
+        let (mut named, mut acknowledged) = (0, 0);
+        for (cover, stop) in [false, true]
+            .into_iter()
+            .flat_map(|cover| (2..=14).map(move |stop| (cover, stop)))
+        {
+            let row = format!("{lost:?} cover {cover} stop {stop}");
+            let mut world = World::seeded(1);
+            let warm = world.held.clone();
+            let plan = Plan {
+                stop: Some(stop),
+                cover,
+                ..ROLLS
+            };
+            let plan = match lost {
+                Lost::Block => plan.failing(Class::Journal, stop, Span::Burst { turns: 1 << 40 }),
+                Lost::Authority => Plan {
+                    meeting: Some(Meeting::Withdraws(Cause::Unheld)),
+                    ..plan
+                },
+                Lost::Window => Plan {
+                    meeting: Some(Meeting::Closes),
+                    ..plan
+                },
+            };
+            let ran = world.run(Identity::owner(), plan);
+            let kept = ran.left_by_the_stop;
+            let exit = match kept {
+                0 => Exit::Stopped,
+                left => Exit::Fault(format!("{} {left}", crate::host::serve::TAIL_LEFT)),
+            };
+            assert_eq!(ran.exit, exit, "{row}");
+            named += u32::from(kept > 0);
+            let durable = ran
+                .states
+                .iter()
+                .filter(|(at, _)| *at < ran.durable)
+                .count();
+            let acked = &ran.covers[..ran.covers_acked];
+            let gone = |held: &Held| acked.iter().any(|n| !held.contains_key(n));
+            let there = |held: &Held| acked.iter().any(|n| held.contains_key(n));
+            let ahead = durable
+                .checked_sub(1)
+                .map_or(&warm, |last| &ran.states[last].1);
+            acknowledged +=
+                u32::from(there(ahead) && ran.states.last().is_some_and(|(_, held)| gone(held)));
+            let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
+            restarted.unwrap_or_else(|wrong| panic!("{row}: {wrong}"));
+        }
+        assert!(named > 0, "{lost:?}: no stop left a block");
+        if !matches!(lost, Lost::Authority) {
+            assert!(
+                acknowledged > 0,
+                "{lost:?}: no acknowledged INVALIDATE stood in a lost block"
+            );
+        }
     }
 }
