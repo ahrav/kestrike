@@ -335,6 +335,8 @@ fn a_refusal_behind_the_mark_s_lay_leaves_no_directory_and_no_mark() {
     let mut moved = world.drive.clone();
     moved.nvme.as_mut().unwrap().bdf = "0000:00:1e.0".to_owned();
     moved.write(&world.root.join("mappings")).unwrap();
+    // The owner's record is refused as well, so the line shows that the drive's record is read ahead of it.
+    world.recorded(1, &earlier);
     let another = "the mappings record another device entry under the owner lock than the owners were planned on: ";
     let refused = world.refused();
     assert!(refused.starts_with(another), "{refused}");
