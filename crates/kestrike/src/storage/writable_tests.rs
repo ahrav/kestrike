@@ -6478,6 +6478,49 @@ fn a_small_fill_that_no_other_joins_leaves_from_the_buffer_it_came_in() {
     }
 }
 
+/// A record of four units fills the small buffer that its run keeps. A one-page record behind it is laid in the run and
+/// needs a fifth unit there, so the run moves to a receive-write buffer ahead of the page; with none free the page goes
+/// from a buffer of its own.
+#[test]
+fn a_page_laid_behind_a_full_small_buffer_moves_the_run_to_a_receive_write_buffer() {
+    use super::device::PoolKind::{ReceiveSmall, ReceiveWrite};
+    let mut config = wide_config(8, 128);
+    config.volume.write_join = 2 * BUFFER;
+    let payloads = [bytes(4 * IO_UNIT - 200, 6), bytes(1_000, 4)];
+    for (taken, held, commands) in [(0, [2, 1], 1), (2, [0, 0], 2)] {
+        let named = format!("{taken} taken receive-write buffers");
+        let storage = wide_from(2, &config);
+        let buffers = arena_classed((2, 2 * BUFFER), (2, SMALL_EXTENT));
+        let (volume, control) = attach_with(&storage, &buffers, 2 * BUFFER);
+        let mut dev = Device { volume, control };
+        let free = || [ReceiveSmall, ReceiveWrite].map(|kind| buffers.report(kind).free);
+        let others: Vec<_> = (0..taken)
+            .map(|_| dev.volume.acquire_write_buffer().unwrap())
+            .collect();
+        let before = dev.control.accepted(Operation::Write);
+        let mut fills = Vec::new();
+        for (n, payload) in (1..).zip(&payloads) {
+            let mut fill = reserve(&storage, &key(n), 0, payload.len()).unwrap();
+            let received = fill.receive(&mut dev.volume, payload, &mut ample_io());
+            assert_eq!(received, Ok(payload.len()), "{named}: fill {n}");
+            fills.push(fill);
+        }
+        assert_eq!(free(), held, "{named}");
+        dev.volume.flush_writes();
+        let sent = dev.control.accepted(Operation::Write) - before;
+        assert_eq!(sent, commands, "{named}");
+        settle(&mut dev.volume, &dev.control);
+        drop(others);
+        assert_eq!(free(), [2, 2], "{named}");
+        for (fill, payload) in fills.into_iter().zip(&payloads) {
+            let lease = fill
+                .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                .unwrap();
+            assert_eq!(dev.read(&lease), *payload, "{named}");
+        }
+    }
+}
+
 /// Small fills hold one receive-write buffer between the two of them that join, and none for one that stands alone.
 /// A large body behind them, which stages its two segments in one each, therefore takes the last two in their turn, ahead
 /// of any flush. Its second segment joins the run of its first, and one buffer stands free again.
