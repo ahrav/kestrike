@@ -1416,6 +1416,7 @@
         "failover::zone_loop::tests::succession::a_hold_that_the_claim_latches_at_created_refuses_a_shard_write_in_flight_and_is_barred_once",
         "failover::zone_loop::tests::succession::a_loop_repeats_the_barrier_of_a_hold_at_created_until_it_sees_it_land",
         "failover::zone_loop::tests::succession::a_hold_at_created_whose_write_back_loses_to_the_shard_write_in_flight_is_lost_by_name",
+        "failover::zone_loop::tests::succession::a_build_that_writes_no_judged_tenure_alarms_at_each_claim_of_an_ended_owner_and_writes_nothing",
         "failover::zone_loop::tests::disks::two_shards_take_a_disk_each_and_the_second_finds_none_where_one_is_listed",
         "failover::zone_loop::tests::disks::the_disk_that_names_the_shard_is_picked_ahead_of_a_free_one_with_a_lower_name",
         "failover::zone_loop::tests::disks::an_unread_record_stops_the_pick_at_issued_and_is_the_answer_at_open_where_no_other_disk_fits",
