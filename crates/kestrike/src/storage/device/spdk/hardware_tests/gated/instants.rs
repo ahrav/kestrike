@@ -170,9 +170,10 @@ impl Instant {
         }
     }
 
-    /// Whether this is the instant of a hold: each but `streaming`. The hold of a write parks the owner, and the
-    /// owner's record states it at this instant's word. The hold of the pass parks no thread of the owner, and the
-    /// same record states it. A point's hold is stated by the trip record of the writes and not by the owner's.
+    /// Whether this is the instant of a hold: each but `streaming`, `late` and `loss`. The hold of a write parks
+    /// the owner, and the owner's record states it at this instant's word. The hold of the pass parks no thread of
+    /// the owner, and the same record states it. A point's hold is stated by the trip record of the writes and not
+    /// by the owner's.
     pub(crate) fn held(self) -> bool {
         !matches!(self, Self::Streaming | Self::Late | Self::Loss)
     }
