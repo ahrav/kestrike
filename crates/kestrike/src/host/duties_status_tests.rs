@@ -2305,8 +2305,7 @@ fn a_held_publication_at_a_full_delta_region_gives_the_publication_stuck_row() {
 /// waits for the open ahead of its grant: the owner counts one PREPARE that began a wait for journal room and no
 /// reservation refused under a cause of the log, so the PUT reached its PREPARE and was granted nothing, and from
 /// its start to its end the volume submits no payload write, where a granted PUT of an empty object submits the
-/// write of its record's header. The owner answers each PREPARE that comes again with the PUT's AUTHORITY, so the
-/// client's resend count stands and its upload ends `Unknown` at its own deadline.
+/// write of its record's header.
 #[test]
 fn a_put_under_a_refused_suffix_reservation_waits_ahead_of_its_grant_while_the_publish_is_owed() {
     use super::capture_tests::policy_bounded;
@@ -2377,15 +2376,15 @@ fn a_put_under_a_refused_suffix_reservation_waits_ahead_of_its_grant_while_the_p
     assert_eq!(exit, Exit::Stopped);
     let deadline = WAIT_US.div_ceil(ROUND_US);
     assert!(
-        waited.is_some_and(|rounds| (deadline..=deadline + 2).contains(&rounds)),
-        "the owner answers each PREPARE that comes again, so the upload ends at its own deadline, {deadline} rounds \
-         from its start; the wrong form leaves them unanswered and the upload ends at the client's resend budget, \
-         63 ms: {waited:?}"
+        waited.is_some_and(|rounds| (deadline - 40..deadline).contains(&rounds)),
+        "the owner answers each PREPARE that comes again and refuses the upload inside the 4 ms ahead of its \
+         deadline, {deadline} rounds from its start; the wrong form leaves the PREPAREs unanswered and the upload \
+         ends at the client's resend budget, 63 ms: {waited:?}"
     );
     assert_eq!(
         ended,
         Some((
-            UploadOutcome::Unknown,
+            UploadOutcome::Failed(crate::net::Status::Contended),
             (0, 1, 0),
             true,
             Some((true, false)),

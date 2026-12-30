@@ -304,10 +304,11 @@ impl<'a> PacketPool<'a> {
         lease: &mut PacketLease<'_>,
         range: std::ops::Range<usize>,
     ) -> Result<NicHold<'a>, HoldError> {
+        self.zero_back(lease, &range);
         self.ranged(lease, range).hold()
     }
 
-    /// `hold_edged` zeroes the padding as [`hold`](Self::hold) does, then takes a device reference to `lease`'s `range` with write access to the `front` bytes before the range and to the padding after it.
+    /// `hold_edged` takes a device reference to `lease`'s `range` and preserves the padding when acquiring the hold. The hold grants write access to the `front` bytes before the range and the padding after it.
     ///
     /// # Safety
     ///
@@ -331,7 +332,7 @@ impl<'a> PacketPool<'a> {
         unsafe { source.hold_edged(front) }
     }
 
-    /// `hold_inner` has the same panic conditions as [`hold`](Self::hold). Before acquiring the device reference, `hold_inner` zeroes any padding from the range's exclusive buffer end offset to the next `IO_UNIT` boundary.
+    /// `hold_inner` has the same panic conditions as [`hold`](Self::hold) and preserves the bytes behind the range.
     ///
     /// # Errors
     ///
@@ -344,17 +345,17 @@ impl<'a> PacketPool<'a> {
         self.ranged(lease, range).hold_inner()
     }
 
-    fn ranged<'s>(
-        &self,
-        lease: &'s mut PacketLease<'_>,
-        range: std::ops::Range<usize>,
-    ) -> SourceRange<'s, 'a> {
+    fn span(&self, lease: &PacketLease<'_>, range: &std::ops::Range<usize>) -> (usize, usize) {
         assert!(
             lease.belongs_to(self) && range.start <= range.end && range.end <= lease.len,
             "a held range lies inside the bytes this view's lease holds"
         );
         let first = self.layout.data_offset + lease.start;
-        let (start, end) = (first + range.start, first + range.end);
+        (first + range.start, first + range.end)
+    }
+
+    fn zero_back(&self, lease: &mut PacketLease<'_>, range: &std::ops::Range<usize>) {
+        let (_, end) = self.span(lease, range);
         let unit = end.next_multiple_of(IO_UNIT);
         if end < unit && lease.padded != end {
             if lease.buffer.bytes()[end..unit] != ZEROS[..unit - end] {
@@ -362,6 +363,14 @@ impl<'a> PacketPool<'a> {
             }
             lease.padded = end;
         }
+    }
+
+    fn ranged<'s>(
+        &self,
+        lease: &'s PacketLease<'_>,
+        range: std::ops::Range<usize>,
+    ) -> SourceRange<'s, 'a> {
+        let (start, end) = self.span(lease, &range);
         let source = self.pool.source(&lease.buffer, start..end);
         source.expect("the lease's buffer is this view's")
     }

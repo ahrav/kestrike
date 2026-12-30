@@ -1011,10 +1011,10 @@ It takes every exit of the library as eligible for a next start. The tree's
 owner program, `kestrike-owner`, starts fewer. A store request that ended
 unknown or unavailable ends its run with status 9; its supervision then ends,
 its unit does not restart it, and a person makes the next start. On a host
-that its configuration lists as one without an IOMMU, a killed run leaves the
-mark of the boot, which refuses each start until a reboot. The model covers
-neither, so `Reopens` says nothing of that program until such a start or
-reboot.
+with no IOMMU, which its configuration lists as such, a killed run leaves the
+mark of the boot, which refuses each start until a start's proofs lift it or
+the host reboots. The model covers neither, so `Reopens` says nothing of that
+program until such a start or reboot.
 
 `Advance` models the usable child taking its next recovery step: acquisition
 returns, polling and completions advance bootstrap, and the feed completes
