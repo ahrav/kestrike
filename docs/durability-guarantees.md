@@ -1586,7 +1586,9 @@ object's absence is accounted to it.
   `tenure-roll-restarts-at-e-plus-one-and-resumes-before-the-withdrawal`:
   "a roll for no free slot or a placement refusal skips the Publish"). The
   prefix model's section states the same limit for a set that takes no slot a second time (`quint/README.md`, the
-  prefix model: "publishes at" and "most `SLOTS` captures.").
+  prefix model: "publishes at" and "most `SLOTS` captures."). The model's set that `drain` builds, as each tenure's set
+  is built, takes a quarantined slot again until a unit command ends in another way than a posted success. The
+  model states no count of the captures ahead of that end.
 - **The pass at the open of a cold tenure.** This point states the behavior of the commit above, and not
   that of 2026-12-15. A tenure whose duties hold a capture policy and
   that opens cold, over a record that names no checkpoint,
