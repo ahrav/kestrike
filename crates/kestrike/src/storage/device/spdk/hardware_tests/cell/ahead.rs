@@ -7,7 +7,7 @@ use super::memory::{Inside, Port, Posted};
 use super::ops::{Class, Compare, Op};
 use super::peer::{
     ASK_AGAIN_US, Form, GETS, LARGE, LaidLines, NEAR_NS, Phase, Prepares, READY, SMALL, Shared,
-    Wire, seat, short,
+    Wire, seat, short, uploads,
 };
 use crate::net::{
     Bootstrap, Caps, Direction, FLOWS, FRAGMENT_LEN, FragmentGeometry, HEADER_LEN, HEADER_TAG_LEN,
@@ -890,7 +890,8 @@ impl<'e> Ahead<'e> {
                 };
                 let mut put = Put::new((Step::Begin, 0), cut, laid);
                 put.whole = whole;
-                put.early = whole || ahead > 0 || lengths && self.prepares == Prepares::Begin;
+                let follows = matches!(self.prepares, Prepares::Stated | Prepares::Begin);
+                put.early = whole || ahead > 0 || lengths && follows;
                 put.lead = if put.early { 2 } else { 0 };
                 (put.ahead, put.grant) = (ahead, ahead);
                 Work::Put(put)
@@ -1761,6 +1762,7 @@ pub(super) fn run(
     let count = sessions.len();
     let made_ns = (sessions.iter().map(Ahead::near).min()).unwrap_or(NEAR_NS);
     let (slots, bounds) = wire.bounds();
+    let uploads = uploads(&wire.config);
     let mut phase = None::<Phase>;
     let mut steps = 0_u64;
     while !shared.stopped() {
@@ -1825,8 +1827,10 @@ pub(super) fn run(
                 |send, planned, kind| {
                     (0..count).any(|turn| {
                         let session = &mut sessions[(send + turn) % count];
+                        let fills = session.held[LARGE] + session.held[SMALL];
                         session.held.iter().sum::<u32>() < slots
                             && session.held[kind] < bounds[kind]
+                            && (kind == GETS || fills < uploads)
                             && session.start(
                                 (send, planned),
                                 kind,
