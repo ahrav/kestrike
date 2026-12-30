@@ -669,38 +669,36 @@ const TAIL_STREAM: &str = "KESTRIKE_TEST_ERROR_STREAM";
 /// return, and well inside the start's wait for its queue.
 pub(super) const UNREAD: Duration = Duration::from_millis(100);
 
-/// A start that is refused says why in the native lines it produced last,
-/// and a process that exits right behind the refusal has a reader that
-/// still drains its error stream. The child's error stream at its start is
-/// a full pipe, which its reader begins to drain [`UNREAD`] behind the
-/// child's report that the start is next. The child ends itself at once
-/// behind the refused start, with no exit handler run, and the reader gets
-/// the start's refusal line behind the fill. A start that returns its
-/// refusal with no wait for the queue has ended its process by then, with
-/// the line unwritten. The fill's line, which DPDK logs ahead of any
-/// start, stands on the stream the child was started with.
-#[test]
-fn a_refused_start_s_line_reaches_a_draining_error_stream_ahead_of_the_process_s_exit() {
+/// The child's report that the step a case names is next.
+const NEXT: &str = "the case's step is next";
+
+/// Points descriptor 2 of a child at the pipe that its parent named.
+fn on_the_parent_s_pipe() {
+    let named = std::env::var_os(TAIL_STREAM).expect("premise: the parent names the pipe");
+    let stream = std::fs::OpenOptions::new().write(true).open(named);
+    let stream = stream.expect("premise: the pipe opens");
+    // SAFETY: a plain descriptor call on this child's own table; descriptor 2 is no `OwnedFd`'s.
+    assert_eq!(unsafe { libc::dup2(stream.as_raw_fd(), 2) }, 2);
+}
+
+/// What a child left on the pipe that is its error stream, and how it ended.
+struct Tail {
+    /// The bytes that the parent put into the pipe ahead of the child.
+    fill: String,
+    text: String,
+    status: Option<i32>,
+    /// The lines on the stream that the child was started with.
+    stderr: Vec<String>,
+}
+
+/// Runs the child of `case` over a pipe that the parent fills whole ahead of it where `full` holds. The parent leaves the
+/// pipe unread for [`UNREAD`] behind the child's report of [`NEXT`] and then reads it to its end.
+fn drained(case: &str, full: bool) -> Tail {
     use std::fs::OpenOptions;
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
 
-    use crate::exact_child::{ExactChild, Outcome, is_child, report};
-    const NEXT: &str = "the start is next";
-    if is_child(TAIL) {
-        let code = ops_table_filled();
-        let named = std::env::var_os(TAIL_STREAM).expect("premise: the parent names the pipe");
-        let stream = OpenOptions::new().write(true).open(named);
-        let stream = stream.expect("premise: the pipe opens");
-        // SAFETY: a plain descriptor call on this child's own table; descriptor 2 is no `OwnedFd`'s.
-        assert_eq!(unsafe { libc::dup2(stream.as_raw_fd(), 2) }, 2);
-        drop(stream);
-        report(NEXT);
-        let refused = Environment::initialize(&valid()).err();
-        let status = i32::from(refused != Some(EnvError::PreInit(code)));
-        // SAFETY: ends the process at once; no exit handler runs.
-        unsafe { libc::_exit(status) };
-    }
+    use crate::exact_child::{ExactChild, Outcome};
     let base = crate::bind::fixture::temp_base();
     let root = crate::scratch::own_dir(&base, "native-log", 0o700);
     let named = root.join("error-stream");
@@ -717,12 +715,14 @@ fn a_refused_start_s_line_reaches_a_draining_error_stream_ahead_of_the_process_s
     // SAFETY: a plain descriptor call on the case's own pipe.
     let size = unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETPIPE_SZ, 1) };
     let size = usize::try_from(size).expect("premise: the pipe takes a capacity");
-    let fill = "f".repeat(size);
-    let filled = write.write(fill.as_bytes()).ok();
-    assert_eq!(filled, Some(size), "premise: the fill takes the pipe whole");
-    assert!(write.write(b"f").is_err(), "premise: the pipe is full");
+    let fill = "f".repeat(if full { size } else { 0 });
+    if full {
+        let filled = write.write(fill.as_bytes()).ok();
+        assert_eq!(filled, Some(size), "premise: the fill takes the pipe whole");
+        assert!(write.write(b"f").is_err(), "premise: the pipe is full");
+    }
     let stream = [(TAIL_STREAM, named.as_os_str())];
-    let mut child = ExactChild::spawn(TAIL, &stream).expect("the child starts");
+    let mut child = ExactChild::spawn(case, &stream).expect("the child starts");
     let next = child.next_report(Instant::now() + CHILD);
     drop(write);
     std::thread::sleep(UNREAD);
@@ -746,11 +746,41 @@ fn a_refused_start_s_line_reaches_a_draining_error_stream_ahead_of_the_process_s
         panic!("the child ended otherwise than by its own exit: {outcome:?}");
     };
     assert_eq!(next.as_deref(), Some(NEXT));
-    assert_eq!(status.code(), Some(0), "the child's own exit");
-    assert_eq!(stderr, [REFUSED.trim_end()], "the fill's line");
-    let text = String::from_utf8_lossy(&text);
-    assert_eq!(text, format!("{fill}{REFUSED}"));
     removed.expect("the case's directory is removed");
+    Tail {
+        fill,
+        text: String::from_utf8_lossy(&text).into_owned(),
+        status: status.code(),
+        stderr,
+    }
+}
+
+/// A start that is refused says why in the native lines it produced last,
+/// and a process that exits right behind the refusal has a reader that
+/// still drains its error stream. The child's error stream at its start is
+/// a full pipe, which its reader begins to drain [`UNREAD`] behind the
+/// child's report that the start is next. The child ends itself at once
+/// behind the refused start, with no exit handler run, and the reader gets
+/// the start's refusal line behind the fill. A start that returns its
+/// refusal with no wait for the queue has ended its process by then, with
+/// the line unwritten. The fill's line, which DPDK logs ahead of any
+/// start, stands on the stream the child was started with.
+#[test]
+fn a_refused_start_s_line_reaches_a_draining_error_stream_ahead_of_the_process_s_exit() {
+    use crate::exact_child::{is_child, report};
+    if is_child(TAIL) {
+        let code = ops_table_filled();
+        on_the_parent_s_pipe();
+        report(NEXT);
+        let refused = Environment::initialize(&valid()).err();
+        let status = i32::from(refused != Some(EnvError::PreInit(code)));
+        // SAFETY: ends the process at once; no exit handler runs.
+        unsafe { libc::_exit(status) };
+    }
+    let tail = drained(TAIL, true);
+    assert_eq!(tail.status, Some(0), "the child's own exit");
+    assert_eq!(tail.stderr, [REFUSED.trim_end()], "the fill's line");
+    assert_eq!(tail.text, format!("{}{REFUSED}", tail.fill));
 }
 
 const FINISHED: &str = "native::log_tests::a_finish_s_native_line_reaches_a_draining_error_stream_ahead_of_the_process_s_exit";
@@ -796,21 +826,33 @@ const LEAVES: &str =
     "native::log_tests::a_process_that_leaves_gives_a_draining_error_stream_its_last_native_line";
 
 /// A process that leaves a device in reach ends with no exit handler run, and the native libraries' lines have a queue
-/// of their own that no other line of the process waits for. The child logs its last native line and leaves at once.
+/// of their own that no other line of the process waits for. The child fills its error stream, logs its last native
+/// line, which the queue then holds, and leaves. Rejects an end that waits for nothing, which loses that line.
 #[test]
 fn a_process_that_leaves_gives_a_draining_error_stream_its_last_native_line() {
-    use crate::exact_child::{ExactChild, Outcome, is_child};
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use crate::exact_child::{is_child, report};
     if is_child(LEAVES) {
+        on_the_parent_s_pipe();
         refused_start();
+        let named = std::env::var_os(TAIL_STREAM).expect("premise: the parent names the pipe");
+        let mut filling = std::fs::OpenOptions::new();
+        filling.write(true).custom_flags(libc::O_NONBLOCK);
+        let mut filling = filling.open(named).expect("premise: the pipe opens");
+        while filling.write(b"f").is_ok() {}
         assert!(mempool::register().is_err(), "premise: DPDK logs a line");
+        report(NEXT);
         super::leave(13);
     }
-    let child = ExactChild::spawn(LEAVES, &[]).expect("the child starts");
-    let outcome = child.finish(Instant::now() + CHILD);
-    let Outcome::Failed { status, stderr, .. } = outcome else {
-        panic!("the child ended otherwise than by its own exit: {outcome:?}");
-    };
-    assert_eq!(status.code(), Some(13), "the child's own exit");
-    let line = REFUSED.trim_end();
-    assert_eq!(stderr, [line, line, line]);
+    let tail = drained(LEAVES, false);
+    assert_eq!(tail.status, Some(13), "the child's own exit");
+    assert!(tail.stderr.is_empty(), "{:?}", tail.stderr);
+    let last = format!("f{REFUSED}");
+    assert!(
+        tail.text.ends_with(&last),
+        "{:?}",
+        tail.text.trim_end_matches('f')
+    );
 }
