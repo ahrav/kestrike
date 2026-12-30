@@ -39,6 +39,7 @@ pub(crate) const LEFT: &str =
     "the ledger's name was left, and create wrote no line feed behind the created file's header";
 pub(crate) const TAKEN: &str =
     "the ledger's name holds another file than the created one, or is unread";
+pub(crate) const BARE: &str = "the ledger holds a byte behind its header line";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -420,22 +421,9 @@ impl Book {
         if expected.form != FORM {
             return Err("the ledger's header is of another form".to_owned());
         }
-        let name = dir.join(LEDGER);
-        let opened = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&name);
-        let file = match opened {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(failed(error)),
+        let Some((file, name)) = Self::locked(dir)? else {
+            return Ok(None);
         };
-        file.try_lock().map_err(lock_refusal)?;
-        let meta = file.metadata().map_err(failed)?;
-        if !meta.file_type().is_file() || meta.len() > MAX_LEDGER {
-            return Err("the ledger is no regular file of a ledger's size".to_owned());
-        }
         let mut row = Vec::new();
         let read = streamed(io::BufReader::new(&file), Some(expected), BOUNDS, &mut row);
         let read = read.map_err(refusal)?;
@@ -477,6 +465,59 @@ impl Book {
         book.next = ledger.lines.len() as u64;
         book.last = ledger.lines.last().map(|line| line.session);
         Ok(Some((ledger, book)))
+    }
+
+    /// `locked` opens the entry at `dir.join(LEDGER)` with no link followed and no wait on a pipe, takes the ledger's lock on the descriptor and holds the file to a regular file of at most `MAX_LEDGER` bytes. It returns `Ok(None)` where no entry stands at the name, and else the descriptor with that name.
+    fn locked(dir: &Path) -> Result<Option<(File, PathBuf)>, String> {
+        let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
+        let name = dir.join(LEDGER);
+        let opened = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&name);
+        let file = match opened {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(failed(error)),
+        };
+        file.try_lock().map_err(lock_refusal)?;
+        let meta = file.metadata().map_err(failed)?;
+        if !meta.file_type().is_file() || meta.len() > MAX_LEDGER {
+            return Err("the ledger is no regular file of a ledger's size".to_owned());
+        }
+        Ok(Some((file, name)))
+    }
+
+    /// `bare` is the look at the ledger of a cycle none of whose acts was sent. It returns `Ok(None)` where no entry stands at `dir.join(LEDGER)`, and the ledger with its book where the file is one whole header line of `expected`, ended by its line feed, and no byte behind it. The book holds the lock from the look on, as a book of `open` does, so the caller judges with the file it looked at. `bare` writes no byte: where `open` cuts a torn tail and writes the last whole row again, `bare` refuses and the file stands as it stood.
+    ///
+    /// # Errors
+    ///
+    /// `bare` returns the refusals of `open` for the header's form, the lock, the file's type and size and a header that `streamed` refuses, a header with no line feed among them as `NO_HEADER`. It returns `BARE` for a file that holds a row or an unterminated tail behind its header line and for a file whose length is another than the bytes it read, and the refusals of `standing` for an entry at the ledger's name that is not the descriptor's file.
+    pub(crate) fn bare(dir: &Path, expected: &Header) -> Result<Option<(Ledger, Self)>, String> {
+        if expected.form != FORM {
+            return Err("the ledger's header is of another form".to_owned());
+        }
+        let Some((file, name)) = Self::locked(dir)? else {
+            return Ok(None);
+        };
+        let read = streamed(
+            io::BufReader::new(&file),
+            Some(expected),
+            BOUNDS,
+            &mut Vec::new(),
+        );
+        let Streamed {
+            ledger,
+            taken,
+            whole,
+            ..
+        } = read.map_err(refusal)?;
+        let headed = ledger.lines.is_empty() && whole == taken;
+        if !headed || standing(&file, &name)?.len() != taken {
+            return Err(BARE.to_owned());
+        }
+        Ok(Some((ledger, Self::over(file, name, expected.keys, whole))))
     }
 
     /// `append` advances the sequence number only after `sync_data` succeeds.

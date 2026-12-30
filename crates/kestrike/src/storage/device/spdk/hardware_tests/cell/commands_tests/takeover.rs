@@ -686,6 +686,31 @@ fn the_first_check_judges_the_successor_ahead_of_its_own_fill_and_a_second_check
     );
 }
 
+/// A check that is given the takeover boundary judges the successor with no pattern record by the peer's
+/// ledger, and asks its seam's question at no place: the question stands where the check would refuse the
+/// missing pattern record, and this check does not refuse it.
+#[test]
+fn a_check_given_the_takeover_boundary_asks_its_seam_no_question() {
+    use super::super::commands::Seam;
+    use super::super::exercise::Exercise;
+    use super::super::rules::Opening;
+    let (mut cell, mut mem) = taken_over(Opened::Warm, true);
+    let record = probed(&cell, &ANSWERED);
+    given(&mut cell, &record);
+    assert!(!cell.dir().join("cell-pattern").exists());
+    let asked = std::cell::Cell::new(0_u32);
+    let unsent = |_: &Exercise, _: u64, _: &Opening| {
+        asked.set(asked.get() + 1);
+        true
+    };
+    let handed = Seam::asking(&unsent);
+    let (exit, out) = cell.check_handed(&seen("b1", true), Some(&mut mem), handed);
+    let result = super::tagged(&out, "RESULT").expect("one RESULT line");
+    assert_eq!((exit, &result["ok"]), (0, &json!(true)), "{out}");
+    assert_eq!(result["reason_code"], OPENED_WARM, "{out}");
+    assert_eq!(asked.get(), 0, "the takeover's check asks nothing");
+}
+
 #[test]
 fn the_result_states_how_many_of_the_former_s_keys_were_owed_and_how_many_hit() {
     let (mut cell, mut mem) = taken_over(Opened::Warm, true);

@@ -10159,6 +10159,16 @@ impl Cell {
         mem: Option<&mut Mem>,
         publisher: Option<super::commands::Publish<'_>>,
     ) -> (i32, String) {
+        self.check_handed(seen, mem, publisher)
+    }
+
+    /// `check_handed` is [`Cell::check`] with `seam` as the sixth argument of `checked`.
+    fn check_handed<'p>(
+        &self,
+        seen: &Seen,
+        mem: Option<&mut Mem>,
+        seam: impl Into<super::commands::Seam<'p>>,
+    ) -> (i32, String) {
         let (warm, answers) = (self.opened() != Opened::Refused, mem.is_some());
         let listening = |_: &Path| -> Result<bool, String> {
             assert!(!warm, "check probed the socket behind a warm or cold open");
@@ -10175,7 +10185,7 @@ impl Cell {
             (listening, connect),
             &mut clock,
             &mut out,
-            publisher,
+            seam,
         );
         (exit, String::from_utf8(out).unwrap())
     }
@@ -10394,6 +10404,165 @@ fn check_behind_an_opened_owner_with_no_pattern_record_exits_2_and_writes_nothin
             }
         }
     }
+}
+
+/// A caller can hand `checked` a question for a cycle none of whose acts was sent ([`Seam::asking`]). `checked`
+/// asks it where it would refuse an opened owner with no pattern record, once, and at no other place: not where a
+/// pattern record stands and not behind a refused open. Behind a yes it looks at the ledger and writes nothing:
+/// no entry and a header line alone are judged, and an open of the ledger by another, tried at the connect, meets
+/// the lock that the look took. A ledger that holds a row or a torn tail is the guard's refusal, with the file as
+/// it stood. A no, and a seam with no question, leave the refusal as it stands, and a name that is taken between
+/// the look's read of no entry and the creation is refused by the creation.
+#[test]
+fn check_asks_its_seam_s_question_once_where_no_pattern_record_stands_and_judges_a_ledger_with_no_row()
+ {
+    use super::commands::{Seam, UNLEDGERED};
+    let asked = std::cell::Cell::new(0_u32);
+    let yes = |_: &Exercise, last: u64, open: &Opening| {
+        asked.set(asked.get() + 1);
+        last == 1 && open.open != Opened::Refused
+    };
+    let no = |_: &Exercise, _: u64, _: &Opening| {
+        asked.set(asked.get() + 1);
+        false
+    };
+    let seen = seen("b1", true);
+    let probed = |_: &Path| -> Result<bool, String> { panic!("check probed the socket") };
+    let another = "the ledger has another writer".to_owned();
+    for open in [Opened::Warm, Opened::Cold] {
+        for ledger in ["absent", "blank", "torn", "of one act"] {
+            let what = format!("{open:?}, a ledger {ledger}");
+            let cell = Cell::new(open);
+            let (dir, header) = (cell.dir(), cell.exercise.header());
+            match ledger {
+                "blank" => drop(Book::create(dir, &header).unwrap()),
+                "torn" => torn_ledger(&cell),
+                "of one act" => {
+                    let mut book = Book::create(dir, &header).unwrap();
+                    book.append(Op::Fill, 0, 1, OWN).unwrap();
+                }
+                _ => {}
+            }
+            let before = tree(dir);
+            let mut mem = Mem::new();
+            mem.pattern = cell.exercise.loaded().unwrap().0;
+            let locked = std::cell::Cell::new(None);
+            let owner = &mut mem;
+            let dial = |_: &Exercise, _: &Pattern, _: &Opening| {
+                locked.set(Some(Book::open(dir, &header).map(drop)));
+                Ok::<_, String>(owner)
+            };
+            let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+            asked.set(0);
+            let seams = (probed, dial);
+            let exit = checked(
+                &cell.exercise,
+                &seen,
+                seams,
+                &mut clock,
+                &mut out,
+                Seam::asking(&yes),
+            );
+            let out = String::from_utf8(out).unwrap();
+            if ["torn", "of one act"].contains(&ledger) {
+                assert_eq!((exit, out.as_str(), asked.get()), (2, "", 1), "{what}");
+                assert_eq!((locked.take(), mem.asked), (None, 0), "{what}");
+                assert_eq!(tree(dir), before, "{what}: the look writes no byte");
+                continue;
+            }
+            assert_eq!((exit, asked.get()), (0, 1), "{what}: {out}");
+            let result = tagged(&out, "RESULT").expect("one RESULT line");
+            assert_eq!(result["ok"], true, "{what}: {result}");
+            assert_eq!(locked.take(), Some(Err(another.clone())), "{what}");
+            assert_eq!(mem.asked, KEYS as usize, "{what}: one read a key");
+            let head = serde_json::to_string(&header).unwrap() + "\n";
+            let stands = std::fs::read_to_string(dir.join(LEDGER)).unwrap();
+            assert_eq!(stands, head, "{what}: the ledger holds its header alone");
+            assert!(!dir.join("cell-pattern").exists(), "{what}");
+            assert!(dir.join(record_name("check", 1)).exists(), "{what}");
+        }
+
+        // A no, and a seam that hands no question, are today's refusal; with a pattern record nothing is asked.
+        let cell = Cell::new(open);
+        let before = tree(cell.dir());
+        let dial = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+            panic!("a refused check dialled")
+        };
+        let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+        asked.set(0);
+        let seams = (probed, dial);
+        let refused = Seam::asking(&no);
+        let exit = checked(&cell.exercise, &seen, seams, &mut clock, &mut out, refused);
+        assert_eq!(
+            (exit, out.as_slice(), asked.get()),
+            (2, &b""[..], 1),
+            "{open:?}: a no"
+        );
+        let (exit, out) = cell.check(&seen, None);
+        assert_eq!(
+            (exit, out.as_str(), asked.get()),
+            (2, "", 1),
+            "{open:?}: no question"
+        );
+        assert_eq!(
+            tree(cell.dir()),
+            before,
+            "{open:?}: a refused check writes nothing"
+        );
+        cell.pattern_published();
+        let mut mem = Mem::new();
+        mem.pattern = cell.exercise.loaded().unwrap().0;
+        let owner = &mut mem;
+        let dial = |_: &Exercise, _: &Pattern, _: &Opening| Ok::<_, String>(owner);
+        let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+        let seams = (probed, dial);
+        let handed = Seam::asking(&yes);
+        let exit = checked(&cell.exercise, &seen, seams, &mut clock, &mut out, handed);
+        assert_eq!(
+            (exit, asked.get()),
+            (0, 1),
+            "{open:?}: a pattern record stands"
+        );
+        drop(cell);
+
+        // The name is taken behind the look's read of no entry: the creation refuses it.
+        let cell = Cell::new(open);
+        let path = cell.dir().join(LEDGER);
+        let taken = path.clone();
+        UNLEDGERED.set(Some(Box::new(move || {
+            std::fs::write(&taken, b"another").unwrap();
+        })));
+        let dial = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+            panic!("a refused check dialled")
+        };
+        let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+        let seams = (probed, dial);
+        let handed = Seam::asking(&yes);
+        let exit = checked(&cell.exercise, &seen, seams, &mut clock, &mut out, handed);
+        assert!(
+            UNLEDGERED.take().is_none(),
+            "{open:?}: the creation was reached"
+        );
+        assert_eq!(
+            (exit, out.as_slice()),
+            (2, &b""[..]),
+            "{open:?}: a taken name"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"another", "{open:?}");
+        drop(cell);
+    }
+
+    let cell = Cell::new(Opened::Refused);
+    asked.set(0);
+    let unanswered = |_: &Path| -> Result<bool, String> { Ok(false) };
+    let dial = |_: &Exercise, _: &Pattern, _: &Opening| -> Result<&mut Mem, String> {
+        panic!("no owner listens")
+    };
+    let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+    let seams = (unanswered, dial);
+    let handed = Seam::asking(&yes);
+    let exit = checked(&cell.exercise, &seen, seams, &mut clock, &mut out, handed);
+    assert_eq!((exit, asked.get()), (0, 0), "a refused open asks nothing");
 }
 
 /// An end record makes check and fill exit 1 before socket access behind a warm or a cold open. After a refused

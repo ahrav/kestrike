@@ -4,7 +4,7 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 
 use super::binding::{RecordStep, SCRIPT, Script, Scripted, spawn_quiet};
 use super::ledger::{
-    BOUNDS, Book, Bounds, CHANGED, FAILED_SYNCS, FAULT, Fault, Header, LEDGER, LEFT, LINKED,
+    BARE, BOUNDS, Book, Bounds, CHANGED, FAILED_SYNCS, FAULT, Fault, Header, LEDGER, LEFT, LINKED,
     LOOKED, Ledger, MAX_LEDGER, MEMORY, MOVED, RENAMED, REPAIR_SYNCS, REREAD, RESIZED, SCANNED,
     TAKEN, Unread, WRITTEN, lock_refusal, refusal, streamed,
 };
@@ -2081,4 +2081,72 @@ fn the_parser_admits_a_row_at_the_row_bound_and_refuses_one_byte_more() {
         Ledger::parse(&long, Some(&header())).unwrap_err(),
         "the ledger holds no header line"
     );
+}
+
+/// `Book::bare` is the look at the ledger of a cycle none of whose acts was sent. No entry is no ledger, and a
+/// header line alone is the ledger with its lock. A first row, that row torn, a header with no line feed, a header
+/// of another cycle and a directory at the name are each refused, and behind each refusal the entry holds the bytes
+/// it held: where `Book::open` cuts a torn tail, the look writes nothing.
+#[test]
+fn a_bare_look_takes_no_entry_or_a_header_line_alone_and_writes_no_byte() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    assert!(matches!(Book::bare(dir, &header()), Ok(None)), "no entry");
+    assert_eq!(listed(dir).len(), 0, "the look creates no entry");
+
+    drop(Book::create(dir, &header()).unwrap());
+    let head = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(head, serde_json::to_string(&header()).unwrap() + "\n");
+    let (ledger, held) = Book::bare(dir, &header()).unwrap().unwrap();
+    assert_eq!((&ledger.header, ledger.lines.len()), (&header(), 0));
+    for _ in 0..2 {
+        let second = Book::bare(dir, &header()).map(drop).unwrap_err();
+        assert_eq!(second, "the ledger has another writer", "the look's lock");
+        let opened = Book::open(dir, &header()).map(drop).unwrap_err();
+        assert_eq!(opened, "the ledger has another writer", "the look's lock");
+    }
+    drop(held);
+    let mut book = Book::bare(dir, &header()).unwrap().unwrap().1;
+    assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
+    drop(book);
+    let row = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        row.lines().count(),
+        2,
+        "the look's book appends the first row"
+    );
+
+    let foreign = serde_json::to_string(&Header::new("made-run-2", 4, SEED, 12)).unwrap() + "\n";
+    let another = "the ledger is of another form, run, cycle, seed or key count";
+    let rows = [
+        ("a first row", row.clone(), BARE),
+        ("a torn row", format!("{head}{{\"seq\":0"), BARE),
+        ("a torn tail of one byte", format!("{head}{{"), BARE),
+        (
+            "a header with no line feed",
+            head.trim_end().to_owned(),
+            "the ledger holds no header line",
+        ),
+        ("a header of another cycle", foreign, another),
+        ("no byte", String::new(), "the ledger holds no header line"),
+    ];
+    for (what, standing, refusal) in rows {
+        std::fs::write(&path, &standing).unwrap();
+        let refused = Book::bare(dir, &header()).map(drop).unwrap_err();
+        assert_eq!(refused, refusal, "{what}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), standing, "{what}");
+    }
+    // The same torn file under `Book::open`, the reader that repairs: its tail is cut.
+    let torn = format!("{head}{{\"seq\":0");
+    std::fs::write(&path, &torn).unwrap();
+    drop(Book::open(dir, &header()).unwrap().unwrap());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), head, "open cuts");
+
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let refused = Book::bare(dir, &header()).map(drop).unwrap_err();
+    assert!(refused.starts_with("the ledger"), "a directory: {refused}");
+    assert!(path.is_dir(), "the directory stands");
 }

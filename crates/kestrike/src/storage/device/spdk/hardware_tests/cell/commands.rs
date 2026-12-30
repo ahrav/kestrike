@@ -86,20 +86,30 @@ const PASSED: [&str; 10] = [
 
 pub(crate) type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()>;
+/// The question of [`Seam::asking`]: whether the cycle of the exercise it is handed, with its last start and that
+/// start's open record, is one none of whose acts was sent.
+pub(crate) type Unsent<'p> = &'p dyn Fn(&Exercise, u64, &Opening) -> bool;
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
 /// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
 /// `Option` of a [`Publish`] is a seam that keeps no hold: for a caller that hands `None` or
-/// `Some(publisher)` the ledger's lock is let go as `checked` returns.
+/// `Some(publisher)` the ledger's lock is let go as `checked` returns. A caller that knows a cycle none of
+/// whose acts was sent hands a question ([`Seam::asking`]) and no publisher: `checked` asks it where it would
+/// refuse an opened owner with no pattern record, and at no other place. With no question the answer is no.
 pub(crate) struct Seam<'p> {
     publisher: Option<Publish<'p>>,
     kept: Option<&'p mut Option<(Ledger, Book)>>,
+    unsent: Option<Unsent<'p>>,
 }
 
 impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
     fn from(publisher: Option<Publish<'p>>) -> Self {
-        let kept = None;
-        Self { publisher, kept }
+        let (kept, unsent) = (None, None);
+        Self {
+            publisher,
+            kept,
+            unsent,
+        }
     }
 }
 
@@ -112,7 +122,30 @@ impl<'p> Seam<'p> {
     /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns.
     pub(crate) fn keeping(publisher: Publish<'p>, kept: &'p mut Option<(Ledger, Book)>) -> Self {
         let (publisher, kept) = (Some(publisher), Some(kept));
-        Self { publisher, kept }
+        Self {
+            publisher,
+            kept,
+            unsent: None,
+        }
+    }
+
+    /// The seam of a caller that can tell a cycle none of whose acts was sent: `checked` asks `unsent` where a
+    /// warm or cold open stands with no pattern record and no takeover boundary, once, and takes the cycle
+    /// where the answer is yes. The seam hands no publisher, so `checked` publishes the report itself and
+    /// still refuses the cycle of a takeover.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the gated check alone hands a question, and the measuring program builds no gated check"
+        )
+    )]
+    pub(crate) fn asking(unsent: Unsent<'p>) -> Self {
+        Self {
+            publisher: None,
+            kept: None,
+            unsent: Some(unsent),
+        }
     }
 }
 
@@ -3612,8 +3645,23 @@ pub(crate) fn ledgered(
     peered: (Option<Peer<'_>>, Option<Boundary<'_>>),
 ) -> Result<(Ledger, Book, Option<String>), (i32, String)> {
     let (dir, header) = (exercise.base.state.as_path(), exercise.header());
+    let held = Book::open(dir, &header).map_err(|reason| (2, reason))?;
+    ledgered_over(exercise, pattern, opening, peered, held)
+}
+
+/// `ledgered_over` is [`ledgered`] behind its read of the ledger's name: `held` is what that read gave, the
+/// ledger with the book that holds its lock, or `None` where no entry stood, and the ledger is then created.
+/// A check that looked at the ledger ahead of this call hands that look's book, so the ledger it judges is the
+/// one it looked at, under one lock and one descriptor.
+fn ledgered_over(
+    exercise: &Exercise,
+    pattern: &Pattern,
+    opening: &Opening,
+    peered: (Option<Peer<'_>>, Option<Boundary<'_>>),
+    held: Option<(Ledger, Book)>,
+) -> Result<(Ledger, Book, Option<String>), (i32, String)> {
+    let (dir, header) = (exercise.base.state.as_path(), exercise.header());
     let refused = |reason: String| (2, reason);
-    let held = Book::open(dir, &header).map_err(refused)?;
     #[cfg(test)]
     if let (None, Some(between)) = (&held, UNLEDGERED.take()) {
         between();
@@ -3726,6 +3774,11 @@ pub(crate) fn check_report(
 /// The check holds the ledger's lock from its read of the ledger to its return, so its own publication runs
 /// under that lock. A caller that publishes a report behind the check's return hands a [`Seam::keeping`] and
 /// takes the lock over with the ledger, so that its publication runs under the same hold.
+///
+/// Behind a warm or cold open with no pattern record and no takeover boundary it exits 2. One cycle is taken
+/// there: where the seam's question ([`Seam::asking`]) answers that none of the cycle's acts was sent,
+/// `checked` reads the ledger as [`Book::bare`] gives it, no entry or a header line alone, under the lock it
+/// then judges with. A look that is refused is that same refusal, and leaves the ledger's bytes as they stood.
 pub(crate) fn checked<'p, C: Call>(
     exercise: &Exercise,
     seen: &Seen,
@@ -3738,7 +3791,11 @@ pub(crate) fn checked<'p, C: Call>(
     publisher: impl Into<Seam<'p>>,
 ) -> i32 {
     let _said = super::said::Deferred::begin();
-    let Seam { publisher, kept } = publisher.into();
+    let Seam {
+        publisher,
+        kept,
+        unsent,
+    } = publisher.into();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
         reserved(&base.state, "check", CHECK_RESERVE)?;
@@ -3756,11 +3813,18 @@ pub(crate) fn checked<'p, C: Call>(
         let marked = super::boundary::read(exercise)?;
         // With a takeover boundary, `check` judges a successor by the peer's ledger before the successor's own fill writes a pattern record.
         let inherits = marked.as_ref().is_some_and(|record| record.taken_over());
-        if !stands && opening.open != Opened::Refused && !inherits {
-            return Err(format!(
-                "the owner of start {last} opened and no pattern record stands"
-            ));
-        }
+        // Where no pattern record stands behind an accepted open, the one cycle `check` takes is one whose caller
+        // shows that no act was sent and whose ledger holds no row; `bare` is then that look's book, or none.
+        let bare = match !stands && opening.open != Opened::Refused && !inherits {
+            true => {
+                let asked = unsent.is_some_and(|unsent| unsent(exercise, last, &opening));
+                let looked = asked.then(|| Book::bare(dir, &exercise.header()));
+                let refused =
+                    || format!("the owner of start {last} opened and no pattern record stands");
+                Some(looked.and_then(Result::ok).ok_or_else(refused)?)
+            }
+            false => None,
+        };
         let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(beside))?;
         let (pattern, changed) = super::returned::patterned(exercise, pattern)?;
         let returned = super::returned::recorded(exercise, last, &opening, changed.as_ref());
@@ -3773,9 +3837,10 @@ pub(crate) fn checked<'p, C: Call>(
             (peer, pair, marked),
             last,
             returned,
+            bare,
         ))
     });
-    let (pattern, opening, start, clean, (peer, pair, marked), last, returned) = match taken {
+    let (pattern, opening, start, clean, (peer, pair, marked), last, returned, bare) = match taken {
         Ok(taken) => taken,
         Err(reason) => return usage(&reason),
     };
@@ -3803,12 +3868,15 @@ pub(crate) fn checked<'p, C: Call>(
         Ok(changed) => changed,
         Err(reason) => return usage(&reason),
     };
-    let (ledger, mut book, strayed) =
-        match ledgered(exercise, &pattern, &opening, (peered, boundary)) {
-            Ok(read) => read,
-            Err((2, reason)) => return usage(&reason),
-            Err((_, reason)) => return failed(&reason),
-        };
+    let read = match bare {
+        Some(held) => ledgered_over(exercise, &pattern, &opening, (peered, boundary), held),
+        None => ledgered(exercise, &pattern, &opening, (peered, boundary)),
+    };
+    let (ledger, mut book, strayed) = match read {
+        Ok(read) => read,
+        Err((2, reason)) => return usage(&reason),
+        Err((_, reason)) => return failed(&reason),
+    };
     if let Some(why) = strayed {
         return failed(&why);
     }
