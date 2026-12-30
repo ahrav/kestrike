@@ -1094,7 +1094,8 @@
     named: a start ends the same
     way while it stands, and the unit starts again by itself every 75 s and opens the table once the
     open's call answers. Change no resolver file and no trust store under this runbook. A line
-    `store table ...: DescribeTable returned ...` or `store table ...: DescribeTable reply is unusable`, and a
+    `store table ...: DescribeTable returned ...`, `store table ...: DescribeTable answered HTTP ...` or
+    `store table ...: DescribeTable reply is unusable`, and a
     `DescribeTable call failed` line with `stage: Exchange`, is the line of a failed open of the store table:
     the branch of [RB-store-degraded step 1](RB-store-degraded.md#step-1-confirm-the-outage) for a unit that
     ended by exit 1 judges it and names its party. Issue no start for it, and this step's Deviation stops no
@@ -2279,7 +2280,7 @@ restart delay (`RestartSec=75`) stands above the window, so each run that publis
 restarted by the unit raises the row once, a single restart among them, where the evaluator received the two
 statuses more than 60 s apart: between the ended run's last accepted status and the next run's first
 lie the time from that publish to the exit, the 75 s, the start, the first tick and the new status's collection
-delay, less the old status's collection delay. A restart by hand leaves the 75 s out of that sum. What is left is the time from the last publish to the exit, up to one tick period where no tick runs over, the start, whose open of the store table ends inside 1.5 s ([the reconciler guide](../../agents/reconciler.md#credential-read)), the first tick and the new status's collection delay, less the old status's. Leaving the two collection delays aside, in a zone whose ticks keep their period that stays inside this window; it passes the 20 s of `status-late`, which then fires once, where the start and the first tick take longer than 20 s less the time from the last publish to the exit. A last status that reached the evaluator more than 15 s later
+delay, less the old status's collection delay. A restart by hand leaves the 75 s out of that sum. What is left is the time from the last publish to the exit, up to one tick period where no tick runs over, the start, whose open of the store table sends two calls at the most, each under a deadline of 1 s ([the reconciler guide](../../agents/reconciler.md#credential-read)), the first tick and the new status's collection delay, less the old status's. Leaving the two collection delays aside, in a zone whose ticks keep their period that stays inside this window; it passes the 20 s of `status-late`, which then fires once, where the start and the first tick take longer than 20 s less the time from the last publish to the exit. A last status that reached the evaluator more than 15 s later
 than the first status of the next run does can keep the two inside the window, and the row then stays quiet. The
 row stops at the next accepted status. A run that ends before its first publish adds its time to the gap of
 the run before it. The delay counts on the service manager's `CLOCK_MONOTONIC`, which leaves out the time the

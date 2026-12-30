@@ -303,8 +303,8 @@
       `{escalation_store}` with what was read. This read stops no unit, and a unit that starts again by
       itself still does so. The branches below apply to a unit that no hold holds.
     - Exit 1 with `store table ...: DescribeTable call failed` and `stage: Connect` or `stage: Exchange` in the
-      line: the one call that opens the table at the start ended on the wire, before its first request byte or
-      before a complete reply, which the outage itself gives. The unit starts again by itself; read
+      line: the start asked for the table twice, one call right behind the other, and the second call, which the
+      line names, ended on the wire, before its first request byte or before a complete reply, which the outage itself gives. The unit starts again by itself; read
       `status.json` once a run publishes again, and go on to step 2 where the provider's check of this step
       or the hosts' entries show an outage. Read the line's `step` and `kind` first, whatever the provider's
       check reads. A `step` of `lookup` with the `kind` `WouldBlock` is a lookup that the unit itself refused,
@@ -334,8 +334,9 @@
       check and both readings, and go on to step 2 only where the hosts' entries show an outage. In each case
       of this branch issue no start and stop
       nothing: the unit starts again by itself every 75 s and opens the table once the open's call answers.
-    - Exit 1 with `store table ...: DescribeTable returned ...` or `DescribeTable reply is unusable`: the
-      service answered with an error code, or with a table that fails the open checks. Read first the host
+    - Exit 1 with `store table ...: DescribeTable returned ...`, `DescribeTable answered HTTP ...` or
+      `DescribeTable reply is unusable`: the service answered with an error code, with an HTTP status and no
+      code, or with a table that fails the open checks. Read first the host
       that the line names: where it is another than `dynamodb.{region}.amazonaws.com`, escalate to
       `{escalation_owner}` with the line, as the branch above states. A code's name is the
       part behind its last `#`, or the whole code where it holds none. A code whose name reads
@@ -344,7 +345,8 @@
       whose name reads `ExpiredTokenException`, `InvalidSignatureException` or `UnrecognizedClientException` goes
       to `{escalation_owner}` as well, with the line and the time
       `date -u` prints on `{reconciler_host}` beside a reference clock's. For
-      every other code, and for a `DescribeTable reply is unusable` line, which holds no code, escalate to
+      every other code, and for a `DescribeTable answered HTTP ...` or a `DescribeTable reply is unusable` line,
+      which hold no code, escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
       hosts where their entries or that check show an outage. Issue no start and stop nothing for a unit that
       ended on such a line. A unit that reads `inactive`
