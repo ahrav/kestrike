@@ -43,8 +43,8 @@ use super::super::tail_page::ReadPlaces;
 #[cfg(any(test, fuzzing))]
 use super::capture::CaptureEntry;
 use super::delta::{
-    Assembler, Block, BlockHole, Decoded, Identity, Inserted, Part, UNIT_LEN, blocks, command,
-    halves, identities, open, span, verifies,
+    Assembler, Block, BlockHole, Decoded, Identity, Inserted, MOVE, Move, Part, UNIT_LEN, blocks,
+    command, halves, identities, moved, open, span, verifies,
 };
 use super::held::{Bound, Live, Placed, Table};
 use super::load_guard::{LoadCause, LoadLimits, LoadRefusal, checked, end_fits, extent_range};
@@ -712,6 +712,15 @@ impl Fold {
         (self.limits.payload_start..self.limits.payload_end).contains(&unit)
     }
 
+    fn shift(&mut self, lsn: u64, moved: &Move) {
+        if self.limits.tails
+            && let Some(table) = &mut self.table
+            && !table.shift(moved)
+        {
+            self.crowd(lsn);
+        }
+    }
+
     fn exclude(&mut self, lsn: u64, gone: &Identity) {
         self.report.excluded += 1;
         let paired = &mut self.report.paired;
@@ -827,6 +836,20 @@ impl Fold {
         for (at, &part) in decoded.iter().flatten().enumerate() {
             let start = self.open.began.filter(|_| at == 0).unwrap_or(lsn);
             let body = self.open.assembler.feed(part);
+            if let (MOVE, Ok(Some(body))) = (part.0.kind, &body) {
+                match moved(body) {
+                    Some(moved) if self.holds(moved.to) => {
+                        if self.open.first.is_none() && failed.is_none() {
+                            self.shift(lsn, &moved);
+                        }
+                    }
+                    moved => {
+                        let limited = moved.is_some();
+                        failed.get_or_insert((BlockHole::Content, limited, Some(start)));
+                    }
+                }
+                continue;
+            }
             let record = match &body {
                 Ok(Some(body)) => halves(part.0.kind, body),
                 Ok(None) => continue,

@@ -131,7 +131,7 @@ fn a_wave_toward_a_target_that_seals_the_higher_schema_the_reconciler_reads_runs
             assert_eq!(schema_refusals(&report, zone), 0, "root {root}");
             assert_eq!(
                 last_state(&report, zone),
-                (State::Done, None),
+                (State::Done, Some("HitsUnread")),
                 "root {root}"
             );
         }

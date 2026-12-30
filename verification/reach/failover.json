@@ -230,6 +230,8 @@
 {"enum":"failover::rollout::gate::Reason","variant":"OwnBuild","sites":[["failover/rollout/gate.rs","ALL","table"],["failover/rollout/gate.rs","Gate::hold","path"]],"state":"unmeasured"},
 {"enum":"failover::rollout::gate::Reason","variant":"Overtaken","sites":[["failover/rollout/gate.rs","ALL","table"],["failover/rollout/gate.rs","Gate::ordered","path"]],"state":"unmeasured"},
 {"enum":"failover::rollout::gate::Reason","variant":"OwnerEnded","sites":[["failover/rollout/gate.rs","ALL","table"],["failover/rollout/gate.rs","Gate::ends_halt","eager"]],"state":"unmeasured"},
+{"enum":"failover::rollout::gate::Reason","variant":"HitsLost","sites":[["failover/rollout/gate.rs","ALL","table"],["failover/rollout/gate.rs","Gate::ends_halt","eager"],["failover/rollout/gate.rs","Gate::command","compare"]],"state":"unmeasured"},
+{"enum":"failover::rollout::gate::Reason","variant":"HitsUnread","sites":[["failover/rollout/gate.rs","ALL","table"],["failover/rollout/gate.rs","Gate::done","eager"]],"state":"unmeasured"},
 {"enum":"failover::rollout::gate::RebuildError","variant":"Malformed","sites":[["failover/rollout/gate.rs","Gate::rebuild","call"],["failover/rollout/gate.rs","Gate::staged","call"],["failover/rollout/gate.rs","Gate::staged","call"]],"state":"unmeasured"},
 {"enum":"failover::rollout::gate::RebuildError","variant":"Conflict","sites":[["failover/rollout/gate.rs","Gate::staged","call"],["failover/rollout/gate.rs","Gate::staged","call"],["failover/rollout/gate.rs","Gate::staged","call"]],"state":"unmeasured"},
 {"enum":"failover::rollout::gate::RebuildError","variant":"Release","sites":[["failover/rollout/gate.rs","Gate::one_digest","call"]],"state":"unmeasured"},

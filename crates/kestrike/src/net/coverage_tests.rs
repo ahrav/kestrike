@@ -633,6 +633,7 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             nodes: NodeMask::from_nodes(&[0]).expect("node 0"),
             block_roots: 0,
             kept_tails: 0,
+            kept_bytes: crate::storage::KeptBytes::NONE,
             shared_tails: false,
             reserve_units: derived.reserve,
             maintenance: Some(VolumeWatermarks {

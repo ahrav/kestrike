@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-eni-unrepresented-state-refuses-an-alternative-name-with-no-word",
+  "kind": "contract-change",
+  "changed": "The clause on an alternative name in the invariant of the obligation record eni-unrepresented-state-refuses, and one of its tests. The clause stated one refusal: an alternative name of the device that holds a line feed refuses with the detail text. A capture refuses a second kind of name with the detail text, one that holds no word, a name of ASCII whitespace alone or of no byte: ip prints the name a rule selects by as it stands, so a rule that selects by such a name prints no word of it, the rule's line names no name of the device, and a capture that took the name would give its state beside that rule. The clause now states that refusal and its reason beside the line feed's. The record's tests gain bind::capture_listing_tests::an_alternative_name_with_no_word_refuses_the_capture_with_text.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "eni-unrepresented-state-refuses",
+    "reason": "Its invariant's clause on an alternative name states the new contract: a name that holds a line feed and a name that holds no word each refuse the capture with the detail text, each with its reason. The record keeps the tests it cited and gains the case of bind::capture_listing_tests on a name of two spaces, of one tab and of no byte, which holds the refusal of each, that no class of the capture's listings reads whole beside such a name, and the control of a link with no such name."
+  }
+}
