@@ -353,7 +353,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         debug_assert!(self.scratch.is_empty(), "terminals apply before submits");
         let mut submitted = 0;
         let mut refused = None;
-        for part in 0..PARTS {
+        for part in (0..PARTS).rev() {
             let Some(range) = entry.ranges[part] else {
                 continue;
             };

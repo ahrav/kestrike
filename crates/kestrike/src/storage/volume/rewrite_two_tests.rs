@@ -115,8 +115,12 @@ fn a_record_read_in_two_commands_goes_back_in_two_over_their_ranges_and_its_hit_
             dev.control.hold(token);
         }
         let (read, written) = (of(&dev, Operation::Read), of(&dev, Operation::Write));
-        assert_eq!(read, written, "each command's own range");
-        assert_eq!(written[0].end(), written[1].start());
+        assert_eq!(
+            written,
+            [read[1], read[0]],
+            "each over its read's own range, the later part first"
+        );
+        assert_eq!(written[1].end(), written[0].start());
         let later = ask(&mut dev, &lease, u64::MAX);
         for at in [first_to_end, 1 - first_to_end] {
             steps(&mut dev, 3, &mut ends);

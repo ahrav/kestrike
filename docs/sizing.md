@@ -1387,6 +1387,9 @@ below its count however the reads are spread, since no object gives its
 stretch more than its share. A record read in two commands goes back in the
 same two: both have their write slots ahead of the first one's start, the
 place is free only behind both ends, and one that fails is a failed rewrite.
+The later part goes out first and the part with the header right behind it,
+as a fill lays them: on a local drive the later hits of such an object then
+ended sooner than behind the rising order, at half load and at nine tenths.
 Four kinds of hits stay without it and get the count alone:
 
 - A hit that reads one page. Its rewrite would write 7 in 100 of the bytes
