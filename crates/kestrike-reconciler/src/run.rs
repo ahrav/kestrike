@@ -30,6 +30,9 @@
 //!
 //! REFUSED-REPORT: After each tick's status line, the run prints `tick <number>: <change>` for each
 //! [`RefusedChange`](kestrike::failover::zone_loop::observe::RefusedChange) of the tick's observation.
+//!
+//! UNDECODED-LOOKUP: the run reports decoding failures for looked-up records on standard error after the tick's
+//! status line and any refused-report lines.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -40,17 +43,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kestrike::bind::HeldDirectory;
 use kestrike::failover::reconcile::Reconciler;
-use kestrike::failover::records::Namespace;
+use kestrike::failover::records::{CodecError, Namespace};
 use kestrike::failover::report::status::{StatusWriter, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::ZoneLoop;
 use kestrike::failover::zone_loop::config::CapBelowShards;
 use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::{LISTING_GAP_TICKS, gap_origin};
-use kestrike::failover::zone_loop::observe::{RefusedReports, Source};
+use kestrike::failover::zone_loop::observe::{RefusedReports, Source, UndecodedLookups};
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
-use kestrike::storage::store::Client;
-use kestrike::storage::store::dynamo::{Dynamo, Exchange};
+use kestrike::storage::store::dynamo::{Dynamo, Exchange, text};
+use kestrike::storage::store::{Client, Key};
 use kestrike_aws::CallFaults;
 
 use crate::change::{self, Keyed};
@@ -122,6 +125,39 @@ impl fmt::Display for SecondSends {
             0 => Ok(()),
             count => write!(f, ", second sends: {count}"),
         }
+    }
+}
+
+const NAMED_MAX: usize = 3;
+
+/// `Undecoded` identifies each named record by its item's `pk`, the key `kestrike-record` takes.
+struct Undecoded<'a>(&'a [(Key, CodecError)]);
+
+impl fmt::Display for Undecoded<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Some((first, error)) = self.0.first() else {
+            return Ok(());
+        };
+        let first = text(first);
+        if self.0.len() == 1 {
+            return write!(
+                f,
+                "looked-up record {first} does not decode ({error:?}); read it with kestrike-record '{first}'"
+            );
+        }
+        write!(f, "{} looked-up records do not decode: ", self.0.len())?;
+        for (at, (key, error)) in self.0.iter().take(NAMED_MAX).enumerate() {
+            let gap = if at == 0 { "" } else { ", " };
+            write!(f, "{gap}{} ({error:?})", text(key))?;
+        }
+        match self.0.len().saturating_sub(NAMED_MAX) {
+            0 => {}
+            more => write!(f, " and {more} more")?,
+        }
+        write!(
+            f,
+            "; read each with kestrike-record, the first as kestrike-record '{first}'"
+        )
     }
 }
 
@@ -380,6 +416,7 @@ where
     let mut lifted = false;
     let mut unread = status::Unread::default();
     let mut refused = RefusedReports::default();
+    let mut undecoded = UndecodedLookups::default();
     loop {
         if signal::stopping() {
             return Exit::Stopped;
@@ -571,6 +608,14 @@ where
         );
         for change in refused.changes(tick.survey.observation()) {
             cli::report(format_args!("tick {}: {change}", tick.survey.status().tick));
+        }
+        let records = undecoded.changes(tick.survey.observation());
+        if !records.is_empty() {
+            cli::report(format_args!(
+                "tick {}: {}",
+                tick.survey.status().tick,
+                Undecoded(&records)
+            ));
         }
         if alarm != StoreAlarm::Clear {
             return Exit::Withdrawn(alarm);
