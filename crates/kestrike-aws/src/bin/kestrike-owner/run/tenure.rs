@@ -541,7 +541,7 @@ where
     let mut attached = || false;
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
-    let (hosted, mut reader) = Hosted::read_at_once(
+    let (hosted, reader) = Hosted::read_at_once(
         lab_clock(),
         LinuxPlatform,
         Box::new(BootClock::default()),

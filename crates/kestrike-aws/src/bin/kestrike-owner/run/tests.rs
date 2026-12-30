@@ -999,6 +999,7 @@ fn several_run_over(
                 let said = vec!["body checks: what the seat lacks".to_owned()];
                 seated(sample).map(|seat| Seated { said, ..seat })
             },
+            posture: &|| UNCONTAINED,
             locks,
             err: &mut direct,
             lines: &handoffs,
