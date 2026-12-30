@@ -705,32 +705,46 @@ fn the_root_refuses_a_target_other_than_linux_on_x86_64_and_aarch64_ahead_of_its
 
 const OPEN: &str = "KESTRIKE_MEASURE_OPEN";
 
+/// The variable that names the file a started child makes right ahead of its open.
+const REPORT: &str = "KESTRIKE_MEASURE_REPORT";
+
 #[test]
 fn a_started_child_opens_the_path_its_variable_names() {
     let Some(path) = std::env::var_os(OPEN) else {
         return;
     };
+    if let Some(report) = std::env::var_os(REPORT) {
+        planted(Path::new(&report), "");
+    }
     match kestrike_tools::measure::input::open_regular(Path::new(&path)) {
         Ok(_) => println!("opened"),
         Err(error) => println!("refused: {error}"),
     }
 }
 
+/// The 5 s must not pass. They begin at the child's report, which the child makes right ahead of
+/// its one call of `open_regular`, so they hold that call and the child's end and no part of the
+/// test executable's start. An open that blocks on the FIFO is stopped by them.
 #[test]
 fn the_open_of_a_fifo_with_no_writer_returns_a_refusal_within_five_seconds() {
     let scratch = scratch();
     let fifo = fifo(&scratch.0, "open.fifo");
+    let report = scratch.0.join("open.report");
     let mut command = Command::new(std::env::current_exe().expect("the test executable"));
     let case = "measure::a_started_child_opens_the_path_its_variable_names";
     command
         .args(["--exact", case, "--nocapture", "--test-threads", "1"])
-        .env(OPEN, &fifo);
+        .env(OPEN, &fifo)
+        .env(REPORT, &report);
     let limit = std::time::Duration::from_secs(5);
-    let started = std::panic::AssertUnwindSafe(|| crate::restart::bounded(command, limit));
+    let started =
+        std::panic::AssertUnwindSafe(|| crate::restart::bounded_from(command, limit, &report));
     let ended = std::panic::catch_unwind(started);
     fs::remove_file(&fifo).expect("the fifo is removed");
+    let reported = fs::remove_file(&report);
     fs::remove_dir(scratch.released()).expect("the scratch directory is removed");
     let output = ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    reported.expect("the child made its report");
     let shown = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{}: {shown}", output.status);
     assert!(
