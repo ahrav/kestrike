@@ -3870,32 +3870,64 @@ fn negative_control_a_completion_stamped_with_its_deadline() {
     timed_miss(Some(Plant::DeadlineStamped));
 }
 
-/// One get over the link under `plant`, waited for to its completion, and the reports the table had refused once the polling side held the get no more: the get's outcome and that count.
+/// One get over the link under `plant`, and the reports the table had refused once the polling side held the get no more: the get's outcome and that count. Without a plant the get is waited for to its completion; under one it is read behind the two reports the table refuses, as [`keyed_get_until`] states.
 fn keyed_get(plant: Option<Plant>) -> (Outcome, u64) {
     let (outcome, refused, _) = keyed_get_until(plant, if plant.is_some() { 2 } else { 0 });
     (outcome, refused)
 }
 
-/// [`keyed_get`] that waits until the table has refused `refusals` reports, and also gives the starts the table took back from the polling side.
+/// [`keyed_get`] that reads its get behind `refusals` refused reports, and also gives the starts the table took back from the polling side. The get's deadline stands a minute behind the clock's read ([`FAR_US`]). With no report to refuse, the get is waited for to the driver's terminal: a stall of the host under that minute between the clock's read and that terminal changes nothing, and a longer one ends the wait at the deadline, with `Expired`. With one or more, the get can end at its deadline alone, and [`expired_behind`] reads it there. Behind the get's end the polling thread makes four passes, inside [`PROMPT`], ahead of the read of the two counts, so a report the polling side makes behind that end stands in them: the retirement that follows the driver's terminal, which a right table takes, and a report of a get whose ticket is taken, which a right polling side does not make.
 fn keyed_get_until(plant: Option<Plant>, refusals: u64) -> (Outcome, u64, u64) {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_start(link_config(), plant, &gate, Custody::Lent).expect("the link starts");
     let handle = runtime.handle();
-    let submitted = handle.get(KEY, 0, handle.now_us() + 50_000);
+    let deadline_us = handle.now_us() + FAR_US;
+    let submitted = handle.get(KEY, 0, deadline_us);
     let ticket = submitted.expect("the table takes the get").ticket;
-    let outcome = done(handle.wait(ticket)).outcome();
-    // The polling side takes the driver's terminal and reports the retirement within a few turns of the get's end.
-    let began = Instant::now();
-    while runtime.refused_reports() < refusals {
-        assert!(began.elapsed() < PROMPT, "the polling side reports");
-        gate.passed(1);
-    }
+    let outcome = if refusals == 0 {
+        done(handle.wait(ticket)).outcome()
+    } else {
+        expired_behind(&runtime, &gate, ticket, deadline_us, refusals).outcome()
+    };
+    // The polling side reports what it still holds of the get within a few turns of the get's end.
     gate.passed(4);
     let refused = runtime.refused_reports();
     let returned = runtime.returned_starts();
     let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
     assert_eq!(report.outcome, Outcome::Stopped);
     (outcome, refused, returned)
+}
+
+/// The completion of `ticket`'s get, read behind the `refusals` reports that the table refuses of it. Its callers form the deadline `deadline_us` a minute behind a read of the clock ([`FAR_US`]): a stall of the host under that minute between that read and this helper's first take changes nothing, and [`PROMPT`] bounds each wait. The polling side's reports come first: the wait ends on the count of the refused ones. Behind four further passes the ticket still reads `Pending`, which a take answers from its entry's mark. The expiry is then read on a clock this thread moves: one take under a script of the production timer, one microsecond past the deadline, with the script taken off ahead of every assertion. The call takes and does not wait, so a table that does not end the get there fails the case by name. The expiry's stamp is that scripted reading, so the scripted take wrote it: a get that a refused report had ended under a mark left standing reads `Pending` above and carries an earlier stamp here. The polling thread keeps the host's clock throughout.
+fn expired_behind(
+    runtime: &Runtime,
+    gate: &Gate,
+    ticket: Ticket,
+    deadline_us: u64,
+    refusals: u64,
+) -> Completion {
+    let handle = runtime.handle();
+    let began = Instant::now();
+    while runtime.refused_reports() < refusals {
+        assert!(began.elapsed() < PROMPT, "the polling side reports");
+        gate.passed(1);
+    }
+    gate.passed(4);
+    let ahead = handle.take(ticket);
+    assert!(
+        matches!(ahead, Taken::Pending),
+        "no refused report ended the get: {ahead:?}"
+    );
+    super::lock::SIMULATED_US.set(Some(deadline_us + 1));
+    let taken = handle.take(ticket);
+    super::lock::SIMULATED_US.set(None);
+    let expired = done(taken);
+    assert_eq!(
+        expired.decided_us(),
+        deadline_us + 1,
+        "the scripted take wrote the expiry and stamped it with its own reading: {expired:?}"
+    );
+    expired
 }
 
 /// A start the driver does not take goes back to the table under its key and waits in its entry again: the next turn offers it, the driver takes it, and the get reads the driver's own terminal. The table took one start back and refused nothing.
@@ -3928,7 +3960,7 @@ fn a_returned_start_the_table_refuses_is_counted_and_ends_at_its_deadline() {
     assert_eq!((refused, returned), (1, 0));
 }
 
-/// A REFUSED REPORT ENDS WITH ITS TURN, by what it costs: a start the table would not take back is counted once and dropped, its get reads the table's own `Expired` at its deadline, and its entry stays occupied behind the taken and dropped completion. The runtime serves on: a get on another entry reads the owner's answer, that entry is free again behind it, and no further report is refused.
+/// A REFUSED REPORT ENDS WITH ITS TURN, by what it costs: a start the table would not take back is counted once and dropped, its get reads the table's own `Expired` at its deadline, stamped with the reading of the take that wrote it, and its entry stays occupied behind the taken and dropped completion. The runtime serves on: a get on another entry reads the owner's answer, that entry is free again behind it, and no further report is refused.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3940,15 +3972,11 @@ fn a_refused_report_costs_its_request_its_answer_and_its_entry_and_the_runtime_s
     let runtime = link_start(link_config(), planted, &gate, Custody::Lent);
     let runtime = runtime.expect("the link starts");
     let handle = runtime.handle();
-    let deadline_us = handle.now_us() + 50_000;
+    let deadline_us = handle.now_us() + FAR_US;
     let submitted = handle.get(KEY, 0, deadline_us);
     let lost = submitted.expect("the table takes the get").ticket;
-    let expired = done(handle.wait(lost));
+    let expired = expired_behind(&runtime, &gate, lost, deadline_us, 1);
     assert_eq!(expired.outcome(), Outcome::Expired);
-    assert!(
-        expired.decided_us() >= deadline_us,
-        "the table wrote the expiry at the caller's deadline: {expired:?}"
-    );
     assert_eq!(expired.decided_us(), expired.end_us());
     drop(expired);
     assert_eq!(runtime.refused_reports(), 1);
@@ -3977,22 +4005,22 @@ fn a_refused_report_costs_its_request_its_answer_and_its_entry_and_the_runtime_s
     assert_eq!(report.outcome, Outcome::Stopped);
 }
 
-/// A terminal over another buffer than its start's reaches no request: the table hands it back, the shell counts it, and the get ends at its own deadline.
+/// A terminal over another buffer than its start's reaches no request: the table hands it back and then refuses the retirement behind it, since the entry still owes its terminal, the shell counts both, and the get ends at its own deadline.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_terminal_over_another_buffer_than_its_start_s_is_refused_by_the_table_and_counted() {
-    let (outcome, refused, _) = keyed_get_until(Some(Plant::OtherBuffer), 1);
+    let (outcome, refused, _) = keyed_get_until(Some(Plant::OtherBuffer), 2);
     assert_eq!(
         outcome,
         Outcome::Expired,
         "the terminal the table handed back reached no ticket"
     );
-    assert!(
-        refused >= 1,
-        "the terminal the table handed back: {refused}"
+    assert_eq!(
+        refused, 2,
+        "the terminal the table handed back and the retirement it refused"
     );
 }
 
