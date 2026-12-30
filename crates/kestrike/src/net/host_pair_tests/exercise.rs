@@ -920,8 +920,11 @@ fn fill() {
     if let Err(unwound) = ran {
         std::panic::resume_unwind(unwound);
     }
-    let (line, passed) = closing.expect("the body's closing line");
-    assert!(passed, "{line}");
+    let (_, passed) = closing.expect("the body's closing line");
+    assert!(
+        passed,
+        "the fill did not pass: its closing line stands above"
+    );
 }
 
 /// Runs `run`, a client case's work with its runner, under the load's handler of `SIGTERM`, and gives
