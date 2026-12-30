@@ -2080,7 +2080,7 @@ fn a_release_keeps_the_record_where_another_mark_stands_and_the_host_admits_no_r
 }
 
 fn inspected(world: &World) -> Vec<String> {
-    let asked = Asked::new(world.dir(Owner::A), V1, X, None).unwrap();
+    let asked = Asked::new(world.dir(Owner::A), Some(V1), X, None).unwrap();
     let read = |read: Sysfs<'_>| match read {
         Sysfs::Link(path) => fs::read_link(path).map(|to| to.to_str().unwrap().to_owned()),
         Sysfs::Text(path) => fs::read_to_string(path),

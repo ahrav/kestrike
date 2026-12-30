@@ -512,7 +512,7 @@ fn read_by(volume: &mut TestVolume<'_, '_>, reading: Reading) {
     let (clock, script) = ScriptedClock::with_script();
     script.queue(&[reading]);
     volume.clock = super::clock::Clock::new(clock);
-    let _ = volume.portable_expiry(u64::MAX);
+    let _ = volume.portable_expiry(u64::MAX, None);
 }
 
 fn admitted(composition: &Composition, written: &Written) -> Result<(), StartRefusal> {
@@ -1449,7 +1449,7 @@ fn a_restart_over_a_device_of_a_262_144_grant_is_admitted_in_the_shape_of_the_de
         let volume = volume.expect("the serving composition attaches");
         let layout = layout();
         for (next, expected) in [
-            (shaped(16, 1, 131_072, 24, 0), of_nvme),
+            (shaped(16, 1, 131_072, 24, 131_072), of_nvme),
             (shaped(8, 0, 262_144, 16, 262_144), of_ebs),
         ] {
             let disk = wide_of(kind, &written, next.queue_depth);
@@ -1522,7 +1522,7 @@ fn a_restart_of_hdd_that_asks_48_commands_is_admitted_on_queues_of_24_and_16_und
 #[test]
 fn a_restart_of_nvme_that_asks_192_commands_is_admitted_on_queues_of_96_48_and_24_under_bursts_of_192()
  {
-    let (asked, nvme) = ((168, 192), (DeviceKind::Nvme, 1, 131_072, 0));
+    let (asked, nvme) = ((168, 192), (DeviceKind::Nvme, 1, 131_072, 131_072));
     starts_and_is_admitted_alike(
         (nvme, granted(36 << 20, 8 << 20)),
         &[

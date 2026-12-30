@@ -1,0 +1,7 @@
+run end-to-end-double
+object_bytes 8192 15743 241011 8076
+metadata_bytes 48 48 48 0
+concurrency 2
+steady_s 1
+saturation_s 1
+workload_sha256 94dcc562182350810ca269f3ad356fc2aa3d05cbd3998a67b0058bfe2a5e30bd

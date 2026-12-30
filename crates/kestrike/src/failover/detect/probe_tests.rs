@@ -44,7 +44,8 @@ fn messages() -> Vec<Message> {
     (bounds().into_iter())
         .flat_map(|request| {
             let replies = readings.map(|reading| Message::Reply { request, reading });
-            std::iter::once(Message::Request(request)).chain(replies)
+            let bare = [Message::Request, Message::Ask, Message::Answer];
+            (bare.into_iter().map(move |kind| kind(request))).chain(replies)
         })
         .collect()
 }
@@ -137,6 +138,15 @@ fn the_probe_codec_matches_its_layout() {
         [1, 0],
         "a request is kind 1 with reading 0"
     );
+    let coded = |message: Message| encode(&message, [9; 16], host(8), host(9), &key_of(host(8)));
+    assert_eq!(
+        coded(Message::Ask(request))[2..4],
+        [3, 0],
+        "an ask is kind 3 with reading 0"
+    );
+    let answer = coded(Message::Answer(request));
+    assert_eq!(answer[2..4], [4, 0], "an answer is kind 4 with reading 0");
+    assert_eq!(answer[4..TAG_AT], request_bytes[4..TAG_AT]);
     let tag: String = bytes[TAG_AT..].iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(
         tag, "456f785a6a227cccb34306d5da5f0b8a3317fe271cfa8f3852a996bcde51f337",
@@ -178,7 +188,7 @@ fn each_field_outside_its_encoding_returns_its_refusal_in_check_order() {
         bytes[at] = value;
         resealed(bytes, host(8), host(9))
     };
-    for kind in [0, 3, u8::MAX] {
+    for kind in [0, 5, u8::MAX] {
         assert_eq!(
             decode(&changed(KIND_AT, kind), host(9), keys),
             Err(ProbeError::Kind)
@@ -202,6 +212,26 @@ fn each_field_outside_its_encoding_returns_its_refusal_in_check_order() {
     read[READING_AT] = 1;
     let read = resealed(read, host(8), host(9));
     assert_eq!(decode(&read, host(9), keys), Err(ProbeError::Field));
+    let mut asked = request_bytes;
+    asked[KIND_AT] = 3;
+    let ask = resealed(asked, host(8), host(9));
+    assert_eq!(
+        decode(&ask, host(9), keys),
+        Ok((host(8), [9; 16], Message::Ask(request)))
+    );
+    asked[READING_AT] = 1;
+    let read = resealed(asked, host(8), host(9));
+    assert_eq!(decode(&read, host(9), keys), Err(ProbeError::Field));
+    for reading in [1, 2, u8::MAX] {
+        let mut answer = request_bytes;
+        (answer[KIND_AT], answer[READING_AT]) = (4, reading);
+        let answer = resealed(answer, host(8), host(9));
+        assert_eq!(
+            decode(&answer, host(9), keys),
+            Err(ProbeError::Field),
+            "answer reading {reading}"
+        );
+    }
     let mut unnamed = bytes;
     unnamed[SUSPECT_AT..PARTITION_AT].fill(0);
     let unnamed = resealed(unnamed, host(8), host(9));

@@ -304,7 +304,7 @@ impl Cycle {
         };
         publish(&self.held(), &record_name("open", ordinal), &line);
         let noted = serde_json::json!({
-            "form": 1,
+            "form": 3,
             "run": self.base().run,
             "cycle": self.base().cycle,
             "ordinal": ordinal,

@@ -70,7 +70,8 @@
 //!
 //! Hand repair: unlinking the hand's slot moves the hand to its head-side
 //! neighbour, or to none when the slot was the head, so the hand always
-//! names a member or none.
+//! names a member or none. Unlinking the slot `clearing` names moves
+//! `clearing` the same way.
 //!
 //! Cover repair: unlinking the slot `covered` names moves `covered` to its
 //! tail-side neighbour, or to none when the slot was the tail. While
@@ -174,6 +175,8 @@ pub(crate) struct Domain {
     /// The member the next selection examines, or [`POLICY_NONE`] to start
     /// from the tail.
     pub hand: u32,
+    /// `clearing` names a linked member or equals [`POLICY_NONE`].
+    pub clearing: u32,
     /// `covered` names a linked member or equals [`POLICY_NONE`].
     pub covered: u32,
     /// Linked members.
@@ -206,6 +209,7 @@ impl Domain {
         head: POLICY_NONE,
         tail: POLICY_NONE,
         hand: POLICY_NONE,
+        clearing: POLICY_NONE,
         covered: POLICY_NONE,
         members: 0,
         detached: 0,
@@ -216,6 +220,8 @@ impl Domain {
         bound_since: 0,
     };
 }
+
+const _: () = assert!(std::mem::size_of::<Domain>() == 64);
 
 /// The volume's one pending removal mark: the slot and incarnation of a victim
 /// whose removal committed and whose slot is not yet marked [`EVICTED`].
@@ -397,13 +403,17 @@ impl<'a, S: PolicySlot> Queue<'a, S> {
     }
 
     /// Removes linked `slot` from the list and resets its links, repairing
-    /// the hand first when it names `slot`. The caller changes the bits.
+    /// `hand` and `clearing` first when either names `slot`. The caller
+    /// changes `slot`'s policy bits.
     #[inline(always)]
     fn unlink(&mut self, slot: usize) {
         let prev = self.slots[slot].prev();
         let next = self.next[slot];
         if self.domain.hand == slot as u32 {
             self.domain.hand = prev;
+        }
+        if self.domain.clearing == slot as u32 {
+            self.domain.clearing = prev;
         }
         if self.domain.covered == slot as u32 {
             self.domain.covered = next;
@@ -572,12 +582,32 @@ impl<S: PolicySlot> Queue<'_, S> {
     pub(crate) fn is_member(&self, slot: usize) -> bool {
         member(self.bits(slot))
     }
+
+    /// Moves `slot` to the head as the newest member and preserves the member count.
+    ///
+    /// # Panics
+    ///
+    /// If `slot`'s word has a reserved bit set or its policy bits are other than [`LINKED`].
+    #[inline(always)]
+    pub(crate) fn renew(&mut self, slot: usize) {
+        assert!(self.bits(slot) == LINKED, "a slot renewed outside the list");
+        let head = self.domain.head;
+        if head == slot as u32 {
+            return;
+        }
+        self.unlink(slot);
+        self.slots[head as usize].set_prev(slot as u32);
+        self.next[slot] = head;
+        self.domain.head = slot as u32;
+        self.domain.members += 1;
+    }
 }
 
 /// Checks every structural invariant of one domain over `nodes`, one per
 /// slot as [`Queue::nodes`] reads them: the
 /// list is doubly linked and consistent with its ends and count, every
-/// member has only `LINKED`, the hand names a member or none, and
+/// member has only `LINKED`, `hand` and `clearing` each name a member or
+/// none, and
 /// `detached` and `in_flight` equal the `DETACHED` and `EVICTED` counts
 /// among the slots `in_domain` names.
 #[cfg(test)]
@@ -586,12 +616,14 @@ pub(crate) fn check_domain(nodes: &[Node], domain: &Domain, in_domain: impl Fn(u
     let mut prev = POLICY_NONE;
     let mut at = domain.head;
     let mut hand_found = domain.hand == POLICY_NONE;
+    let mut clearing_found = domain.clearing == POLICY_NONE;
     let mut covered_found = domain.covered == POLICY_NONE;
     while at != POLICY_NONE {
         let node = nodes[at as usize];
         assert_eq!(node.prev, prev, "back link of {at}");
         assert_eq!(node.state, LINKED, "member {at} state");
         hand_found |= domain.hand == at;
+        clearing_found |= domain.clearing == at;
         covered_found |= domain.covered == at;
         seen += 1;
         assert!(seen <= domain.members, "list longer than its count");
@@ -601,6 +633,11 @@ pub(crate) fn check_domain(nodes: &[Node], domain: &Domain, in_domain: impl Fn(u
     assert_eq!(domain.tail, prev, "tail");
     assert_eq!(seen, domain.members, "count");
     assert!(hand_found, "hand {} names no member", domain.hand);
+    assert!(
+        clearing_found,
+        "clearing {} names no member",
+        domain.clearing
+    );
     assert!(covered_found, "covered {} names no member", domain.covered);
     let detached = nodes
         .iter()
@@ -670,6 +707,38 @@ mod tests {
     }
 
     #[test]
+    fn renew_moves_a_member_from_the_middle_the_tail_and_the_head_to_the_head_and_keeps_the_count()
+    {
+        let (records, mut next, mut domain) = fresh(4);
+        let mut queue = Queue::new(&records, &mut next, &mut domain);
+        for slot in 0..4 {
+            queue.link(slot);
+        }
+        queue.set_hand(1);
+        for (slot, members) in [(1, [1, 3, 2, 0]), (0, [0, 1, 3, 2]), (0, [0, 1, 3, 2])] {
+            queue.renew(slot);
+            assert_eq!(queue.members(), members, "slot {slot} renewed");
+            check_domain(&queue.nodes(), queue.domain(), |_| true);
+        }
+        assert_eq!(
+            (domain.head, domain.tail, domain.members, domain.hand),
+            (0, 2, 4, 2),
+            "the hand left slot 1 for its head-side neighbour, slot 2, when slot 1 moved"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a slot renewed outside the list")]
+    fn renew_panics_on_a_detached_slot() {
+        let (records, mut next, mut domain) = fresh(2);
+        let mut queue = Queue::new(&records, &mut next, &mut domain);
+        queue.link(0);
+        queue.link(1);
+        assert!(queue.detach(0));
+        queue.renew(0);
+    }
+
+    #[test]
     fn detach_is_counted_once_and_clear_uncounts_it() {
         let (records, mut next, mut domain) = fresh(2);
         let mut queue = Queue::new(&records, &mut next, &mut domain);
@@ -688,8 +757,9 @@ mod tests {
         assert!(nodes.iter().all(|node| *node == Node::CLEAR));
     }
 
-    /// Unlinking the hand's slot moves the hand one step toward the head, or
-    /// to none from the head, at both exits: detach and clear.
+    /// Unlinking the slot `hand` or `clearing` names moves that hand one step
+    /// toward the head, or to none from the head, at both exits: detach and
+    /// clear. Each hand moves at the exit of its own slot alone.
     #[test]
     fn unlinking_the_hands_slot_moves_the_hand_head_side() {
         for exit_by_clear in [false, true] {
@@ -707,15 +777,32 @@ mod tests {
                     assert!(queue.detach(slot));
                 }
             };
-            queue.domain.hand = 0;
+            (queue.domain.hand, queue.domain.clearing) = (0, 1);
             exit(&mut queue, 0);
-            assert_eq!(queue.domain.hand, 1);
+            assert_eq!((queue.domain.hand, queue.domain.clearing), (1, 1));
             exit(&mut queue, 1);
-            assert_eq!(queue.domain.hand, 2);
+            assert_eq!((queue.domain.hand, queue.domain.clearing), (2, 2));
+            check_domain(&queue.nodes(), queue.domain, |_| true);
             exit(&mut queue, 2);
-            assert_eq!(queue.domain.hand, POLICY_NONE);
+            assert_eq!(
+                (queue.domain.hand, queue.domain.clearing),
+                (POLICY_NONE, POLICY_NONE)
+            );
             check_domain(&queue.nodes(), &domain, |_| true);
         }
+    }
+
+    /// `check_domain` panics when `clearing` names a detached slot.
+    #[test]
+    #[should_panic(expected = "clearing 0 names no member")]
+    fn the_audit_refuses_a_clearing_hand_on_a_slot_that_left_the_list() {
+        let (records, mut next, mut domain) = fresh(2);
+        let mut queue = Queue::new(&records, &mut next, &mut domain);
+        queue.link(0);
+        queue.link(1);
+        assert!(queue.detach(0));
+        queue.domain.clearing = 0;
+        check_domain(&queue.nodes(), &domain, |_| true);
     }
 
     /// Unlinking the slot `covered` names moves `covered` one step toward the

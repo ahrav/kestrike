@@ -92,7 +92,7 @@ impl Former {
         publish(&record_name("open", 1), open_record(base, 1, &opened));
         drop(words);
         let gated = json!({
-            "form": 1,
+            "form": 3,
             "run": base.run,
             "cycle": base.cycle,
             "ordinal": 1,

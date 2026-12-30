@@ -620,6 +620,7 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
             read_ahead: derived.read_ahead as u8,
             metadata_commands: METADATA_COMMANDS as u32,
             write_join: 0,
+            write_cut: 0,
             payload_parts: 1,
             best_fit: false,
             hold_full: false,
@@ -680,6 +681,7 @@ pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerC
             copy_bytes: 1 << 16,
             publish_tries: 4,
             publish_work: 1 << 12,
+            ahead: 0,
         },
         ..OWNER
     }

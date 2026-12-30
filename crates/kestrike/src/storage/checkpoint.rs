@@ -63,7 +63,7 @@ use super::device::{BlockWrite, DeviceRange};
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
 use super::recovery::LoadLimits;
-use super::recovery::checkpoint::{Alone, Counted, Members, encode_counted};
+use super::recovery::checkpoint::{Alone, Counted, Members, encode_counted, stated_version};
 pub use super::recovery::checkpoint::{
     Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, ReadEnd, Reread,
     SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
@@ -463,6 +463,7 @@ pub struct StagedCheckpoint {
     out: bool,
     /// A Publish of the stage was submitted, which consumed the reservation.
     published: bool,
+    version: Option<u32>,
 }
 
 /// The slot a possibly-named set reserved for one stage ([`PossiblyNamed::reserve_stage`]), from the reservation
@@ -476,6 +477,10 @@ pub struct Reservation {
     slot_units: u32,
     /// The extent rows of the cut the slot was placed for.
     rows: u64,
+}
+
+fn version_of(units: &[Box<[u8; UNIT_LEN]>]) -> Option<u32> {
+    units.first().and_then(|unit| stated_version(unit))
 }
 
 /// Why [`StagedCheckpoint::new`] staged nothing. A refusal reserves no slot.
@@ -544,6 +549,7 @@ impl StagedCheckpoint {
                 checkpoint,
                 slot,
                 write: seal.1,
+                version: version_of(&units),
                 verified,
                 units,
                 exposed: false,
@@ -614,6 +620,7 @@ impl StagedCheckpoint {
             checkpoint,
             slot,
             write: seal.1,
+            version: version_of(&units),
             verified,
             units,
             exposed: false,
@@ -651,6 +658,7 @@ impl StagedCheckpoint {
             checkpoint,
             slot,
             write: first.unwrap_or(BlockWrite::Atomic),
+            version: version_of(&units),
             verified: vec![false; units.len()],
             units,
             exposed: false,
@@ -674,6 +682,11 @@ impl StagedCheckpoint {
     /// The units, unit 0 first.
     pub fn units(&self) -> &[Box<[u8; UNIT_LEN]>] {
         &self.units
+    }
+
+    /// The checkpoint family version that the stage's encoded unit 0 states.
+    pub fn version(&self) -> Option<u32> {
+        self.version
     }
 
     /// The checkpoint a Publish of the stage names.
@@ -1561,7 +1574,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     if suffix.session == 0 {
         return (Ok(read), signals);
     }
-    let step = || -> Result<Read<ShardRecord>, WriteRefused> {
+    let step = |client: &mut Client<S, L>| -> Result<Read<ShardRecord>, WriteRefused> {
         let mut read = read;
         let ancestry = read.value().ancestry;
         if !(ancestry.as_slice().iter()).any(|kept| kept.session == suffix.session) {
@@ -1616,7 +1629,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
         }
         Ok(read)
     };
-    (step(), signals)
+    (client.asking(step), signals)
 }
 
 /// Writes `read`'s value, which must be of `possible`'s tenure and show `own`, with the ancestry `edit` produces, settling

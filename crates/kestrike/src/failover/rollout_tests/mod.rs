@@ -24,6 +24,7 @@ use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 use crate::net::ownership::{ActivatedEpoch, Shard, session_of};
 
 mod abandoned;
+mod bad_build;
 mod baseline;
 mod changed;
 mod complete;
@@ -31,6 +32,7 @@ mod debt;
 mod detail;
 mod ended;
 mod ends;
+mod ends_beside;
 mod gate;
 mod handed;
 mod handover;
@@ -43,8 +45,12 @@ mod moves;
 mod names;
 mod operator_hold;
 mod order;
+mod outrun;
 mod own_build;
+mod own_rolls;
+mod owner_ends;
 mod pairs;
+mod pairs_onset;
 mod parked;
 mod presumed;
 mod print;
@@ -55,6 +61,7 @@ mod reopen;
 mod rule_rows;
 mod rules;
 mod send;
+mod standstill;
 mod stood;
 mod succession;
 mod sweep;
@@ -62,6 +69,7 @@ mod unhealthy;
 mod unknown_build;
 mod unsent;
 mod wait;
+mod way_back;
 mod ways_on;
 mod wide;
 
@@ -107,6 +115,7 @@ pub(crate) enum Plant {
     EndsUncompared,
     NamesByCheck,
     PairsUnread,
+    PairHoldUnread,
 }
 
 thread_local! {

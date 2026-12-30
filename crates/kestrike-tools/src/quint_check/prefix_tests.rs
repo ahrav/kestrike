@@ -235,8 +235,14 @@ fn a_replay_of_the_committed_traces_refuses_a_mutation_a_recipe_and_extra_text()
     assert_eq!(refused(CaseFields { extra, ..clean }), sentence);
 }
 
+/// The replay's test applies no setting, and its verdict is the agreement of every trace. So a replay that carries a
+/// setting of the family's own constant, that declares a violation, with a trace length or without, a depth or a
+/// lasso, or that names an invariant, a temporal property or a step, each also under an empty name, gets no input
+/// text, no count of steps and no command, and the judge refuses for it the passing log that it takes for the clean
+/// replay. A runner that takes a named property or step passes a case that checked nothing of it.
 #[test]
-fn a_replay_of_the_committed_traces_refuses_a_setting_a_violation_a_depth_and_a_lasso() {
+fn a_replay_of_the_committed_traces_refuses_a_setting_a_declared_outcome_and_a_named_property_or_step()
+ {
     let clean = replay().fields().clone();
     let zero = Value::Integer(Integer::from(0u64));
     let log = "core replay: traces=8 actions=56 agreement=all\ntest result: ok. 1 passed;\n";
@@ -273,12 +279,32 @@ fn a_replay_of_the_committed_traces_refuses_a_setting_a_violation_a_depth_and_a_
     };
     let lasso = CaseFields {
         lasso: true,
-        ..clean
+        ..clean.clone()
     };
     for fields in [violation, traced, deep, lasso] {
         assert_eq!(
             refused(fields),
             "prefix-replay: a replay of committed traces shows no violation, depth or lasso"
         );
+    }
+    for [invariant, temporal, step] in [["safety", "live", "next"], [""; 3]] {
+        let invariant = CaseFields {
+            invariant: Some(invariant.into()),
+            ..clean.clone()
+        };
+        let temporal = CaseFields {
+            temporal: Some(temporal.into()),
+            ..clean.clone()
+        };
+        let step = CaseFields {
+            step: Some(step.into()),
+            ..clean.clone()
+        };
+        for fields in [invariant, temporal, step] {
+            assert_eq!(
+                refused(fields),
+                "prefix-replay: a replay of committed traces checks no invariant, temporal property or step"
+            );
+        }
     }
 }
