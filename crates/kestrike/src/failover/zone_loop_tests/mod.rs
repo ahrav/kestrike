@@ -53,6 +53,7 @@ mod takeover_fence;
 mod takeover_set;
 mod tick;
 mod turns;
+mod undecoded;
 mod unfenced;
 mod unfenced_exit;
 mod unhealthy;

@@ -873,7 +873,18 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
                 Ok(call)
             };
             let seams = (commands::answering, connected);
-            let step = standing(unstated.then_some(Replied::Refused));
+            let stepped = standing(unstated.then_some(Replied::Refused));
+            let step = move |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
+                if !unlinked {
+                    let opened = Book::open(&exercise.base.state, &exercise.header());
+                    assert_eq!(
+                        opened.map(|kept| kept.is_some()),
+                        Err("the ledger has another writer".to_owned()),
+                        "the check holds the judged ledger's lock through its step"
+                    );
+                }
+                stepped(exercise, pattern, opening)
+            };
             let cell = |var: Var<'_>, printed: &mut Vec<u8>, _: &Witness| {
                 checked(var, caller, seams, step, &mut clock_us, printed)
             };

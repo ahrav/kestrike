@@ -1615,6 +1615,7 @@ where
         match owed {
             Ok(Some(true)) => most = patience_us / 4 * 3,
             Ok(Some(false)) | Err(CaptureError::Unavailable) => {}
+            Ok(None) if owner.fills_unrecorded() => {}
             Ok(None) | Err(_) => break,
         }
         if at.saturating_sub(from) > most {
@@ -1716,10 +1717,11 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let calls = calls.flatten();
     let _ = write!(
         line,
-        " silent-asks {} slow-store-calls {} longest-store-call-us {}",
+        " silent-asks {} slow-store-calls {} longest-store-call-us {} volume {}",
         count(silent),
         count(calls.map(|calls| calls.slow)),
-        count(calls.map(|calls| calls.longest_us))
+        count(calls.map(|calls| calls.longest_us)),
+        owner.tenure().active().as_str()
     );
     line
 }

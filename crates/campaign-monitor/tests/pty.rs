@@ -8,7 +8,7 @@ mod common;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
-use common::{Harness, snapshot};
+use common::{Harness, PATIENCE, snapshot};
 
 const BIN: &str = env!("CARGO_BIN_EXE_campaign-monitor");
 
@@ -75,9 +75,9 @@ fn a_panic_restores_the_terminal() {
     std::fs::remove_file(path).unwrap();
 }
 
-/// Polls `pid` with a 5 s deadline, treating zombies as exited.
+/// `alive` polls `pid` for up to [`PATIENCE`] and treats zombies as exited.
 fn alive(pid: i32) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     // SAFETY: `kill` takes scalar arguments; signal 0 checks process
     // existence and permissions.
     while unsafe { libc::kill(pid, 0) } == 0 {
@@ -107,10 +107,11 @@ fn a_panic_kills_the_snapshot_command_in_flight() {
     std::fs::create_dir_all(&dir).unwrap();
     let pid_file = dir.join("pid");
     let campaign = dir.join("campaign");
+    // If the pipe holds fewer than 131072 bytes, a reader must drain some output before the shell can write the pid file.
     std::fs::write(
         &campaign,
         format!(
-            "#!/bin/sh\n/bin/sleep 30 & echo $! > '{}'; wait\n",
+            "#!/bin/sh\n/bin/sleep 600 & printf '%0131072d' 0; echo $! > '{}'; wait\n",
             pid_file.display()
         ),
     )
@@ -128,7 +129,7 @@ fn a_panic_kills_the_snapshot_command_in_flight() {
         ],
         &[("CAMPAIGN_MONITOR_PANIC", "1")],
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + PATIENCE;
     let pid = loop {
         let text = std::fs::read_to_string(&pid_file).unwrap_or_default();
         if let Ok(pid) = text.trim().parse::<i32>() {
@@ -143,7 +144,12 @@ fn a_panic_kills_the_snapshot_command_in_flight() {
     h.send(b"j");
     assert_eq!(h.wait_exit().exit_code(), 101);
     h.assert_restored();
-    assert!(!alive(pid), "the snapshot command outlived the monitor");
+    let outlived = alive(pid);
+    if outlived {
+        // SAFETY: `kill` takes scalar arguments.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    assert!(!outlived, "the snapshot command outlived the monitor");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
