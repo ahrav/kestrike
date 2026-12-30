@@ -77,8 +77,8 @@ const ROTATING: Scene = Scene {
     kind: DeviceKind::Hdd,
     members: 2_000_000,
     unit_us: 48_000,
-    fills_ahead_of_the_first_pass: 7_150,
-    fills_from_the_first_pass_on: 7_150,
+    fills_ahead_of_the_first_pass: 9_150,
+    fills_from_the_first_pass_on: 9_150,
     blocks_left_by_the_predecessor: None,
     at: At::FirstUnit,
 };
@@ -670,8 +670,8 @@ fn a_restart_at_rest_past_half_of_the_region_ends_planned_with_no_fill_stopped_o
         mib: 340,
         members: 1_000_000,
         unit_us: 13_600,
-        fills_ahead_of_the_first_pass: 28_000,
-        fills_from_the_first_pass_on: 28_000,
+        fills_ahead_of_the_first_pass: 36_400,
+        fills_from_the_first_pass_on: 36_400,
         at: At::OpenFor(60_000_000),
         ..ROTATING
     };
@@ -691,8 +691,8 @@ fn a_restart_at_rest_past_half_of_the_region_ends_planned_with_no_fill_stopped_o
         kind: DeviceKind::Ebs,
         members: 1_050_000,
         unit_us: 17_500,
-        fills_ahead_of_the_first_pass: 9_000,
-        fills_from_the_first_pass_on: 95_000,
+        fills_ahead_of_the_first_pass: 11_500,
+        fills_from_the_first_pass_on: 121_600,
         at: At::OpenFor(60_000_000),
         ..ROTATING
     };
@@ -720,8 +720,8 @@ fn a_restart_that_would_leave_the_next_start_s_first_pass_no_room_is_refused_ahe
         kind: DeviceKind::Ebs,
         members: 1_050_000,
         unit_us: 17_500,
-        fills_ahead_of_the_first_pass: 150_000,
-        fills_from_the_first_pass_on: 150_000,
+        fills_ahead_of_the_first_pass: 192_000,
+        fills_from_the_first_pass_on: 192_000,
         blocks_left_by_the_predecessor: Some(3_072),
         at: At::OpenFor(ASKED_US),
     }]);

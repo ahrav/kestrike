@@ -615,14 +615,6 @@ fn the_reservation_s_answer_holds_to_the_log_s_own_verdict_on_the_fill_s_widest_
     }
 }
 
-/// The record a reservation plans is a REPLACE of the FILL's extents, to the byte. An atomic block holds 3,980
-/// payload bytes behind a lead of 10, and each record's part takes a header of 16. 24 REPLACE records of one
-/// extent, 57 + 72 + 8 = 137 body bytes each, bring the open block to 10 + 24 × 153 = 3,682 bytes, which leaves a
-/// part 3,980 - 3,682 - 16 = 282 body bytes. A REPLACE of 19 extents, 57 + 72 + 8 × 19 = 281 bytes, ends in the
-/// open block and the reservation answers `Ok`. One of 20 extents, 289 bytes, ends in the next block, the
-/// reserved end, and the answer is `HistoryUnready`. An INSERT of 20 extents, 232 bytes, would end in the open
-/// block, so a plan that leaves the incumbent's identity out answers `Ok` there. The log's own append of each
-/// record agrees.
 #[test]
 fn a_reservation_plans_a_replace_of_the_fill_s_extents_to_the_byte() {
     use super::FillReserveError::HistoryUnready;
@@ -661,7 +653,7 @@ fn a_reservation_plans_a_replace_of_the_fill_s_extents_to_the_byte() {
     s.with_suffix(|log| log.require()).unwrap();
     let opened = s.with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
     assert_eq!(opened, Ok(true), "premise: the log opens");
-    for now in 0..24 {
+    for now in 0..35 {
         let appended = s.with_suffix(|log| log.append(now, &replace(1))).unwrap();
         assert!(
             appended.is_ok(),
@@ -671,17 +663,19 @@ fn a_reservation_plans_a_replace_of_the_fill_s_extents_to_the_byte() {
     assert_eq!(
         s.with_suffix(|log| log.head()),
         Ok(0),
-        "premise: the 24 records lie in the open block"
+        "premise: the 35 records lie in the open block"
     );
     assert_eq!(
-        (s.admits_fill_record(19), s.admits_fill_record(20)),
-        (Ok(()), Err(HistoryUnready))
+        (s.admits_fill_record(18), s.admits_fill_record(19)),
+        (Ok(()), Err(HistoryUnready)),
+        "3,980 bytes less 10 + 35 * 105 and a header of 16 leave 279 body bytes: a REPLACE that names the whole \
+         identity takes 57 + 72 + 8 * 18 = 273 at 18 extents and 281 at 19"
     );
     let appended =
-        s.with_suffix(|log| (log.append(24, &replace(20)), log.append(24, &replace(19))));
+        s.with_suffix(|log| (log.append(35, &replace(25)), log.append(35, &replace(24))));
     assert!(
         matches!(appended, Ok((Err(Refusal::Reserved), Ok(_)))),
-        "the log's own verdicts on the two records: {appended:?}"
+        "the log writes 9 + 72 + 8 * 24 = 273 body bytes at 24 extents and 281 at 25: {appended:?}"
     );
 }
 

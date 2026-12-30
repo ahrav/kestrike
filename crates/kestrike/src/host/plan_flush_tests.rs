@@ -509,12 +509,11 @@ fn a_new_volume_holds_its_removal_slots_above_its_keys_and_a_record_laid_out_wit
 }
 
 const CHANGES: u64 = 700;
-const APART_NS: u64 = 20_000;
 
 /// Counts the journal blocks occupied by [`CHANGES`] REMOVEs under `bounds`, starting with the journal at rest and
 /// appending one REMOVE per round. From the first REMOVE the script advances the storage's clock, which the
-/// journal reads, by [`APART_NS`] a round.
-fn blocks_of(bounds: SuffixBounds) -> u64 {
+/// journal reads, by `apart_ns` a round.
+fn blocks_of(bounds: SuffixBounds, apart_ns: u64) -> u64 {
     let config = Config {
         endpoint: OWNER.endpoint,
         ..configured()
@@ -542,7 +541,7 @@ fn blocks_of(bounds: SuffixBounds) -> u64 {
             None if at_rest => *from.insert((rounds, round.now * 1_000, head)),
             None => return,
         };
-        let now = base + (rounds - began) * APART_NS;
+        let now = base + (rounds - began) * apart_ns;
         set_clock(round.storage, &[Some(now)]);
         if taken < CHANGES {
             let appended = round.storage.probe_append(now);
@@ -565,18 +564,18 @@ fn blocks_of(bounds: SuffixBounds) -> u64 {
 }
 
 #[test]
-fn changes_twenty_microseconds_apart_share_a_block_by_fourteen_on_nvme_by_two_on_hdd_and_fill_each_block_on_ebs()
+fn changes_twenty_microseconds_apart_share_a_block_by_fourteen_on_nvme_and_by_two_on_hdd_and_ten_apart_fill_each_block_on_ebs()
  {
     let config = configured();
-    let blocks = |kind| blocks_of(bounds_of(&config, kind));
-    assert_eq!(blocks(Some(DeviceKind::Nvme)), CHANGES / 14);
-    assert_eq!(blocks(Some(DeviceKind::Hdd)), CHANGES / 2);
+    let blocks = |kind, apart_ns| blocks_of(bounds_of(&config, kind), apart_ns);
+    assert_eq!(blocks(Some(DeviceKind::Nvme), 20_000), CHANGES / 14);
+    assert_eq!(blocks(Some(DeviceKind::Hdd), 20_000), CHANGES / 2);
     for kind in [None, Some(DeviceKind::Ebs)] {
         assert_eq!(
-            blocks(kind),
-            CHANGES.div_ceil(54),
-            "{kind:?}: two milliseconds hold a hundred of these changes and a block holds 54 of them, so each \
-             block is sealed when the 55th does not fit it and not when its first is two milliseconds old"
+            blocks(kind, 10_000),
+            CHANGES.div_ceil(120),
+            "{kind:?}: two milliseconds hold two hundred of these changes and a block holds 120 of them, so each \
+             block is sealed when the 121st does not fit it and not when its first is two milliseconds old"
         );
     }
 }
@@ -942,16 +941,12 @@ fn fills_at_a_drive_s_rate(
     answered
 }
 
-/// One slow block write beside fills at a drive's rate. At 4,264 blocks a second a write of 5 ms lets 21 blocks
-/// seal behind it and one of 20 ms lets 85, so the journal holds 22 and 86 blocks past its durable end, inside the
-/// 128 of the `nvme` row, and refuses no fill. The row of a volume queues 8 blocks, which are 1.9 ms at that rate:
-/// under it the write of 5 ms refuses fills `Queue`. The case fails on a plan that gives `nvme` that queue.
 #[test]
 fn one_block_write_of_5_or_of_20_milliseconds_at_a_drive_s_rate_refuses_no_fill_of_an_nvme_plan() {
     const SPAN_US: u64 = 1_000_000;
     let planned = bounds_of(&drive_plan().0, Some(DeviceKind::Nvme));
     assert_eq!(planned.limits.queue_blocks, 128);
-    for (late_us, queued) in [(5_000, 21..=23), (20_000, 85..=87)] {
+    for (late_us, queued) in [(5_000, 16..=18), (20_000, 65..=67)] {
         let answered = fills_at_a_drive_s_rate(None, 0, Some((500_000, late_us)), SPAN_US);
         assert_eq!(
             (answered.taken, answered.queue, answered.ends),
@@ -978,12 +973,6 @@ fn one_block_write_of_5_or_of_20_milliseconds_at_a_drive_s_rate_refuses_no_fill_
 }
 
 /// The fixture's lane completes each job `store_us` microseconds after submission per store call the job issues.
-/// The case sets `store_us` to 20_000 and 50_000,
-/// for a store that answers in 20 and in 50 ms. A step goes out a margin under the reserved end: the `nvme` row's
-/// margin of 1,024 blocks is 240 ms of the drive's rate, which holds the job that is out and the step behind it
-/// at both, and the plan refuses no fill in three seconds. The row of 256 blocks, with its margin of 128, is 30
-/// ms: under it a store of 20 ms refuses fills at the reserved end. The case fails on a plan that gives `nvme`
-/// that row.
 #[test]
 fn under_a_store_that_answers_in_20_and_in_50_milliseconds_at_a_drive_s_rate_an_nvme_plan_refuses_no_fill()
  {
@@ -1266,15 +1255,10 @@ fn a_restart_whose_predecessor_reserved_within_a_step_of_the_capacity_opens_its_
     );
 }
 
-/// The `nvme` row in a region that turns. In eight seconds at a drive's rate the journal seals 34,000 blocks,
-/// twice its region of 16,387, beside a store whose answer takes 5 ms. A step reserves 2,048 blocks and ends at the
-/// capacity where that is nearer; the tenure's passes publish while the fills go on, each asked the margin of 1,024
-/// blocks and the blocks it lets in ahead of the capacity, so the head reaches no end and the log refuses no fill.
-/// The case fails where a reservation passes the capacity and where a pass starts too late for its blocks.
 #[test]
 fn an_nvme_owner_s_journal_turns_twice_past_its_region_at_a_drive_s_rate_inside_its_capacity_and_refuses_no_fill()
  {
-    let answered = fills_at_a_drive_s_rate(None, 5_000, None, 8_000_000);
+    let answered = fills_at_a_drive_s_rate(None, 5_000, None, 11_000_000);
     assert_eq!(
         (answered.taken, answered.queue, answered.ends, answered.past),
         (answered.offered, 0, 0, 0),
@@ -1344,13 +1328,6 @@ fn a_plan_of_a_million_keys_keeps_its_kind_s_share_and_reserve_of_slots_free_and
     }
 }
 
-/// At `object_bytes = 253_888`, the largest object occupies 63 units. Two journal blocks hold the REMOVE records
-/// of 110 objects, so the retired allowance is 2 x 55 x 63 + 1 units, 6,931, unless twice the units of the plan's
-/// PUTs and one come to more: 48 large PUTs and 208 small ones hold 3,856 units, for 7,713. At 4,000,000,000 stated bytes a
-/// second, 172 ms yields 688,000,000 bytes: 167,968 units, and more objects of one unit than the 18,576 that an owner
-/// removes in that time. The low-unit mark
-/// stands above the allowance by the units of the plan's PUTs and one unit, 63 units a large PUT and 4 a small
-/// one.
 #[test]
 fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_172_ms_above_its_allowance_and_its_two_marks()
  {
@@ -1378,8 +1355,8 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_172_ms_above_its_allowan
         )
     };
     assert_eq!(
-        (2 * 55 * 63 + 1, 688_000_000 / 4_096, 108_000 * 172 / 1_000),
-        (6_931, 167_968, 18_576)
+        (2 * 159 * 63 + 1, 688_000_000 / 4_096, 108_000 * 172 / 1_000),
+        (20_035, 167_968, 18_576)
     );
     let payload = (64 << 18) - (4 * (1_007_080_u64.div_ceil(41) + 1) + 9 + 262_147);
     assert_eq!((64 + 7_016, payload / 32), (7_080, 513_025));
@@ -1391,20 +1368,17 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_172_ms_above_its_allowan
         (1_638, 98)
     );
     assert_eq!((48 * 63 + 208 * 4, 2 * 3_856 + 1), (3_856, 7_713));
-    for (keys, floor, allowance) in [
-        (200_000, 195 + 7_016, 6_931),
-        (1_000_000, 976 + 18_576, 7_713),
-    ] {
+    for (keys, floor) in [(200_000, 195 + 7_016), (1_000_000, 976 + 18_576)] {
         let (_, retired, low, slots, _) = read(64, keys, None);
         assert_eq!(
             (retired, low, slots),
-            (6_931 + 1_638, 6_931 + 1_638, 7_080),
+            (20_035 + 1_638, 20_035 + 1_638, 7_080),
             "{keys} keys and no stated rate"
         );
         let (_, retired, low, slots, _) = read(64, keys, Some(4_000_000_000));
         assert_eq!(
             (retired, low, slots),
-            (allowance + 167_968, allowance + 167_968, floor),
+            (20_035 + 167_968, 20_035 + 167_968, floor),
             "{keys} keys at 4,000,000,000 bytes a second: a plan with small places rests a slot for each removal \
              of 172 ms, up to the 7,016 above the keys or one slot in 32"
         );
@@ -1412,18 +1386,18 @@ fn a_plan_of_a_stated_rate_keeps_what_the_rate_fills_in_172_ms_above_its_allowan
     let (_, retired, low, slots, _) = read(64, 1_000_000, Some(16_000_000_000));
     assert_eq!(
         (retired, low, slots),
-        (7_713 + 513_025, 7_713 + 513_025, 976 + 18_576),
+        (20_035 + 513_025, 20_035 + 513_025, 976 + 18_576),
         "1,000,000 keys at 16,000,000,000 bytes a second: one part in 32 of the payload bounds the units, and one \
          owner's removals the slots"
     );
     let rows = [
         (1, 225_540, 7_048, 3_314),
-        (10, 2_584_836, 80_776, 39_585),
-        (64, 16_691_460, 167_968, 262_116),
+        (10, 2_584_836, 80_776, 39_377),
+        (64, 16_691_460, 167_968, 261_908),
     ];
     for (gib, units, rest, at_rest) in rows {
         let (payload, retired, low, _, promised) = read(gib, 200_000, Some(4_000_000_000));
-        let allowance = (2 * promised + 1).max(6_931.min(payload / 128));
+        let allowance = (2 * promised + 1).max(20_035.min(payload / 128));
         assert_eq!(
             (
                 payload,

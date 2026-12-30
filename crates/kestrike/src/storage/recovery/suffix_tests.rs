@@ -13,11 +13,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::capture::CaptureEntry;
 use super::delta::{
-    BlockHole, COMMAND_BLOCKS, Cause, Identity, Record, UNIT_LEN, command, decode, identity_of,
-    room, verifies,
+    BlockHole, COMMAND_BLOCKS, Cause, Identity, Name, Record, UNIT_LEN, command, decode,
+    identity_of, name_of, room, verifies,
 };
 use super::delta_replay::{PLANT, Plant};
-use super::delta_replay_oracle::{SuffixLoad, replay};
+use super::delta_replay_oracle::{Report, SuffixLoad, replay};
 use super::delta_tests::{SESSION, block, earlier_parts, remove, shard, wide};
 use super::durable::{
     LSN_LIMIT, LSN_READ_LIMIT, LSN_SHIFT, NO_RECORD, UNSTAGED, position, reusable,
@@ -1251,6 +1251,20 @@ pub(crate) fn effects(record: &Record) -> (Option<Identity>, Option<&CaptureEntr
     }
 }
 
+pub(super) fn removed(report: &Report) -> Vec<Name> {
+    let whole = report.excluded.iter().map(name_of);
+    whole
+        .chain(report.short.iter().map(|gone| gone.name))
+        .collect()
+}
+
+fn names(entries: &[CaptureEntry]) -> Vec<Name> {
+    entries
+        .iter()
+        .map(|entry| name_of(&identity_of(entry)))
+        .collect()
+}
+
 /// An identity as a hash key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Id([u8; 32], u64, u64, u64);
@@ -1454,7 +1468,7 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
         reach.damage += usize::from(!loaded.report.damage.is_empty());
         reach.dropped += usize::from(!loaded.report.dropped.is_empty());
         reach.superseded += usize::from(!loaded.report.superseded.is_empty());
-        reach.excluded += usize::from(!loaded.report.excluded.is_empty());
+        reach.excluded += usize::from(!removed(&loaded.report).is_empty());
         reach.cut += usize::from(cut > 0);
         reach.partial += usize::from(loaded.entries.iter().any(|entry| {
             let removal = ghost.removed_at.get(&id_of(identity_of(entry)));
@@ -3604,8 +3618,6 @@ fn each_landing_of_a_command_of_16_blocks_in_flight_at_its_owner_s_end_reads_as_
  {
     const REGION: u64 = 1 << 10;
     const BLOCKS: usize = 16;
-    let ids =
-        |entries: &[CaptureEntry]| -> Vec<Identity> { entries.iter().map(identity_of).collect() };
     let base: Vec<CaptureEntry> = (0..BLOCKS)
         .map(|slot| wide(slot, 8 * slot as u64, 1))
         .collect();
@@ -3667,7 +3679,7 @@ fn each_landing_of_a_command_of_16_blocks_in_flight_at_its_owner_s_end_reads_as_
             let tails: Vec<u64> = load.report.tails.iter().map(|hole| hole.lsn).collect();
             assert_eq!(tails, [first + hole as u64], "{row}");
             assert!(load.report.damage.is_empty() && load.installable(), "{row}");
-            assert_eq!(load.report.excluded, ids(&base[..hole]), "{row}");
+            assert_eq!(removed(&load.report), names(&base[..hole]), "{row}");
             assert_eq!(load.entries, base[hole..], "{row}");
             let counted: Vec<(u64, u64)> = (behind > 0)
                 .then_some((first + hole as u64, behind))
@@ -3744,8 +3756,6 @@ fn commands_of_13_of_64_and_of_256_blocks_from_the_log_s_writer_read_as_the_tail
  {
     const REGION: u64 = 1 << 10;
     let zeros = || Box::new([0_u8; UNIT_LEN]);
-    let ids =
-        |entries: &[CaptureEntry]| -> Vec<Identity> { entries.iter().map(identity_of).collect() };
     let lsns = |holes: &[super::delta_replay::Hole]| -> Vec<u64> {
         holes.iter().map(|hole| hole.lsn).collect()
     };
@@ -3811,7 +3821,7 @@ fn commands_of_13_of_64_and_of_256_blocks_from_the_log_s_writer_read_as_the_tail
                     let at = first + hole as u64;
                     assert_eq!(lsns(&load.report.tails), [at], "{row}");
                     assert!(load.report.damage.is_empty() && load.installable(), "{row}");
-                    assert_eq!(load.report.excluded, ids(&base[..hole]), "{row}");
+                    assert_eq!(removed(&load.report), names(&base[..hole]), "{row}");
                     assert_eq!(load.entries, base[hole..], "{row}");
                     let counted: Vec<(u64, u64)> = (!landed.is_empty())
                         .then_some((at, landed.len() as u64))
@@ -3843,14 +3853,14 @@ fn commands_of_13_of_64_and_of_256_blocks_from_the_log_s_writer_read_as_the_tail
                         if followed {
                             assert_eq!(lsns(&load.report.damage), [at], "{row}");
                             assert!(load.report.tails.is_empty() && !load.installable(), "{row}");
-                            let mut excluded = ids(&base[..lost]);
-                            excluded.extend(ids(&base[lost + 1..]));
-                            excluded.push(identity_of(&last));
-                            assert_eq!(load.report.excluded, excluded, "{row}");
+                            let mut excluded = names(&base[..lost]);
+                            excluded.extend(names(&base[lost + 1..]));
+                            excluded.push(name_of(&identity_of(&last)));
+                            assert_eq!(removed(&load.report), excluded, "{row}");
                         } else {
                             assert_eq!(lsns(&load.report.tails), [at], "{row}");
                             assert!(load.report.damage.is_empty() && load.installable(), "{row}");
-                            assert_eq!(load.report.excluded, ids(&base[..lost]), "{row}");
+                            assert_eq!(removed(&load.report), names(&base[..lost]), "{row}");
                             assert_eq!(
                                 load.entries,
                                 base[lost..],
@@ -3881,8 +3891,6 @@ fn behind_a_failed_long_command_a_shorter_attempt_from_the_same_front_completes_
     const REGION: u64 = 1 << 10;
     const BLOCKS: usize = 5;
     let zeros = || Box::new([0_u8; UNIT_LEN]);
-    let ids =
-        |entries: &[CaptureEntry]| -> Vec<Identity> { entries.iter().map(identity_of).collect() };
     let lsns = |holes: &[super::delta_replay::Hole]| -> Vec<u64> {
         holes.iter().map(|hole| hole.lsn).collect()
     };
@@ -3971,7 +3979,7 @@ fn behind_a_failed_long_command_a_shorter_attempt_from_the_same_front_completes_
         load.report.damage.is_empty() && load.installable(),
         "the old block names LSN 0, which is no start above the hole at 1: the hole reads as the tail"
     );
-    assert_eq!(load.report.excluded, ids(&base[..1]));
+    assert_eq!(removed(&load.report), names(&base[..1]));
     assert_eq!(
         load.entries,
         base[1..],
@@ -4230,8 +4238,6 @@ fn every_subset_of_the_four_parts_of_a_command_of_256_blocks_whole_or_torn_reads
     const N: usize = 256;
     const PART: usize = 64;
     let zeros = || Box::new([0_u8; UNIT_LEN]);
-    let ids =
-        |entries: &[CaptureEntry]| -> Vec<Identity> { entries.iter().map(identity_of).collect() };
     let base: Vec<CaptureEntry> = (0..N).map(|slot| wide(slot, 8 * slot as u64, 1)).collect();
     let (blocks, _) = sent_commands(0, &base, &wide(300, 3001, 1));
     let own = Suffix {
@@ -4277,7 +4283,7 @@ fn every_subset_of_the_four_parts_of_a_command_of_256_blocks_whole_or_torn_reads
                 let tails: Vec<u64> = load.report.tails.iter().map(|hole| hole.lsn).collect();
                 assert_eq!(tails, [hole as u64], "{row}");
                 assert!(load.report.damage.is_empty() && load.installable(), "{row}");
-                assert_eq!(load.report.excluded, ids(&base[..hole]), "{row}");
+                assert_eq!(removed(&load.report), names(&base[..hole]), "{row}");
                 assert_eq!(load.entries, base[hole..], "{row}");
                 let counted: Vec<(u64, u64)> = (behind > 0)
                     .then_some((hole as u64, behind))
@@ -4366,7 +4372,7 @@ fn oldest_us(from: u64, write_us: u64, bursts: &[(u64, u64)]) -> u64 {
 #[test]
 fn a_burst_two_blocks_ahead_of_the_region_s_turn_is_durable_within_2_ms_and_two_writes() {
     let ages =
-        [400, 670, 1_000].map(|write_us| oldest_us((1 << 10) - 2, write_us, &[(0, 24), (10, 430)]));
+        [400, 670, 1_000].map(|write_us| oldest_us((1 << 10) - 2, write_us, &[(0, 33), (10, 600)]));
     assert_eq!(
         ages,
         [2_000 + 400, 4 * 670 - 10, 4 * 1_000 - 10],
@@ -4379,12 +4385,12 @@ fn a_burst_two_blocks_ahead_of_the_region_s_turn_is_durable_within_2_ms_and_two_
 #[test]
 fn no_two_bursts_that_the_queue_of_32_takes_age_past_2_ms_and_two_writes_at_1_ms_a_write_or_less() {
     let bursts = [
-        (1, 740),
-        (24, 1),
-        (24, 400),
-        (24, 720),
-        (400, 340),
-        (700, 40),
+        (1, 1_033),
+        (33, 1),
+        (33, 558),
+        (33, 1_005),
+        (558, 475),
+        (977, 56),
     ];
     for from in (1..=18).map(|ahead| (1 << 10) - ahead) {
         for write_us in [400, 670, 1_000] {
@@ -4486,7 +4492,7 @@ fn an_open_block_older_than_its_interval_goes_with_no_command_ahead_of_its_pace(
 fn a_queue_that_leaves_in_four_commands_at_the_region_s_turn_holds_the_claim_at_1_ms_a_write_and_not_at_2_ms()
  {
     let ages = [400, 1_000, 2_000].map(|write_us| {
-        let bursts = [(0, 24), (10, 420), (2 * write_us + 10, 680)];
+        let bursts = [(0, 33), (10, 587), (2 * write_us + 10, 950)];
         oldest_us((1 << 10) - 48, write_us, &bursts)
     });
     assert_eq!(

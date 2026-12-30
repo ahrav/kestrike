@@ -638,8 +638,8 @@ fn cut_beside_a_pass(write_us: u64, pass_us: u64, at: u64) -> Behind {
         // then come as a burst of ten blocks each 16 ms.
         let head = round.storage.with_suffix(|log| log.head()).unwrap_or(0);
         let burst = match (full, from) {
-            (true, None) => 200 * u64::from(head < region / 2 + 64),
-            (true, Some(from)) if (now - from).is_multiple_of(16_000) => 540,
+            (true, None) => 450 * u64::from(head < region / 2 + 64),
+            (true, Some(from)) if (now - from).is_multiple_of(16_000) => 1_200,
             _ => 0,
         };
         for _ in 0..burst {

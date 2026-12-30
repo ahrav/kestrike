@@ -602,6 +602,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(EXTENT_PAYLOAD - 64),
         grouped(super::super::ALLOWANCE_SHARE * (full + 1))
     ));
+    page.states(&format!(
+        "At that value the allowance keeps {} MB of the volume free of objects.",
+        (full + 1) * IO_UNIT as u64 / 1_000_000
+    ));
     page.states(
         "Above the allowance the plan holds the units that the volume's stated rate fills in 172 ms, and at most one \
          part in 32 of the payload. This table's plan maps no device and states no rate, and holds 1,638 units there.",
@@ -1279,7 +1283,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let charge = held.storage.largest_geometry().total_units();
     let put = held.owner.put;
     let promised = u64::from(put.puts - put.small_puts) * charge + u64::from(put.small_puts) * 4;
-    let removes = 2 * 55 * charge + 1;
+    let removes = 2 * 159 * charge + 1;
     let units = wide_marks.low_units - promised - 1 - removes;
     let share = (200_000 + 64) / 1_024;
     let slots = wide_marks.min_free_slots - share;
@@ -3555,8 +3559,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
          {part} of the region for INVALIDATEs, {kept} at the most, and an eviction or an expiry is refused where it \
          would take one of those or a granted PUT's {span}. While that room is short for one PUT, an open block that \
          holds INVALIDATEs alone waits past the age at which a block is sealed, so {kept} blocks take {} \
-         INVALIDATEs, however far apart they arrive.",
-        grouped(kept * (super::super::removals_written_a_block() - 1))
+         INVALIDATEs, however far apart they arrive, and {} behind a restart or a roll, where each object is of an \
+         earlier session.",
+        grouped(kept * (super::super::removals_written_a_block() - 1)),
+        grouped(kept * 120)
     ));
     page.states(&format!(
         "so a plan can lose the records of {} blocks that way where its region holds its kind's row, of \
@@ -3567,12 +3573,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let share = crate::storage::AttachShape::free_slot_share(Nvme);
     let cap = super::super::SLOT_SHARE * super::super::FREE_SLOTS_MOST / share;
-    let fills = 22 * row.limits.queue_blocks as u64;
-    let gathered = 22 * turning.limits.queue_blocks as u64;
+    let fills = 32 * row.limits.queue_blocks as u64;
+    let gathered = 32 * turning.limits.queue_blocks as u64;
     assert_eq!(crate::storage::AttachShape::free_slot_share(Hdd), share);
     page.states(&format!(
         "On an NVMe device and a rotating disk it is one slot in {share}, up to {}: {} at 1,000,000 \
-         keys, where the removals of a full journal queue of {} blocks hold {} slots at 22 fills a block \
+         keys, where the removals of a full journal queue of {} blocks hold {} slots at 32 fills a block \
          and those of {} blocks {}",
         grouped(cap as u64),
         grouped((1_000_000 + u64::from(super::super::SPARE)) / share as u64),
@@ -3595,14 +3601,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
         unit >> 20
     ));
     page.states(&format!(
-        "at most {} on an NVMe device, {} fills where a block holds 22, {} on a rotating disk, {} fills, and \
+        "at most {} on an NVMe device, {} fills where a block holds 32, {} on a rotating disk, {} fills, and \
          {queue} blocks on an EBS volume, {} fills, or {sent} and {} where both of its rates are stated",
         row.limits.queue_blocks,
         grouped(fills),
         grouped(turning.limits.queue_blocks as u64),
         grouped(gathered),
-        22 * queue,
-        22 * sent
+        32 * queue,
+        grouped(32 * sent as u64)
     ));
     // The figures of the runs behind the row of an NVMe device stand as those runs read them.
     page.states(

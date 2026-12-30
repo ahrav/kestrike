@@ -41,6 +41,44 @@ pub(crate) fn remove(entry: &CaptureEntry, cause: Cause) -> Record {
     }
 }
 
+pub(crate) fn keep_removed() {
+    SHORTENED.with_borrow_mut(|held| {
+        held.get_or_insert_default();
+    });
+}
+
+pub(crate) fn whole(record: Record, own: u64) -> Record {
+    let Record::Short { old, cause, new } = record else {
+        return record;
+    };
+    let name = old.removed(own).name;
+    let identity = SHORTENED.with_borrow(|held| held.as_ref()?.get(&name).copied());
+    let identity = identity.unwrap_or_else(|| panic!("no removal of {name:?} was written"));
+    match new {
+        Some(new) => Record::Replace {
+            old: identity,
+            cause,
+            new,
+        },
+        None => Record::Remove { identity, cause },
+    }
+}
+
+/// The kind and the body, laid by hand, of `record` in a log of session `own` that writes its removals short.
+pub(crate) fn written_body(record: &Record, own: u64) -> (u8, Vec<u8>) {
+    let (old, cause, new) = match record {
+        Record::Remove { identity, cause } => (identity, *cause, None),
+        Record::Replace { old, cause, new } => (old, *cause, Some((new, None))),
+        _ => return record.body().unwrap(),
+    };
+    let old = CaptureEntry {
+        allocation: old.allocation,
+        session: old.session,
+        ..CaptureEntry::default()
+    };
+    short_body(&old, cause, own, new)
+}
+
 /// Feeds `part` and decodes the record it completes, as replay does.
 pub(crate) fn fed(assembler: &mut Assembler, part: Part) -> Result<Option<Record>, BlockHole> {
     let Some(body) = assembler.feed(part)? else {
@@ -196,7 +234,7 @@ pub(crate) fn unpacked(first: u64, units: &[Box<[u8; UNIT_LEN]>]) -> Vec<(u64, R
         assembler.admit(&decoded).unwrap();
         for part in decoded {
             if let Some(record) = fed(&mut assembler, part).unwrap() {
-                records.push((records.len() as u64, record));
+                records.push((records.len() as u64, whole(record, SESSION)));
             }
         }
     }

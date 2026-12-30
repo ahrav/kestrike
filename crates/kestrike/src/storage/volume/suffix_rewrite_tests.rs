@@ -114,7 +114,10 @@ pub(super) fn records(unit: &[u8]) -> Option<Vec<Record>> {
     let mut records = Vec::new();
     for part in parts {
         if let Some(record) = fed(&mut assembler, part).ok()? {
-            records.push(record);
+            records.push(crate::storage::recovery::delta_tests::whole(
+                record,
+                expected.session,
+            ));
         }
     }
     Some(records)

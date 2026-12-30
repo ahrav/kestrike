@@ -17,7 +17,7 @@ const CLAIM_US: u64 = 2_000 + 2 * WRITE_US;
 const FILLS_A_SECOND: u64 = 24_000;
 const BURST: u64 = 650;
 const BURST_US: u64 = 3_900;
-const SPAN_US: u64 = 1_500_000;
+const SPAN_US: u64 = 2_000_000;
 const CUT_US: u64 = 40_000;
 
 #[derive(Debug, Default)]

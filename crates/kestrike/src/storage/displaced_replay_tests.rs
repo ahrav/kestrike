@@ -2,6 +2,7 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
 
+use super::recovery::delta_tests::written_body;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::de::Error;
@@ -327,7 +328,7 @@ fn reads(bytes: &[u8], stored: &Stored) -> bool {
         session: session_of(stored.session),
         lsn: stored.n as u64,
     };
-    let (kind, body) = change(&stored.kind, &stored.entry).body().unwrap();
+    let (kind, body) = written_body(&change(&stored.kind, &stored.entry), block.session);
     let (crc, mut bytes) = (Crc32c::detect(), bytes.to_vec());
     let reader = block.session;
     let parts = delta::open(

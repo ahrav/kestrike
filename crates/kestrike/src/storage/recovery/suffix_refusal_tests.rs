@@ -41,7 +41,7 @@ fn narrow(at: u64) -> Record {
 fn append(log: &mut SuffixLog, now: u64, record: &Record) -> Result<u64, SuffixRefusal> {
     let frame = record
         .change()
-        .frame(None, &mut Vec::new())
+        .frame(log.short_in(), &mut Vec::new())
         .expect("premise: the record has a body");
     log.record(now, record.change(), frame)
 }

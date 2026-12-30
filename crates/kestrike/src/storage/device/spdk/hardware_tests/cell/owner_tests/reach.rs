@@ -1663,7 +1663,7 @@ fn replaced_in_one_tenure(
 /// The tenure reuses its four journal slots to sustain more than four publications and acknowledge all `FILLS`.
 #[test]
 fn a_tenure_turns_its_slots_and_its_region_on_a_device_of_single_reach_and_on_one_of_shared_reach() {
-    const FILLS: u64 = 200_000;
+    const FILLS: u64 = 280_000;
     let (acked, ended, counts) = replaced_in_one_tenure(FILLS, true);
     assert_eq!((acked, ended.as_deref()), (FILLS, None), "{counts:?}");
     assert!(counts.publications > 4, "{counts:?}");

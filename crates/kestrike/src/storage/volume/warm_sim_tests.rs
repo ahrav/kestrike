@@ -25,6 +25,7 @@ use super::super::super::recovery::checkpoint::{Checkpoint, encode};
 pub(crate) use super::super::super::recovery::delta_replay::{
     PLANT as REPLAY_PLANT, Plant as ReplayPlant,
 };
+pub(crate) use super::super::super::recovery::delta_tests::keep_removed;
 pub(crate) use super::super::super::recovery::suffix::{FLOORLESS, NO_QUEUE};
 use super::super::super::recovery::{CaptureEntry, CaptureError};
 use super::super::super::recovery::{LoadRefusal, session_at};
@@ -565,6 +566,7 @@ fn storage_built(
     (payload_units, shards, fills): (usize, [usize; 2], [usize; 2]),
     shape: impl FnOnce(&mut super::super::super::config::StorageConfig),
 ) -> Storage<TestPlatform> {
+    keep_removed();
     use super::super::super::publish_tests::{PAGE, storage_from};
     let index = index_over(&shards, &fills);
     let config = config_built(commands, maintenance, io, payload_units, shape);
@@ -1382,6 +1384,20 @@ pub(crate) fn suffix_block_on(
     blocks[0].to_vec()
 }
 
+pub(crate) fn short_invalidation_block(session: u64, lsn: u64, entry: &CaptureEntry) -> Vec<u8> {
+    use super::super::super::recovery::{delta, delta_tests};
+    let block = delta::Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    let body = delta_tests::short_body(entry, delta::Cause::Invalidate, session, None);
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    let blocks = delta_tests::packed_bodies(atomic, block, [(0, body)]);
+    assert_eq!(blocks.len(), 1);
+    blocks[0].to_vec()
+}
+
 pub(crate) fn sealed_suffix_block(
     session: u64,
     lsn: u64,
@@ -1425,7 +1441,8 @@ fn block_fed(
     for part in parts {
         let fed = super::super::super::recovery::delta_tests::fed(assembler, part)
             .map_err(|hole| format!("a part assembles: {hole:?}"))?;
-        records.extend(fed);
+        let whole = |record| super::super::super::recovery::delta_tests::whole(record, session);
+        records.extend(fed.map(whole));
     }
     Ok(closed)
 }

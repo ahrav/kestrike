@@ -36,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 17), (16, 16)),
-    ("Report", (9, 16), (15, 15)),
+    ("Link", (10, 17), (17, 17)),
+    ("Report", (9, 16), (16, 16)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 6), (2, 3)),
+    ("SuffixRun", (0, 7), (2, 3)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -78,7 +78,7 @@ const TABLE: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 7), (2, 3)),
+    ("SuffixRun", (0, 7), (2, 7)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -1248,7 +1248,7 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
 }
 
 #[test]
-fn this_build_writes_run_form_3_on_hdd_alone_and_is_refused_beside_each_build_that_reads_run_forms_below_3_in_both_roles_and_both_orders()
+fn this_build_writes_run_form_3_on_hdd_alone_and_is_refused_beside_each_build_that_reads_no_short_removal_in_both_roles_and_both_orders()
  {
     use crate::bind::DeviceKind;
     use crate::storage::AttachShape;
@@ -1264,10 +1264,13 @@ fn this_build_writes_run_form_3_on_hdd_alone_and_is_refused_beside_each_build_th
     let named_reader = with((0, 2), (0, 0));
     let named_writer = with((0, 2), (2, 2));
     let long_reader = with((0, 3), (2, 2));
-    let writer = with((0, 7), (2, 3));
+    let place_reader = with((0, 5), (2, 3));
+    let move_reader = with((0, 6), (2, 3));
+    let short_reader = with((0, 7), (2, 3));
+    let writer = with((0, 7), (2, 7));
     assert_eq!(
         current, writer,
-        "this build reads versions 0 to 7 and writes 2 and 3"
+        "this build reads versions 0 to 7 and writes 2, 3 and 7"
     );
     assert_eq!(
         [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(AttachShape::run_form),
@@ -1298,8 +1301,13 @@ fn this_build_writes_run_form_3_on_hdd_alone_and_is_refused_beside_each_build_th
             ),
             (
                 &long_reader,
+                &short_reader,
+                "the reader of longer commands and the reader of short removals",
+            ),
+            (
+                &short_reader,
                 &writer,
-                "the reader of longer commands and this build",
+                "the reader of short removals and this build",
             ),
         ] {
             assert_eq!(compatible(one, other, rollback), Ok(()), "{named}");
@@ -1310,6 +1318,9 @@ fn this_build_writes_run_form_3_on_hdd_alone_and_is_refused_beside_each_build_th
             (&earlier, "run forms 0 to 1"),
             (&named_reader, "run forms 0 to 2, which writes form 0"),
             (&named_writer, "run forms 0 to 2, which writes form 2"),
+            (&long_reader, "run forms 0 to 3"),
+            (&place_reader, "versions 0 to 5"),
+            (&move_reader, "versions 0 to 6"),
         ] {
             assert_eq!(
                 compatible(&writer, less, rollback),

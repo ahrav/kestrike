@@ -111,7 +111,7 @@ use crate::storage::device::sim::Captured;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::sim::{MemLog, Recorder, Request};
 use crate::storage::store::{Item, Key, Unavailable, Write};
-use crate::storage::warm_sim::{block_unit, invalidation_of, layout, suffix_block};
+use crate::storage::warm_sim::{block_unit, layout, short_invalidation_block};
 use crate::storage::{AuthorityRefusal, LineagePreempt, WritableFill};
 
 /// The roots the history is pinned under. Each draws another object, and the last draws the earliest time ceiling
@@ -761,11 +761,7 @@ fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
             let seeded_entry = (world.a.entries.iter())
                 .find(|entry| entry.key == object_key(drawn.object))
                 .expect("the seeded entry of the drawn object");
-            let block = suffix_block(
-                suffix.session,
-                suffix.start,
-                &[invalidation_of(seeded_entry)],
-            );
+            let block = short_invalidation_block(suffix.session, suffix.start, seeded_entry);
             journal[..IO_UNIT].copy_from_slice(&block);
         }
         assert!(

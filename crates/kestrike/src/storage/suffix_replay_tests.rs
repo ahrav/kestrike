@@ -132,6 +132,7 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
 
+use super::recovery::delta_tests::{keep_removed, whole, written_body};
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
@@ -705,6 +706,7 @@ struct Replay {
 
 impl Replay {
     fn new(driver: Driver, uncertified: u64) -> Self {
+        keep_removed();
         Self {
             driver,
             uncertified,
@@ -1026,7 +1028,7 @@ impl Replay {
                 Record::Insert(new) | Record::Replace { new, .. } => new.version += 1,
                 Record::Remove { identity, .. } => identity.version += 1,
                 Record::Move(moved) => moved.identity.version += 1,
-                Record::Short { .. } => unreachable!("the owner writes no short removal"),
+                Record::Short { .. } => unreachable!("a mutation's record states whole identities"),
             }
         }
         if let (Driver::AnotherLastExtent, Record::Insert(new) | Record::Replace { new, .. }) =
@@ -1136,8 +1138,10 @@ impl Replay {
         let Some(record) = self.record(m) else {
             return false;
         };
-        let (kind, body) = record.body().unwrap();
-        if !self.names(&record, m) || Record::decode(kind, &body) != Some(record) {
+        let own = session_of(block.session);
+        let (kind, body) = written_body(&record, own);
+        let given = || Record::decode(kind, &body).map(|read| whole(read, own));
+        if !self.names(&record, m) || given() != Some(record) {
             return false;
         }
         let (count, body) = match (m.split, part.index) {

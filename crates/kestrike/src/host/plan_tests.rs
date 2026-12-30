@@ -6443,7 +6443,7 @@ fn a_full_owner_publishes_two_fills_for_each_journal_block_at_a_pause_of_five_an
 #[test]
 fn a_tenure_takes_three_times_the_room_of_1_027_blocks_in_records_behind_one_publication() {
     use crate::storage::SuffixRefusal;
-    const ROOM: u64 = 4_087_460 / 73;
+    const ROOM: u64 = 4_087_460 / 33;
     let config = Config {
         endpoint: OWNER.endpoint,
         keys_max: 4096,
@@ -6462,7 +6462,7 @@ fn a_tenure_takes_three_times_the_room_of_1_027_blocks_in_records_behind_one_pub
             }
             return;
         }
-        for _ in 0..8 {
+        for _ in 0..18 {
             match round.storage.probe_append(round.now * 1_000) {
                 Some(Ok(_)) => taken += 1,
                 Some(Err(SuffixRefusal::Capacity)) => refused += 1,
@@ -6480,7 +6480,7 @@ fn a_tenure_takes_three_times_the_room_of_1_027_blocks_in_records_behind_one_pub
     assert_eq!(
         (other, refused),
         (None, 0),
-        "{taken} REMOVEs of 73 bytes taken"
+        "{taken} removals of 33 bytes taken"
     );
     assert!(taken >= 3 * ROOM, "{taken} taken");
     let record = volume.shard();
@@ -6492,8 +6492,8 @@ fn a_tenure_takes_three_times_the_room_of_1_027_blocks_in_records_behind_one_pub
     assert_eq!(
         (named.slot, named.capture, record.cut),
         (0, 1, 0),
-        "the open's publication alone: eight records a round fill a block of 54 in seven rounds, 0.7 of the two \
-         milliseconds it may gather, so the 167,976 records take some 3,111 blocks, and the next pass starts at \
+        "the open's publication alone: 18 records a round fill a block of 120 in seven rounds, 0.7 of the two \
+         milliseconds it may gather, so the 371,586 records take some 3,097 blocks, and the next pass starts at \
          block 8,194: {head}"
     );
 }
@@ -12997,7 +12997,7 @@ fn a_claim_passes_behind_the_removals_of_two_unwritten_journal_blocks_and_refuse
 {
     use crate::storage::{Crc32c, ReserveError, WorkBudget};
     let config = Config {
-        volume_bytes: 4 << 30,
+        volume_bytes: 12 << 30,
         ..configured()
     };
     let plan = planned(&config).expect("the configuration plans");
@@ -13007,7 +13007,7 @@ fn a_claim_passes_behind_the_removals_of_two_unwritten_journal_blocks_and_refuse
     let body = config.object_bytes as usize;
     let work = || WorkBudget::new(1 << 16);
     let removals = 2 * super::removals_written_a_block() + 1_638 / LARGEST_UNITS;
-    assert_eq!(removals, 110 + 26);
+    assert_eq!(removals, 318 + 26);
     for n in 0..=removals {
         let reserved = storage.reserve(Some(4), Some(body), &mut work());
         let completed = (reserved.expect("a claim on a volume with room")).complete(
@@ -13046,7 +13046,7 @@ fn a_claim_passes_behind_the_removals_of_two_unwritten_journal_blocks_and_refuse
     let domain = storage.domain_report().expect("a watermarked volume");
     assert_eq!(
         (domain.retired_units, domain.retired_limit),
-        (removals * LARGEST_UNITS, 110 * LARGEST_UNITS + 1 + 1_638),
+        (removals * LARGEST_UNITS, 318 * LARGEST_UNITS + 1 + 1_638),
         "premise: no block of the log is written, so each removed object's units stand retired"
     );
     let claimed = storage.reserve(Some(4), Some(body), &mut work());
@@ -13082,7 +13082,7 @@ fn the_retired_allowance_takes_the_put_cap_s_value_one_unit_in_128_and_two_block
     let lab = planned(&configured()).expect("the lab configuration plans");
     let by_puts = 2 * u64::from(lab.owner.put.puts) * LARGEST_UNITS + 1;
     let by_blocks = 2 * super::removals_written_a_block() * LARGEST_UNITS + 1;
-    assert_eq!((by_puts, by_blocks), (505, 6_931));
+    assert_eq!((by_puts, by_blocks), (505, 20_035));
     let (retired, low, payload) = allowance(1 << 25);
     assert_eq!(
         (retired, low, payload / 128 < by_puts, payload / 32),
@@ -13118,9 +13118,9 @@ fn the_retired_allowance_takes_the_put_cap_s_value_one_unit_in_128_and_two_block
         (
             by_blocks + 1_638,
             1 + 4 * LARGEST_UNITS + by_blocks + 1_638,
-            887_168
+            2_564_480
         ),
-        "from 887,168 payload units on the removals of two blocks stand"
+        "from 2,564,480 payload units on the removals of two blocks stand"
     );
     assert_eq!(allowance(1 << 40).0, by_blocks + 1_638, "1 TiB");
 }

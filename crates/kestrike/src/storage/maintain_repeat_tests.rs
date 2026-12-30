@@ -900,7 +900,7 @@ fn an_invalidate_and_a_granted_upload_find_room_behind_every_eviction_of_a_shut_
         (8, true),
         "five blocks for the upload, two for INVALIDATEs and one above the last record's: {door:?}"
     );
-    assert!((56..=165).contains(&door.evicted), "{door:?}");
+    assert!((160..=3 * 159).contains(&door.evicted), "{door:?}");
 }
 
 #[test]
@@ -909,7 +909,7 @@ fn an_upload_of_one_unit_evicts_one_member_and_writes_the_same_bytes_behind_a_sh
         evicted: 1,
         refused: 0,
         left: 10,
-        open_bytes: 10 + 73 + 73,
+        open_bytes: 10 + 25 + 25,
         invalidated: Ok(true),
         published: Ok(()),
     };
@@ -1016,6 +1016,7 @@ fn an_upload_that_waits_for_a_durable_removal_seals_one_block_early_and_leaves_t
 /// under a hold of its own ends that commit `Contended` and records nothing.
 #[test]
 fn an_eviction_names_its_victim_in_the_log_while_the_pool_gate_is_busy_at_its_commit() {
+    crate::storage::recovery::delta_tests::keep_removed();
     for busy in [false, true] {
         let layout = wide();
         let marks = VolumeWatermarks {
@@ -1073,7 +1074,12 @@ fn an_eviction_names_its_victim_in_the_log_while_the_pool_gate_is_busy_at_its_co
         };
         let parts = decode(crc, block, session, &unit[..], Vec::new()).unwrap();
         let records: Vec<_> = (parts.iter())
-            .map(|(head, body)| Record::decode(head.kind, body))
+            .map(|(head, body)| {
+                Some(crate::storage::recovery::delta_tests::whole(
+                    Record::decode(head.kind, body)?,
+                    session,
+                ))
+            })
             .collect();
         let identity = Identity {
             key: named(1),

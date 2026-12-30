@@ -2133,9 +2133,11 @@ has no publication ahead of it does not replay.
 
 An invalidation's point is told by the block and not by the order of the writes. The suffix log has one
 block write outstanding at a time and a fill is acknowledged ahead of its block, so a fill's insert can
-stand in a block that follows no payload write. The wrapper reads the block it has in hand with the
-cache's own decoder and takes it where a record that stands whole in it is a removal whose cause is an
-invalidation. A block of inserts alone, a removal of an eviction or an expiry, and bytes that are no delta
+stand in a block that follows no payload write. The wrapper reads each block it has in hand with the
+cache's own decoder and takes it where a record that ends in it is a removal whose cause is an
+invalidation. That record names its entry by allocation and session, and the wrapper takes the entry's key
+and version from the insert that an earlier record of the tenure carried. Where no block of the tenure
+carried that insert, the arming ends with an `unheld` line that says so. A block of inserts alone, a removal of an eviction or an expiry, and bytes that are no delta
 block pass on. The trip record of such a hold states `removed`: for each such removal of the block its
 `key`, 64 hexadecimal digits, and its `version`. The replay holds this hold to its region and to a
 publication ahead of it; the ranges of the blocks that passed ahead of it do not show what they carried.

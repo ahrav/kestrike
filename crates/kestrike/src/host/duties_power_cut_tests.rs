@@ -380,14 +380,14 @@ const PLAIN: Shape = Shape {
 
 const GROWN: Shape = Shape {
     replace: true,
-    least: 64,
-    flush_ns: Some(8_000_000),
-    window: Some((60, 8)),
+    least: 84,
+    flush_ns: Some(16_000_000),
+    window: Some((80, 8)),
     once: true,
     ..PLAIN
 };
 
-const GROWN_SEED: u64 = 6;
+const GROWN_SEED: u64 = 4;
 
 const GROWN_DRAWS: u64 = 8;
 

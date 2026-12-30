@@ -515,6 +515,7 @@ fn arm_wide(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// the volume then admits it: when `layout` spans the storage's metadata
 /// units.
 fn armed(world: &mut Mixed<'_, '_, '_>, layout: Layout) -> u64 {
+    crate::storage::warm_sim::keep_removed();
     let bound = world.storage().set_attached_layout(layout).is_ok();
     if !bound || !world.scene.owner.admits_layout(&layout) {
         return premised(world, false, ADMITTED);

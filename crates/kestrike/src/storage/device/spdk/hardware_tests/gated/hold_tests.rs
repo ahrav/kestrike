@@ -4616,15 +4616,19 @@ fn each_point_holds_the_first_write_of_its_state_behind_a_publication() {
             unheld(&failed[..], Instant::SegmentWrite, Some(4_usize)),
         ]);
     let arena = arena_with(4, whole.len() as u32);
-    let gone = {
-        use crate::storage::recovery::delta::Cause;
-        use crate::storage::recovery::delta_tests::{remove, wide};
-        delta_block(2, &[remove(&wide(0, 40, 1), Cause::Invalidate)], false)
+    let [inserted, gone] = {
+        use crate::storage::recovery::delta::{Cause, Record};
+        use crate::storage::recovery::delta_tests::{short_body, wide};
+        let entry = wide(0, 40, 1);
+        let removal = short_body(&entry, Cause::Invalidate, (5 << 32) | 2, None);
+        let insert = Record::Insert(entry).body().unwrap();
+        [(0, insert), (2, removal)].map(|(lsn, body)| delta_block(lsn, &[body], false))
     };
     let buffers: Vec<_> = (0..whole.len())
         .map(|number| {
             let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
             match number {
+                4 => buffer.bytes_mut()[..IO_UNIT].copy_from_slice(&inserted),
                 9 => buffer.bytes_mut()[..IO_UNIT].copy_from_slice(&gone),
                 _ => buffer.bytes_mut()[..IO_UNIT].fill(number as u8 + 1),
             }
@@ -4856,42 +4860,51 @@ fn a_block_s_completion_publishes_that_block_alone() {
     }
 }
 
-fn delta_block(
-    lsn: u64,
-    records: &[crate::storage::recovery::delta::Record],
-    sealed: bool,
-) -> Vec<u8> {
+fn delta_blocks(lsn: u64, bodies: &[(u8, Vec<u8>)], sealed: bool) -> Vec<u8> {
+    use crate::storage::device::BlockWrite;
     use crate::storage::recovery::delta::Block;
-    use crate::storage::recovery::delta_tests::{packed_as, packed_sectored_at};
+    use crate::storage::recovery::delta_tests::packed_bodies;
     let block = Block {
         shard: crate::net::ownership::Shard::new(3).unwrap(),
         session: (5 << 32) | 2,
         lsn,
     };
-    let units = match sealed {
-        false => packed_as(block, records),
-        true => packed_sectored_at(block, 0, records),
+    let write = match sealed {
+        false => BlockWrite::Atomic,
+        true => BlockWrite::Sealed,
     };
-    assert_eq!(units.len(), 1, "the records fit one block");
-    units[0].to_vec()
+    let units = packed_bodies(write, block, (lsn..).zip(bodies.iter().cloned()));
+    units.iter().flat_map(|unit| unit.to_vec()).collect()
+}
+
+fn delta_block(lsn: u64, bodies: &[(u8, Vec<u8>)], sealed: bool) -> Vec<u8> {
+    let unit = delta_blocks(lsn, bodies, sealed);
+    assert_eq!(unit.len(), IO_UNIT, "the records fit one block");
+    unit
 }
 
 #[test]
 fn an_invalidation_s_point_holds_the_first_block_that_carries_an_invalidation_s_removal() {
     use crate::storage::recovery::delta::{Cause, Record};
-    use crate::storage::recovery::delta_tests::{remove, wide};
+    use crate::storage::recovery::delta_tests::{short_body, wide};
     let (first, second) = (wide(0, 40, 1), wide(1, 44, 1));
-    let gone = remove(&first, Cause::Invalidate);
-    let evicted = remove(&first, Cause::Evict);
+    let removal =
+        |entry: &crate::storage::CaptureEntry, cause| short_body(entry, cause, (5 << 32) | 2, None);
+    let gone = removal(&first, Cause::Invalidate);
+    let evicted = removal(&first, Cause::Evict);
     let stated = |entry: &crate::storage::CaptureEntry| super::hold::Removed {
         key: super::super::cell::tools::hex(&entry.key),
         version: entry.version,
     };
     let removed = [stated(&first), stated(&second)];
     assert_ne!(removed[0], removed[1], "two keys");
-    let two = [gone.clone(), remove(&second, Cause::Invalidate)];
-    let insert = |lsn: u64| Some(delta_block(lsn, &[Record::Insert(second.clone())], false));
-    let published = Some(delta_block(0, &[Record::Insert(first.clone())], false));
+    let two = [gone.clone(), removal(&second, Cause::Invalidate)];
+    let inserted = |entry: &crate::storage::CaptureEntry| {
+        let record = Record::Insert(entry.clone());
+        record.body().unwrap()
+    };
+    let insert = |lsn: u64| Some(delta_block(lsn, &[inserted(&second)], false));
+    let published = Some(delta_block(0, &[inserted(&first)], false));
     let ahead = [
         (8_u64, None),
         (0, None),
@@ -4900,7 +4913,7 @@ fn an_invalidation_s_point_holds_the_first_block_that_carries_an_invalidation_s_
         (21, published),
         (44, None),
     ];
-    let both = [Record::Insert(second.clone()), gone.clone()];
+    let both = [inserted(&second), gone.clone()];
     let rows = [
         (
             "the last fill's insert alone in a block behind no payload write",
@@ -4933,8 +4946,8 @@ fn an_invalidation_s_point_holds_the_first_block_that_carries_an_invalidation_s_
         ),
         (
             "two removals in one block",
-            vec![(22, Some(delta_block(1, &two, false)))],
-            Some((6, 1, 2)),
+            vec![(22, insert(1)), (23, Some(delta_block(2, &two, false)))],
+            Some((7, 2, 2)),
         ),
         (
             "an eviction's removal",
@@ -5021,6 +5034,78 @@ fn an_invalidation_s_point_holds_the_first_block_that_carries_an_invalidation_s_
         }
     }
     assert_eq!(seen, wanted);
+}
+
+fn invalidated_behind(blocks: &[(u64, Vec<u8>)]) -> Holding {
+    let arena = arena_with(8, 1 + blocks.len() as u32);
+    let mut case = pointed(Instant::InvalidationWrite);
+    let filled = [(40, vec![1; IO_UNIT])];
+    let mut buffers = Vec::new();
+    for (number, (unit, bytes)) in (1..).zip(filled.iter().chain(blocks)) {
+        let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        buffer.bytes_mut()[..bytes.len()].copy_from_slice(bytes);
+        let memory = buffer.range(bytes.len() as u32).unwrap();
+        let device = units(*unit, (bytes.len() / IO_UNIT) as u64);
+        // SAFETY: The simulated device accesses buffers only during driver and control calls on this thread. Each write
+        // has a distinct buffer that stays alive until the driver stops.
+        let _ = unsafe { case.held.submit_write(token(number), device, memory) };
+        let _ended = case.picked();
+        buffers.push(buffer);
+    }
+    case.stopped();
+    case
+}
+
+#[test]
+fn a_short_removal_of_an_entry_whose_insert_two_blocks_hold_states_the_entry_s_key_and_version() {
+    use crate::storage::recovery::delta::{Cause, Record};
+    use crate::storage::recovery::delta_tests::{short_body, wide};
+    let entries: Vec<_> = (0..60).map(|at| wide(at, 40 + 2 * at as u64, 1)).collect();
+    let insert = |entry: &crate::storage::CaptureEntry| {
+        let record = Record::Insert(entry.clone());
+        record.body().unwrap()
+    };
+    let first = delta_block(0, &[insert(&entries[0])], false);
+    let filled = delta_blocks(1, &Vec::from_iter(entries[1..].iter().map(insert)), false);
+    assert_eq!(
+        filled.len(),
+        2 * IO_UNIT,
+        "premise: the inserts take two blocks"
+    );
+    for gone in &entries {
+        let body = short_body(gone, Cause::Invalidate, (5 << 32) | 2, None);
+        let blocks = [
+            (21, first.clone()),
+            (22, filled.clone()),
+            (24, delta_block(60, &[body], false)),
+        ];
+        let case = invalidated_behind(&blocks);
+        let stated = case.trip().map(|trip| trip.removed);
+        let removed = super::hold::Removed {
+            key: super::super::cell::tools::hex(&gone.key),
+            version: gone.version,
+        };
+        assert_eq!(stated, Some(vec![removed]), "{gone:?}");
+    }
+}
+
+#[test]
+fn a_short_removal_of_an_entry_that_no_block_of_the_tenure_inserted_ends_the_arming_and_says_why() {
+    use crate::storage::recovery::delta::{Cause, Record};
+    use crate::storage::recovery::delta_tests::{short_body, wide};
+    let insert = Record::Insert(wide(0, 40, 1)).body().unwrap();
+    let body = short_body(&wide(1, 44, 1), Cause::Invalidate, (5 << 32) | 2, None);
+    let blocks = [
+        (21, delta_block(0, &[insert], false)),
+        (22, delta_block(1, &[body], false)),
+    ];
+    let case = invalidated_behind(&blocks);
+    assert_eq!((case.trip(), case.parks.get()), (None, 0));
+    let ended = |line: &Value| Some(line.get("unheld")?["why"].as_str()?.to_owned());
+    let why: Vec<_> = case.lines().iter().filter_map(ended).collect();
+    let told = "the block's removal names an entry by its allocation and session alone, and no journal block of this \
+                tenure inserted that entry";
+    assert_eq!(why, [told]);
 }
 
 const FIRST_WRITES: &str = "storage::device::spdk::hardware_tests::gated::hold_tests::\

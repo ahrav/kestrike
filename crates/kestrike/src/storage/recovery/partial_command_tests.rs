@@ -593,7 +593,7 @@ fn a_lost_block_of_the_last_completed_command_reverts_its_own_replacements_alone
     }
     assert_eq!(
         most,
-        [(1, 26), (RUN, 413)],
+        [(1, 37), (RUN, 602)],
         "the lost blocks that read as the tail, and the replacements the first of them takes with it"
     );
 }

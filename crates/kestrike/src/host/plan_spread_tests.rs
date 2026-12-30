@@ -176,7 +176,7 @@ const LARGE: Scene = Scene {
     members: 480_000,
     region: REGION,
     walk_slots: None,
-    fills: &[(0, 7_150)],
+    fills: &[(0, 9_150)],
     span_us: 120_000_000,
     unit_us: ROUND_US,
     stop: None,
@@ -186,7 +186,7 @@ const LARGE: Scene = Scene {
 fn an_owner_on_a_rotating_disk_refuses_no_fill_for_the_journal_s_room_under_small_fills_and_at_a_step_up_to_them()
  {
     const SMALL: Steps = &[(0, 34_948)];
-    const STEP: Steps = &[(0, 7_150), (130_000_000, 34_948)];
+    const STEP: Steps = &[(0, 9_150), (130_000_000, 34_948)];
     let row = |members, fills, span_us, unit_us| Scene {
         members,
         fills,
@@ -233,14 +233,14 @@ fn an_owner_on_a_new_rotating_volume_of_12_800_gib_takes_125_000_small_fills_a_s
         // 119 slots a turn of 100 us take the plan's 840 ns each.
         walk_slots: Some(4 * 119),
         fills: &[(0, 125_000)],
-        span_us: 60_000_000,
+        span_us: 90_000_000,
         unit_us: 10_000,
         stop: None,
     };
     let run = ran(scene);
     assert_eq!(run.exit, Exit::Stopped, "{scene:?}: {run:?}");
     assert!(
-        run.begun.len() >= 2 && run.taken / 24 > scene.region,
+        run.begun.len() >= 2 && run.taken / 32 > scene.region,
         "premise, a pass of the whole table follows another, and the journal turns: {run:?}"
     );
     assert_eq!(
@@ -251,7 +251,7 @@ fn an_owner_on_a_new_rotating_volume_of_12_800_gib_takes_125_000_small_fills_a_s
 }
 
 #[test]
-fn a_pass_on_a_rotating_disk_keeps_its_long_interval_at_7_150_fills_a_second_up_to_630_000_objects()
+fn a_pass_on_a_rotating_disk_keeps_its_long_interval_at_9_150_fills_a_second_up_to_630_000_objects()
 {
     let row = |members| Scene { members, ..LARGE };
     let runs = each([480_000, 600_000, 630_000].map(row));
@@ -302,7 +302,7 @@ fn a_restart_asked_inside_a_slow_pass_on_a_rotating_disk_drops_it_past_half_the_
 #[test]
 fn a_restart_past_half_the_region_waits_for_a_pass_at_the_paced_interval_on_a_rotating_disk() {
     let runs = each([Scene {
-        fills: &[(0, 20_000)],
+        fills: &[(0, 25_600)],
         stop: Some(REGION / 2),
         ..LARGE
     }]);

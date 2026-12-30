@@ -95,7 +95,7 @@
 //!   hold would take then passes on behind the arming's line.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -128,7 +128,7 @@ use crate::failover::records::{
 use crate::net::ownership::Shard;
 use crate::storage::device::{BlockWrite, ReadShare};
 use crate::storage::record::{Crc32c, HeaderMismatch, framing};
-use crate::storage::recovery::delta::{self, Block, BlockHole, Cause, Record};
+use crate::storage::recovery::delta::{self, Assembler, Block, BlockHole, Cause, Record};
 use crate::storage::{
     AttachFacts, AttachedIdentity, Boundary, Classification, CommandToken, Completion,
     CompletionSink, DeviceGeometry, DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, IO_UNIT,
@@ -634,6 +634,7 @@ impl Writes {
             filled: None,
             landing: None,
             behind: self.pointed.then(Behind::default),
+            inserted: Inserted::default(),
             turn: Box::new(std::hint::spin_loop),
             park,
         }));
@@ -833,18 +834,68 @@ fn removes(instant: Instant) -> bool {
     )
 }
 
-fn removals(unit: &[u8]) -> Vec<Removed> {
-    let Some((key, session, ..)) = framing(unit) else {
-        return Vec::new();
-    };
+const UNNAMED: &str = "the block's removal names an entry by its allocation and session alone, and no journal \
+                       block of this tenure inserted that entry";
+
+#[derive(Default)]
+struct Inserted {
+    entries: BTreeMap<delta::Name, ([u8; 32], u64)>,
+    assembler: Assembler,
+}
+
+impl Inserted {
+    fn read(&mut self, unit: &[u8]) -> Result<Vec<Removed>, &'static str> {
+        let (mut first, mut again) = (unit.to_vec(), unit.to_vec());
+        let Some((session, parts)) = parts(unit, (&mut first, &mut again)) else {
+            return Ok(Vec::new());
+        };
+        if self.assembler.admit(&parts).is_err() {
+            self.assembler.reset();
+        }
+        let (mut removed, mut unnamed) = (Vec::new(), false);
+        for (head, body) in parts {
+            let Ok(Some(body)) = self.assembler.feed((head, body)) else {
+                continue;
+            };
+            let new = match Record::decode(head.kind, &body) {
+                Some(Record::Insert(new)) => Some(new),
+                Some(Record::Short { old, cause, new }) => {
+                    if cause == Cause::Invalidate && new.is_none() {
+                        match self.entries.get(&old.removed(session).name) {
+                            Some((key, version)) => removed.push(Removed {
+                                key: hex(key),
+                                version: *version,
+                            }),
+                            None => unnamed = true,
+                        }
+                    }
+                    new
+                }
+                _ => None,
+            };
+            if let Some(new) = new {
+                let name = (new.allocation, new.session);
+                self.entries.insert(name, (new.key, new.version));
+            }
+        }
+        match unnamed {
+            true => Err(UNNAMED),
+            false => Ok(removed),
+        }
+    }
+}
+
+fn parts<'a>(
+    unit: &[u8],
+    (first, again): (&'a mut [u8], &'a mut [u8]),
+) -> Option<(u64, delta::Decoded<'a>)> {
+    let (key, session, ..) = framing(unit)?;
     let named = u32::from_be_bytes([key[8], key[9], key[10], key[11]]);
-    let Some(shard) = Shard::new(named) else {
-        return Vec::new();
-    };
+    let shard = Shard::new(named)?;
     let write = match key {
         key if key == delta::key(shard) => BlockWrite::Atomic,
         key if key == delta::sectored_key(shard) => BlockWrite::Sealed,
-        _ => return Vec::new(),
+        _ => return None,
     };
     let crc = Crc32c::detect();
     let block = |lsn| Block {
@@ -852,29 +903,14 @@ fn removals(unit: &[u8]) -> Vec<Removed> {
         session,
         lsn,
     };
-    let (mut first, mut again) = (unit.to_vec(), unit.to_vec());
-    let parts = match delta::open(crc, write, block(0), session, &mut first, Vec::new()) {
+    let parts = match delta::open(crc, write, block(0), session, first, Vec::new()) {
         Ok(parts) => parts,
         Err(BlockHole::Header(HeaderMismatch::Allocation { found, .. })) => {
-            let Ok(parts) = delta::open(crc, write, block(found), session, &mut again, Vec::new())
-            else {
-                return Vec::new();
-            };
-            parts
+            delta::open(crc, write, block(found), session, again, Vec::new()).ok()?
         }
-        Err(_) => return Vec::new(),
+        Err(_) => return None,
     };
-    let removed = |(head, body): &delta::Part<'_>| match Record::decode(head.kind, body)? {
-        Record::Remove {
-            identity,
-            cause: Cause::Invalidate,
-        } => Some(Removed {
-            key: hex(&identity.key),
-            version: identity.version,
-        }),
-        _ => None,
-    };
-    parts.iter().filter_map(removed).collect()
+    Some((session, parts))
 }
 
 impl Trip {
@@ -1438,6 +1474,7 @@ pub(crate) struct Hold {
     /// record its withheld completion leaves.
     landing: Option<(u64, CommandToken, Trip)>,
     behind: Option<Behind>,
+    inserted: Inserted,
     /// Runs between two looks for the completion of the read at the hold, with that read outstanding. The
     /// record is latched while it runs: it calls into no driver of the tenure, which would read the
     /// latch as the record's loss.
@@ -1510,6 +1547,7 @@ impl Hold {
             filled: None,
             landing: None,
             behind,
+            inserted: Inserted::default(),
             turn: Box::new(|| {}),
             park: Box::new(|| {}),
         }
@@ -1954,6 +1992,11 @@ impl<D: Disk> HoldAt<D> {
         // Whether the write carries the profile's claim of one unit that lands whole or not at all.
         let qualified = (self.profile.as_ref()).is_some_and(|profile| profile.qualifies(device));
         let mut writes = self.writes.borrow_mut();
+        if let Some(hold) = (writes.hold.as_mut()).filter(|hold| removes(hold.of.instant)) {
+            for unit in bytes.as_chunks::<IO_UNIT>().0 {
+                let _ended_here = hold.inserted.read(unit);
+            }
+        }
         let number = writes.next;
         let line = json!({
             "write": number,
@@ -2035,11 +2078,11 @@ impl<D: Disk> HoldAt<D> {
                 // initialized, and the caller keeps them free of a writer and of a live reference for this call. The
                 // slice ends with this arm, before the inner driver receives the range.
                 let block = unsafe { std::slice::from_raw_parts(memory.addr().as_ptr(), len) };
-                removals(block)
+                hold.inserted.read(block)
             }
-            false => Vec::new(),
+            false => Ok(Vec::new()),
         };
-        if removes(hold.of.instant) && removed.is_empty() {
+        if removes(hold.of.instant) && removed.as_ref().is_ok_and(Vec::is_empty) {
             self.writes.borrow_mut().hold = Some(hold);
             return false;
         }
@@ -2055,6 +2098,13 @@ impl<D: Disk> HoldAt<D> {
             self.unheld(hold.of.instant, range, why);
             return false;
         }
+        let removed = match removed {
+            Ok(removed) => removed,
+            Err(why) => {
+                self.unheld(hold.of.instant, range, why);
+                return false;
+            }
+        };
         let len = memory.byte_len() as usize;
         // SAFETY: As in `stated`: the range is the prefix of one mapped arena buffer, whose bytes are
         // initialized, and the caller keeps them free of a writer and of a live reference for this call. The

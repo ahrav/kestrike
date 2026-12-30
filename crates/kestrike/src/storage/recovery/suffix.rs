@@ -887,7 +887,7 @@ impl SuffixLog {
         (change.frame(self.short_in(), &mut self.spans)).ok_or(SuffixRefusal::Body)
     }
 
-    fn short_in(&self) -> Option<u64> {
+    pub(super) fn short_in(&self) -> Option<u64> {
         self.short_form.then_some(self.session)
     }
 

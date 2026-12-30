@@ -280,11 +280,12 @@ thread_local! {
     pub(crate) static KINDS_READ: std::cell::Cell<u8> = const { std::cell::Cell::new(REPLACE_SHORT) };
 }
 
-pub(crate) const SHORT_REMOVALS_WRITTEN: bool = false;
+pub(crate) const SHORT_REMOVALS_WRITTEN: bool = true;
 
 #[cfg(test)]
 thread_local! {
     pub(crate) static SHORT_WRITTEN: std::cell::Cell<bool> = const { std::cell::Cell::new(SHORT_REMOVALS_WRITTEN) };
+    pub(crate) static SHORTENED: std::cell::RefCell<Option<std::collections::HashMap<Name, Identity>>> = const { std::cell::RefCell::new(None) };
 }
 
 pub(super) fn short_written() -> bool {
@@ -378,6 +379,11 @@ impl Change<'_> {
     pub fn write(&self, short: Option<u64>, out: &mut Vec<u8>) {
         match (self.removed, short) {
             (Some((identity, cause)), Some(own)) => {
+                #[cfg(test)]
+                SHORTENED.with_borrow_mut(|held| {
+                    held.as_mut()
+                        .map(|held| held.insert(name_of(identity), *identity))
+                });
                 let placed = self.inserted.and(self.place).is_some();
                 Short::of(identity, own).write(cause, placed, out);
             }

@@ -64,8 +64,8 @@ less the slots that maintenance keeps free.** Those are the slots above
 `crates/kestrike/src/host/plan.rs`). The share is one slot in 1,024, up to
 1,024, on an EBS volume. On an NVMe device and a rotating disk it is one slot
 in 256, up to 4,096: 3,906 at 1,000,000 keys, where the removals of a full
-journal queue of 128 blocks hold 2,816 slots at 22 fills a block and those
-of 1,100 blocks 24,200, above the share on a rotating disk
+journal queue of 128 blocks hold 4,096 slots at 32 fills a block and those
+of 1,100 blocks 35,200, each above the share
 (`free_slot_share` in `crates/kestrike/src/storage/device/shape.rs`). A
 PUT takes a free slot while the slot of
 the object it evicts waits for the journal's block. On `nvme` the mark is higher
@@ -373,11 +373,11 @@ and again stays below nine tenths of its objects.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
-| 4 GiB | 1,834,944 | 424,986 | 169,684 | 49,898 | 13,390 |
-| 16 GiB | 1,831,881 | 1,829,283 | 789,542 | 232,137 | 62,557 |
-| 20 GiB | 1,830,688 | 1,828,090 | 999,280 | 293,825 | 79,203 |
-| 64 GiB | 1,817,671 | 1,815,073 | 1,815,073 | 972,390 | 262,307 |
-| 256 GiB | 1,760,939 | 1,758,341 | 1,758,341 | 1,758,341 | 1,061,310 |
+| 4 GiB | 1,834,944 | 424,986 | 169,684 | 49,707 | 13,390 |
+| 16 GiB | 1,831,881 | 1,829,283 | 789,334 | 231,929 | 62,349 |
+| 20 GiB | 1,830,688 | 1,828,090 | 999,072 | 293,617 | 78,995 |
+| 64 GiB | 1,817,671 | 1,815,073 | 1,815,073 | 972,182 | 262,099 |
+| 256 GiB | 1,760,939 | 1,758,341 | 1,758,341 | 1,758,341 | 1,061,102 |
 | 1 TiB | 1,533,878 | 1,531,280 | 1,531,280 | 1,531,280 | 1,531,280 |
 
 - **Under the absent `engine_bytes` the plan admits a `keys_max` under two
@@ -420,16 +420,17 @@ and again stays below nine tenths of its objects.
   holds its REMOVE record is durable, and until then they count against the
   retired allowance, at which every fill is refused. The allowance is the
   units of 8 objects of the largest size and one unit, or one payload unit in
-  128 where that is more, up to the units of 110 such objects and one unit:
-  two journal blocks hold the REMOVE records of 110 objects. Where the
+  128 where that is more, up to the units of 318 such objects and one unit:
+  two journal blocks hold the REMOVE records of 318 objects. Where the
   largest object is 253,888 bytes the allowance reaches that value from
-  887,168 payload units on. Above the allowance the plan holds the units that
+  2,564,480 payload units on. At that value the allowance keeps 82 MB of the
+  volume free of objects. Above the allowance the plan holds the units that
   the volume's stated rate fills in 172 ms, and at most one part in 32 of the
   payload. This table's plan maps no device and states no rate, and holds
   1,638 units there. The low-unit mark holds
   both free, so
   the counts of the table where the units bind are lower by it. At that
-  value the mark is 8,822 units, of which 6,931 are the allowance and 1,638
+  value the mark is 21,926 units, of which 20,035 are the allowance and 1,638
   the units of the rate, so its
   larger part is held for removed objects and not for a free run.
 - **An owner's start rests fewer objects than the table.** It plans over its
@@ -782,7 +783,8 @@ asked at ten instants of the walk, at the first unit, at half of the units and
 at the last. It ended planned in each, in 8.0 s at the most, and so at 1,000,000,
 2,000,000 and 8,000,000 objects. Asked at four instants of the walk, at the
 first unit and at half of the units of the pass at a warm start's open, it
-ended planned in 8.0 s at the most as well. No device ran these rows. The rate
+ended planned in 8.0 s at the most as well. No device ran these rows, and they
+held 23 fills a journal block where a block holds 32. The rate
 of fills bounds it. At about twice that rate a restart asked inside a later pass
 ended in 8.0 s. At about four times that rate a pass lets in nearly half the
 region, and a restart asked at the middle of the walk or at the first unit ended
@@ -2883,9 +2885,9 @@ every reach:
   The queue is what a cut finds unwritten. While one block's write is
   stalled the log goes on taking records until the queue is full, and a
   power cut or a killed process then loses the queue's blocks: at most 128
-  on an NVMe device, 2,816 fills where a block holds 22, 1,100 on a rotating
-  disk, 24,200 fills, and 8 blocks on
-  an EBS volume, 176 fills, or 32 and 704 where both of its rates are stated. Each lost fill is a cached object that the next start
+  on an NVMe device, 4,096 fills where a block holds 32, 1,100 on a rotating
+  disk, 35,200 fills, and 8 blocks on
+  an EBS volume, 256 fills, or 32 and 1,024 where both of its rates are stated. Each lost fill is a cached object that the next start
   reads missing. An acknowledged INVALIDATE is not among them: its coverage
   write commits in the store ahead of its acknowledgment, and the
   successor's fenced coverage leaves the version out. A PUT that finds the
@@ -2984,7 +2986,7 @@ every reach:
   refused 5 percent of the fills at its queue. With 64 blocks a command it
   made 5 commands a second and refused none, and a record's block was
   durable 108 milliseconds behind the record at the median and 213 at the
-  most. One run each; no device ran for these figures.
+  most. Those runs held 23 fills a block, and a block holds 32. One run each; no device ran for these figures.
   With blocks sealed at one nanosecond, one client that holds 64 changes in
   flight and a store that takes 10 milliseconds a call, the bounds of 64
   blocks failed 56 PUTs in 100 behind their bytes and the bounds of 256
@@ -3524,7 +3526,9 @@ grant also leaves one block in 128 of the region for INVALIDATEs, 32 at the
 most, and an eviction or an expiry is refused where it would take one of
 those or a granted PUT's 5. While that room is short for one PUT, an open
 block that holds INVALIDATEs alone waits past the age at which a block is
-sealed, so 32 blocks take 1,728 INVALIDATEs, however far apart they arrive.
+sealed, so 32 blocks take 5,056 INVALIDATEs, however far apart they arrive,
+and 3,840 behind a restart or a roll, where each object is of an earlier
+session.
 
 A journal that is closed while its tenure requires it has no room for a
 PUT. A tenure that opens on a volume with no checkpoint requires its closed

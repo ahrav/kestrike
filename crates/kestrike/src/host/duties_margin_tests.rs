@@ -13,7 +13,7 @@ use crate::storage::checkpoint::{SuffixBounds, SuffixDue};
 
 const OPENING_TURNS: u32 = 400;
 
-const PROBES_PAST_THE_FIFTH_BLOCK: usize = 40;
+const PROBES_PAST_THE_FIFTH_BLOCK: usize = 90;
 
 const OFFERS: usize = 200;
 

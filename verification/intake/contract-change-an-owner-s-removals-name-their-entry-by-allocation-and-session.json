@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-an-owner-s-removals-name-their-entry-by-allocation-and-session",
+  "kind": "contract-change",
+  "changed": "Two invariants of verification/obligations.json, with the constant SHORT_REMOVALS_WRITTEN of crates/kestrike/src/storage/recovery/delta.rs, which is true: an owner's suffix log writes each removal as kind 7 and each replace as kind 8. damaged-removal-block-of-an-acknowledged-invalidate-serves-no-invalidated-version states that the damaged block holds a removal that names its entry by the allocation word and the block's own session and states no key and no version. a-warm-load-omits-a-covered-live-entry states the same of the one record in the block that waited at the stop. What each load serves, omits and counts is as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "damaged-removal-block-of-an-acknowledged-invalidate-serves-no-invalidated-version",
+    "reason": "The record states the form of the removal that its history damages; its tests write that block through the owner's own log and damage the bytes that the log wrote."
+  }
+}
