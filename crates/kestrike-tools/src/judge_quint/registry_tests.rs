@@ -627,6 +627,21 @@ const CITED: [(&str, &str, &str); 322] = [
         "violation NoAckBeforeAuthoritative",
     ),
     (
+        "coverage-fence-and-acknowledgment-model",
+        "coverage-mutant-answer-on-a-write-that-did-not-carry-it",
+        "violation NoAckBeforeAuthoritative",
+    ),
+    (
+        "coverage-fence-and-acknowledgment-model",
+        "coverage-mutant-answer-on-an-unlearned-commit",
+        "violation NoAckBeforeAuthoritative",
+    ),
+    (
+        "coverage-fence-and-acknowledgment-model",
+        "coverage-mutant-hold-leaves-the-resident",
+        "violation NoCoveredResidency",
+    ),
+    (
         "loss-unfenced-generation-model",
         "loss-unfenced-mutant-step-skips-seal",
         "violation ServesOwnVolume",
@@ -1113,6 +1128,21 @@ const CITED: [(&str, &str, &str); 322] = [
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
+        "payload-control-place-of-a-taken-piece-freed",
+        "violation FailedCheckEndsUpload",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-second-copy-taken-unchecked",
+        "violation AckBehindBodyTag",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-second-copy-over-a-taken-piece",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
         "payload-control-header-s-tag-unread",
         "violation OneCommandAClaim",
     ),
@@ -1158,17 +1188,17 @@ const CITED: [(&str, &str, &str); 322] = [
     ),
     (
         "payload-ahead-of-its-body-s-check-model",
+        "payload-control-listing-asks-no-revocation",
+        "violation AuthorityAtListing",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
+        "payload-control-listing-asks-no-ownership",
+        "violation AuthorityAtListing",
+    ),
+    (
+        "payload-ahead-of-its-body-s-check-model",
         "payload-control-second-read-asks-no-session",
-        "violation MovedSessionEndsUpload",
-    ),
-    (
-        "payload-ahead-of-its-body-s-check-model",
-        "payload-control-second-read-asks-no-revocation",
-        "violation MovedSessionEndsUpload",
-    ),
-    (
-        "payload-ahead-of-its-body-s-check-model",
-        "payload-control-second-read-asks-no-ownership",
         "violation MovedSessionEndsUpload",
     ),
     (
