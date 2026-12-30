@@ -78,7 +78,8 @@ use super::frame::{
     same_upload, seal,
 };
 use super::geometry::{
-    BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs, gets_backed,
+    BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs,
+    buffers_a_read, gets_backed,
 };
 use super::held::{HeldPairs, Pair};
 use super::hit_walk::Hits;
@@ -1952,7 +1953,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let read_backed = gets_backed(
             shape.read_ops,
             shape.response_buffers,
-            shape.read_ahead,
+            buffers_a_read(shape.read_ahead, shape.record_commands),
             by_bytes,
         );
         if slots - puts > read_backed {
@@ -2807,7 +2808,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let backed = gets_backed(
             shape.read_ops,
             shape.response_buffers,
-            shape.read_ahead,
+            buffers_a_read(shape.read_ahead, shape.record_commands),
             bytes.is_some(),
         );
         let out = self.seats.out;
