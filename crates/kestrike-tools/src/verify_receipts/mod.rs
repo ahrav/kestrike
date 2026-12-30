@@ -123,8 +123,6 @@ pub use aggregate::{AGGREGATE, Children, Entry, Held, Report, Verdict, aggregate
 #[cfg(target_os = "linux")]
 pub use barrier::{Callers, barrier_judgment, barrier_receipt, callers_gaps};
 #[cfg(target_os = "linux")]
-pub(crate) use census::cited_texts;
-#[cfg(target_os = "linux")]
 pub use checker::{
     CHECKERS, Checker, CheckerJudges, Derived, PROFILED, Run, TAG_COMPARE, checker_declaration,
     checker_inputs, derive_checker_receipt, kani_declaration,

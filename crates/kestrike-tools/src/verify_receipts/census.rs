@@ -24,7 +24,7 @@ use super::shapes::check_shape;
 use super::starts::{Ended, Limit, Starts};
 use super::terminations::Terminations;
 use super::values::{member, said};
-use crate::classify_atomics::Cited;
+use crate::classify_atomics::{Cited, Witness};
 use crate::json::{self, Object, Text, Value};
 use crate::selector::{Lanes, qualified_lanes};
 use crate::temp_dir::make_temp_dir;
@@ -39,36 +39,41 @@ const SHOWN: &str = "bash scripts/tool.sh classify-atomics check";
 /// The bounds of one census: 60 seconds and a document of 1 MiB.
 pub(super) const CENSUS: Limit = Limit::new(NonZeroU32::new(60).unwrap(), 1 << 20);
 
-/// `cited_texts` hands `read` a reader of the tests that the records of `catalog` cite, in the
-/// checkout at `top`, whose declared inventory is `inventory`. The reader gives the text that
-/// the catalog's admission judges a control of the test against: the function's own text in the
-/// build of the record's lane, from the one place that [`Required::resolved`] gives the test,
-/// with its comments blank. It is empty for a test that nothing places, for one that its target
-/// does not declare as a test and for one whose body holds a `cfg`.
-///
-/// # Errors
-///
-/// The faults of the read of the workflow file and of [`Required::read`]. The reader returns the
-/// words of a fault of the catalog's read of a test.
-pub(crate) fn cited_texts<T>(
-    top: &Path,
-    catalog: &Value,
-    inventory: &Value,
-    read: impl FnOnce(&mut Cited<'_>) -> T,
-) -> Result<T, Fault> {
-    let jobs = workflow_jobs(&read_text(&top.join(WORKFLOW))?)?;
-    let Lanes { fuzz, tests } = qualified_lanes(inventory);
-    let required = Required::read(inventory, catalog, &fuzz, LIBRARY_CRATE)?;
-    let quint = Runner::new(Starts::own(top));
-    let declaration = QuintDeclaration::new(top);
-    let mut held = Catalog::new(top, &quint, &declaration, inventory, &fuzz, &tests);
-    Ok(read(&mut |test, job, module| {
-        let own = jobs.iter().find(|(name, _)| name == job);
-        let runner = own.and_then(|(_, job)| job.arch);
-        let resolved = required.resolved(test, job, module);
-        let text = held.cited_text(test, job.to_str().unwrap_or_default(), resolved, runner);
-        text.map_err(|fault| fault.to_string())
-    }))
+impl Witness {
+    /// `cited` hands `read` a reader of the tests that the records of `catalog` cite, in the
+    /// checkout at `top`, whose declared inventory is `inventory`. The reader gives the text that
+    /// the catalog's admission judges a control of the test against: the function's own text in
+    /// the build of the record's lane, from the one place that [`Required::resolved`] gives the
+    /// test, with its comments blank. It is empty for a test that nothing places, for one that
+    /// its target does not declare as a test and for one whose body holds a `cfg`.
+    ///
+    /// The method stands on the type that the census's judge takes, so the root of this module,
+    /// an input of the measured targets, names no item for it.
+    ///
+    /// # Errors
+    ///
+    /// The faults of the read of the workflow file and of [`Required::read`]. The reader returns
+    /// the words of a fault of the catalog's read of a test.
+    pub(crate) fn cited<T>(
+        top: &Path,
+        catalog: &Value,
+        inventory: &Value,
+        read: impl FnOnce(&mut Cited<'_>) -> T,
+    ) -> Result<T, Fault> {
+        let jobs = workflow_jobs(&read_text(&top.join(WORKFLOW))?)?;
+        let Lanes { fuzz, tests } = qualified_lanes(inventory);
+        let required = Required::read(inventory, catalog, &fuzz, LIBRARY_CRATE)?;
+        let quint = Runner::new(Starts::own(top));
+        let declaration = QuintDeclaration::new(top);
+        let mut held = Catalog::new(top, &quint, &declaration, inventory, &fuzz, &tests);
+        Ok(read(&mut |test, job, module| {
+            let own = jobs.iter().find(|(name, _)| name == job);
+            let runner = own.and_then(|(_, job)| job.arch);
+            let resolved = required.resolved(test, job, module);
+            let text = held.cited_text(test, job.to_str().unwrap_or_default(), resolved, runner);
+            text.map_err(|fault| fault.to_string())
+        }))
+    }
 }
 
 fn crash(reason: String) -> Fault {

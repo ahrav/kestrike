@@ -188,7 +188,7 @@ pub(super) fn cited<T>(
     inventory: &Value,
     read: impl FnOnce(&mut Cited<'_>) -> T,
 ) -> Result<T, End> {
-    let ended = crate::verify_receipts::cited_texts(top, catalog, inventory, read);
+    let ended = Witness::cited(top, catalog, inventory, read);
     ended.map_err(|fault| End::Witness(fault.to_string()))
 }
 
