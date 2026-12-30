@@ -392,6 +392,14 @@ pub fn unstarted(owner: usize, by: usize) -> String {
     )
 }
 
+pub fn unformatted(owner: usize) -> String {
+    format!(
+        "owner {owner} starts no more in this process: owner 0 ended for good ahead of the format of the \
+         drive's first range, which each later range waits for; the next start of the process tries the first \
+         range again"
+    )
+}
+
 pub fn unwound(owner: usize, owners: usize, lost: bool, ground: Ground) -> String {
     format!(
         "owner {owner} unwound outside its tenure: {}, and range {owner} of the drive's {owners} is out until this \
@@ -496,6 +504,10 @@ impl<H: Holding> Holding for Watched<'_, H> {
         if let Some(line) = self.behind.line(range) {
             (self.said)(line);
         }
+    }
+
+    fn unformatted(&mut self, range: usize) {
+        (self.said)(unformatted(range));
     }
 
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {

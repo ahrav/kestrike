@@ -150,6 +150,7 @@ pub(crate) struct World {
     pub(crate) fails: Option<Stage>,
     pub(crate) loses: Option<usize>,
     pub(crate) leaks: Option<usize>,
+    pub(crate) shuts: Option<usize>,
     observed: DmaObserved,
 }
 
@@ -233,10 +234,17 @@ impl World {
             fails: None,
             loses: None,
             leaks: None,
+            shuts: None,
             observed: UNCONTAINED,
             setup,
         }
     }
+}
+
+fn unreadable(record: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::set_permissions(record, std::fs::Permissions::from_mode(0o0)).unwrap();
 }
 
 impl World {
@@ -248,6 +256,13 @@ impl World {
 
     pub(crate) fn state(&self) -> &Path {
         &self.setup.state
+    }
+
+    fn record(&self, owner: usize) -> PathBuf {
+        self.setup
+            .state
+            .join(STORE_DIR)
+            .join(format!("shard-{}", owner + 1))
     }
 
     pub(crate) fn relocked(&self) {
@@ -312,6 +327,10 @@ pub(crate) struct Now<'n> {
 }
 
 impl Now<'_> {
+    pub(crate) fn says(&self, opening: &str) -> bool {
+        self.said.iter().any(|line| line.starts_with(opening))
+    }
+
     pub(crate) fn stops(&self, owner: usize) {
         self.words[owner].store(true, Ordering::Release);
     }
@@ -360,10 +379,17 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
     let host = world.setup.host();
     let lines: Mutex<Vec<String>> = Mutex::default();
     let loses = world.loses;
+    let shuts = world.shuts;
+    let shuts = shuts.map(|owner| (format!("owner {owner}: serves range "), world.record(owner)));
     let said = |line: String| {
         eprintln!("{line}");
         if loses.is_some_and(|at| line == format!("owner {at}: phase Serving")) {
             scripted_loss();
+        }
+        if let Some((opening, record)) = &shuts
+            && line.starts_with(opening)
+        {
+            unreadable(record);
         }
         lines.lock().unwrap().push(line);
     };
@@ -645,16 +671,12 @@ fn an_owner_whose_card_shows_no_reset_ends_held_and_its_neighbour_serves_on() {
 fn an_owner_whose_store_cycle_is_not_whole_starts_no_more_and_its_neighbour_serves_on() {
     let name = "an_owner_whose_store_cycle_is_not_whole_starts_no_more_and_its_neighbour_serves_on";
     in_a_child(name, || {
-        use std::os::unix::fs::PermissionsExt;
-
         let world = World::new(4);
-        let record = world.setup.state.join(STORE_DIR).join("shard-2");
         let shut = Cell::new(false);
         let beside = Cell::new(None);
         let seen = run(&world, |now| {
             if now.served(0) > 0 && now.served(1) > 0 && !shut.replace(true) {
-                let none = std::fs::Permissions::from_mode(0o0);
-                std::fs::set_permissions(&record, none).unwrap();
+                unreadable(&world.record(1));
             }
             let ended = |line: &String| line.starts_with("owner 1: ended ");
             if now.said.iter().any(ended) && beside.get().is_none() {

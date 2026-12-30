@@ -1,6 +1,7 @@
 use super::{Finished, Way};
 use crate::host::owners::Over;
 use crate::host::range_serves::tests::{DEADLINE, World, readying, run};
+use crate::host::several::unformatted;
 use crate::host::several_start::Unreadied;
 use crate::native::{Cause, Held, ReleaseReport, ReleaseStage, SeveralEnded, Stage, Stays};
 use crate::storage::device::calls;
@@ -186,6 +187,39 @@ fn an_end_whose_kept_bytes_find_no_room_in_the_host_s_table_ends_the_process_and
             named.len() == 1 && named[0].contains("the host reports "),
             "one line names the refused sum: {:#?}",
             seen.said
+        );
+    });
+}
+
+#[test]
+fn a_blank_drive_whose_first_owner_ends_for_good_ahead_of_its_format_ends_the_owner_that_waits_by_a_line()
+ {
+    let name = "a_blank_drive_whose_first_owner_ends_for_good_ahead_of_its_format_ends_the_owner_that_waits_by_a_line";
+    in_a_child(name, || {
+        let mut world = World::new(12);
+        world.shuts = Some(0);
+        let ended = std::cell::Cell::new(None::<std::time::Instant>);
+        let seen = run(&world, |now| {
+            if now.says("owner 0: ended ") && ended.get().is_none() {
+                ended.set(Some(std::time::Instant::now()));
+            }
+            (ended.get()).is_some_and(|at| at.elapsed() > std::time::Duration::from_secs(8))
+        });
+        let named = unformatted(1);
+        let lines = seen.said.iter().filter(|line| **line == named).count();
+        assert_eq!(
+            (seen.over, &seen.held[..], lines),
+            (Over::Done, &[][..], 1),
+            "{:#?}",
+            seen.said
+        );
+        let Finished::Proven { way, line } = &seen.finished else {
+            panic!("no device was left: {:?}", seen.finished);
+        };
+        assert_eq!(
+            *way,
+            Way::Reset,
+            "the first owner's store read ended its cycle: {line}"
         );
     });
 }
