@@ -4877,7 +4877,7 @@ section lists the commands and states how to read their lines.
 | `measure-tape fio-shape-job` | prints the job file of the raw mode at a shape, with each device named as text |
 | `measure-judge samples` | judges a samples file against its workload file and the tape of its seed |
 | `measure-judge fio` | judges a raw fio output, which a receipt of form 1 binds to its run |
-| `measure-judge fio-run` | starts fio on one device, or with `--shape` and `--devices` on several, hands fio the names of the descriptors it holds of each device, the job file and the output, and publishes the run's receipt |
+| `measure-judge fio-run` | starts fio on one device, or with `--shape` and `--devices` on each device that the devices file names, hands fio the names of the descriptors it holds of each device, the job file and the output, and publishes the run's receipt |
 | `measure-judge fio-shape` | judges the output of a shape run, which a receipt of form 2 binds to its run |
 | `measure-raw` | runs `fio-run` and `fio` as one raw measure of a cell and writes the cell's record |
 

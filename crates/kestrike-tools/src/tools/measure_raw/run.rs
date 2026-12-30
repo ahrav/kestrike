@@ -98,7 +98,10 @@ these variables, each UTF-8:
                           exits
   KESTRIKE_CELL_TOOLS     the kestrike-tools binary whose measure-judge runs, an absolute path:
                           an executable regular file of at most 1 GiB that the command's
-                          user may execute and that starts as an ELF program
+                          user may execute and that starts as an ELF program, built from the
+                          commit of this command: this command takes the receipt of a
+                          fio-run that hands fio the descriptor it holds, and refuses any
+                          other behind fio's writes
   KESTRIKE_CELL_TARGETS   the targets file, an absolute path whose last name is no symbolic
                           link, of at most 1 MiB, with the class candidate and no other. It
                           names one raw target of the workload's kind or more
