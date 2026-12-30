@@ -180,7 +180,7 @@ use super::incarnation::{PassShape, Serving};
 use super::inputs::Inputs;
 use super::lane::Plane;
 use super::supervise::{SPACED_NAME, spaced_of};
-use crate::bind::{DeviceKind, NvmeBinding, identity_reach, share};
+use crate::bind::{NvmeBinding, identity_reach, share};
 use crate::failover::bounds::Bounds;
 use crate::failover::identity::{DRIVE_DIGITS, Split};
 use crate::failover::planned::Deadline;
@@ -1480,7 +1480,7 @@ impl Plan {
             ..owner(config.endpoint, &requests, AttachShape::batch(kind))
         };
         caps.put.ahead = AttachShape::facts(kind).put_ahead;
-        caps.put.window = window(kind);
+        caps.put.window = window(AttachShape::grants_whole(kind));
         let caps = requests.counted(caps);
         let spare = form.spare(config.keys_max);
         let layout =
@@ -2578,11 +2578,8 @@ fn owners_of(mapped: &NvmeBinding) -> u8 {
     named.map_or(1, |(_, split)| split.count())
 }
 
-fn window(kind: DeviceKind) -> u32 {
-    match kind {
-        DeviceKind::Nvme => GET_WINDOW,
-        DeviceKind::Ebs | DeviceKind::Hdd => WINDOW,
-    }
+fn window(grants_whole: bool) -> u32 {
+    if grants_whole { GET_WINDOW } else { WINDOW }
 }
 
 fn receive_of(window: u32) -> (u32, u32) {

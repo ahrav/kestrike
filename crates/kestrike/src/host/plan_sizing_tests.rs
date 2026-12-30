@@ -1184,7 +1184,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let held = AttachShape::rest(DeviceKind::Ebs, u64::MAX, usize::MAX);
     page.states(&format!(
-        "In runs on a simulated volume of 10 GiB with {} units kept, 3 in 100 of its units,",
+        "In runs on a simulated volume of 10 GiB without the age, with {} units kept, 3 in 100 of its units,",
         grouped(held.units)
     ));
     let full = Config {
@@ -2787,7 +2787,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "A put's window is {} fragments on `nvme`, a whole object too, and {} on `ebs` and `hdd`, {} bytes. \
          Each holds where both ends advertise {}:",
-        crate::host::plan::window(DeviceKind::Nvme),
+        crate::host::plan::window(crate::storage::AttachShape::grants_whole(DeviceKind::Nvme)),
         put.window,
         grouped(u64::from(put.window) * fragment),
         owner.caps.window
