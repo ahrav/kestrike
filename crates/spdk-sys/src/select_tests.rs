@@ -3157,6 +3157,7 @@ fn the_header_digest_keeps_the_headers_the_compiler_names_under_the_physical_inc
             .arg(&spelled)
             .current_dir(&krate)
             .env_remove("CDPATH")
+            .env_remove("BASH_ENV")
             .env("PATH", &path)
             .output()
             .unwrap()
@@ -8341,6 +8342,7 @@ fn the_header_digest_starts_its_compiler_without_its_caller_s_cpath() {
             .arg(&flag)
             .current_dir(&krate)
             .env_remove("CDPATH")
+            .env_remove("BASH_ENV")
             .env_remove("CPATH");
         if let Some(cpath) = cpath {
             command.env("CPATH", cpath);
@@ -8521,6 +8523,7 @@ fn the_header_digest_stops_where_its_sort_fails() {
             .arg(&include)
             .current_dir(&krate)
             .env_remove("CDPATH")
+            .env_remove("BASH_ENV")
             .env("PATH", &path)
             .output()
             .unwrap()
@@ -9797,6 +9800,7 @@ fn the_header_digest_finds_its_compiler_through_a_relative_path_entry_of_its_cal
             .arg(&include)
             .current_dir(krate.join("native"))
             .env_remove("CDPATH")
+            .env_remove("BASH_ENV")
             .env("PATH", &path)
             .output()
             .unwrap();
