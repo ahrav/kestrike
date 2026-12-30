@@ -5224,19 +5224,32 @@ fn a_cycle_s_reaching_workload_passes_a_start_s_looks_under_a_segment_state_and_
     }
 }
 
-/// A start refuses a segment state where a class of its workload gives a record that is no fill of more than
-/// one write command in one extent. The fixture's first class gives a record of 4,160 bytes, its 4,096 and 64 of
-/// metadata, under the buffer's 16,384. A record of exactly the buffer's bytes and one a byte past an extent's
-/// payload of 253,952 are refused, and a workload whose records are a byte past the buffer and exactly an
-/// extent's payload passes. Every other state passes each workload, and so do the control arm, a start with no
-/// instant and a crash's point at `segment-write`. A workload that is no longer the bytes the start read first
-/// is refused. The start asks ahead of its launch and ends with the usage's exit on the refusal.
 #[test]
 fn a_start_refuses_a_segment_state_that_its_workload_cannot_reach() {
     use super::super::cell::tools::sha256_of;
     let mut cycle = custody::Cycle::new();
+    {
+        let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+        let (crash, digest) = (
+            super::instants::Given::default(),
+            sha256_of(custody::WORKLOAD),
+        );
+        let (pattern, width) = super::commands::carried(&exercise, &digest, &crash, None).unwrap();
+        let (_, shape) = exercise.loaded().unwrap();
+        let wide = sizing::Wide {
+            shape: &shape,
+            width,
+            cut: None,
+        };
+        let layout = sizing::sized(&wide, pattern, &BOUNDS).unwrap().layout;
+        let storage = sizing::storage(&wide, pattern, &layout).unwrap();
+        assert_eq!(
+            storage.record.chunk_len(),
+            super::super::cell::owner::CHUNK_LEN,
+            "premise: the tenure's storage keeps the chunk the bound's header is taken at"
+        );
+    }
     let fixture = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
-    // The fixture's two classes carry 64 and 256 bytes of metadata: a record is its class's object and those.
     // The second class is the workload's large object.
     let classes = |first: usize, second: usize| {
         let (first, second) = (first - 64, (second - 256).to_string());
@@ -5257,10 +5270,11 @@ fn a_start_refuses_a_segment_state_that_its_workload_cannot_reach() {
         super::commands::reached(&var, &exercise, &sha256_of(workload.as_bytes()))
     };
     let rows = [
-        (Some(4160), fixture.clone()),
-        (Some(16384), classes(16384, 200_256)),
-        (None, classes(16385, 253_952)),
-        (Some(253_953), classes(16385, 253_953)),
+        (Some((4160, 4276)), fixture.clone()),
+        (Some((16_264, 16_384)), classes(16_264, 200_256)),
+        (None, classes(16_265, 253_952)),
+        (None, classes(16_384, 253_952)),
+        (Some((253_953, 254_193)), classes(16_265, 253_953)),
     ];
     let others = [
         "activation-write",
@@ -5273,13 +5287,16 @@ fn a_start_refuses_a_segment_state_that_its_workload_cannot_reach() {
     for (short, workload) in &rows {
         for segment in ["segment-write", "segment-landed"] {
             let reached = asked(&mut cycle, &[("INSTANT", segment)], workload);
-            let Some(short) = short else {
+            let Some((payload, record)) = short else {
                 assert_eq!(reached, Ok(()), "{segment}: each class is such a fill");
                 continue;
             };
             let why = reached.expect_err(segment);
-            let record = format!("a class of the workload gives a record of {short} bytes");
-            let bound = "above the buffer's 16384 bytes and at most 253952";
+            let record = format!(
+                "a class of the workload gives a payload of {payload} bytes and, with its header, a record \
+                 of {record} bytes"
+            );
+            let bound = "record above the buffer's 16384 bytes and its payload at most 253952";
             assert!(why.contains(&record) && why.contains(bound), "{why}");
             assert!(why.ends_with(super::instant::WORDS), "{why}");
         }

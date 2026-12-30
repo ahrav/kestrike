@@ -44,10 +44,10 @@ reads the first two for a state of a fill:
                              segment-landed, header-write, header-landed, suffix-write, suffix-landed; another word
                              exits 2 at the start and the owner, and so does root-slot-landed on the network-disk
                              kind under the event arm; under segment-write and segment-landed the start also exits 2
-                             for a workload with a class whose record is at most the tenure's buffer or longer than
-                             one extent's payload; the cell's fill refuses no word behind a gated owner's open
-                             record, and is the plain fill under each word but a state of a fill that the last
-                             start armed; an empty
+                             for a workload with a class whose record, header included, is at most the tenure's
+                             buffer, or whose payload is longer than one extent's; the cell's fill refuses no word
+                             behind a gated owner's open record, and is the plain fill under each word but a state
+                             of a fill that the last start armed; an empty
                              word and a
                              word of a crash's instant (payload-write-outstanding, suffix-write-outstanding,
                              streaming) name no state here. suffix-write is a state of the write path, read under

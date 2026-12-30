@@ -24,7 +24,9 @@ use super::super::cell::measure::{
     Ahead, Left, Reads, Steps, Stopped, Unlocated, Untenured, clock_us, kernel_node,
 };
 use super::super::cell::ops::Op;
-use super::super::cell::owner::{Cpus, ENGINE_BUDGET, OpenRecord, Opened, Refused, Shape};
+use super::super::cell::owner::{
+    CHUNK_LEN, Cpus, ENGINE_BUDGET, OpenRecord, Opened, Refused, Shape,
+};
 use super::super::cell::rules::Composition;
 use super::super::cell::said::Deferred;
 use super::super::cell::tools::sha256_of;
@@ -1886,17 +1888,21 @@ pub(super) fn ahead_of_launch(
     instants::same_stream(&exercise.base.state, &exercise.base, crash)
 }
 
-/// `reached` refuses, for a start, a segment state that its workload cannot reach. The two segment states hold
-/// the tenure's first payload write as a later segment of a fill's record, so they need each fill to be more
-/// than one write command in one extent: each class's record is longer than the tenure's buffer and no longer
-/// than one extent's payload. A workload with a class outside that bound gives a first payload write that is no
-/// such segment, and the state would hold another write under its name. The words of every other start pass: a
-/// state of another name, a crash's point, the control arm and no instant. The shape is the one [`carried`]
-/// sizes, so the buffer is the tenure's.
+/// `reached` refuses a start whose workload cannot reach the named segment state.
+/// The two segment states hold the tenure's first payload write as a later segment of a fill's record.
+/// The writer splits the encoded record into write commands no larger than the tenure's buffer.
+/// A segment state requires each class's encoded record to exceed the tenure's buffer size.
+/// It also needs each class's payload to fit in one extent.
+/// If one write command holds the entire record, the segment's name misidentifies that command as a later write.
+/// `reached` accepts all other starts: a differently named state, a crash's point, the control arm, or a start
+/// without an instant.
+/// `reached` uses the tenure's buffer size because [`carried`] sizes the same shape.
 ///
 /// # Errors
 ///
-/// As [`named`] and as [`shaped`], and [`instant::refused`] with the class's record and the bound.
+/// `reached` propagates errors from [`named`] and [`shaped`].
+/// For the first class outside the bound it returns [`instant::refused`] with that class's payload and record,
+/// the buffer size in bytes and the extent's payload capacity.
 pub(super) fn reached(
     var: Var<'_>,
     exercise: &Exercise,
@@ -1910,13 +1916,18 @@ pub(super) fn reached(
         shape.values().buffer_bytes as usize,
         crate::storage::EXTENT_PAYLOAD as usize,
     );
-    let mut records = shape.classes.iter().map(|class| class.staged());
-    match records.find(|record| *record <= buffer || *record > extent) {
+    let encoded = |payload: usize| {
+        let header = crate::storage::record::header_bytes(payload as u64, u64::from(CHUNK_LEN));
+        payload.saturating_add(header as usize)
+    };
+    let mut payloads = shape.classes.iter().map(|class| class.staged());
+    match payloads.find(|&payload| encoded(payload) <= buffer || payload > extent) {
         None => Ok(()),
-        Some(record) => Err(instant::refused(&format!(
-            "a class of the workload gives a record of {record} bytes, and a segment state needs each \
-             class's record above the buffer's {buffer} bytes and at most {extent}: a fill of more than one \
-             write command in one extent"
+        Some(payload) => Err(instant::refused(&format!(
+            "a class of the workload gives a payload of {payload} bytes and, with its header, a record of \
+             {} bytes, and a segment state needs each class's record above the buffer's {buffer} bytes and \
+             its payload at most {extent}: a fill of more than one write command in one extent",
+            encoded(payload)
         ))),
     }
 }
