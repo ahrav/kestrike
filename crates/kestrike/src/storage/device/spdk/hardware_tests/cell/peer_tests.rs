@@ -1550,7 +1550,7 @@ fn a_fill_of_three_fragments_hands_its_window_over_behind_its_prepare_at_the_ins
 }
 
 #[test]
-fn a_body_of_thirty_fragments_leaves_sixteen_in_a_piece() {
+fn a_body_of_thirty_fragments_leaves_eight_in_a_piece() {
     const FRAGMENTS: u32 = 30;
     let classes = [Class {
         metadata: 48,
@@ -1589,7 +1589,7 @@ fn a_body_of_thirty_fragments_leaves_sixteen_in_a_piece() {
         let now = clock();
         assert!(session.start((0, fill), LARGE_PUTS, (now, now)));
         session.flush(now).expect("the BEGIN and the PREPARE leave");
-        let pieces = [(); 2].map(|()| {
+        let pieces = [(); 4].map(|()| {
             ground.seen.borrow_mut().clear();
             assert!(session.data().expect("the session stands"));
             for _ in 0..8 {
@@ -1599,7 +1599,7 @@ fn a_body_of_thirty_fragments_leaves_sixteen_in_a_piece() {
             let data = seen.iter().filter(|(frame, _)| frame.kind == Kind::PutData);
             data.map(|(frame, _)| frame.index).collect::<Vec<_>>()
         });
-        let whole: [Vec<u32>; 2] = [(0..16).collect(), (16..FRAGMENTS).collect()];
+        let whole = [0..8, 8..16, 16..24, 24..FRAGMENTS].map(Vec::from_iter);
         assert_eq!(pieces, whole);
     });
 }
