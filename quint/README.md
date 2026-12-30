@@ -5206,14 +5206,14 @@ through 6, so a command of blocks 4 and 5 takes the units of blocks 0 and 1:
 429,514 distinct states. Six of the seven turns take a split fill, its seal,
 the terminal of its two blocks, a fault, the loss of the host and the load.
 Its witness `witnessRunTurned` reaches a `completeRun` of a turning tenure on
-units that the tenure wrote. The search of `ring-safety` reaches no such
-terminal: behind its root the next two blocks are 3 and 4, which one command
-does not carry.
+units that the tenure wrote. The search of `ring-safety` reaches such a
+terminal in a successor's tenure alone: behind its root the turning tenure's
+next two blocks are 3 and 4, which one command does not carry.
 
 `AttemptsApart` joins `safety`. `ring-safety` searches `safety` under
 `ringStep` for seven free turns behind a root of fourteen steps, at which a
 turning tenure has published at cut 1, completed blocks 0 to 2 and reserved
-through its capacity of 5: 167,350 distinct states. Its two witnesses, each
+through its capacity of 5: 167,407 distinct states. Its two witnesses, each
 behind that root, reach a `complete` of a turning tenure on a unit that the
 tenure wrote (`witnessTurned`) and a `settle` that raises the capacity past
 the tenure's first `J` blocks (`witnessSettledRaise`). No case searches the

@@ -2671,7 +2671,7 @@
     "suffix-replay": {"outcome": "ok"},
     "suffix-ring-reach-witnessSettledRaise": {"outcome": "violation unreached"},
     "suffix-ring-reach-witnessTurned": {"outcome": "violation unreached"},
-    "suffix-ring-safety": {"outcome": "ok safety", "distinct": 167350},
+    "suffix-ring-safety": {"outcome": "ok safety", "distinct": 167407},
     "suffix-run-appenderWrap": {"outcome": "ok runSafety", "distinct": 19},
     "suffix-run-appenderWrap-reached": {"outcome": "violation unreached"},
     "suffix-run-chainABC": {"outcome": "ok runSafety", "distinct": 10},
