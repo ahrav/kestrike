@@ -51,7 +51,7 @@
   publishes once the journal has room for its record, and where none came by its deadline it ends with
   status 5 (`ObjectPressure`) as well, counted under `failed_publish`. The
   tenure ends at the first INVALIDATE it holds: the store denies that INVALIDATE's coverage page write, the
-  denial withdraws the tenure (`Owner::cover_end` in `net/owner.rs`), and the incarnation ends
+  denial withdraws the tenure (`Owner::cover_commit` in `net/owner.rs`), and the incarnation ends
   `Rerun::Withdrawn`. Where that end comes ahead of the tenure's third refused write, `store-refused-rate`
   stays silent. The store denies each rerun's bump as well: the rerun holds with no entry in the host's
   reports, so no row that reads an entry fires for it, and its signals are `producer-missing` and
@@ -471,7 +471,7 @@
   or was held with no wire asker; a resend under another session is held as a row of its own, under the same
   limit, where it can be refused `Contended` with no typed reply. One acknowledged page write answers every row
   of its pair while the owner's coverage is open and the write is in flight when its reply is applied
-  (`Owner::cover_end` in `net/owner.rs`). A withdrawal, a close or a spent tenure drops the held rows with no
+  (`Owner::cover_commit` and `Owner::cover_answers` in `net/owner.rs`). A withdrawal, a close or a spent tenure drops the held rows with no
   reply, and a spent tenure refuses each later INVALIDATE with no typed reply (`Owner::refuse_mutations`); the
   caller's own wait and escalation then decide. A resend of a committed pair that matches no row still held is
   answered when the owner takes its frame, with no page write, while the page value that the tenure's

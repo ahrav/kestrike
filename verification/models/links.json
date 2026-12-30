@@ -153,7 +153,7 @@
     {
       "model": "tla/Device.tla", "kind": "action", "name": "AckNew",
       "anchors": [
-        {"path": "crates/kestrike/src/net/owner.rs", "quote": "pub fn cover_end("},
+        {"path": "crates/kestrike/src/net/owner.rs", "quote": "pub(crate) fn cover_answers("},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn cover_end("}
       ],
       "note": "An invalidation acknowledgment follows guarded bring-up and label commit. AckNew includes a live-window guard as an abstraction. The product can finish an in-flight page in Serving after the window ends."
