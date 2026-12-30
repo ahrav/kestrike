@@ -830,6 +830,7 @@ enum Source {
 pub struct ServeCore {
     config: ServeConfig,
     ended_since_scan: bool,
+    release_due: bool,
     pacers: Box<[Pacer]>,
     /// The core's request-frame egress, shaped to the learned allowance share.
     shaper: Shaper,
@@ -1050,6 +1051,7 @@ impl ServeCore {
         Ok(Self {
             config,
             ended_since_scan: false,
+            release_due: false,
             pacers: vec![Pacer::new(config.rate_per_sec, config.burst, now_us); usize::from(peers)]
                 .into_boxed_slice(),
             shaper: Shaper::new(now_us),
@@ -1163,6 +1165,10 @@ impl ServeCore {
 
     pub(super) fn take_ends(&mut self) -> bool {
         std::mem::take(&mut self.ended_since_scan)
+    }
+
+    pub(super) fn take_release_due(&mut self) -> bool {
+        std::mem::take(&mut self.release_due)
     }
 
     /// One bit per table slot, set exactly while the slot holds an ended request.
@@ -2527,6 +2533,7 @@ impl ServeCore {
             return;
         };
         serve.error_due = None;
+        self.release_due = true;
         if !serve.ended {
             self.finish(requests, id, terminal, now_us);
         }
@@ -2603,6 +2610,7 @@ impl ServeCore {
     #[inline]
     pub fn tick<C: Chunk, F>(&mut self, requests: &mut Requests<C, F>, now_us: u64) {
         debug_assert_eq!(requests.table().slots() as usize, self.due.len());
+        self.release_due = true;
         if now_us >= self.tick_due_us {
             self.expire(requests, now_us);
         }
@@ -3618,6 +3626,7 @@ impl Clone for ServeCore {
         let Self {
             config,
             ended_since_scan,
+            release_due,
             pacers,
             shaper,
             egress_need,
@@ -3673,6 +3682,7 @@ impl Clone for ServeCore {
         Self {
             config: *config,
             ended_since_scan: *ended_since_scan,
+            release_due: *release_due,
             pacers: pacers.clone(),
             shaper: *shaper,
             egress_need: *egress_need,
@@ -3732,6 +3742,7 @@ impl std::fmt::Debug for ServeCore {
         let Self {
             config,
             ended_since_scan,
+            release_due,
             pacers,
             shaper,
             egress_need,
@@ -3784,6 +3795,7 @@ impl std::fmt::Debug for ServeCore {
         f.debug_struct("ServeCore")
             .field("config", config)
             .field("ended_since_scan", ended_since_scan)
+            .field("release_due", release_due)
             .field("pacers", pacers)
             .field("shaper", shaper)
             .field("egress_need", egress_need)

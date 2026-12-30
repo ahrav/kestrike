@@ -5,16 +5,17 @@ use crate::storage::{CacheVersion, Crc32c, WorkBudget};
 
 use super::datagram::{HEADER_LEN, PeerId};
 use super::fetch::Outcome;
-use super::frame::{Kind, Status, parse};
+use super::frame::{Header, Kind, Status, parse};
 use super::geometry::FragmentGeometry;
 use super::owner::{OwnerConfig, OwnerError};
 use super::owner_tests::{OWNER, PRINCIPALS, RECEIPT_TURNS, client_config, key, payload};
 use super::parked::{PLANT, Plant};
-use super::put_tests::{Scene, scene_with};
+use super::put_tests::{Scene, request, scene_with};
 use super::requests::RequestId;
 use super::reserve_tests::started;
 use super::session::Caps;
 use super::upload::UploadOutcome;
+use super::window_tests::cancel_frame;
 
 const COMMON: OwnerConfig = OwnerConfig {
     caps: Caps {
@@ -398,6 +399,107 @@ fn a_get_behind_its_client_s_running_reads_is_served_once_one_of_them_returns() 
         rounds(scene, RECEIPT_TURNS);
         assert_eq!((scene.live(), scene.owner.common_held()), (0, 0));
     });
+}
+
+#[test]
+fn a_get_takes_the_place_of_one_that_ended_behind_an_earlier_frame_of_the_same_turn() {
+    for receipt in [false, true] {
+        scene_with(COMMON, &PRINCIPALS, |mut scene| {
+            let offer = |scene: &mut Scene<'_, '_>, slot, generation| {
+                let get = scene.get(0, request(slot, generation), 1);
+                scene.inject(0, &get);
+            };
+            offer(&mut scene, 0, 1);
+            scene.turns(6);
+            let sent = scene.sent(0);
+            let [answer] = sent[..] else {
+                panic!("premise: the first GET's one fragment left: {sent:?}");
+            };
+            for slot in [1, 2] {
+                offer(&mut scene, slot, 1);
+            }
+            scene.polls(2);
+            let cancel = cancel_frame(&mut scene, 0, request(1, 1));
+            scene.inject(0, &cancel);
+            scene.polls(2);
+            let seen = |scene: &Scene<'_, '_>| {
+                let report = scene.owner.serve_report();
+                let census = scene.owner.peer_census(PeerId(0));
+                let waits = (report.waited, report.refused_pressure.peer);
+                (report.requests, waits, (census.active, census.draining))
+            };
+            let (admitted, ..) = seen(&scene);
+            assert_eq!(seen(&scene), (admitted, (0, 0), (2, 1)), "premise");
+            offer(&mut scene, 2, 1);
+            if receipt {
+                let ack = Header {
+                    kind: Kind::Ack,
+                    allocation: answer.allocation,
+                    total: answer.total,
+                    metadata_len: answer.metadata_len,
+                    body_len: answer.body_len,
+                    index: answer.count,
+                    count: answer.count,
+                    remaining_ms: 0,
+                    ..scene.get(0, request(0, 1), 1)
+                };
+                scene.inject(0, &ack);
+                offer(&mut scene, 3, 1);
+            } else {
+                offer(&mut scene, 0, 2);
+            }
+            scene.polls(1);
+            let report = scene.owner.serve_report();
+            assert_eq!(
+                (report.completed, report.superseded),
+                if receipt { (1, 0) } else { (0, 1) }
+            );
+            assert_eq!(
+                seen(&scene),
+                (admitted + 1, (0, 0), (2, 1)),
+                "receipt: {receipt}"
+            );
+            scene.turns(20);
+        });
+    }
+}
+
+#[test]
+fn a_turn_asks_the_draining_records_once_for_its_get_frames_and_again_behind_an_end() {
+    for (ends, asks) in [(false, 2 + 2), (true, 2 + 3 + 3)] {
+        over_the_rest(LONG_US, Plant::None, |scene, held| {
+            let (own, _) = ask(scene, 1, LONG_US);
+            for (id, _) in &held[..2] {
+                scene.clients[0].cancel(*id);
+            }
+            let _ = scene.clients[0].poll(scene.turn * 100);
+            scene.polls(2);
+            let census = scene.owner.peer_census(PeerId(0));
+            assert_eq!((census.active, census.draining), (1, 2), "premise");
+            let now = scene.turn * 100;
+            let mut get = |scene: &mut Scene<'_, '_>| {
+                let id = scene.clients[1].get(key(1), 0, 1 << 20, now, LONG_US);
+                assert!(id.is_ok(), "premise: a free slot");
+                let _ = scene.clients[1].poll(now);
+            };
+            get(scene);
+            if ends {
+                scene.clients[1].cancel(own);
+                let _ = scene.clients[1].poll(now);
+            }
+            get(scene);
+            let before = (scene.owner.release_asks(), scene.owner.report().get_frames);
+            scene.polls(1);
+            let after = (scene.owner.release_asks(), scene.owner.report().get_frames);
+            assert_eq!((after.0 - before.0, after.1 - before.1), (asks, 2));
+            scene.owner.close(scene.turn * 100);
+            release(scene, held);
+            for read in scene.control.held() {
+                scene.control.release(read.token);
+            }
+            rounds(scene, 40);
+        });
+    }
 }
 
 fn taken(
