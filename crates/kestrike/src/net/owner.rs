@@ -3347,7 +3347,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 .map(|pool| crate::failover::report::wide_count(pool.holds_refused)),
             holdings: (self.volume.storage().domain_report())
                 .map_or(Holdings::UNAVAILABLE, |domain| Holdings::of(&domain)),
-            connect_us: None,
+            connect_us: observed.recovery.and_then(|status| status.connect_us()),
             put_refusals: crate::failover::report::PutRefusals::UNAVAILABLE,
             fills_waiting: None,
             store_silent: None,

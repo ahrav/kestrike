@@ -84,6 +84,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
         let reader = tallied();
         let mut status = RecoveryStatus::NO_ATTEMPT;
         status.start(RecoveryKind::Restart, now - 50);
+        status.connected(118_000);
         status.complete();
         let observed = Observed {
             enumeration: Enumeration::from(&Err(Mismatch::Foreign("i-0f".into()))),
@@ -102,6 +103,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
             spent: true,
         };
         let full = entry(&scene, now, &observed);
+        assert_eq!(full.connect_us, Some(118_000));
         let parts = |entry: &VolumeEntry| {
             (
                 entry.enumeration,
@@ -137,6 +139,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
             )
         );
         let empty = entry(&scene, now, &Observed::UNAVAILABLE);
+        assert_eq!(empty.connect_us, None);
         let unavailable = Captures {
             refused: None,
             abandoned: None,
@@ -200,6 +203,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
                 },
                 VolumeEntry {
                     recovery: empty.recovery,
+                    connect_us: empty.connect_us,
                     ..full
                 },
             ),

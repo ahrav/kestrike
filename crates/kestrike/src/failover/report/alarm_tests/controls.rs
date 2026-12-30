@@ -1053,7 +1053,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 109] = [
+    let rows: [(&'static str, Build); 110] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1180,6 +1180,10 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("first_hit_slow", |row, f| {
             let at = number(row, "value") + u64::from(f);
             entries(6, |_, e| e.times.first_hit_us = Some(at))
+        }),
+        ("connect_slow", |row, f| {
+            let waited = number(row, "value") + u64::from(f);
+            entries(6, |_, e| e.connect_us = Some(waited))
         }),
         ("recovery_stuck", |row, f| {
             let age = number(row, "value") + u64::from(f);

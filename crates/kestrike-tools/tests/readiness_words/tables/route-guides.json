@@ -4598,7 +4598,7 @@
   {"case": "the_committed_device_hold_runbook_says_which_entry_a_hold_at_a_device_check_hands_over",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"row": "Entry points"}],
-   "equals": "`hold-device` (page), `hold-recorded-holder` (page), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`, and the referral of [RB-zone-return](RB-zone-return.md#step-2-confirm-nothing-was-replaced) for a device-failure hold that a host's report shows behind the blocker `StandbySilent`, with the host, the shard and the volume of the entry it read. The row `owner-unstarted` of [RB-route-device](RB-route-device.md#decision-table) opens [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot), with the host."},
+   "equals": "`hold-device` (page), `hold-recorded-holder` (page), `connect-slow` (ticket: [a host ID step past the driver limit](#a-host-id-step-past-the-driver-limit)), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`, and the referral of [RB-zone-return](RB-zone-return.md#step-2-confirm-nothing-was-replaced) for a device-failure hold that a host's report shows behind the blocker `StandbySilent`, with the host, the shard and the volume of the entry it read. The row `owner-unstarted` of [RB-route-device](RB-route-device.md#decision-table) opens [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot), with the host."},
   {"case": "the_committed_device_hold_runbook_says_which_entry_a_hold_at_a_device_check_hands_over",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"step": "D1", "field": "Precondition"}],

@@ -1431,6 +1431,7 @@
     }
    ],
    "alarms": [
+    "connect-slow",
     "hold-device",
     "hold-recorded-holder"
    ],

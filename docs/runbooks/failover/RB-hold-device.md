@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. Step V4 has no executor or observer until an owner ruling names its decision. |
 | Verification | A hold that ends: the owner entry reads `serving` on a later report, or the shard record names its standby after a takeover; the shard's row in `status.json` no longer reads the blocker `DeviceFailureHold` and shows no `Replacing` state. The owner entry alone does not show it: while a slot host or every remaining candidate holds, the row keeps the blocker beside an owner that serves. A hold on a host other than the owner (step D1's Deviation) that ends: the row no longer reads the blocker `DeviceFailureHold` on a later tick, and no report of the holding host keeps an entry of phase held for the shard and its active volume. An impairment that cleared (step V1): the same active volume reads status `ok` and state `in-use`, as step V1 reads them, no replacement started, and the owner entry reads `serving`. An impaired volume that a flip left behind (step V1's Deviation): the shard record names another active volume at a later generation, and the new owner's entry reads `serving`. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry reads as step V1, step V2 or the hold's step read it (its hold; `serving` for an impaired volume whose owner still serves; for a hold on another host or on none, step D1's Deviation, what step D1 read: no entry, an entry short of `serving`, or `serving`), and the escalation or the provider case is recorded. For step D1's Deviation the holding host's entry, where one holds, reads as step D1 recorded it, and that entry decides that the hold stands: record whatever blocker the shard's row then reads, since `DeviceFailureHold`, or `StandbySilent` on a row that RB-zone-return referred, gives way to `MoveBound` or `OwnerNotReady` while the host still holds, both of which the plan reads ahead of the device guard (`Zone::assess` in `failover/zone_loop/plan.rs`). |
 | Escalation | `{escalation_provider}` for the volume; `{escalation_owner}` for the hold. |
-| Entry points | `hold-device` (page), `hold-recorded-holder` (page), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`, and the referral of [RB-zone-return](RB-zone-return.md#step-2-confirm-nothing-was-replaced) for a device-failure hold that a host's report shows behind the blocker `StandbySilent`, with the host, the shard and the volume of the entry it read. The row `owner-unstarted` of [RB-route-device](RB-route-device.md#decision-table) opens [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot), with the host. |
+| Entry points | `hold-device` (page), `hold-recorded-holder` (page), `connect-slow` (ticket: [a host ID step past the driver limit](#a-host-id-step-past-the-driver-limit)), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`, and the referral of [RB-zone-return](RB-zone-return.md#step-2-confirm-nothing-was-replaced) for a device-failure hold that a host's report shows behind the blocker `StandbySilent`, with the host, the shard and the volume of the entry it read. The row `owner-unstarted` of [RB-route-device](RB-route-device.md#decision-table) opens [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot), with the host. |
 | Evidence | Report entries, `status.json` rows, the EC2 volume status reply and the provider case id, in `{evidence_store}`. |
 
 The lineage-arm section rests on the restart's lineage arm (`failover/restart.rs`, `Check::Lineage`). The index
@@ -489,34 +489,38 @@ no wait. Those readings are of an attach alone, and no takeover ran in them. And
 left: a minute between two rounds did not lessen the next round's wait, and a volume that had been refused once
 was refused again at its first stop with 16 or more writes open 6, 13, 40 and 80 minutes later.
 
-The climb shows ahead of the first refusal in one place, a line of the owner's own. A restart or a fresh
-acquisition whose connect returned its driver writes one line to standard error behind its sequence
-(`Composition::sink` in `host/incarnation.rs`):
+The climb shows ahead of the first refusal in the ticket `connect-slow` and in a line of the owner's own. The
+ticket reads `entries.connect_us` above 2,000,000, once per tenure: the microseconds from the start's reading of
+the clock that times its device steps, directly ahead of the first of them, to the reading behind the connect's
+answer. So it holds the wait of that Set Features, and the start's own reads of its store stand outside it. A
+report of schema 14 or earlier carries no such member, and the entry of a takeover and of a start whose connect was
+refused reads it null. The five times of `entries.times` count from the first tick of the volume's attach, which
+stands behind the connect, and the row `first-hit-slow` reads `entries.times.first_hit_us` above 30 s from that
+same tick.
+
+The number of 2 s follows from three readings. Behind repeated kills the wait about doubles from one start to the
+next, and the driver refuses a start whose wait passes 30 s. The first wait above 2 s is therefore about 4 s at the
+most, and at least three starts, the one that fires among them, come through ahead of the refused one. A start with
+nothing ahead of it was read at 109 to 118 ms, 17 times below the number. The catalog's check admits the basis
+`derived` for no threshold, so the row states `assumed` and is a ticket.
+
+A restart or a fresh acquisition whose connect returned its driver also writes the wait to standard error in
+seconds, behind its sequence (`Composition::sink` in `host/incarnation.rs`):
 
 ```text
 line=connect-wait shard=<s> volume=<id> pid=<pid> incarnation=<n> wait_s=<seconds>.<microseconds>
 ```
 
-`wait_s` counts from the start's first reading of the clock that times its device steps to the reading behind
-the connect's answer, so it holds the wait of that Set Features beside what the start did ahead of its connect.
 A start whose connect was refused writes no such line, and a takeover writes none. The journal of the owner's
 unit holds the line beside each line that a run wrote to standard error
 ([step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) reads that journal). The access of that read
-on the owner's host: `TBD - BLOCKS EXECUTION`. A line above 2 s is the first sign: a start with nothing ahead of
-it was read at 109 to 118 ms, the driver's limit is 30 s, and a wait above 15 s passes that limit at its next
-doubling. No volume's `wait_s` was read yet: the case over the simulated device, whose connect waits by the same
-rule, reads the line pass 2 s four starts ahead of the first refusal.
+on the owner's host: `TBD - BLOCKS EXECUTION`. No volume's wait was read with the member or the line yet: the case
+over the simulated device, whose connect waits by the same rule, reads the ticket fire four starts ahead of the
+first refusal.
 
-No alarm reads the wait. An owner's entry holds it as `connect_us`, in microseconds, in a report of schema 15,
-which this build's reader takes and no build writes. So no row of `alarms.json` reads the time a start's
-connect took, the entries of a written report read as every start's do, and the first sign in a report is the
-refusal itself, the entry with check `host-id`. The five times of `entries.times` count from the first tick of
-the volume's attach, which stands behind the connect, and the row `first-hit-slow` reads
-`entries.times.first_hit_us` above 30 s from that same tick.
-
-A line above 2 s says that this volume's next starts will wait longer, and that a start is refused once the wait
+The ticket says that this volume's next starts will wait longer, and that a start is refused once the wait
 passes 30 s. The act is to end what makes the wait grow: no kill of this owner, no restart that is not needed and
-no roll of this host's build until a later start's line reads under 2 s. A planned stop with no write open does
+no roll of this host's build until a later start reads under 2 s. A planned stop with no write open does
 not raise the wait. Where the shard has a standby on another host that reads ready, the planned handoff of
 [RB-handoff](RB-handoff.md) is the road off this attachment, under that runbook's own gates: the second host's
 attaches above met no wait. Where it has none, the enrollment of a standby is the preparation, and the wait itself

@@ -512,6 +512,8 @@
             "host::agent::tests::a_report_names_the_unstarted_owner_of_a_host_whose_shard_another_host_owns",
             "host::agent::tests::a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_count",
             "host::agent::tests::a_status_seals_its_volume_at_schema_15_with_the_members_that_its_link_version_carries",
+            "host::incarnation::tests::program_lock::each_start_states_the_wait_of_its_connect_and_the_wait_passes_two_seconds_four_starts_ahead_of_the_first_refusal",
+            "host::incarnation::tests::program_lock::a_slow_connect_fires_its_ticket_from_the_sixth_doubled_start_and_the_tenth_start_is_the_first_refused",
             "host::agent::tests::a_status_s_schema_10_values_seal_as_the_status_carries_them",
             "host::duties::capture_tests::a_capture_refused_for_its_entry_bound_or_for_memory_while_the_replacement_is_owed_is_tried_again_and_ends_no_tenure",
             "host::duties::capture_tests::a_confirm_ahead_of_a_reopened_log_ends_the_hold_of_a_lost_unit_where_the_lost_publish_committed",
