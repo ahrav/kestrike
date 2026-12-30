@@ -273,8 +273,28 @@ fn negative_control_a_first_detach_that_aborts_the_producer_fails() {
     the_first_follower_times_out_and_the_second_reads();
 }
 
+/// `turns` turns, with the frames the owner sent toward client 1 taken off
+/// the link behind each: the ERROR frames among them that name `request`,
+/// each with the scene's count of the turn it left in and its status.
+fn errors_in(scene: &mut Scene<'_, '_>, request: u64, turns: u64) -> Vec<(u64, u16)> {
+    let mut errors = Vec::new();
+    for _ in 0..turns {
+        let turn = scene.turn;
+        drive(scene, 1);
+        errors.extend(
+            (scene.sent(1).iter())
+                .filter(|frame| frame.kind == Kind::Error && frame.request == request)
+                .map(|frame| (turn, frame.status)),
+        );
+    }
+    errors
+}
+
 /// A duplicate GET naming a longer wait leaves the parked request's deadline
-/// where it was: the request ends `TimedOut` at its first deadline.
+/// where it was: the request ends `TimedOut` at its first deadline. The
+/// first frame names 3 ms, thirty turns, so the request's one ERROR leaves
+/// in the thirtieth turn behind the one that took that frame, and none
+/// leaves ahead of it; the scene's pacer holds a token for it throughout.
 #[test]
 fn a_duplicate_only_tightens_the_parked_deadline() {
     scene(&PRINCIPALS, |mut scene| {
@@ -283,13 +303,14 @@ fn a_duplicate_only_tightens_the_parked_deadline() {
         let mut short = scene.get(1, at, NAME);
         short.remaining_ms = 3;
         scene.inject(1, &short);
-        drive(&mut scene, 5);
+        let due = scene.turn + 30;
+        let mut errors = errors_in(&mut scene, at, 5);
         assert_eq!(parked(&scene), 1);
         let deadline = scene.owner.parked_view().deadlines;
         let mut long = scene.get(1, at, NAME);
         long.remaining_ms = 60_000;
         scene.inject(1, &long);
-        drive(&mut scene, 1);
+        errors.extend(errors_in(&mut scene, at, 1));
         if !super::parked::planted(Plant::DuplicateExtends) {
             assert_eq!(
                 scene.owner.parked_view().deadlines,
@@ -297,21 +318,15 @@ fn a_duplicate_only_tightens_the_parked_deadline() {
                 "the deadline held"
             );
         }
-        let mut ended = None;
-        for turn in 0..60 {
-            drive(&mut scene, 1);
-            if scene
-                .sent(1)
-                .iter()
-                .any(|frame| frame.kind == Kind::Error && frame.request == at)
-            {
-                ended = Some(turn);
-                break;
-            }
-        }
+        errors.extend(errors_in(&mut scene, at, 60));
         assert!(
-            ended.is_some(),
+            !errors.is_empty(),
             "the duplicate left the first deadline in place"
+        );
+        assert_eq!(
+            errors,
+            [(due, Status::TimedOut as u16)],
+            "the request's one ERROR, with its turn and its status: timed out, in the turn of the first frame's deadline"
         );
         drive(&mut scene, 5);
         assert_eq!(parked(&scene), 0);
@@ -319,7 +334,10 @@ fn a_duplicate_only_tightens_the_parked_deadline() {
 }
 
 /// A duplicate naming a shorter wait moves the parked request's deadline
-/// earlier: the request ends `TimedOut` at the duplicate's deadline.
+/// earlier: the request ends `TimedOut` at the duplicate's deadline. The
+/// duplicate names 3 ms, thirty turns, so the request's one ERROR leaves in
+/// the thirtieth turn behind the one that took the duplicate, and none
+/// leaves ahead of it.
 #[test]
 fn a_shorter_duplicate_tightens_the_parked_deadline() {
     scene(&PRINCIPALS, |mut scene| {
@@ -328,19 +346,18 @@ fn a_shorter_duplicate_tightens_the_parked_deadline() {
         let mut long = scene.get(1, at, NAME);
         long.remaining_ms = 60_000;
         scene.inject(1, &long);
-        drive(&mut scene, 5);
+        let mut errors = errors_in(&mut scene, at, 5);
         assert_eq!(parked(&scene), 1);
         let mut short = scene.get(1, at, NAME);
         short.remaining_ms = 3;
         scene.inject(1, &short);
-        let ended = (0..60).any(|_| {
-            drive(&mut scene, 1);
-            scene
-                .sent(1)
-                .iter()
-                .any(|frame| frame.kind == Kind::Error && frame.request == at)
-        });
-        assert!(ended, "the duplicate's shorter wait ended the request");
+        let due = scene.turn + 30;
+        errors.extend(errors_in(&mut scene, at, 60));
+        assert_eq!(
+            errors,
+            [(due, Status::TimedOut as u16)],
+            "the duplicate's shorter wait ended the request: its one ERROR, with its turn and its status, timed out in the turn of the duplicate's deadline"
+        );
         drive(&mut scene, 5);
         assert_eq!(parked(&scene), 0);
         assert_eq!(scene.owner.report().parked.detached, 1);
