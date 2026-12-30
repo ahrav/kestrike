@@ -5130,6 +5130,33 @@ starts it for a change at or under
 `crates/kestrike-tools/src/quint_check/`, the keyops driver's directory,
 and for none of the other changes.
 
+`check` holds as well the `unit_test!` definitions that stand outside those
+trees, by its rule `outside_keepers`: the source root,
+`crates/kestrike/src/mod.rs`, holds exactly one, at its top level in the
+ordinary build, that hands its tests to `library_unit_test!`, no `mod` line of
+the root stands under `macro_use`, and no item macro call stands below the
+definition; the `mod.rs` of `failover`, of `host`, of `net` and of `storage`
+holds no inner `cfg`, `macro_use` or `path` attribute at its top level; and
+no other file outside the four trees defines one. Each refused form can put
+another `unit_test!` over a module than the one the check reads for it.
+`bash scripts/tool.sh verify-receipts admit` takes from these rules and the
+trees' lists the target that keeps a cited unit test of the kernel crate, and
+admits the citation only where the inventory places the test in that target.
+It refuses, under the code `nonexistent-test`, a citation placed in a target
+whose build drops the test, and names the target that keeps it: a test that
+the library keeps in the entry of `net_unit`, and a cited test of `net_unit`
+that its entry lacks, which the library's target, the one that names the job,
+then takes. Under the same code it refuses a test for which no target is
+proved, with the line that `check` prints for the definitions that decide for
+it; that refusal goes where `check` passes. A root outside
+`crates/kestrike/src` that brings in the unit-test attribute has no routing
+that the check reads, and each of its cited tests is refused so. The pre-push
+hook starts `check` for none of these source changes; it starts `check` and
+the admission for a change of the inventory or the catalog, and the hosted
+job runs both on every pull request. The entry of 2026-12-30 under "Judges
+and receipts" in `docs/DECISIONS.md` gives the reason and the two forms that
+stay limits.
+
 ## Ledger admission
 
 Read this section before a change that the ledger rule of `AGENTS.md` names:
