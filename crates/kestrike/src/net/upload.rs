@@ -10,7 +10,9 @@
 //!   the resend count: the owner holds the PUT while the client awaits PUT
 //!   READY.
 //!   [`UploadCore::supply_with`] copies each fragment into a source slot, and PUT
-//!   DATA leaves only below the grant. A receipt covering every fragment
+//!   DATA leaves only below the grant. Until PUT READY, a fragment below the
+//!   count that PREPARE names leaves ahead: its PUT DATA carries `PUT_AHEAD` and
+//!   a zero serial, in `Prepared` as in `Ahead`. A receipt covering every fragment
 //!   moves the upload to `Received`, which awaits PUT RESULT, the only reply
 //!   that publishes.
 //! - Outcomes. See [`UploadOutcome`]. A PUT RESULT or PUT ERROR in the same
@@ -1323,13 +1325,13 @@ impl<'a> UploadCore<'a> {
             return false;
         };
         let source = &self.slots[at as usize];
+        let (flags, allocation) = match upload.phase {
+            Phase::Ready => (0, upload.serial),
+            _ => (PUT_AHEAD, 0),
+        };
         let header = Header {
-            flags: if upload.phase == Phase::Ahead {
-                PUT_AHEAD
-            } else {
-                0
-            },
-            allocation: upload.serial,
+            flags,
+            allocation,
             total: shape.total(),
             metadata_len: shape.metadata_len,
             body_len: shape.body_len,
