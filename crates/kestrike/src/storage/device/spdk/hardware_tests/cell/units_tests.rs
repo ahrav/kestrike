@@ -3636,6 +3636,8 @@ struct Scripted {
     stops: Vec<(String, Result<Stopped, String>)>,
     log: Rc<RefCell<Vec<String>>>,
     listed: Rc<Cell<u64>>,
+    /// The limit that each read of a unit's environment was handed, apart from `log`, which cases compare whole.
+    limits: Vec<u64>,
 }
 
 impl Scripted {
@@ -3683,7 +3685,13 @@ impl Units for Scripted {
         }
     }
 
-    fn launched_over(&mut self, unit: &str, state: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        limit_us: u64,
+    ) -> Result<(), String> {
+        self.limits.push(limit_us);
         self.log.borrow_mut().push(format!("read {unit}"));
         let at = self.launches.iter().position(|(read, _)| read == unit);
         let (_, environment) = self.launches.remove(at.expect("a scripted read"));
@@ -4035,12 +4043,21 @@ fn held_wait(
 /// ends as a unit that left no open record, and a hold that is armed and does not stand keeps the wait on its open
 /// record.
 /// A hold first read in the turn whose clock reading is the limit is not taken, and the hold's own error ends
-/// the wait ahead of the listing and the clock.
+/// the wait ahead of the listing and the clock. The wait takes a hold for a base with a launch alone, so the
+/// case's base states one, over the state directory that its units accept.
 #[test]
 fn the_start_wait_takes_a_standing_hold_only_beside_a_row_that_names_its_unit_and_inside_the_limit()
 {
     let scratch = Scratch::new();
-    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let launch = super::inputs::Launch {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        state: STATE,
+    };
+    let dir = scratch.path();
+    let base = super::inputs::Base {
+        launch: Some(launch),
+        ..base(dir)
+    };
     let named = || Fake {
         live: vec![unit_name(&base, 1)],
         ..Fake::default()
@@ -4135,6 +4152,7 @@ fn the_start_wait_takes_a_standing_hold_only_beside_a_unit_launched_over_its_own
     let (here, elsewhere) = (launched_at(STATE), launched_at((64_768, 78)));
     let (list, read) = ("list".to_owned(), format!("read {own}"));
     let at = (dir, &launched);
+    let mut limits = Vec::new();
 
     let mut units = Scripted::of(&[&[&own]], &[(&own, here.as_str())]);
     let taken = held_wait(at, &mut units, standing(), &[8]);
@@ -4145,9 +4163,24 @@ fn the_start_wait_takes_a_standing_hold_only_beside_a_unit_launched_over_its_own
     );
     assert_eq!(
         *units.log.borrow(),
-        [list.clone(), read],
+        [list.clone(), read.clone()],
         "one read of the environment, behind the listing"
     );
+    limits.push(("the first read", units.limits.clone()));
+
+    let mut units = Scripted::of(&[&[&own]], &[(&own, here.as_str())]);
+    let at_limit = held_wait(at, &mut units, standing(), &[9]);
+    assert_eq!(
+        at_limit,
+        (late(), 1),
+        "a clock that reads the limit behind a read of a matching environment"
+    );
+    assert_eq!(
+        *units.log.borrow(),
+        [list.clone(), read],
+        "the listing and the read ahead of that reading"
+    );
+    limits.push(("a read ahead of the limit's reading", units.limits.clone()));
 
     let twice = [(&own, elsewhere.as_str()), (&own, elsewhere.as_str())];
     let mut units = Scripted::of(&[&[&own], &[&own]], &twice);
@@ -4158,6 +4191,10 @@ fn the_start_wait_takes_a_standing_hold_only_beside_a_unit_launched_over_its_own
         "a unit of the start's name launched over another state directory"
     );
     assert!(units.launches.is_empty(), "one read at each poll");
+    limits.push((
+        "another state directory, at two polls",
+        units.limits.clone(),
+    ));
 
     let prefix = super::units::prefix(&launched);
     let malformed = live_units(&format!("{own}.service weird active"), &prefix);
@@ -4176,6 +4213,7 @@ fn the_start_wait_takes_a_standing_hold_only_beside_a_unit_launched_over_its_own
         (late(), 4),
         "a row with an unknown load word beside an environment that states another state directory"
     );
+    limits.push(("an unknown load word, at two polls", units.limits.clone()));
 
     let first_fails = [(&own, UNSTATED), (&own, here.as_str())];
     let mut units = Scripted::of(&[&[&own], &[&own]], &first_fails);
@@ -4186,13 +4224,31 @@ fn the_start_wait_takes_a_standing_hold_only_beside_a_unit_launched_over_its_own
         "a read that fails keeps the wait polling, and the next poll reads again"
     );
     assert!(units.launches.is_empty(), "both reads were asked");
+    limits.push(("a failed read and its retry", units.limits.clone()));
+    let nine = |reads: usize| vec![9_u64; reads];
+    assert_eq!(
+        limits,
+        [
+            ("the first read", nine(1)),
+            ("a read ahead of the limit's reading", nine(1)),
+            ("another state directory, at two polls", nine(2)),
+            ("an unknown load word, at two polls", nine(2)),
+            ("a failed read and its retry", nine(2)),
+        ],
+        "the limit that each read of the unit's environment was handed: the wait's own, at a first read \
+         and at a later poll"
+    );
 
     let mut units = Scripted::of(&[&[&own]], &[]);
-    let taken = held_wait((dir, &unlaunched), &mut units, standing(), &[8]);
-    assert_eq!(taken, (Ok(Awaited::Hold(word)), 1), "a base with no launch");
+    let polled = held_wait((dir, &unlaunched), &mut units, standing(), &[8, 9]);
     assert_eq!(
-        *units.log.borrow(),
-        [list],
+        polled,
+        (late(), 2),
+        "a base with no launch takes no hold beside its active unit and polls to the limit"
+    );
+    assert_eq!(
+        (&*units.log.borrow(), units.limits.len()),
+        (&vec![list], 0),
         "a base with no launch asks no read"
     );
 }

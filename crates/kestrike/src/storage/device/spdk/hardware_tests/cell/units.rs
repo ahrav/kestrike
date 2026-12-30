@@ -956,8 +956,8 @@ pub(crate) fn awaited(
 /// environment with [`Units::launched_over`] under `limit_us`. It takes the hold only if the environment states
 /// the device and inode of the launch's state directory. If the read fails, or the environment states another
 /// directory, `awaited_by` continues polling. `launched` in `cell/commands.rs` sets `launch: Some(launch)` in
-/// every start's base. Only a test constructs a base with `launch: None`; `awaited_by` takes the standing hold
-/// directly for that base.
+/// the base of every command's start. A base with no launch takes no hold: `awaited_by` makes no read for it and
+/// polls on.
 ///
 /// # Errors
 ///
@@ -996,7 +996,7 @@ pub(crate) fn awaited_by<W>(
                 Hold::Standing(word)
                     if parked
                         && opening(dir, ordinal, base)?.is_none()
-                        && (base.launch.as_ref()).is_none_or(|launch| {
+                        && (base.launch.as_ref()).is_some_and(|launch| {
                             units.launched_over(&unit, launch.state, limit_us).is_ok()
                         }) =>
                 {

@@ -1522,7 +1522,8 @@ fn each_line_for_a_power_cut_comes_behind_the_reader_s_own_sync_and_not_behind_a
         let mut out = Vec::new();
         let start = (1, hold::Armed::First(state));
         let units = lingering(&cycle, 1);
-        let wait = || waited(&cycle, start, units, &stepping(), &mut out);
+        let at = (dir, &launched_base(&cycle));
+        let wait = || waited_at(at, start, units, &stepping(), &mut out);
         let started = match fails {
             true => {
                 let (started, syncs) = failing_sync(dir, wait);
@@ -2325,6 +2326,23 @@ fn waited(
     waited_at((cycle.dir(), cycle.base()), start, units, clock, out)
 }
 
+/// The base of `cycle` as a command's start holds it: with a launch over the cycle's state directory. The wait of
+/// a start takes a hold for such a base alone, so the cases that expect a hold hand it to [`waited_at`]; the
+/// cases through [`waited`] keep the cycle's base, under which the open records they lay read.
+fn launched_base(cycle: &Cycle) -> Base {
+    use super::super::super::cell::inputs::Launch;
+    use std::os::unix::fs::MetadataExt;
+    let held = std::fs::metadata(cycle.dir()).expect("the cycle's state directory");
+    let launch = Launch {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        state: (held.dev(), held.ino()),
+    };
+    Base {
+        launch: Some(launch),
+        ..cycle.base().clone()
+    }
+}
+
 /// The gated owner object of a start in the state directory `dir` whose words armed `armed`.
 fn armed_owner(dir: &Path, armed: hold::Armed) -> Worded {
     let binder = Binder::new(Host::system(), dir.to_owned());
@@ -2430,7 +2448,8 @@ fn the_first_start_prints_its_instant_line_behind_the_owner_s_hold_at_each_state
         });
         assert!(writes.regioned(), "the line of the hold's regions");
         let mut recording = Recording::new(Doubled::made(), writes);
-        let (at, line) = ((cycle.dir(), cycle.base()), &seen);
+        let launched = launched_base(&cycle);
+        let (at, line) = ((cycle.dir(), &launched), &seen);
         let (freed, over, looked) = (&freed, &over, &looked);
         let units = lingering(&cycle, 1);
         let started = std::thread::scope(|threads| {
@@ -2556,7 +2575,8 @@ fn a_first_start_prints_no_line_for_a_trip_record_beside_its_pending_mark_and_it
         };
         let mut out = Vec::new();
         let armed = hold::Armed::First(state);
-        let waited = waited(&cycle, (1, armed), lingering(&cycle, 1), &clock, &mut out);
+        let at = (cycle.dir(), &launched_base(&cycle));
+        let waited = waited_at(at, (1, armed), lingering(&cycle, 1), &clock, &mut out);
         let out = String::from_utf8(out).unwrap();
         assert_eq!(out, "\nINSTANT activation-write\n", "{mark}");
         assert_eq!(
@@ -2707,7 +2727,7 @@ fn an_armed_first_start_whose_owner_opened_with_no_hold_prints_no_line_unwinds_a
 }
 
 /// A line that standard output does not take ends the held start as a failed wait: exit 1, its own unit stopped
-/// and the device released.
+/// and the device released. The start takes its hold for a base with a launch, so the case hands it one.
 #[test]
 fn a_held_start_whose_instant_line_is_not_taken_stops_its_unit_releases_and_exits_1() {
     let state = State::ActivationWrite;
@@ -2718,8 +2738,8 @@ fn a_held_start_whose_instant_line_is_not_taken_stops_its_unit_releases_and_exit
     state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
     let mut full: &mut [u8] = &mut [];
     let armed = hold::Armed::First(state);
-    let waited = waited(
-        &cycle,
+    let waited = waited_at(
+        (dir, &launched_base(&cycle)),
         (1, armed),
         lingering(&cycle, 1),
         &stepping(),
