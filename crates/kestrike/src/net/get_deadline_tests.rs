@@ -1019,7 +1019,7 @@ fn a_get_that_ends_at_its_deadline_under_a_rewrite_that_never_ends_leaves_no_lat
     let (metadata, body) = (10, 9_000);
     let object = payload(metadata + body, 44);
     let mut device = Device::new(&storage, &buffers);
-    let on = (device.volume).rewrite_in_place(true, &mut EngineBudget::new(1 << 20));
+    let on = (device.volume).rewrite_in_place(&mut EngineBudget::new(1 << 20));
     assert_eq!(on, Ok(true));
     publish(&storage, &mut device, &key(1), metadata, &object);
     let (mut owner, control) =

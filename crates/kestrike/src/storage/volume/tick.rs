@@ -553,7 +553,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         && matches!(record.stage, Stage::Ending(ReadStatus::Complete))
                         && let Some(touches) = self.touches.as_mut()
                     {
-                        touches.gave_up();
+                        touches.refused();
                     }
                     if matches!(record.stage, Stage::Rewrite(Some(_))) {
                         let command = record.command;
@@ -564,20 +564,28 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         );
                         let begun = (record.right.zip(command.span()).zip(range)).is_some_and(
                             |((object, span), range)| {
-                                self.rewrites.begin(Rewrite {
-                                    read: op,
-                                    object,
-                                    span,
-                                    range,
-                                    due: now,
-                                    token: None,
-                                    submitting: false,
-                                    quarantined: false,
-                                })
+                                let failed = &self.storage.pool().failed_writes;
+                                !self.rewrites.full()
+                                    && failed.begin_rewrite(span)
+                                    && self.rewrites.begin(Rewrite {
+                                        read: op,
+                                        object,
+                                        span,
+                                        range,
+                                        due: now,
+                                        token: None,
+                                        submitting: false,
+                                        quarantined: false,
+                                    })
                             },
                         );
                         match begun {
-                            true => self.write_held += 1,
+                            true => {
+                                self.write_held += 1;
+                                if let Some(touches) = self.touches.as_mut() {
+                                    touches.begun();
+                                }
+                            }
                             false => {
                                 if let Some(buffer) = record.rewrite_buffer() {
                                     record.stage = Stage::Verified(buffer);

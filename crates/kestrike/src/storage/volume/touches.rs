@@ -42,11 +42,14 @@ pub struct ReadCount {
     /// Whether `bytes` is at least `HIT_BYTES` times `blocks`.
     pub eligible: bool,
     pub due: u64,
+    pub begun: u64,
     pub rewrites: u64,
     pub rewritten_bytes: u64,
     pub given_up: u64,
+    pub refused: u64,
     pub failed: u64,
     pub rewrites_abandoned: u64,
+    pub off: bool,
     /// `earlier` reports `Some(0)` when the volume knows the pre-allocation block count was zero and `None` when the count is unknown.
     pub earlier: Option<u64>,
 }
@@ -58,9 +61,11 @@ pub(super) struct Touches {
     bytes: u64,
     past_bar: u64,
     due: u64,
+    begun: u64,
     rewrites: u64,
     rewritten_bytes: u64,
     given_up: u64,
+    refused: u64,
     failed: u64,
     abandoned: u64,
     warm: bool,
@@ -81,9 +86,11 @@ impl Touches {
             bytes: 0,
             past_bar: 0,
             due: 0,
+            begun: 0,
             rewrites: 0,
             rewritten_bytes: 0,
             given_up: 0,
+            refused: 0,
             failed: 0,
             abandoned: 0,
             warm: false,
@@ -146,7 +153,7 @@ impl Touches {
         self.bytes >= self.blocks.saturating_mul(HIT_BYTES)
     }
 
-    fn unbroken(&self) -> bool {
+    pub(super) fn unbroken(&self) -> bool {
         self.failed == 0 && self.abandoned == 0
     }
 
@@ -168,8 +175,17 @@ impl Touches {
         self.rewritten_bytes = self.rewritten_bytes.saturating_add(u64::from(len));
     }
 
+    pub(super) fn begun(&mut self) {
+        self.begun += 1;
+    }
+
     pub(super) fn gave_up(&mut self) {
         self.given_up += 1;
+    }
+
+    pub(super) fn refused(&mut self) {
+        self.refused += 1;
+        self.gave_up();
     }
 
     pub(super) fn failed(&mut self, slot: usize) {
@@ -217,11 +233,14 @@ impl Touches {
             bytes: self.bytes,
             eligible: self.eligible(),
             due: self.due,
+            begun: self.begun,
             rewrites: self.rewrites,
             rewritten_bytes: self.rewritten_bytes,
             given_up: self.given_up,
+            refused: self.refused,
             failed: self.failed,
             rewrites_abandoned: self.abandoned,
+            off: !self.unbroken(),
             earlier: (!self.warm).then_some(0),
         }
     }

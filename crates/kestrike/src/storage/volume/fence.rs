@@ -97,7 +97,7 @@ impl Fenced {
         })
     }
 
-    /// Mints the fencing boundary from Report #2 of the restart sequence for the own pair `own`, which the caller took after the controller-ready wait and a successful self Preempt-and-Abort. The restart drains the earlier incarnation's card-held and outstanding commands, a stale attempt landing after the boundary carries its earlier session, and the records the volume holds stay subject to the recovery order that follows the boundary.
+    /// Mints the fencing boundary from Report #2 of the restart sequence for the own pair `own`, which the caller took after the controller-ready wait and a successful self Preempt-and-Abort. The restart drains the earlier incarnation's card-held and outstanding commands, a stale attempt landing after the boundary carries an earlier session, and the records the volume holds stay subject to the recovery order that follows the boundary.
     ///
     /// `recorded` holds the recorded pairs of the volume record Report #2 was judged against. The takeover's Report #2,
     /// after its CAS and the preempt of the superseded holder, drains no predecessor and mints the capability

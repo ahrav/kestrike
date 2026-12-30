@@ -4205,6 +4205,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(
         "Every hit of a volume whose reads move under 7,500 bytes for each block they touch",
     );
+    let [small, large] = [1_080_u64, 339];
+    let drives_a_day = |an_hour: u64| {
+        let tenths = (an_hour * 24 * 10 + 2_800) / 5_600;
+        format!("{}.{}", tenths / 10, tenths % 10)
+    };
+    page.states(&format!(
+        "a hot set read without a pause writes at most {} GB an hour at 8 KiB, {} writes of a 5.6 TB drive a day, \
+         and {large} GB an hour at 64 KiB, {} a day. Both are reckoned upper bounds",
+        grouped(small),
+        drives_a_day(small),
+        drives_a_day(large)
+    ));
     page.states(
         "In a simulation of 58,300 objects with one put of a new object to 19 gets, a set of 95 in 100 that was read \
          all the time missed 2.2 of 100 gets",

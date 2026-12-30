@@ -70,13 +70,8 @@ fn crossed_by_start(control: &SimControl) -> Vec<(u64, u64)> {
 }
 
 pub(super) fn turn_on(dev: &mut Device<'_, '_>) -> bool {
-    let turned = (dev.volume).rewrite_in_place(true, &mut EngineBudget::unlimited());
+    let turned = (dev.volume).rewrite_in_place(&mut EngineBudget::unlimited());
     turned.expect("an unlimited budget holds the table")
-}
-
-pub(super) fn turn_off(dev: &mut Device<'_, '_>) {
-    let mut nothing = EngineBudget::new(0);
-    assert_eq!(dev.volume.rewrite_in_place(false, &mut nothing), Ok(false));
 }
 
 pub(super) fn count(dev: &Device<'_, '_>, lease: &ExtentLease<'_, TestPlatform>) -> u16 {
@@ -144,8 +139,7 @@ fn a_read_command_counts_each_block_its_range_crosses_and_a_repeat_counts_again(
 }
 
 #[test]
-fn a_volume_on_nvme_counts_no_read_while_its_rewrites_are_off_and_counts_from_the_call_that_turns_them_on()
- {
+fn a_volume_on_nvme_counts_its_reads_from_the_call_that_starts_its_rewrites() {
     let storage = storage();
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
@@ -166,10 +160,6 @@ fn a_volume_on_nvme_counts_no_read_while_its_rewrites_are_off_and_counts_from_th
         (2, 2, 8_192, None),
         "two reads of one page, and the three ahead of them unknown"
     );
-    turn_off(&mut dev);
-    assert_eq!(dev.read(&lease), bytes(3_000, 1));
-    assert_eq!(dev.volume.read_count(), None);
-    assert!(dev.volume.touches.is_none(), "the table went");
     drop(lease);
     settle(&mut dev.volume, &dev.control);
 }
@@ -184,7 +174,7 @@ fn the_count_s_table_is_charged_where_the_rewrites_are_turned_on_and_a_budget_on
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
     let mut short = EngineBudget::new(TABLE - 1);
-    let refused = dev.volume.rewrite_in_place(true, &mut short);
+    let refused = dev.volume.rewrite_in_place(&mut short);
     assert_eq!(
         refused.map_err(|refused| refused.requested),
         Err(TABLE),
@@ -193,7 +183,7 @@ fn the_count_s_table_is_charged_where_the_rewrites_are_turned_on_and_a_budget_on
     assert_eq!((dev.volume.read_count(), short.used()), (None, 0));
     let mut exact = EngineBudget::new(TABLE);
     for _ in 0..2 {
-        assert_eq!(dev.volume.rewrite_in_place(true, &mut exact), Ok(true));
+        assert_eq!(dev.volume.rewrite_in_place(&mut exact), Ok(true));
         assert_eq!(exact.used(), TABLE, "the table is charged once");
     }
     settle(&mut dev.volume, &dev.control);
@@ -236,7 +226,7 @@ fn a_volume_on_ebs_or_hdd_keeps_no_count() {
         let _kind = held(kind);
         let mut dev = Device::new(&storage, &buffers);
         assert_eq!(
-            dev.volume.rewrite_in_place(true, &mut EngineBudget::new(0)),
+            dev.volume.rewrite_in_place(&mut EngineBudget::new(0)),
             Ok(false),
             "{kind}: no table to charge"
         );
@@ -508,6 +498,7 @@ fn behind_a_failed_or_an_abandoned_rewrite_no_hit_is_due_and_none_is_a_source() 
             "premise: two units stand at their whole bar of 28 blocks"
         );
         assert!(touches.source(true, true, 8_192), "premise");
+        assert!(!touches.report().off, "premise");
         match abandoned {
             true => touches.abandoned(3),
             false => touches.failed(3),
@@ -524,5 +515,6 @@ fn behind_a_failed_or_an_abandoned_rewrite_no_hit_is_due_and_none_is_a_source() 
             (1, u64::from(2 * PAGE_TOUCHES) + 1),
             "the count goes on and no further hit is a source"
         );
+        assert!(report.off, "abandoned: {abandoned}");
     }
 }

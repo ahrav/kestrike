@@ -13,13 +13,12 @@ use super::super::publish_tests::{TRIES, budget, key};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{Device, arena, settle, step};
 use super::super::writable_tests::bytes;
-use super::read_count_tests::{
-    THREE_UNITS, count, first_byte, publish, storage, turn_off, turn_on,
-};
+use super::read_count_tests::{THREE_UNITS, count, first_byte, publish, storage, turn_on};
 use super::rewrite::REWRITE_WAIT;
 use super::touches::PAGE_TOUCHES;
 use super::{ReadCount, ReadEvent, ReadOp, ReadStatus};
 use crate::bind::DeviceKind;
+use crate::failover::planned::Writes;
 
 pub(super) const EXTENT: usize = 3 * 4_096;
 
@@ -340,12 +339,19 @@ pub(super) fn faulted(fault: Fault) {
     primed(&mut dev, &lease);
     let before = media(&dev, start);
     let sent = writes(&dev);
+    assert_eq!(dev.volume.tenure_writes(), Writes::Ended, "{fault:?}");
     let hit = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
     let mut ends = Ends::default();
     let rewrite = until_rewrite_out(&mut dev, sent, &mut ends);
     assert!(ends.done.is_empty(), "the hit is held behind its rewrite");
+    assert_eq!(dev.volume.tenure_writes(), Writes::Open, "{fault:?}");
     dev.control.fault(rewrite, fault);
     steps(&mut dev, 4, &mut ends);
+    assert_eq!(
+        dev.volume.tenure_writes(),
+        Writes::Strayed,
+        "{fault:?}: a planned transfer ends its try on this word"
+    );
     assert!(ends.complete(hit, &payload), "{fault:?}: {:?}", ends.done);
     assert_eq!(
         media(&dev, start),
@@ -353,7 +359,11 @@ pub(super) fn faulted(fault: Fault) {
         "{fault:?}: the bytes that landed are the bytes that stood"
     );
     let after = report(&dev);
-    assert_eq!((after.rewrites, after.failed), (1, 1), "{fault:?}");
+    assert_eq!(
+        (after.rewrites, after.failed, after.off),
+        (1, 1, true),
+        "{fault:?}"
+    );
     let pending = storage.live_pool().unwrap().failed_writes.leaving(0);
     let named = (lease.id().slot_index(), lease.id().incarnation());
     assert_eq!(pending.map(|(_, _, slot, low)| (slot, low)), Some(named));
@@ -406,7 +416,7 @@ fn a_rewrite_with_one_write_slot_left_is_given_up_and_holds_no_hit() {
 }
 
 #[test]
-fn the_switch_turns_the_act_off_and_on_for_a_volume() {
+fn a_volume_sends_no_rewrite_ahead_of_the_call_that_starts_them() {
     let storage = storage();
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
@@ -414,21 +424,14 @@ fn the_switch_turns_the_act_off_and_on_for_a_volume() {
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let fills = writes(&dev);
     read_times(&mut dev, &lease, 2 * BAR);
-    assert_eq!(
-        writes(&dev),
-        fills,
-        "a volume starts with the act off and sends no rewrite"
-    );
+    assert_eq!(writes(&dev), fills, "no start turned the act on");
     assert!(turn_on(&mut dev));
     read_times(&mut dev, &lease, BAR);
     assert_eq!(
         (report(&dev).rewrites, writes(&dev)),
         (1, fills + 1),
-        "a bar of readings behind the switch holds the object's first bar"
+        "a bar of readings behind the call holds the object's first bar"
     );
-    turn_off(&mut dev);
-    read_times(&mut dev, &lease, 2 * BAR);
-    assert_eq!(writes(&dev), fills + 1, "no rewrite behind the switch");
     drop(lease);
     settle(&mut dev.volume, &dev.control);
 }

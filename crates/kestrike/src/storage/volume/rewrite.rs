@@ -5,13 +5,12 @@ use std::sync::atomic::Ordering;
 use super::super::allocation::AllocationId;
 use super::super::device::{AttachShape, CommandToken, DeviceRange, Disk, Rejected, Terminal};
 use super::super::extent::ExtentLocator;
-use super::super::failed_writes::ReadFault;
 use super::super::ledger::{EngineBudget, EngineBudgetExceeded};
 use super::super::os::Platform;
 use super::super::owner::Storage;
 use super::super::word;
 use super::attach::{Owner, Volume, map_token};
-use super::read::{ReadOp, ReadRecord, ReadStatus, Stage, Tail};
+use super::read::{Place, ReadOp, ReadRecord, ReadStatus, Stage, Tail};
 use super::tick::{WithdrawOnUnwind, lost};
 use super::touches::Touches;
 
@@ -103,23 +102,24 @@ pub(super) fn listed<P: Platform>(storage: &Storage<P>, object: AllocationId) ->
 }
 
 impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
-    /// Sets whether the rewrite in place is on and returns the state after the call. Kinds with `read_count` can turn it on.
-    ///
-    /// The first successful enable charges the `Touches` table to `budget`. Disabling rewriting after that drops the table and keeps rewriting off for the rest of the attach.
-    ///
-    /// # Errors
-    ///
-    /// [`EngineBudgetExceeded`] if the table exceeds what `budget` has left; the rewrite stays off.
+    /// When `disk` reports a kind with `read_count` and `storage` has a live pool, `read_count_bytes` returns the bytes needed to initialize `Touches` for [`rewrite_in_place`](Self::rewrite_in_place). Otherwise it returns zero.
+    pub(crate) fn read_count_bytes(storage: &Storage<P>, disk: &D) -> usize {
+        let kind = disk.attach_facts().map(|facts| facts.kind);
+        let counts = kind.is_some_and(|kind| AttachShape::facts(kind).read_count);
+        let pool = storage.live_pool().filter(|_| counts);
+        pool.map_or(0, |pool| {
+            let descriptor = pool.descriptor();
+            Touches::bytes(descriptor.slot_count, descriptor.raw_bytes as u64)
+        })
+    }
+
     pub fn rewrite_in_place(
         &mut self,
-        on: bool,
         budget: &mut EngineBudget,
     ) -> Result<bool, EngineBudgetExceeded> {
         let kind = self.table.attach_facts().map(|facts| facts.kind);
         let counts = kind.is_some_and(|kind| AttachShape::facts(kind).read_count);
-        if !on {
-            self.touches = None;
-        } else if counts && !self.touches_taken {
+        if counts && self.touches.is_none() {
             let (slots, volume_bytes) =
                 (self.descriptor.slot_count, self.descriptor.raw_bytes as u64);
             budget.charge(Touches::bytes(slots, volume_bytes))?;
@@ -129,9 +129,12 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 touches.loaded();
             }
             self.touches = Some(touches);
-            self.touches_taken = true;
         }
-        Ok(self.touches.is_some())
+        Ok(counts)
+    }
+
+    pub(crate) fn rewrites_off(&self) -> bool {
+        (self.touches.as_ref()).is_some_and(|touches| !touches.unbroken())
     }
 
     pub(super) fn rewrite_due(&self, record: &ReadRecord<'_>) -> bool {
@@ -154,6 +157,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             !self.closed
                 && !self.lost
                 && !self.rewrites.full()
+                && self.storage.pool().failed_writes.has_two_free()
                 && self.rewrite_room()
                 && listed(self.storage, object),
         )
@@ -174,8 +178,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             };
             if entry.submitting {
                 if stopped {
-                    self.rewrites.take(index);
-                    self.write_held -= 1;
+                    self.rewrite_over(index);
                     self.free_ended(entry.read.slot);
                 }
                 continue;
@@ -198,8 +201,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 Step::Submit => submitted += u32::from(self.rewrite_submit(index, entry)),
                 Step::GiveUp { waited } => self.rewrite_give_up(index, entry, waited),
                 Step::Gone => {
-                    self.rewrites.take(index);
-                    self.write_held -= 1;
+                    self.rewrite_unsent(index);
                     if let Some(touches) = self.touches.as_mut() {
                         touches.gave_up();
                     }
@@ -273,8 +275,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             Err(Rejected { buffer, refusal }) => {
                 record.stage = Stage::Verified(buffer);
                 self.ready.set(slot, true);
-                self.rewrites.take(index);
-                self.write_held -= 1;
+                self.rewrite_unsent(index);
                 self.report.writes_refused += 1;
                 if let Some(touches) = self.touches.as_mut() {
                     touches.gave_up();
@@ -288,8 +289,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     fn rewrite_give_up(&mut self, index: usize, entry: Rewrite, waited: bool) {
-        self.rewrites.take(index);
-        self.write_held -= 1;
+        self.rewrite_unsent(index);
         let slot = entry.read.slot;
         let Some(record) = self.reads.get_mut(slot, entry.read.generation) else {
             return;
@@ -308,11 +308,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     pub(super) fn apply_rewrite(&mut self, index: u32, terminal: Terminal<'a>) {
-        let Some(entry) = self.rewrites.take(index as usize) else {
+        let Some(entry) = self.rewrite_over(index as usize) else {
             self.report.stale += 1;
             return;
         };
-        self.write_held -= 1;
         let (buffer, written) = match terminal {
             Terminal::Written { buffer, .. } => (Some(buffer), true),
             Terminal::Failed { buffer, .. } | Terminal::Quiesced { buffer, .. } => {
@@ -323,11 +322,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         let (slot, generation) = (entry.read.slot, entry.read.generation);
         if written {
             self.report.writes_done += 1;
+            self.storage.pool().failed_writes.end_rewrite(entry.span);
             if let Some(touches) = self.touches.as_mut() {
                 touches.rewritten(entry.object.slot().0, entry.range.byte_len());
             }
         } else {
             self.report.writes_failed += 1;
+            self.write_strayed = true;
             self.rewrite_unwritten(&entry, false);
         }
         let Some(record) = self.reads.get_mut(slot, generation) else {
@@ -348,9 +349,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         let (slot, generation) = (entry.read.slot, entry.read.generation);
         let authority = (self.reads.get(slot, generation)).and_then(|record| record.authority);
         let serving = crate::failover::serving::Operation::Read;
-        if !self.lost && !self.closed && self.admit_authority(serving, authority).is_ok() {
+        let admitted =
+            !self.lost && !self.closed && self.admit_authority(serving, authority).is_ok();
+        if admitted && !entry.quarantined {
             let failed = &self.storage.pool().failed_writes;
-            failed.record_read(entry.span, entry.object, ReadFault::Check, 0);
+            failed.fail_rewrite(entry.span, entry.object);
         }
         let Some(touches) = self.touches.as_mut() else {
             return;
@@ -360,6 +363,30 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             (false, false) => touches.failed(entry.object.slot().0),
             (false, true) => {}
         }
+    }
+
+    fn rewrite_unsent(&mut self, index: usize) {
+        if let Some(entry) = self.rewrite_over(index) {
+            self.storage.pool().failed_writes.end_rewrite(entry.span);
+        }
+    }
+
+    fn rewrite_over(&mut self, index: usize) -> Option<Rewrite> {
+        let entry = self.rewrites.take(index)?;
+        self.write_held -= 1;
+        if !listed(self.storage, entry.object) {
+            for slot in 0..self.reads.high_water() {
+                let Some((_, record)) = self.reads.slot_mut(slot) else {
+                    continue;
+                };
+                let waits = matches!(record.stage, Stage::Next) && !record.outstanding();
+                if record.right == Some(entry.object) && waits {
+                    record.stage = Stage::Ending(ReadStatus::Quiesced);
+                    self.place(slot, Place::Ready);
+                }
+            }
+        }
+        Some(entry)
     }
 
     fn free_ended(&mut self, slot: u32) {

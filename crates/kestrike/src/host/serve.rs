@@ -1070,7 +1070,10 @@ where
             .map(|shape| crate::storage::ReadShape { get_bytes, ..shape })
             .and_then(|shape| Owner::<P, D, T>::charges_over(&config, storage, &shape, peers))
             .and_then(|charges| charges.total());
-        let later = later.unwrap_or(0).saturating_add(budget.later());
+        let counted = shaped.map_or(0, |_| Volume::read_count_bytes(storage, &disk));
+        let later = (later.unwrap_or(0))
+            .saturating_add(counted)
+            .saturating_add(budget.later());
         let budget = (&mut *budget, later);
         Volume::attach_lent(
             storage, arena, disk, clock, &mut lent, &counts, tick, budget,
@@ -1099,6 +1102,17 @@ where
         volume.bound_journal_run(grant.states_rates());
     }
     volume.take_terminals_at_close(STOP_WAIT_US);
+    if shaped.is_some()
+        && let Err(error) = volume.rewrite_in_place(budget)
+    {
+        return Err(fault(
+            format!("read count: {error:?}"),
+            Custody::Volume {
+                volume: Box::new(volume),
+                transport,
+            },
+        ));
+    }
     let issued = storage
         .issue_cache()
         .map_err(|error| format!("{error:?}"))
@@ -1258,6 +1272,7 @@ where
 {
     let mut recorded = false;
     let mut held = owner.holds_fills();
+    let mut rewrites = true;
     // One unwind boundary holds every turn, so a turn that unwinds ends the loop, and a turn that completes
     // crosses no boundary of its own.
     let turns = contain(|| {
@@ -1274,6 +1289,10 @@ where
                     fills_open(&owner, at, &mut *record);
                 }
                 held = holds;
+            }
+            if rewrites && owner.rewrites_off() {
+                rewrites = false;
+                rewrites_off(&owner, at, &mut *record);
             }
         }
     });
@@ -1391,6 +1410,33 @@ fn fills_open<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let (generation, epoch) = owner.authority_report().tenure;
     let (g, a) = (generation.get(), epoch.get());
     let line = format!("fills-open g {g} a {a} at {at}\n");
+    let _ = record.write(line.as_bytes());
+}
+
+#[cold]
+fn rewrites_off<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+    at: u64,
+    record: &mut dyn std::io::Write,
+) {
+    let Some(count) = owner.read_count() else {
+        return;
+    };
+    let (generation, epoch) = owner.authority_report().tenure;
+    let (g, a) = (generation.get(), epoch.get());
+    let line = format!(
+        "rewrites-off g {g} a {a} at {at} begun {} ended {} failed {} abandoned {} given-up {} \
+         written-bytes {} read-bytes {} blocks {} blocks-of-one-stretch {}\n",
+        count.begun,
+        count.rewrites,
+        count.failed,
+        count.rewrites_abandoned,
+        count.given_up,
+        count.rewritten_bytes,
+        count.bytes,
+        count.blocks,
+        count.stretch,
+    );
     let _ = record.write(line.as_bytes());
 }
 

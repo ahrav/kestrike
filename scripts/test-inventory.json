@@ -9969,6 +9969,7 @@
             "storage::volume::report_tests::negative_control_a_transition_one_tick_late_fails_the_stay_sums",
             "storage::volume::report_tests::time_in_sums_each_stay",
             "storage::volume::reuse_tests::a_reused_extent_fails_the_captured_identity_without_a_retirement_record",
+            "storage::volume::rewrite_cases_tests::a_record_of_an_earlier_tenure_goes_back_with_the_bytes_and_the_session_it_was_read_with",
             "storage::volume::sealed_bounds_tests::a_candidate_read_the_device_refuses_at_its_submit_returns_its_charge_to_the_recovery_io_share",
             "storage::volume::sealed_bounds_tests::a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_each_piece_of_a_whole_slot_b_fold",
             "storage::volume::sealed_bounds_tests::a_sealed_cold_bootstrap_above_the_recovery_io_share_defers_its_candidate_reads",

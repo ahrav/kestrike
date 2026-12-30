@@ -47,6 +47,12 @@ pub(crate) enum ReadFault {
     Place,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Failed {
+    Read(ReadFault),
+    Write,
+}
+
 #[derive(Debug)]
 pub(crate) struct FailedWrites {
     ranges: [AtomicU64; FAILED_WRITE_LIMIT],
@@ -65,22 +71,49 @@ impl FailedWrites {
     pub(crate) fn record(&self, span: ExtentLocator) -> bool {
         debug_assert!(span.len_units() > 0, "a write command covers a unit");
         let bits = span.bits();
-        let takes = |marks: bool| {
-            self.ranges.iter().any(|entry| {
-                let seen = entry.load(Ordering::Relaxed);
-                (if marks { is_mark(seen) } else { seen == 0 })
-                    && (entry.compare_exchange(seen, bits, Ordering::Relaxed, Ordering::Relaxed))
-                        .is_ok()
-            })
-        };
-        takes(false) || takes(true)
+        self.claims(bits, false) || self.claims(bits, true)
+    }
+
+    fn claims(&self, bits: u64, marks: bool) -> bool {
+        self.ranges.iter().any(|entry| {
+            let seen = entry.load(Ordering::Relaxed);
+            (if marks { is_mark(seen) } else { seen == 0 })
+                && (entry.compare_exchange(seen, bits, Ordering::Relaxed, Ordering::Relaxed))
+                    .is_ok()
+        })
+    }
+
+    pub(crate) fn has_two_free(&self) -> bool {
+        let free = |entry: &&AtomicU64| entry.load(Ordering::Relaxed) == 0;
+        self.ranges.iter().filter(free).nth(1).is_some()
+    }
+
+    pub(crate) fn begin_rewrite(&self, span: ExtentLocator) -> bool {
+        let bits = span.bits();
+        let first = self.claims(bits, false);
+        let both = first && self.claims(bits, false);
+        if first && !both {
+            self.clear(bits);
+        }
+        both
+    }
+
+    pub(crate) fn end_rewrite(&self, span: ExtentLocator) {
+        for _ in 0..2 {
+            self.clear(span.bits());
+        }
+    }
+
+    pub(crate) fn fail_rewrite(&self, span: ExtentLocator, object: AllocationId) {
+        self.clear(span.bits());
+        let _ = self.record(ExtentLocator::from_bits(named(object)));
     }
 
     /// Clears each recorded range that shares a unit with `extent` and returns whether one did.
     ///
     /// The caller holds the pool gate and returns `extent` from a slot whose count is zero.
     pub(crate) fn take(&self, extent: ExtentLocator) -> bool {
-        self.take_where(extent, 0).is_some()
+        self.take_where(extent).is_some()
     }
 
     /// Records the range `span` of a read and its `object` in two entries, and returns whether both stand.
@@ -97,8 +130,7 @@ impl FailedWrites {
         now: u64,
     ) -> bool {
         let slot = object.slot().0 as u64;
-        let low = u64::from(object.incarnation() & INCARNATION);
-        let named = OBJECT | (slot & SLOT) | (1 << 63) | (low << 40);
+        let named = named(object);
         let place = match fault {
             ReadFault::Path => {
                 return slot <= SLOT
@@ -163,15 +195,15 @@ impl FailedWrites {
         false
     }
 
-    /// `take_read` clears each recorded read range that shares a unit with `extent`. It returns `None` if it clears none, `Some(ReadFault::Place)` if any cleared range carries `PLACE`, and `Some(ReadFault::Check)` otherwise.
-    ///
     /// The caller holds the pool gate and returns `extent` from a slot whose count is zero.
-    pub(crate) fn take_read(&self, extent: ExtentLocator) -> Option<ReadFault> {
-        self.take_where(extent, READ).map(|bits| {
-            if bits & PLACE != 0 {
-                ReadFault::Place
+    pub(crate) fn take_read(&self, extent: ExtentLocator) -> Option<Failed> {
+        self.take_where(extent).map(|(any, all)| {
+            if all & READ == 0 {
+                Failed::Write
+            } else if any & PLACE != 0 {
+                Failed::Read(ReadFault::Place)
             } else {
-                ReadFault::Check
+                Failed::Read(ReadFault::Check)
             }
         })
     }
@@ -203,23 +235,30 @@ impl FailedWrites {
         }
     }
 
-    /// Returns the union of the bits of the ranges it clears. Each cleared range shares a unit with `extent` and carries `tagged`.
-    fn take_where(&self, extent: ExtentLocator, tagged: u64) -> Option<u64> {
+    /// `take_where` clears entries that share a unit with `extent` and satisfy `bits != 0 && bits & OBJECT == 0 && !is_mark(bits)`. It returns `Some((union, intersection))` over the cleared entries' bits, or `None` if none qualify.
+    fn take_where(&self, extent: ExtentLocator) -> Option<(u64, u64)> {
         let (start, end) = bounds(extent);
         let mut taken = None;
         for entry in &self.ranges {
             let bits = entry.load(Ordering::Relaxed);
-            if bits == 0 || bits & OBJECT != 0 || is_mark(bits) || bits & tagged != tagged {
+            if bits == 0 || bits & OBJECT != 0 || is_mark(bits) {
                 continue;
             }
             let (low, high) = bounds(ExtentLocator::from_bits(bits));
             if low < end && start < high {
                 entry.store(0, Ordering::Relaxed);
-                taken = Some(taken.unwrap_or(0) | bits);
+                let (any, all) = taken.unwrap_or((0, u64::MAX));
+                taken = Some((any | bits, all & bits));
             }
         }
         taken
     }
+}
+
+fn named(object: AllocationId) -> u64 {
+    let slot = object.slot().0 as u64;
+    let low = u64::from(object.incarnation() & INCARNATION);
+    OBJECT | (slot & SLOT) | (1 << 63) | (low << 40)
 }
 
 /// The mark that an entry of these bits can take: a range of units takes none.
@@ -281,6 +320,33 @@ mod tests {
 
     fn object(slot: u64) -> AllocationId {
         AllocationId::new(super::super::tables::SlotIndex(slot as usize), 1)
+    }
+
+    #[test]
+    fn a_rewrite_takes_two_entries_and_its_bad_end_gives_its_place_the_kind_of_a_failed_fill() {
+        let failed = FailedWrites::new();
+        for unit in 2..FAILED_WRITE_LIMIT as u64 {
+            assert!(failed.record(span(unit, 1)), "{unit}");
+        }
+        let place = span(100, 3);
+        assert!(failed.has_two_free() && failed.begin_rewrite(place));
+        assert!(!failed.has_two_free());
+        assert!(
+            !failed.record(span(200, 1)),
+            "both entries are the rewrite's"
+        );
+        assert_eq!(failed.leaving(0), None, "no object leaves while it is out");
+        failed.end_rewrite(place);
+        assert_eq!(failed.take_read(place), None, "a good end leaves no mark");
+        assert!(failed.record(span(200, 1)));
+        assert!(!failed.begin_rewrite(place), "one entry is free");
+        assert_eq!(failed.take_read(place), None);
+        assert!(failed.take(span(200, 1)));
+        assert!(failed.begin_rewrite(place));
+        failed.fail_rewrite(place, object(7));
+        let left = failed.leaving(0).map(|(_, _, slot, low)| (slot, low));
+        assert_eq!(left, Some((7, 1)), "a full table holds the object's entry");
+        assert_eq!(failed.take_read(span(102, 1)), Some(Failed::Write));
     }
 
     #[test]
@@ -458,7 +524,10 @@ mod tests {
             "three marks gave way"
         );
         assert!(failed.take(span(2000, 1)));
-        assert_eq!(failed.take_read(span(3000, 1)), Some(ReadFault::Place));
+        assert_eq!(
+            failed.take_read(span(3000, 1)),
+            Some(Failed::Read(ReadFault::Place))
+        );
     }
 
     #[test]

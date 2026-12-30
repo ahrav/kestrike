@@ -2605,8 +2605,8 @@ thread_local! {
     /// The PUT report of the owner of the thread's last tenure, as its last turn left it.
     static PUTS: Cell<Option<crate::net::PutReport>> = const { Cell::new(None) };
     static LENDS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
-    static REWRITES: Cell<bool> = const { Cell::new(false) };
     static READ_COUNT: Cell<Option<crate::storage::ReadCount>> = const { Cell::new(None) };
+    static OPERATOR: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 thread_local! {
@@ -3340,7 +3340,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     };
     let link = crate::host::link::Link::default();
     let unread = unread(&link);
-    let mut owner = inline(|| {
+    let owner = inline(|| {
         bring_up(
             (&gate, &Source::INITIAL),
             recovered,
@@ -3361,9 +3361,6 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let live = turn.get();
     budget = budget.stating(0);
     assert_eq!(owner.readiness(), Readiness::Live);
-    if REWRITES.take() {
-        owner.turn_rewrites_on();
-    }
     let write_room = owner.volume_write_room();
     let seats = owner.get_limits();
     let installed = owner.recovery_report().warm.installed;
@@ -3565,7 +3562,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                     }
                     slot_run(duties, owner, now).or(exit)
                 },
-                &mut std::io::sink(),
+                &mut OperatorLines,
                 PATIENCE.get().unwrap_or(u64::MAX),
             )
         });
@@ -4063,14 +4060,9 @@ fn an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put
 }
 
 #[test]
-fn an_owner_from_an_nvme_plan_counts_no_read_until_its_rewrites_are_on() {
-    let hits_counted = |on| {
-        REWRITES.set(on);
-        nvme_owner(None);
-        READ_COUNT.take()
-    };
-    assert_eq!(hits_counted(false), None);
-    let on = hits_counted(true).expect("the rewrites are on");
+fn an_owner_from_an_nvme_plan_counts_its_reads_from_the_first() {
+    nvme_owner(None);
+    let on = READ_COUNT.take().expect("the start turned the act on");
     assert_eq!(
         on.bytes,
         2 * 497 * 512,
@@ -4083,7 +4075,168 @@ fn an_owner_from_an_nvme_plan_counts_no_read_until_its_rewrites_are_on() {
     assert_eq!(
         on.earlier,
         Some(0),
-        "the owner turned them on ahead of its first read"
+        "the start turned it on ahead of the owner's first read"
+    );
+}
+
+struct OperatorLines;
+
+impl std::io::Write for OperatorLines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        OPERATOR.with_borrow_mut(|lines| lines.extend_from_slice(bytes));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn counted_on_an_nvme_plan(len: u32, gets: usize) -> Vec<crate::storage::ReadCount> {
+    counted_under(len, gets, None)
+}
+
+fn counted_under(len: u32, gets: usize, fault: Option<Fault>) -> Vec<crate::storage::ReadCount> {
+    const REST: u32 = 20;
+    let config = Config {
+        volume_bytes: 1 << 25,
+        object_bytes: 253_888,
+        ..six_keys()
+    };
+    let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+    let volume = Volume {
+        store: created(shard, |shared| fresh_tests::store(shared, record)),
+        media: media(config.volume_bytes),
+        registry: shared_table(Vec::new()),
+    };
+    let object: Vec<u8> = (0..len).map(|at| (at % 251) as u8).collect();
+    let (mut upload, mut outcome, mut fetch) = (None, None, None);
+    let (mut rests, mut counts) = (None, Vec::new());
+    let mut failed = false;
+    OPERATOR.with_borrow_mut(Vec::clear);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let open = READ_COUNT.get().map_or(0, |count| {
+            count.begun + count.refused - count.rewrites - count.failed - count.given_up
+        });
+        if let Some(fault) = fault.filter(|_| open > 0 && !failed) {
+            let events = round.control.capture().events;
+            let sent = events.iter().rev().find_map(|event| match event {
+                Captured::Submitted {
+                    token,
+                    operation: Operation::Write,
+                    ..
+                } => Some(*token),
+                _ => None,
+            });
+            round
+                .control
+                .fault(sent.expect("premise: the rewrite is out"), fault);
+            failed = true;
+        }
+        let (client, key) = (&mut round.clients[0], object_key(1));
+        match rests {
+            Some(0) => {
+                counts.push(READ_COUNT.get().expect("the start turned the act on"));
+                rests = None;
+                if failed || counts.len() == gets {
+                    round.stop.store(true, Ordering::Relaxed);
+                }
+            }
+            Some(left) => rests = Some(left - 1),
+            None if outcome.is_none() => {
+                outcome = put(client, &mut upload, (key, 0), &object, round.now).0;
+            }
+            None => {
+                if let Some((fetched, bytes)) = get(client, &mut fetch, key, round.now) {
+                    assert_eq!((fetched, bytes == object), (Fetched::Complete, true));
+                    rests = Some(REST);
+                }
+            }
+        }
+    };
+    let exit = single_reach_tenure(&plan, config.volume_bytes, &volume, script);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(outcome, Some(UploadOutcome::Published));
+    counts
+}
+
+#[test]
+fn an_owner_from_an_nvme_plan_writes_a_two_page_object_again_at_its_28th_block_and_not_at_its_27th()
+{
+    let counts = counted_on_an_nvme_plan(8_000, 100);
+    let blocks: Vec<u64> = counts.iter().map(|count| count.blocks).collect();
+    assert_eq!(
+        blocks,
+        (1..=100).collect::<Vec<u64>>(),
+        "premise: a block a hit"
+    );
+    let ends: Vec<u64> = (counts.windows(2))
+        .filter(|pair| pair[1].rewrites > pair[0].rewrites)
+        .map(|pair| pair[1].blocks)
+        .chain((counts[0].rewrites > 0).then_some(1))
+        .collect();
+    let first = ends.iter().copied().min().expect("a rewrite");
+    assert!(first <= 28, "the first bar is drawn within one: {ends:?}");
+    let bars: Vec<u64> = (0..)
+        .map(|bar| first + 28 * bar)
+        .take_while(|&at| at <= 100)
+        .collect();
+    let mut ends = ends;
+    ends.sort_unstable();
+    assert_eq!(ends, bars, "each bar behind the first is whole");
+    let last = counts.last().expect("a count");
+    let rewrites = bars.len() as u64;
+    assert_eq!(
+        (last.begun, last.rewrites, last.rewritten_bytes, last.bytes),
+        (rewrites, rewrites, rewrites * 8_192, 100 * 8_192),
+    );
+    assert_eq!((last.given_up, last.refused, last.off), (0, 0, false));
+}
+
+#[test]
+fn an_owner_whose_rewrite_fails_says_once_beside_its_recovery_line_that_its_rewrites_are_off() {
+    let said = || -> Vec<String> {
+        let text = OPERATOR.with_borrow(|bytes| String::from_utf8(bytes.clone()));
+        let text = text.expect("the lines are text");
+        let lines = text.lines().filter(|line| line.contains("rewrites"));
+        lines.map(str::to_owned).collect()
+    };
+    let counts = counted_on_an_nvme_plan(8_000, 40);
+    assert!(
+        counts[39].rewrites > 0,
+        "premise: rewrites that end written"
+    );
+    assert_eq!(said(), Vec::<String>::new());
+    let counts = counted_under(8_000, 40, Some(Fault::Status(UNRECOVERED_READ)));
+    let (last, hits) = (counts.last().expect("a count"), counts.len());
+    assert_eq!((last.begun, last.failed, last.off), (1, 1, true));
+    let said = said();
+    let [line] = &said[..] else {
+        panic!("one line: {said:?}");
+    };
+    let (at, count) = line.split_once(" begun ").expect("the counts");
+    let words: Vec<&str> = at.split(' ').collect();
+    let ["rewrites-off", "g", g, "a", a, "at", tick] = words[..] else {
+        panic!("the tenure and a tick: {line}");
+    };
+    assert!(
+        [g, a, tick]
+            .iter()
+            .all(|number| number.parse::<u64>().is_ok_and(|number| number > 0)),
+        "{line}"
+    );
+    assert_eq!(
+        count,
+        format!(
+            "1 ended 0 failed 1 abandoned 0 given-up 0 written-bytes 0 read-bytes {} blocks {hits} \
+             blocks-of-one-stretch {hits}",
+            hits * 8_192
+        )
     );
 }
 
@@ -8560,6 +8713,9 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
 
     let mut side = EngineBudget::new(BUDGET);
     CapturePolicy::new(plan.capture, 0, &mut side).expect("the side list alone");
+    let table = Attached::read_count_bytes(&storage, &disk);
+    let stretches = bytes.div_ceil(1 << 34) as usize;
+    assert_eq!(table, 2 * layout.entries as usize + 8 * stretches);
     let volume = Attached::attach(
         &storage,
         &arena,
@@ -8583,7 +8739,7 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
         + Addressing::charge(peers).unwrap()
         + peers * size_of::<Station>()
         + Burst::<EnaPort<'_>>::charge(responses, peers, dataplane.batch).unwrap();
-    let beside = arena.config().charge() + native + endpoint + side.used();
+    let beside = arena.config().charge() + native + endpoint + side.used() + table;
     assert_eq!(
         full, past,
         "one entry more adds no byte to the attach's charge"

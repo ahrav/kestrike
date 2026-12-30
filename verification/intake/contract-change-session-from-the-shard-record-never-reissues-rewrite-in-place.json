@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-session-from-the-shard-record-never-reissues-rewrite-in-place",
+  "kind": "contract-change",
+  "changed": "An owner of a local drive writes a much-read object once more in place from its start on (Volume::rewrite_in_place, called by the serving start). Such a write sends the record back with the header it was read with, so a payload record's header can carry the session of an earlier tenure behind a write of a later one. The invariant said that every payload record header carries the session of the attempt's own bump.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "session-from-the-shard-record-never-reissues",
+    "reason": "The invariant states the session for each root and for each payload record header a fill writes, and that a record a later tenure rewrites in place keeps the session it was read with. storage::volume::rewrite_cases_tests::a_record_of_an_earlier_tenure_goes_back_with_the_bytes_and_the_session_it_was_read_with loads a record of an earlier tenure warm, rewrites it and compares the bytes and the session of its header."
+  }
+}

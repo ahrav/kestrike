@@ -864,7 +864,7 @@ UNRECORDED-INVALIDATE bounds the decision after a crash or a host loss.
   "With the suffix required, the removal's REMOVE record is appended"; the module's documentation: a found
   pair's suffix record is "appended after the cutoff read and before any store"), and FRONTIER of
   `crates/kestrike/src/storage/recovery/delta_replay.rs` excludes the identity. A removal record names one
-  identity, which is one incarnation: the object's key, its allocation, the session of the tenure that wrote
+  identity, which is one incarnation: the object's key, its allocation, the session of the tenure that first wrote
   it and its cache version, which is the version of the resident that was removed, inside the INVALIDATE's
   interval or outside it (`crates/kestrike/src/storage/recovery/delta_replay.rs`, FRONTIER:
   "excludes its identity before the suffix's first hole and behind a damage hole. An identity names one"

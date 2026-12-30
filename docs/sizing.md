@@ -1367,15 +1367,13 @@ brought the full rate back for what was written and for nothing else, and a
 volume that lay idle kept its rate. These are readings of two drive types.
 What the drive does inside is not known.
 
-On `nvme` a volume can write a much-read object once more in place. It starts
-with these rewrites off, and an owner whose rewrites are off counts no read
-and holds no table for it. While they are on, the owner counts, for each
-object, the 64 KiB blocks that its read commands crossed since the object's
-bytes were written, repeats and its own second reads of a failed command
-included. It is a count of reads and protects no cell of the drive. The count
-begins at the call that turns the rewrites on. Where the volume had ended a
-read or loaded an object warm by then, the owner reports the touches before
-the call as unknown and never as zero.
+On `nvme` an owner writes a much-read object once more in place, from its
+start on. It counts, for each object, the 64 KiB blocks that its read
+commands crossed since the object's bytes were written, repeats and its own
+second reads of a failed command included. It is a count of reads and
+protects no cell of the drive. The count begins at the owner's start. Where
+the owner loaded an object warm, it reports the touches before its start as
+unknown and never as zero.
 
 At 14 touches for each page of its extent, half of the first count, an object
 is written once more in place: the owner sends the record that a hit has just
@@ -1389,7 +1387,8 @@ count alone:
   it reads.
 - A hit that takes its record's last unit from memory, which a record whose
   last unit holds 128 bytes or fewer does where the volume keeps tails. An
-  object of 4,096 bytes falls here: its hit reads one page from the drive.
+  object of 4,096 bytes falls here, whose hit reads one page from the drive,
+  and one of 8,192 bytes, whose hit reads two of three.
 - A hit of a record longer than one command of 131,072 bytes, so the
   largest objects stay uncured.
 - Every hit of a volume whose reads move under 7,500 bytes for each block
@@ -1408,21 +1407,30 @@ blocks a stretch since their laying.
 
 The rewrites cost writes: 3.8 in 100 of the bytes read for objects of two
 pages, 2.1 at 16 KiB and under 1 from 64 KiB on. The volume counts the bytes
-it wrote so as a figure of their own, beside the blocks touched, the most
-of one stretch, the rewrites it gave up and the rewrites it abandoned at a
-hit's deadline (`Volume::read_count`); set the
-bytes against the drive's for drive-writes a day. The owner does not read
+it wrote so as a figure of their own; set them against the drive's for
+drive-writes a day. By the drives' measured read rates, a hot set read without
+a pause writes at most 1,080 GB an hour at 8 KiB, 4.6 writes of a 5.6 TB drive
+a day, and 339 GB an hour at 64 KiB, 1.5 a day. Both are reckoned upper
+bounds, and no run stands behind them. The owner does not read
 the drive's rated writes, so that rating stands as unknown until a person
-reads it from the vendor. A rewrite goes only while a write slot beyond the
-fills' next is free and no fill waits, and at most two stand at once. The
-volume's switch turns them on and off (`Volume::rewrite_in_place`). Turning
-them on takes the count's table, two bytes for each entry of the volume and
-eight for each 16 GiB, and charges it to the budget the caller gives. Turning
-them off gives the table up with its figures, so read those first, and the
-rewrites then stay off until the volume's next start: the table is where the
-places of failed rewrites are kept. The owner's status and its configuration
-carry neither the figures nor the switch yet, so an owner started from its
-configuration counts and rewrites nothing. While an object's rewrite is due, new hits of that object
+reads it from the vendor. Read the drive's `percentage_used` ahead of such a
+load and behind it. A rewrite goes only while a write slot beyond the
+fills' next is free and no fill waits, and at most two stand at once. It also
+takes two of the 64 entries in which the volume keeps failed ranges, and
+starts only where two are empty. A failed read's two entries clear once its
+object has left and its place has come back, which the next maintenance calls
+do. A place that failed once by its path keeps an entry until another failure
+takes it, so a volume with 63 such places rewrites nothing until its next
+start. The count `refused` rises in that state, and the owner writes no line
+for it. The
+kind of the device decides that an owner rewrites, and no key of the
+configuration turns it off. The count's table takes two bytes for each entry
+of the volume and eight for each 16 GiB, out of the start's allowance. The
+owner gives its figures to its caller (`Owner::read_count`): whether the
+rewrites are off, the rewrites begun, ended, given up, refused, failed and
+abandoned, the bytes written so, and the blocks touched. A host's
+sealed report holds no member for them: there a failed rewrite is one more of
+the volume's failed writes. While an object's rewrite is due, new hits of that object
 wait for it: for the reads of the object that are out, at most 2,000
 microseconds, and then for the one write. A rewrite whose wait runs out is
 given up and counted, its hits go on, and it is tried again a few readings
@@ -1434,7 +1442,9 @@ whose deadline passes while its rewrite is out ends at that deadline: the
 owner cancels the write, counts the rewrite as abandoned and takes the
 object out of the index the same way, so a drive that writes slowly shows in
 that figure and in misses. Behind the first rewrite that fails or is
-abandoned the volume begins no further rewrite until its next start, so a
+abandoned the owner writes the line `rewrites-off` with these figures to its
+standard error, and the volume begins no further rewrite until its next
+start, so a
 drive that fails its writes and still reads costs the objects whose rewrites
 stood at that moment, two at most, and every other hit goes on. The count
 goes on as well, and the read wear stays uncured until a planned restart,

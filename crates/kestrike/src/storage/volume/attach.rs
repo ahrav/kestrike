@@ -423,7 +423,6 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) whole_unit: bool,
     pub(super) one_copy: bool,
     pub(super) touches: Option<super::touches::Touches>,
-    pub(super) touches_taken: bool,
     pub(super) rewrites: super::rewrite::Rewrites,
     pub(super) fill_waits: bool,
     pub(super) small_join: Option<u32>,
@@ -779,7 +778,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             read_share,
             whole_unit,
             one_copy,
-            touches_taken: false,
             rewrites: super::rewrite::Rewrites::new(),
             fill_waits: false,
             touches: None,
@@ -1887,8 +1885,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some((_, record)) = self.reads.slot_mut(slot) else {
             return Err(Refusal::Closed.into());
         };
-        if self.rewrites.any() && record.right.is_some_and(|id| self.rewrites.names(id)) {
-            return Err(Unsubmitted::Rewrite);
+        if self.rewrites.any()
+            && let Some(id) = record.right.filter(|&id| self.rewrites.names(id))
+        {
+            return Err(match super::rewrite::listed(self.storage, id) {
+                true => Unsubmitted::Rewrite,
+                false => Refusal::Closed.into(),
+            });
         }
         if ahead && !record.ahead.placed() {
             let Some(places) = self.places.pop() else {

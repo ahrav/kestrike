@@ -71,7 +71,7 @@ use super::allocation::{AllocationId, ExtentReservation};
 use super::blocks::{Block, BlockArena};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 use super::extent::{ExtentAllocator, ExtentLocator, ExtentRefusal, HeldPhase};
-use super::failed_writes::ReadFault;
+use super::failed_writes::{Failed, ReadFault};
 use super::free::window_of;
 use super::gate::GateError;
 use super::held::Held;
@@ -819,7 +819,7 @@ fn return_held(
             let extents = &mut tables.extents();
             let marked = match failed & WRITE_FAILED != 0 {
                 true => Some(Failed::Write),
-                false => pool.failed_writes.take_read(locator).map(Failed::Read),
+                false => pool.failed_writes.take_read(locator),
             };
             let (freed, visits) = give_back(extents, pool, locator, (phase, payload), marked);
             Returned {
@@ -1004,16 +1004,10 @@ pub(crate) fn return_last(
     Some(extent)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Failed {
-    Read(ReadFault),
-    Write,
-}
-
 #[inline(always)]
 fn take_failed(pool: &Pool, failed: u64, locator: ExtentLocator) -> Option<Failed> {
     if failed & WRITE_FAILED == 0 {
-        return pool.failed_writes.take_read(locator).map(Failed::Read);
+        return pool.failed_writes.take_read(locator);
     }
     let recorded = pool.failed_writes.take(locator);
     (recorded || failed & RANGE_DROPPED != 0).then_some(Failed::Write)

@@ -28127,10 +28127,11 @@
       "id": "session-from-the-shard-record-never-reissues",
       "property": "no-reissue",
       "transition": "attach probe decision and format over simulated media, each writing the tenure's session taken from the shard record's acknowledged E bump; stale slot lowering, unknown bump outcomes and exhaustion over the simulated store",
-      "invariant": "every root and payload record header carries the session g*2^32 + 2n + 2 of the attempt's own acknowledged bump; a medium holding a valid root at or above the session ends the bootstrap StaleSession with no write; no unknown bump outcome yields a session, and the medium rule kept as the control reissues a generation under a lowered slot while the store-derived sessions strictly increase",
+      "invariant": "every root and every payload record header a fill writes carries the session g*2^32 + 2n + 2 of the attempt's own acknowledged bump; a record that a later tenure rewrites in place keeps the session it was read with; a medium holding a valid root at or above the session ends the bootstrap StaleSession with no write; no unknown bump outcome yields a session, and the medium rule kept as the control reissues a generation under a lowered slot while the store-derived sessions strictly increase",
       "job": "workspace",
       "tests": [
         "storage::recovery::session_tests::stale_slot_lowering_never_reissues",
+        "storage::volume::rewrite_cases_tests::a_record_of_an_earlier_tenure_goes_back_with_the_bytes_and_the_session_it_was_read_with",
         "storage::recovery::session_tests::unknown_outcome_refuses_without_reread",
         "storage::recovery::session_tests::identical_probes_issue_one_generation",
         "storage::recovery::session_tests::exhaustion_refuses_and_epochs_keep_their_parity",

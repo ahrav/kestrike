@@ -21,7 +21,7 @@ use super::super::volume_fixture::{
 use super::super::writable_tests::{bytes, reserve, wide_config, wide_from};
 use super::ReadStatus;
 use super::authority_tests::Clock;
-use super::read_count_tests::{THREE_UNITS, first_byte, publish, storage, turn_off, turn_on};
+use super::read_count_tests::{THREE_UNITS, first_byte, publish, storage, turn_on};
 use super::rewrite_tests::{
     BAR, Ends, faulted, media, missing, poll, primed, ranges, read_times, report, steps, tokens,
     until_rewrite_out, writes,
@@ -29,6 +29,7 @@ use super::rewrite_tests::{
 use super::touches::PAGE_TOUCHES;
 use super::warm_sim::{CAPS, TenureA, layout, storage as warm_storage, tenure_a_with, warm_device};
 use crate::bind::DeviceKind;
+use crate::failover::planned::Writes;
 use crate::failover::records::ShardRecord;
 use crate::failover::serving::Event;
 
@@ -498,6 +499,104 @@ fn a_hit_that_times_out_under_its_rewrite_quarantines_the_write_and_its_record_l
         (1, 0, 1),
         "a write that landed behind its quarantine counts as abandoned and as no rewrite"
     );
+    assert_eq!(dev.volume.tenure_writes(), Writes::Strayed);
+}
+
+#[test]
+fn a_hit_held_behind_a_rewrite_ends_with_no_byte_once_the_record_left_ahead_of_the_terminal_or_with_it()
+ {
+    for ends_with_the_terminal in [false, true] {
+        let storage = storage();
+        let buffers = arena();
+        let _kind = held(DeviceKind::Nvme);
+        let mut dev = Device::new(&storage, &buffers);
+        assert!(turn_on(&mut dev));
+        let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+        primed(&mut dev, &lease);
+        let sent = writes(&dev);
+        let asking = dev.volume.read(lease.duplicate(), 50).unwrap();
+        let mut ends = Ends::default();
+        let rewrite = until_rewrite_out(&mut dev, sent, &mut ends);
+        dev.control.hold(rewrite);
+        let waiting = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        poll(&mut dev, 50, &mut ends);
+        assert_eq!(ends.status(asking), Some(ReadStatus::TimedOut));
+        drop(lease);
+        poll(&mut dev, 50, &mut ends);
+        assert_eq!(
+            ends.status(waiting),
+            None,
+            "it waits while the record stands"
+        );
+        let reads = tokens(&dev, Operation::Read).len();
+        let _ = storage.maintain(&mut generous());
+        assert!(missing(&storage, 1), "premise: the record left");
+        if ends_with_the_terminal {
+            dev.control.release(rewrite);
+        }
+        for _ in 0..3 {
+            poll(&mut dev, 50, &mut ends);
+        }
+        assert_eq!(
+            ends.status(waiting),
+            Some(ReadStatus::Quiesced),
+            "with the terminal: {ends_with_the_terminal}"
+        );
+        assert_eq!(ends.bytes.get(&waiting), None);
+        assert_eq!(
+            tokens(&dev, Operation::Read).len(),
+            reads,
+            "it read nothing of the place"
+        );
+        if !ends_with_the_terminal {
+            dev.control.release(rewrite);
+        }
+        for _ in 0..4 {
+            poll(&mut dev, 50, &mut ends);
+        }
+    }
+}
+
+#[test]
+fn no_rewrite_begins_where_the_failed_table_has_one_entry_free_and_one_that_began_with_two_removes_its_record()
+ {
+    use super::super::extent::ExtentLocator;
+    use super::super::failed_writes::FAILED_WRITE_LIMIT;
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
+    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
+    primed(&mut dev, &lease);
+    let far = |entry: usize| ExtentLocator::new((1 << 20) + entry as u64, 1).unwrap();
+    let failed = &storage.live_pool().unwrap().failed_writes;
+    for entry in 1..FAILED_WRITE_LIMIT {
+        assert!(failed.record(far(entry)), "premise: {entry}");
+    }
+    let sent = writes(&dev);
+    read_times(&mut dev, &lease, 1);
+    let found = report(&dev);
+    assert_eq!(
+        (found.refused, writes(&dev)),
+        (1, sent),
+        "one entry is free"
+    );
+    assert!(failed.take(far(1)));
+    let hit = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    let mut ends = Ends::default();
+    let rewrite = until_rewrite_out(&mut dev, sent, &mut ends);
+    assert!(!failed.record(far(1)), "the rewrite holds both entries");
+    dev.control.fault(rewrite, Fault::Status(UNRECOVERED));
+    steps(&mut dev, 4, &mut ends);
+    assert!(ends.complete(hit, &bytes(THREE_UNITS, 1)));
+    drop(lease);
+    let _ = storage.maintain(&mut generous());
+    assert!(
+        missing(&storage, 1),
+        "a dropped mark leaves the record listed"
+    );
+    settle(&mut dev.volume, &dev.control);
 }
 
 #[test]
@@ -842,31 +941,5 @@ fn a_record_whose_rewrite_ended_unwritten_is_no_source_again_and_its_first_write
     assert!(missing(&storage, 1), "the record left");
     assert_eq!(dev.read(&other), bytes(THREE_UNITS, 2));
     drop(other);
-    settle(&mut dev.volume, &dev.control);
-}
-
-#[test]
-fn rewrites_turned_off_behind_one_that_failed_stay_off_so_its_place_takes_no_second_write() {
-    let storage = storage();
-    let buffers = arena();
-    let _kind = held(DeviceKind::Nvme);
-    let mut dev = Device::new(&storage, &buffers);
-    assert!(turn_on(&mut dev));
-    let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
-    primed(&mut dev, &lease);
-    let sent = writes(&dev);
-    let hit = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
-    let mut ends = Ends::default();
-    let rewrite = until_rewrite_out(&mut dev, sent, &mut ends);
-    dev.control.fault(rewrite, Fault::Status(UNRECOVERED));
-    steps(&mut dev, 4, &mut ends);
-    assert!(ends.complete(hit, &bytes(THREE_UNITS, 1)));
-    assert_eq!(report(&dev).failed, 1, "premise: the write may still land");
-    assert!(!missing(&storage, 1), "premise: its record is listed");
-    turn_off(&mut dev);
-    assert!(!turn_on(&mut dev), "off until the next attach");
-    read_times(&mut dev, &lease, 2 * BAR);
-    assert_eq!(writes(&dev), sent + 1, "no second write of the place");
-    drop(lease);
     settle(&mut dev.volume, &dev.control);
 }

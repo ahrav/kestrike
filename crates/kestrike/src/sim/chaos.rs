@@ -665,16 +665,17 @@ pub(crate) const DECLINED: [Candidate; 60] = [
         disposition: Disposition::Declined(RETRIES),
     },
     Candidate {
-        function: "FailedWrites::record",
+        function: "FailedWrites::claims",
         file: "storage/failed_writes.rs",
         kind: Attempt::CompareExchange,
-        outcome: "tries the next entry, first the empty ones and then those that hold a mark; \
-                  `false` once every entry is taken, and `record_failed_write` returns both \
-                  write marks for the dropped range",
+        outcome: "tries the next entry, the empty ones or those that hold a mark, as its caller \
+                  asks; `false` once none is left. `record` asks for both, and behind its `false` \
+                  `record_failed_write` returns both write marks for the dropped range; \
+                  `begin_rewrite` asks for the empty ones, and behind its `false` no rewrite begins",
         disposition: Disposition::Declined(
             "the exchange expects the zero or the mark it read, so it fails only at an entry \
-             that another call took since; the documentation permits `false` only when both \
-             passes over the entries fail, and a fire at a free entry passes over it",
+             that another call took since; the documentation of `record` permits `false` only \
+             when both passes over the entries fail, and a fire at a free entry passes over it",
         ),
     },
     Candidate {

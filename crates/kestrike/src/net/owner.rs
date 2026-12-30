@@ -2288,6 +2288,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.report()
     }
 
+    /// Returns [`Volume::read_count`](crate::storage::Volume::read_count).
+    pub fn read_count(&self) -> Option<crate::storage::ReadCount> {
+        self.volume.read_count()
+    }
+
+    pub(crate) fn rewrites_off(&self) -> bool {
+        self.volume.rewrites_off()
+    }
+
     /// The volume's recovery report; see [`Volume::recovery_report`](crate::storage::Volume::recovery_report).
     pub fn recovery_report(&self) -> crate::storage::RecoveryReport {
         self.volume.recovery_report()
