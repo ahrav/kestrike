@@ -712,6 +712,52 @@ fn header_digest_prints_a_record_s_header_digest_and_refuses_a_value_of_another_
     assert!(said.starts_with(&unread), "{said}");
 }
 
+/// The build of `spdk-sys` decodes a whole record as UTF-8 ahead of any of its lines and reads
+/// no record where one is none. `target-line` and `header-digest` judged the one line they
+/// print: over a record with a line `Note: ` and the byte 0xFF beside a target line and a
+/// header digest of the build's forms, each printed its value at exit 0, so
+/// `crates/spdk-sys/native/install.sh record` could write a lineage into a record that no build
+/// reads. Both words refuse such a record by its path and the offset of the byte, with nothing
+/// printed, under line feeds and under carriage returns and line feeds, and `target-line`
+/// refuses it behind a record it reads. `named-output` reads the record's bytes as they stand
+/// and prints its output's name.
+#[test]
+fn target_line_and_header_digest_refuse_a_record_that_is_no_utf8() {
+    let case = Case::new();
+    let digest = "0123456789abcdef".repeat(4);
+    let head = "Target: x. Flags: -I/a/include -Inative";
+    let plain = case.0.join("plain");
+    fs::write(&plain, format!("{head}\nHeader digest: {digest}\n")).unwrap();
+    for (name, end) in [("fed", "\n"), ("returned", "\r\n")] {
+        let mut bytes = format!("{head}{end}Note: ").into_bytes();
+        let at = bytes.len();
+        bytes.push(0xff);
+        let rest = format!("{end}Header digest: {digest}{end}Output: 0123456789abcdef{end}");
+        bytes.extend_from_slice(rest.as_bytes());
+        let path = case.0.join(name);
+        fs::write(&path, bytes).unwrap();
+        let reason = format!(
+            "native-install: {} is no UTF-8 at byte {at}, and the build of spdk-sys reads no \
+             install record that is none\n",
+            path.display()
+        );
+        let refused = (Some(1), String::new(), reason);
+        for word in ["target-line", "header-digest"] {
+            let words = [OsStr::new(word), path.as_os_str()];
+            assert_eq!(ran(&words), refused, "{word} {name}");
+        }
+        let behind = [
+            OsStr::new("target-line"),
+            plain.as_os_str(),
+            path.as_os_str(),
+        ];
+        assert_eq!(ran(&behind), refused, "{name} behind a record");
+        let named = (Some(0), "0123456789abcdef\n".to_owned(), String::new());
+        let words = [OsStr::new("named-output"), path.as_os_str()];
+        assert_eq!(ran(&words), named, "{name}");
+    }
+}
+
 /// `build` of the install script refuses an answer of the word `prefix` that holds a byte outside
 /// its own `LISTED`, so the script's list is the tool's.
 #[test]

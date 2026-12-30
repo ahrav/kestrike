@@ -35,6 +35,12 @@
 //! It reads the record's stored bytes and refuses a record with no such line and a value of
 //! another form by the record's path, so `crates/spdk-sys/native/install.sh record`, which
 //! compares the value with its install's digest, compares the bytes the build reads.
+//!
+//! The build decodes a whole record as UTF-8 ahead of any of its lines (`recorded` of
+//! `crates/spdk-sys/native/select.rs`) and reads no record where one is no UTF-8. `target-line`
+//! and `header-digest` therefore refuse a record that holds a byte sequence that is no UTF-8,
+//! in any of its lines, by the record's path. `named-output` and `unnamed-outputs` read a
+//! record's bytes as they stand.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -260,6 +266,26 @@ fn stored(record: &Path) -> Result<Vec<u8>, Stop> {
     })
 }
 
+/// The bytes of the install record at `record` where they are UTF-8, as the build of `spdk-sys`
+/// decodes a whole record ahead of any of its lines.
+///
+/// # Errors
+///
+/// The refusal of [`stored`], and of a record that is no UTF-8, by the record's path and the
+/// offset of the first byte that is none.
+fn decoded(record: &Path) -> Result<Vec<u8>, Stop> {
+    let bytes = stored(record)?;
+    match std::str::from_utf8(&bytes) {
+        Ok(_) => Ok(bytes),
+        Err(error) => Err(Stop::refused(format!(
+            "{} is no UTF-8 at byte {}, and the build of spdk-sys reads no install record that \
+             is none",
+            record.display(),
+            error.valid_up_to()
+        ))),
+    }
+}
+
 pub fn named_output(record: &OsStr) -> Result<String, Stop> {
     let record = Path::new(record);
     let shown = record.display();
@@ -277,14 +303,14 @@ pub fn named_output(record: &OsStr) -> Result<String, Stop> {
 ///
 /// # Errors
 ///
-/// The refusal of the first record that [`read`] does not read, and of the first whose target
+/// The refusal of the first record that [`decoded`] does not give, and of the first whose target
 /// line is other than words of the reader's word bytes parted by single spaces, by the
 /// record's path and the line, its bytes escaped.
 pub fn target_lines(records: &[OsString]) -> Result<String, Stop> {
     let mut printed = String::new();
     for record in records {
         let record = Path::new(record);
-        let bytes = stored(record)?;
+        let bytes = decoded(record)?;
         let found = lines(&bytes).find(|line| line.starts_with(TARGET));
         let target = found.unwrap_or_default();
         let word = |word: &[u8]| !word.is_empty() && word.iter().all(|byte| word_byte(*byte));
@@ -307,13 +333,13 @@ pub fn target_lines(records: &[OsString]) -> Result<String, Stop> {
 ///
 /// # Errors
 ///
-/// The refusal of a record that [`read`] does not read, of one that holds no line that opens
+/// The refusal of a record that [`decoded`] does not give, of one that holds no line that opens
 /// with `Header digest: `, and of one whose first such line holds another value than 64
 /// lowercase hexadecimal digits, by the record's path and the value, its bytes escaped.
 pub fn header_digest(record: &OsStr) -> Result<String, Stop> {
     let record = Path::new(record);
     let shown = record.display();
-    let bytes = stored(record)?;
+    let bytes = decoded(record)?;
     let Some(value) = lines(&bytes).find_map(|line| line.strip_prefix(DIGEST)) else {
         return Err(Stop::refused(format!(
             "{shown} holds no `Header digest: ` line"
