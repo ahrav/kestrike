@@ -5,17 +5,18 @@ use std::process::Command;
 use std::string::String;
 use std::{format, fs};
 
+use crate::generators_tests::scratch;
 use crate::registry_tests::link;
 
 fn printed(word: &str) -> String {
     let out = Path::new(env!("OUT_DIR"));
-    let dir = out.join(format!("ena-{word}"));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = scratch(&format!("ena-{word}"));
     let binary = dir.join("probe");
     link(out, "ena_probe.o", &binary, None, &[]);
     let run = Command::new(&binary).args([word, "2"]).output().unwrap();
     let error = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{word}: {:?}: {error}", run.status);
+    fs::remove_dir_all(&dir).unwrap();
     String::from_utf8(run.stdout).unwrap()
 }
 
