@@ -2480,7 +2480,7 @@
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "5", "field": "Action"}, {"flat": true}],
    "in": ["The seventh row, `command-unanswered`, reads a serving owner whose device held a command with no answer for 30 s or longer: `entries.unanswered` rises inside one tenure, and the row fires on the first rise of a run of reports",
-          "a rise on the report next to a firing raises nothing more, a report at the count's largest value fires each time, and a tenure's first count above zero is a rise from zero where the report before it held no entry of that tenure; like every rise it fires where the report before it showed none, of whatever tenure.",
+          "a rise on the report next to a rise raises nothing more, a report at the count's largest value fires each time, and a tenure's first count above zero is a rise from zero where the report one sequence below, of the same writer boot, held no entry of that tenure; like every rise it fires where the report before it showed none, of whatever tenure.",
           "The tenure's last status can note one with the turn's sample instead, and no later turn judges that sighting.",
           "Each status they build takes a sighting, which notes each command that the driver accepted and that has no answer with a reading of the turn clock taken behind the turn's poll.",
           "A later sighting whose own turn's tick proved the device's completion queue empty counts each one that still stands there, where that turn's sample stands 30 s or more above the reading (`host/duties_unanswered.rs`).",

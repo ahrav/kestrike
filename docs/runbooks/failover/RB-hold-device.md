@@ -1001,7 +1001,8 @@ The row has the catalog's standing form of a rise over one report, as `read-fail
 - a tenure's first known count above zero is a rise from zero where the report one sequence below held no entry
   of that tenure. Like every rise it fires where the report before it showed none. A run of rises belongs to
   the series of the host, the shard and the volume, whatever the tenure: behind a report on which the tenure
-  before rose, a successor's first count raises nothing more. A first count of zero fires nothing.
+  before rose, a successor's first count below the largest value raises nothing more. A first count of zero
+  fires nothing.
 
 The count misses:
 
@@ -1037,7 +1038,8 @@ no command on this tree: `TBD - BLOCKS EXECUTION`.
 - **Expected invariant:** one of three readings explains the firing. An earlier accepted report holds an entry
   of the same tenure with a lower count; it need not be the report one sequence below, since a report between
   can hold no count and a sequence can be missing. Or the report one sequence below, of the same writer boot,
-  holds no entry of that tenure, and the count reads above zero. Or the count reads 4,294,967,294.
+  holds no entry of that tenure, no earlier accepted report holds a count of it, and the count reads above
+  zero. Or the count reads 4,294,967,294.
 - **Timeout:** none.
 - **Deviation:** none of the three readings can be read from the reports at hand: an earlier report is not at
   hand, or none at hand holds a lower count of the tenure. The firing is then not yet traced, which does not
@@ -1082,7 +1084,7 @@ no command on this tree: `TBD - BLOCKS EXECUTION`.
 - **Expected invariant:** the reports that follow show the same tenure. A count that stands shows no increment
   that a report can show. It is no proof that the device answered the counted command, and none that nothing
   more was counted: a count at 4,294,967,294 is a lower bound, and two reports can carry one status. A rise on
-  the report next to a firing raises nothing more, and a report at the largest value fires each time, also next
+  the report next to a rise raises nothing more, and a report at the largest value fires each time, also next
   to a firing, so read the count itself on each report.
 - **Timeout:** `{recovery_wait}`.
 - **Deviation:** `entries.report_age_us` reads above 60 s on an entry whose `entries.serving` reads `serving`:
