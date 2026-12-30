@@ -1097,7 +1097,7 @@ pub(super) struct Case {
     /// `linked-lock` and `linked-pins`; `submodule` adds a submodule's entry to it. Under a
     /// value that opens with `modelled-`, a row of another lane than the Quint lane holds the
     /// checkout of [`modelled`], whose catalog names records of that lane: `modelled-catalog`
-    /// as it stands, and `modelled-untracked-pins` with the change
+    /// as it stands, and `modelled-untracked-pins` and `modelled-linked-pins` with the change
     /// of the judged commit that the rest of the value names. Under
     /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. Under
     /// `caller-homes` the caller's home directory holds the caller's installs of the
@@ -1720,7 +1720,8 @@ fn laid(case: &Case) -> Laid {
     );
     let credited = tool(&top, &step);
     let receipt = within("receipt.json");
-    if case.standin == "linked-pins" {
+    let standin = case.standin.strip_prefix("modelled-");
+    if standin.unwrap_or(case.standin) == "linked-pins" {
         // The admission ahead of a credit reads the Quint declaration through no link below the top: over a
         // commit that holds a link there and this fixture's catalog, whose Quint records are
         // shape-valid, `credit` ends in the crash that names the link and
@@ -2738,6 +2739,10 @@ const CASES: &[Case] = &[
     Case { name: "a row of the workspace lane over such a catalog, at a commit that lacks the Quint lane's declaration, with a copy in the checkout",
         shows: "one full commit: an admission that passes on a file no commit holds: the catalog's judgment reads the declaration of each checker job that a record names by the file's path in the checkout, for a row of every lane, so the copy that the checkout holds and the judged commit lacks would supply the Quint records' cases to the admission of a workspace row; exit 2 ahead of the admission, and no receipt",
         standin: "modelled-untracked-pins",
+        said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
+    Case { name: "a row of the workspace lane over such a catalog, at a commit that holds the Quint lane's declaration as a link",
+        shows: "one full commit: an admission that passes on a declaration behind a link: the row is held to the declaration as a regular file of the judged commit whatever its lane, ahead of the admission; the run is one from a clean tree, since the fixture's receipt step saves no receipt over such a commit, and the row two above, over the regular file, is its control; exit 2 ahead of the admission and of the lane's start, and no receipt",
+        stored: false, standin: "modelled-linked-pins",
         said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
     Case { name: "an exact test that another target of the lane's run alone passes",
         shows: "no credit without a judgment: exit 0 on a test that the run did not pass in the judge's own target: the library alone reports an ok outcome for the name, the row selects it in the integration test, and the lane's run credits otherwise; exit 1",
