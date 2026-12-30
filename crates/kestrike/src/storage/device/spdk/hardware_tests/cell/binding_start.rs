@@ -363,6 +363,11 @@ macro_rules! forward_single_reach {
 }
 pub(crate) use forward_single_reach;
 
+macro_rules! forward_reaping_pick {
+    () => {};
+}
+pub(crate) use forward_reaping_pick;
+
 #[cfg(test)]
 macro_rules! refusal_cases {
     ($($case:item)*) => {};

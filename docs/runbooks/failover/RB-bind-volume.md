@@ -3179,7 +3179,7 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   as `occupied_bytes` beside the volume's size, `volume_bytes`, and holds at most 32 records of up to 200,000
   bytes there at a time: a pass shows nothing of a byte that no record and no metadata of the run took, inside
   that span or behind it, and of its speed only that each fill the run published took at most 30 seconds and
-  that each read had ended by the first poll behind its 30 seconds. A run whose authority withdrew
+  that each read had its verdict by the end of the deadline collection behind its 30 seconds. A run whose authority withdrew
   by the end of the volume's close fails `Withdrawn`, whether it served or not, where it recorded no other
   failure, one whose act is a rerun, one that a volume that never served explains, or a format mismatch or
   a stale session, and whether the
@@ -3190,9 +3190,41 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   `Unrenewed`. The read-back and the drain share one patience from the read-back's first submit attempt: a
   read-back read still live at its end fails the run `Stalled`, whether or not another record is still unread,
   and where no read-back read is live there and a record is still unread, the run fails `Inconclusive`.
-  A read whose completion stands at the one poll behind the patience counts as whole where one command serves
-  it, since its bytes are checked, a read of the workload that is still out there as well as a read of the
-  read-back; a record that takes two commands can end `Stalled` there. The patience ends
+  A read's deadline is judged in a deadline collection: the first poll at or behind a read's 30 seconds, the
+  takes behind that poll and the judgment behind the last take. The poll is one whole poll and may dispatch:
+  it gives a waiting read its command and submits what any poll submits. Behind it the soak takes the
+  completions the device hands over, of any command, and checks what is verifiable of each read it took. The
+  takes release no submission: until it has judged, the soak gives no read its next command and advances no
+  fill, and a take reaps the device's completions through a pick that leaves each command written and not yet
+  released to the device as it stands, one the poll wrote among them. A take can write one kind of command: the
+  second read of a read that failed its check or, on the kinds `nvme` and `hdd`, that the device failed or cut
+  short. No take releases it: it waits, written, for the next whole poll. A take is
+  idle where it takes no completion from the device, applies none and leaves no read it took waiting for its
+  check. The taking has three exits: an idle take, a ledger with no read left to judge, and a bound. The
+  bound: the soak makes at most one take more than the commands the volume held behind the poll, the
+  cancelled ones among them. A take spends one of that bound however many completions it takes, and a take
+  that takes only completions which end no command spends one and ends none: a completion of no command, one
+  part of a command that the driver's library split at the namespace's optimal I/O boundary, one part of a
+  read or a write that the driver itself split, whose end pushes nothing until the command's last part, and a
+  completion that the library answers by writing its command again, which it does on no controller the
+  shipped driver connects, since that connect asks for no retry. The bound leaves room for one such take, so
+  two of them can end the taking while a read's completion still stands posted at the device, and a
+  namespace that splits commands at its optimal I/O boundary is a sound device that can bring a run there,
+  as is a device of kind `hdd` whose reads or writes the driver splits. The
+  judgment reads the clock behind the last take: a read that then has no verdict and has reached its 30
+  seconds fails the run `Stalled`. A record that takes two commands ends `Stalled` there where its second
+  command still waited for the soak to give it, and so do a read that waited for a free command and a read
+  whose command the poll wrote, which no take released. The read-back judges so at its patience and the close
+  ahead of its cancels, a read of the workload that is still out as a read of the read-back. The receipt
+  witnesses a verdict by the end of the deadline collection and no time of arrival: the soak holds no time at
+  which a completion arrived, and a completion handed over while it takes is credited though it may have
+  arrived behind the 30 seconds. Two things leave at the device a completion that stood posted while the soak
+  took: a taking that ends at its bound, and a driver whose take is idle while a completion waits, one that
+  takes no completion from the device, applies none and leaves none waiting, which ends the taking as an idle
+  device does. The read then fails `Stalled` though its completion stood posted, or the close cancels it with
+  its bytes unchecked, which records no failure, and the printed lines cannot tell such a read from a real
+  stall. `Stalled` keeps its act
+  either way: keep the volume, start no run and escalate to `{escalation_owner}`. The patience ends
   the wait for a read that does not come, and the read-back submits no read behind
   it.
 - The state directory stands on XFS or on ext4 with its journal, as the entry conditions state. Both of its
