@@ -3,7 +3,7 @@ use std::rc::Rc;
 use super::super::cell::cap::Capped;
 use super::relay::{Relayed, Sampled};
 use super::replayed::Replayed;
-use super::replayed_tests::{at, begun, counted, loaded, suffix, two_fills};
+use super::replayed_tests::{at, begun, counted, loaded, removal, suffix, two_fills};
 use crate::storage::device::loss_pairing::{Subject, reports};
 use crate::storage::device::sim::{
     Fault, Mode, QuiesceMode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm, Unwind, sim,
@@ -195,6 +195,36 @@ fn the_relay_forgets_a_refused_read_and_a_failed_one_ahead_of_their_token_s_reus
         assert_eq!(counted(&replayed, &record), Some(0), "refused {refused}");
         drop((stale, fresh));
     }
+}
+
+/// A read of the journal that is still outstanding behind a pick that staged another read's completion hands the
+/// count its bytes at its own completion, in a later pick. The device is modeled, so each buffer holds its block from
+/// the start: two fills, and the removal that continues them. A relay that forgot its outstanding reads at a staged
+/// pick would leave the second block unseen, and the count would state no figure.
+#[test]
+fn a_read_that_completes_in_a_later_pick_than_another_hands_the_count_its_bytes_there() {
+    let arena = crate::storage::gate_fixture::arena();
+    let (mut disk, control, replayed) = tapped(modeled(&arena), begun());
+    let blocks = [two_fills(SESSION, 0), removal(SESSION, 1)];
+    let mut buffers = [0, 1].map(|_| arena.acquire(PoolKind::ReadResponse).unwrap());
+    let tokens = [1, 2].map(CommandToken::from_raw);
+    for ((buffer, block), (token, lsn)) in
+        (buffers.iter_mut().zip(&blocks)).zip(tokens.iter().zip(0..))
+    {
+        buffer.bytes_mut()[..BLOCK as usize].copy_from_slice(&block[..]);
+        // SAFETY: The mutable view of `buffer` ended above, and the case forms no reference to its bytes until the picks below, inside which the relay reads them. The modeled device never accesses them. The buffers outlive every call of the driver, and each token names one command.
+        unsafe { disk.submit_read(*token, at(lsn), buffer.range(BLOCK).unwrap()) }.unwrap();
+    }
+    for token in tokens {
+        control.post(token);
+        let mut picked = Vec::with_capacity(2);
+        disk.pick_completions(&mut CompletionSink::new(&mut picked, 2));
+        let picked: Vec<_> = picked.iter().map(|done| done.token).collect();
+        assert_eq!(picked, [token], "premise: one completion a pick");
+    }
+    let record = loaded(0, &[suffix(SESSION, 0, 2, 2)]);
+    assert_eq!(counted(&replayed, &record), Some(3));
+    drop(buffers);
 }
 
 /// A pick of the inner driver that unwinds behind its pushes has made each pushed completion's one report. The relay

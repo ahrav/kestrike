@@ -4,7 +4,7 @@ use crate::failover::records::{
 };
 use crate::storage::device::BlockWrite;
 use crate::storage::record::Crc32c;
-use crate::storage::recovery::delta::{Block, Cause, Record};
+use crate::storage::recovery::delta::{Block, Cause, Record, room, seal};
 use crate::storage::recovery::delta_tests::{
     SESSION, block, packed_as, packed_at, packed_sectored, remove, shard, wide,
 };
@@ -78,7 +78,7 @@ pub(super) fn two_fills(session: u64, lsn: u64) -> Unit {
 }
 
 /// The block `lsn` of `session` with one removal, whose sequence number continues a block of two fills.
-fn removal(session: u64, lsn: u64) -> Unit {
+pub(super) fn removal(session: u64, lsn: u64) -> Unit {
     let first = Block {
         session,
         ..block(lsn)
@@ -91,9 +91,28 @@ fn zeros() -> Unit {
     Box::new([0; IO_UNIT])
 }
 
+/// The block `lsn` of `session` with a fill, a removal whose cause byte names no cause, and a second fill. The
+/// block's header and its three parts are whole, and the removal's body is no record.
+fn fill_no_record_fill(session: u64, lsn: u64) -> Unit {
+    let first = Block {
+        session,
+        ..block(lsn)
+    };
+    let gone = remove(&wide(2, 16, 1), Cause::Invalidate);
+    let [fill, again] = [0, 1].map(|slot| Record::Insert(wide(slot, 8 * slot as u64, 1)));
+    let unit = packed_as(first, &[fill, gone.clone(), again]).remove(0);
+    let (_, body) = gone.body().unwrap();
+    let mut payload = unit[IO_UNIT - room()..].to_vec();
+    let found = payload.windows(body.len()).position(|bytes| bytes == body);
+    let cause = found.expect("the removal's body") + body.len() - 1;
+    payload[cause] = u8::MAX;
+    seal(Crc32c::detect(), first, &payload)
+}
+
 /// The two kinds of block below hold two records and one, and the expected counts are their sums over the blocks that
 /// a replay from the cut reads ahead of each suffix's first hole. Each block is read twice, as a recovery that confirms
-/// its tail reads one.
+/// its tail reads one. A row that names a block twice reads zeros at it and then the block, so the count holds the
+/// later read's bytes.
 #[test]
 fn the_count_holds_each_whole_record_behind_the_cut_and_ahead_of_its_suffix_s_first_hole() {
     let one = |session, start, certified, end| vec![suffix(session, start, certified, end)];
@@ -105,7 +124,8 @@ fn the_count_holds_each_whole_record_behind_the_cut_and_ahead_of_its_suffix_s_fi
         (own(0), own(1), (zeros(), two_fills(LATER, 2)));
     let (wrapped, wrapped_gone) = own(5);
     let closed = [suffix(SESSION, 0, 1, 2), suffix(LATER, 2, 2, 3)];
-    let rows: [Row<'_>; 8] = [
+    let no_record = fill_no_record_fill(SESSION, 0);
+    let rows: [Row<'_>; 10] = [
         (
             "two blocks",
             0,
@@ -160,6 +180,20 @@ fn the_count_holds_each_whole_record_behind_the_cut_and_ahead_of_its_suffix_s_fi
             0,
             one(SESSION, 0, 1, 1),
             vec![(0, &sealed)],
+            1,
+        ),
+        (
+            "a block that a later read returned whole",
+            0,
+            one(SESSION, 0, 2, 2),
+            vec![(0, &zero), (0, &fills), (1, &gone)],
+            3,
+        ),
+        (
+            "a body that is no record, between two fills",
+            0,
+            one(SESSION, 0, 1, 1),
+            vec![(0, &no_record)],
             1,
         ),
     ];
