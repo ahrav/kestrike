@@ -206,13 +206,13 @@ pub(crate) fn under_mark(
         return match &ahead.0 {
             Ok(false) => Ok(()),
             Ok(true) => Err(format!(
-                "{BOOT_MARK_NAME} held this boot's id before this start took its memory and is gone under \
-                 the owner lock: a lift removed it behind that memory, so this start ends here; the next \
-                 start goes on"
+                "{BOOT_MARK_NAME} held this boot's id before this start took its memory, and no mark of this \
+                 boot was read under the owner lock: this start ends here; the next start reads the mark \
+                 again"
             )),
             Err(error) => Err(format!(
                 "{BOOT_MARK_NAME} did not read before this start took its memory ({error}), and no mark of \
-                 this boot stands under the owner lock: this start ends here; the next start reads the \
+                 this boot was read under the owner lock: this start ends here; the next start reads the \
                  mark again"
             )),
         };
