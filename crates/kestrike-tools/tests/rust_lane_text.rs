@@ -2000,7 +2000,9 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
 /// fails here, and so does one that writes the line ahead of the signals' setting. Behind that write the
 /// literal holds `answered` to its end: the return where a signal's action could not be set, and the match on
-/// the first word, whose arm on `format-set` calls the lab module's `format_set` with the words behind it and
+/// the first word, whose arm on `format-set` calls the lab module's `format_set` with the words behind it and,
+/// where that answers nothing, writes the word's own refusal line with the lab module's status for a refused
+/// command line, and
 /// whose other arm calls the lab module's `invoked`, and behind it the
 /// `invoked` of the module `run`, then of the module `supervise` and then of the module `exercise`, and
 /// behind the match the lab build's own
@@ -2064,9 +2066,16 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "        return Some(lab::FAILED);\n",
         "    }\n",
         "    let answer = match words.first().and_then(|word| word.to_str()) {\n",
-        "        Some(\"format-set\") => lab::format_set(words.iter().skip(1).cloned(), || {\n",
-        "            kestrike::failover::rollout::print::word(\"kestrike-owner\")\n",
-        "        }),\n",
+        "        Some(\"format-set\") => {\n",
+        "            let printed = lab::format_set(words.iter().skip(1).cloned(), || {\n",
+        "                kestrike::failover::rollout::print::word(\"kestrike-owner\")\n",
+        "            });\n",
+        "            Some(printed.unwrap_or_else(|| {\n",
+        "                let line = \"kestrike-owner: refused: format-set takes no word behind it\";\n",
+        "                let _ = writeln!(std::io::stderr().lock(), \"{line}\");\n",
+        "                lab::REFUSED\n",
+        "            }))\n",
+        "        }\n",
         "        _ => lab::invoked(words)\n",
         "            .or_else(|| run::invoked(words))\n",
         "            .or_else(|| supervise::invoked(words))\n",

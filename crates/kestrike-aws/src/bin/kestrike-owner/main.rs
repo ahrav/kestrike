@@ -15,9 +15,10 @@
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
 //! behind a line that was written.
 //! The lab build recognizes thirteen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
-//! `status`, `launch`, `start`, `kill`, `supervised-restart` and `stop`. For an empty argument list, an unknown first
-//! argument, or `format-set` with trailing arguments, it writes `UNANSWERED` to standard error and exits with
-//! status 2: the
+//! `status`, `launch`, `start`, `kill`, `supervised-restart` and `stop`. For `format-set` with trailing arguments
+//! it writes one line, which says that the word takes none, to standard error and exits with status 2. For an
+//! empty argument list or an unknown first argument it writes `UNANSWERED`, which names the thirteen, to
+//! standard error and exits with status 2: the
 //! default build's refusal says that the build constructs no host gate, and a lab build's `run` constructs
 //! both gates; a lab build's `supervise` makes a host gate as well, for the agent of its supervisor's shell
 //! (`supervised_agent` of `kestrike::bind`). The serving composition of `kestrike::host` stands
@@ -104,10 +105,12 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
 #[cfg(kestrike_lab)]
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart and stop, and this command line opens with none of them";
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, format-set, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart and stop, and this command line opens with none of them";
 
-/// For an empty argument list, an unknown first argument, or `format-set` with trailing arguments, the lab build
-/// writes `UNANSWERED` to standard error and exits with status 2.
+/// For an empty argument list or an unknown first argument, the lab build writes `UNANSWERED`, which names
+/// its thirteen words, to standard error and exits with status 2. For `format-set` with a word behind it, it
+/// writes the one line that says the word takes none, and exits with status 2: the command line opens with a
+/// word of the build, and `UNANSWERED` there would tell its reader that the build holds no such word.
 ///
 /// The entry ignores the three write signals ahead of the lab line and of every lab word
 /// (`ignore_write_signals`). `init` writes its provisioning files while it holds the
@@ -143,9 +146,16 @@ fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
         return Some(lab::FAILED);
     }
     let answer = match words.first().and_then(|word| word.to_str()) {
-        Some("format-set") => lab::format_set(words.iter().skip(1).cloned(), || {
-            kestrike::failover::rollout::print::word("kestrike-owner")
-        }),
+        Some("format-set") => {
+            let printed = lab::format_set(words.iter().skip(1).cloned(), || {
+                kestrike::failover::rollout::print::word("kestrike-owner")
+            });
+            Some(printed.unwrap_or_else(|| {
+                let line = "kestrike-owner: refused: format-set takes no word behind it";
+                let _ = writeln!(std::io::stderr().lock(), "{line}");
+                lab::REFUSED
+            }))
+        }
         _ => lab::invoked(words)
             .or_else(|| run::invoked(words))
             .or_else(|| supervise::invoked(words))

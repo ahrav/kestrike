@@ -2155,7 +2155,7 @@ fn the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_di
 /// this process's executable, computed here from the bytes of the file the kernel names, opens with the form
 /// line and that digest's line ahead of 26 rows and reads back, through the kernel crate's reader of one set,
 /// as that digest and the set the build declares. With a word behind `format-set` the word answers nothing
-/// and prints nothing, so the binary refuses that invocation as it refuses every other.
+/// and prints nothing, so the binary refuses that invocation, with its line for a word behind `format-set`.
 ///
 /// The case checks the dispatch and the serialization: the word it hands over is a callback of its own, which
 /// writes the text for a digest the case computed, so no production read of the executable's digest runs

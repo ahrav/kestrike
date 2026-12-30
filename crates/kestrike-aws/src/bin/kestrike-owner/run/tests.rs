@@ -3009,9 +3009,9 @@ fn unprotected() {
 }
 
 /// The lab build prints a newline-terminated refusal and exits with status 2 when it rejects the first argument.
-/// It prints the same line for `format-set` with a word behind it. The line names twelve of the thirteen lab words
-/// and not `format-set`.
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart and stop, and this command line opens with none of them\n";
+/// The line names the thirteen lab words. For `format-set` with a word behind it the build prints another
+/// line, which says that the word takes none.
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, format-set, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart and stop, and this command line opens with none of them\n";
 
 /// What the binary's entry answers for `line`, and what it writes to standard error while a pipe of the
 /// child's own stands in that stream's place.
@@ -3049,7 +3049,11 @@ fn full_device() -> std::fs::File {
 /// lab word behind it, for no word, and for a first word that is no text, the bytes of `run` and one byte
 /// that no UTF-8 text holds, with `reset` behind it, the answer is the status of a refused command line
 /// and two lines,
-/// the lab line and the lab build's refusal. For `reset` with no further word it is the same status and,
+/// the lab line and the lab build's refusal. For `format-set` with a word behind it, an option, a help word
+/// or the word again, it is that status, the lab line and the one line that says the word takes none: the
+/// command line opens with a word of the build, and an entry that answered it with the refusal of a command
+/// line that opens with none would tell its reader that the build holds no such word. For `reset` with no
+/// further word it is the same status and,
 /// behind the lab line, the lab module's usage and no refusal: the status alone does not tell a word that
 /// its module answered from a command line the entry refused. Every lab word but `format-set` takes a
 /// configuration. For each of eight of the lab words, `init`, `reset`, `retire`, `abandon`, `supervise`,
@@ -3082,6 +3086,12 @@ fn unanswered() {
     for line in &lines {
         let refusal = (Some(2), format!("{lab_line}{UNANSWERED}"));
         assert_eq!(answered_over_a_pipe(line), refusal, "{line:?}");
+    }
+    let takes_none = "kestrike-owner: refused: format-set takes no word behind it\n";
+    for behind in ["--config", "--help", "format-set"] {
+        let answer = answered_over_a_pipe(&words(&["format-set", behind]));
+        let refusal = (Some(2), format!("{lab_line}{takes_none}"));
+        assert_eq!(answer, refusal, "`format-set {behind}`");
     }
     let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n";
     let answer = answered_over_a_pipe(&words(&["reset"]));
