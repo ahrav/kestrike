@@ -2810,6 +2810,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.serve.lift_get_bound();
     }
 
+    #[cfg(test)]
+    pub(super) fn expected_at(&self) -> Option<u64> {
+        self.volume.expected_at()
+    }
+
     /// Reconfiguring the byte limit preserves `seats.out`.
     #[cfg(test)]
     pub(super) fn bound_gets(&mut self, bytes: Option<u64>) {
@@ -3020,6 +3025,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         // A longer body's fragments stay for a further turn while the body has a write command to send that their hand-over would delay.
         if self.handed > 0 && !(self.turn_fragment && self.body_unsent().is_some()) {
             self.hand_over(now_us);
+        }
+        if self.put.take_whole() {
+            self.volume.expect_publication(now_us);
         }
         self.release(now_us);
         if now_us >= self.timed_at_us {

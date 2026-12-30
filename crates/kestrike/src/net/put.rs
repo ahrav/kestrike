@@ -1027,6 +1027,8 @@ pub(super) struct PutCore<'m> {
     released: bool,
     /// Set when an upload ends unpublished, until the owner takes it.
     unpublished: bool,
+    /// Set when a fill takes its upload's last fragment, until the owner takes it.
+    whole: bool,
     run_waiter: bool,
     refused_run: u64,
     /// The fills that departed since the last take: published, failed or abandoned.
@@ -1233,6 +1235,7 @@ impl<'m> PutCore<'m> {
             deadlines: Deadlines::new(slots),
             released: false,
             unpublished: false,
+            whole: false,
             run_waiter: false,
             refused_run: 0,
             departed: Departed::default(),
@@ -3745,6 +3748,11 @@ impl<'m> PutCore<'m> {
         }
     }
 
+    /// Whether a fill took its upload's last fragment since the last call.
+    pub(super) fn take_whole(&mut self) -> bool {
+        std::mem::take(&mut self.whole)
+    }
+
     /// Whether an upload ended unpublished since the last call.
     pub(super) fn take_unpublished(&mut self) -> bool {
         std::mem::take(&mut self.unpublished)
@@ -4666,9 +4674,11 @@ impl<'m> PutCore<'m> {
                 }
             }
         }
-        let open = |put: &mut Put<'s, 'a, P>| put.base < put.count();
-        if moved && requests.put_mut(table).is_some_and(open) {
-            self.owe_ack(table.slot());
+        if moved && let Some(put) = requests.put_mut(table) {
+            self.whole |= put.consumed == put.count();
+            if put.base < put.count() {
+                self.owe_ack(table.slot());
+            }
         }
     }
 

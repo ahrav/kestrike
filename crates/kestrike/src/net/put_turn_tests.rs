@@ -201,6 +201,30 @@ fn a_fill_whose_last_write_ended_publishes_ahead_of_the_receive_step_and_the_hit
     });
 }
 
+/// The owner tells the volume of a publication to come in the turn that takes the last fragment, with a write of the upload still out, and in no turn ahead of it.
+#[test]
+fn the_turn_that_takes_an_upload_s_last_fragment_reads_the_provider_ahead_of_the_publication() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(45_000, 4210);
+        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &object);
+        let send = |scene: &mut Scene<'_, '_>, index| {
+            let (header, body) = piece(scene, upload, &object, index);
+            scene.inject_edited(PEER, &header, &body, |_| {});
+            scene.polls(2);
+        };
+        (0..count - 1).for_each(|index| send(&mut scene, index));
+        assert_eq!(
+            scene.owner.expected_at(),
+            None,
+            "a fragment is still to come"
+        );
+        send(&mut scene, count - 1);
+        assert!(scene.owner.expected_at().is_some());
+        assert!(writes_out(&scene) > 0, "a write stays at the device");
+        assert_eq!(scene.owner.put_report().published, 0);
+    });
+}
+
 #[test]
 fn a_fragment_checked_in_one_turn_and_copied_in_the_next_draws_one_ack() {
     let narrow = OwnerConfig {
