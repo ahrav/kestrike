@@ -154,14 +154,15 @@ fn run_refusing(
             sent.push((now, kind));
             true
         });
-        if let Some(terminal) = client.core.terminal(&client.requests, watched) {
-            let seen = (terminal.decided_us, terminal.outcome, terminal.decided_by);
-            let first = *ended.get_or_insert((now, seen.1, seen.2));
-            assert_eq!(
-                seen, first,
-                "at {now} the GET's terminal stands as the step of its end read it"
-            );
+        let seen = (client.core.terminal(&client.requests, watched))
+            .map(|terminal| (terminal.decided_us, terminal.outcome, terminal.decided_by));
+        if ended.is_none() {
+            ended = seen.map(|(_, outcome, by)| (now, outcome, by));
         }
+        assert_eq!(
+            seen, ended,
+            "at {now} the GET's terminal stands as the step of its end read it, and none stands ahead of that step"
+        );
         now += STEP;
     }
     Run {
