@@ -10,11 +10,13 @@ use super::step_tests::{
     Choices, Held, NEVER, Reached, cycle, run_cycle, step_duties, warm_objects,
 };
 use crate::failover::planned::{Deadline, ExitKind};
-use crate::failover::records::{NamedCheckpoint, Reach, ShardRecord};
+use crate::failover::records::{NamedCheckpoint, Reach, ShardRecord, Suffix};
 use crate::failover::report::Resume;
 use crate::failover::serving::{Cause, State};
 use crate::host::Exit;
-use crate::host::serve::loop_tests::{TestOwner, staged_over};
+use crate::host::fallback::Fallback;
+use crate::host::incarnation::{Fell, settle};
+use crate::host::serve::loop_tests::{TestOwner, staged_over, staged_unsettled_as};
 use crate::host::serve::tests::warm_volume_certified;
 use crate::net::PeerId;
 use crate::storage::checkpoint::{PlacementRefusal, ReserveRefusal, StageRefusal};
@@ -23,7 +25,8 @@ use crate::storage::next_start_fixture::Composition;
 use crate::storage::owner_fixture::set_clock;
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::volume_fixture::{BUFFER, specs_with};
-use crate::storage::{FillPublishError, InvalidateError, NextStart};
+use crate::storage::warm_sim::{SuffixRecord, block_unit, object_key, whole_block_records};
+use crate::storage::{FillPublishError, IO_UNIT, InvalidateError, NextStart};
 
 thread_local! {
     static STARTED: Cell<Option<ExitKind>> = const { Cell::new(None) };
@@ -1177,6 +1180,10 @@ type Removed = Result<bool, InvalidateError>;
 
 /// The observations of one tenure whose first planned exit runs under [`LATE_CAP_US`].
 struct RolledLate {
+    session: u64,
+    /// The object that the tenure fills between the first resume and the next planned exit, and the object that it
+    /// then invalidates.
+    late: [u8; 2],
     capture_named_at_start: Option<u32>,
     /// The kind of each planned exit, in start order.
     kinds: Vec<ExitKind>,
@@ -1222,7 +1229,7 @@ fn late_tenure(
     let standby = start.standby;
     designate(&volume.0, None);
     reset();
-    let (exit, (kinds, resumed, stages, window, suffixed, above), volume) =
+    let (exit, (session, kinds, resumed, stages, window, suffixed, above), volume) =
         staged_over(volume, |mut stage| {
             stage.rounds.write_once(&crate::storage::warm_sim::layout());
             let store = Unanswered::over(&stage.store, Arm::Timeout { commit: false });
@@ -1238,7 +1245,7 @@ fn late_tenure(
             let (mut kinds, mut resumed) = (Vec::new(), None);
             let mut stages = BTreeSet::new();
             let (mut filled, mut removed, mut suffixed) = (None, None, false);
-            let mut above = Vec::new();
+            let (mut above, mut session) = (Vec::new(), 0);
             let (served, _) = stage.serve_until(
                 |_, _, _| {},
                 |owner, now| {
@@ -1310,9 +1317,8 @@ fn late_tenure(
                     if starts() as usize > kinds.len() {
                         kinds.extend(started_kind());
                         above.extend(ahead);
-                        let (record, session) = (shard_record(&shared), owner.tenure().get());
-                        let mut suffixes = record.ancestry.as_slice().iter();
-                        suffixed = suffixes.any(|suffix| suffix.session == session);
+                        session = owner.tenure().get();
+                        suffixed = own_suffix(&shard_record(&shared), session).is_some();
                     }
                     let pass = &duties.capture.as_ref().unwrap().pass;
                     if let Pass::Writing {
@@ -1332,10 +1338,13 @@ fn late_tenure(
                 },
             );
             let volume = (stage.store.clone(), stage.media.clone());
-            let seen = (kinds, resumed, stages, (filled, removed), suffixed, above);
+            let window = (filled, removed);
+            let seen = (session, kinds, resumed, stages, window, suffixed, above);
             (served.exit, seen, volume)
         });
     let rolled = RolledLate {
+        session,
+        late: [keys[2], keys[3]],
         capture_named_at_start: start.checkpoint.map(|named| named.capture),
         kinds,
         resumed,
@@ -1348,9 +1357,61 @@ fn late_tenure(
     (rolled, volume)
 }
 
-/// Returns [`late_tenure`]'s observations and the next tenure's check of every key against the acknowledged
-/// changes.
-fn rolled_behind_a_late_pass(late: LatePass) -> (RolledLate, Result<(), String>) {
+fn own_suffix(record: &ShardRecord, session: u64) -> Option<Suffix> {
+    let mut suffixes = record.ancestry.as_slice().iter();
+    suffixes.find(|suffix| suffix.session == session).copied()
+}
+
+/// The stored record and the journal that a load of the volume reads for one tenure.
+struct LeftJournal {
+    record: ShardRecord,
+    /// The record's suffix of the tenure.
+    own: Option<Suffix>,
+    /// The written blocks from the record's cut to the certified end of `own`: each block's LSN with its records.
+    blocks: Vec<(u64, Vec<SuffixRecord>)>,
+}
+
+impl LeftJournal {
+    fn of(session: u64, (store, media): &(Shared, Media)) -> Self {
+        let record = shard_record(store);
+        let own = own_suffix(&record, session);
+        let above = own.map_or(0..0, |own| own.start.max(record.cut)..own.certified);
+        let media = media.borrow();
+        let written = |lsn| {
+            let at = block_unit(lsn) as usize * IO_UNIT;
+            let records = whole_block_records(&media[at..at + IO_UNIT], session, lsn)?;
+            Some((lsn, records))
+        };
+        let blocks = above.filter_map(written).collect();
+        Self {
+            record,
+            own,
+            blocks,
+        }
+    }
+
+    /// The LSN of the block that holds both the FILL of object `filled` and the INVALIDATE of object `removed`.
+    fn block_of(&self, [filled, removed]: [u8; 2]) -> Option<u64> {
+        let change = |record: &SuffixRecord| match record {
+            SuffixRecord::Insert(new) | SuffixRecord::Replace { new, .. } => (true, new.key),
+            SuffixRecord::Remove { identity, .. } => (false, identity.key),
+        };
+        let both = [(true, object_key(filled)), (false, object_key(removed))];
+        let mut blocks = self.blocks.iter();
+        let held = blocks.find(|(_, records)| {
+            let changes: Vec<_> = records.iter().map(change).collect();
+            both.iter().all(|change| changes.contains(change))
+        });
+        held.map(|(lsn, _)| *lsn)
+    }
+}
+
+/// Returns [`late_tenure`]'s observations, what `between` returns over the volume after that tenure's end, and the
+/// next tenure's check of every key against the acknowledged changes.
+fn rolled_behind_a_late_pass<T>(
+    late: LatePass,
+    between: impl FnOnce(&RolledLate, &(Shared, Media)) -> T,
+) -> (RolledLate, T, Result<(), String>) {
     use crate::host::serve::tests::warm_volume_holding;
     crate::host::serve::tests::inline(|| {
         let beyond = 2 * super::step_tests::wide().margin + 1;
@@ -1368,15 +1429,18 @@ fn rolled_behind_a_late_pass(late: LatePass) -> (RolledLate, Result<(), String>)
             keys = [7, 3, 8, 4];
         }
         let (rolled, volume) = late_tenure(late, volume, &mut held, keys);
+        let seen = between(&rolled, &volume);
         let (mut choices, mut reached) = (Choices::of(7), Reached::default());
         let next = cycle(volume, &mut held, &mut choices, &mut reached).map(drop);
-        (rolled, next)
+        (rolled, seen, next)
     })
 }
 
 /// After a roll ends at its deadline, the next roll takes the earlier pass's checkpoint when the record names it.
 /// The tenure then starts one pass and holds one stage slot, and the next tenure serves each change that this
-/// tenure acknowledged.
+/// tenure acknowledged. Behind a request's try, the record names that try's checkpoint and the tenure's own suffix,
+/// and one written block above the cut holds together the FILL and the INVALIDATE that the tenure acknowledged
+/// behind the deadline.
 #[test]
 fn a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_try() {
     use FillPublishError::History as Unfilled;
@@ -1392,7 +1456,9 @@ fn a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_t
         LatePass::Unpublished,
         LatePass::Requested,
     ] {
-        let (rolled, next) = rolled_behind_a_late_pass(late);
+        let (rolled, left, next) = rolled_behind_a_late_pass(late, |rolled, volume| {
+            LeftJournal::of(rolled.session, volume)
+        });
         let (kinds, resumed, passes, window, suffixed) = match late {
             LatePass::Published => (vec![captures, takes], late_resume, 1, (taken, kept), true),
             LatePass::PublishedAtTheBound => {
@@ -1431,10 +1497,37 @@ fn a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_t
                 "the publication the suffix asked cuts at most the margin of {margin} below a capacity one \
                  block below the bound: {above:?}"
             ),
-            LatePass::Requested => assert!(
-                stands(1) && above[1] > 0,
-                "the roll starts the window's changes above the cut of the request's pass: {above:?}"
-            ),
+            LatePass::Requested => {
+                assert!(
+                    stands(1) && above[1] > 0,
+                    "the roll starts the window's changes above the cut of the request's pass: {above:?}"
+                );
+                let named = left
+                    .record
+                    .checkpoint
+                    .expect("the record names a checkpoint");
+                assert_eq!(named.session, rolled.session);
+                let passes = &rolled.stages_from_first_exit;
+                assert!(
+                    passes.contains(&(named.capture, named.slot)),
+                    "the record names the checkpoint of the request's pass: {named:?}, {passes:?}"
+                );
+                let own = left
+                    .own
+                    .expect("the ancestry holds the tenure's own suffix");
+                let lsns: Vec<u64> = left.blocks.iter().map(|(lsn, _)| *lsn).collect();
+                println!(
+                    "{late:?}: cut {}, certified end {}, {} written journal blocks between them: {lsns:?}",
+                    left.record.cut,
+                    own.certified,
+                    lsns.len()
+                );
+                assert!(
+                    left.block_of(rolled.late).is_some(),
+                    "one written block above the cut holds the FILL and the INVALIDATE behind the deadline: {:?}",
+                    left.blocks
+                );
+            }
             LatePass::Published | LatePass::Unpublished => {}
         }
         if late == LatePass::Unpublished {
@@ -1442,6 +1535,53 @@ fn a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_t
             assert_eq!(rolled.capture_named_at_start, late_pass, "the premise");
         }
     }
+}
+
+/// Starts `volume` once and settles a bring-up that ends short of `Live`. Returns the settled cause and the
+/// fallback, or `None` for a start that reached `Live`.
+fn refused_load((store, media): &(Shared, Media)) -> Option<(String, Fell)> {
+    use crate::host::recover_tests::{Identity, own_holds};
+    let link = crate::host::link::Link::default();
+    let over = ((store.clone(), media.clone()), own_holds());
+    staged_unsettled_as(Identity::owner(), over, &link, |staged| {
+        let shorted = staged.err()?;
+        let mut client = crate::storage::store_tests::client(store);
+        let mut recovery = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+        let settled = settle(
+            &crate::host::HostGate::qualified(),
+            shorted.unbrought,
+            &mut client,
+            shorted.given,
+            &mut recovery,
+            (&link.status, std::num::NonZeroU32::MIN),
+            (|| shorted.rounds.round(), 1_000_000),
+        );
+        Some((settled.cause.to_string(), settled.fallback))
+    })
+}
+
+/// The zeroed block holds the FILL and the INVALIDATE acknowledged behind the deadline, so the control loses both at
+/// once. The load refuses the checkpoint and the settlement drops it, so the next tenure opens cold. Its check stops
+/// at object 3, the first key it should hold, and tells neither lost change from the other.
+#[test]
+fn control_a_lost_block_of_the_resumed_tenure_s_journal_fails_the_next_tenure_s_check() {
+    let (_, refused, next) = rolled_behind_a_late_pass(LatePass::Requested, |rolled, volume| {
+        let left = LeftJournal::of(rolled.session, volume);
+        let lost = left
+            .block_of(rolled.late)
+            .expect("the block of both changes");
+        let at = block_unit(lost) as usize * IO_UNIT;
+        volume.1.borrow_mut()[at..at + IO_UNIT].fill(0);
+        refused_load(volume)
+    });
+    let (cause, fell) = refused.expect("the load of the lost block ends short of Live");
+    assert_eq!(cause, "LoadRefusal::StaleWrite cause=Saved");
+    assert!(matches!(fell, Fell::Back(Fallback::Dropped(_))), "{fell:?}");
+    let mismatch = next.expect_err("the next tenure's check fails");
+    assert!(
+        mismatch.starts_with("object 3: served None, held Some("),
+        "{mismatch}"
+    );
 }
 
 /// A certify the store refuses as unavailable resumes the tenure in place: admission reopens, `E` and the sessions
