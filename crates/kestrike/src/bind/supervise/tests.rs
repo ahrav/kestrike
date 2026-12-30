@@ -2081,6 +2081,7 @@ fn an_exit_hands_over_the_closing_status_the_cell_refused_and_the_next_child_sta
             let cell = StatusCell::default();
             let withdrawn = |incarnation: Incarnation| {
                 let entry = VolumeEntry {
+                    shard: Shard::new(1).unwrap(),
                     serving: Some(serving::State::Withdrawn),
                     withdrawal: Some(Withdrawal::Conflict),
                     ..bare("vol-0a", RecordedRole::Owner)
@@ -2162,6 +2163,7 @@ fn a_withdrawn_tenure_s_later_label_is_recorded_once_and_the_reader_returns_it()
             let cell = StatusCell::default();
             let withdrawn = |incarnation: Incarnation, label: Withdrawal, flip: bool| {
                 let entry = VolumeEntry {
+                    shard: Shard::new(1).unwrap(),
                     serving: Some(serving::State::Withdrawn),
                     flip,
                     withdrawal: Some(label),
@@ -2204,8 +2206,6 @@ fn a_withdrawn_tenure_s_later_label_is_recorded_once_and_the_reader_returns_it()
     );
 }
 
-/// Before each `end` line the shell writes a `counts` line with `reports_late` of that child's last status, or
-/// `none` where the child sent no status or its last status holds no count.
 #[test]
 fn the_record_states_the_late_reports_of_each_child_s_last_status_ahead_of_its_end() {
     exact_child::run(
@@ -2217,6 +2217,7 @@ fn the_record_states_the_late_reports_of_each_child_s_last_status_ahead_of_its_e
             let laid = |incarnation: Incarnation, _: Option<Ended>| {
                 let counted = |late: Option<u32>| Status {
                     entry: Some(VolumeEntry {
+                        shard: Shard::new(1).unwrap(),
                         reports_late: late,
                         ..bare("vol-0a", RecordedRole::Owner)
                     }),
