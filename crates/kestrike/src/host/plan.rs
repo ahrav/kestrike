@@ -356,6 +356,9 @@ const fn uploads(follows: Follows, operations: Option<u64>, bytes: Option<u64>) 
 const RECEIVE_WHOLE: (u32, u32) = (2_048, 1_056);
 const RESERVE_UNITS: u64 = 1;
 const WARM_AN_ENTRY: usize = 136;
+/// What a warm load of a storage that shares tail pages holds beside [`WARM_AN_ENTRY`]: a word for each slot's page
+/// and three for each entry's.
+const WARM_A_MEMBER: usize = 32;
 const CUT_AN_ENTRY: usize = 88;
 const TERMS_MARGIN: usize = 32;
 /// Shards of the index.
@@ -730,6 +733,7 @@ fn warm_terms(
     guard: usize,
     buffer_bytes: u32,
     (side, backing, place, queue): (usize, usize, usize, usize),
+    tails: bool,
 ) -> Option<usize> {
     let entries = layout.entries as usize;
     let limits = LoadLimits {
@@ -740,7 +744,7 @@ fn warm_terms(
         n_max: entries,
         record_chunk_len: CHUNK,
         extents: EXTENTS,
-        tails: false,
+        tails,
     };
     let named = NamedCheckpoint {
         units: layout.slot_units,
@@ -766,8 +770,13 @@ fn warm_terms(
         warm_windows(buffer_bytes),
     );
     let read = SlotReader::estimate(layout, (named, 0, &chain), (&limits, SHARDS), held).ok()?;
-    let terms = (entries.checked_mul(WARM_AN_ENTRY))
-        .and_then(|install| install.checked_add(read))
+    let (an_entry, pages) = match tails {
+        true => (WARM_AN_ENTRY + WARM_A_MEMBER, payload.div_ceil(8)),
+        false => (WARM_AN_ENTRY, 0),
+    };
+    let terms = (entries.checked_mul(an_entry))
+        .and_then(|install| install.checked_add(pages))
+        .and_then(|sum| sum.checked_add(read))
         .and_then(|sum| sum.checked_add(guard.checked_mul(2)?))
         .and_then(|sum| sum.checked_add(side))
         .and_then(|sum| sum.checked_add(backing))
@@ -1404,12 +1413,29 @@ impl Plan {
         Ok(plan)
     }
 
+    /// TAILS-IF-THEY-FIT: where the engine budget has no room for the tables of shared pages, the plan shares none.
+    /// So each configuration that planned under a build that shares none plans under this one.
     fn with_free(
         config: &Config,
         recovery: CpuSet,
         mapped: Option<&NvmeBinding>,
         form: Form,
-        free_slots: Option<u32>,
+        free: Option<u32>,
+    ) -> Result<Self, Refused> {
+        let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
+        let plan = |shares| Self::with_tails(config, recovery, mapped, form, (free, shares));
+        match AttachShape::shares_tails(kind) {
+            true => plan(true).or_else(|_| plan(false)),
+            false => plan(false),
+        }
+    }
+
+    fn with_tails(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: Option<&NvmeBinding>,
+        form: Form,
+        (free_slots, shared_tails): (Option<u32>, bool),
     ) -> Result<Self, Refused> {
         let most = form.most;
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
@@ -1572,7 +1598,7 @@ impl Plan {
             block_roots: 0,
             kept_tails: 0,
             kept_bytes: AttachShape::facts(kind).kept_bytes,
-            shared_tails: AttachShape::shares_tails(kind),
+            shared_tails,
             reserve_units: RESERVE_UNITS,
             record: RecordConfig { chunk_len: CHUNK },
             nodes: node_zero(),
@@ -1664,7 +1690,14 @@ impl Plan {
         // warm-start allowance.
         let queue = suffix.limits.queue_blocks.saturating_mul(IO_UNIT);
         let fixed = (side.used(), backing, storage.place_bytes(), queue);
-        let terms = warm_terms(&layout, payload, guard, shape.buffer_bytes, fixed);
+        let terms = warm_terms(
+            &layout,
+            payload,
+            guard,
+            shape.buffer_bytes,
+            fixed,
+            shared_tails,
+        );
         let passes = pass_bytes(&layout);
         let (Some(allowance), Some(headroom)) = (
             terms.map(|terms| terms.max(BUDGET)),

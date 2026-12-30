@@ -11616,7 +11616,7 @@ fn the_start_s_allowance_is_the_warm_terms_over_the_arena_s_own_charge_and_grows
         assert!(backing >= 19 * (2 << 20), "{backing}");
         let terms = |backing| {
             let fixed = (side.used(), backing, plan.place_bytes(), queue_bytes(&plan));
-            super::warm_terms(&layout, payload, guard, 262_144, fixed).expect("the terms")
+            super::warm_terms(&layout, payload, guard, 262_144, fixed, false).expect("the terms")
         };
         assert_eq!(plan.allowance(), terms(backing).max(BUDGET), "{keys}");
         assert_eq!(BUDGET < terms(backing), past, "{keys}");
@@ -13054,7 +13054,7 @@ fn the_start_s_allowance_holds_the_pool_s_lists_by_place_and_a_thirty_second_of_
     let backing = arena.expect("the arena validates").charge();
     let terms = |place| {
         let fixed = (side.used(), backing, place, queue_bytes(&plan));
-        super::warm_terms(&layout, payload, guard, 262_144, fixed).expect("the terms")
+        super::warm_terms(&layout, payload, guard, 262_144, fixed, false).expect("the terms")
     };
     assert_eq!(plan.allowance(), terms(place));
     assert!(
