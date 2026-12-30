@@ -1503,7 +1503,10 @@ impl<P: Platform> Storage<P> {
         self.maintain.sweep.write(sweep);
     }
 
-    pub(crate) fn sweep_behind_load(&self, clock: u64) {
+    /// The hand and the horizon begin behind a warm load that ended with the insertion clock at `clock` and restored
+    /// `members`.
+    pub(crate) fn sweep_behind_load(&self, clock: u64, members: u64) {
+        self.maintain.horizon.load(clock - members, clock);
         self.maintain.sweep.loaded.store(clock, Ordering::Relaxed);
         self.resume_sweep(Sweep {
             start: clock,

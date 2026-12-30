@@ -1008,7 +1008,7 @@
         {"path": "crates/kestrike/src/storage/publish.rs", "quote": "fn publish_from<P: Platform, B: Binding>(", "digest": "5a77ab942b8647810c43961f8d59c50fdee3dc032e10f1eade284a31fdb95585"},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "fn publish(&mut self)", "digest": "5ebb8b9bc1a6af8946f7b7e461ba0e7c57c54171add464c9abae4893f8c6a300"},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "pub(super) fn admits(state: State) -> bool", "digest": "7dcf8a0991087ddc02692b2d04f7d541a02bc2b5b2d85048f89b22a5e6fb4e72"},
-        {"path": "crates/kestrike/src/storage/tables/lanes.rs", "quote": "pub(crate) fn install(", "digest": "7cb1d13f0a138e29b338c647dfc76fb74273be8a669520bb59189446a1ae2405"},
+        {"path": "crates/kestrike/src/storage/tables/lanes.rs", "quote": "pub(crate) fn install(", "digest": "cf398723107316e9b1d843b195f97b0db1642d3abd385cce479421988e81bf24"},
         {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub(crate) fn begin_replay(", "digest": "91c5b8e260e10f7730c247fdf6ce217313bdb061b789591e0f139a489bd79c52"},
         {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub(crate) fn begin_replay_under(", "digest": "ddf75f4ded2a83e0fcc5cc174b4d5da86df0fd07a4d880f063990b9e0243df0d"},
         {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "fn replay_from(&mut self, feed: FeedContract, from: u64) -> Result<State, ReadinessError>", "digest": "4dbb750458ed8726c5409c43e8b578e0822b47085f3fd5059698dadbe2a5bd68"},
@@ -1022,7 +1022,7 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "Reuse",
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Reuse => \"reuse\","},
-        {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "fn hold(&mut self)", "digest": "1eb057180ea4a8a257beb757706caf7cfcd7f66510e875922e6f607d5e4b3207"},
+        {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "fn hold(&mut self)", "digest": "3cc6c411e27a3e53d7fd950cde67272d7d2ced9876469ac6b9268ae9ba725bff"},
         {"path": "crates/kestrike/src/storage/reserve.rs", "quote": "fn claim(", "digest": "25de002d309396accd79ac811c0a99aa0807bc174f942628c4b300639056e1df"}
       ],
       "note": "`hold` rebuilds the allocator with the restored extents held and, beside them, the runs of the omitted entries' units that no restored extent covers, which the storage keeps until the tenure's first committed or confirmed Publish; it holds the tail units of the restored members too, and marks each tail unit of a member that the load read and did not install, which stays taken until that Publish; every other unit is free, and a later fill's `claim` reserves an extent once `Word::fill_refusal` admits it, behind the suffix log's open or, behind a failed or lost data unit, behind that Publish. A `claim` of a pool that keeps the extent of a failed write beside its hold set is refused, which takes steps of the model's `Reuse` away and adds none. The model's `Free` reads the old process's queue; the code rests on the stop proof the restart takes before the fencing boundary."
