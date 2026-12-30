@@ -2423,19 +2423,7 @@ pub fn lab_client<'l>(
 }
 
 #[cfg(any(test, kestrike_lab))]
-fn owner_client<'l>(
-    lock: &'l mut OwnerLock,
-    nvme: &NvmeBinding,
-    call_us: u64,
-) -> Result<
-    (
-        &'l OwnerLock,
-        Client<impl Store + Send + use<'l>, impl WatermarkLog + Send + use<'l>>,
-        Named,
-    ),
-    String,
-> {
-    let lock: &'l OwnerLock = lock;
+fn servable(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<(), String> {
     let single = reach(nvme);
     if single != Reach::Shared && !crate::storage::device::serves_kind(nvme.kind, nvme.pci) {
         let check = OpenReason::SingleReach(SingleReachCheck::Unsupplied);
@@ -2454,6 +2442,24 @@ fn owner_client<'l>(
                 .to_owned(),
         );
     }
+    Ok(())
+}
+
+#[cfg(any(test, kestrike_lab))]
+fn owner_client<'l>(
+    lock: &'l mut OwnerLock,
+    nvme: &NvmeBinding,
+    call_us: u64,
+) -> Result<
+    (
+        &'l OwnerLock,
+        Client<impl Store + Send + use<'l>, impl WatermarkLog + Send + use<'l>>,
+        Named,
+    ),
+    String,
+> {
+    let lock: &'l OwnerLock = lock;
+    servable(lock, nvme)?;
     let (dir, owner) = store_dir(lock)?;
     let store = LocalStore::over(dir, owner).map_err(|error| format!("soak store: {error}"))?;
     let (log, _) = seeded(&store, &[shard_of(0)]).map_err(Unopened::text)?;
@@ -2479,6 +2485,11 @@ pub type LabRangesStore<'l> = RangesStore<'l>;
 
 #[cfg(any(test, kestrike_lab))]
 impl<'l> RangesStore<'l> {
+    pub fn of_one_owner(lock: &'l OwnerLock, nvme: &NvmeBinding) -> Result<Self, String> {
+        servable(lock, nvme)?;
+        Self::open(lock, 1)
+    }
+
     pub fn open(root: &'l OwnerLock, owners: u8) -> Result<Self, String> {
         let (dir, owner) = store_dir(root)?;
         let shards: Vec<Shard> = (0..owners).map(shard_of).collect();
