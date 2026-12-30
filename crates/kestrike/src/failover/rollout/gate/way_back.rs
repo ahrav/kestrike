@@ -6,13 +6,16 @@
 //! - OUT-AHEAD: for an admission in the rollback release by this gate, or by one whose record it took,
 //!   [`WayBack::passes`] skips a pair when its owner reads [`Reason::OwnerNotServing`] and the owner's spell began at
 //!   or ahead of that admission. A row from a log shows no such time, so its pairs count.
+//! - OUTLIVED: an abandoned restart of another release holds its host in no flight while the owner it was to restart
+//!   reads [`Reason::OwnerNotServing`], this gate has heard it out for at least `progress_us` microseconds, and
+//!   [`flips`] is false. That owner is out already, and the request binds no later tenure. A row from a log stays.
 //! - ENDS-AT-THE-TARGET: [`WayBack::counts`] admits an owner's unplanned end to the wave's count of ends only where
 //!   the fresh reports of the owner's host and of the host that its record names standby both name the target.
 
 use std::collections::BTreeSet;
 
 use super::spells::Spells;
-use super::{Action, Admitted, Observation, Reason, ShardFact, Started, owner_serving};
+use super::{Action, Admitted, Observation, Progress, Reason, ShardFact, Started, owner_serving};
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::rollout::grade::entry_of;
 use crate::failover::zone_loop::status::ShardState;
@@ -55,6 +58,30 @@ impl<'a> WayBack<'a> {
         action.release() == Some(self.release)
             && self.leaves(host, observation)
             && (self.left.contains(&host) || observation.shards.iter().any(beside))
+    }
+
+    pub(super) fn outlives(
+        &self,
+        row: &Admitted,
+        observation: &Observation<'_>,
+        progress_us: u64,
+    ) -> bool {
+        let (shard, ..) = row.action.shard;
+        let stays = |fact: &ShardFact<'_>| {
+            fact.record.is_some_and(|record| {
+                record.owner == row.action.host
+                    && out(record, observation)
+                    && !flips(fact, record, observation)
+                    && self.spells.owner_heard_us(record) >= Some(progress_us)
+            })
+        };
+        matches!(row.progress, Progress::Abandoned { spent: false, .. })
+            && row.own_us.is_some()
+            && row
+                .action
+                .release()
+                .is_some_and(|release| release != self.release)
+            && observation.shard(shard).is_some_and(stays)
     }
 
     pub(super) fn counts(&self, record: &ShardRecord, observation: &Observation<'_>) -> bool {
