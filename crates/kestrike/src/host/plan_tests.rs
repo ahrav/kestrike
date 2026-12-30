@@ -3990,23 +3990,37 @@ pub(crate) fn put<'m>(
 fn put_for<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
     upload: &mut Upload,
-    (key, version): ([u8; 32], u64),
+    named: ([u8; 32], u64),
     (object, ttl_ms): (&[u8], u32),
+    now: u64,
+) -> (Option<UploadOutcome>, bool) {
+    let ended = upload.is_some_and(|(id, ..)| client.put_outcome(id).is_some());
+    let round = put_within(client, upload, named, (object, ttl_ms, 2_000_000), now);
+    assert!(!ended || round.0.is_some(), "an ended upload retires");
+    round
+}
+
+pub(crate) fn put_within<'m>(
+    client: &mut Client<'m, LinkEnd<'m>>,
+    upload: &mut Upload,
+    (key, version): ([u8; 32], u64),
+    (object, ttl_ms, wait_us): (&[u8], u32, u64),
     now: u64,
 ) -> (Option<UploadOutcome>, bool) {
     match *upload {
         None => {
-            if let Ok(id) = client.put(key, CacheVersion(version), now, 2_000_000) {
+            if let Ok(id) = client.put(key, CacheVersion(version), now, wait_us) {
                 *upload = Some((id, false, 0));
             }
         }
         Some((id, prepared, supplied)) => {
             if let Some(outcome) = client.put_outcome(id) {
-                let abandoned = outcome == UploadOutcome::Unknown && client.abandon(id);
-                assert!(
-                    client.retire(id),
-                    "an ended upload retires; abandoned {abandoned}"
-                );
+                if outcome == UploadOutcome::Unknown {
+                    client.abandon(id);
+                }
+                if !client.retire(id) {
+                    return (None, false);
+                }
                 *upload = None;
                 return (Some(outcome), false);
             } else if !prepared {
