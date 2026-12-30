@@ -6448,6 +6448,22 @@ held, with its anchor and its rights, until `certify` covers the anchor and
 frees departed fill records, `close` shuts admission, `closeService` is the
 bounded cleanup after it, and `tick` advances the clock one second.
 
+An attempt and the object it publishes carry one of two versions. `begin`
+grants an attempt at version 1 and `beginAt(2)` one at version 2.
+`invalidateSparing(high, admits)` is `Storage::invalidate_sparing` under the
+owner's test: an INVALIDATE of the versions up to `high` judges the resident
+and the key's current attempt each by its own version, and leaves one whose
+version lies above `high` where `admits` holds, the coverage's answer for
+that version with the new interval. `invalidate` is the INVALIDATE up to the
+highest version, which spares nothing. `invalidateRefused` is an INVALIDATE
+whose removal the journal refuses while a resident is to leave: the attempt
+is revoked, the resident stays mapped, and the call answers `History`, which
+acknowledges nothing. `leave` is the maintenance stage that takes out a
+resident whose read failed twice: it asks no count, so the resident leaves
+under its leases, and it is refused `Replacing` while an attempt is current.
+`step` holds the choices it held, each at version 1; `stepVersions` adds
+`beginAt(2)`, `leave` and the two INVALIDATEs of version 1.
+
 The simulator judges histories against the reference in
 `crates/kestrike/src/oracle/key_model.rs`, which states the labels a key
 may serve. This model states the slot, fill-table, right and ledger
@@ -6470,8 +6486,9 @@ against `Storage` and fed to that oracle as rows.
 | `UnitsConserved` | The free, reserved, resident and retired ledger terms equal the slot census and sum to the unit count. | P-N-15. |
 | `RemovalLegal` | An expiry removes only an unleased resident at or past its deadline, and an eviction only an unleased resident while no undeparted attempt is current. | `storage::expire` and `storage::evict` module documentation; the oracle's rules for an expiry before the deadline and an eviction while a fill is current. |
 | `ClosedAdmitsNothing` | After close no grant, reservation, receive, publication, hit or invalidation is acknowledged. | The `storage` module documentation of close; the oracle's rules for each operation after the cache closed. |
+| `SparedLiesAbove` | Behind an acknowledged INVALIDATE no resident and no current attempt of the key has a version at or below its high end. | The documentation of `Storage::invalidate_sparing` and of `Fencing::spares`. No obligation record states it. |
 
-[The keyops family](../crates/kestrike-tools/src/quint_check/keyops.rs) declares 72 cases. Every trace issues at
+[The keyops family](../crates/kestrike-tools/src/quint_check/keyops.rs) declares 84 cases. Every trace issues at
 most `SERIALS = 4` attempts and advances the clock at most `MAXT = 2`
 seconds. `keyops-safety` checks `safety`, the conjunction of the fourteen
 properties, under the free scheduler at `BOUND = 16` over `UNITS = 3`, and
@@ -6492,6 +6509,19 @@ outcome. Each mutant replaces model text and must break its property first
 at the last step of its recipe. These are finite checks at the stated
 bounds.
 
+Twelve cases are of the two versions. `keyops-safety-versions` and
+`keyops-safety-versions-two-units` check `safety`, the fifteen properties,
+under `stepVersions` at `BOUND = 14`, over three units and over two;
+`keyops-SparedLiesAbove` checks that property alone under `stepVersions` at
+`BOUND = 12`. Four witnesses under `stepVersions` at `BOUND = 12` reach an
+INVALIDATE that leaves the resident and revokes an older attempt beside it,
+one that ends the resident and leaves a newer attempt, a refused INVALIDATE
+that revokes the attempt beside the resident that stays, and a `leave` of a
+leased resident. The searches under `stepVersions` stand at 14 steps because
+one search at 16 passed 12,978,257 distinct states at its seventeenth level
+with 5,407,192 more waiting, against 3,608,685 for `keyops-safety`; the
+earlier cases search `step` and keep their counts.
+
 | Case | Outcome |
 |---|---|
 | `run-expiry` | A lookup is refused at the right limit; the deadline passes, a lookup answers `Expired`, the sweep waits for the last lease and then removes the object; service returns the unit after a certification, and a second fill reuses it and is hit. |
@@ -6502,6 +6532,7 @@ bounds.
 | `run-evict` | An eviction is refused while an attempt is current; that attempt's publication past its deadline is refused and the incumbent keeps serving; the eviction then removes the unleased incumbent, and after a close a reservation is refused. |
 | `run-close` | Close refuses a receive, a grant, a lookup and an invalidation, and the publication of the fill whose receive it refused is refused `Incomplete`; the held leases stay valid, and two close-service calls return every unit. |
 | `run-shut` | A written fill's publication after close is refused and close service returns its unit. |
+| `run-spare` | An INVALIDATE up to version 1 ends the resident of version 1 and leaves the attempt of version 2, which publishes; once service returned the first unit, a second one leaves the new resident and revokes an attempt of version 1 beside it, whose publication is refused `Superseded`; a third, behind which the coverage does not admit the resident, ends it. |
 
 | Mutant | Breaks |
 |---|---|
@@ -6526,6 +6557,9 @@ bounds.
 | `expire-removes-leased` | `RemovalLegal`: the expiry sweep removes a leased object. |
 | `evict-ignores-attempt` | `RemovalLegal`: an eviction ignores the key's current attempt. |
 | `lookup-ignores-close` | `ClosedAdmitsNothing`: a lookup ignores the close. |
+| `spare-judges-the-attempt-by-the-resident` | `SparedLiesAbove`: an INVALIDATE that leaves a newer resident also leaves the older attempt beside it. |
+| `refused-invalidate-ends-the-mapping` | `RejectOwnsNothing`: an INVALIDATE that the journal refuses still ends the resident's mapping. |
+| `leave-frees-the-slot` | `EvictNoReuse`: a `leave` returns the resident's unit at once, under its lease. |
 
 `crates/kestrike/src/storage/keyops_fixtures` holds the eight runs'
 traces, each with its recipe and the model's SHA-256.
@@ -6542,11 +6576,17 @@ the history oracle must pass with its History obligation activated; four
 altered traces fail it by the key model's rule. The `keyops-replay` case
 regenerates the traces with `keyops_fixtures`, compares their states with
 the committed fixtures and replays them. The replay shows agreement on these eight schedules; it is no
-refinement proof.
+refinement proof. `run-spare` has no committed trace, and no trace takes a step that `stepVersions`
+adds: the replay drives no INVALIDATE that spares, none that the journal refuses and no `leave`.
 
 The model holds one key, one shard and one write per fill, and its slots
 hold one unit each, so `CleanReserve` stands for every space refusal
-(`CleanReserve`, `ObjectSlotsFull`, `PayloadFull`). These stay outside it,
+(`CleanReserve`, `ObjectSlotsFull`, `PayloadFull`). It holds no coverage:
+`admits` is a choice of the step, so the model says that an INVALIDATE leaves
+only what lies above its high end, and says nothing of whether the coverage
+admits what it left; [the coverage model](#coverage-model) states that half.
+A refused INVALIDATE refunds the revoked upload's place in the index, which
+the model does not hold. These stay outside it,
 each with the Rust tests that check it: fill joins and their followers
 (`storage::join_tests`), fingerprint collisions (`storage::publish_tests`,
 `storage::lookup_tests`), multi-extent objects and the builder escrow
@@ -6966,6 +7006,13 @@ conjunct reads. The client's outcome rules,
 source custody, the read, expiry of the retained terminal row, device stops,
 volume loss, deadlines and liveness stay with Lifecycle.
 
+The model speaks of an upload that copies: both writes leave once every
+fragment is credited, so each byte on the device was checked ahead of its
+write. An upload that lends sends a fragment to the device behind its
+header's tag and checks the body beside the write;
+[payload.qnt](payload.qnt) holds that upload, and no property of this model
+says anything of it.
+
 The finite instance is one upload of two fragments whose record takes two
 write commands, range 0 carrying the record's header and range 1 the rest
 of the payload, and at most one successor upload of the same key, of one
@@ -6978,20 +7025,31 @@ base, which is when the owner hands payload to the fill; a new fragment
 behind a missing one is credited and acknowledged like any other, and
 `witnessRevokedBehindBase` reaches that branch. `differ(i)` is a copy of a credited
 fragment with other bytes and ends the upload `ConflictingData`. `cancel`
-ends it `Cancelled`. `invalidate` revokes the upload. `terminal(w, ok)` is
+ends it `Cancelled`. `invalidate` revokes the upload behind its BEGIN, in the
+authority stage as well, where the upload waits for its grant: `prepare`
+grants only an upload that no INVALIDATE revoked, and `endRevoked` ends a
+revoked one ahead of its READY as `Contended`, with no write. That end is
+the PREPARE that meets the revoked record, or the owner's turn that finds
+the upload revoked in its wait. `terminal(w, ok)` is
 the device terminal of range `w`: a failed write ends the upload
 `DeviceError`, the last successful one publishes and answers RESULT, or
 ends a revoked upload `Contended`. An upload that ends with a write
 outstanding drains until its last terminal. `sbegin` is the successor's
 BEGIN, PREPARE and DATA after a revocation, which submits its one write,
 and `sterminal(ok)` its terminal, which publishes the successor or fails
-it.
+it. `terminalWaits(w)` is the last write's good terminal on a turn in which
+the publication waits, for room in the journal or for a busy gate: the
+upload stays ready with both ranges written. `publish` is the publication
+on a later turn, which asks the revocation again and ends a revoked upload
+`Contended`. `step` holds the nine choices it held, in which the owner
+publishes inside the terminal's step; `stepWaits` adds `endRevoked`,
+`terminalWaits` and `publish`.
 
 Abstractions:
 
-- The owner answers, submits, fails and publishes inside the step that
-  enables it. Lifecycle lets each wait; the model keeps the one schedule in
-  which none does.
+- The owner answers, submits and fails inside the step that enables it.
+  Lifecycle lets each wait; under `step` the model keeps the one schedule in
+  which none does, and under `stepWaits` the publication alone can wait.
 - The owner learns of a revocation at the next new fragment that extends
   the cumulative base or at its last write's terminal, where Lifecycle lets
   `OFail` report it at any step after `OInvalidate`.
@@ -6999,8 +7057,11 @@ Abstractions:
   0. Lifecycle submits a payload range once its own fragments arrived.
 - A differing copy arrives only for a credited fragment, as in Lifecycle's
   `NConflict`. The successor is one step from BEGIN to its submitted write.
-- Frames to an upload that ended, an invalidation outside the ready stage
-  and a second successor are outside the model.
+- Frames to an upload that ended, an invalidation of an upload that has no
+  BEGIN or has ended, and a second successor are outside the model. An upload
+  that waits for its grant holds no run, no place and no write, so the model
+  says nothing of the waits themselves, of their deadlines or of the order in
+  which waiting uploads are granted.
 
 No equivalence between this model and `Lifecycle.tla` was checked; the
 cases below are claims about the Quint restatement. Of Lifecycle's actions
@@ -7020,9 +7081,11 @@ actions send are the inputs of `begin`, `prepare`, `data` and `cancel`.
 | `HeaderLast` | The header range submits after the payload range. |
 | `WriteCustody` | An ended upload has no write outstanding. |
 | `SuccessorIsolated` | A successor publishes only after its own write's terminal. |
+| `GrantNeedsStandingRecord` | No READY leaves for an upload that an INVALIDATE revoked. |
 
-[The put family](../crates/kestrike-tools/src/quint_check/put.rs) checks `safety`, the conjunction of the five,
-with the free scheduler at `BOUND = 10` steps. Sixteen reachability
+[The put family](../crates/kestrike-tools/src/quint_check/put.rs) checks `safety`, the conjunction of the six,
+with the free scheduler at `BOUND = 10` steps, under `step` as `put-safety`
+and under `stepWaits` as `put-safety-waits`. Seventeen reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach a
 publication, an out-of-order first fragment, a repeated fragment answered
 while writes are outstanding, a differing copy that ends the upload at once
@@ -7032,7 +7095,10 @@ error with and without another write outstanding, a revocation learned at a
 new fragment and at the last terminal, a fragment credited under a
 revocation while the base stays at zero, a successor published beside the old
 upload's outstanding write, the old upload's late terminal after that
-publication, and a failed successor.
+publication, a failed successor and a successor published beside an upload
+that still waits revoked. Three more, under `stepWaits`, reach an upload that
+ends revoked ahead of its READY, a publication on a later turn and an upload
+that an INVALIDATE revokes between its last write's end and its publication.
 
 Two of the witnesses name a path that the event and the stage alone do not
 tell from another, and each reads a fact its action records in the state:
@@ -7047,30 +7113,37 @@ run's last action, and the run ends in the state the case names.
 | `put-beside-witnessDuplicate` | `begin`, `prepare`, `data(0)`, `data(1)`: the fragment that completes the object. | A first DATA of fragment 1 answered with both writes submitted |
 | `put-beside-witnessCancelAtAuthority` | `begin`, `prepare`, `cancel`: a cancel in the ready stage with no fragment credited. | `Cancelled`, ended, with `cancelled` at `ready` |
 
-Three directed runs are checked with
+Six directed runs are checked with
 `BOUND` set to the recipe's length, each with its reachability case:
 `put-run-published`, `put-run-late-write-beside-successor`, which passes
 through the state of Lifecycle's witness of a late write of the revoked
-serial beside its successor and runs on to the old upload's end, and
-`put-run-failed-header`. Seven mutations each break the
+serial beside its successor and runs on to the old upload's end,
+`put-run-failed-header`, `put-run-revoked-ahead-of-ready`, in which an
+INVALIDATE revokes the upload in the authority stage, a successor begins
+beside it, the upload ends with no write and the successor publishes,
+`put-run-published-later` and `put-run-revoked-before-publication`. Nine mutations each break the
 property their case names: publication with the payload range unwritten,
 under a revocation, and with a repeated fragment credited twice
 (`PublishedComplete`); a differing copy that replaces the credited bytes
 (`PublishedClientBytes`); the header range submitted first (`HeaderLast`); a
-cancel that ends the upload with writes outstanding (`WriteCustody`); and a
-successor published at its submission (`SuccessorIsolated`). These are
-finite checks at the stated bounds. The 33 cases took 179 seconds at eight
-workers, one case at a time, on a shared 128-core development host.
+cancel that ends the upload with writes outstanding (`WriteCustody`); a
+successor published at its submission (`SuccessorIsolated`); a grant of a
+revoked upload (`GrantNeedsStandingRecord`); and, as
+`put-mutant-PublishedComplete-publishes-behind-a-revocation`, a publication
+on a later turn that does not ask the revocation again (`PublishedComplete`).
+These are finite checks at the stated bounds. The 46 cases took 205
+seconds at eight workers, one case at a time, on an aarch64 host of 32 vCPUs,
+where the 33 cases before took 142 and 140 seconds in two runs.
 
 ### Replay of the PUT owner model
 
 `bash scripts/tool.sh put_fixtures --quint QUINT --output DIR` writes
-seventeen traces with `quint run --mbt`, with `DIR` and `QUINT` as
-[Writing replay traces](#writing-replay-traces) states. Fourteen traces
+nineteen traces with `quint run --mbt`, with `DIR` and `QUINT` as
+[Writing replay traces](#writing-replay-traces) states. Sixteen traces
 follow directed recipes, each run
 with `BOUND` set to its length. Three run the model's own `step` under
-pinned seeds at `BOUND = 10` and take five, seven and four steps, each
-ending in a state where `step` enables no action. All seventeen are
+pinned seeds at `BOUND = 10` and take five, seven and five steps, each
+ending in a state where `step` enables no action. All nineteen are
 committed under `crates/kestrike/src/net/put_replay_fixtures`, each naming
 the model's sha256, its recipe, its seed and its step count, and
 `each_committed_trace_is_written_byte_for_byte` of
@@ -7083,7 +7156,7 @@ to carry the names, recipes, seeds and step counts of the put declaration in
 `quint/put.qnt` and a `states` value one longer than the declared steps.
 The case `the_recording_names_the_blob_of_each_trace_model_and_loaded_module`
 of the same file requires the Git blob of `quint/put.qnt` and of each of
-the seventeen traces to equal the one that file records: a byte-identical
+the nineteen traces to equal the one that file records: a byte-identical
 regeneration passes it, and a change of those bytes fails it.
 `net::put_replay_tests` replays them against the owner of `net/put.rs`, its
 storage and the simulated disk and links, on one thread. The replay starts
@@ -7105,7 +7178,9 @@ its object. It also requires the owner's live upload count, the count of
 the device's outstanding commands and the key's visibility to equal what
 the model's state gives. At a BEGIN the replay requires one AUTHORITY with a
 nonzero allocation, and at an invalidation it requires the owner to revoke
-the upload's serial and remove no record. At the DATA where the model moves
+the upload's serial and remove no record. At an `endRevoked` the replay
+sends the upload's PREPARE, which meets the revoked record, and requires the
+`Contended` error. At the DATA where the model moves
 both ranges from `none` to `submitted`, the replay requires two new write
 commands, the model's `order` to read range 1, then range 0, and the
 header's command, at the lower device offset, to be accepted last, and it
@@ -7127,8 +7202,13 @@ outstanding counts, and from the second state on its `credit`, `data`,
 inside the model.
 Together the traces reach every choice of `step`, every reply of a terminal
 (`RESULT`, `Contended`, `DeviceError` and none), `Contended` at a DATA,
-`ConflictingData` at a differing DATA, `Cancelled` at a cancel and the
-successor's `RESULT` and `DeviceError`; the test asserts that set. The
+`ConflictingData` at a differing DATA, `Cancelled` at a cancel, `Contended`
+at an `endRevoked` and the successor's `RESULT` and `DeviceError`; the test
+asserts that set. Two recipes hold an upload revoked in the authority stage,
+one of them beside a successor that begins while it still stands, and the
+seeded trace `step_c` cancels such an upload. No trace takes `terminalWaits`
+or `publish`: the replay drives no publication that waits, and no revoked
+upload that the owner's own turn ends in its wait for a grant. The
 replay refuses a trace in which an object names a member twice, a trace
 whose recorded `model_sha256` differs from the SHA-256 of `put.qnt`, one
 whose `states` or

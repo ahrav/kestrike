@@ -262,6 +262,7 @@ const MODELS: [(&str, &[&str]); 59] = [
             "RemovalLegal",
             "ReuseAtZero",
             "RevokedNeverPublishes",
+            "SparedLiesAbove",
             "UnitsConserved",
             "safety",
         ],
@@ -435,6 +436,7 @@ const MODELS: [(&str, &[&str]); 59] = [
     (
         "put.qnt",
         &[
+            "GrantNeedsStandingRecord",
             "HeaderLast",
             "PublishedClientBytes",
             "PublishedComplete",
