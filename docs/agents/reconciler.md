@@ -735,7 +735,7 @@ configuration, and no command ends by that signal.
 - `report` validates the same files, reads the directory file once more
   for its report keys, which a loaded configuration does not keep, and
   reads the host report file at the absolute path it is given: an input
-  file as the configuration file is, of at most 78,562 bytes, the longest
+  file as the configuration file is, of at most 79,074 bytes, the longest
   report. It hands the bytes to the report reader under the report key
   that the directory file holds for the host in the report's header, and
   prints the report on standard output as JSON in the form of the cases of
@@ -752,7 +752,7 @@ configuration, and no command ends by that signal.
   `report file <path>: <cause>`, where the cause is
   the read's own for a file that is absent or refused as an input
   (`No such file or directory (os error 2)`, `the path is not absolute`,
-  `larger than 78562 bytes`), and
+  `larger than 79074 bytes`), and
   `does not verify as a report of a host the directory lists (<refusal>)`
   for bytes the reader refuses, with `Writer` for a host the directory
   file holds no report key for, `Tag` for bytes that do not verify under

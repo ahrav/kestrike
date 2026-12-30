@@ -983,22 +983,25 @@ Alarm `command-unanswered` (ticket): the entry of a serving owner shows a rise o
 is kept by the tenure's serving duties (`host/duties_unanswered.rs`). Each status the duties build takes a
 sighting of the tenure's command table: the first status, each periodic one, one at a change of phase, the one
 that ends the tenure, and the one built again behind a status the held cell refused. A sighting notes, by its
-token, each command that the driver accepted and that has no answer, with a reading of the turn clock taken
-behind the turn's poll. A later sighting counts such a command once, where two things hold: its own turn's tick
-proved the device's completion queue empty, and that turn's sample, taken ahead of its poll, stands 30 s or more
-above the first sighting's reading. So a counted command went 30 s or longer with no answer at its device. The
-30 s are the bound that a bootstrap gives each of its metadata commands (`BOOTSTRAP_COMMAND_BOUND_US`). The count
-reads 0 from the duties' first status, starts at 0 again with each tenure, and never falls inside one. Reading
-the table sends no device command.
+token, each command that the driver accepted and that has no answer, with a reading of the turn clock taken behind
+the turn's poll. The tenure's last status can note one with the turn's sample instead, which stands ahead of the
+poll, and no later turn judges that sighting. A later sighting counts such a command once, where two things hold:
+its own turn's tick proved the device's completion queue empty, and that turn's sample, taken ahead of its poll,
+stands 30 s or more above the first sighting's reading. So a counted command went 30 s or longer with no answer at
+its device. The 30 s are the bound that a bootstrap gives each of its metadata commands
+(`BOOTSTRAP_COMMAND_BOUND_US`). The count reads 0 from the duties' first status, starts at 0 again with each
+tenure, and never falls inside one. Reading the table sends no device command.
 
 The row has the catalog's standing form of a rise over one report, as `read-failed` and `write-failed` have it:
 
 - it fires on the first rise of a run of reports, and a rise on the next report raises nothing more while that
   firing stands;
-- a report whose count reads 4,294,967,294, the largest value, fires each time, since a count that stands there
-  cannot show a rise;
-- a tenure's first known count above zero fires as a rise from zero where the report one sequence below held no
-  entry of that tenure, and a first count of zero fires nothing.
+- a report whose count reads 4,294,967,294, the largest value, fires each time, also next to a firing, since a
+  count that stands there cannot show a rise;
+- a tenure's first known count above zero is a rise from zero where the report one sequence below held no entry
+  of that tenure. Like every rise it fires where the report before it showed none. A run of rises belongs to
+  the series of the host, the shard and the volume, whatever the tenure: behind a report on which the tenure
+  before rose, a successor's first count raises nothing more. A first count of zero fires nothing.
 
 The count misses:
 
@@ -1024,20 +1027,28 @@ no command on this tree: `TBD - BLOCKS EXECUTION`.
 - **Effect:** READ-ONLY
 - **Precondition:** `command-unanswered` fired.
 - **Target proof:** the report of the firing comes from the alarm's writer host, and its entry of the alarm's
-  volume is of role `owner` and names the alarm's shard and an `entries.tenure`.
-- **Action:** read that report and, where the monitor holds it, the report one sequence below it of the same
-  writer boot ([reading a host report](README.md#reading-a-host-report)): `entries.unanswered` on each, and
-  beside it `entries.tenure`, `entries.phase`, `entries.serving`, `entries.served`, `entries.read_failed`,
+  volume is of role `owner` and names the alarm's shard and an `entries.tenure`. The role is this step's own
+  check of its target: the row has no filter, so no filter of the row entails it.
+- **Action:** read that report and the earlier reports of the same writer host that the monitor accepted, back
+  to the latest one whose entry of the same tenure holds a count
+  ([reading a host report](README.md#reading-a-host-report)): `entries.unanswered` on each, and beside it
+  `entries.tenure`, `entries.phase`, `entries.serving`, `entries.served`, `entries.read_failed`,
   `entries.write_failed` and `entries.report_age_us`.
-- **Expected invariant:** one of three readings explains the firing. The earlier report holds an entry of the
-  same tenure with a lower count. Or the earlier report holds no entry of that tenure, and the count reads above
-  zero. Or the count reads 4,294,967,294.
+- **Expected invariant:** one of three readings explains the firing. An earlier accepted report holds an entry
+  of the same tenure with a lower count; it need not be the report one sequence below, since a report between
+  can hold no count and a sequence can be missing. Or the report one sequence below, of the same writer boot,
+  holds no entry of that tenure, and the count reads above zero. Or the count reads 4,294,967,294.
 - **Timeout:** none.
-- **Deviation:** none of the three readings holds: the firing is not this section's; escalate to
-  `{escalation_owner}` with both reports.
+- **Deviation:** none of the three readings can be read from the reports at hand: an earlier report is not at
+  hand, or none at hand holds a lower count of the tenure. The firing is then not yet traced, which does not
+  show it false: the monitor compares a count with the highest count of the tenure that it accepted, on
+  whatever earlier report that stood. Read next the monitor's record of the reports it accepted from that
+  writer host ahead of the firing; where the operator cannot read it, ask `{escalation_owner}` for it with each
+  report read. Go on at step C2 meanwhile where the firing's entry holds a count above zero.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** each report read, with its host, boot and sequence, and which of the three readings held.
+- **Evidence:** each report read, with its host, boot and sequence, and which of the three readings held, or
+  that the firing is not yet traced.
 
 ### Step C2: Read the device by its kind
 
@@ -1068,9 +1079,11 @@ no command on this tree: `TBD - BLOCKS EXECUTION`.
 - **Action:** over those reports read `entries.unanswered`, `entries.served`, `entries.report_age_us`,
   `entries.read_failed`, `entries.write_failed` and `entries.tenure`, and send the entry and the device's
   status to `{escalation_provider}`, into the case where step C2 opened one.
-- **Expected invariant:** the reports that follow show the same tenure. A count that stands shows that the
-  duties counted no further command. It does not show that the device answered the counted one, and a rise on
-  the report next to a firing raises nothing more, so read the count itself on each report.
+- **Expected invariant:** the reports that follow show the same tenure. A count that stands shows no increment
+  that a report can show. It is no proof that the device answered the counted command, and none that nothing
+  more was counted: a count at 4,294,967,294 is a lower bound, and two reports can carry one status. A rise on
+  the report next to a firing raises nothing more, and a report at the largest value fires each time, also next
+  to a firing, so read the count itself on each report.
 - **Timeout:** `{recovery_wait}`.
 - **Deviation:** `entries.report_age_us` reads above 60 s on an entry whose `entries.serving` reads `serving`:
   `owner-report-stale` pages, once for the tenure, and [RB-route-device](RB-route-device.md) reads it.

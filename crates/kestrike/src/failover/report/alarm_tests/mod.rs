@@ -3646,10 +3646,14 @@ fn a_report_of_schema_13_14_or_15_fires_the_wide_row_once_a_rise_past_254_and_no
 /// while that firing stands. The saturated value on two reports fires on both, the first of them included, since
 /// a count that stands there cannot show a rise. A tenure at 5 and then a later tenure whose first count reads 1
 /// fires on that 1, which counts from zero behind a report that held no entry of its tenure; a later tenure
-/// whose first count reads 0 fires nothing. A row that fired on every rise, one that read the saturated value as
-/// a count that stands, and one that stayed silent on every first count of a successor each fail here.
+/// whose first count reads 0 fires nothing. The counts 0 and 1 of one tenure and then, on the next report, a
+/// later tenure whose first count reads 1 fire once, on the first 1: the successor's count is a rise from zero,
+/// and it raises nothing more behind a report that rose, since a run of rises is the series' of the host, the
+/// shard and the volume and no tenure's. A row that fired on every rise, one that read the saturated value as a
+/// count that stands, one that stayed silent on every first count of a successor, and an evaluator that keyed a
+/// run of rises by the tenure as well each fail here.
 #[test]
-fn the_row_of_unanswered_commands_fires_on_a_run_s_first_rise_on_each_saturated_report_and_on_a_successor_s_first_count_above_zero()
+fn the_row_of_unanswered_commands_fires_on_the_first_rise_of_a_run_whatever_the_tenure_and_on_each_saturated_report()
  {
     let row = row(&catalog(), "command-unanswered");
     let counted = |count: u32, epoch: u32| {
@@ -3666,6 +3670,12 @@ fn the_row_of_unanswered_commands_fires_on_a_run_s_first_rise_on_each_saturated_
     assert_eq!(on, [times[1]], "a tenure at 5, then a later tenure at 1");
     let (on, _) = firing_times(&row, &[counted(5, 2), counted(0, 4)]);
     assert_eq!(on, [0; 0], "a tenure at 5, then a later tenure at 0");
+    let (on, times) = firing_times(&row, &[counted(0, 2), counted(1, 2), counted(1, 4)]);
+    assert_eq!(
+        on,
+        [times[1]],
+        "0 and 1 of one tenure, then a later tenure at 1"
+    );
 }
 
 /// A count of 5 in tenure A, then 0 and 3 in tenure B, fires a `delta >= 3` row: tenure B's series is its own, its
