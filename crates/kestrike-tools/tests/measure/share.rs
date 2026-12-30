@@ -104,7 +104,7 @@ impl Made {
         let drives = (0..self.drives).map(|at| {
             format!(
                 "{{\"serial\": \"DRIVE{at}\", \"nsid\": 1, \"processor_queues\": [[8, 9], [9, 10], [10, 11], [11, 12]], \"write_cache\": \"write through\", \
-                 \"span_bytes\": {SPAN}}}"
+                 \"span_bytes\": {SPAN}, \"spdk\": {{\"stands\": \"kernel\"}}}}"
             )
         });
         let drives = drives.collect::<Vec<_>>().join(", ");
@@ -1105,11 +1105,24 @@ fn a_ceiling_of_another_boot_unsettled_or_of_other_drives_is_refused() {
         "sweep-0" => text.replace("\"bound\": \"drive\"", "\"bound\": \"unsettled\""),
         _ => text,
     };
-    refused(
-        "ceiling",
-        &["reads unsettled"],
-        &edited("hit", "half", open),
-    );
+    let reasons = [
+        "its random-read climb reads unsettled",
+        "; the sweep was refused: 1 climbs read unsettled and hold no ceiling",
+    ];
+    refused("ceiling", &reasons, &edited("hit", "half", open));
+    let away: Edit = |name, text| match name {
+        "sweep-0" => swapped(
+            through_spdk(text, "[1, 2]"),
+            "\"stands\": \"kernel\"",
+            "\"stands\": \"unheld\"",
+        ),
+        _ => text,
+    };
+    let reasons = [
+        "its random-read climb through SPDK gives no ceiling, since its drive reads unheld",
+        reasons[1],
+    ];
+    refused("ceiling", &reasons, &edited("hit", "half", away));
     let other = Made {
         drives: 2,
         point_share: Some(1.0),
@@ -2195,8 +2208,8 @@ fn a_ceiling_s_point_is_unpaced_of_the_series_burst_even_and_of_its_own_conditio
         "sweep-0" => {
             let own = "{\"serial\": \"DRIVE0\"";
             let (ahead, behind) = text.split_once(own).expect("its drive");
-            let (drive, _) = behind.split_once('}').expect("its end");
-            let other = format!("{{\"serial\": \"DRIVE5\"{drive}}}, ");
+            let (drive, _) = behind.split_once("}}").expect("its end");
+            let other = format!("{{\"serial\": \"DRIVE5\"{drive}}}}}, ");
             format!("{ahead}{other}{own}{behind}")
         }
         _ => text,

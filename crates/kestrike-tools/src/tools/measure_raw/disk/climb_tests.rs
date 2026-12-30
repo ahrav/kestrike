@@ -427,6 +427,14 @@ fn the_ceiling_is_the_higher_plateau_and_within_two_percent_the_lower_p99() {
         ([(unsettled, 500, 9), (drive, 1000, 90)], Some(1)),
         ([(unsettled, 1000, 9), (unsettled, 1000, 9)], None),
         ([(drive, 1000, 9), (Bound::Cut, 10, 90)], None),
+        (
+            [(drive, 1000, 9), (Bound::Unsettled("memory"), 10, 90)],
+            None,
+        ),
+        (
+            [(drive, 1000, 9), (Bound::Unsettled("memory"), 1000, 90)],
+            None,
+        ),
     ];
     for (made, road) in cases {
         let reached = made.map(|(bound, bytes_per_s, p99_ns)| Reached {

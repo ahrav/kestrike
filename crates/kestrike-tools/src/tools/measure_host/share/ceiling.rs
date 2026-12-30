@@ -157,7 +157,22 @@ pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<Climbed, Re
             "two of its climbs are of one road, of {load} and of the workload's sizes"
         )));
     }
-    let refused = |why: String| refusal("ceiling", format!("{}: {why}", sweep.name));
+    let refused = |why: String| {
+        let own = sweep.text("refusal");
+        let own = own.map(|own| format!("; the sweep was refused: {own}"));
+        let why = format!("{}: {why}{}", sweep.name, own.unwrap_or_default());
+        refusal("ceiling", why)
+    };
+    if roads.contains(&Some(&Value::Text("spdk".to_owned()))) {
+        // `measure-raw` reads the identity of a drive on SPDK's road at its return alone.
+        let stands = sweep.text("drives.0.spdk.stands").map_err(unread)?;
+        if stands != "kernel" {
+            return Err(refused(format!(
+                "its {load} climb through SPDK gives no ceiling, since its drive reads {stands} and \
+                 was not taken back as the one that was bound"
+            )));
+        }
+    }
     let on_road =
         |climb: &&String| road.is_none_or(|road| sweep.text(&format!("{climb}.road")) == Ok(road));
     let path = climbs.iter().find(on_road).cloned();

@@ -76,7 +76,8 @@ A refusal prints one word and the reason, for unlike with both sides' settings:
              whose settled bytes, rate, begin or burst its other members do not give
   unlike     sides, ceiling, series or builds of different settings, two metrics in one call, or a raw side
              of half or ninety that left out a burst of its own, by its settled or its load_ahead_s
-  ceiling    a ceiling that is unsettled, absent or not of the series' drives, a sweep alone whose held rung
+  ceiling    a ceiling that is unsettled, absent or not of the series' drives, one of a load with a climb
+             through SPDK whose drive was not taken back behind it, a sweep alone whose held rung
              states a load_ahead_s under the series' burst_s, a count that takes in the rung's own
              warm-up, or a point that was paced, late, too short or left a drive idle
   condition  a condition other than fresh and preconditioned

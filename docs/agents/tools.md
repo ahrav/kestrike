@@ -5155,9 +5155,11 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
   and the object whose `bound` reads `none` holds neither. A p99 in fio's last bin reads null, here
   as in a rung, and loses a tie to a p99 that reads a figure. `ceiling` is
   null where the roads give none, and the sweep then exits 1. A sweep that ended well exits 0 beside an
-  `unsettled` climb where the other road gives the ceiling.
+  `unsettled` climb where the other road gives the ceiling, but not beside one that ran out of `memory`.
 - `ran_out` can also read `queues` and `queues and depth`, for the drive's own count, which more
-  processors do not raise, and `memory`, for which `pages` holds the needed and the free 2 MiB pages.
+  processors do not raise, and `memory`, for which `pages` holds the needed and the free 2 MiB pages. Such a
+  climb gives a lower bound of its road, so its load and size has no `ceiling`, also where the other road
+  reads `drive`. Reserve more pages than `refusal` asks for and sweep again.
 - A climb through SPDK ends its depth within three quarters of a queue's entries and goes on from
   half of that depth, so a sweep on `--road spdk` or `--road both` refuses, ahead of any act, a drive
   whose queues hold fewer than 3 entries. A point takes such a drive.
@@ -5579,7 +5581,11 @@ without words prints the rows, the states, the words of a void pair and of a ref
   ahead of fio's start can hold the same bytes. The ceiling's raw point can stand in several series, as one point of
   each, where they name the same condition of it as well.
 - A series names the sweep of each drive. Its climb of the row's own load over the workload's sizes gives the ceiling,
-  so a sweep that ended with exit 1 for an unsettled climb of another load or size still serves. Of a sweep on both
+  so a sweep that ended with exit 1 for an unsettled climb of another load or size still serves, and so does each
+  climb that ended ahead of another refusal. One rule is stricter: a load with a climb through SPDK has no ceiling
+  where `drives.0.spdk.stands` reads another word than `kernel`. The command reads the identity of a drive on that
+  road at its return alone, so a drive that did not come back, or came back changed, is not shown to be the one that
+  the climb read. A refusal by the word `ceiling` prints the record's own `refusal` behind its reason. Of a sweep on both
   roads it is the climb on the road that `ceilings` names, and a load without such a road is refused. A record that
   holds `ceilings` and no entry of the load over the workload's sizes is refused as `unread`, and only a record with no
   `ceilings` gives the first climb of the load. `unread` too are a record with two such entries or with two such

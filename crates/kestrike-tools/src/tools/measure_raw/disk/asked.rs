@@ -631,8 +631,8 @@ it was read, and the ceiling does not move: it is a reason to sweep again.
           better road of each load and size: the higher plateau, and within 2 percent of each other the
           one of the lower p99 at the rung that gives its plateau, or the settled one. That p99 counts
           the rung's reads and writes together. A p99 that reads null stands above each that reads a
-          figure. An unsettled climb that is higher by
-          more, two unsettled climbs and a road that ran no rung leave the load without a ceiling, and
+          figure. An unsettled climb that is higher by more, two unsettled climbs, a road that ran no
+          rung and a climb for which the 2 MiB pages ran short leave the load without a ceiling, and
           the sweep exits 1. Else it exits 0, beside an unsettled climb too. A road whose climb of a
           load and size the command's end kept from its start reads cut, with no rate and no p99.
           Where PROGRAM refuses the drive, bound reads none for this road, with no rate and no p99,
@@ -643,7 +643,9 @@ it was read, and the ceiling does not move: it is a reason to sweep again.
                 "A climb through SPDK ends its depth at the greatest doubling within three quarters of a queue's
 entries, and its queues at the drive's count, which ran_out names queues. It goes on from half of
 that depth, so a sweep refuses a drive whose queues hold fewer than 3 entries ahead of any act.
-Where the pages run short a climb is unsettled, ran_out reads memory, and pages holds both counts.
+Where the pages run short a climb is unsettled, ran_out reads memory, and pages holds both counts. Its
+rate is a lower bound of this road, so its load and size has no ceiling, on both roads too, and refusal
+holds the most pages that a rung asked for and those that were free.
 A sweep whose first rung, 4 KiB on one queue of depth 1, finds too few pages is refused ahead of its
 condition. The pages are read again ahead of the condition of each load on this road: where they do
 not hold that rung, the load's climbs on this road read unsettled on memory and its condition is not

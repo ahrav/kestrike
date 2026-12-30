@@ -241,7 +241,7 @@ fn a_sweep_on_both_roads_gives_the_ceiling_of_the_road_that_it_names() {
              \"depth\": 8, \"queues\": 1, \"load_ahead_s\": 38, \"payload_bytes_per_s\": {per_s}}}]}}"
         )
     };
-    let read = |road: &str, kernel: &str| {
+    let read = |road: &str, kernel: &str, stands: &str| {
         let ceiling = |load: &str, road: &str, per_s: u64| {
             format!(
                 "{{\"load\": \"{load}\", \"size\": \"workload\", \"road\": {road}, \
@@ -250,9 +250,10 @@ fn a_sweep_on_both_roads_gives_the_ceiling_of_the_road_that_it_names() {
         };
         let record = format!(
             "{{\"form\": 1, \"word\": \"sweep\", \"boot_id\": \"b\", \"drives\": [{{\"serial\": \"A\", \
-             \"write_cache\": \"write through\", \"processor_queues\": [[4, 0]], \
+             \"spdk\": {{\"stands\": \"{stands}\"}}, \"write_cache\": \"write through\", \"processor_queues\": [[4, 0]], \
              \"span_bytes\": 68719476736, \"bytes\": 68719480832}}], \
              \"split\": {{\"workload_sha256\": \"{sizes}\"}}, \"condition\": {{\"name\": \"fresh\"}}, \
+             \"refusal\": \"the drive came back changed\", \
              \"ceilings\": [{}, {}], \"climbs\": [{}, {}, {}, {}]}}",
             ceiling("random-read", "\"spdk\"", 4),
             ceiling("sequential-write", road, 5),
@@ -264,7 +265,19 @@ fn a_sweep_on_both_roads_gives_the_ceiling_of_the_road_that_it_names() {
         fs::write(&path, record).expect("the ceiling");
         swept(&path, "A", Metric::Fill, &sizes).map(|own| (own.per_s, own.ahead_s))
     };
-    assert_eq!(read("\"kernel\"", "drive"), Ok((5.0, 38)));
+    assert_eq!(read("\"kernel\"", "drive", "kernel"), Ok((5.0, 38)));
+    for stands in ["bound", "unheld", "unknown"] {
+        for metric in [Metric::Fill, Metric::Hit] {
+            let refused = read("\"kernel\"", "drive", stands).and_then(|_| {
+                swept(&path, "A", metric, &sizes).map(|own| (own.per_s, own.ahead_s))
+            });
+            let refused = refused.expect_err(stands);
+            let reason = format!("since its drive reads {stands} and was not taken back");
+            assert!(refused.contains(&reason), "{refused}");
+            let own = "; the sweep was refused: the drive came back changed";
+            assert!(refused.ends_with(own), "{refused}");
+        }
+    }
     for (road, kernel, reason) in [
         (
             "null",
@@ -283,7 +296,7 @@ fn a_sweep_on_both_roads_gives_the_ceiling_of_the_road_that_it_names() {
         ),
         ("7", "drive", "holds no text at ceilings.1.road"),
     ] {
-        let refused = read(road, kernel).expect_err(reason);
+        let refused = read(road, kernel, "kernel").expect_err(reason);
         assert!(refused.contains(reason), "{road}, {kernel}: {refused}");
     }
     let hit = swept(&path, "A", Metric::Hit, &sizes)
@@ -303,7 +316,10 @@ fn ceilings_that_do_not_agree_with_one_climb_of_the_load_are_unread() {
     let spdk = "{\"road\": \"spdk\", \"load\": \"sequential-write\", \"size\": \"workload\", \
                 \"bound\": \"drive\", \"held_rung\": 0, \"ceiling\": {\"payload_bytes_per_s\": 4}, \
                 \"rungs\": [{\"road\": \"spdk\", \"payload_bytes_per_s\": 4}]}";
-    let whole = format!("{{\"ceilings\": [{entry}], \"climbs\": [{kernel}, {spdk}]}}");
+    let whole = format!(
+        "{{\"drives\": [{{\"spdk\": {{\"stands\": \"kernel\"}}}}], \"ceilings\": [{entry}], \
+         \"climbs\": [{kernel}, {spdk}]}}"
+    );
     let read = |text: &str| {
         let sweep = Doc::read("sweep".to_owned(), text.as_bytes()).expect("one JSON value");
         climb(Metric::Fill, &sweep).map(|own| (own.path, own.payload_per_s))
@@ -342,6 +358,11 @@ fn ceilings_that_do_not_agree_with_one_climb_of_the_load_are_unread() {
             "\"rungs\": [{\"road\": \"kernel\"",
             "\"rungs\": [{\"road\": \"spdk\"",
             "the held rung of its sequential-write climb is of another road",
+        ),
+        (
+            "\"stands\"",
+            "\"stood\"",
+            "lacks the member drives.0.spdk.stands",
         ),
     ] {
         let refusal = read(&whole.replacen(from, to, 1)).expect_err(reason);

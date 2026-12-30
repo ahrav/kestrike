@@ -2701,7 +2701,9 @@ fn short_memory_ends_a_climb_as_unsettled_with_both_counts() {
     pages(&cell, 257);
     let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
     let refusal = ran(&cell, Word::Sweep, "both", &line).expect_err("the pages run short");
-    assert_eq!(refusal, "3 loads and sizes hold no ceiling on both roads");
+    let expected = "9 loads and sizes hold no ceiling on both roads: the run needs 258 free pages of 2 \
+                    MiB, and the host has 257";
+    assert_eq!(refusal, expected);
     let record = cell.record();
     assert_eq!(*of(&record, "drives.0.spdk.stands"), text("kernel"));
     let climbs = items(of(&record, "climbs")).iter();
@@ -2719,8 +2721,10 @@ fn short_memory_ends_a_climb_as_unsettled_with_both_counts() {
     for (at, road, rate) in [
         (5, text("spdk"), 8_000),
         (6, Value::Null, 0),
-        (7, text("kernel"), 4_000),
+        (7, Value::Null, 0),
+        (8, Value::Null, 0),
     ] {
+        assert_eq!(*of(&ceilings[at], "roads.0.bound"), text("drive"));
         assert_eq!(*of(&ceilings[at], "size"), Value::Integer(4_096 << at));
         assert_eq!(*of(&ceilings[at], "road"), road);
         match rate {
@@ -2742,7 +2746,8 @@ fn a_load_whose_first_rung_lacks_pages_is_not_conditioned_for_its_climbs_through
     cell.write("spdk-behavior", short);
     let line = format!("{} --condition preconditioned {COMMON}", cell.drive(0));
     let refusal = ran(&cell, Word::Sweep, "both", &line).expect_err("the pages run short");
-    let open = "loads and sizes hold no ceiling on both roads";
+    let open = "loads and sizes hold no ceiling on both roads: the run needs 257 free pages of 2 MiB, and \
+                the host has 93";
     assert!(refusal.ends_with(open), "{refusal}");
     let order = lines(&cell, "order");
     let count = |act: &str| order.iter().filter(|line| *line == act).count();

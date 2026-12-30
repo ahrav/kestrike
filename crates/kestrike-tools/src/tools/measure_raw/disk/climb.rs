@@ -16,6 +16,9 @@ pub(super) enum Bound {
 }
 
 impl Bound {
+    /// The free 2 MiB pages ran out below a plateau, so the climb's rate is a lower bound of its road.
+    pub(super) const PAGES: Bound = Bound::Unsettled("memory");
+
     pub(super) fn name(self) -> &'static str {
         match self {
             Bound::Drive => "drive",
@@ -140,9 +143,11 @@ pub(super) struct Reached {
 
 /// Among `Bound::Drive` roads within 2 percent of the highest `bytes_per_s` across all roads,
 /// `better` treats a `p99_ns` of `None` as `u64::MAX` and returns the first index with the lowest
-/// resulting value. It returns `None` if the candidate set is empty or any road has `Bound::Cut`.
+/// resulting value. It returns `None` if the candidate set is empty or any road has `Bound::Cut` or
+/// `Bound::PAGES`: the rate of such a road can stand below the drive's and below the road's own.
 pub(super) fn better(roads: &[Reached]) -> Option<usize> {
-    if roads.iter().any(|road| road.bound == Bound::Cut) {
+    let short = [Bound::Cut, Bound::PAGES];
+    if roads.iter().any(|road| short.contains(&road.bound)) {
         return None;
     }
     let most = roads.iter().map(|road| road.bytes_per_s).max()?;

@@ -1189,7 +1189,7 @@ impl Command<'_> {
                         road,
                         load,
                         size,
-                        bound: short.map_or(Bound::Cut, |_| Bound::Unsettled("memory")),
+                        bound: short.map_or(Bound::Cut, |_| Bound::PAGES),
                         held: None,
                         pages: short,
                         processor_queues: self.queue_map(0).filter(|_| road == Road::Kernel),
@@ -1201,7 +1201,7 @@ impl Command<'_> {
                     }
                     ended = match self.climb(&mut climb) {
                         Err(Stop::Pages { needed, free }) => {
-                            climb.bound = Bound::Unsettled("memory");
+                            climb.bound = Bound::PAGES;
                             climb.pages = Some([needed, free]);
                             Ok(())
                         }
@@ -1218,13 +1218,14 @@ impl Command<'_> {
         }
         let firsts = self.firsts(&log.climbs);
         let open = firsts.filter(|first| self.better(&log.climbs, first).is_none());
-        match (open.count(), self.roads()) {
-            (0, _) => Ok(()),
-            (open, [_]) => Err(format!("{open} climbs read unsettled and hold no ceiling")),
-            (open, _) => Err(format!(
-                "{open} loads and sizes hold no ceiling on both roads"
-            )),
-        }
+        let open = match (open.count(), self.roads()) {
+            (0, _) => return Ok(()),
+            (open, [_]) => format!("{open} climbs read unsettled and hold no ceiling"),
+            (open, _) => format!("{open} loads and sizes hold no ceiling on both roads"),
+        };
+        let pages = log.climbs.iter().filter_map(|climb| climb.pages).max();
+        let pages = pages.map(|[needed, free]| String::from(Stop::Pages { needed, free }));
+        Err(pages.map_or(open.clone(), |pages| format!("{open}: {pages}")))
     }
 
     fn worked(&mut self, word: Word, log: &mut Log) -> Result<(), String> {
