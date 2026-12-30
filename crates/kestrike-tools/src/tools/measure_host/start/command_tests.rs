@@ -389,9 +389,20 @@ fn a_call_in_another_pid_or_time_namespace_than_the_host_s_is_refused_ahead_of_i
         let refused = prepared(&args, environ, of_the_host).err().expect(reason);
         assert!(refused.contains(reason), "{refused}");
         assert!(!dir.exists());
+        // An entry at --dir ends both commands ahead of an owner where no judge stands ahead of it.
+        fs::write(&dir, "kept").expect("an entry");
+        assert_eq!(run(&args), 2);
+        let line = format!(
+            "--kind nvme --drive /dev/nvme0n1=A@0-1 --ceiling /c --metric hit --load half --pairs 10 \
+             --raw-cpus 0 --fio /f --measure /m --commit {} --wc-manifest /w --shape /s --dir {}",
+            "0".repeat(40),
+            dir.display()
+        );
+        let args: Vec<OsString> = line.split(' ').map(OsString::from).collect();
+        assert_eq!(super::super::super::run::run(&scratch.0, &args), 2);
         return;
     }
-    for (word, flags, _) in namespaces {
+    for (word, flags, reason) in namespaces {
         let unshared = || {
             let mut command = Command::new("unshare");
             command.args(flags.split(' ')).arg("--");
@@ -411,13 +422,16 @@ fn a_call_in_another_pid_or_time_namespace_than_the_host_s_is_refused_ahead_of_i
         let mut run = unshared();
         run.arg(std::env::current_exe().expect("the test executable has a path"))
             .args(["--exact", &test, "--nocapture"])
-            .env(ELSEWHERE, word);
+            .env(ELSEWHERE, word)
+            .env(LIMIT.0, LIMIT.1);
         let run = crate::restart::bounded(run, Duration::from_secs(120));
         let output = String::from_utf8_lossy(&run.stdout);
+        let said = String::from_utf8_lossy(&run.stderr);
         assert!(
             run.status.success() && output.contains("1 passed"),
-            "{word}: {output}\n{}",
-            String::from_utf8_lossy(&run.stderr)
+            "{word}: {output}\n{said}"
         );
+        let refused = said.matches(&format!("measure-host: {reason}")).count();
+        assert_eq!(refused, 2, "`start` and `run` hand in the judge: {said}");
     }
 }
