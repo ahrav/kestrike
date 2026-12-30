@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use super::constants::manifest_path;
 use super::error::Error;
-use super::manifest::{read_checked, read_whole};
+use super::manifest::{read_checked, read_open};
 use super::profile::judge_profile;
 use super::record::{keyed, listed, member, recorded_row, shaped};
 use super::shape::{self, Fault, index_by, kind};
@@ -525,30 +525,27 @@ fn judged<E: fmt::Display, R: fmt::Display>(
     Ok((0, text!(profile, ": credited on platform row ", row)))
 }
 
-/// `read_receipt` resolves `path` once, reads the file at that place whole with [`read_whole`], as
-/// [`read_checked`] reads the manifest, and decodes its bytes as strict UTF-8 holding one JSON
-/// document. It returns the place beside the document: the pure POSIX spelling of `path`, which
-/// [`read_whole`] opens, made canonical, so that it names the receipt's file behind every link, or
+/// `read_receipt` resolves `path` once, opens the file at that place through the opener of the
+/// run's other files, `regular` of `run_files`, which does not wait on a FIFO's writer and takes a
+/// regular file alone, reads it whole with [`read_open`] and decodes its bytes as strict UTF-8
+/// holding one JSON document. It returns the place beside the document: the pure POSIX spelling of
+/// `path`, made canonical, so that it names the receipt's file behind every link, or
 /// that spelling as it stands where it does not resolve, as the path of no file and a pipe under
 /// `/dev/fd` do not, so that no path this judge read before it resolved one is refused for the
-/// resolution. The bytes are read through that place, and the caller reads the run's files from
+/// resolution. A descriptor of a regular file under `/dev/fd` resolves to that file's own path
+/// and is read and judged from there; a pipe there is no regular file and is refused. The bytes
+/// are read through that place, and the caller reads the run's files from
 /// it: where the path resolves, a link on the receipt's own path or the working directory changed
 /// behind this call moves neither read. A link at a transcript's or the log's name is followed
 /// when that file is opened. The sentence of a receipt that cannot be read or decoded names `path`
 /// as it was given.
 fn read_receipt(path: &OsString) -> Result<(PathBuf, Value), Text> {
     let named = Text::from_os(path).repr();
-    let unread = |error: io::Error| {
-        text!(
-            "the receipt ",
-            named,
-            " cannot be read: ",
-            error.to_string()
-        )
-    };
+    let unread = |cause: String| text!("the receipt ", named, " cannot be read: ", cause);
     let spelled = PathBuf::from(OsString::from_vec(paths::pure_os(path.as_bytes())));
     let place = fs::canonicalize(&spelled).unwrap_or(spelled);
-    let bytes = read_whole(&place, close).map_err(unread)?;
+    let file = run_files::regular(&place).map_err(unread)?;
+    let bytes = read_open(file, close).map_err(|error| unread(error.to_string()))?;
     let text = std::str::from_utf8(&bytes).map_err(|error| {
         text!(
             "the receipt ",

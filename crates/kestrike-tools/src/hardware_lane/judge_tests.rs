@@ -5479,3 +5479,38 @@ fn a_fault_of_the_release_rule_is_a_defect_of_the_reads() {
         ))
     );
 }
+
+/// A receipt is read from a regular file alone, and its open waits for no writer. A FIFO with no
+/// writer at the receipt's name and a directory there are each refused by the words of an entry
+/// that is no regular file, inside the case's bound: a reader that opens the name with a blocking
+/// open waits for the FIFO's writer, and the bound fails the case. A receipt named by a descriptor
+/// of a regular file is read, and its place is the file's own path, so the run's files are read
+/// beside the file: a reader that follows no link at the name refuses it, and one that keeps the
+/// descriptor's path as the place looks for the run's files under `/proc`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_receipt_is_read_from_a_regular_file_alone_and_its_open_waits_for_no_writer() {
+    use std::os::fd::AsRawFd;
+
+    let scratch = Scratch::new("hardware-lane-receipt-kind");
+    let (pipe, directory) = (scratch.0.join("fifo.json"), scratch.0.join("held.json"));
+    crate::control_text::roots_tests::fifo(&pipe);
+    fs::create_dir(&directory).expect("the directory is made");
+    for path in [pipe, directory] {
+        let named = path.clone().into_os_string();
+        let read = crate::gameday::test_support::within_deadline("a receipt's read", move || {
+            super::read_receipt(&named).map_err(|sentence| sentence.to_string())
+        });
+        let at = shown(&path);
+        let refused = format!("the receipt {at} cannot be read: the entry is no regular file");
+        assert_eq!(read.map(drop), Err(refused));
+    }
+    let receipt = scratch.0.join("receipt.json");
+    fs::write(&receipt, r#"{"hardware": {}}"#).expect("the receipt is written");
+    let held = fs::File::open(&receipt).expect("the receipt opens");
+    let descriptor = OsString::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+    let (place, document) = super::read_receipt(&descriptor).expect("the descriptor's file reads");
+    assert_eq!(place, resolved(&receipt));
+    let written = json::parse(r#"{"hardware": {}}"#).expect("the receipt is JSON");
+    assert_eq!(document, written);
+}

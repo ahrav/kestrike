@@ -1474,7 +1474,7 @@ fn events(run: &Path, section: Option<&Object>) -> Result<Events, Text> {
 ///
 /// `regular` returns the text of the open's or the status read's error, and a sentence for an entry
 /// that is no regular file.
-fn regular(path: &Path) -> Result<File, String> {
+pub(super) fn regular(path: &Path) -> Result<File, String> {
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
