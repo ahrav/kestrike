@@ -297,6 +297,7 @@ fn the_cut_s_record_holds_every_member_of_the_plan_s_ebs_shape() {
             write_buffers: None,
             read_buffer_bytes: None,
             kept_tails: false,
+            shared_tails: false,
             kept_bytes: crate::storage::KeptBytes::NONE,
             ..plan.values()
         };

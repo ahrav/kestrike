@@ -2248,7 +2248,7 @@ queue depth and its largest transfer.
 The root of a shared drive. One process of several owners shares one
 drive, and its state root holds one record for each device: the drive's
 in the root itself, and the interface of owner `<k>` in the directory
-`owner.<k>` below it, `<k>` from 0 to 3. No build that this text ships
+`owner.<k>` below it, `<k>` from 0 to 7. No build that this text ships
 with starts such a process: the binds are stated for the state they
 leave. Bind the drive first, with `--volume` and no `--eni`, then each
 interface with `--eni`, its `--peer` addresses, `--owner-file` and no
@@ -2269,7 +2269,7 @@ itself, named or not, ahead of every check of a device, and refuses:
 - `Root(FunctionAlone)` where the record of an `owner.<k>`, or a bind in
   it, names a volume.
 - `Root(Inside)` for every other state directory inside one that holds a
-  record, `owner.4` and `owner.0/owner.0` among them.
+  record, `owner.8` and `owner.0/owner.0` among them.
 - `OtherOwner` where another `owner.<k>` of the root records the same
   ENI, of this boot or of an earlier one.
 
@@ -2282,7 +2282,8 @@ A release acts on its own directory alone: the release of one interface
 leaves the drive and the other owners bound. Stop the process, release
 the interfaces, and release the drive last: the record of an interface
 alone reads as a client's once the root holds no record. The mark of the
-boot bars the directory that holds it and no other.
+boot bars the directory that holds it, and one in the root bars each
+`owner.<k>` below it as well.
 
 Release each binding before installing another build or changing the
 running kernel or VFIO modules: a release that restores devices applies

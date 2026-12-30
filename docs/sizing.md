@@ -26,7 +26,7 @@ function at the recorded address to the mark that a record of mappings format
 5 states, and it is refused over a record of format 4, which states none. On
 one host of the kind `ebs` an owner of a lab build answered a client's
 requests this way, over first shard and volume records that a program outside
-this tree had made, since no program of this tree makes them. The takeover and
+this tree had made. The takeover and
 the volume replacement that this page describes run in the crate's test builds
 alone, and the reconciler service observes and plans with no store write and
 no mutating provider call ([the reconciler guide](agents/reconciler.md)).
@@ -86,9 +86,10 @@ entries or more rests `keys_max` less 2,598 objects there.
 Size `keys_max` for the smallest objects that the volume may come to hold.
 A count sized for larger objects leaves the units past the last slot empty
 once smaller objects arrive: the owner evicts a resident for each new key's
-slot and refuses no PUT for it, and no alarm row reads an owner's free slots
-or its free units, so the hits that the empty units would have served are
-lost with no sign. The key is set at the volume's first format: another
+slot and refuses no PUT for it, so the hits that the empty units would have
+served are lost. The alarm `volume-slot-bound` tells such a volume once a
+tenth of its units is free
+([RB-route-device](runbooks/failover/RB-route-device.md)). The key is set at the volume's first format: another
 `keys_max` plans another layout, which a start refuses against the volume
 record.
 
@@ -118,11 +119,13 @@ device. An owner's start plans on the kind that its host's mappings file records
 queue pairs are that kind's, so for an owner of kind `nvme` or `hdd` give
 `--kind` with that word: the command then prints the figures of a start on
 that kind, and refuses the volume's two rates, which such a start refuses as
-well. With `--config FILE` in the place of the
+well. For kind `hdd` a last line `queue` gives the most writes that the owner
+holds open (`open_writes`), and that count on a host whose EBS controller gives
+a queue pair 64 entries (`open_writes_at_64_entries`). With `--config FILE` in the place of the
 values, the command reads an owner's configuration and the mappings file of its
 state directory, plans as that owner's start does, and prints one line: the
-bounds that the plan asks of the volume (`shape=`), the kind and the checking
-threads. The owner prints the bounds it runs under the same names once it is
+bounds that the plan asks of the volume (`shape=`), the kind, the checking
+threads and, for kind `hdd`, `open_writes_at_64_entries=`. The owner prints the bounds it runs under the same names once it is
 open. They are lower where its driver keeps fewer commands than the plan asks.
 The kind is its operator's statement of
 the device, and an owner reads no volume type: `ebs` states an `io2` volume
@@ -152,7 +155,7 @@ For an `ebs` owner whose file states its volume's two rates, give both:
 holds the delta region that the owner's start gives a new volume
 ([The delta region of a volume](#the-delta-region-of-a-volume)), and the lines
 `budgets`, `rest` and `journal` follow the rates. On 64 GiB, 600,000 keys of
-1,024 bytes take 16,387 delta blocks with no rate stated and 65,539 at
+1,024 bytes take 16,387 delta blocks with no rate stated and 262,147 at
 256,000 operations and 4,000,000,000 bytes a second. The command refuses one
 rate without the other and exits 2.
 
@@ -179,6 +182,15 @@ full those victims make the run. On a
 simulated device, on a volume whose units bind, objects of one unit under an
 `object_bytes` of 253,888 held 90 percent of the units or more at every
 publication behind the fill.
+
+On a fast volume of the kind `ebs` the setting also decides how many small
+puts the clients hold open. Where the file states 172,856 operations and
+1,416,036,352 bytes a second or more, they hold 128 in all with an
+`object_bytes` of 8,128 or less and 64 with a larger one, whatever size the
+bodies then have ([Under a stated rate](#under-a-stated-rate)). In runs on a
+simulated volume of 256,000 operations a second, three a row, 1, 2, 4 and 16
+clients published at least 173,648 puts of 1,000 bytes a second with the
+first count and at most 166,119 with the second.
 
 A put that finds no free run for its object waits for one, 60 ms at the
 most, and each of the owner's puts, 4 on `ebs`, may wait at once. A client's waiting
@@ -228,6 +240,28 @@ turn of 10 microseconds 4 times the least refused none. Gets of the newest
 25,600 keys beside those puts found none gone at 1, 4, 6, 8 and 16 times
 the least. One run each; no device ran for these figures.
 
+An owner on `hdd` that starts on an empty disk can stay in a worse state than
+one whose volume was filled in the order its keys were first written. The
+case is a list of the newest keys that holds more than half as many objects
+as the volume keeps, whose readers store a missed key again. On the volume
+filled in order the hand reaches a key once it has left the list, and the
+readers miss none for as long as the volume holds more objects than the list
+has keys. The count of objects moves with their sizes: over four drawn sizes
+it moved by 1 in 25 in 40 minutes, and a list of 97 in 100 of the first count
+kept room for 369 objects of 57,700 at the least. On the empty volume the
+keys are stored in the order they are asked, and the hand takes each again
+while it is still asked. On a simulated rotating disk, with 19 gets to each
+new key and a list of 90 or 97 in 100 of the volume's objects read evenly, 10
+gets in 100 then went to the origin for as long as the readers stayed, 21
+rounds of the hand. In a model of the queue a reader with 15 gets in 100 on
+the older half of the list stayed at 5 in 100, and one with 3 in 100 there
+came back by itself within three rounds. The state ends where the clients
+store no missed key again for one round of the hand, which is as many new
+keys as the volume keeps objects, at 13 to 16 gets in 100 missed in that
+round; half a round does not end it. Under readers of a fixed set of keys the
+same pause costs more than half of the gets and ends nothing. No case of this
+repository holds these figures.
+
 With the bound on a run of marked objects, a full owner of 1,780,000 objects
 that gets had each read once took 4 puts a turn on `nvme` and let none wait in
 12,000 turns, where the hand without the bound let one wait 1,118 turns; on
@@ -250,6 +284,17 @@ of 100 gets missed in the fifth filling of the volume:
 | 95 | 0.00 | 5.66 |
 | 100 | 7.10 | 8.98 |
 
+How long a list the volume keeps hangs on its size, since the count of the
+objects at rest moves with their sizes: the list and a 64th of it have to stay
+under the least count. In simulations of a full volume with objects of four
+sizes a list of 96 in 100 of the mean count held for 39 minutes at 4 GiB, and
+one of 97 at 16 GiB; by that rule 98 holds from 64 GiB on. Sizes that spread as
+wide as those of one recorded day ask for 91 to 95. A longer list goes over by
+itself: at 4 GiB one of 97 did so behind 15 to 24 minutes, and from there on 4.2
+to 4.4 of 100 gets missed, where a volume that goes by the marks alone missed
+7.1 to 8.0. The state ends where missed objects are not put again for one
+filling. Three draws of the sizes at 4 GiB and two at 16 GiB; no device ran.
+
 With fewer gets the volume goes by the marks alone. In a simulation of 54,075
 objects a list of 90 in 100 missed none at 5 gets a put, for 17.2 without the
 age, and at 3 gets a put the two read alike. A volume that had run without the
@@ -266,6 +311,16 @@ and 3.8, and of the last list 2.8 for as long as it ran. With 54,075 objects and
 100 gets missed in the second half filling behind a restart, for 0.2 with none,
 in six runs of each. The other figures are one run each, with the restart made
 inside the simulation and no device.
+
+Inside a group of puts of about one age, one in a thousand of the objects at
+rest, a warm start orders the objects by their places on the volume. What the
+volume then gives up adjoins, and small puts that take the units share write
+commands. In a simulation of a full `ebs` volume of 1,834,944 objects of 4,096
+bytes, a put behind a warm start took 0.60 to 0.66 write commands, for 0.94 to
+0.96 with each group in the order of its slots. On `nvme` a put of 2,000 bytes
+took 0.14 for 0.30 and 0.37. On the two recovery threads of the plan the
+order takes a start 0.06 s at 1,834,944 objects and 0.67 s at 14,500,000, each
+read three times on one server.
 
 Gets that come back to more than nine tenths of a full volume's objects lose
 some of them to eviction, but for the newest objects above. In a simulation of
@@ -299,7 +354,7 @@ and again stays below nine tenths of its objects.
   engine budget reaches behind every other charge. A slot with no place serves
   the same hits and reads one more block. At 978,469 keys of 241,011 bytes on
   64 GiB the absent `engine_bytes` gives 572,842 of 985,549 slots a place of
-  184 bytes, and an `engine_bytes` of 344,373,432 gives each slot one. The
+  184 bytes, and an `engine_bytes` of 344,373,448 gives each slot one. The
   line `engine` of the command prints the count as `kept_places`, and its
   `charge_bytes` stands ahead of them. A start keeps no place from the tenure
   before: the first hit of such an object reads its last block and fills its
@@ -344,7 +399,7 @@ and again stays below nine tenths of its objects.
   allowance counts it in the recovery's input bytes and in the slot's
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,661,008 bytes and an engine
-  charge of 196,410,720 bytes. Under the absent `engine_bytes` a volume of
+  charge of 196,410,736 bytes. Under the absent `engine_bytes` a volume of
   7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
@@ -377,7 +432,7 @@ lifts the largest object.
 On local NVMe drives those two ways buy two zones of different size:
 200,000,000 objects of 1,000 bytes take 111 owners of 1,831,821 keys on 111
 drives, with 555 CPUs and 349 GB of memory for their starts, or 21 owners of
-10,004,096 keys on 21 drives, with 105 CPUs and 177 GB. The first owner lays
+10,004,096 keys on 21 drives, with 105 CPUs and 229 GB. The first owner lays
 out a volume of 16 GiB, and the second one of 64 GiB under an `engine_bytes`
 of 1,557,237,088. No device has run an owner of 10,004,096 keys. On a
 simulated drive one filled, served 20,000 gets a second and published 1,000
@@ -405,7 +460,10 @@ slot and one byte a unit, for at most 64 units a slot.
   gives its own units back once its removal is certified. The page stays
   taken until every object on it has left that way, and nothing moves an
   object to another page. After many removals a page can hold one object.
-  That object then takes no more units than it takes without the form.
+  That object then takes no more units than it takes without the form. So a
+  full volume whose every page holds one object of 4,096 bytes loses half of
+  its units to such pages, holds as many objects as without the form, and
+  gets each page's unit back with the removal of its last object.
 - **A page whose write failed is held** as each extent of a failed write is
   ([RB-route-device](runbooks/failover/RB-route-device.md), the row
   `holds-refused`). Where the hold set refuses it, its unit stays taken and
@@ -520,8 +578,8 @@ of each length:
 
 | `keys_max` | `ebs` | `nvme` | `hdd` | 16,387 blocks | 65,539 blocks |
 | --- | --- | --- | --- | --- | --- |
-| 480,000 | 1,073,741,824 | 1,073,741,824 | 1,086,490,838 | 211,820,408 | 558,240,744 |
-| 1,834,944 | 1,200,381,006 | 1,809,599,735 | 1,823,807,918 | 223,913,700 | 784,141,608 |
+| 480,000 | 1,073,741,824 | 1,073,741,824 | 1,092,986,822 | 211,820,408 | 558,240,744 |
+| 1,834,944 | 1,200,381,006 | 1,809,599,735 | 1,830,303,902 | 223,913,700 | 784,141,608 |
 
 The `ebs` column is of a volume of the first region, and the others are of
 volumes of the second.
@@ -542,9 +600,9 @@ The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB, under an `engine_bytes` of
 4,294,967,296 and with 64,000 operations and 4,000,000,000 bytes a second
-stated, the engine charge is 3,110,333,792 bytes, the start's allowance about
-8,706 MB, the capture's headroom 3,881,394,861 bytes and the sum about
-16,882 MB. With no rate stated the allowance is about 8,608 MB and the sum
+stated, the engine charge is 3,110,305,136 bytes, the start's allowance about
+11,266 MB, the capture's headroom 3,881,394,861 bytes and the sum about
+19,443 MB. With no rate stated the allowance is about 8,608 MB and the sum
 about 16,785 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
@@ -595,7 +653,13 @@ seconds counts from the request's receipt (`Duties::roll_start` and
 
 - **No pass.** Asked while no pass runs, over a checkpoint of the tenure
   whose cut lies at most half the delta region under the log's head, the
-  exit runs no pass and ends behind one certify of the store.
+  exit runs no pass and ends behind one certify of the store. A restart
+  takes such a checkpoint past the half as well, while the log leaves the
+  blocks that one pass lets in, or a quarter of the region
+  (`Duties::reach_of`). The next start is planned for a replay of the whole
+  region ([the start's allowance](#a-larger-owner)), and what a restart leaves
+  of it is the room of that start's first pass. On the turn behind a pass's end
+  the count is what that pass let in.
 - **The pass under way.** Asked inside a pass whose Publish is unsent, over
   such a checkpoint, the exit drops that pass and runs none: the pass ends
   on its next turn with no command of it at the device, and the exit starts
@@ -612,10 +676,17 @@ seconds counts from the request's receipt (`Duties::roll_start` and
   the pass has more than the cap left. Fills go on while a
   dropped pass ends and the start is admitted, so the head can pass the half
   meanwhile. The exit takes the checkpoint within that same reach.
-- **A pass of its own.** Where the log's head stands more than half the
-  region above the cut and the exit dropped no pass, or past that quarter
-  where it did, the exit stops fills and runs a pass. A pass that
+- **A pass of its own.** Past that reach, which is the half for a roll and a
+  transfer that dropped no pass, the exit stops fills and runs a pass. A pass that
   has not published at the cap resumes the tenure in place and runs on.
+- **No room and no time.** A restart past that reach over a checkpoint of its
+  tenure, whose last pass took longer than the request has left, stops no
+  fill. It ends `resumed-deadline` on that turn, and the next pass starts. The
+  owner prints a line that names the stage `replay`, the two counts of blocks
+  and the seconds of the last pass
+  ([RB-blocker](runbooks/failover/RB-blocker.md#a-planned-restart-held-on-the-next-starts-composition)).
+  That next pass begins with less than a quarter of the region left and lets in no
+  more, so a restart sent again behind it ends planned.
 
 So a request ends inside its cap where the units that the pass under way
 has left, and the units of one pass more behind a cut outside that reach,
@@ -653,6 +724,24 @@ region, and a restart asked at the middle of the walk or at the first unit ended
 2,000,000 objects and 20,000 fills a second one asked at the start of a later
 pass did. The third restart in a row that is asked inside the first pass of its
 tenure meets a record of four suffixes, and it waits for that pass at each load.
+
+A restart that starts between two passes, more than half of the region above
+the cut, stops fills for its certify alone. One run a row on simulated parts
+whose store answers at once, each with a region of 65,539 blocks: an `hdd`
+owner of 4,000,000 objects under 14,000 fills a second, an `nvme` one of
+8,000,000 under 160,000, and an `ebs` one of 4,000,000 whose load rose to
+95,000 beside a pass. Fills stood still for less than a millisecond in each,
+where a pass of the restart's own held them for 10.0, 6.2 and 5.1 s. The next
+start read 48,540 blocks at the most, 3.0 s at 64 MiB a second by arithmetic,
+and a start answers nothing meanwhile. No device ran these rows.
+
+On that `ebs` owner 100,000 fills a second from a warm start's open let 50,064
+blocks into the first pass, past the 49,154 of the reach. A restart that
+waited for the pass was refused at its end with no fill stopped. A second one,
+asked 15, 20 or 30 s behind the first under the same load or 120,000 fills a
+second, ended planned in 6.4 s at the most. Passes run back to back there,
+11.5 s each, and one asked in the first 1.5 s of a pass waits past its
+deadline with its fills open: so ended the one asked 60 s behind the first.
 
 A restart request that the owner receives inside 60 seconds of a restart's
 `resumed-deadline` reads a wider reach (`Duties::stands_apart` in
@@ -816,8 +905,25 @@ and its standby entries together. `HOST_ROLES_MAX` gives it as 10, and
 `standbys_per_host_max` bounds the standby entries at 10 by default
 (`crates/kestrike/src/failover/zone_loop/config.rs`), so a host that owns no
 shard, as one that replaced another, can fill each of its roles. The zone loop counts
-roles and reads nothing of what a role takes. So set `host_roles_max` no
-higher than each of the five allows on the host:
+roles and reads nothing of what a role takes. Each role can come to be an
+owner's: a takeover makes an owner of a standby, and no step of the loop moves
+an owner back. In a simulated zone of 10 hosts that owned 4 shards each, a
+restart of one host after another left two hosts with 10 owners and four with
+none. A higher bound does not spread the owners. Eight weekly restarts of
+that zone, each in the same order of hosts, left at most 10 owners on one host
+at a bound of 10, and up to 13 at bounds of 12 to 20: each host's owners move
+to the hosts that came back ahead of it. At the bound of 10 a choice of a
+standby had one host left with room in 98 of 100 cases.
+
+The order of the hosts is a choice of whoever restarts them. With each host
+drained first, taking the host that owns the fewest shards next made half as
+many handoffs as the fixed order. It left the shards without a standby 2.7
+times as long at a bound of 10, and half as long at a bound of 8, since a host
+that owns nothing holds the most standbys. Going up the hosts in one round and
+down in the next made nearly two thirds as many handoffs, and at the bound of
+10 left the shards without a standby 1.6 times as long.
+
+So set `host_roles_max` no higher than each of the five allows on the host:
 
 - the network interfaces of the instance type, less the one the host keeps
   for itself;
@@ -830,7 +936,15 @@ higher than each of the five allows on the host:
   and runs its helpers on the permitted CPUs that running owners poll on,
   and a start that finds none is refused. With a role for each CPU the last
   role's helpers share polled CPUs, so keep one CPU more than roles;
-- the volume attachments of the instance type;
+- the volume attachments of the instance type, at three for each two roles. A
+  shard's volume holds one attachment for its owner and one for its standby,
+  and a planned handoff off a host that stays `active` can leave a third: the
+  zone loop ends that host's attach only where the host reads lost, is
+  `active` in the directory no longer, or is stuck. In simulated zones of 10
+  and of 50 hosts at 10 roles a host, a handoff of every shard left up to 14
+  and 15 attachments on one host. The drain of a host
+  ([RB-handoff](runbooks/failover/RB-handoff.md#step-5-drain-a-host)) leaves
+  none;
 - its memory, at what the list above gives one role;
 - the device commands and the bytes a second that the instance type passes
   to its volumes, over what one owner asks of its volume.
@@ -838,7 +952,8 @@ higher than each of the five allows on the host:
 **What an owner asks of its volume.** In commands a second an owner asks
 its hits, at most twice its changes, and a pass's own commands in the
 seconds of a checkpoint pass. A hit is one read command where the object
-fits the attach shape's command, as every object does on an EBS volume. A
+fits one read command. A large one on an EBS volume whose file states both
+rates is up to 4, or 8 from 172,856 operations a second on. A
 fill is one such write command for its body and one for its journal block,
 a removal is the block's write alone, and changes that arrive together
 share a block. A pass's own commands are a write and a read-back for each
@@ -849,7 +964,7 @@ bytes a second the owner asks the bodies of its hits and of its fills, one
 unit of 4 KiB for each journal block, and a pass's unit writes and
 read-backs, which the recovery share admits at 64 MiB a second together, and
 on an NVMe device at 200 MB a second, or 400 while the journal presses. A
-warm start asks its read commands two at a time. The counts are those of
+warm start asks its read commands sixteen at a time. The counts are those of
 the commands as the storage issues them, and no device ran them. No program
 of this tree checks a host's owners against its instance's limits:
 `crates/kestrike/src/net/envelope.rs` holds a host budget of `ebs_iops` and
@@ -870,6 +985,25 @@ place at their client; at 4,200 it completed each but 2 in 327,082. The even
 share of an instance's rate among its owners is an assumption of those runs,
 as is a device that answers its rate's commands a second with the oldest
 first, and no device ran.
+
+A warm start on an EBS volume asks for more than an owner that serves. It
+keeps sixteen reads of 262,144 bytes out, 4 MiB, as fast as they are
+answered, and nothing in this tree holds it back: the recovery share charges
+a start's reads only where owners divide one device. So one start can fill an
+instance type that passes 625,000,000 bytes a second to its volumes, and
+several starts together, as behind the loss of another host, do so for longer.
+In runs on simulated devices behind one such bound, seven starts of 8,000,000
+keys each had read their checkpoints in 9.0 seconds, no later than one behind
+the other (9.5). For those 9.0 seconds an owner that served 3,571 GETs a
+second beside them answered 5 in 100 where the bound let the oldest command
+pass first, 9 where the volumes took turns, and 67 where each volume had an
+even share of the bytes. It refused the rest with `RequestPressure`, so its
+callers read their origin, and no tenure ended. The provider states the bound
+and no order among volumes. Held to 64 MiB a second each, the seven starts
+took 11.9 seconds and the owner answered 57 in 100 at the least, and one start
+alone took 11.9 seconds for 1.4. So count the starts that can land on a host
+together against its bytes a second, and plan the origin for the GETs of the
+owners beside them.
 
 An owner states the memory policy of its own threads and writes nothing to
 the host. Where its polling thread takes its CPU, the thread sets that policy
@@ -954,8 +1088,10 @@ operations wait at the client, and each ends by its deadline. The owner holds a 
 and its puts on places apart: 2 places for the gets of each of two
 clients beside 4 common ones, 8 for the gets of an owner's one client, and 2 for a client's
 puts. The owner holds 4 puts in all, so two clients that each hold 2 fill
-that cap. A get past its client's own places that finds no common one ends in pressure and a put past
-its client's places ends `Failed`, each with status 7, whatever the other kind holds. A get
+that cap. A get past its client's own places that finds no common one ends in pressure with
+status 7, whatever its client's puts hold. A put past its client's places waits at the client,
+since the owner's READY states their count. Toward an owner on `hdd`, which states none, and at
+a client of an earlier build it ends `Failed` with status 7. A get
 that ended keeps its place until the owner's port has returned the buffers
 its bytes left in, so a client whose gets end faster than those buffers
 return meets that pressure with fewer gets in flight than its places.
@@ -1152,7 +1288,22 @@ table's shares, the gets and the puts are those of whole buffers at each
 count, so a read's further commands take read commands that stand free and
 wait where none does.
 
-A put writes by the same cut: a record of more than 131,072 bytes leaves in
+A volume of 256,000 operations and the same bytes has 16 for each 262,144. A
+read there holds 7 commands ahead of its first, over the same 1,024 buffers. A
+record of more than 196,608 bytes, which reaches its fourth buffer, leaves in
+commands of 32,768 bytes, the largest object in eight. Every shorter one leaves
+as on the volume above. Sixteen such reads take the 128 read commands, and a
+further one waits for eight that stand free. At 128 gets of the largest object
+no read buffer is spare: each get holds eight of the 1,024 until its client's
+receipt, and a command that fails its check is read a second time only where a
+buffer is free. Hits of 8,076, 8,192, 15,743 and 241,011 bytes in equal
+parts at nine tenths of that volume ask 151,300 read commands a second, so the
+128 carry them while a command takes 0.84 ms in the mean. Cut in four they ask
+96,200, and 1.32 ms. Where commands take longer, waiting gets fill the 128
+places and a further get ends `Pressure`; the program that asked may submit it
+again.
+
+A put is cut in four at the most: a record of more than 131,072 bytes leaves in
 write commands of 65,536 bytes on this volume, each once its own fragments are
 in and checked, and the one with the record's header leaves last. A body of
 253,888 bytes arrives in 32 fragments, 8 to a command: its first write leaves
@@ -1238,7 +1389,16 @@ commands the other 48. It holds 176 request slots, gives each of two
 clients 56 slots of its own, 24 of them for its puts, and a session 120 with
 the 64 common gets, and at most 49 writes stand open at the device at once. Its arena
 holds 2,136 receive buffers where the smaller volume's holds 1,624:
-134,217,728 bytes, 64 pages of 2 MiB. Its retired allowance is the
+134,217,728 bytes, 64 pages of 2 MiB. From 172,856 stated operations a second on
+the owner holds a write command for each slot that its reads leave: over these
+98,304 slots its table is the 192 commands of the driver's queue, 61 of them for
+its writes, at most 62 writes stand open at the device at once, and its arena
+holds 109 write buffers, 138,412,032 bytes, 66 pages of 2 MiB. The 61 are what
+the queue holds beside the 128 reads, the metadata command and the 2
+reservation commands. On one full `io2` volume of 256,000 operations a second,
+at nine tenths of its rate over objects of four sizes, a put took 702
+microseconds at the 99th percentile with 61 write commands and 751 with 48,
+one run each: a measurement, and no bound. The retired allowance of either is the
 units of two objects of the largest size for each put, and one unit, beside
 the units of a plan with no stated byte rate. Its low-unit mark is that
 allowance, one such object for each put and one unit. From 67,584 slots on a
@@ -1254,7 +1414,8 @@ table of 18 commands, 5 of them for its writes, and 5 puts.
 
 Where the driver keeps 48 of them, the same owner attaches once and serves
 over the same arena with a table of 48: 34 reads and 11 writes, 34 gets and
-11 puts. A host whose volume gives a shorter queue therefore starts with
+11 puts. Four hits of eight commands take 32 of those 34 reads, where eight of
+four do. A host whose volume gives a shorter queue therefore starts with
 fewer requests in flight and the same memory, where that queue still holds
 the 16 commands of the table of an owner with no stated rate; under a queue
 below them the attach refuses.
@@ -1340,7 +1501,7 @@ first is the one that the volume ends on.
 | --- | --- | --- | --- |
 | The volume's bytes | The stated bytes a second. 4,194,304,000 are 16,253 PUTs of 253,888 bytes | The units of each PUT and the bytes of each hit, one unit for each journal block, and a pass's units | [Under a stated rate](#under-a-stated-rate) |
 | Its operations | The stated operations a second, 64,000 on that volume | One for each hit, at most two for each PUT, and a pass's commands | [What each owner and each standby takes](#what-each-owner-and-each-standby-takes) |
-| The journal's room | 16,384 blocks, which hold the blocks of two passes: about 3,000 blocks a second at 1.53 million objects on the one device read | A PUT that evicts writes two records, and a block carries one to five at a moderate rate | [How a tenure ends](#how-a-tenure-ends) |
+| The journal's room | The blocks of two passes. A region of 16,384 blocks carried about 3,000 a second at 1.53 million objects on the one device read, and a new volume takes up to 262,144 ([The delta region of a volume](#the-delta-region-of-a-volume)) | A PUT that evicts writes two records, and a block carries one to five at a moderate rate | [How a tenure ends](#how-a-tenure-ends) |
 | The certified end | 2,048 blocks above the end that the store last recorded: 0.85 s at 2,400 blocks a second | The same blocks, for as long as the store takes to record a new end | The table below |
 | The owner's one thread | 108,000 PUTs of 4,096 bytes a second. 2,980 MB of PUTs a second where that thread checks the bodies itself | Each PUT | [Under a stated rate](#under-a-stated-rate) |
 
@@ -1454,10 +1615,13 @@ reads. Its shard record is of single reach, and its serving window is the
 one that each view's read of that record opens (`Duties::viewed` in
 `crates/kestrike/src/host/duties.rs`; RECORD-WINDOW in
 `crates/kestrike/src/failover/serving.rs`). A view whose read of the shard
-record fails closes the window at the instant the read was sent, and the
-next view is due a view period later. So each failed view costs one view
-period of reads, 50 ms at a `view_us` of 50,000, and an outage of the table
-costs its own length and up to a view period more. `window_us` adds nothing
+record fails closes the window at the instant the read was sent. The owner
+sends its next view 1 ms later (`VIEW_RETRY_US` in
+`crates/kestrike/src/host/duties.rs`), and behind a second failed view in a
+row it waits for the view period. So a lone failed
+view costs little more than 1 ms of reads, a second one behind it a view
+period, 50 ms at a `view_us` of 50,000, and an outage of the table costs its
+own length and up to a view period more. `window_us` adds nothing
 against a failed read: it counts only where the store answers nothing at
 all. An owner on `ebs`, whose window its reservation Reports renew, answers
 its hits through the same outage
@@ -1465,12 +1629,12 @@ its hits through the same outage
 
 Runs of another session on the plan's simulated device and store, one run a
 row: the session store's owner of 28 on `nvme` under a `view_us` of 50,000.
-Through 60 s in which one view in ten failed, the window closed in 109
-stretches of 50.00 ms and the owner completed 194,805 of 214,285 GETs, 9 in
-100 fewer; at one view in a hundred, 212,320. In an outage of 5 s whose
-calls failed at once it completed 48 of 17,857 GETs, published 3 of the 72
-changes it was offered, and gave its first hit 29 ms behind the outage's
-end. The same owner on `ebs` completed every GET of both. Each owner kept
+Through 60 s in which one view in ten failed, the owner served nothing for
+1.01 ms behind each failure and completed all but 483 of 214,285 GETs. Under
+a `view_us` of 2,500,000, where one view in four failed, it completed all but
+23. In an outage of 5 s it served nothing for 5,015 ms, and in an earlier run
+of such an outage it published 3 of the 72 changes that it was offered. The
+same owner on `ebs` completed every GET of an earlier run of each. Each owner kept
 its tenure and its keys. No device and no provider's table ran, and no row
 held an owner of reach `Attached`.
 
@@ -1505,7 +1669,8 @@ its plan names the same (`Plan::body_check_shortfall`), and each thread
 that runs carries the name `body-check`, or `body-check-<k>` for owner k of a
 process of several. Such a process gives each of its owners a share of its
 permitted CPUs, and its start is refused where a share holds fewer than five
-that no running owner polls on and no check file names. Each fragment of an upload goes to
+that no running owner polls on and no check file names. An upload of one fragment is checked on
+the owner's own thread, in the turn that takes it. Each fragment of a longer upload goes to
 the thread that owes fewer bytes of bodies. The threads check the hits as well,
 one part of a hit ahead of each fragment, and two idle threads can take one
 large read in halves. An owner of a build
@@ -1527,6 +1692,20 @@ in 32 ([Under a stated rate](#under-a-stated-rate)). The mark falls with `object
 since the plan builds it from the units of the largest object. So fewer
 objects rest on the volume than the table above gives, and the plan refuses a
 volume whose units do not hold the mark and one largest object beside it.
+
+**What a slow drive costs an owner's puts.** A put holds its place at the
+owner from its BEGIN until its object is published, and that waits for the
+write of its body. So a drive whose writes are slow and do not fail slows the
+puts and by itself refuses none: in one write time an owner publishes at most
+its 23 puts, and a client at most its 11. In one run on a simulated drive two
+clients kept 11 puts of 4,096 bytes each in flight for 2 s of slow writes.
+They published 1,078 a second at 20 ms a write, 440 at 50 ms and 110 at 200 ms,
+the median put took one write time, and none was refused. With the journal full
+beside them a put took up to two write times. A client's further put waits at
+the client, and ends `NotStarted` where its deadline comes first. The same rule
+holds on `ebs` and on `hdd` at their own counts of puts, and on `hdd` a put past
+the client's count ends `Failed` with status 7. Act on the drive: a restart of
+the owner meets the same one.
 
 **What a slow store costs an owner.** What a removal frees returns once the
 store has acknowledged a certified end above it, so the reserve has to last
@@ -1550,9 +1729,9 @@ in `crates/kestrike/src/host/duties.rs`), and the reserve follows neither. An
 removals of 80 ms.
 
 On `nvme` that room is a sixteenth of a payload under 15.38 GiB and 984 MiB of
-a larger one: 1.52 in 100 of a volume of 64 GiB and 0.26 of one of 400 GB. A
+a larger one: 1.53 in 100 of a volume of 64 GiB and 0.26 of one of 400 GB. A
 reader that spreads its gets evenly over keys of 253,888 bytes loses the most
-where those keys just fill the volume: 1.52 in 100 of its hits at 64 GiB and
+where those keys just fill the volume: 1.51 in 100 of its hits at 64 GiB and
 0.26 at 400 GB, for 0.71 and 0.12 with a room of 80 ms, 458 MiB. It loses none
 where they take 98 in 100 of the volume or less. Over keys of four sizes from
 4,096 to 253,888 bytes it lost up to 3.3 in 100 at 64 GiB and 0.7 at 400 GB
@@ -1562,10 +1741,20 @@ device ran for them.
 
 Bodies that step up in size meet that wait. In another session's runs on a
 simulated device, an `nvme` volume near full whose bodies stepped from one
-unit to four, alone or by turns with bodies of one unit, published 45 to 69
-in 100 of the offered load for 160 to 270 s behind the step. No PUT was
-refused: each waited at its place for a free run. While bodies of one unit
-still come, the low-unit mark does not mend it.
+unit to four by turns with bodies of one unit published 60 in 100 of the
+offered load in the 400 s behind the step. No PUT was refused: each waited at
+its place for a free run. While bodies of one unit still come, the low-unit
+mark does not mend it. Where the bodies of four units came alone the mark made
+their room, and 99 in 100 were published.
+
+One client that keeps every get of its session under way takes the volume's
+rate, and the hits of the others wait behind those commands: their count over
+the rate. In runs on a simulated device that takes 16,000 commands a second,
+a hit of another client took 2.0 ms at the median with 2 clients, 1.5 with 8
+and 0.8 with 32, for 0.36 with no such client. The plan's commands bound that
+wait at 4.3 ms. No request of another client was refused. On `nvme` the
+others wait for the owner's turn instead: with 8 clients 0.25 ms at the 99th
+percentile beside one such client and 0.4 beside two, for 0.13 with none.
 
 Where the driver keeps 48 commands, the same owner attaches once and serves
 over the same arena with a table of 48: 36 reads and 11 writes, 36 gets and
@@ -1613,21 +1802,26 @@ tree take for each owner of one `nvme` drive:
 | --- | --- | --- | --- |
 | Network interfaces, the host's own among them | 3 | 5 | 9 |
 | IPv4 addresses, the host's own among them | 3 | 5 | 9 |
-| Processors, one kept for the host | 11 | 21 | 41 |
+| Processors, one for the thread that holds the drive | 11 | 21 | 41 |
 | Pages of 2 MiB for the arenas | 82 | 164 | 328 |
 | Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap | 85 | 168 | 333 |
-| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 6,113,337,034 | 12,406,834,044 | 24,993,823,464 |
+| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 7,147,547,830 | 16,030,572,108 | 33,796,588,608 |
 
 - **Interfaces and addresses.** Each owner takes one interface with one
   address, bound in a directory of its own
   ([the state root](runbooks/failover/RB-bind-volume.md#the-root-of-a-drive-that-several-owners-share)).
   The owners share one base UDP port, so a client tells them apart by
-  address.
+  address. Behind these binds one `init` of a lab build over the owners'
+  configuration writes the host key and the assignment of each owner's range
+  into each `owner.<k>`.
 - **Processors.** An owner of a local drive asks five: one to poll on, one for
   recovery and three for its body checks. The check of a process of several
   owners asks the same five of each owner's share (`OWNER_PROCESSORS` in
   `crates/kestrike/src/bind/owner_budgets.rs`), and no two owners of the
-  process share one.
+  process share one. The thread that holds the drive takes the processor that
+  the process stands on, by an entry in the host's table, and the threads of
+  the process's lines share it. A host that keeps a processor for its own
+  threads needs one more than the row states.
 - **Pages.** 41 for each arena, at the sizes this page gives for `nvme`. Each
   arena stands whole on one memory node. The thread that holds the drive maps
   one page more, on node 0. The native environment's heap takes
@@ -1637,15 +1831,39 @@ tree take for each owner of one `nvme` drive:
   (`crates/kestrike/src/host/owners_fit.rs`).
   A killed owner's files keep its pages until a start of that owner lifts its
   mark or the host boots, so each start of a neighbour asks its own of what
-  those files leave free.
+  those files leave free. Its budgets count for the host's memory as long, and
+  its processors are free at once.
 - **Memory.** The bytes are the plan's at the most keys that each range
   admits: the engine budget, the start's allowance and the capture's headroom
   of each owner. The allowance holds what a replay of the whole delta
   region can leave standing, and that region has its full length from 16,384
   keys on
   ([The delta region of a local volume](#the-delta-region-of-a-local-volume)).
+  The start of several owners holds the sum against the memory that the host has
+  in all, less what running owners entered. It does not read what other
+  processes hold (`MemAvailable`), so on a host that runs more than its owners
+  leave room for them.
 - **Queue pairs.** The owners share the pairs that the drive's controller grants
   in equal parts, and a drive that grants fewer than one an owner is refused.
+- **Restarts of one owner.** On a host with no IOMMU an owner starts once in
+  a process, since the file of its arena stands until the drive closes. Behind
+  its first end, a planned roll among them, its range serves nothing until the
+  process starts again, and that ends every owner of the drive
+  ([one owner of several](runbooks/failover/RB-hold-device.md#one-owner-of-several-that-share-a-drive)).
+- **An unanswered command.** One owner's command that the drive leaves
+  unanswered ends its neighbours' service too, 30 s behind that owner's end,
+  since only the disable of the drive's controller ends the command.
+- **Room for its writing places.** An owner of a local drive lays new records at
+  eight places of its range by turns where the range holds 48 GiB of payload or
+  more, and at one place where it holds less (`part_count` in
+  `crates/kestrike/src/storage/extent/parts.rs`). The plan admits both. Give each
+  owner that fills hard the larger range: with three owners of 40 GiB on one
+  full drive of an i9g.24xlarge, at nine tenths of the fills that the drive
+  takes, the drive stood still 33 times in 80 s, for up to 9.6 ms each time, and
+  every owner's fills waited; with two owners of 60 GiB it stood still once.
+  Each is one run. At half of the drive's fills, three owners of 40 GiB on a new
+  drive of an i9g.48xlarge met 2 such waits of 1 to 2 ms in 50 s. A lower rate
+  was not read.
 - **Reads of the store at a start.** A first start reads the volume record of
   every other layout of the drive, one behind the other: 34 for a range of two,
   28 for a range of eight and 35 for a whole drive whose name has 14 digits. A
@@ -1679,15 +1897,15 @@ neither memory nor network traffic, and no run on such a host stands behind
 it.
 
 With no `engine_bytes` stated 2, 4 and 8 owners of a drive of 5,625 GB hold at
-most 1,062,518, 1,449,710 and 1,643,306 keys each, and that many objects of
+most 1,062,757, 1,449,930 and 1,643,512 keys each, and that many objects of
 1,000 bytes fill under 1 in 100 of the drive. So state the key for the share
 of the drive that small objects are to fill. Each owner more adds its fixed
 bytes, so the same share asks more memory in all of 8 owners than of 2:
 
 | Objects of 1,000 bytes on | `keys_max` of each of 8 | `engine_bytes` of each, at least | Three budgets of each | Of all 8 | Of 2 owners in all |
 | --- | --- | --- | --- | --- | --- |
-| 10 in 100 | 17,144,217 | 2,768,166,240 | 13,731,176,187 | 109,849,409,496 | 102,853,639,478 |
-| 50 in 100 | 85,721,088 | 13,168,557,408 | 62,974,142,562 | 503,793,140,496 | 497,233,500,064 |
+| 10 in 100 | 17,144,217 | 2,768,137,584 | 16,291,724,715 | 130,333,797,720 | 107,974,736,534 |
+| 50 in 100 | 85,721,088 | 13,168,528,752 | 65,534,691,090 | 524,277,528,720 | 502,354,597,120 |
 
 A file for the 8 owners states `owners` as 8, `volume_bytes` as 702,227,152,896,
 `object_bytes` as 1,000, the row's `keys_max`, which is one key for each 4,096
@@ -1704,22 +1922,22 @@ the length of a read: a stretch of 16 GiB of what the drive wrote in order
 fell to 0.89 of its rate near 118 million blocks touched (five falls lay at
 107 to 130 million), and to 0.71 near 2.2 times that. That first count is 28
 touches for each page of 4,096 bytes. Pages at rest in the stretch fall with
-the pages that are read. With hits of one and two pages the drives also
-stopped for 0.4 to 4.5 s past the count, where one-page reads of the raw
+the pages that are read. With hits of one and two pages requests also
+waited 0.4 to 4.5 s past the count, where one-page reads of the raw
 drive kept their rate. A write of the bytes, at the same place or another,
 brought the full rate back for what was written and for nothing else, and a
 volume that lay idle kept its rate. These are readings of two drive types.
 What the drive does inside is not known.
 
 On `nvme` a volume can write a much-read object once more in place. It starts
-with these rewrites off, and an owner whose rewrites are off counts no read
-and holds no table for it. While they are on, the owner counts, for each
-object, the 64 KiB blocks that its read commands crossed since the object's
-bytes were written, repeats and its own second reads of a failed command
-included. It is a count of reads and protects no cell of the drive. The count
-begins at the call that turns the rewrites on. Where the volume had ended a
-read or loaded an object warm by then, the owner reports the touches before
-the call as unknown and never as zero.
+with these rewrites off, no owner program turns them on, and an owner whose
+rewrites are off counts no read and holds no table for it. While they are on,
+the owner counts, for each object, the 64 KiB blocks that its read commands
+crossed since the object's bytes were written, repeats and its own second
+reads of a failed command included. It is a count of reads and protects no
+cell of the drive. The count begins at the call that turns the rewrites on.
+Where the volume had ended a read or loaded an object warm by then, the owner
+reports the touches before the call as unknown and never as zero.
 
 At 14 touches for each page of its extent, half of the first count, an object
 is written once more in place: the owner sends the record that a hit has just
@@ -1742,13 +1960,63 @@ count alone:
 Hits that stay without it count into their stretch all the same, and they
 carry their neighbours past the count. So for a volume of one-page hits,
 plan its reads at 0.89 of the drive's rate past 118 million blocks touched a
-stretch and at 0.71 past 2.2 times that, and lay the volume anew when a
-window allows. At the drive's full rate of one-page hits a stretch comes to
+stretch and at 0.71 past 2.2 times that. At the drive's full rate of one-page hits a stretch comes to
 the first count in about 74 s if the hits fall on it alone, and a drive of
 5.6 TB in about seven hours. State a hit rate of a local drive with its
 blocks touched a stretch since the laying, or say that the count is not
 known. A rate of small hits holds for objects read under some 60 million
 blocks a stretch since their laying.
+
+An owner starts with the rewrites off, and then its stretches come to the
+count by what is read. Five things to plan by. The second is a reading of
+drives. The others rest on the readings of the two drive types above and on
+counts over recorded requests, for which no drive ran: 21 days of a media
+cache at 1,464 requests a second and eight days of a photo store.
+
+- **A load under some eight tenths of the drive's read rate loses no rate.**
+  On the media cache's requests a volume reads at 0.94 of the drive's rate on
+  the third day, 0.81 on the seventh and 0.78 on the twenty-first.
+- **A stretch that is read evenly slows once, and for some seconds each read of
+  the drive then takes longer.** Bare programs read fresh and worn stretches on
+  three drives. Each stretch slowed as it came to 220 to 320 million blocks
+  touched, which reads of 4 KiB reach with about 1 TB read from 16 GiB. At four
+  tenths of the drive's rate for such reads and above, each read, wherever it
+  fell, then took 1 to 16 ms in the drive in place of a tenth of one, for 4 to
+  18 seconds. In the run that counted them the drive still ended 99 in 100 of
+  the reads that were asked, later; a program that held too few open for that
+  had its requests queue in front of the drive, for up to 8 s. At three tenths
+  of the rate and under no request waited over 5 ms, in three of three. On a
+  further drive, paced requests at three tenths to nine tenths of its rate
+  waited 0.4 to 4.5 s about once a minute, so no load is named here as safe.
+  One owner came to the count at the drive's full rate: its worst second gave
+  a ninth less, and no hit took over 15 ms. None was read through it at a
+  steady rate, and an owner refuses a hit that finds all its read places
+  taken. Behind the count the loss stays: two owners over 97.5 GB gave 12,440
+  MB/s ahead of it and 10,749 at 606 million blocks touched a stretch. The
+  last of these five keeps each stretch under its count.
+- **No rate of fills keeps a read stretch under its count.** By its code the
+  eviction of `nvme` leaves an object that is read where its fill wrote it
+  (`crates/kestrike/src/storage/evict.rs`), and its rule of age takes only
+  objects older than those that the gets ask, so the fills write anew what
+  nobody reads. At six sizes of the volume from 64 GiB to 1.7 TB three hits
+  in four fell in a stretch past the count behind the second week.
+- **The hour of the first stretch** follows from two figures: the blocks that
+  the volume's reads touch in a day, and the share of them that falls on the
+  16 GiB read most. A stream that asks its popular objects first has them
+  written side by side, so that share is high: a half on the media cache,
+  whose first stretch came to the count at hour 37, and at hours 7 and 2 with
+  4 and 16 times the requests. On the photo store, whose objects fade, it was
+  an eighth on the first day and a hundredth on the eighth, and the first
+  stretch stood at 104 million, short of the count, when the record ended.
+  An owner whose rewrites are off states neither figure.
+- **What a service can do.** A lifetime at each fill keeps every stretch under
+  the count where it is shorter than that hour: 30 hours on the media cache,
+  for seven times the bytes filled and 0.93 of the requests hit in place of
+  0.99. A put of its million most read keys each day kept every stretch under
+  118 million; a put of its hundred most read keys moved the hour by under
+  four. A volume laid anew holds about as long as its first filling did, 45
+  hours there, for 12 million reads of the origin, since the popular objects
+  are asked first again.
 
 The rewrites cost writes: 3.8 in 100 of the bytes read for objects of two
 pages, 2.1 at 16 KiB and under 1 from 64 KiB on. The volume counts the bytes
@@ -1815,15 +2083,15 @@ read commands at the device. The plan asks the driver for a table of 48
 commands: 8 for reads, 39 for writes and 1 for the metadata command. Its
 writes join in commands of up to 262,144 bytes. It holds 8 gets and 32 puts,
 40 request slots, gives each of two clients 18 slots of its own, 16 of them
-for its puts, and a session 22 with the 4 common gets. At most 32 writes stand open at the
+for its puts, and a session 22 with the 4 common gets. At most 29 writes stand open at the
 device at once, under the 39 write slots and the metadata slot. Its arena holds 64 read buffers and 96 write buffers of 262,144 bytes,
 16 maintenance buffers and 1,112 receive buffers: 79,691,776 bytes, 38 pages
 of 2 MiB. Each maintenance buffer holds 1,048,576 bytes, the 256 blocks of
 one journal command, where it held 262,144: the arena of an owner on `hdd`
 grows by 12,582,912 bytes, 6 pages of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 94,934,332 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 94,937,436 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,697,724;
+stages and the capture's side list, where one on `ebs` charges 58,698,644;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and
@@ -1831,10 +2099,10 @@ a fill record.
 
 From 17,344 keys on an owner on `hdd` also holds small puts, each of a
 record of at most 16,384 bytes: one for each two object slots that its
-maintenance keeps free past 64, and 224 of them from 131,008 keys on, 112
+maintenance keeps free past 64, and 352 of them from 196,544 keys on, 176
 for each of two clients. Its arena then holds a small buffer of 16,384
-bytes for each small put and 1,560 receive buffers in all, and its low-unit
-mark is 20,183 units.
+bytes for each small put and 1,816 receive buffers in all and takes 96,468,992
+bytes, 46 pages of 2 MiB, and its low-unit mark is 21,319 units.
 An owner on `ebs` holds small puts by the same rule beside its 4: 252 of them from 581,568 keys on, where
 its arena holds 1,232 receive buffers and takes 50,331,648 bytes, 24 pages
 of 2 MiB. A plan that states its rates holds them beside its puts, one for
@@ -1845,11 +2113,25 @@ on and 208 from 524,288 slots on. Beside the 23 puts of a volume of 16,000
 operations a second it is 16 on a volume of 98,304 slots and 233 from
 542,720 slots on.
 Where a file states 54,000 operations and 884,736,000 bytes a second or more,
-the owner's thread is full ahead of the volume, and an upload more only waits
-at the owner. There the slots of all sessions hold 64 puts beside their gets,
-32 for each of two clients, while the owner keeps 128 places for the puts of
-each. A client that offers more keeps the rest in its own queue, its gets
-among them, in the order of their submit.
+a put past a count only waits, at the volume or at the owner's thread. There
+the slots of all sessions hold 64 puts beside their gets, 32 for each of two
+clients, while the owner keeps 128 places for the puts of each. From 172,856
+operations and 1,416,036,352 bytes a second on, one command for each put that
+the owner's thread takes, they hold 128 where `object_bytes` is 8,128 or less,
+which one fragment carries with its metadata: 64 for each of two clients. A
+volume under 360,448 slots has fewer small places than that: it holds as many
+puts as its clients have small places, and 64 at the least. With a larger
+`object_bytes` they hold 64 at every such rate, since a put of a large body
+takes the thread for several small ones. In runs on a simulated volume of
+256,000 operations a second whose writes took 120 microseconds and 4.1 more a
+KiB, three a row over 540,000 keys with an owner's thread of 5.7 microseconds a
+put, two clients whose sessions held 32 puts each published at least 146,030
+puts of 4,096 bytes a second and 99 of 100 ended within 911 microseconds; with
+64 each it was 171,550 puts and 1,244 microseconds. Over 300,000 keys, which
+have 98 small places, two clients went from 141,719 puts and 1,015 microseconds
+with 64 in all to 160,388 and 2,096 with 98, and sixteen from 95,577 and 1,172
+to 137,784 and 1,281 with 96. A client that offers more keeps the rest in its
+own queue, its gets among them, in the order of their submit.
 With no stated rate a session has slots for every place of its puts, and the
 count is the caller's to choose. In runs on a simulated volume that ends each
 command 100 microseconds behind its submit, three a row over 1,000,000 keys,
@@ -1863,7 +2145,7 @@ for: 26 on `ebs` at the most keys of the
 table's rows from 16 GiB on. It holds none where they number fewer than its
 clients, or fewer than two, and the owner then starts without them and prints
 no refusal. An owner on `hdd` with 17,344 keys has places for 2, so it holds
-none from the third client on. The 224 of an owner on `hdd` and the 252 of one on
+none from the third client on. The 352 of an owner on `hdd` and the 252 of one on
 `ebs` stand at every count of clients that those plans admit.
 The low-unit mark of a plan with small puts stands higher by their units
 and their retired allowance, so a volume that such a plan opens again rests
@@ -1881,6 +2163,41 @@ reads and 15 writes, 8 gets and 15 puts. Where it keeps 16, the table is 16:
 8 reads and 7 writes, 8 gets and 7 puts. A driver that keeps fewer than 16 is
 refused at the start.
 
+An owner on `hdd` that starts on an empty disk can miss gets of the newest keys
+for as long as they are read
+([What one owner holds](#what-one-owner-holds) gives the case and what ends it).
+
+A large get of an owner on `hdd` is as fast as the queue that the host
+type's EBS controller gives. A queue pair of 256 entries or more takes a
+read of 57,344 bytes or more in up to 8 parts of 28,672 bytes or more,
+and a write above 65,536 bytes in up to 4. It holds 192 commands or more:
+72 for the reads of 8 gets and of a checkpoint pass, 4 for the journal's
+longest command, and 116 for 29 writes. So at most 29 writes stand open
+there. Small puts join in runs of up to 262,144 bytes, and each run is one
+of the 29 from its first put on. With 29 open, a put whose place adjoins a
+run that still waits at the owner joins it, and every other put waits for
+the end of a write. On one `st1` volume of 12,800 GiB, 90 of 100 raw reads
+of 241,011 bytes ended within 7.24 ms in 8 pieces and within 9.66 ms in 4,
+at half of its rate and at nine tenths. The pieces of a read adjoin. That
+volume carried its rate in 8 pieces of some 30 KB. In 16 of 15 KB it did
+not, since it counts each such piece as an operation of its own. A volume
+that joins no pieces counts up to 8 operations for a large get. With gets in
+8 parts an owner on that volume stood within 2 in 100 of raw at the 90th
+percentile, at half of its rate and at nine tenths. A warm start reads its
+checkpoint and its journal in up to 4 parts a command.
+
+A shorter queue pair takes a write of at most 262,144 bytes as one command,
+and cuts the reads as far as their share of the queue holds them. A queue
+pair of 64 entries holds 48 commands: 27 for reads, 16 for the writes of
+fills, and 5 for the journal's longest command and one checkpoint unit. Six
+large gets at once then leave in 4 parts each, a seventh in 2 and an eighth
+in one, and at most 16 writes stand open. A queue pair of 38 entries or
+fewer cuts no read. Uncut gets wait as long as one command of their length:
+in one pair of a trial on an `st1` volume of 12,800 GiB, at nine tenths of
+its rate, 90 of 100 gets of four sizes ended within 22.8 ms, where raw reads
+in 4 parts ended within 9.6 ms. The owner's start prints `read_part_bytes=`
+and `write_part_bytes=`.
+
 On a simulated rotating disk that bounds an owner's rate, objects of one
 lifetime under the table's turn keep the rate of long-lived ones. Lifetimes
 that alternate between 2 s and a day keep 0.31 of it. A cursor for each span
@@ -1893,16 +2210,17 @@ alternate key by key between the two kept 0.63. One run each; no device ran.
 
 ## The delta region of a volume
 
-A new volume lays out four delta blocks a key, at least 256, up to 16,384 or
-65,536 blocks: 16,387 or 65,539 with the three by which the root's unit rounds
-its prefix up. On the kinds `nvme` and `hdd` the limit is 65,536, and on `ebs`
-it is 16,384 at the least. The figures of this page that name 16,387 delta
-blocks are those of an EBS volume.
+A new volume lays out four delta blocks a key, at least 256, up to 16,384,
+65,536 or 262,144 blocks: 16,387, 65,539 or 262,147 with the three by which
+the root's unit rounds its prefix up. On the kinds `nvme` and `hdd` the limit
+is 65,536 at the least, and on `ebs` 16,384. The figures of this page that
+name 16,387 delta blocks are those of an EBS volume.
 
-An `ebs` volume takes the lesser limit where that holds the journal's blocks
-of two capture passes over its `keys_max` objects, and the greater where it
-does not. A pass gives back the blocks written ahead of its begin alone, so
-the region holds two. A pass is counted at the kind's pressed share and 840
+A volume takes the least of the three limits that holds the journal's blocks
+of two capture passes over its `keys_max` objects, and the greatest where
+none does. A pass gives back the blocks written ahead of its begin alone, so
+the region holds two. A pass is counted at the kind's pressed share, on `ebs`
+at an eighth of the stated bytes a second where that is more, and at 840
 nanoseconds an object beside its units, 4,250 on `nvme`. The journal is
 counted so:
 
@@ -1913,37 +2231,38 @@ counted so:
 - On `nvme`, at 4,800 blocks a second.
 - On `hdd`, at one full command of 256 blocks each 215 ms, 1,190 a second.
 
-No new volume takes more than 65,536 blocks, on any kind and at any rate. A
-start adopts the blocks behind its checkpoint, and that work grows as those
-blocks times the size of the table. So a longer region lengthens each warm
-start and each planned restart. On one `io2` volume an owner of 12,000,000
-objects was live again in 57.5 s behind 111,770 blocks, 56.1 s of them its
-adoption, and in 18.4 s over a region of 65,536: one run each. Small fills
-over many objects fill that region sooner, as the table of simulated owners
-below gives.
-A start opens a standing volume of 262,144 blocks, 262,147 with the three, on
-every kind.
+On `nvme` a new volume also takes the next limit while one pass writes more
+than a quarter of the log that half of the region holds. Each half region of
+log asks one pass, and a pass writes the table once, so on a full drive at its
+own rate the passes take that share from the fills. At 900,000 keys a pass
+writes 90 MB: 67 bytes for each 100 of the log over 65,536 blocks, and 17 over
+262,144. The start's line says which of the two rules asked the region: the
+volume's block rate, or the writes of one pass.
 
-Two bounds hold the greater limit on `ebs`. It takes at most a 64th of the
-volume, so 65,536 blocks ask 16 GiB. And the volume carries half of it in 3 s,
-which a planned restart reads at the most: at the stated bytes, and at
-83,886,080 a second on `ebs` where none are stated. So 65,536 blocks ask
-44,739,243 stated bytes a second. On a volume of 64 GiB:
+Two bounds hold a limit above the kind's least. It takes at most a 64th of
+the volume, so 65,536 blocks ask 16 GiB and 262,144 ask 64 GiB. And the volume
+carries the whole of it in 6 s, which is more than a planned restart leaves
+its next start to read: at the stated bytes, at 83,886,080 a second on `ebs`
+where none are stated, and at the pressed share on the other kinds. So 65,536
+blocks ask 44,739,243 stated bytes a second and 262,144 ask 178,956,971. On a
+volume of 64 GiB:
 
-| A new volume | Blocks a second | 65,536 blocks from |
-| --- | --- | --- |
-| `ebs`, 16,000 operations and 1,000,000,000 bytes | 52,800 | 97,909 keys |
-| `ebs`, 3,000 operations and 125,000,000 bytes | 27,465 | 188,238 keys |
-| `ebs`, no rate stated | 3,300 | 1,566,915 keys |
-| `ebs`, 3,000 operations alone | 2,700 | 1,915,122 keys |
-| `nvme` | 4,800 | 16,384 keys |
-| `hdd` | 1,190 | 16,384 keys |
+| A new volume | Blocks a second | 65,536 blocks from | 262,144 blocks from |
+| --- | --- | --- | --- |
+| `ebs`, 16,000 operations and 1,000,000,000 bytes | 52,800 | 97,909 keys | 391,686 keys |
+| `ebs`, 3,000 operations and 125,000,000 bytes | 27,465 | 188,238 keys | none |
+| `ebs`, no rate stated | 3,300 | 1,566,915 keys | none |
+| `ebs`, 3,000 operations alone | 2,700 | 1,915,122 keys | none |
+| `nvme` | 4,800 | 16,384 keys | 335,832 keys |
+| `hdd` | 1,190 | 16,384 keys | none |
 
-The start prints a line with the region, its blocks a second and the region
-that the rule asks, where that is more than the kind's least. Every other
+The start prints a line with the region and the blocks a second at which two
+passes over `keys_max` objects fill it. It prints the line where the rule asks
+more than the kind's least, and where the owner can seal more blocks than that
+([What a region carries](#what-a-region-carries)). Every other
 table and figure of this page for an EBS volume is of a volume of 16,387
 blocks. On 64 GiB of `ebs` with objects of 1,024 bytes and no rate stated the
-two regions and that of a standing volume compare so:
+three regions compare so:
 
 | `keys_max` | A start's allowance over 16,387 blocks | 65,539 | 262,147 | Blocks a second of two passes, 16,387 | 65,539 | 262,147 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -1959,13 +2278,24 @@ leave more publications and removals standing
 full region. The blocks a second are a count from the pass's units and 840
 nanoseconds an object. One pass over 1.53 million objects on an EBS volume
 took 2.42 s and gave the 840: two such passes fill 16,387 blocks at 3,380
-blocks a second.
+blocks a second. On one `io2` volume of 256,000 operations a second an owner
+of 12,000,000 keys was live again 7.7 s behind a clean stop over 262,147
+blocks and 6.3 s over 65,539. It took 182,281 and 78,329 evicting fills a
+second, the longest in 3.1 ms and in 5.5 s: one life over each. Behind 231,778
+blocks it was live again 9.11 s behind the stop, one life. On one local `nvme`
+drive an owner of 8,500,000 slots was back in service 5.3 s behind a clean
+stop over 154,384 blocks, and one of 15,500,000 slots 8.3 s over 211,499, one
+life each. Each of those starts had two reads out. A start of 12,000,000 keys
+reads 2,272,587,776 bytes behind a full region of 262,147 blocks, 0.6 s at
+that `io2` volume's 4,000,000,000 bytes a second. It reads 1,467,281,408
+behind 65,539 blocks, the longest region of `hdd`: 11.7 s at 125,000,000 bytes
+a second and 2.9 s at 500,000,000. Those are times of the reads alone, and no
+such start ran on a rotating disk.
 
 A simulated owner over 64 GiB that states 256,000 operations and 4,000,000,000
 bytes was offered 108,000 fills a second for a minute, what one owner's thread
-takes. One run each, with 0.5 ms a unit command and 20 ms a store call, over
-the region that a new volume took by one block a command and over one of
-262,147 blocks, which no new volume takes:
+takes of 4,096 bytes each. One run each, with 0.5 ms a unit command and 20 ms a store call, over
+the region that a new volume took by one block a command and over the rule's:
 
 | Objects | Region | Fills a second taken | Refused | Blocks free at the least | A pass |
 | --- | --- | --- | --- | --- | --- |
@@ -1980,32 +2310,31 @@ A pass begins with half of the region left and is pressed later in a longer
 one, so it takes longer there.
 
 A start behind a crash reads at most the whole region. Of 262,147 blocks that
-is 1,073,754,112 bytes in 4,097 commands of 262,144 bytes: 2.0 s where the
-device answers a command in 1 ms and 20.5 s where it takes 10 ms, two at a
-time. A planned restart leaves at most half of the region behind the
-record's cut, 131,073 blocks in 2,049 commands, 1.0 s and 10.2 s. A region of
-1,048,576 blocks stands in no rule: at 10 ms a command a start would read it
-in 81.9 s, past the 60 seconds that the agent gives a restart.
+is 1,073,754,112 bytes in 4,097 commands of 262,144 bytes: 0.3 s where the
+device answers a command in 1 ms and 2.6 s where it takes 10 ms, sixteen at a
+time, and 1.0 s at the least on a volume of 1,048,576,000 bytes a second. A
+planned restart leaves the region less the blocks that one pass lets in, or
+less a quarter where a pass lets in more: 196,610 blocks in 3,073 commands
+then, 0.2 s and 1.9 s. A region of 1,048,576 blocks stands in no rule: at
+125,000,000 bytes a second a start would read it in 34.3 s of the 60 seconds
+that the agent gives a restart.
 
-A second restart can find more than half of the region, and at the worst all
-of it. A checkpoint pass is what shortens the blocks a start reads. An owner
+A second restart can find more than that, and at the worst all of the
+region. A checkpoint pass is what shortens the blocks a start reads. An owner
 that ends by a fault ahead of its first pass leaves the blocks that its own
-start found and those it has written since. And a planned restart that ran out
-of time and is asked again within 60 seconds gives up the pass under way: it
-leaves up to the region less the blocks that a pass lets in. So allow a second
-restart the time of the whole region.
+start found and those it has written since. So allow a second restart the time
+of the whole region.
 
 In a simulation, a start behind a full region of 262,147 blocks and a
 checkpoint of 4,000,000 objects opened warm with each of them: its 5,624 reads
-ended behind 2.9 s at 1 ms a command and 28.2 s at 10 ms. Those are times of
-the reads alone, one run each, and no device ran. It held 1,215,786,238 bytes
+ended behind 0.4 s at 1 ms a command and 3.5 s at 10 ms. Those are times of
+the reads alone, one run each, and no device ran. It held 1,215,789,558 bytes
 at the most of its allowance of 4,725,653,552.
 
-A first open of an `ebs` volume reads the whole region as well, one command at
-a time: 1,025 commands of 65,539 blocks and 4,097 of 262,147, as on `hdd`. At
-125,000,000 bytes a second the volume carries the 65,539 blocks in 2.1 s, and
-at 1,048,576,000, the rate of 4,000 operations, in 0.3 s and the 262,147 in
-1.0 s.
+A first open of an `ebs` volume reads the 65,539 blocks twice as well, in 2,050
+commands: up to 16 at once where both rates are stated, and 9 where one is left
+out. At 125,000,000 bytes a second the volume carries both readings in 4.3 s, and
+at 1,048,576,000, the rate of 4,000 operations, in 0.5 s.
 
 A standing volume keeps its region. To move an owner to a longer one, give it
 a new volume, which starts cold and fills anew.
@@ -2032,35 +2361,37 @@ its keys. At the other counts of 58 keys or more its words say that no
 `keys_max` plans the
 record, so a return to that build takes a new volume, which starts cold.
 
-- **What it costs in bytes.** The longer region adds 201,326,592 bytes to
-  the prefix, and a warm start is charged for what the records of a full
-  region can leave standing: for an owner of 1,000,000 keys of 1,024 bytes
-  on 64 GiB a start asks 1,432,751,288 bytes at the most on `hdd` over
-  65,539 blocks where 16,387 take 1,073,741,824, and on `nvme` 1,418,396,189
-  where they take 1,073,741,824. The three budgets of an owner of 16,384
-  such keys sum to 2,415,919,104 bytes on `hdd` and 2,415,919,104 on `nvme`,
-  where 2,415,919,104 on `hdd` and 2,415,919,104 on `nvme` held a region of
-  16,387 blocks. A start whose host reports less memory available than that
-  sum ends ahead of its storage, with both counts in its line.
+- **What it costs in bytes.** The longer region adds 201,326,592 bytes to the
+  prefix, and a warm start is charged for what the records of a full region
+  can leave standing: for an owner of 1,000,000 keys of 1,024 bytes on 64 GiB
+  a start asks 1,439,247,272 bytes at the most on `hdd` over 65,539 blocks
+  where 16,387 take 1,073,741,824, and on `nvme` over 262,147 blocks
+  1,879,406,094 where they take 1,073,741,824. The three budgets of an owner
+  of 16,384 such keys sum to 2,415,919,104 bytes on `hdd` and 2,415,919,104 on
+  `nvme`, where 2,415,919,104 on `hdd` and 2,415,919,104 on `nvme` held a
+  region of 16,387 blocks. A start whose host reports less memory available
+  than that sum ends ahead of its storage, with both counts in its line.
 - **What a restart reads.** A restart behind a tenure that filled the longer
   region reads 268,447,744 bytes of delta blocks, in 1,025 commands of
-  262,144 bytes on `hdd` and 2,049 of 131,072 on `nvme`, two outstanding.
-  With the 1,025 commands behind the checkpoint's, at 10 ms a command the
-  two reads pass the 60 seconds that the agent gives a restart from
-  28,797,991 objects on.
-- **What a first open reads.** A first open reads the whole region ahead of
-  its two roots, one command at a time: 1,025 commands on `hdd` and 2,049 on
-  `nvme`, where 16,387 blocks took 257 and 513. A start that finds a block
-  of its shard at or above its session in the region zeroes each run of such
-  units in one command of up to its buffer, reads the region a second time
-  and ends with the volume closed, and the start behind it reads the region
-  once more and opens. Over a region whose every unit holds such a block the
-  first start sends 3,075 commands on `hdd` and 6,147 on `nvme`, 805,343,232
-  bytes, and the second 1,025 and 2,049. Where the device answers a command
-  in 1 ms, the open over a region with no such block takes 1.0 s on `hdd`
-  and 2.0 s on `nvme`, and the start that zeroes 3.1 s and 6.1 s; at 10 ms a
-  command they take 10.3 s and 20.5 s, and 30.8 s and 61.5 s. No run of a
-  first open on a device stands behind these figures.
+  262,144 bytes on `hdd` and 2,049 of 131,072 on `nvme`, sixteen
+  outstanding. With the 1,025 commands behind the checkpoint's, at 10 ms a
+  command the two reads pass the 60 seconds that the agent gives a restart
+  from 249,216,615 objects on.
+- **What a first open reads.** A first open reads the whole region twice ahead
+  of its two roots: 2,050 commands on `hdd`, up to 9 at the device at once, and
+  4,098 on `nvme`, up to 16. A start that finds a block of its shard at or above
+  its session in the region zeroes each run of such units in one command of up
+  to its buffer, as many at once, and reads the region again. It ends with the
+  volume closed, and the start behind it opens as a first open does. Over a
+  region whose every unit holds such a block the first start sends 3,075
+  commands on `hdd` and 6,147 on `nvme`, 805,343,232 bytes, and the second 2,050
+  and 4,098. Where the device answers a command in 1 ms, the open over a region
+  with no such block takes 0.23 s on `hdd` and 0.26 s on `nvme`, and the start
+  that zeroes 0.34 s and 0.39 s; at 10 ms a command they take 2.3 s and 2.6 s,
+  and 3.4 s and 3.9 s. An `nvme` region of 262,147 blocks is 8,193 commands
+  for each reading: the open takes 1.0 s and the start that zeroes 1.5 s at
+  1 ms a command, and 10.3 s and 15.4 s at 10 ms. These are counts of the
+  commands, and a device that carries fewer bytes a second takes longer.
 - **What waits for it.** No wait of a start ends such an open. The
   supervisor gives a start 10 s to its first status, which the incarnation
   publishes ahead of its attach. A bootstrap command has 30 s. While the
@@ -2076,9 +2407,49 @@ record, so a return to that build takes a new volume, which starts cold.
   of 16,387 blocks or fewer
   and with each local volume of 4,096 keys or fewer as they are, and with a
   larger local volume only over a new one, which starts cold. A
-  build that plans no 262,144 delta blocks refuses a volume that holds
+  build that lays out no 262,144 delta blocks refuses a volume that holds
   262,147 in the same way, on every kind, and a return to it takes a new
   volume.
+
+### What a region carries
+
+Two passes have to fit the region. Where an owner seals more blocks a second
+than two passes leave room for, the region runs full inside a pass, and each
+new PUT waits until that pass ends. On an `ebs` volume that states 256,000
+operations and 4,194,304,000 bytes a second the plan counts:
+
+| `keys_max` | Blocks a second over 65,539 blocks | Over 262,147 |
+| --- | --- | --- |
+| 1,000,000 | 26,835 | 107,338 |
+| 4,000,000 | 6,709 | 26,835 |
+| 12,000,000 | 2,236 | 8,945 |
+| 14,500,000 | 1,850 | 7,402 |
+| 15,000,000 | 1,789 | 7,156 |
+
+One owner's thread seals up to 7,300 blocks a second. The plan holds a region
+to that rate, or to the journal's rate of the volume where that is less: 3,300
+on `ebs` with no rate stated, 4,800 on `nvme` and 1,190 on `hdd`. So 262,147
+blocks carry the thread's limit up to 14,704,195 keys on the volume above, and
+65,539 blocks up to 3,676,157. Past the count the start's line names both rates
+and says that a PUT can wait until a pass ends.
+
+With those rates a new volume of 64 GiB or more takes 262,147 blocks at each
+count of this table. A volume keeps the region of its first start, so one that
+holds 65,539 blocks carries more only as a new volume. No region is longer than
+262,147 blocks: past its count, divide the keys of such an owner between two
+owners, or keep its PUTs under the count.
+
+On an `io2` volume of 256,000 operations a second one owner took 170,952 PUTs of
+1,000 bytes a second over 4,000,000 objects, 7,300 blocks. Over 12,000,000
+objects it took 74,803, and a PUT waited for up to 5.5 s. Its passes took 10.2
+s, 42 ms apart, over 65,539 blocks. The first figure is the higher of two runs,
+and the others are of one.
+
+Simulated owners of 12,000,000 objects were offered 6,570 blocks a second for
+ten minutes, nine tenths of 7,300. A unit command took 0.5 ms, a store call 20
+ms. Over 262,147 blocks no fill was refused, with 46,433 blocks free at the
+least. Over 65,539 a pass took 12.6 s, and the journal stood full for 7.7 s of
+each. One run each, and no device ran.
 
 ## How a tenure ends
 
@@ -2129,6 +2500,9 @@ every reach:
 - **The delta blocks.** A tenure records its changes in the layout's delta
   blocks, four for each key of `keys_max`: 259 for a sizing of 64 keys,
   1,027 for one of 256 keys and 16,387 for one of 4,096 keys or more. A
+  region goes on to 65,539 blocks on `nvme` and on `hdd`, and to 65,539 or
+  262,147 where a volume's rate or its passes ask for it
+  ([The delta region of a volume](#the-delta-region-of-a-volume)). A
   PUT's publication, an invalidation, an eviction and an expiry are each a
   change. The log seals a block when the next record no longer fits it. It
   also seals a block whose oldest record has reached the age the plan gives
@@ -2414,8 +2788,10 @@ larger two in 0.1 and 0.9 seconds. The journal presses a pass once its
 blocks left to the capacity are at most the blocks a paced pass lets in and
 the margin: the pass then goes on at 400 MB a second, 0.1 and 0.5 seconds
 for the same units, and every other charge to the share stays under 200 MB
-a second. On a rotating disk a pressed pass goes at 64 MiB a second and one
-that nothing presses or waits for at 2. On an EBS
+a second. On a rotating disk a command carries up to 256 units, 1 MiB, which
+an `st1` volume counts as one operation. A pressed pass there goes at 64 MiB a
+second and one that nothing presses or waits for at 2: one write and one
+read-back a second. On an EBS
 volume a pass goes on at twice its share once the journal has less than half
 of its region left to its capacity, and at 256 MiB a second, four times its
 share, once it has less than a quarter left or at most the blocks a paced
@@ -2509,8 +2885,8 @@ between that checkpoint's cut and the journal's end. A tenure of a record
 that names a standby and has no stop runs two passes, the first in the
 blocks ahead of its capacity and the second in the blocks ahead of its last block within the roll's reach; half
 the delta blocks give both the same room, so that reach admits the longest
-pass. The next start replays at most half a region more, inside the start's
-budget. With no standby named the roll starts 50 seconds behind the open at
+pass. Behind a roll the next start replays at most half a region more, inside the
+start's budget. With no standby named the roll starts 50 seconds behind the open at
 the least where no write of the tenure's metadata area failed, and a tenure
 whose blocks end sooner takes no change from its last
 block until then.
@@ -2692,8 +3068,8 @@ behind such a write:
   run each; no device has run it.
   These figures, the simulated ones among them, are of builds whose journal on
   `ebs` sent one block a command, and no run of them on a
-  device took more than 3,400 blocks a second. No run on a device stands here
-  for a journal that sends up to 16.
+  device took more than 3,400 blocks a second. A run on a device of a journal
+  that sends up to 16 stands under [What a region carries](#what-a-region-carries).
 
   At a moderate rate a block carries one to five records, and a fill that evicts
   writes two: 8,000 large PUTs a second over a full table asked for 3,500 blocks
@@ -2708,7 +3084,9 @@ behind such a write:
   Those are device readings of one run each and no bound.
 
   **What the journal's region of an `nvme` owner carries.** The region is 65,536
-  blocks, and two passes have to fit it here as well. On one drive that writes
+  blocks, or 262,144 on a new volume of 64 GiB or more from 335,832 keys on,
+  and two passes have to fit it here as well. The counts here are over
+  65,536. On one drive that writes
   6,500 MB a second an owner of 14.5 million objects took 15.5 to 18.5 s a pass,
   at 24,350 fills a second and at 43,830 alike. By 17 s a pass the millions of
   objects times the blocks a second stay under 28,000:
@@ -2768,10 +3146,11 @@ behind such a write:
 
   `kestrike-inspect plan` prints the plan's count for the keys it is given, on
   its line `journal`: the blocks a second that each kind carries over a full
-  table. It counts a pass's units at the kind's pressed share and nothing beside
+  table. It counts a pass's units at the kind's pressed share, on `ebs` at an
+  eighth of the stated bytes a second where that is more, and nothing beside
   them, so a device carries less. The walk of the slots and the wait for each
-  unit command come on top: for 14,500,000 keys it gives 4,522 on `nvme`, where
-  the passes above leave room for 1,929.
+  unit command come on top: for 14,500,000 keys it gives 18,087 on `nvme` over
+  262,147 blocks, where the passes above leave room for 1,929 over 65,539.
 
   **A volume that clients drive to its full rate for minutes holds single
   commands back, and longer under a deeper table.** An `ebs` owner that states
@@ -2827,8 +3206,8 @@ span's start was published at a store call of 10 ms and at one of 20 ms
 No device and no store ran for that case.
 
 A restart behind a tenure that filled 16,387 blocks reads them again, on an
-EBS volume in 257 reads of 262,144 bytes, two outstanding. No device was read
-for this page. The agent gives a restart 60 seconds.
+EBS volume in 257 reads of 262,144 bytes, sixteen outstanding. No device was
+read for this page. The agent gives a restart 60 seconds.
 
 An owner whose tenures take their blocks and slots again restarts for no
 load of its own, and one such write costs it one roll. The next sentence
@@ -2874,8 +3253,8 @@ trip.
 One part of that time follows from the plan. A warm start reads its
 checkpoint slot and the delta blocks behind it before it serves, in commands
 of the attach shape's length, 262,144 bytes on an EBS volume and a rotating
-disk and 131,072 on an NVMe device, two outstanding at the most
-(`WARM_READS`, `pools` and `recovery` in
+disk and 131,072 on an NVMe device, sixteen outstanding at the most, one for
+each maintenance buffer (`pools` and `recovery` in
 `crates/kestrike/src/host/plan.rs`). The plan's recovery share of 64 MiB a
 second is its one owner's, and these reads run outside a share of one owner
 (`IoShare::charges_load` in
@@ -2888,31 +3267,32 @@ checkpoint of 131,072 objects is 13,099,008 bytes in 51 commands, and one of
 183,328,768 bytes in 700 commands. A larger `engine_bytes` admits more, and
 the read grows with them.
 
-On a device that serves two commands side by side the read takes the count
-of commands times the answer time, over two: for the 700 commands 0.35 s
-where the device answers 262,144 bytes in 1 ms, and 3.5 s where it takes
-10 ms. A share that its host divides over more than one owner charges these
-reads, and a part of 64 MiB a second admits the 183,328,768 bytes in 2.7 s.
-Two commands keep up with that part on a device that answers 262,144 bytes
-inside 7.8 ms, so the charge lengthens the read on such a device and leaves
-it as it is on a slower one. The delta blocks add at most 67,121,152 bytes
-in 257 commands of the same kind, and the commands at and behind the
-journal's first unwritten block are issued a second time.
+On a device that serves sixteen commands side by side the read takes the count
+of commands times the answer time, over sixteen, and no less than its bytes
+over the volume's rate: for the 700 commands 0.04 s where the device answers
+262,144 bytes in 1 ms, 0.44 s where it takes 10 ms, and 0.2 s at the least at
+1,000,000,000 bytes a second. A share that its host divides over more than one
+owner charges these reads, and a part of 64 MiB a second admits the
+183,328,768 bytes in 2.7 s. Sixteen commands keep up with that part on a
+device that answers 262,144 bytes inside 62.5 ms, so the charge lengthens the
+read on such a device and leaves it as it is on a slower one. The delta blocks
+add at most 67,121,152 bytes in 257 commands of the same kind, and the
+commands at and behind the journal's first unwritten block are issued a second
+time.
 
-For a larger owner the rule is the same: the read's time is its count of
-commands times the device's answer time, over two. A slot is 4,096 bytes for
-each 41 objects that rest and one unit more: one of 8,000,000 objects is
-799,223,808 bytes in 3,049 commands, 1.5 s where the device answers a
-command in 1 ms and 15.2 s where it takes 10 ms, and one of 20,000,000
-objects is 1,998,053,376 bytes in 7,623 commands, 3.8 s and 38.1 s. With the
-257 commands of a full delta region behind it, at 10 ms a command the two
-reads pass the 60 seconds that the agent gives a restart from 30,813,223
-objects on. Under a share that its host divides, the same bytes go over the
-part: 11.9 s and 29.8 s at a part of 64 MiB a second, and past the 60
-seconds from 39,632,733 objects on.
+For a larger owner the rule is the same. A slot is 4,096 bytes for each 41
+objects that rest and one unit more: one of 8,000,000 objects is 799,223,808
+bytes in 3,049 commands, 0.2 s where the device answers a command in 1 ms and
+1.9 s where it takes 10 ms, and one of 20,000,000 objects is 1,998,053,376
+bytes in 7,623 commands, 0.5 s and 4.8 s. A volume of 1,000,000,000 bytes a
+second takes 0.8 s and 2.0 s at the least. With the 257 commands of a full
+delta region behind it, at 10 ms a command the two reads pass the 60 seconds
+that the agent gives a restart from 251,231,847 objects on. Under a share that
+its host divides, the same bytes go over the part: 11.9 s and 29.8 s at a part
+of 64 MiB a second, and past the 60 seconds from 39,632,733 objects on.
 
-`host::plan::tests::a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two_at_a_time`
-holds the commands' count and the two outstanding for 131,072 objects on a
+`host::plan::tests::a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_sixteen_at_a_time`
+holds the commands' count and the sixteen outstanding for 131,072 objects on a
 simulated device that holds each command 1 ms and 10 ms, and
 `host::plan::tests::a_warm_start_of_the_plan_s_one_owner_reads_in_its_commands_time_on_the_device`
 holds that the read ends inside the time its commands take one behind
@@ -2971,13 +3351,16 @@ Two rules for a planner follow from the two bounds:
   commands on an EBS volume (`CapturePolicy::in_runs` in
   `crates/kestrike/src/storage/recovery/capture_policy.rs`; `UNIT_ENTRIES` in
   `crates/kestrike/src/failover/records.rs`). The roll stops fills while
-  its pass runs. At 4,096 keys or more the layout holds 16,387 delta blocks
-  whatever the keys, so there the share of changes that an owner refuses
-  for its passes grows with its keys times its changes a second times the
-  device's answer time; below 4,096 keys the blocks grow with the keys, and
-  the share does not grow with them. This page gives a pass no length in
-  seconds, since the plan holds no answer time of a device. A roll that has
-  not withdrawn the tenure inside 10 seconds resumes it in place.
+  its pass runs. The least region of an EBS volume holds 16,387 delta
+  blocks from 4,096 keys on, that of the other kinds 65,539 from 16,384 keys
+  on, and a longer one stands where the volume's rate or its passes ask for
+  it ([The delta region of a volume](#the-delta-region-of-a-volume)). Over a
+  region of one length the share of changes that an owner refuses for its
+  passes grows with its keys times its changes a second times the device's
+  answer time, and a longer region lowers it. While the blocks still grow
+  with the keys, the share does not grow with them. This page gives a pass no
+  length in seconds, since the plan holds no answer time of a device. A roll
+  that has not withdrawn the tenure inside 10 seconds resumes it in place.
 - **The time a suffix step takes bounds the changes a second.** A suffix
   step reserves the log 2,048 blocks above its head, and
   the owner sends a step ahead of its period once the head stands within
@@ -3077,6 +3460,25 @@ is the one of
 [RB-activation step 8](runbooks/failover/RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards):
 three quarters of the room, on pages of 426 entries or more for each entry
 that a key takes.
+
+**What the page count costs a purge.** A purge is acknowledged behind the
+write of its key's page, and one store call carries 16 of the pages that hold
+a waiting purge. While a store call brings 16 keys or fewer, up to 1,600
+purges a second at a call of 10 ms and 800 at one of 20 ms, the page count
+costs a purge nothing. Above that rate the pages that wait grow with `B`, up
+to the round of `B / 16` store calls that [a purge the owner
+declines](agents/hosted-client.md#a-purge-the-owner-declines) states. In runs
+of the owner's duties in virtual time over a store double, at 2,000 purges a
+second of evenly spread keys for 10 seconds, the longest wait at a store call
+of 10 ms was 41 ms on 16 pages, 80 ms on 64, 179 ms on 430, 334 ms on 1,024
+and 680 ms on 2,400. At a store call of 20 ms it was 81, 141, 565, 1,282 and
+2,831 ms. A shard that takes storms of purges above those rates wants the
+fewest pages that hold its room, and a client's deadline for a purge stands
+above the longest wait of its page count. The store's bill goes the other
+way. While purges arrive, each store call writes every page that holds a new
+one, whole, so a burst writes few pages many times: in the same double, 4,000
+purges sent at once wrote each of 16 pages 20 to 21 times at a store call of
+5 ms, and each of 430 pages 2 to 3 times.
 
 **How long a room lasts.** At `D` new entries a second on one shard, one for
 each invalidation of a new key and one for each interval that lies apart
@@ -3197,7 +3599,13 @@ that measure stood under the ceiling's bytes.
   count of empty windows and the votes of one probe round. The caller of the
   host agent sets the window and the count (`DetectBounds` in
   `crates/kestrike/src/failover/detect.rs`), and test code alone builds an
-  agent, so this page has no figure for that span. The standby's refused
+  agent, so this page has no figure for that span. Where the owner's
+  process ends and its host's agent goes on, the span starts one restart
+  grace later: the agent calls the owner healthy until the process's last
+  status is 60 s old (`RESTART_GRACE_US` in
+  `crates/kestrike/src/host/agent.rs`), so a restart in place has that
+  time. A process that reports `Held` is called unhealthy at the agent's
+  next turn. The standby's refused
   takeover reaches the zone loop in its host's next report, the loop ends the
   owner's attach on the tick that reads it and calls the detach on the next
   tick: from the detector's reading to the detach, one tick at the least and
@@ -3306,9 +3714,10 @@ document gives the time in which an owner is dark across a restart.
 - Hold an object above 253,952 bytes with its metadata, whatever the count
   of owners.
 - Rest more objects on a larger volume once the keys bind.
-- Record more than 16,387 delta blocks of changes in a tenure that takes
-  each block once, as a tenure does behind a write of its metadata area that
-  ended without a success the device posted
+- Record more blocks of changes than its delta region holds, 16,387, 65,539
+  or 262,147 by the volume, in a tenure that takes each block once, as a
+  tenure does behind a write of its metadata area that ended without a
+  success the device posted
   ([How a tenure ends](#how-a-tenure-ends)).
 - Release an invalidated key's entry: coverage never shrinks, and a
   saturated page refuses its keys for the shard's life.
@@ -3349,8 +3758,8 @@ the terms' values. An owner that meets no such write pays none of it.
   ([How a tenure ends](#how-a-tenure-ends)).
 - **The read of a warm start:** one command for each 64 units of the
   checkpoint slot, at 41 residents a unit, and up to 257 commands more for
-  the delta blocks, two outstanding: the count of commands times the
-  device's answer time, over two.
+  the delta blocks, sixteen outstanding: the count of commands times the
+  device's answer time, over sixteen.
 - **The supervisor's wait:** none behind a tenure of 50 seconds or longer,
   and 1 second behind a shorter one, which an owner of more than 307
   changes a second has.
@@ -3421,9 +3830,14 @@ tenure at 1,667 changes a second it refused 4,297 of 20,684.
   trip apart. Changes that share a block lengthen the tenure, and an
   eviction that takes a block of its own shortens it.
 - An owner whose objects have a lifetime needs room for the new keys of one
-  tenure beside the objects that live at once: 15,363 keys. With less it evicts residents that live while ended
-  ones stand: in the runs a tenure of a full owner evicted 4,565 residents
-  while 8,832 stood expired.
+  tenure beside the objects that live at once: 15,363 keys. With less it takes an ended
+  object for each new key, and each removal takes a share of a journal
+  block. It takes them ahead of the living where its PUTs ask for up to
+  five lifetimes. With ten, or with one that a single PUT in fifty asks for,
+  under 5,000 of 1,000,000 objects stood ended in the mean beside the living
+  ones it evicted, on a simulated volume of either kind. On `ebs` a fill then
+  takes 2.6 to 3.0 microseconds of the owner's maintenance, for 2.3 where no
+  object has a lifetime.
 - The rule has no row for deletes, for an owner whose record names no
   standby, for the first tenure behind a takeover, for a cold start, or for
   a rate that changes inside a tenure.
@@ -3450,9 +3864,10 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
   interfaces, 11 CPUs, 10 volume attachments, 25,269,975,980 bytes of memory
-  and 210 hugepages of 2 MiB, beside what the native environment takes. Where
-  the owners' files state 64,000 operations and 4,000,000,000 bytes a second,
-  the 10 roles take about 32,004 MB of memory
+  and 210 hugepages of 2 MiB, beside what the native environment takes. Keep
+  15 attachments free for it where its shards are handed off without a drain.
+  Where the owners' files state 64,000 operations and 4,000,000,000 bytes a
+  second, the 10 roles take about 44,855 MB of memory
   ([The delta region of a volume](#the-delta-region-of-a-volume)). The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.

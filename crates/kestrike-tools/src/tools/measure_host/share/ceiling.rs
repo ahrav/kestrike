@@ -4,6 +4,7 @@ use super::super::unit::{Refusal, refusal};
 use super::pairs::{cut, off_time, unread};
 use super::series::{Doc, Load, Metric, Series, Side};
 use super::settings::{self, Settings};
+use crate::measure::reader::Value;
 use crate::measure::workload::Workload;
 
 const REST_US: u64 = 60_000_000;
@@ -110,16 +111,65 @@ pub(in super::super) struct Climbed {
 
 pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<Climbed, Refusal> {
     let load = settings::pattern(metric);
-    let count = sweep.count("climbs").map_err(unread)?;
-    let own = (0..count).map(|at| format!("climbs.{at}")).find(|climb| {
-        sweep.text(&format!("{climb}.load")) == Ok(load)
-            && sweep.text(&format!("{climb}.size")) == Ok("workload")
-    });
+    let told = |why: String| unread(format!("{}: {why}", sweep.name));
+    let of_load = |list: &str| -> Result<Vec<String>, String> {
+        let entries = (0..sweep.count(list)?).map(|at| format!("{list}.{at}"));
+        let reads =
+            |entry: &str, member: &str, text| sweep.text(&format!("{entry}.{member}")) == Ok(text);
+        let own = |entry: &String| reads(entry, "load", load) && reads(entry, "size", "workload");
+        Ok(entries.filter(own).collect())
+    };
+    let named = match sweep.at("ceilings") {
+        Err(_) => None,
+        Ok(_) => {
+            let entries = of_load("ceilings").map_err(|why| {
+                unread(format!(
+                    "{why}, where the road of its {load} ceiling stands"
+                ))
+            })?;
+            match entries.as_slice() {
+                [entry] => Some(entry.clone()),
+                entries => {
+                    let count = match entries.len() {
+                        0 => "no entry".to_owned(),
+                        count => format!("{count} entries"),
+                    };
+                    return Err(told(format!(
+                        "its ceilings hold {count} of {load} over the workload's sizes"
+                    )));
+                }
+            }
+        }
+    };
+    let road = match &named {
+        Some(entry) if *sweep.at(&format!("{entry}.road")).map_err(unread)? != Value::Null => {
+            Some(sweep.text(&format!("{entry}.road")).map_err(unread)?)
+        }
+        _ => None,
+    };
+    let climbs = of_load("climbs").map_err(unread)?;
+    let roads = climbs
+        .iter()
+        .map(|climb| sweep.at(&format!("{climb}.road")));
+    let roads: Vec<_> = roads.map(Result::ok).collect();
+    if (1..roads.len()).any(|at| roads[..at].contains(&roads[at])) {
+        return Err(told(format!(
+            "two of its climbs are of one road, of {load} and of the workload's sizes"
+        )));
+    }
     let refused = |why: String| refusal("ceiling", format!("{}: {why}", sweep.name));
-    let path = own.ok_or_else(|| refused(format!("no {load} climb of the workload")))?;
+    let on_road =
+        |climb: &&String| road.is_none_or(|road| sweep.text(&format!("{climb}.road")) == Ok(road));
+    let path = climbs.iter().find(on_road).cloned();
+    let path = path.ok_or_else(|| refused(format!("no {load} climb of the workload")))?;
     let bound = sweep.text(&format!("{path}.bound")).map_err(unread)?;
     if bound != "drive" {
         return Err(refused(format!("its {load} climb reads {bound}")));
+    }
+    if named.is_some() && road.is_none() {
+        return Err(refused(format!(
+            "its roads together give no {load} ceiling"
+        )));
     }
     let held = sweep.number(&format!("{path}.held_rung"));
     let rung = format!("{path}.rungs.{}", held.map_err(unread)?);
@@ -131,6 +181,22 @@ pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<Climbed, Re
             "{}: its {load} climb states a ceiling of {stated} payload bytes a second and its \
              held rung gave {gave}",
             sweep.name
+        )));
+    }
+    if let Some(entry) = named {
+        let listed = rate(&format!("{entry}.ceiling")).map_err(unread)?;
+        if listed != stated {
+            return Err(told(format!(
+                "its ceilings state {listed} payload bytes a second for {load} and the climb \
+                 that they name {stated}"
+            )));
+        }
+    }
+    if let Ok(own) = sweep.at(&format!("{path}.road"))
+        && sweep.at(&format!("{rung}.road")) != Ok(own)
+    {
+        return Err(told(format!(
+            "the held rung of its {load} climb is of another road than the climb"
         )));
     }
     let held = sweep.figure(&format!("{path}.ceiling.payload_bytes_per_s"));
@@ -155,7 +221,7 @@ impl Series {
         for sweep in &self.sweeps {
             let climbed = climb(self.metric, sweep)?;
             let of = format!("the ceiling {}", sweep.name);
-            let settings = settings::climbed((of, sweep, &climbed.rung), self).map_err(unread)?;
+            let settings = settings::climbed((of, sweep, &climbed), self).map_err(unread)?;
             if settings.get("count of drives") != "1" {
                 return Err(refused(&format!("{} is of several drives", sweep.name)));
             }

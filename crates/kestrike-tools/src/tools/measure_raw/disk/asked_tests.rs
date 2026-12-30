@@ -283,6 +283,7 @@ fn the_road_through_spdk_reads_its_options_and_sets_the_bound_of_each_wait() {
     assert_eq!(kernel.spdk, None);
     let spdk = point(&format!("--allow-no-iommu --road spdk {ROAD}")).expect("SPDK's road");
     let expected = Spdk {
+        alone: true,
         kind: "nvme".to_owned(),
         plugin: "/p.so".to_owned(),
         bind: PathBuf::from("/b"),
@@ -330,8 +331,8 @@ fn a_road_with_an_option_missing_or_misplaced_is_refused_by_its_cause() {
         ),
         (
             Word::Sweep,
-            format!("{sweep} --road spdk {ROAD}"),
-            "sweep takes no --road",
+            format!("{sweep} --road user {ROAD}"),
+            "sweep takes no --road \"user\"",
         ),
         (
             Word::Condition,
@@ -378,6 +379,16 @@ fn a_road_with_an_option_missing_or_misplaced_is_refused_by_its_cause() {
         ),
         (
             Word::Point,
+            format!("{point} --road spdk {}", ROAD.replace("/m", "m")),
+            "--wc-manifest \"m\" is no absolute path",
+        ),
+        (
+            Word::Point,
+            format!("{point} --allow-no-iommu --allow-no-iommu --road spdk {ROAD}"),
+            "unknown argument \"--allow-no-iommu\"",
+        ),
+        (
+            Word::Point,
             format!("{point} --seconds 30 --road spdk {ROAD}"),
             "takes no --seconds on the road through SPDK",
         ),
@@ -395,5 +406,15 @@ fn a_road_with_an_option_missing_or_misplaced_is_refused_by_its_cause() {
     for (word, line, cause) in cases {
         let refusal = refused(word, &line);
         assert!(refusal.contains(cause), "{line}: {refusal}");
+    }
+}
+
+#[test]
+fn a_sweep_takes_one_road_or_both() {
+    let rest = format!("--drive {DRIVE} --cpus 1 --limit-s 60 --fio /f --record r");
+    for (road, alone) in [("spdk", true), ("both", false)] {
+        let line = format!("{rest} --condition fresh --road {road} {ROAD}");
+        let asked = read(Word::Sweep, &words(&line)).expect(road);
+        assert_eq!(asked.spdk.map(|spdk| spdk.alone), Some(alone));
     }
 }
