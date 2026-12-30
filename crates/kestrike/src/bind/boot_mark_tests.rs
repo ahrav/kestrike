@@ -1983,14 +1983,24 @@ fn a_lay_under_a_mask_that_takes_the_owner_s_bits_leaves_a_mark_its_owner_reads(
 ///   the mark stands at its name as it stood.
 /// - The directory sync behind a return fails, over another writer's mark that was put back. That sync's
 ///   error is the refusal, in the place of `Displaced`, and the mark stands at the mark's name.
+/// - The removal's file loses its link behind the pin of the look at the process's name. The look finds the
+///   removal's file with no link left, and the removal makes no unlink and no return and looks at that name
+///   once more. Where the name links nothing, it ends behind a directory sync with `ok`. Where another
+///   writer's mark of the running boot stands there, it refuses as `Displaced`, that mark stands at the
+///   process's name by its inode and its bytes, and the boot's next admission is refused by it in that
+///   name. Each row holds that the action behind the pin ran.
 ///
 /// A return by a rename that replaces, an unlink behind a failed look, an `ok` over a failed unlink or a
 /// failed sync, a removal that goes on behind a failed first look, and a dropped error of the sync behind a
-/// return each fail it. So do an admission that answers for the mark's name where an entry at a process's
+/// return each fail it. So does a removal that unlinks the process's name behind a look that found its
+/// file with no link left: it reaches an `Unlink` step in the first of those two rows, and in the second it
+/// answers `ok` with the other writer's mark gone. So do an admission that answers for the mark's name where
+/// an entry at a process's
 /// name refuses too, which tells the third writer's bytes of no id, and one that reads the mark's name alone,
 /// which admits beside the lift's file.
 #[test]
 fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_nothing() {
+    use super::held_directory::PINNED;
     let set_aside = format!("{MARK}.{}.aside", std::process::id());
     let aside_current = format!("Aside({set_aside:?}, Current)");
     let pass = (RecordStep::Probe, Scripted::Pass);
@@ -2082,6 +2092,53 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
         assert_eq!(told(answer), "directory sync: StorageFull", "lift: {lift}");
         assert_eq!(steps(&reached), RETURN, "lift: {lift}");
         assert_eq!(state.entries(), other.alone(), "lift: {lift}");
+
+        // Behind the pin of the look at the process's name the removal's file is unlinked there, and in the
+        // second row another writer's mark takes that name.
+        for replaced in [false, true] {
+            let state = State::new();
+            let (_, _, run) = removal(&state, lift);
+            let other = replaced.then(|| Another::new(&state));
+            let side = other.as_ref().map(|other| other.side.clone());
+            let at = aside(&state);
+            let unlinking = at_step(RecordStep::Rename, 1, move || {
+                let (at, side) = (at.clone(), side.clone());
+                PINNED.set(Some(Box::new(move || {
+                    fs::remove_file(&at).unwrap();
+                    if let Some(side) = side {
+                        fs::rename(side, &at).unwrap();
+                    }
+                })));
+            });
+            let (answer, reached) = scripted_run(&[], unlinking, run);
+            let left = PINNED.take().is_some();
+            let row = format!("lift: {lift}; replaced: {replaced}");
+            let looked = [RecordStep::Probe, RecordStep::Rename, RecordStep::Probe];
+            let (told_as, behind, stands) = match &other {
+                None => ("ok", &REMOVAL[4..], vec![]),
+                Some(other) => {
+                    let mark = Some(BOOT.as_bytes().to_vec());
+                    (
+                        "Displaced",
+                        &[][..],
+                        vec![(set_aside.clone(), other.inode, mark)],
+                    )
+                }
+            };
+            assert_eq!((told(answer).as_str(), left), (told_as, false), "{row}");
+            let reached = steps(&reached);
+            assert_eq!(
+                reached,
+                [&looked[..], &looked[2..], behind].concat(),
+                "{row}"
+            );
+            assert_eq!(state.entries(), stands, "{row}");
+            if replaced {
+                let next = told(state.lock.admit_boot(Some(BOOT)));
+                assert_eq!(next, aside_current, "{row}");
+                assert_eq!(state.entries(), stands, "{row}");
+            }
+        }
     }
 }
 
