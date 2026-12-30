@@ -3,8 +3,8 @@
 use std::fs;
 use std::io;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, symlink};
-use std::path::PathBuf;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -24,7 +24,7 @@ use super::left::{
     assert_failed_provision_spared, assert_own_file, assert_own_summary_replaced,
     assert_stop_keeps_an_entry_it_cannot_unlink,
     assert_stop_sends_no_byte_to_a_fifo_it_cannot_unlink, assert_stopped_in_the_lock_digest,
-    bound_by_the_mode, fifo, inert_rm, path_without_rm, stopped_in_the_lock_digest,
+    bound_by_the_mode, inert_rm, path_without_rm, stopped_in_the_lock_digest,
 };
 use crate::chaos_receipt_replay::defaulted;
 use crate::fis_support::process::Running;
@@ -163,7 +163,9 @@ fn the_kani_lane_keeps_each_build_s_dependency_record_and_the_receipt_binds_what
         "the premise: the pr profile runs several batches"
     );
     let top = fixture.top.display().to_string();
-    let built = fixture.lane.path("kani-target/kani/stub/debug");
+    let built = fs::canonicalize(fixture.lane.dir())
+        .expect("the lane's directory resolves")
+        .join("kani-target/kani/stub/debug");
     let record = format!(
         "{}/libkestrike.rlib: {top}/crates/kestrike/src/lib.rs \
          {top}/crates/spdk-sys/../kestrike-tools/src/measure/sha256.rs /usr/lib/outside.a\n",
@@ -386,28 +388,47 @@ fn a_kani_lane_holds_its_target_directory_s_lock_and_refuses_a_directory_another
     let target = fs::canonicalize(fixture.lane.dir())
         .expect("the lane's directory resolves")
         .join("kani-target");
-    let held = fs::File::create(fixture.lane.path("kani-target.lock")).expect("the lock opens");
+    let libraries = earlier(&fixture);
+    let held = fs::File::open(&target).expect("the target directory opens");
     // SAFETY: `flock` takes the descriptor of `held`, which stays open until the drop below.
     let taken = unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     assert_eq!(taken, 0, "the premise: the case holds the lock");
-    let libraries = earlier(&fixture);
+    let records = [
+        "report.json",
+        "commit.txt",
+        "kani-1.txt",
+        "compare-with.txt",
+    ]
+    .map(|name| fixture.evidence.join(name));
+    made(&fixture.evidence);
+    for record in &records {
+        written(record, "of the lane that holds the lock\n");
+    }
     for compare in [false, true] {
         let step = if compare {
             fixture.compared(&harness, &[])
         } else {
             fixture.run("pr", &[])
         };
-        assert_eq!(step.code, Some(1), "{compare} {step:?}");
+        assert_eq!(step.code, Some(2), "{compare} {step:?}");
         assert_eq!(
-            fixture.lane.read("evidence/failure.txt"),
+            step.stderr,
             format!(
-                "the lock {0}.lock of the Kani target directory {0} is held: another Kani lane, \
+                "{}: the lock of the Kani target directory {} is held: another Kani lane, \
                  or a process that one left, builds there; wait for it to end, or set \
                  RUNNER_TEMP or TMPDIR to another directory\n",
+                if compare { "kani-compare" } else { "kani" },
                 target.display()
-            ),
-            "{compare}"
+            )
         );
+        for record in &records {
+            assert_eq!(
+                read_file(record),
+                "of the lane that holds the lock\n",
+                "the refused lane wrote into evidence that the other lane may write: {compare}"
+            );
+        }
+        assert!(!exists(&fixture.evidence.join("failure.txt")), "{compare}");
         assert!(
             libraries.iter().all(|library| exists(library)),
             "the lane removed a build from a directory whose lock it does not hold: {compare}"
@@ -496,11 +517,8 @@ fn a_checkout_in_the_directory_the_kani_lane_removes_fails_the_lane_and_keeps_it
     let linked = linked.display().to_string();
     let plain: &[(&str, &str)] = &[];
     let behind_the_link = [("RUNNER_TEMP", linked.as_str())];
-    let rows = [
-        (plain, &above, "kani-target.lock"),
-        (&behind_the_link[..], &top, "kani-target/kani.lock"),
-    ];
-    for (overrides, removed, lock) in rows {
+    let rows = [(plain, &above), (&behind_the_link[..], &top)];
+    for (overrides, removed) in rows {
         for compare in [false, true] {
             let step = if compare {
                 fixture.compared(&harness, overrides)
@@ -525,9 +543,8 @@ fn a_checkout_in_the_directory_the_kani_lane_removes_fails_the_lane_and_keeps_it
                 "the lane removed the checkout it runs in: {removed:?} {compare}"
             );
             assert!(
-                !exists(&fixture.lane.path(lock))
-                    && !exists(&fixture.evidence.join("provision.txt")),
-                "the lane made its lock or provisioned: {removed:?} {compare}"
+                !exists(&fixture.evidence.join("provision.txt")),
+                "the lane provisioned: {removed:?} {compare}"
             );
         }
     }
@@ -580,45 +597,103 @@ fn a_line_feed_in_the_path_of_the_kani_target_directory_or_of_the_checkout_fails
                 "the lane removed a build of the directory beside the one its target names: \
                  {checkout} {compare}"
             );
-            let locks = ["cache.lock", "cache\n.lock", "kani-target.lock"];
             assert!(
-                locks.iter().all(|lock| !exists(&dir.join(lock)))
-                    && !exists(&fixture.evidence.join("provision.txt")),
-                "the lane made a lock or provisioned: {checkout} {compare}"
+                !exists(&fixture.evidence.join("provision.txt")),
+                "the lane provisioned: {checkout} {compare}"
             );
         }
     }
 }
 
-/// An open for writing alone waits on a FIFO for a reader.
+/// Because the lane removes a directory beneath its target, it rejects targets that another user owns or can write
+/// to, and targets whose `kani` directory holds the evidence.
 #[test]
-fn a_fifo_at_the_name_of_the_kani_lane_s_lock_fails_the_lane_at_its_open() {
+fn a_kani_target_directory_of_another_or_over_the_evidence_fails_the_lane_ahead_of_its_removal() {
     let fixture = BatchLane::new();
     let harness = fixture.pr[0][0].clone();
-    let target = fs::canonicalize(fixture.lane.dir())
-        .expect("the lane's directory resolves")
-        .join("kani-target");
-    fifo(&fixture.lane.path("kani-target.lock"));
-    for compare in [false, true] {
-        let step = if compare {
-            fixture.compared(&harness, &[])
-        } else {
-            fixture.run("pr", &[])
-        };
-        assert_eq!(step.code, Some(1), "{compare} {step:?}");
-        assert_eq!(
-            fixture.lane.read("evidence/failure.txt"),
+    let dir = fs::canonicalize(fixture.lane.dir()).expect("the lane's directory resolves");
+    let open = [("group", 0o775), ("all", 0o757)].map(|(name, mode)| {
+        let target = dir.join(name).join("kani-target");
+        made(&target.join("kani"));
+        fs::write(target.join("kani/kept"), "kept\n").expect("an entry of another's work");
+        fs::set_permissions(&target, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        target
+    });
+    let linked = dir.join("linked");
+    made(&linked);
+    symlink("/usr", linked.join("kani-target")).expect("the link to another's directory is made");
+    let another = |target: &Path| {
+        format!(
+            "the lane removes a directory in the Kani target directory {}, and another user owns it or the \
+             link that names it, or its group or every user can write it; set RUNNER_TEMP or TMPDIR to a \
+             directory of your own\n",
+            target.display()
+        )
+    };
+    let inside = dir.join("kani-target/kani/evidence");
+    made(&inside);
+    fs::write(inside.join("kani-baseline.md"), "kept\n").expect("a record of the evidence");
+    let rows = [
+        ("RUNNER_TEMP", dir.join("group"), another(&open[0])),
+        ("RUNNER_TEMP", dir.join("all"), another(&open[1])),
+        ("RUNNER_TEMP", linked, another(Path::new("/usr"))),
+        (
+            "EVIDENCE",
+            inside.clone(),
             format!(
-                "the lane could not open {0}.lock, the lock of the Kani target directory {0}, \
-                 as a file\n",
-                target.display()
+                "the evidence directory {} stands in {}, which the lane removes ahead of its build; set \
+                 RUNNER_TEMP or TMPDIR to another directory\n",
+                inside.display(),
+                dir.join("kani-target/kani").display()
             ),
-            "{compare}"
-        );
-        assert!(
-            !exists(&fixture.evidence.join("provision.txt")) && fixture.ran().is_empty(),
-            "the lane went on without the lock: {compare}"
-        );
+        ),
+    ];
+    for (name, value, refusal) in &rows {
+        let value = value.to_str().expect("the path is UTF-8");
+        let evidence = if *name == "EVIDENCE" {
+            &inside
+        } else {
+            &fixture.evidence
+        };
+        for compare in [false, true] {
+            let step = if compare {
+                fixture.compared(&harness, &[(name, value)])
+            } else {
+                fixture.run("pr", &[(name, value)])
+            };
+            assert_eq!(step.code, Some(1), "{value} {compare} {step:?}");
+            assert_eq!(
+                &read_file(&evidence.join("failure.txt")),
+                refusal,
+                "{compare}"
+            );
+            assert!(
+                !exists(&evidence.join("provision.txt")),
+                "{value} {compare}"
+            );
+        }
+    }
+    for kept in [
+        open[0].join("kani/kept"),
+        open[1].join("kani/kept"),
+        inside.join("kani-baseline.md"),
+    ] {
+        assert_eq!(read_file(&kept), "kept\n", "{}", kept.display());
+    }
+}
+
+/// `rm --one-file-system` enters a bind mount of the directory's own file system.
+#[test]
+fn a_kani_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount() {
+    const ID: &str = "rust_lane_checkers::kani::batches::a_kani_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount";
+    let fixture = BatchLane::new();
+    let held = "kani-target/kani/held";
+    let command = fixture.lane.over_mount(&fixture.command("pr", &[]), held);
+    let step = fixture.lane.run(command);
+    let root = fs::canonicalize(fixture.lane.dir()).expect("the lane's directory resolves");
+    let tree = root.join("kani-target/kani");
+    if fixture.lane.mount_kept(&step, "evidence", held, &tree) {
+        println!("body ran {ID}");
     }
 }
 

@@ -1289,7 +1289,7 @@ fn a_debit_refusal_mid_walk_leaves_the_pair_intact() {
     loop {
         let mut short = WorkBudget::new(allowance);
         let fingerprint = storage.route(&key(1)).unwrap().fingerprint();
-        match storage.remove_exact(fingerprint, id, true, COMMIT_TRIES, &mut short) {
+        match storage.remove_exact(fingerprint, id, (true, None), COMMIT_TRIES, &mut short) {
             Err(RemoveError::BudgetExhausted) => {
                 hit(&storage, 1);
                 assert_eq!(domain(&storage).0, [slot], "{allowance}");
@@ -1584,7 +1584,7 @@ fn a_commit_of_a_victim_nobody_replaced_evicts_it() {
 }
 
 /// A held shard gate makes the commit `Contended`: the candidate stays
-/// linked and visible, and the hand has moved past it.
+/// linked and visible, and the hand is on it.
 #[test]
 fn a_held_shard_gate_leaves_the_candidate_linked() {
     let storage = ready(8);
@@ -1597,10 +1597,9 @@ fn a_held_shard_gate_leaves_the_candidate_linked() {
     assert_eq!(report.commit, Some(Commit::Contended));
     let (members, hand, _, _) = domain(&storage);
     assert_eq!(members, [third, second, first]);
-    assert_eq!(hand, second as u32);
-    // Revisited next lap: the hand's member first, then the refused one.
-    assert_eq!(victim(&evict(&storage)), Some(second));
+    assert_eq!(hand, first as u32);
     assert_eq!(victim(&evict(&storage)), Some(first));
+    assert_eq!(victim(&evict(&storage)), Some(second));
 }
 
 /// A bind at the head between the selection hold and the mark hold of one
@@ -1912,7 +1911,7 @@ fn a_four_way_race_on_one_key_retires_the_incumbent_once() {
                 barrier.wait();
                 let fingerprint = storage.route(&key(1)).unwrap().fingerprint();
                 storage
-                    .remove_exact(fingerprint, id, false, 64, &mut generous())
+                    .remove_exact(fingerprint, id, (false, None), 64, &mut generous())
                     .map(|retirement| retirement.record())
             });
             (
@@ -2320,4 +2319,19 @@ fn a_mark_the_commit_parked_applies_at_the_call_s_end_once_the_gate_is_free() {
     let (members, _, _, in_flight) = domain(storage);
     assert_eq!((members, in_flight), (vec![other], 1));
     assert_eq!(victim(&evict(storage)), Some(other));
+}
+
+#[test]
+fn a_preview_follows_the_links_of_forty_read_members_to_the_eight_candidates_behind_them() {
+    let storage = ready(96);
+    for n in 1..=88 {
+        publish(&storage, n);
+    }
+    for n in (1..=40).chain(49..=88) {
+        hit(&storage, n);
+    }
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let preview = storage.candidates_fit(&mut access.tables(), 1, 8, u64::MAX);
+    assert_eq!(preview.fit, 8);
 }

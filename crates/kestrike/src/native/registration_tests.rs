@@ -150,7 +150,17 @@ struct State {
     /// The address and length each SPDK call and the external memory's unregister named, in call order.
     ranges: Vec<(Call, usize, usize)>,
     spdk: bool,
+    /// A case's pin of a range, its unpin, and its record of a frame read; with `None` each range reads as pinned by another holder and nothing is recorded.
+    pins: Option<PinScript>,
     table: Option<Arc<TableCalls>>,
+}
+
+/// A case's pin of a range, its unpin of one, and its record of the range of each frame read.
+pub(super) struct PinScript {
+    /// Whether the call pinned the range, or the pin's error number.
+    pub(super) pin: Box<dyn Fn(usize, usize) -> Result<bool, i32>>,
+    pub(super) unpin: Box<dyn Fn(usize, usize)>,
+    pub(super) read: Box<dyn Fn(usize, usize)>,
 }
 
 /// Fakes on different threads can share `TableCalls` to detect overlapping external-memory table calls.
@@ -201,8 +211,19 @@ impl Fake {
             unmaps: Vec::new(),
             ranges: Vec::new(),
             spdk: false,
+            pins: None,
             table: None,
         })))
+    }
+
+    /// Leaves the port with no physical address for a page, as a page map that shows none.
+    pub(super) fn frameless(&self) {
+        self.0.borrow_mut().physical = None;
+    }
+
+    /// Gives the port a case's pin, unpin and record of frame reads.
+    pub(super) fn pins(&self, script: PinScript) {
+        self.0.borrow_mut().pins = Some(script);
     }
 
     pub(super) fn noting(&self, calls: &Arc<TableCalls>) {
@@ -345,9 +366,23 @@ impl DmaPort for Fake {
     fn memlock_limit(&self) -> u64 {
         self.0.borrow().memlock
     }
+    fn pin(&mut self, va: usize, len: usize) -> Result<bool, i32> {
+        let s = self.0.borrow();
+        s.pins
+            .as_ref()
+            .map_or(Ok(false), |script| (script.pin)(va, len))
+    }
+    fn unpin(&mut self, va: usize, len: usize) {
+        if let Some(script) = self.0.borrow().pins.as_ref() {
+            (script.unpin)(va, len);
+        }
+    }
     fn physical_addresses(&self, va: usize, page: usize, pages: usize) -> Result<Vec<u64>, usize> {
         let (offset, reversed) = {
             let s = self.0.borrow();
+            if let Some(script) = s.pins.as_ref() {
+                (script.read)(va, page * pages);
+            }
             (s.physical.ok_or(0usize)?, s.reversed)
         };
         Ok((0..pages)
@@ -658,11 +693,15 @@ pub(super) fn release(arena: BufferArena<TestPlatform>) -> Result<Released, u32>
 }
 
 /// Counts containment requests and opens a stall gate on the first.
-pub(crate) struct Recorder(Mutex<u32>, Mutex<Option<Sender<()>>>);
+pub(crate) struct Recorder(Mutex<u32>, Mutex<Option<Sender<()>>>, bool);
 
 impl Recorder {
     pub(crate) fn new() -> Self {
-        Self(Mutex::default(), Mutex::default())
+        Self(Mutex::default(), Mutex::default(), false)
+    }
+
+    pub(crate) fn leaving() -> Self {
+        Self(Mutex::default(), Mutex::default(), true)
     }
 
     pub(crate) fn requests(&self) -> u32 {
@@ -676,6 +715,10 @@ impl Supervisor for Recorder {
         if let Some(gate) = self.1.lock().unwrap().take() {
             gate.send(()).unwrap();
         }
+    }
+
+    fn leaves(&self) -> bool {
+        self.2
     }
 }
 

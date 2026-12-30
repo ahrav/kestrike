@@ -14,7 +14,6 @@ use crate::fis_support::absent;
 use crate::pre_push_checks::push::{top, which};
 use crate::process_support::Pinned;
 use crate::restart::{executable, shell_word};
-use crate::rust_lane::led_by;
 use crate::rust_lane::suite::{
     Act, Arranged, PLANTED_ROW, Suite, assert_the_lane_judged_the_runner_s_rows, behind_the_suite,
     behind_the_unheld_step, ends, first, held_domain, held_line, made, rows, text_of,
@@ -28,7 +27,7 @@ const ARRIVAL: Duration = Duration::from_secs(60);
 fn ahead(suite: &Suite, directory: &Path) -> OsString {
     let mut path = OsString::from(directory);
     path.push(":");
-    path.push(led_by(&suite.lane().bin()));
+    path.push(suite.lane().led_by(&suite.lane().bin()));
     path
 }
 

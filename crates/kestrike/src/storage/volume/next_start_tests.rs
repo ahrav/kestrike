@@ -512,7 +512,7 @@ fn read_by(volume: &mut TestVolume<'_, '_>, reading: Reading) {
     let (clock, script) = ScriptedClock::with_script();
     script.queue(&[reading]);
     volume.clock = super::clock::Clock::new(clock);
-    let _ = volume.portable_expiry(u64::MAX);
+    let _ = volume.portable_expiry(u64::MAX, None);
 }
 
 fn admitted(composition: &Composition, written: &Written) -> Result<(), StartRefusal> {
@@ -1408,12 +1408,13 @@ fn a_composition_that_departs_from_the_granted_shape_is_refused_by_the_shape_s_o
 fn a_restart_over_a_device_of_a_262_144_grant_is_admitted_in_the_shape_of_the_device_s_kind_alone()
 {
     let written = written();
-    let shaped = |commands, read_ahead, buffer, depth| {
+    let shaped = |commands, read_ahead, buffer, depth, join| {
         let pools = specs_with((4, buffer), (9, buffer), maintenance_len(), 0);
         Composition::over(pools, BUDGET).changed(|c| {
             let volume = &mut c.storage.volume;
             (volume.read_ops, volume.read_commands) = (8, commands);
             volume.read_ahead = read_ahead;
+            volume.write_join = join;
             (c.depth, c.queue_depth) = (depth, u32::from(depth));
             c.shaped = true;
         })
@@ -1448,8 +1449,8 @@ fn a_restart_over_a_device_of_a_262_144_grant_is_admitted_in_the_shape_of_the_de
         let volume = volume.expect("the serving composition attaches");
         let layout = layout();
         for (next, expected) in [
-            (shaped(16, 1, 131_072, 24), of_nvme),
-            (shaped(8, 0, 262_144, 16), of_ebs),
+            (shaped(16, 1, 131_072, 24, 131_072), of_nvme),
+            (shaped(8, 0, 262_144, 16, 262_144), of_ebs),
         ] {
             let disk = wide_of(kind, &written, next.queue_depth);
             let started = started_on(&next, &written, disk);
@@ -1519,16 +1520,18 @@ fn a_restart_of_hdd_that_asks_48_commands_is_admitted_on_queues_of_24_and_16_und
 }
 
 #[test]
-fn a_restart_of_nvme_that_asks_96_commands_is_admitted_on_queues_of_48_and_24_under_bursts_of_96() {
-    let (asked, nvme) = ((72, 96), (DeviceKind::Nvme, 1, 131_072, 0));
+fn a_restart_of_nvme_that_asks_192_commands_is_admitted_on_queues_of_96_48_and_24_under_bursts_of_192()
+ {
+    let (asked, nvme) = ((168, 192), (DeviceKind::Nvme, 1, 131_072, 131_072));
     starts_and_is_admitted_alike(
-        (nvme, granted(32 << 20, 8 << 20)),
+        (nvme, granted(36 << 20, 8 << 20)),
         &[
-            (asked, 96, bursts(96), Ok(())),
-            (asked, 48, bursts(96), Ok(())),
-            (asked, 24, bursts(96), Ok(())),
-            (asked, 23, bursts(96), below_the_table(23, 24)),
-            (asked, 96, bursts(97), above_the_table(97, 96)),
+            (asked, 192, bursts(192), Ok(())),
+            (asked, 96, bursts(192), Ok(())),
+            (asked, 48, bursts(192), Ok(())),
+            (asked, 24, bursts(192), Ok(())),
+            (asked, 23, bursts(192), below_the_table(23, 24)),
+            (asked, 192, bursts(193), above_the_table(193, 192)),
         ],
     );
 }
@@ -1570,7 +1573,7 @@ type QueueRow = ((u32, u16), u32, TickConfig, Result<(), StartRefusal>);
 type AskedShape = ((DeviceKind, u8, u32, u32), HostGrant);
 
 const RATED: AskedShape = (
-    (DeviceKind::Ebs, 0, 262_144, 0),
+    (DeviceKind::Ebs, 0, 262_144, 262_144),
     HostGrant {
         read_bytes: 64 << 20,
         write_bytes: 24 << 20,
@@ -1579,6 +1582,8 @@ const RATED: AskedShape = (
         clients: 2,
         extents: 1,
         open_writes: None,
+        free_slots: None,
+        owners: 1,
     },
 );
 
@@ -2326,4 +2331,31 @@ fn a_table_depth_is_judged_against_the_next_driver_s_queue_depth() {
     }));
     assert_eq!(started(&past, &written), Err(refused));
     assert_eq!(admitted(&past, &written), Err(refused));
+}
+
+#[test]
+fn a_plan_of_two_receive_pools_whose_counts_pass_u32_is_judged_and_not_refused_for_its_fills() {
+    let written = written();
+    let wide = Composition::fixture(POOLS, BUDGET).changed(|c| {
+        for pool in &mut c.pools {
+            if pool.kind == PoolKind::ReceiveWrite {
+                pool.count = u32::MAX;
+            }
+        }
+        c.pools.push(PoolSpec {
+            kind: PoolKind::ReceiveSmall,
+            count: 1,
+            buffer_len: super::super::device::SMALL_EXTENT,
+        });
+    });
+    let judged = admitted(&wide, &written);
+    assert!(
+        !matches!(
+            judged,
+            Err(StartRefusal::Attach(
+                AttachError::ReceiveBuffersBelowFills { .. }
+            ))
+        ),
+        "{judged:?}"
+    );
 }

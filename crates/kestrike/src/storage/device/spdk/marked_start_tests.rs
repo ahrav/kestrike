@@ -9,13 +9,22 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use super::super::attach_tests::stamp_pci;
+use super::super::disk::PortClaim;
 use super::super::disk_tests::{Call, calls};
+use super::super::quiet::Controller;
 use super::super::quiet::tests::{CALLS, DISABLED, Double, LEFT, ORDER, Scene};
-use super::super::quiet::{Certificate, admitted};
+use super::super::quiet_port;
+use super::super::quiet_port::tests as port;
 use super::super::withheld::Handed;
-use super::super::withheld_tests::{MARK, Rig, record_mark, released, rig, stamp_mark};
-use super::{Ahead, marked_ahead, quiet_boot, under_mark};
-use crate::bind::{DEVICE_LOCKS, DeviceLock, InstanceMark, Mappings};
+use super::super::withheld_tests::{MARK, Rig, record_mark, released, stamp_mark, unmarked};
+use super::{
+    Ahead, Bound, Proven, Quieted, marked_ahead, port_certificates, quiet_boot, under_mark,
+};
+use crate::bind::{
+    Custody, DEVICE_LOCKS, DeviceLock, EniBinding, HeldRanges, Host, InstanceMark, Mappings,
+    OwnerLock, guarded,
+};
 use crate::native::{Unopened, registration_tests};
 
 const NAME: &str = "cell-unstopped";
@@ -34,16 +43,41 @@ struct Place {
     rig: Rig,
     instance: String,
     boot: String,
+    exchanged: Cell<bool>,
+}
+
+const _: () = assert!(MARK == port::MARK);
+
+struct Exchanging<'a, F> {
+    function: &'a F,
+    exchange: Option<(&'a Host, &'a str)>,
+}
+
+impl<F: Controller> Controller for Exchanging<'_, F> {
+    type Config = F::Config;
+    type Registers = F::Registers;
+
+    fn config(&self) -> io::Result<F::Config> {
+        self.function.config()
+    }
+
+    fn registers(&self) -> Result<F::Registers, Unopened> {
+        if let Some((host, bdf)) = self.exchange {
+            stamp_mark(host, bdf, MARK + 1);
+        }
+        self.function.registers()
+    }
 }
 
 impl Place {
     fn new(bdf: &str) -> Self {
-        let rig = rig(bdf);
+        let rig = unmarked(bdf);
         let mappings = rig.setup.lock.mappings().unwrap();
         Self {
             rig,
             instance: mappings.instance,
             boot: mappings.boot,
+            exchanged: Cell::new(false),
         }
     }
 
@@ -64,7 +98,22 @@ impl Place {
         for name in ["arena", "library-0", "library-1"].iter().take(files) {
             held.mapped(name, len, |_| Ok(())).unwrap();
         }
-        held.path().to_owned()
+        held.killed()
+    }
+
+    fn laid(&self, ranges: u32) -> HeldRanges {
+        let ranges = std::num::NonZeroU32::new(ranges).unwrap();
+        let laid = self.rig.setup.lock.held_ranges(&self.pool(), ranges);
+        let laid = laid.unwrap();
+        for k in 0..ranges.get() {
+            let range = laid.range(k).unwrap().directory().unwrap();
+            range.mapped("arena", 4096, |_| Ok(())).unwrap();
+        }
+        laid
+    }
+
+    fn held_by_range(&self, ranges: u32) -> PathBuf {
+        self.laid(ranges).killed()
     }
 
     /// Plants the mark a killed owner leaves: the running boot's id.
@@ -106,6 +155,43 @@ fn read(
     read_behind(place, double, shown, mark, &Ahead(Ok(false)))
 }
 
+fn second_refused(place: &Place, bdf: &str) -> bool {
+    let locks = (place.rig.setup.host()).under_root(Path::new(DEVICE_LOCKS));
+    let second = DeviceLock::acquire(&locks, bdf).map(drop);
+    second.map_err(|error| error.kind()) == Err(io::ErrorKind::WouldBlock)
+}
+
+struct Wired<'d> {
+    double: &'d port::Double,
+    locked: RefCell<Vec<bool>>,
+}
+
+impl<'d> Wired<'d> {
+    fn over(double: &'d port::Double) -> Self {
+        let locked = RefCell::default();
+        Self { double, locked }
+    }
+
+    fn proved(
+        &self,
+        place: &Place,
+        function: &EniBinding,
+        mark: InstanceMark,
+        lift: super::PortLift<'_>,
+    ) -> Result<(), quiet_port::Refusal> {
+        let held = || {
+            let refused = second_refused(place, &function.eni.bdf);
+            self.locked.borrow_mut().push(refused);
+        };
+        held();
+        let pause = |interval| self.double.paused(interval);
+        quiet_port::admitted(self.double, mark, pause, |proof| {
+            held();
+            lift(proof)
+        })
+    }
+}
+
 fn stated(place: &Place, mark: Option<InstanceMark>) {
     let path = place.rig.setup.state.join("mappings");
     let Ok(mut record) = Mappings::read(&path) else {
@@ -123,25 +209,47 @@ fn read_behind(
     mark: Option<InstanceMark>,
     ahead: &Ahead,
 ) -> Read {
-    let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
     stated(place, mark);
+    read_wired(place, double, None, shown, ahead)
+}
+
+fn read_wired(
+    place: &Place,
+    double: &Double,
+    wired: Option<&Wired<'_>>,
+    shown: Option<(&str, &str)>,
+    ahead: &Ahead,
+) -> Read {
+    let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
     let at_lift = Cell::new(None);
     let address_locked = RefCell::new(Vec::new());
-    let proved = under_mark(host, lock, shown, ahead, &place.pool(), |entry, lift| {
+    let controller = |bound: super::Bound<'_>, lift: super::Lift<'_>| {
+        let at = Cell::new("");
+        let function = bound.on(|bdf| {
+            at.set(bdf);
+            let exchange = place.exchanged.get().then_some((host, bdf));
+            Exchanging {
+                function: double,
+                exchange,
+            }
+        });
         let second_holder = || {
-            let locks = host.under_root(Path::new(DEVICE_LOCKS));
-            let second = DeviceLock::acquire(&locks, &entry.bdf).map(drop);
-            let refused = second.map_err(|error| error.kind()) == Err(io::ErrorKind::WouldBlock);
+            let refused = second_refused(place, at.get());
             address_locked.borrow_mut().push(refused);
         };
         second_holder();
         let pause = |interval| double.paused(interval);
-        admitted(double, pause, |proof| {
+        function.admitted(pause, |proof| {
             at_lift.set(Some(calls().len()));
             second_holder();
             lift(proof)
         })
-    });
+    };
+    let port = |function: &EniBinding, mark: InstanceMark, lift: super::PortLift<'_>| {
+        let wired = wired.expect("a case that records a network function gives its double");
+        wired.proved(place, function, mark, lift)
+    };
+    let proved = under_mark(host, lock, shown, ahead, &place.pool(), controller, port);
     let boot = shown.map(|(_, boot)| boot);
     let admission =
         proved.and_then(|()| lock.admit_boot(boot).map_err(|refused| refused.to_string()));
@@ -168,7 +276,7 @@ fn a_start_under_a_mark_of_the_running_boot_lifts_it_behind_the_proof_and_ends_a
 
     let first = read(&place, &double, place.shown(), Place::bound());
     let lifted = Read {
-        marked: Some(LIFTED.to_owned()),
+        marked: Some(lifted_bare(LIFTED, &place)),
         native_at_lift: Some(0),
         address_locked: vec![true, true],
     };
@@ -288,20 +396,6 @@ fn a_refusal_ahead_of_the_proof_calls_no_controller_and_keeps_the_mark() {
         kept(why, 0),
         "mappings of another boot than the running one"
     );
-
-    let wired = Place::new("0000:c9:0e.0");
-    wired.killed();
-    let mut recorded = wired.rig.setup.lock.mappings().unwrap();
-    recorded.eni = Some(crate::bind::mappings_tests::eni(1));
-    recorded
-        .write(&wired.rig.setup.state.join("mappings"))
-        .unwrap();
-    let why = "the mappings record a network function, and no proof shows it quiet";
-    assert_eq!(
-        refused(&wired, Scene::killed(), wired.shown(), Place::bound()).0,
-        kept(why, 0),
-        "mappings that record a network function beside the volume"
-    );
 }
 
 #[test]
@@ -323,7 +417,7 @@ fn a_proof_under_the_mark_of_a_format_5_record_refuses_another_function_and_lift
     let recorded = bound.rig.setup.lock.mappings().unwrap().marks.nvme;
     let double = Double::over(Scene::killed());
     let lifted = read(&bound, &double, bound.shown(), recorded);
-    assert_eq!(lifted.marked.as_deref(), Some(LIFTED));
+    assert_eq!(lifted.marked, Some(lifted_bare(LIFTED, &bound)));
     assert_eq!(lifted.native_at_lift, Some(0));
     assert_eq!(bound.standing(), None);
 }
@@ -441,15 +535,45 @@ fn the_host_s_own_route_refuses_a_function_whose_config_does_not_open_and_keeps_
     assert_eq!(calls(), [], "the route makes no native call");
 }
 
-fn certificate() -> Certificate {
-    let double = Double::over(Scene::killed());
+fn certificate(place: &Place, mark: u64) -> Quieted {
+    let (double, host) = (Double::over(Scene::killed()), place.rig.setup.host());
+    let entry = place.rig.setup.lock.mappings().unwrap().nvme.unwrap();
+    stamp_mark(host, &entry.bdf, mark);
+    let bound = Bound {
+        host,
+        bdf: &entry.bdf,
+        mark: InstanceMark::of(mark),
+    };
+    let function = bound.on(|_| Exchanging {
+        function: &double,
+        exchange: None,
+    });
     let mut made = None;
     let kept = |proof| {
         made = Some(proof);
         Ok(())
     };
-    admitted(&double, |interval| double.paused(interval), kept).unwrap();
+    let pause = |interval| double.paused(interval);
+    function.admitted(pause, kept).unwrap();
     made.unwrap()
+}
+
+fn port_certificate() -> quiet_port::Certificate {
+    let double = port::Double::over(port::Scene::killed());
+    let mut made = None;
+    let kept = |proof| {
+        made = Some(proof);
+        Ok(())
+    };
+    let pause = |interval| double.paused(interval);
+    quiet_port::admitted(&double, InstanceMark::of(MARK), pause, kept).unwrap();
+    made.unwrap()
+}
+
+fn proven(place: &Place) -> Proven {
+    let mut record = place.rig.setup.lock.mappings().unwrap();
+    record.marks.nvme = Place::bound();
+    Proven::for_record(&record, certificate(place, MARK), Vec::new()).unwrap()
 }
 
 #[test]
@@ -460,7 +584,7 @@ fn a_proven_lift_removes_the_file_the_start_read_and_no_other() {
 
     place.killed();
     let read = lock.current_boot_mark(boot).unwrap();
-    lock.lift_proven_boot_mark(read, boot, certificate())
+    lock.lift_proven_boot_mark(read, boot, proven(&place))
         .unwrap();
     assert_eq!(place.standing(), None, "the mark the start read is removed");
 
@@ -470,7 +594,7 @@ fn a_proven_lift_removes_the_file_the_start_read_and_no_other() {
     place.killed();
     let replaced = place.standing();
     let displaced = lock
-        .lift_proven_boot_mark(read, boot, certificate())
+        .lift_proven_boot_mark(read, boot, proven(&place))
         .unwrap_err();
     assert_eq!(
         displaced.to_string(),
@@ -487,7 +611,7 @@ fn a_proven_lift_removes_the_file_the_start_read_and_no_other() {
     fs::write(place.mark(), EARLIER).unwrap();
     let changed = place.standing();
     let reread = lock
-        .lift_proven_boot_mark(read, boot, certificate())
+        .lift_proven_boot_mark(read, boot, proven(&place))
         .unwrap_err();
     assert_eq!(
         reread.to_string(),
@@ -553,7 +677,11 @@ fn a_start_that_read_the_mark_before_its_memory_ends_where_the_mark_is_gone_unde
     assert_eq!(second, Ahead(Ok(true)), "the running boot's id");
     let double = Double::over(Scene::killed());
     let first = read(&place, &double, place.shown(), Place::bound());
-    assert_eq!(first.marked.as_deref(), Some(LIFTED), "the first start");
+    assert_eq!(
+        first.marked,
+        Some(lifted_bare(LIFTED, &place)),
+        "the first start"
+    );
     assert_eq!(place.standing(), None, "the first start's proof lifted it");
     let late = Read {
         marked: Some(GONE.to_owned()),
@@ -605,37 +733,671 @@ fn a_refused_start_under_the_mark_names_the_directory_the_files_and_their_bytes_
     assert_eq!(names(&dead), ["arena", "library-0"], "the files stand");
 }
 
+fn lifted_bare(line: &str, place: &Place) -> String {
+    let pool = place.pool();
+    let words = format!(
+        "; no file of an earlier start stood under {}, and what one left under another mount stays until the \
+         host boots; the next start",
+        pool.display()
+    );
+    line.replace("; the next start", &words)
+}
+
+fn lifted_with(words: &str) -> String {
+    LIFTED.replace("; the next start", &format!("{words}; the next start"))
+}
+
+fn count(dir: &Path) -> usize {
+    fs::read_dir(dir).map_or(0, Iterator::count)
+}
+
 #[test]
-fn a_proven_lift_and_the_start_behind_it_leave_the_files_of_the_start_that_was_killed() {
+fn a_proven_lift_gives_back_the_files_of_each_earlier_start_and_leaves_another_owner_s() {
     let place = Place::new("0000:c9:11.0");
     let lock = &place.rig.setup.lock;
     place.killed();
-    let dead = place.held(3, 4096);
-    let double = Double::over(Scene::killed());
-    let first = read(&place, &double, place.shown(), Place::bound());
-    assert_eq!(
-        first.marked.as_deref(),
-        Some(LIFTED),
-        "the proof lifts the mark"
-    );
-    assert_eq!(place.standing(), None);
-    let standing = lock.held_standing(&place.pool()).unwrap();
-    assert_eq!((standing.held.files, standing.held.bytes), (3, 12288));
+    let (first, second) = (place.held(3, 4096), place.held(2, 8192));
+    assert_ne!(first, second, "two starts, a directory each");
+    let other = place.pool().join("kestrike-held-1-2");
+    fs::create_dir_all(other.join("0")).unwrap();
+    fs::write(other.join("0/arena"), [0; 64]).unwrap();
 
-    // The next start takes a directory of its own: the native library's sweep of its hugepage directory
-    // reaches no entry of the killed start's.
+    let double = Double::over(Scene::killed());
+    let lifted = read(&place, &double, place.shown(), Place::bound());
+    let words =
+        "; 5 files of 28672 bytes in length of this owner's earlier starts went back to the pool";
+    assert_eq!(lifted.marked, Some(lifted_with(words)));
+    assert_eq!(place.standing(), None, "the mark is removed");
+    assert!(!first.exists() && !second.exists(), "both starts' files go");
+    assert_eq!(count(&other.join("0")), 1, "another owner's file stays");
+
     let next = lock.held_memory(&place.pool()).unwrap();
-    assert_ne!(next.path(), dead);
-    assert_eq!(next.path().parent(), dead.parent());
     next.mapped("arena", 4096, |_| Ok(())).unwrap();
-    assert_eq!(next.clear_released().unwrap().files, 1);
+    assert_eq!(count(next.path()), 1, "the next start holds its own");
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let listed = fs::read_dir(dir).into_iter().flatten();
+    let name = |entry: io::Result<fs::DirEntry>| entry.unwrap().file_name().into_string().unwrap();
+    let mut names: Vec<_> = listed.map(name).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_lift_keeps_the_files_of_a_start_whose_lock_is_held_and_of_one_that_made_none() {
+    let place = Place::new("0000:c8:1d.0");
+    place.killed();
+    let dead = place.held(2, 4096);
+    let living = place.rig.setup.lock.held_memory(&place.pool()).unwrap();
+    living.mapped("arena", 4096, |_| Ok(())).unwrap();
+    let library = fs::File::open(living.path()).unwrap();
+    (library.try_lock())
+        .expect("the native library locks the directory of its huge pages in its start");
+    drop(library);
+    let older = place.held(1, 4096);
+    fs::set_permissions(&older, fs::Permissions::from_mode(0o700)).unwrap();
+    let unfilled = place.rig.setup.lock.held_memory(&place.pool()).unwrap();
+
+    let double = Double::over(Scene::killed());
+    let left = read(&place, &double, place.shown(), Place::bound());
+    assert_eq!(names(living.path()), ["arena"], "a living start's names");
+    assert_eq!(names(&older), ["arena"], "a start of a build with no lock");
+    assert!(unfilled.path().exists(), "a living start with no file yet");
+    assert!(!dead.exists(), "the ended start's files go");
+    let line = left.marked.expect("the start ends with the lift's line");
+    let words = "; 2 files of 8192 bytes in length of this owner's earlier starts went back";
     assert!(
-        !next.path().exists(),
-        "a clean end removes its own directory"
+        line.contains(words) && line.contains("no lock shows that its start ended"),
+        "{line}"
     );
+    assert_eq!(place.standing(), None, "the mark is removed");
+}
+
+fn lifted_line(place: &Place) -> String {
+    let double = Double::over(Scene::killed());
+    let left = read(place, &double, place.shown(), Place::bound());
+    assert_eq!(place.standing(), None, "the mark is removed");
+    left.marked.expect("the start ends with the lift's line")
+}
+
+#[test]
+fn a_dead_process_s_ranges_go_back_whole_whatever_count_of_owners_starts_next() {
+    for (bdf, dead, next) in [
+        ("0000:c8:1b.0", 2, 4),
+        ("0000:c8:1a.0", 2, 1),
+        ("0000:c8:19.0", 4, 1),
+    ] {
+        let place = Place::new(bdf);
+        place.killed();
+        let start = place.held_by_range(dead);
+        assert_eq!(names(&start).len(), dead as usize, "premise: a range each");
+        let line = lifted_line(&place);
+        let words = format!("; {dead} files of {} bytes in length", dead * 4096);
+        assert!(line.contains(&words) && !line.contains(" stay: "), "{line}");
+        assert!(!start.exists(), "{dead} owners' files are gone");
+        let laid = place.laid(next);
+        assert!(laid.range(next - 1).is_some() && laid.range(next).is_none());
+    }
+}
+
+#[test]
+fn a_range_with_no_free_lock_keeps_every_file_of_its_start() {
+    let place = Place::new("0000:c8:18.0");
+    place.killed();
+    let living = place.laid(2);
+    let range = living.range(0).unwrap().made().unwrap().path().to_owned();
+    let start = range.parent().unwrap();
+    living.killed_but(1);
+    let line = lifted_line(&place);
+    let words = "owner.1: no lock shows that its start ended";
+    assert!(line.contains(words), "{line}");
+    for range in ["owner.0", "owner.1"] {
+        assert_eq!(
+            names(&start.join(range)),
+            ["arena"],
+            "{range}: a lock is held"
+        );
+    }
+
+    let place = Place::new("0000:c8:16.0");
+    place.killed();
+    let older = place.held_by_range(2);
+    let bare = fs::Permissions::from_mode(0o700);
+    fs::set_permissions(older.join("owner.1"), bare).unwrap();
+    let line = lifted_line(&place);
+    assert!(line.contains(words), "{line}");
+    for range in ["owner.0", "owner.1"] {
+        assert_eq!(
+            names(&older.join(range)),
+            ["arena"],
+            "{range}: one made no lock"
+        );
+    }
+}
+
+#[test]
+fn a_process_killed_between_two_ranges_lays_leaves_what_the_next_lift_gives_back() {
+    let place = Place::new("0000:c8:17.0");
+    place.killed();
+    let one = place.held_by_range(1);
+    let between = place.held_by_range(1);
+    fs::create_dir(between.join("owner.1")).unwrap();
+    let bare = fs::Permissions::from_mode(0o700);
+    fs::set_permissions(between.join("owner.1"), bare).unwrap();
+    let line = lifted_line(&place);
+    let words = "; 2 files of 8192 bytes in length";
+    assert!(line.contains(words) && !line.contains(" stay: "), "{line}");
+    assert!(!one.exists() && !between.exists());
+}
+
+#[test]
+fn a_start_killed_at_any_step_of_the_removal_leaves_the_mark_and_the_next_one_ends_it() {
+    let place = Place::new("0000:c8:1c.0");
+    let other = place.pool().join("kestrike-held-1-2/0");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("arena"), [0; 64]).unwrap();
+    let lift = || {
+        let double = Double::over(Scene::killed());
+        read(&place, &double, place.shown(), Place::bound()).marked
+    };
+    let mut kills = 0;
+    loop {
+        place.killed();
+        let mark = place.standing();
+        let dead = [place.held(2, 4096), place.held_by_range(2)];
+        crate::bind::KILLED_AT.set(Some(kills));
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(lift));
+        crate::bind::KILLED_AT.set(None);
+        if ran.is_ok() {
+            assert!(place.standing().is_none() && dead.iter().all(|start| !start.exists()));
+            break;
+        }
+        assert_eq!(place.standing(), mark, "step {kills}: the mark stands");
+        let line = lift().expect("the next start ends with the lift's line");
+        assert!(
+            line.ends_with("; the next start goes on"),
+            "step {kills}: {line}"
+        );
+        assert!(!line.contains(" stay: "), "step {kills}: {line}");
+        assert_eq!(
+            place.standing(),
+            None,
+            "step {kills}: the next start lifts it"
+        );
+        assert!(
+            dead.iter().all(|start| !start.exists()),
+            "step {kills}: no file is left"
+        );
+        assert_eq!(
+            names(&other),
+            ["arena"],
+            "step {kills}: another owner's file"
+        );
+        kills += 1;
+    }
     assert_eq!(
-        fs::read_dir(&dead).unwrap().count(),
-        3,
-        "and no entry of another start's"
+        kills,
+        4 + 4 + 1,
+        "four files, four directories and the mark"
+    );
+}
+
+/// The end of an owner on a listed host whose stop of a device was not proven, and of its process.
+fn left_unproven(place: &Place) -> PathBuf {
+    wired(place);
+    let pool = place.pool();
+    let mut lock = &place.rig.setup.lock;
+    let up = |lock: &mut &OwnerLock| {
+        let files = lock.held_memory(&pool).unwrap();
+        for (name, len) in [("arena", 8192), ("library-0", 4096)] {
+            files.mapped(name, len, |_| Ok(())).unwrap();
+        }
+        Custody::Left(files.killed())
+    };
+    match guarded(&mut lock, Some(&place.boot), true, up) {
+        Ok((Custody::Left(files), None)) => files,
+        _ => panic!("an unproven stop leaves the start"),
+    }
+}
+
+fn start_over(place: &Place, function: port::Scene) -> Option<String> {
+    let double = Double::over(Scene::killed());
+    let device = port::Double::over(function);
+    let (wired, clear) = (Wired::over(&device), Ahead(Ok(false)));
+    read_wired(place, &double, Some(&wired), place.shown(), &clear).marked
+}
+
+#[test]
+fn an_owner_that_ended_with_a_stop_unproven_is_lifted_by_its_next_start_and_the_one_behind_it_serves()
+ {
+    let place = Place::new("0000:c8:1b.0");
+    let left = left_unproven(&place);
+    assert!(place.standing().is_some(), "the mark stays");
+    assert_eq!(names(&left), ["arena", "library-0"], "the files stay");
+
+    let words =
+        "; 2 files of 12288 bytes in length of this owner's earlier starts went back to the pool";
+    let lifted = LIFTED_EACH.replace("; the next start", &format!("{words}; the next start"));
+    assert_eq!(start_over(&place, port::Scene::killed()), Some(lifted));
+    assert_eq!((place.standing(), left.exists()), (None, false));
+
+    assert_eq!(start_over(&place, port::Scene::killed()), None);
+    let mut lock = &place.rig.setup.lock;
+    let served = guarded(&mut lock, Some(&place.boot), true, |_| {
+        let mut registration = registration_tests::registered(&place.rig.env, &place.rig.arena);
+        let pending = place.rig.checked(&mut registration);
+        assert!(place.standing().is_some(), "the start serves under a mark");
+        released(Handed::Pending(pending), registration);
+        Custody::Released(calls().contains(&Call::Connect))
+    });
+    assert!(matches!(served, Ok((Custody::Released(true), None))));
+    assert_eq!(place.standing(), None);
+}
+
+#[test]
+fn an_owner_that_ended_with_a_stop_unproven_over_a_card_that_never_answers_waits_for_the_reboot() {
+    let place = Place::new("0000:c8:1a.0");
+    let left = left_unproven(&place);
+    let mark = place.standing();
+    for start in ["the next start", "the start behind it"] {
+        let mut mute = port::Scene::killed();
+        mute.starts = None;
+        let line = start_over(&place, mute).expect("the start is refused");
+        let why = "the network function at 0000:00:06.0: step 6 (the device's reset): reset in progress stayed \
+                   clear in DEV_STS for 2s; 2 files of 12288 bytes in length stand in ";
+        assert!(line.contains(why), "{start}: {line}");
+        assert!(
+            line.ends_with("; reboot the host before the next start"),
+            "{start}: {line}"
+        );
+        assert_eq!(place.standing(), mark, "{start}: the mark stands");
+        assert_eq!(names(&left), ["arena", "library-0"], "{start}: the files");
+    }
+}
+
+#[test]
+fn a_refused_proof_gives_back_no_file_of_an_earlier_start() {
+    let place = Place::new("0000:c9:1f.0");
+    place.killed();
+    wired(&place);
+    let dead = place.held(2, 4096);
+    let mut controller = Scene::killed();
+    controller.unopened = Some(|| Unopened::Busy);
+    let left = refused_pair(&place, controller, port::Scene::killed());
+    assert!(left.refused.mark_kept, "the controller is refused");
+    assert_eq!(count(&dead), 2, "the controller is refused");
+
+    let mut function = port::Scene::killed();
+    function.ends = None;
+    let left = refused_pair(&place, Scene::killed(), function);
+    assert!(left.refused.mark_kept, "the network function is refused");
+    assert_eq!(count(&dead), 2, "behind one certificate of two");
+}
+
+#[test]
+fn a_start_s_files_that_do_not_go_are_named_in_the_line_and_the_mark_is_lifted_all_the_same() {
+    let place = Place::new("0000:c8:1e.0");
+    place.killed();
+    let dead = [(); 4].map(|()| place.held(1, 4096));
+    let starts = dead[0].parent().unwrap();
+    let mut listed = fs::read_dir(starts).unwrap();
+    let stuck = listed.next().unwrap().unwrap().path();
+    fs::create_dir(stuck.join("no-file")).unwrap();
+
+    let double = Double::over(Scene::killed());
+    let left = read(&place, &double, place.shown(), Place::bound());
+    let line = left.marked.expect("the start ends with the lift's line");
+    let gone = "; 3 files of 12288 bytes in length of this owner's earlier starts went back to the pool; files \
+                of this owner's earlier starts under ";
+    assert!(line.contains(gone) && line.contains(" stay: "), "{line}");
+    assert!(line.ends_with("; the next start goes on"), "{line}");
+    assert_eq!(place.standing(), None, "the mark is removed");
+    let stand: Vec<&PathBuf> = dead.iter().filter(|start| start.exists()).collect();
+    assert_eq!(stand, [&stuck], "the others go");
+}
+
+const ENI: &str = "0000:00:06.0";
+const LIFTED_EACH: &str = "cell-unstopped held this boot's id, and the proofs of a quiet controller and of each recorded \
+                           network function lifted it: this start took its memory ahead of the proofs and ends here; \
+                           the next start goes on";
+
+fn wired(place: &Place) {
+    let mut recorded = place.rig.setup.lock.mappings().unwrap();
+    recorded.eni = Some(crate::bind::mappings_tests::eni(1));
+    recorded
+        .write(&place.rig.setup.state.join("mappings"))
+        .unwrap();
+    stamp_mark(place.rig.setup.host(), ENI, MARK);
+    stated(place, Place::bound());
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Pair {
+    refused: Refused,
+    controller_writes: Vec<u32>,
+    port_log: Vec<&'static str>,
+    port_writes: Vec<u32>,
+}
+
+fn refused_pair(place: &Place, scene: Scene, function: port::Scene) -> Pair {
+    let planted = place.standing();
+    let (double, device) = (Double::over(scene), port::Double::over(function));
+    let wired = Wired::over(&device);
+    let clear = Ahead(Ok(false));
+    let left = read_wired(place, &double, Some(&wired), place.shown(), &clear);
+    assert_eq!(left.native_at_lift.unwrap_or(0), 0, "no native call");
+    let refused = Refused {
+        line: left.marked.expect("the start ends marked"),
+        controller_calls: double.log().len(),
+        native_calls: calls().len(),
+        mark_kept: planted.is_some() && place.standing() == planted,
+    };
+    Pair {
+        refused,
+        controller_writes: double.writes(),
+        port_log: device.log(),
+        port_writes: device.writes(),
+    }
+}
+
+pub(crate) struct NextOwner(Place);
+
+impl NextOwner {
+    pub(crate) fn over(bdf: &str, state: &Path) -> Self {
+        let mut place = Place::new(bdf);
+        wired(&place);
+        let setup = &mut place.rig.setup;
+        fs::copy(setup.state.join("mappings"), state.join("mappings")).unwrap();
+        setup.lock = OwnerLock::acquire(state).unwrap();
+        setup.state = state.to_owned();
+        Self(place)
+    }
+
+    pub(crate) fn pool(&self) -> PathBuf {
+        self.0.pool()
+    }
+
+    pub(crate) fn held(&self) -> (&Host, &OwnerLock) {
+        (self.0.rig.setup.host(), &self.0.rig.setup.lock)
+    }
+
+    pub(crate) fn start(&self, answers: bool) -> Option<String> {
+        let mut function = port::Scene::killed();
+        if !answers {
+            function.ends = None;
+        }
+        let (double, device) = (Double::over(Scene::killed()), port::Double::over(function));
+        let (wired, clear) = (Wired::over(&device), Ahead(Ok(false)));
+        read_wired(&self.0, &double, Some(&wired), self.0.shown(), &clear).marked
+    }
+}
+
+#[test]
+fn a_start_under_a_mark_lifts_it_behind_a_certificate_of_each_recorded_function() {
+    let place = Place::new("0000:c9:12.0");
+    place.killed();
+    wired(&place);
+    let (double, device) = (
+        Double::over(Scene::killed()),
+        port::Double::over(port::Scene::killed()),
+    );
+    let function = Wired::over(&device);
+    let clear = Ahead(Ok(false));
+    let first = read_wired(&place, &double, Some(&function), place.shown(), &clear);
+    let lifted = Read {
+        marked: Some(lifted_bare(LIFTED_EACH, &place)),
+        native_at_lift: Some(0),
+        address_locked: vec![true, true],
+    };
+    assert_eq!(first, lifted, "the start that lifted the mark ends there");
+    assert_eq!(
+        function.locked.take(),
+        [true, true],
+        "the network function's address is locked through its proof"
+    );
+    assert_eq!(double.log(), ORDER[..CALLS], "the controller's proof");
+    assert_eq!(double.writes(), [DISABLED]);
+    assert_eq!(device.log(), port::calls(), "the network function's proof");
+    assert_eq!(device.writes(), port::WRITES);
+    assert_eq!(place.standing(), None, "the mark is removed");
+
+    let (again, quiet) = (
+        Double::over(Scene::killed()),
+        port::Double::over(port::Scene::killed()),
+    );
+    let function = Wired::over(&quiet);
+    let second = read_wired(&place, &again, Some(&function), place.shown(), &clear);
+    assert_eq!(second, ADMITTED, "the next start meets no mark");
+    assert_eq!((again.log().len(), quiet.log().len()), (0, 0));
+}
+
+#[test]
+fn a_record_of_two_functions_keeps_the_mark_where_either_proof_is_refused() {
+    let busy = Place::new("0000:c9:13.0");
+    busy.killed();
+    wired(&busy);
+    let mut scene = Scene::killed();
+    scene.unopened = Some(|| Unopened::Busy);
+    let why = "step 3 (the function's device file): the group has another holder";
+    let expected = Pair {
+        refused: kept(why, 3),
+        controller_writes: vec![],
+        port_log: vec![],
+        port_writes: vec![],
+    };
+    assert_eq!(
+        refused_pair(&busy, scene, port::Scene::killed()),
+        expected,
+        "the controller's proof is refused: the network function is not opened"
+    );
+
+    let shape = Place::new("0000:c9:14.0");
+    shape.killed();
+    wired(&shape);
+    let mut function = port::Scene::killed();
+    function.flr = false;
+    let why = "the network function at 0000:00:06.0: step 2 (the function's shape): the \
+               function-level-reset bit reads clear";
+    let expected = Pair {
+        refused: kept(why, CALLS),
+        controller_writes: vec![DISABLED],
+        port_log: port::ORDER[..2].to_vec(),
+        port_writes: vec![],
+    };
+    assert_eq!(
+        refused_pair(&shape, Scene::killed(), function),
+        expected,
+        "the controller is certified and the network function is unproven"
+    );
+
+    let held = Place::new("0000:c9:15.0");
+    held.killed();
+    wired(&held);
+    let mut function = port::Scene::killed();
+    function.unopened = Some(|| Unopened::Busy);
+    let why = "the network function at 0000:00:06.0: step 3 (the function's device file): the group has \
+               another holder";
+    let left = refused_pair(&held, Scene::killed(), function);
+    assert_eq!(left.refused, kept(why, CALLS));
+    assert_eq!(left.port_writes, [0; 0], "a held function takes no write");
+
+    let stuck = Place::new("0000:c9:16.0");
+    stuck.killed();
+    wired(&stuck);
+    let mut function = port::Scene::killed();
+    function.ends = None;
+    let why = "the network function at 0000:00:06.0: step 6 (the device's reset): reset in progress stayed \
+               set in DEV_STS for 2s";
+    let left = refused_pair(&stuck, Scene::killed(), function);
+    assert_eq!(left.refused, kept(why, CALLS));
+    assert_eq!(left.port_writes, port::WRITES);
+}
+
+#[test]
+fn a_refused_claim_of_the_network_function_calls_neither_function_and_keeps_the_mark() {
+    let uncalled = |why: &str| Pair {
+        refused: kept(why, 0),
+        controller_writes: vec![],
+        port_log: vec![],
+        port_writes: vec![],
+    };
+    let refused = |place: &Place| refused_pair(place, Scene::killed(), port::Scene::killed());
+
+    let unmarked = Place::new("0000:c9:17.0");
+    let function = crate::bind::mappings_tests::eni(1);
+    let claimed = PortClaim::acquire(unmarked.rig.setup.host(), &function, None).map(drop);
+    assert_eq!(
+        claimed.map_err(|error| format!("{error:?}")),
+        Err("Identity(Unmarked)".to_owned()),
+        "a function with no recorded mark"
+    );
+    assert!(!second_refused(&unmarked, ENI), "and its lock is not taken");
+
+    let other = Place::new("0000:c9:18.0");
+    other.killed();
+    wired(&other);
+    stamp_mark(other.rig.setup.host(), ENI, MARK + 1);
+    let why = "the network function's bound claim: Identity(Instance)";
+    assert_eq!(
+        refused(&other),
+        uncalled(why),
+        "another instance's function"
+    );
+
+    let model = Place::new("0000:c9:19.0");
+    model.killed();
+    wired(&model);
+    stamp_pci(model.rig.setup.host(), ENI, (0x1d0f, 0x8061));
+    let why = "the network function's bound claim: Identity(Pci { read: Some((7439, 32865)) })";
+    assert_eq!(refused(&model), uncalled(why), "another device's PCI pair");
+
+    let held = Place::new("0000:c9:1a.0");
+    held.killed();
+    wired(&held);
+    let locks = held.rig.setup.host().under_root(Path::new(DEVICE_LOCKS));
+    let address = DeviceLock::acquire(&locks, ENI).unwrap();
+    let why = "the network function's bound claim: DeviceLock(WouldBlock)";
+    assert_eq!(refused(&held), uncalled(why), "another holder of the lock");
+    drop(address);
+}
+
+#[test]
+fn the_loop_takes_a_certificate_of_each_network_function_and_ends_at_the_first_refusal() {
+    let functions: Vec<EniBinding> = ["0000:00:06.0", "0000:00:07.0", "0000:00:08.0"]
+        .into_iter()
+        .map(|bdf| {
+            let mut function = crate::bind::mappings_tests::eni(1);
+            function.eni.bdf = bdf.to_owned();
+            function
+        })
+        .collect();
+    let asked = RefCell::new(Vec::new());
+    let proved = |refused: Option<&str>, silent: Option<&str>| {
+        asked.borrow_mut().clear();
+        let recorded = functions
+            .iter()
+            .map(|function| (function, InstanceMark::of(MARK)));
+        port_certificates(recorded, |function, mark, lift| {
+            let at = function.eni.bdf.as_str();
+            asked.borrow_mut().push(at.to_owned());
+            if silent == Some(at) {
+                return Ok(());
+            }
+            let mut scene = port::Scene::killed();
+            scene.flr = refused != Some(at);
+            let double = port::Double::over(scene);
+            quiet_port::admitted(&double, mark, |interval| double.paused(interval), lift)
+        })
+        .map(|certificates| certificates.len())
+    };
+    assert_eq!(proved(None, None), Ok(3), "one certificate a function");
+    assert_eq!(asked.borrow().len(), 3);
+    let why = "the network function at 0000:00:07.0: step 2 (the function's shape): the \
+               function-level-reset bit reads clear";
+    assert_eq!(proved(Some("0000:00:07.0"), None), Err(why.to_owned()));
+    assert_eq!(*asked.borrow(), ["0000:00:06.0", "0000:00:07.0"]);
+    let why = "the proof of the network function at 0000:00:08.0 handed on no certificate";
+    assert_eq!(proved(None, Some("0000:00:08.0")), Err(why.to_owned()));
+}
+
+#[test]
+fn the_removal_s_certificates_are_held_to_the_functions_the_record_names() {
+    let place = Place::new("0000:c9:1b.0");
+    let mut alone = place.rig.setup.lock.mappings().unwrap();
+    alone.marks.nvme = Place::bound();
+    let mut pair = alone.clone();
+    pair.eni = Some(crate::bind::mappings_tests::eni(1));
+    pair.marks.eni = Place::bound();
+    let made = |record: &Mappings, ports: usize| {
+        let ports = (0..ports).map(|_| port_certificate()).collect();
+        Proven::for_record(record, certificate(&place, MARK), ports).is_some()
+    };
+    let cover = [0, 1, 2].map(|ports| (made(&alone, ports), made(&pair, ports)));
+    assert_eq!(cover, [(true, false), (false, true), (false, false)]);
+
+    let changed = |change: fn(&mut Mappings)| {
+        let mut record = pair.clone();
+        change(&mut record);
+        record
+    };
+    for (record, what) in [
+        (
+            changed(|record| record.eni.as_mut().unwrap().eni.bdf = "0000:00:07.0".to_owned()),
+            "a network function at another address",
+        ),
+        (
+            changed(|record| record.marks.eni = Some(InstanceMark::of(MARK + 1))),
+            "another network function at the address",
+        ),
+        (
+            changed(|record| record.marks.eni = None),
+            "a network function whose mark the record does not state",
+        ),
+        (
+            changed(|record| record.nvme.as_mut().unwrap().bdf = "0000:c9:1e.0".to_owned()),
+            "a volume at another address",
+        ),
+        (
+            changed(|record| record.marks.nvme = Some(InstanceMark::of(MARK + 1))),
+            "another volume at the address",
+        ),
+    ] {
+        assert!(!made(&record, 1), "{what}");
+    }
+}
+
+const EXCHANGED: &str = "step 3 (the function's device file): the function behind the open shows another instance \
+                         mark than its bind recorded";
+
+#[test]
+fn a_function_exchanged_between_its_claim_and_its_open_is_refused_behind_the_open_with_nothing_written()
+ {
+    let controller = Place::new("0000:c9:1c.0");
+    controller.killed();
+    controller.exchanged.set(true);
+    let shown = controller.shown();
+    assert_eq!(
+        refused(&controller, Scene::killed(), shown, Place::bound()),
+        (kept(EXCHANGED, 3), vec![]),
+        "the volume's controller, exchanged at the open of its device file"
+    );
+
+    let function = Place::new("0000:c9:1d.0");
+    function.killed();
+    wired(&function);
+    let mut scene = port::Scene::killed();
+    scene.mark_behind_open = Some(MARK + 1);
+    let why = format!("the network function at 0000:00:06.0: {EXCHANGED}");
+    let expected = Pair {
+        refused: kept(&why, CALLS),
+        controller_writes: vec![DISABLED],
+        port_log: port::ORDER[..4].to_vec(),
+        port_writes: vec![],
+    };
+    assert_eq!(
+        refused_pair(&function, Scene::killed(), scene),
+        expected,
+        "the network function, exchanged at the open of its device file"
     );
 }

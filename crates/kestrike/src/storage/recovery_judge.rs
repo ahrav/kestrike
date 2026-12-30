@@ -550,7 +550,7 @@ impl Generation {
                 let mut again = [!0; UNIT_LEN];
                 let mut payload = packed(&parts);
                 let named = delta::command(block.lsn, unit(bytes, at));
-                delta::name(&mut payload, block.lsn - named);
+                delta::restate(&mut payload, block.lsn - named);
                 delta::seal_under(crc, self.write, block, &payload, &mut again);
                 held(seals_to(&again, unit(bytes, at)), BLOCK)
             }),
@@ -672,7 +672,10 @@ fn stated_hand(first: &[u8; UNIT_LEN]) -> Option<(u32, u64)> {
 /// The payload that holds `parts`: the first part's sequence, the count, then each part's header and body. The body of
 /// a part that is one whole record is the encoding of what it decodes to; every other body is its own bytes.
 fn packed(parts: &[Part]) -> Vec<u8> {
-    let mut payload = parts[0].0.seq.to_le_bytes().to_vec();
+    let mut payload = match parts.first() {
+        Some((head, _)) => head.seq.to_le_bytes().to_vec(),
+        None => delta::PAD_MARK.to_vec(),
+    };
     payload.extend_from_slice(&(parts.len() as u16).to_le_bytes());
     for (head, body) in parts {
         payload.extend_from_slice(&[head.kind, 0]);

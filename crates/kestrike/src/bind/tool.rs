@@ -27,13 +27,21 @@
 //! prints on its standard error, ahead of an exit with status 0, that the
 //! kernel flagged a listing as interrupted, that a dump ended early and
 //! that a reply reached it cut short, and a listing beside any text there
-//! may lack an entry. The kernel flags no listing of routes or of rules,
-//! so a read of one is a settled listing run
+//! may lack an entry. The kernel flags no listing of routes, of rules or
+//! of proxy neighbor entries, so a read of one is a settled listing run
 //! ([`Kernel::start_settled_listing`](super::host::Kernel::start_settled_listing)),
-//! which runs the program again until two runs in a row agree and hold
-//! each line or element of the runs before them. A tool past either bound is killed, then awaited for
+//! which runs the program again until two runs that count, with no run
+//! that counts between them, agree and hold
+//! each line or element of the runs before them; every run counts but one
+//! that a census of its caller's moved across. A tool past either bound is killed, then awaited for
 //! its reap for up to the cleanup bound, so a refused run returns within
-//! the deadline plus that bound. The refusal is a [`Stopped`] that records
+//! the deadline plus that bound and the time of what the runner does
+//! behind either in calls that do not block: behind the deadline, the
+//! capture's last pass over the tool's output pipes, which takes each
+//! stream's byte bound at the most, and, where that pass left every pipe
+//! closed, two waits for the exit at the most, the first of the run's wait
+//! for the exit and the one behind that wait's reading of the clock;
+//! behind the cleanup bound, one more wait. The refusal is a [`Stopped`] that records
 //! the tool's PID, the bound it passed and whether the reap completed.
 //!
 //! The runner treats the PID file descriptor it opened for the tool's PID
@@ -69,13 +77,35 @@
 //! through that descriptor, and signals by PID where that wait finds the
 //! descriptor's process running.
 //!
+//! The capture of a tool's output ends for the deadline only behind one
+//! last pass over the two output pipes, made behind a reading of the clock
+//! that found the deadline reached: the runner's thread can be held
+//! between a turn's drains and that reading until the deadline has passed,
+//! and a tool whose last bytes and whose streams' ends stand unread in the
+//! pipes can have ended inside its bound. The pass makes no `poll`, whose
+//! timeout is a millisecond at the least, and writes no input, so no tool
+//! is given the end of its input just ahead of its kill. It reads both
+//! open output pipes in turns until a turn takes no byte from either, or
+//! to a stream's byte bound, and what it finds is honored as at every other
+//! turn: a failed read of standard output ends the run with its error, a
+//! failed read of standard error closes that stream, and a stream past its
+//! byte bound stops the run for that bound. Where every pipe is then
+//! closed, the run goes on to its wait for the exit; where one is open,
+//! the input's among them, the tool is stopped for the deadline.
+//!
 //! The run's wait for a tool's exit and the stop's wait for its reap each
 //! sleep in `poll(2)` on the confirmed descriptor, which the kernel reports
 //! readable once the tool has exited, so each ends at the exit or at its
 //! bound, or with the error of a `poll` that fails: of the `poll` on the
 //! descriptor, and of the pause between two waits for a tool whose
 //! descriptor reads as exited while a wait still finds it, as a traced
-//! tool's does while its tracer holds its status. Each wait for a tool with a confirmed descriptor goes through it
+//! tool's does while its tracer holds its status. Each of the runner's
+//! waits for an exit that ends at a bound, in `poll` and without it, gives
+//! the tool up only where one more wait, which does not block and stands
+//! behind a reading of the clock that found the bound reached, found the
+//! tool still running: the runner's thread can be held between a wait and
+//! that reading until the bound has passed, and a tool that ended in the
+//! hold can have ended inside its bound. Each wait for a tool with a confirmed descriptor goes through it
 //! (`waitid` with `P_PIDFD`, which needs Linux 5.4), and only an exit or a
 //! death report settles the tool. The drop's
 //! reap of a killed tool blocks in `waitid` until the exit, for a caller
@@ -87,7 +117,9 @@
 //! listing run writes nothing on the host, and its caller may hold a lock
 //! that others wait for. The capture of an ENI's
 //! network state finishes each program it has fed and leaves no fed
-//! program to that drop; a capture that refuses ahead of its feed leaves
+//! program to that drop but one, the first run of its IPv6 program where
+//! the route census's reading at that run's feed failed: the finish
+//! returns the reading's error and drops the fed run. A capture that refuses ahead of its feed leaves
 //! each of its listing runs to theirs. Behind a failed
 //! read of standard output, a failed `poll` or `fcntl` of the capture and
 //! an error of the wait for the exit, the run awaits the tool it killed in `poll` on
@@ -100,8 +132,10 @@
 //! `poll` with no descriptor, of a millisecond at most. A pause whose
 //! `poll` fails ends with no panic, and still gives the processor up: it
 //! sleeps that millisecond in `nanosleep(2)`, called directly, and yields
-//! the processor once where that call fails as well, so the waits that do
-//! not block never follow one another with no call that sleeps or yields.
+//! the processor once where that call fails as well, so a call that sleeps
+//! or yields stands between each two of those waits, but for the one wait
+//! behind a reading of the clock that found the bound reached, which
+//! follows the wait ahead of it at once and is the last.
 //! A timer slack
 //! the caller inherited can lengthen each pause. That run answers the
 //! error it met first, which records no tool left unreaped.
@@ -192,7 +226,9 @@ pub(crate) enum Bound {
 }
 
 /// A tool killed for passing `bound`: its PID, and whether its reap
-/// completed within the cleanup bound. Its effect on the host is unknown.
+/// completed, by a wait no later than the one behind a reading of the
+/// clock that found the cleanup bound reached. Its effect on the host is
+/// unknown.
 /// A tool the kernel released before the stop's signal reached it also
 /// reads as killed with its reap incomplete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -498,8 +534,10 @@ impl Running {
     /// the input
     /// [`feed`](Self::feed) left unwritten, closing standard input once it
     /// is written, while it captures both output streams, then waits for
-    /// the exit. A tool never fed reads an empty input. A run past a bound
-    /// ends in the stop's kill and bounded reap, which gives up the
+    /// the exit. A tool never fed reads an empty input. A run past an
+    /// output bound, and a run past its deadline whose tool the last look
+    /// behind the deadline does not find ended with its pipes closed, ends
+    /// in the stop's kill and bounded reap, which gives up the
     /// runner's handle with [`Stopped::reaped`] recording whether its exit
     /// was observed. A run that fails with its tool unsettled, on a
     /// `poll` or `fcntl` error of its capture, on a failed read of
@@ -519,17 +557,25 @@ impl Running {
     /// child it started holds an output pipe open runs to the deadline.
     ///
     /// A nonzero exit takes precedence over an error writing the input,
-    /// and so does a listing run's failure on its standard error.
+    /// and so does the failure of a listing run with status 0 on its
+    /// standard error. A listing run with a nonzero exit is the exception
+    /// to the first: a caller may read its standard error as the run's
+    /// answer to its whole input, so a failed read of that stream and an
+    /// input left short come ahead of the text.
     ///
     /// # Errors
     ///
-    /// `Other` with the captured standard error for a nonzero exit, the
+    /// `Other` with the captured standard error for a nonzero exit, which
+    /// for a [listing](Self::listing) run is that stream read to its end
+    /// behind an input written whole; the
     /// error of a write that left the input short, `TimedOut` with a
     /// [`Stopped`] at the deadline, `FileTooLarge` with a [`Stopped`] for
     /// an output past its bound, or a [`pidfd`], `poll`, `fcntl`, output
-    /// read, wait or signal error. For a [listing](Self::listing) run that
-    /// ends with status 0, the error of a failed read of its standard
-    /// error, `InvalidData` with the first [`SHOWN`] bytes of its standard
+    /// read, wait or signal error. For a [listing](Self::listing) run, the
+    /// error of a failed read of its standard error, whatever its exit,
+    /// and for one that ends with a nonzero exit the error of a write that
+    /// left its input short, ahead of that `Other`. For one that
+    /// ends with status 0, `InvalidData` with the first [`SHOWN`] bytes of its standard
     /// error where it captured any byte there, and `InvalidData` where
     /// its standard output is no valid UTF-8. Every other run returns such
     /// an output with the replacement character in the place of each byte
@@ -565,6 +611,13 @@ impl Running {
             return Err(self.stop(Bound::Deadline));
         };
         if !status.success() {
+            if self.listing {
+                // A caller may take this text for the run's answer to its whole input.
+                if let Some(error) = unread {
+                    return Err(error);
+                }
+                self.input.written()?;
+            }
             return Err(io::Error::other(
                 String::from_utf8_lossy(&stderr).into_owned(),
             ));
@@ -747,10 +800,13 @@ impl Tool {
 
     /// Waits for the tool's exit until `deadline`. With a confirmed
     /// descriptor, this thread sleeps in `poll` on the descriptor until a
-    /// wait through the descriptor settles the tool or fails. If the
-    /// deadline comes first, `exit` returns `None`: it reads the deadline
-    /// behind a wait, so a status that arrives inside its last pause is
-    /// returned.
+    /// wait through the descriptor settles the tool or fails. Where a
+    /// reading of the clock finds the deadline reached, `exit` makes one
+    /// more wait, which does not block, and returns what it found: the
+    /// tool's status, the wait's error, or `None` for a tool it found
+    /// running. This thread can be held between a wait and that reading
+    /// until the deadline has passed, and a tool that ended in the hold
+    /// can have ended inside its bound.
     /// A settled tool gets no wait and returns what settled it.
     /// For a [`Process::Refused`] tool, `exit` retries confirmation.
     /// The runner confirms the new descriptor when the retry succeeds and
@@ -768,8 +824,11 @@ impl Tool {
             Process::Refused(_) => self.process = confirm(&self.child),
             Process::Unwaited(_) | Process::Reaped(_) | Process::Released(_) => {}
         }
+        // Whether a wait stands behind a reading that found the deadline reached.
+        let mut passed = false;
         loop {
             let exited = match &self.process {
+                Process::Confirmed(_) if passed => return Ok(None),
                 Process::Confirmed(descriptor) => descriptor.as_raw_fd(),
                 Process::Reaped(status) => return Ok(Some(*status)),
                 Process::Refused(error) | Process::Unwaited(error) | Process::Released(error) => {
@@ -778,7 +837,12 @@ impl Tool {
             };
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Ok(None);
+                // The wait ahead of this reading can stand ahead of the deadline, and the tool's end
+                // between the two: one more wait follows the reading, and the loop's head returns
+                // what it left, a status, its error, or `None` for a tool it found running.
+                self.settle_if_exited();
+                passed = true;
+                continue;
             }
             let [exited] = poll([(Some(exited), libc::POLLIN)], left)?;
             self.settle_if_exited();
@@ -810,8 +874,10 @@ impl Tool {
     /// Waits, with no `poll` on a descriptor of the tool, for the exit of a
     /// tool that [`exit`](Self::exit) left unsettled with an error behind
     /// [`terminate`](Self::terminate): one wait that does not block and
-    /// then a [`pause`], until a wait settles the tool or fails, or
-    /// `deadline` passes. It sends no signal. A tool whose descriptor is
+    /// then a [`pause`], until a wait settles the tool or fails, or until
+    /// one more wait, made at once behind a reading of the clock that found
+    /// `deadline` reached, has found the tool still running. It sends no
+    /// signal. A tool whose descriptor is
     /// [`Process::Confirmed`], where `poll` on it failed, is awaited
     /// through that descriptor alone. A tool whose descriptor is
     /// [`Process::Refused`] got its signal by PID and is awaited by PID.
@@ -825,6 +891,8 @@ impl Tool {
     /// [`kill_by_pid`] states for its signal. A tool in any
     /// other state gets no wait.
     fn reap_unpolled(&mut self, deadline: Instant) {
+        // Whether the wait at hand stands behind a reading that found the deadline reached.
+        let mut passed = false;
         loop {
             let waited = match &self.process {
                 Process::Confirmed(descriptor) => wait(&self.child, Some(descriptor), false),
@@ -834,10 +902,15 @@ impl Tool {
             match settled_by(waited) {
                 Ok(Some(settled)) => self.process = settled,
                 Err(error) => self.process = Process::Unwaited(error),
+                Ok(None) if passed => return,
                 Ok(None) => {
                     let left = deadline.saturating_duration_since(Instant::now());
                     if left.is_zero() {
-                        return;
+                        // The wait ahead of this reading can stand ahead of the deadline, and the
+                        // tool's end between the two: one more wait follows at once, and the waits
+                        // end behind it whatever it finds.
+                        passed = true;
+                        continue;
                     }
                     // This wait stands where `poll` on the tool's descriptor failed or none opens, and
                     // it is what reaps the killed tool: a pause that fails ends the pause alone, behind
@@ -939,14 +1012,25 @@ struct Captured {
 }
 
 /// Writes the unsent part of `input` to `child` and drains both its output
-/// streams until every pipe closes, by `deadline`, standard output within
-/// `limit` bytes and standard error within its bound in [`LIMITS`], and
-/// returns what it took of the two streams. The write's outcome
-/// shows in [`Input::written`].
+/// streams until every pipe closes, standard output within `limit` bytes
+/// and standard error within its bound in [`LIMITS`], and returns what it
+/// took of the two streams. The write's outcome shows in
+/// [`Input::written`]. Where a reading of the clock finds `deadline`
+/// reached, the capture makes one last pass over the two output pipes,
+/// with no `poll` and no write of input: it reads both open output pipes
+/// in turns until a turn takes no byte from either, or to a stream's byte
+/// bound, and a read of that
+/// pass ends the capture as a read of any other turn does. Where every
+/// pipe is then closed, the capture returns what it took. This thread can
+/// be held between a turn's drains and that reading until the deadline has
+/// passed, and a tool whose last bytes and whose streams' ends stand
+/// unread in the pipes can have ended inside its bound.
 ///
 /// # Errors
 ///
-/// `Stopped(Deadline)` at `deadline`, `Stopped(Stdout)` or
+/// `Stopped(Deadline)` where the last pass, behind a reading of the clock
+/// that found `deadline` reached, left a pipe open, the input's among
+/// them, `Stopped(Stdout)` or
 /// `Stopped(Stderr)` for a stream past its bound, `Failed` with the
 /// `fcntl` or `poll` error, and `Unread` with the error of a failed read of
 /// standard output.
@@ -960,10 +1044,29 @@ fn capture(
     let mut stdout = Pipe::new(child.stdout.take()).map_err(failed)?;
     let mut stderr = Pipe::new(child.stderr.take()).map_err(failed)?;
     let (mut out, mut err) = (Vec::new(), Vec::new());
+    // Whether the last pass stands behind a reading that found the deadline reached.
+    let mut passed = false;
     while input.pipe.is_some() || stdout.pipe.is_some() || stderr.pipe.is_some() {
+        if passed {
+            return Err(Capture::Stopped(Bound::Deadline));
+        }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(Capture::Stopped(Bound::Deadline));
+            // The drains ahead of this reading can stand ahead of the deadline, and the tool's last
+            // bytes and the end of each stream between the two: one last pass reads each open output
+            // pipe, with no `poll`, which would wait, and repeats while a repeat took a byte, since
+            // a stream's end shows only in a read of its own. It writes no input. The loop's head
+            // returns what the pass left: what the capture took, or the stop for a pipe still open.
+            loop {
+                let taken = out.len() + err.len();
+                drain(true, &mut stdout, &mut out, limit, Bound::Stdout)?;
+                drain(true, &mut stderr, &mut err, LIMITS.stderr, Bound::Stderr)?;
+                if out.len() + err.len() == taken {
+                    break;
+                }
+            }
+            passed = true;
+            continue;
         }
         let ready = poll(
             [
@@ -998,7 +1101,8 @@ fn capture(
 /// standard-error pipe at a read error as well, which it keeps in
 /// [`Pipe::unread`]: the run's answer rests on the tool's exit and its
 /// standard output, and standard error is the text of a failure, and what
-/// judges a listing run beside its exit.
+/// judges a listing run beside its exit, which [`Running::run`] answers
+/// with that read's error.
 ///
 /// # Errors
 ///
@@ -1045,8 +1149,9 @@ fn drain<T: Read>(
     Ok(())
 }
 
-/// Whether `error` means the call would block or was interrupted, so the
-/// next poll retries it.
+/// Whether `error` means the call would block or was interrupted. A turn
+/// of the capture retries it behind its next `poll`; the capture's last
+/// pass, which makes no `poll`, takes it as nothing read.
 fn blocked(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -1359,6 +1464,9 @@ thread_local! {
     /// The cases' hook on the calling thread: how much longer each pause between two waits
     /// lasts, once the runner has recorded a signal.
     static LENGTHENED: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    /// The cases' hook on the calling thread: how long behind its call the last wait that
+    /// `HELD` answers returns.
+    static HELD_FOR: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -1418,6 +1526,16 @@ pub(crate) fn lengthen_pauses_behind_signal(longer: Option<Duration>) {
     LENGTHENED.set(longer);
 }
 
+/// Makes the last of the waits that [`hold_behind_signal`] answers on the
+/// calling thread return `longer` behind its call, so a case holds the
+/// runner's thread between a wait that found the tool running and the
+/// reading of the clock behind it, past that wait's deadline. `None` lets
+/// each held wait return at once again.
+#[cfg(test)]
+pub(crate) fn lengthen_last_held_wait(longer: Option<Duration>) {
+    HELD_FOR.set(longer);
+}
+
 /// Counts this pause, and gives the error number the hook answers it with.
 #[cfg(test)]
 fn paused() -> Option<libc::c_int> {
@@ -1426,11 +1544,15 @@ fn paused() -> Option<libc::c_int> {
 }
 
 /// Whether the hook answers this wait, and counts the wait where it does.
+/// The last wait it answers lasts as [`lengthen_last_held_wait`] set.
 #[cfg(test)]
 fn held() -> bool {
     match HELD.get() {
         (left @ 1.., true) => {
             HELD.set((left - 1, true));
+            if let Some(longer) = HELD_FOR.get().filter(|_| left == 1) {
+                let _lengthened = idle(longer);
+            }
             true
         }
         _ => false,

@@ -60,6 +60,12 @@
     "first_act": "RB-volume-unnamed step 1: find the stranded volume"
   },
   {
+    "id": "volume-unjudged",
+    "earlier_ticks": null,
+    "names": "no shard and no volume: the count is the zone's. The zone's joined volume listing names each volume with no status value, and a shard record's `active:` line that names no listed volume names one the listing leaves out",
+    "first_act": "decision table of RB-route-device: read complete.volumes, then step G1's joined listing and its rows 6 and 8 for each active volume with no status value or no row"
+  },
+  {
     "id": "report-forged",
     "earlier_ticks": null,
     "names": "none: the document prints the count and no host. The unit's journal names the host the loop asked, `report of host <h>: refused (Tag)`, until its closing line for that host",
@@ -172,6 +178,12 @@
     "earlier_ticks": null,
     "names": "the zone and the service: `.observed_at_us` is the document's wall-clock time",
     "first_act": "RB-control-plane step 1: tell an outage from a stopped service; beside a unit that is active, its section on a late status"
+  },
+  {
+    "id": "surveys-late",
+    "earlier_ticks": null,
+    "names": "the zone; `.part.surveys_late` is the run's length at the document's tick, and the document prints no shard for it",
+    "first_act": "RB-control-plane, a late status: read the unit's state and `.part.surveys_late`, then the overrun line of each counted tick for the source that took the time"
   },
   {
     "id": "budget-attempts",

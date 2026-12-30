@@ -41,6 +41,7 @@
 //!   enrollment write ([`Check::EnrollWrite`]); a listing whose sole discrepancy is the omission of this host's
 //!   attachment ([`Check::Unobserved`]), which keeps the volume; and an
 //!   activation read-back that decodes another volume's or tenure's record or damage ([`Check::Activation`]).
+//!   When `AdmissionError::reruns` holds for a [`Check::Persist`], [`Refused::flip`] is `None`.
 //!   When a bump returns [`Refusal::Unsent`], [`Refused::flip`] is `None`.
 //!   Once the bump committed, this sequence leaves `E = 1` on every refusal, so the next start takes the restart
 //!   sequence while the record stays as the bump wrote it. Two refusals show another writer moved the record, and
@@ -483,8 +484,8 @@ impl Fresh {
         let record = local
             .persist(&self.holder, read.attempts, key)
             .map_err(|error| Refused {
+                flip: (!error.reruns()).then_some(read),
                 check: Check::Persist(error),
-                flip: Some(read),
             })?;
         if !self.holder.binds(record.binding()) {
             return Err(Refused {
@@ -593,7 +594,6 @@ impl Fresh {
             }
             let read = self.reads(client);
             if let Ok((shard, _)) = &read
-                && resume::resumes()
                 && first_attempt_over(first.value(), shard.value())
             {
                 return Err(Refused {
@@ -714,12 +714,10 @@ impl Fresh {
         let fencing = self
             .fence(client, confirmed.value(), session)
             .map_err(|check| Refused { check, flip: None })?;
-        if resume::resumes() {
-            close(client, &confirmed).map_err(|error| Refused {
-                check: Check::Confirm(error),
-                flip: None,
-            })?;
-        }
+        close(client, &confirmed).map_err(|error| Refused {
+            check: Check::Confirm(error),
+            flip: None,
+        })?;
         Ok(fencing)
     }
 
@@ -890,6 +888,10 @@ impl Fresh {
     }
 }
 
+/// Before returning a tenure, a start calls `close` to rewrite `written`'s value at `written`'s version.
+///
+/// Precondition: `written` is the start's own last write of the shard record, and `Fencing::fenced` has fenced
+/// every coverage page under the start's session.
 pub(super) fn close<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     written: &Read<ShardRecord>,

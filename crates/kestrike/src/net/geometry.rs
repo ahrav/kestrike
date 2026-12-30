@@ -16,12 +16,32 @@ pub const FRAGMENT_LEN: u32 = 8192;
 // own local header; the two-buffer bound holds within each extent.
 const _: () = assert!(crate::storage::EXTENT_PAYLOAD.is_multiple_of(FRAGMENT_LEN as u64));
 
+/// The planned owner's GET window admits one more fragment than fits in an extent payload.
+pub(crate) const GET_WINDOW: u32 = 32;
+
+const _: () =
+    assert!(GET_WINDOW as u64 == crate::storage::EXTENT_PAYLOAD / FRAGMENT_LEN as u64 + 1);
+
 /// The most backing buffers one fragment intersects, and so the whole response buffers a network read reserves while it holds one command; a read that reads ahead reserves one more per command ahead.
 pub const BUFFERS_PER_READ: u32 = 2;
 
 /// The GET records a volume's reads back at once: the lesser of its read operation records and its response buffers over one read's, [`BUFFERS_PER_READ`] and one for each of the `read_ahead` commands the volume reads ahead.
 pub(crate) fn read_backed(read_ops: u32, response_buffers: u32, read_ahead: u8) -> u32 {
     read_ops.min(response_buffers / (BUFFERS_PER_READ + u32::from(read_ahead)))
+}
+
+/// Each concurrent GET requires one read operation record. When `by_bytes` is true, each GET requires one response buffer; otherwise, each requires `BUFFERS_PER_READ + read_ahead` buffers.
+pub(crate) fn gets_backed(
+    read_ops: u32,
+    response_buffers: u32,
+    read_ahead: u8,
+    by_bytes: bool,
+) -> u32 {
+    if by_bytes {
+        read_ops.min(response_buffers)
+    } else {
+        read_backed(read_ops, response_buffers, read_ahead)
+    }
 }
 
 /// The storage geometry a [`FragmentGeometry`] is checked against.
@@ -144,6 +164,29 @@ impl FragmentGeometry {
     #[inline]
     pub fn fragments(total: u64) -> u64 {
         total.div_ceil(u64::from(FRAGMENT_LEN))
+    }
+
+    /// The first fragment holds up to `first` bytes; each later fragment holds up to [`FRAGMENT_LEN`] bytes. An empty upload uses zero fragments. When `first == FRAGMENT_LEN`, the count equals [`fragments(total)`](Self::fragments).
+    #[inline]
+    pub fn cut_fragments(first: u32, total: u64) -> u64 {
+        match total.checked_sub(u64::from(first)) {
+            Some(rest) if rest > 0 => 1 + Self::fragments(rest),
+            _ => u64::from(total != 0),
+        }
+    }
+
+    /// Returns the payload byte range for fragment `index`. Callers must supply `index < cut_fragments(first, total)`.
+    #[inline]
+    pub fn cut_fragment(first: u32, index: u32, total: u64) -> Range<u64> {
+        debug_assert!(u64::from(index) < Self::cut_fragments(first, total));
+        let len = u64::from(FRAGMENT_LEN);
+        match u64::from(index).checked_sub(1) {
+            None => 0..u64::from(first).min(total),
+            Some(whole) => {
+                let start = u64::from(first) + whole * len;
+                start..(start + len).min(total)
+            }
+        }
     }
 }
 

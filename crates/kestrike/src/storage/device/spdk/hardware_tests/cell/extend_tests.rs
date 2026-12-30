@@ -547,7 +547,11 @@ enum By {
     Stop,
 }
 
+/// The setup holds the spawn guard around the owner lock it takes and the records it publishes, so no child of
+/// the test process is cloned inside those holds. The guard ends with the call: a case launches its owner
+/// behind the call, and the launch takes the guard itself.
 fn started_on_record() -> (Bound, super::inputs::Base) {
+    let _quiet = spawn_quiet();
     let bound = Bound::under(state_scratch(), "nvme");
     let (state, boot) = (bound.state.as_path(), bound.mappings.pair().1);
     let mut base = base(state);
@@ -565,7 +569,11 @@ fn held_through_a_stop_of_its_unit(by: By) {
     let (bound, base) = started_on_record();
     let (state, pair) = (bound.state.as_path(), bound.mappings.pair());
     let boot = pair.1;
+    // The spawn guard stands around this take of the owner lock and ends ahead of the owner's launch, which
+    // takes the guard itself.
+    let quiet = spawn_quiet();
     let admitted = admitted_volume(&locked(state), pair, SERIAL, None).unwrap();
+    drop(quiet);
     let (binder, record) = (bound.binder(), bound.record());
     assert!(record.is_some(), "premise: the device is bound on record");
     let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());

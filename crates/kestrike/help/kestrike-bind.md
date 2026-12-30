@@ -171,7 +171,18 @@ mappings file also fails the bind or release before any driver write.
 For each such directory the kernel must report a local file system type,
 as for the state directory: the tool reads the type on the directory it
 opened, ahead of the mappings file, and another type or a failed read of
-the type also fails the bind or release before any driver write. A
+the type also fails the bind or release before any driver write. The
+tool then judges the directory it opened and, behind it, the mappings
+file it opens there, since another owner on the host can run as another
+user than this tool: the directory's owner is that owner's user, and the
+tool reads no record in a directory that its group or other users can
+write or whose owner reads as the overflow user ID, and takes a mappings
+file there only where root or the directory's owner owns it and neither
+its group nor other users can write it. A release, and a bind with
+`--earlier-boot`, take the mappings file of their own state directory
+under the same rule, with root and the state directory's owner: the tool
+writes that file with mode 0600, and a file that another user owns or
+can write could hold another user's lines. A
 release whose own state directory holds no mappings file ends ahead of
 every read of an `--other-state-dir`: with no `--volume` it prints
 `nothing to release` and exits 0.
@@ -278,7 +289,15 @@ of Ubuntu 24.04 and of Debian 12 is iproute2 6.1.0, which a bind and a
 release refuse: a host of either release binds an ENI only with an `ip`
 of 6.2.0 or newer, and a record of this boot that holds an ENI, written
 under 6.1.0 on such a host, is
-released only once the host holds one. The tool starts the first `ip`
+released only once the host holds one. A bind of an ENI needs one
+thing more of its `ip`, which `ip -V` does not show: that it prints the
+kernel's own message for a request the kernel refuses, as an `ip` built
+with libmnl does. With an `ip` that prints none, no next hop is shown
+free of a proxy entry and each bind that resolves a next hop is refused,
+as stated under `Unverifiable` below, beside a command that tells. A
+release, and
+a bind that names no ENI, look no proxy entry up. The tool starts the
+first `ip`
 it finds in `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, in that order,
 and reads no `PATH` of its caller: that `ip` is the one held to the
 floor, an older `ip` in an earlier of the four directories hides a
@@ -297,15 +316,87 @@ would rest on the listing. A read of routes or of rules is made as
 several runs of `ip`: each of the two programs of a bind's capture that
 list routes and rules and a
 release's route read runs `ip` again on the same commands, six runs at
-the most, until two runs in a row print the same listings, the count of
+the most, until two runs that count print the same listings, with no
+run that counts between them, the count of
 seconds of an expiry and a route's words `linkdown`
 and `dead` apart, and hold each line or element a run
-before them printed. A read of which none do is a failed read as well:
+before them printed. Every run counts but a run of a capture's IPv6
+program that the counts below moved across, so in every other read
+the two are two runs in a row. A read of which none do is a failed read as well:
 a bind refuses with `ip`, and the replay of a release fails at its
-`network` step with the mappings file kept. A route that leaves a table
-while the read runs is a line the later runs lack, so it fails that
-read; the next reads a table without it. A release reads the host's links as the JSON
-`ip -json -details link show` prints, ahead of its first command and
+`network` step with the mappings file kept. Two runs that agree and
+lack a route that a run before them printed, as a route is that leaves
+its table between two of the runs, do not settle the read: it runs on,
+and fails where no two later runs agree and hold that route inside the
+six; the next
+read finds a table without it. A route that left ahead of every run's
+listing of it stands in no run, so no later run has to hold it; on IPv6
+its deletion can still move the counts below and keep a run from
+counting. On a host with IPv6 a capture
+also reads the kernel's counts of the IPv6 route tables,
+`/proc/net/rt6_stats`, ahead of the first run of its IPv6 program and
+behind each run, and takes a run of that program only where the counts
+stood still across it: a run they moved across does not count and is
+made again, inside the six, what it printed still has to be held by
+the two runs that agree, and a reading of the counts that fails around those runs
+fails the capture with `ip` as well. A bind checks the interface's
+IPv6 routes behind its capture and reports that check first, so it
+refuses with `ipv6_route` in the place of `ip` where the counts still
+cannot be read at that check, as under a mount that came to cover them
+during the capture and stays; a host whose counts cannot be read at all is
+refused ahead of those runs, with `ipv6_route` or `addresses`. Of the file's
+seven counts the capture compares four around those runs: the third,
+the fifth and the sixth move with traffic while no route is deleted
+and are left out there. The reads of the kernel's own listings of the
+IPv6 routes and addresses, which those two words refuse, compare all
+seven. A
+bind reads the proxy neighbor entries of the host the same way,
+as runs of `ip` that must print the same entries twice in a row and
+hold each entry a run before them printed, and
+the other neighbor entries of the ENI in one run behind them: two
+runs that agree and lack a proxy entry that a run before them printed
+do not settle the read, which runs on, and the bind is refused with
+`neighbors` where no two runs in a row agree and hold each entry
+printed before them inside the six; a run that lacks an entry
+those two list costs a further run. Two runs that each lack the same
+entry agree, and proxy entries that leave in another network namespace
+can make them lack it with no trace in either run: the kernel counts the
+entries of every namespace toward the place it resumes a listing at
+and prints those of the bind's own alone. These listings therefore show
+no entry absent, and behind them, in each of its reads, the bind asks
+the kernel for the proxy entry of each next hop by its address and the
+ENI's device, as `ip -4 neigh get proxy <ip> dev <name>` does, the next
+hops an earlier read resolved among them. It takes a next hop's MAC
+only where the kernel answers that it found no such entry on that
+device or on no device. An entry the bind reads from the kernel's
+answer refuses it with `Neighbor(<ip>)`, as a listed one does; an entry
+on another device alone refuses nothing; and every other answer refuses
+it with `neighbors`. The kernel answers a lookup from one pass over its
+table, with no listing to resume. Through Linux 6.16 that pass holds
+the table's lock, and its answer is the table's at one instant. At 6.18
+it runs beside changes of the table: it finds each entry that stands
+through the pass, and where one proxy entry of a next hop takes the
+place of another during it, as one on no device that on the ENI's
+device, it can find neither. So the host's proxy entries must stand
+still through a bind: one replaced during a lookup can be missed, the
+lookups are no snapshot with the listings, and a proxy entry added
+behind the last of them is not seen by the bind. A read also takes the
+interface index of the
+device that carries the ENI's name on the ENI's PCI function, ahead of
+the listing of the ENI's own entries and behind the lookups, and the
+bind is refused with `neighbors` where one of the two cannot be read or
+they differ, as behind a rename. A name that left the ENI's device and
+came back between the two gives the same index twice, so the read also
+takes the host's count of device events, `/sys/kernel/uevent_seqnum`,
+ahead of the first of them and behind the second, and the bind is
+refused with `neighbors` where the count moved or cannot be read. The
+kernel counts the events of every device there: a device that is added,
+removed or renamed anywhere on the host inside those few milliseconds
+refuses the bind as well: the tool refuses once and ends, and one more
+run of the same command reads the neighbors afresh, while under
+RB-bind-volume its step 3 escalates the line. A release
+reads the host's links as the
+JSON `ip -json -details link show` prints, ahead of its first command and
 again in its route read, behind the route listings, in
 a closed form: one array of objects, each device's `ifindex` an
 unsigned whole number, its `ifname` a string and its `altnames`, where
@@ -382,14 +473,33 @@ three arrays share the 1 MiB a tool may print: a device's object takes
 about 500 bytes of it and an IPv6 route's about 125, so about 8,000
 IPv6 routes fit beside a few devices, and a host whose links, IPv6
 routes and IPv6 rules print more refuses each bind with `ip`. A
-bind reads the ENI's neighbor entries as JSON as well: one
-`ip -4 -json -N` process prints the array of `neigh show proxy`, the
-proxy entries of every device and of none, and the array of
-`neigh show dev <name> nud all`. The two arrays share the 1 MiB a tool
-may print, with the entries of addresses no peer routes through and the
-proxy entries of other devices among them: about 13,600 to 15,000
-reachable entries fit, and a host whose two listings print more refuses
-each bind with `neighbors`. A
+bind reads the ENI's neighbor entries as JSON as well: it starts
+`ip -4 -json -N` for each of two listings with that listing's one
+command, for `neigh show proxy`, the proxy entries of every device and
+of none, in two to six runs where the read succeeds, and for
+`neigh show dev <name> nud all` in one run behind them. One run of
+`ip -4 -json -N -force` with a `neigh get proxy <ip> dev <name>` for
+each next hop follows them. A run that shows every next hop's entry
+absent, and one that prints an entry for every next hop, are read as
+they stand. Where a run ends with a failure and its standard error
+shows not every next hop's entry absent and holds nothing else, a
+failed run with no text there among them, the bind gets no entry the
+run printed: a second run then asks for the first next hop not shown
+absent alone, to name the refusal. That run gives `Neighbor(<ip>)`
+where it prints the entry and `neighbors` otherwise, as for a not-found,
+and admits nothing.
+A run that was stopped, or that wrote any other text to its standard
+error, refuses with `neighbors` and no second run. Each run may
+print 1 MiB, the proxy listing with the proxy entries of other devices
+among them and the ordinary listing with the entries of addresses no
+peer routes through: about 13,600 to 15,000 reachable entries fit the
+ordinary listing, fewer where entries hold more members. A proxy
+listing that prints more refuses each bind of an ENI in the host's
+network namespace with `neighbors`, and an ordinary listing that
+prints more refuses each bind of that ENI. The run of the lookups has
+room for the answers of over 16,000 next hops, more than one run of the
+ordinary listing has for their entries, and a bind of more next hops
+than its answers have room for is refused with `neighbors`. A
 release's route read asks its `ip` program for the two route listings
 alone and reads the links from a listing of their own. A bind and a release ask
 `ip` for the routes of `table all`, and `ip` looks the word up among the
@@ -726,9 +836,12 @@ driver write for the ENI. It returns a controller that it had moved to
 `nvme`, and a bind without `--earlier-boot` then removes the record.
 Where the controller's return fails,
 the bind answers `Unrestored` and keeps the record. Where the record's
-removal fails, a bind of an ENI alone prints that failure at its
-`mappings` step in the lock's place, and a bind that had moved a
-controller still prints the lock's line. The record stays where its
+removal fails, the bind prints that failure at its `mappings` step in
+the lock's place, and a bind that had moved a controller prints the
+lock's refusal behind it on that line. The same holds behind every
+other refusal of a bind that had moved a device and returned it: a
+removal that fails is printed as `mappings failed`, with the bind's
+refusal behind it. The record stays where its
 unlink failed, and the next bind in the directory without
 `--earlier-boot` then refuses with `AlreadyBound`; it is gone where the
 removal failed behind the unlink.
@@ -781,22 +894,30 @@ names under the ENI and the first does not hold in the same words, apart
 from the kernel's own entries of the ENI's addresses. It runs that `ip`
 again until two runs in a row print the same listings and hold each
 line a run before them printed, so a route
-added while it reads makes it read again, a route that leaves while it
-reads refuses the bind with `ip`, and a route that the two
+added while it reads makes it read again, two runs that agree and lack
+a route that a run before them printed, as a route that leaves between
+two runs is, do not settle the read, which refuses the bind with `ip`
+where no two later runs agree and hold that route inside the six, a
+route that left ahead of every
+run's listing of it refuses nothing, and a route that the two
 runs that agree show in the second listing and not in the first
 refuses the bind with `routes`; a bind started again reads both
 afresh. A bind reads the IPv6 routes in one listing of every table,
 which one `ip` run prints as JSON behind the host's links and ahead of
 the host's IPv6 rules. It runs that `ip` again as well, until two runs
-in a row print the same links, routes and rules, element for element,
-and hold each element a run before them printed. Two such runs may
+that count, with no run that counts between them, print the same links,
+routes and rules, element for element,
+and hold each element a run before them printed, of a run that does
+not count as well. Two such runs may
 differ in the number of a route's `expires`, in the flags `linkdown`
 and `dead` of a route and of its next hops, and in the digits of a
 number with a sign, a fraction or an exponent, or one past 64 bits, as a
 bridge's timers are, and in nothing else. A link
 whose state changes while the bind reads, as a carrier that arrives
-does, makes it read once more; a link that leaves while it reads, like
-a route or a rule that leaves, refuses the bind with `ip`. A
+does, makes it read once more; two runs that agree and lack a link
+that a run before them listed, or such a route or rule, do not settle
+the read, which refuses the bind with `ip` where no two later runs
+agree and hold it inside the six. A
 route of either family added behind the listings leaves with the device, and a
 release does not restore it. Where the ENI carries a
 main-table IPv4 route to the destination 0.0.0.0, as its default route
@@ -1151,7 +1272,13 @@ could not examine, whose error the cause repeats, whose path does not
 resolve, or that is no directory; a release whose state directory does
 not stand and a bind whose state directory has no directory above it; an
 `--other-state-dir` that stands on a file system type outside the tool's
-list or whose file system type could not be read; a
+list or whose file system type could not be read, that its group or other
+users can write, or whose owner reads as the overflow user ID; a mappings
+record, the tool's own at a release and at a bind with `--earlier-boot`
+or that of an `--other-state-dir`, that another user than root and its
+state directory's owner owns or that its group or other users can write
+(`Mappings(Io(..))` whose error holds `Unruled` with the record's path,
+its owner and its mode); a
 manifest
 that is absent, a symbolic link or behind more links than the kernel
 follows, a directory, a FIFO, a socket or a device, below an entry that is no
@@ -1238,8 +1365,9 @@ lines:
   the state directory, or an entry on the way to it, failed its check. A
   state directory the tool could not create prints the error of its
   creation. An `--other-state-dir` on a file system type outside the
-  tool's list prints the line with that directory as `<path>`, behind
-  the state directory's own check and its locks.
+  tool's list, one that its group or other users can write and one whose
+  owner reads as the overflow user ID print the line with that directory
+  as `<path>`, behind the state directory's own check and its locks.
 - `the state directory "<directory>" does not stand, and a release makes none`:
   a release reads the state directory it is given and creates neither it
   nor a directory above it. The line prints the directory's bytes with
@@ -1589,10 +1717,28 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   driver supports. `Unverifiable("<what>")`: the ENI's network state
   could not be read or lies outside what a release restores; `<what>`
   names the part, as `routes`, `rules`, `text` and `tables` do above.
+  `neighbors` stands for the neighbor listings, for the device they are
+  held to and for the lookups of the next hops' proxy entries, as stated
+  above. The bind takes one sentence for the kernel's answer that a proxy
+  entry is absent, `Error: Proxy neighbour entry not found.`, which `ip`
+  prints from the kernel's own message. Under a kernel that words that
+  message otherwise, or with an `ip` that prints no message of the
+  kernel, as one built without libmnl, no next hop is shown absent, so
+  no bind that resolves a next hop of an ENI in the host's network
+  namespace completes: it is refused with `neighbors`, or with
+  `Neighbor(<ip>)` where a listing or a lookup shows a proxy entry. The
+  command
+  `ip -4 neigh get proxy 192.0.2.1 dev lo`, given to the `ip` the bind
+  starts, shows it: it changes nothing, and must print that sentence
+  alone, on its standard error, unless a proxy entry of that address
+  stands.
   `Neighbor(<ip>)`: the kernel's neighbor entry for that next hop is one
   the bind refuses and leaves in place, or a proxy entry for the hop
   stands on the ENI's device or on no device; `ip -4 neigh show proxy`
-  lists the proxy entries of every device and of none. `Limit("<what>")`: the metadata
+  lists the proxy entries of every device and of none, and
+  `ip -4 neigh get proxy <ip> dev <name>`, with the name of the ENI's
+  device, prints such an entry also where that listing lacks it.
+  `Limit("<what>")`: the metadata
   lists more interfaces than the bind reads (`listing`), or its requests
   ended past their bound (`deadline`). `Names(<refusal>)`: the host's
   names files of `ip` are outside the form stated above.
@@ -1612,6 +1758,11 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   size of the namespace than that check resolved; a device's
   address named another function behind the bind's driver writes, or
   ahead of the bind's return, than the one its second check resolved;
+  the ENI's network device did not stand on the function that the
+  bind's first check of the ENI opened, by its name, its MAC or its
+  `device` link: the bind wrote no record and no driver file, and one
+  more run of the same command resolves the ENI afresh, while under
+  RB-bind-volume its step 3 escalates the line;
   or the ENI,
   its driver, its driver override or its network configuration differs
   from its first check. The network configuration is the ENI's MTU, its
@@ -1702,10 +1853,14 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   no driver file.
 - `Exchanged { bdf: .. }`: at a bind, the address showed another mark
   than the bind recorded, or none, behind the bind's second check or
-  behind its move: the function that the bind resolved left the address
-  while the bind ran. The bind restored each device it moved, and no
+  behind its move: the bind could not confirm that the function it
+  checked still stands at the address. A mark that differs shows
+  another function there, and a mark that could not be read shows
+  neither. The bind restored each device it moved, and no
   record of this boot stands; for a bind with `--earlier-boot` a record
-  of the earlier boot stands in its place.
+  of the earlier boot stands in its place. Where the removal of the
+  record fails, the bind prints `mappings failed` with this refusal
+  behind it, as stated above.
 - `Marked: <refusal>`: at a bind, with `--earlier-boot` or without, and
   at a release, with `--detached` or without, the state directory holds
   the mark of the boot, the entry `cell-unstopped`, or an entry that a
@@ -1715,10 +1870,10 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   The command reads the mark under the state directory's lock, ahead of
   the record and of every device: it took no device lock and wrote no
   driver file, no network state and no record, and the entry stands as
-  it stood. An entry that holds this boot's ID says that the owner of
-  this directory ended in this boot with no stop of its devices proven,
-  as a killed owner does, and its devices can still write its memory:
-  reboot the host, then bind with `--earlier-boot`. Inside that boot
+  it stood. An entry that holds this boot's ID says that the owner or the
+  soak of this directory ended in this boot with no stop of its devices
+  proven, as a killed one does, and its devices can still write its
+  memory: reboot the host, then bind with `--earlier-boot`. Inside that boot
   release no device of the directory, bind none and remove no such
   entry. The mark of another boot bars neither command, and neither
   removes it. `--move-kept` reads no mark: it moves no device.

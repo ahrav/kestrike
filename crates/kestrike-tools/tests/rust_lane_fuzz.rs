@@ -81,6 +81,8 @@ struct Answers {
     /// The lane runs a copy of its script whose step `doctests` starts no command. A lane takes one
     /// such campaign: the copy stands in a directory that the campaign makes.
     without_doctests: bool,
+    /// [`Lane::over_mount`] bind-mounts `outside` over `held`.
+    held: Option<&'static str>,
 }
 
 /// A missing build record returns an empty string. Each campaign uses the caller's evidence
@@ -165,6 +167,9 @@ esac
         .envs(env.iter().copied())
         .env("STUB_RUN", run)
         .env("STUB_BUILD_ENV", &record);
+    if let Some(held) = answers.held {
+        command = lane.over_mount(&command, held);
+    }
     let step = lane.run_within(command, LIMIT);
     let recorded = match fs::read_to_string(&record) {
         Ok(text) => newlines(text),
@@ -461,6 +466,38 @@ fn a_fuzz_package_whose_tracked_lock_does_not_hold_ends_the_lane_ahead_of_its_ru
         "fuzz-lock failed; see fuzz-lock.txt in the evidence\n"
     );
     assert!(!frame.exists() && recorded.is_empty(), "{step:?}");
+}
+
+/// `rm --one-file-system` enters a bind mount of the evidence's own file system.
+#[test]
+fn a_fuzz_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount() {
+    const ID: &str =
+        "rust_lane_fuzz::a_fuzz_lane_ends_ahead_of_the_removal_of_a_directory_that_holds_a_mount";
+    for (held, tree) in [
+        ("evidence/seeds/held", "evidence/seeds"),
+        ("evidence/campaign-control", "evidence/campaign-control"),
+        ("evidence/wire-artifacts/held", "evidence/wire-artifacts"),
+    ] {
+        let lane = Lane::new();
+        let plan = lane.path("plan");
+        fs::DirBuilder::new().mode(0o700).create(&plan).unwrap();
+        for target in ["campaign", "record", "wire"] {
+            let line = format!(
+                "fuzz: {target} executed=500 pass=300 unsuccessful=0 invalid=200 incomplete=0 unsupported=0 failure=0 nonseed_pass=3\n"
+            );
+            fs::write(plan.join(format!("{target}.line")), line).unwrap();
+        }
+        let answers = Answers {
+            worker: Some(PLANNED),
+            held: Some(held),
+            ..Default::default()
+        };
+        let (step, _) = campaign(&lane, answers, &[("STUB_FUZZ_PLAN", plan.as_os_str())]);
+        if !lane.mount_kept(&step, "evidence", held, &lane.path(tree)) {
+            return;
+        }
+    }
+    println!("body ran {ID}");
 }
 
 #[test]

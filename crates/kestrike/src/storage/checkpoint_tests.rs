@@ -287,7 +287,7 @@ fn set(named: Option<NamedCheckpoint>) -> PossiblyNamed {
 
 /// A stage of `ck` holding the reservation for its slot, with every unit read back, for tests of the set's and the
 /// Publish's arithmetic.
-fn staged(possible: &mut PossiblyNamed, ck: NamedCheckpoint) -> StagedCheckpoint {
+pub(crate) fn staged(possible: &mut PossiblyNamed, ck: NamedCheckpoint) -> StagedCheckpoint {
     let checkpoint = Checkpoint {
         shard: shard(),
         session: ck.session,
@@ -3198,6 +3198,38 @@ fn a_stage_that_ends_with_a_unit_write_out_leaves_each_slot_one_stage_and_one_th
 }
 
 #[test]
+fn a_checkpoint_slot_gets_no_second_use_behind_one_bad_end_though_each_write_of_it_returned() {
+    let mut possible = set(None).drained(true);
+    let slot = possible.free_slot().expect("a fresh set has a free slot");
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session: SESSION,
+        capture: 1,
+    };
+    let units = vec![Box::new([0; UNIT_LEN])];
+    let mut stage = StagedCheckpoint::reserved_at(&mut possible, checkpoint, slot, units);
+    stage.wrote(0);
+    stage.returned();
+    stage.abandon(&mut possible);
+    assert_eq!(
+        (possible.quarantined(), possible.free_slot()),
+        (&[slot][..], Some(slot)),
+        "premise: the slot's one write returned, and the set takes the slot again"
+    );
+    possible.stray();
+    assert!(!possible.reuses());
+    let left = possible.free_slot();
+    assert!(
+        left.is_some() && left != Some(slot),
+        "behind the stray the set takes a slot it never wrote and leaves the written one: {left:?}"
+    );
+    assert_eq!(
+        possible.unresolved(),
+        (1, u64::from(possible.layout().slots))
+    );
+}
+
+#[test]
 fn a_step_behind_a_stage_that_ended_with_a_unit_write_out_ends_the_log_s_ring_at_its_first_region()
 {
     use crate::storage::LSN_LIMIT;
@@ -3251,6 +3283,52 @@ fn a_step_behind_a_stage_that_ended_with_a_unit_write_out_ends_the_log_s_ring_at
             Ok(left),
             "{out}: a write left out ends the ring at the start's 40 and the region's 16"
         );
+    }
+}
+
+#[test]
+fn a_checkpoint_slot_in_its_second_use_is_not_published_behind_a_bad_end() {
+    for bad in [false, true] {
+        let layout = layout(4);
+        let store = seeded();
+        let mut host = client(&store);
+        let mut possible = PossiblyNamed::new((shard(), SESSION), layout, None).drained(true);
+        let mut bytes = vec![0; layout.units as usize * IO_UNIT];
+        let slot = possible.free_slot().expect("a fresh set has a free slot");
+        let checkpoint = Checkpoint {
+            shard: shard(),
+            session: SESSION,
+            capture: 1,
+        };
+        let units = vec![Box::new([0; UNIT_LEN])];
+        let mut first = StagedCheckpoint::reserved_at(&mut possible, checkpoint, slot, units);
+        first.wrote(0);
+        first.returned();
+        first.abandon(&mut possible);
+        let (mut second, _) = landed(&mut possible, &layout, &mut bytes, 2);
+        assert_eq!(
+            second.slot(),
+            slot,
+            "premise: {bad}: the set takes the written slot again"
+        );
+        if bad {
+            possible.stray();
+        }
+        let current = read(&mut host);
+        let published = publish(
+            &mut host,
+            &mut possible,
+            &current,
+            (own(), None),
+            (&cut(second.named().capture), CaptureEpoch::default()),
+            &mut second,
+        )
+        .map(|_| ());
+        let expected = match bad {
+            true => Err(WriteRefused::Superseded),
+            false => Ok(()),
+        };
+        assert_eq!(published, expected, "{bad}");
     }
 }
 
@@ -4215,6 +4293,7 @@ fn open_bounds() -> SuffixBounds {
             queue_blocks: 8,
             oldest_ns: 1 << 40,
             uncertified: 16,
+            rest_ns: 50_000_000,
         },
         step: 4,
         margin: 1,
@@ -9445,5 +9524,33 @@ fn an_opening_on_a_cold_attach_s_ends_is_refused_over_inherited_history_and_one_
                 assert!(is_open, "{row}");
             }
         }
+    }
+}
+
+#[test]
+fn the_certain_end_is_the_larger_of_the_cut_and_the_own_first_suffix_s_certified_end() {
+    let other = SESSION + 2;
+    let rows: [(&[crate::failover::records::Suffix], u64, u64); 5] = [
+        (&[], 9, 9),
+        (&[suffix(SESSION, 4, 7, 20)], 9, 9),
+        (&[suffix(SESSION, 4, 12, 20)], 9, 12),
+        (&[suffix(other, 0, 30, 40)], 9, 9),
+        (
+            &[suffix(other, 0, 30, 40), suffix(SESSION, 40, 44, 60)],
+            41,
+            44,
+        ),
+    ];
+    for (chain, cut, end) in rows {
+        let stored = ShardRecord {
+            cut,
+            ancestry: Ancestry::new(chain).unwrap(),
+            ..record()
+        };
+        assert_eq!(
+            crate::storage::checkpoint::certain_end(&stored, SESSION),
+            end,
+            "{chain:?} at the cut {cut}"
+        );
     }
 }

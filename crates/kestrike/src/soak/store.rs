@@ -94,8 +94,8 @@ use crate::bind::{
     AUTHORITY_NAME, DISPLACED_SUFFIX, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, staged_record,
 };
 use crate::bind::{
-    Family, KEPT_ACT, KeptStaging, Mappings, Misplaced, NvmeBinding, OwnerLock, Place,
-    STAGING_SUFFIX, Unconfirmed, Unlooked, Unsynced, canonical_number, sweep_at,
+    DisplacedTaken, Family, KEPT_ACT, KeptStaging, Mappings, Misplaced, NvmeBinding, OwnerLock,
+    Place, STAGING_SUFFIX, Unconfirmed, Unlooked, Unsynced, canonical_number, sweep_at,
 };
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
@@ -127,6 +127,11 @@ const PRIVATE_WATERMARK: &str = "where the file is this store's own watermark, g
 
 /// For [`UnreadFormat`], running the writer binary preserves the log's marks.
 const WRITER: &str = "run the binary that wrote it; the log stands as it was written";
+
+/// The step behind the record writer's refusal over an entry at the watermark's displaced name. The writer's
+/// text tells the move of that entry and the condition of the move, and names no place for the entry; in a
+/// soak store the place is outside the store directory, whose entries a reset removes.
+const MOVED_OUT: &str = "move that entry, under the condition above and no other, to a place outside the store directory: a lab build's reset removes every entry of the store directory, one moved aside inside it among them";
 
 pub(super) const PRIVATE_STORE: &str = "where the directory is this volume's soak store, give it this user and mode 0700 (`chown` and `chmod 700`) and run again; a symbolic link or another file at that name is no store: restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
 
@@ -1172,8 +1177,10 @@ impl Store for LocalStore {
     }
 }
 
-const SHARD: u32 = 1;
-const HOST: u64 = 1;
+pub(crate) const SHARD: u32 = 1;
+/// The fleet host number of the store's one holder: the host each client of the store hands its holder, and the
+/// owner an open holds the shard record to. A reader inside the crate takes it from here with no store opened.
+pub(crate) const HOST: u64 = 1;
 const NAMESPACE: Namespace = Namespace::new(*b"kestrike-soak-v1").expect("nonzero namespace");
 
 fn worded(error: &io::Error) -> String {
@@ -1588,7 +1595,59 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
     open_in(dir, owner, &volume, reach)
 }
 
+/// `recorded_layout` performs a lock-free, read-only lookup of the layout for `nvme.volume` in the store under
+/// `state`.
+///
+/// # Errors
+///
+/// `recorded_layout` returns an error if `VolumeId::new` rejects `nvme.volume`. `recorded_layout` propagates every
+/// state-directory metadata error. It treats `NotFound` as `Ok(None)` when opening the state directory or resolving
+/// the store directory.
+pub fn recorded_layout(
+    state: &Path,
+    nvme: &NvmeBinding,
+) -> Result<Option<crate::failover::records::Layout>, String> {
+    use crate::failover::records::{Record, VolumeRecord};
+    use crate::storage::store::Tracked;
+    const READ: &str = "soak store: the volume record ahead of the plan";
+    let failed = |error: io::Error| format!("{READ}: {}", worded(&error));
+    let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    let volume = VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
+    let key = Key::Volume(volume);
+    let state = match HeldDir::open(state) {
+        Ok(state) => state,
+        Err(error) if absent(&error) => return Ok(None),
+        Err(error) => return Err(failed(error)),
+    };
+    let owner = state.0.metadata().map_err(failed)?.uid();
+    let store = (state.held()).and_then(|held| HeldDir::within(&held, STORE_DIR));
+    let store = match store {
+        Ok(store) => store,
+        Err(error) if absent(&error) => return Ok(None),
+        Err(error) => return Err(failed(error)),
+    };
+    let held = store.held().map_err(failed)?;
+    let opened = LocalStore::open_in(&held, owner, &record_name(&key), false);
+    let Some(file) = opened.map_err(failed)? else {
+        return Ok(None);
+    };
+    let (_, item) = record_in(&file).map_err(failed)?;
+    match VolumeRecord::decode(&item.value) {
+        Ok(record) if record.names(&key) => Ok(Some(record.layout)),
+        Ok(_) => Err(format!(
+            "{READ}: the record names another volume than {}",
+            nvme.volume
+        )),
+        Err(error) => Err(format!("{READ}: {error:?}")),
+    }
+}
+
 fn unopened(error: io::Error, store: &Path) -> Unopened {
+    // The reload's refusal over an entry at the watermark's displaced name, which it could not show to be a
+    // copy of the watermark: its line ends in the place a soak store has for the moved entry.
+    if DisplacedTaken::under(&error) {
+        return Unopened::other(format!("soak watermark: {error}; {MOVED_OUT}"));
+    }
     let step = match LogReading::of(&error) {
         LogReading::Unread(cause) => {
             let path = store.join("watermark");
@@ -2729,7 +2788,7 @@ fn unguarded(
                     "the entry that the displaced name {displaced:?} of the watermark resolves to"
                 );
                 return Err(held_back(&named).unwrap_or_else(|| format!(
-                    "soak store: with no shard record the next open refuses this store for the entry that the displaced name {displaced:?} of its watermark resolves to, over which the reload of the watermark refuses; {stopped}: with no owner started over the store, move that entry out of the store directory, to a place this reset does not empty, where the watermark is the file the store's owner last wrote and holds every mark that owner raised, and run the reset again; where that is not shown, keep both files"
+                    "soak store: with no shard record the next open refuses this store for the entry that the displaced name {displaced:?} of its watermark resolves to, over which the reload of the watermark refuses; {stopped}: with no owner started over the store, and only where the watermark is the file the store's owner last wrote and holds every mark that owner raised, rename that entry to an unused name on the store's file system, outside the store directory and in a place this reset does not empty, sync the store directory and the directory of the new name, and run the reset again; where that is not shown, keep both files"
                 )));
             }
             let (names, listed) = stored;

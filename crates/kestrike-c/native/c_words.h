@@ -36,7 +36,7 @@
 #include <unistd.h>
 
 /* The fragments one request holds, in the session's caps and in its fetch. */
-#define WINDOW 16
+#define WINDOW 32
 /* An upload's retry time and the resends of its frame. */
 #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
 #define UPLOAD_ATTEMPTS 20
@@ -519,10 +519,13 @@ static const char *credential_read(struct start *start)
 }
 
 /*
- * Whether the header's table "When the process may end" reads "stays alive"
- * behind `answer`, an answer of kestrike_start other than KESTRIKE_OK: a
- * panic, and a stage from the environment's to the port's attach, whose number
- * shows no proven stop of a device the environment's probe may have reached.
+ * Whether the two programs keep their process alive behind `answer`, an
+ * answer of kestrike_start other than KESTRIKE_OK. A panic is the answer for
+ * which the header's table "When the process may end" reads "stays alive".
+ * The programs hold beyond that table as well, behind a stage from the
+ * environment's to the port's attach, where the table reads "may end": the
+ * stage's number alone shows them no proven stop of a device the
+ * environment's probe may have reached.
  */
 static int start_holds(int32_t answer)
 {

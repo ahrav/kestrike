@@ -15,8 +15,9 @@
 //!    local record's read, so a retained refusal keeps its flip over such a record, and ahead of the first device
 //!    command and the bump.
 //! 3. Detect the driver: a held device address or device lock, which a live earlier incarnation or a bind holds, a binding
-//!    other than the userspace driver, or a mappings record that the attach cannot hold to the running host refuses.
-//!    Then wait for the controller to report ready.
+//!    other than the userspace driver, a mappings record that the attach cannot hold to the running host, or a
+//!    recorded size or sector size that the attach refuses or that differs from the live one refuses. Then wait for
+//!    the controller to report ready.
 //! 4. Set the local record's host ID.
 //! 5. Report #1: the own pair registered and the one holder of a type-2 reservation, with one record carrying the own
 //!    host ID and every other registrant a recorded pair of the volume record or a registrant under the key of an
@@ -83,7 +84,7 @@
 //!   preempt of the arm follows it: a takeover that commits after it supersedes this tenure as it supersedes any
 //!   serving tenure, through its own preempt of this host's registration.
 //! - NoPredecessorEffectAfterFB: the ready wait returns only after every request of the earlier incarnation ended at
-//!   the card, the self Preempt-and-Abort aborts what remains under the own registration, and Report #2 confirms
+//!   the card, and Report #2 confirms
 //!   the own pair still holds. A write of an earlier incarnation that lands, before FB or after it as a stale
 //!   attempt, carries that incarnation's session in the payload record, root or suffix block it writes. A cold
 //!   rerun's index starts empty and names only its own writes, so
@@ -154,9 +155,7 @@
 //!   - the fresh-host attach to the retained volume, while a recorded registration of another host holds, or a
 //!     replacement on control-plane evidence of actual volume loss.
 //!
-//!   A [`Check::Unheld`] refusal recurs on every rerun while its Report does, and a takeover's Report #1 with nobody
-//!   holding refuses `Holder(Unresolved)`, a designated fresh host's included, so no automatic step ends it: the
-//!   volume and its evidence stay retained and the shard unavailable until an operator acts or the volume is lost. A
+//!   A
 //!   [`Check::Coverage`] refusal of a page cap below the encoded empty page recurs the same way: every rerun that
 //!   passes step 1 and the local record's step refuses it again ahead of its device, and every takeover of the
 //!   record refuses it at its step 1 with no write, until an operator rewrites the record. A
@@ -194,7 +193,7 @@
 use crate::failover::attachments::Peer;
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
-use crate::failover::fresh::{close, resume::resumes};
+use crate::failover::fresh::close;
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
 use crate::failover::record::{LocalRecord, RecordError};
@@ -204,7 +203,7 @@ use crate::failover::records::{
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::READ_LEN;
-use crate::storage::page_coverage::{FenceRefused, Fencing};
+use crate::storage::page_coverage::{FENCE_PACE_US, FENCE_WAIT_US, FenceRefused, Fencing};
 use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{AboveBound, parse_above_bound};
 use crate::storage::{
@@ -213,6 +212,8 @@ use crate::storage::{
 };
 
 pub const FENCE_ROUNDS: usize = 4;
+
+pub(crate) const THROTTLE_HOLDS: (u64, u64) = (FENCE_PACE_US, FENCE_WAIT_US);
 
 /// The device half of the sequence. Each method issues its step's commands. An `Ok` return follows every command's
 /// terminal; an `Err` return may come while a command is outstanding, and the implementation keeps its custody.
@@ -310,6 +311,9 @@ pub enum Driver {
     /// instance or another boot, or the host showed no instance and boot to hold it to. The condition is that
     /// error whole, so this value does not tell the three states apart.
     StaleRecord,
+    /// The attach refused for the recorded size (`SpdkAttachError::Geometry`): it read a live size or sector size
+    /// other than the one the bind recorded, or it refused the record's own size lines ahead of its connect.
+    GeometryMismatch,
 }
 
 impl Driver {
@@ -317,6 +321,7 @@ impl Driver {
         match error {
             SpdkAttachError::KernelBinding => Some(Self::KernelBinding),
             SpdkAttachError::Stale => Some(Self::StaleRecord),
+            SpdkAttachError::Geometry => Some(Self::GeometryMismatch),
             SpdkAttachError::AlreadyAttached
             | SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock) => Some(Self::LiveQueues),
             _ => None,
@@ -416,7 +421,7 @@ pub enum Check {
     /// pair or another pair for that attach (`Local::Unenrolled`, `Local::Altered`). Step 2 also refuses the local
     /// record ([`Local`]).
     Local(Local),
-    /// Step 3: a host-local driver condition; holds (DEVICE-FAILURE-HOLD).
+    /// Step 3: a [`Driver`] condition, which the attach found; holds (DEVICE-FAILURE-HOLD).
     Driver(Driver),
     /// Step 3: the controller did not report ready; holds (DEVICE-FAILURE-HOLD).
     Ready(Failed),
@@ -774,7 +779,7 @@ impl Restart<'_> {
             }
         }
         let bumped = client
-            .bump(&shard)
+            .again(THROTTLE_HOLDS, |client| client.bump(&shard))
             .map_err(|error| Refused::at(Check::Bump(error), bump_target(&error, read)))?;
         let refuse = |check: Check| Refused::at(check, bumped_target);
         let committed = bumped.committed().clone();
@@ -863,9 +868,11 @@ impl Restart<'_> {
             self.intervals,
         )
         .map_err(|refused| refuse(Check::Coverage(refused)))?;
-        let read = match resumes() && shard.value().checkpoint.is_none() {
-            true => close(client, &committed).map_err(|error| refuse(Check::Confirm(error)))?,
-            false => read,
+        let read = match shard.value().checkpoint {
+            None => client
+                .again(THROTTLE_HOLDS, |client| close(client, &committed))
+                .map_err(|error| refuse(Check::Confirm(error)))?,
+            Some(_) => read,
         };
         Ok(Restarted {
             lineage: arm,
@@ -1467,3 +1474,6 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "restart_request_tests.rs"]
 mod request_tests;
+#[cfg(test)]
+#[path = "restart_throttle_tests.rs"]
+mod throttle_tests;
