@@ -193,7 +193,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             continue;
         };
         let retained = retained_set(&rows, &log, activation, &stopped);
-        let unknowns = excluded_by_unknown(&rows, &log, activation, &retained, &stopped);
+        let unknown_at = |entry| excluded_by_unknown(&rows, &log, activation, entry, &stopped);
         let mut members = Vec::new();
         for entry in captured_in(&rows, activation, cut) {
             let last = |fact| last_read(&rows, activation, entry, fact);
@@ -208,7 +208,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                         rule: rule!(EXCLUSION_REVIVED),
                     }));
                 }
-                if among(&unknowns, entry) && read.is_some_and(speaks) {
+                if read.is_some_and(speaks) && !among(&retained, entry) && unknown_at(entry) {
                     unknown = unknown.or(Some(entry.op));
                 }
             } else if among(&retained, entry)
@@ -217,7 +217,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                 })
             {
                 members.push(entry);
-            } else if among(&unknowns, entry) {
+            } else if unknown_at(entry) {
                 unknown = unknown.or(Some(entry.op));
             }
         }
@@ -308,12 +308,12 @@ fn unanswered<'r>(live: &[&'r Row], entry: &Row, at: Ordinal) -> Vec<&'r Row> {
 /// whose fence it was read behind, the first one activated behind it. One
 /// that may take hold there or above may have removed the entry behind the
 /// read, so its row stays. A publication of another label whose own clock
-/// sample cannot fit the clock of its fill's tenure still counts here as one
-/// that may have removed the entry. The retained set is read on the rows
-/// without the settled invalidations while the key search orders the whole
-/// history ([`retained_without`]): a row left out can still explain a hit,
-/// and it makes no decided key undecided. A search that stops keeps its
-/// reason in `stopped`.
+/// sample fits no clock of its fill's tenure takes no hold and removes
+/// nothing here. The retained set is read on the rows without the settled
+/// invalidations while the key search orders the whole history
+/// ([`retained_without`]): a row left out can still explain a hit, and it
+/// makes no decided key undecided. A search that stops keeps its reason in
+/// `stopped`.
 fn bound(
     rows: &[&Row],
     live: &[&Row],

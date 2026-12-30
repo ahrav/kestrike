@@ -180,19 +180,23 @@ pub(crate) enum Inconclusive {
         op: OpId,
     },
     /// `op` is a captured entry of a key that no one legal order decides,
-    /// for one of four reasons. A label that the cut captured is published
-    /// again behind its capture, and the cut can hold a witnessed
-    /// publication of a captured label of the key. The later publication is
-    /// acknowledged, carries the witness and stands below an activated
-    /// tenure that uses or restores its label. A restore or a use of the
-    /// activated tenure stands on no publication that the cut can hold,
-    /// beside one that the cut cannot hold. Beside a witness of the cut, an
-    /// earlier activated tenure restores, uses or ends a captured label of
-    /// the key while a cancelled or timed-out effect of the key is open. The
-    /// key model lands a label once and the joint order is
-    /// asked inside one activation, so no one legal order says which
-    /// publication a row of the label names, and the key's captured entries
-    /// are neither required nor live-only.
+    /// for one of the six reasons of the retention module's list. Beside a
+    /// witnessed publication of a captured label that the cut can hold, a
+    /// captured label has an acknowledged publication that the cut cannot
+    /// hold; or a cancelled or timed-out one stands ahead of a use of it.
+    /// Beside a witness that a cut of the key can hold, an earlier
+    /// activated tenure restores, uses or ends a captured label of the key
+    /// while a cancelled or timed-out effect of the key is open. With any
+    /// witness or none, an acknowledged publication with the witness
+    /// stands below an activated tenure that uses or restores its label; a
+    /// restore or a use of the activated tenure stands on no publication
+    /// that the cut can hold, beside one that it cannot; or damage excuses
+    /// the missing restore of a label that the tenure uses all the same,
+    /// beside a witnessed publication behind the capture that no load
+    /// holds. The key model lands a label once and the joint order is asked
+    /// inside one activation, so no one legal order says which publication
+    /// a row of the label names, and the key's captured entries are neither
+    /// required nor live-only.
     Republished {
         op: OpId,
     },

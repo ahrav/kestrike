@@ -236,11 +236,14 @@
 //!   - a cancelled or timed-out publication that the cut cannot hold stands
 //!     ahead of a use of the label, where the activated tenure restores the
 //!     label or the publication stands below that tenure, or ahead of a use
-//!     or a restore that leaves the cut's own publications no order;
+//!     or a restore that leaves the cut's own publications no order.
+//!
+//!   Where any cut that captured a label of the key can hold a witnessed
+//!   publication of it:
 //!   - an earlier tenure that activated from a cut restores, uses or ends a
-//!     captured label of the key, and an invalidation or a publication of
-//!     the key is cancelled or timed out, but for the one publication of a
-//!     captured label.
+//!     label of the key that some cut captured, and an invalidation or a
+//!     publication of the key is cancelled or timed out, but for the one
+//!     publication of a captured label.
 //!
 //!   With any witness of the cut or none:
 //!   - an acknowledged publication with the witness that the cut cannot
@@ -255,7 +258,10 @@
 //!     the cut cannot hold is invoked ahead of the restore, or carries the
 //!     witness and stands between the capture's tenure and the activated
 //!     one ahead of the use. One without the witness in the capture's own
-//!     tenure is no such publication: the certified suffix can hold it.
+//!     tenure is no such publication: the certified suffix can hold it;
+//!   - damage excuses the missing restore of a label that the tenure uses
+//!     all the same, beside a publication of the label with the witness
+//!     behind the capture in the capture's own tenure.
 //!
 //!   In each of these:
 //!   - the verdict is Inconclusive and never a pass;
@@ -268,9 +274,14 @@
 //! - A cover that the activated tenure acknowledges ahead of its own
 //!   restore, where that tenure publishes the label again ahead of it,
 //!   leaves the restore standing. Such a history passes where a failure is
-//!   due. So does a restore behind a cover of the capture's own tenure,
-//!   where that tenure publishes the label again without the witness, also
-//!   where that publication timed out.
+//!   due. A restore stands as well behind a cover of any tenure at or below
+//!   the activated one, where the capture's tenure publishes the label
+//!   again without the witness behind the capture and no cover reaches that
+//!   publication. Where it is acknowledged, a pass is due: the certified
+//!   suffix can hold it. Where it timed out, the capture shows that the
+//!   label had landed, so by one reading it can only be refused and a
+//!   failure is due; `Retained::PublishedAgainAfterInvalidationRestored`
+//!   holds that restore as a pass.
 //! - The preservation account names no unknown exclusion where which of two
 //!   attempts at the key's other captured label landed decides whether an
 //!   entry was superseded.
@@ -278,12 +289,17 @@
 //!   publication of its label in the reading of the key's other label as
 //!   well. An entry that the captured one superseded is then required, and
 //!   its omission fails where a pass may be due.
-//! - The joint order is asked inside one activation. Beside a witness of
-//!   the cut, a key that an earlier activated tenure restores, uses or ends
-//!   while something of the key is open is undecided. In every other case
-//!   nothing joins what two activations show, an excused end or an omission
-//!   of one and a restore or an omission of another; so a history whose
-//!   witness only an earlier cut can hold can pass where a failure is due.
+//! - Of two attempts at a label without the witness ahead of its capture,
+//!   either may be the one that landed. Behind a certain cover of the first
+//!   alone the entry stays required, and its omission fails, though an
+//!   order in which the cut captured the first bears the omission out.
+//! - The joint order is asked inside one activation. Without a witness in
+//!   any cut that captured a label of the key, nothing joins what two
+//!   activations show, an excused end or an omission of one and a restore
+//!   or an omission of another. So where one tenure restores a label
+//!   behind an attempt of its own and a timed-out cover, and the next ends
+//!   another label that a later cut captured with it, the history passes
+//!   where a loss of that label is due.
 //! - A search that stops at its bound leaves the entry neither required nor
 //!   live-only. Where the class turns on its answer, its reason is the
 //!   verdict unless a judgment fails: it is Inconclusive and never a pass.
@@ -600,19 +616,21 @@ enum Owed {
     Nothing,
     /// An omission: the entry is live-only, and a restore of it fails.
     Omission,
-    /// No class, for one of four reasons ([`owed`]). A captured label of
-    /// the entry's key is published again behind its capture, and the cut
-    /// can hold a witnessed publication of a captured label of the key. The
-    /// later publication is acknowledged, carries the witness and stands
-    /// below an activated tenure that uses or restores its label. A row of
-    /// the activated tenure stands on no publication that the cut can hold,
-    /// beside one that it cannot ([`Capture::unfounded`]). Beside a witness
-    /// of the cut, an earlier activated tenure restores, uses or ends a
-    /// captured label of the key while something of the key is open
-    /// ([`Capture::used_below`]). The entry is
-    /// neither required nor live-only, no
-    /// row of its key shows a live-only entry, and the verdict is
-    /// [`Inconclusive::Republished`] unless a judgment fails.
+    /// No class, for one of the first five reasons of the module's list
+    /// ([`owed`]); the sixth, damage, is no class. Beside a witnessed
+    /// publication of a captured label that the cut can hold, a captured
+    /// label of the entry's key has an acknowledged publication that the
+    /// cut cannot hold; or a cancelled or timed-out one stands ahead of a
+    /// use of it. Beside a witness that any cut of the key can hold, an
+    /// earlier activated tenure restores, uses or ends a captured label of
+    /// the key while something of the key is open
+    /// ([`Capture::used_below`]). With any witness or none, an acknowledged
+    /// publication with the witness stands below an activated tenure that
+    /// uses or restores its label; or a row of the activated tenure stands
+    /// on no publication that the cut can hold, beside one that it cannot
+    /// ([`Capture::unfounded`]). The entry is neither required nor
+    /// live-only, no row of its key shows a live-only entry, and the verdict
+    /// is [`Inconclusive::Republished`] unless a judgment fails.
     Undecided,
     /// Undecided as [`Owed::Undecided`] is, but for a restore: every
     /// publication of the label that takes hold below the activated tenure
@@ -843,7 +861,15 @@ struct Capture<'r> {
     activation: &'r Activation,
     /// The entries that the activation's cut captured before it.
     captured: &'r [&'r Row],
+    /// Every capture that the history records, by that cut or another.
+    every: &'r [&'r Row],
     entry: &'r Row,
+}
+
+/// Every capture that `rows` record, by any cut.
+fn captures<'r>(rows: &[&'r Row]) -> Vec<&'r Row> {
+    let recorded = |row: &&Row| row.kind == ActionKind::Captured && row.records_event();
+    rows.iter().copied().filter(recorded).collect()
 }
 
 /// Whether the cut that captured `entries` can hold ([`held`]) a witnessed
@@ -1000,29 +1026,34 @@ impl<'r> Capture<'r> {
         Ok(!lands)
     }
 
-    /// Whether a tenure below the activated one that activated from a cut,
-    /// the same or another, has a row that restores, uses or ends a captured
-    /// label of the entry's key, while something of the key is open: a
-    /// cancelled or timed-out invalidation, or such a publication. The one
-    /// publication of a captured label is not open: its capture shows that
-    /// it landed. With nothing open two activations read the key one way.
+    /// Whether two activations may read the entry's key in two ways: a
+    /// tenure below the activated one that activated from a cut has a row
+    /// that restores, uses or ends a captured label of the key, something
+    /// of the key is open, and a cut can hold a witnessed publication of a
+    /// label that it captured for the key ([`holds_witness`]). For this
+    /// question a label is captured where any cut of the history captured
+    /// it: each takeover makes a cut of its own, which need not hold what
+    /// the one before it held. Open is a cancelled or timed-out
+    /// invalidation of the key, or such a publication. The one publication
+    /// of a captured label is not open: its capture shows that it landed.
+    /// With nothing open two activations read the key one way.
     fn used_below(&self) -> bool {
         let (log, key) = (self.log, self.entry.key());
         let below = |at: Tenure| {
             (log.activations().iter()).any(|other| other.cut.is_some() && other.tenure == at)
                 && at < self.activation.tenure
         };
-        let captured = |row: &Row| {
-            (self.captured.iter()).any(|entry| {
-                entry.label.is_some() && entry.key() == key && names_label(row, key, entry.label)
-            })
-        };
+        let captures: Vec<&Row> = (self.every.iter().copied())
+            .filter(|row| row.key() == key && row.label.is_some())
+            .collect();
+        let captured =
+            |row: &Row| (captures.iter()).any(|entry| names_label(row, key, entry.label));
         let published = |row: &&&Row| {
             matches!(row.kind, ActionKind::Publish | ActionKind::Replace) && row.key() == key
         };
         let landed = |row: &Row| {
             let label = |other: &&&Row| other.label == row.label;
-            (self.captured.iter()).any(|entry| entry.key() == key && entry.label == row.label)
+            (captures.iter()).any(|entry| entry.label == row.label)
                 && self.whole.iter().filter(published).filter(label).count() == 1
         };
         let open = (self.whole.iter()).any(|row| {
@@ -1031,6 +1062,7 @@ impl<'r> Capture<'r> {
                 && (row.kind == ActionKind::Invalidate || !landed(row))
         });
         open && (self.whole.iter()).any(|row| below(log.tag(row)) && captured(row))
+            && holds_witness(self.whole, log, &captures, key)
     }
 
     /// Each of `above` ([`Capture::above`]) that lands alone in some legal
@@ -1248,8 +1280,9 @@ impl<'r> Capture<'r> {
 /// hold ([`Capture::again`]), whether or not that one lands: where it
 /// stands ahead of a use of the label and the activated tenure restores the
 /// label or the publication stands below that tenure, and where no
-/// candidate lands at all and it stands ahead of a use or a restore. Beside
-/// the same witness, a key whose captured label an earlier tenure that
+/// candidate lands at all and it stands ahead of a use or a restore. Where
+/// any cut that captured a label of the key can hold a witnessed
+/// publication of it, a key whose captured label an earlier tenure that
 /// activated from a cut restores, uses or ends is undecided as well while
 /// something of the key is open ([`Capture::used_below`]): the joint order
 /// is asked inside one activation. A
@@ -1293,7 +1326,7 @@ fn owed(
             row.outcome == Some(Outcome::Acknowledged) && row.provider.is_some() && segment < tenure
         });
     let twice = || {
-        (own.0.republished() || capture.again(true) || capture.used_below()) && capture.witness()
+        (own.0.republished() || capture.again(true)) && capture.witness() || capture.used_below()
     };
     if unloadable || twice() {
         let lands = (own.0.candidates.iter())
@@ -3207,6 +3240,7 @@ fn classes<'r>(
         .filter(|row| !row.evidence.is_recovery())
         .collect();
     let captured = captured_in(rows, activation, cut);
+    let every = captures(rows);
     let mut classes: Vec<(&Row, Owed)> = (captured.iter())
         .map(|&entry| {
             let owed = if entry.label.is_some() {
@@ -3216,6 +3250,7 @@ fn classes<'r>(
                     log,
                     activation,
                     captured: &captured,
+                    every: &every,
                     entry,
                 };
                 owed(&capture, &mut *search, bound)
@@ -3251,16 +3286,15 @@ fn classes<'r>(
     classes
 }
 
-/// The labelled entries `activation`'s cut captured, in capture order, whose
-/// exclusion from `retained`, the retained set of `activation` over `rows`,
-/// rests on a publication, replacement or invalidation whose outcome is
-/// unknown. The
-/// reduced rows leave out each such cancelled or timed-out row, except the
-/// publications and replacements of a captured key and label. On them the
-/// set keeps the entry, or the entry is live-only while the whole history
-/// does not make it so: the clock sample of a row left out can be what rules
-/// out the witnessed publication. A history that holds no such row has no
-/// such entry.
+/// Whether the exclusion of `entry` rests on a publication, replacement or
+/// invalidation whose outcome is unknown. `entry` is a labelled entry that
+/// `activation`'s cut captured and that the retained set of `activation`
+/// over `rows` leaves out. The reduced rows leave out each such cancelled
+/// or timed-out row, except the publications and replacements of a captured
+/// key and label. On them the set keeps the entry, or the entry is
+/// live-only while the whole history does not make it so: the clock sample
+/// of a row left out can be what rules out the witnessed publication. A
+/// history that holds no such row has no such entry.
 /// A captured entry's own publications stay: the capture shows that a
 /// publication of that label landed, and the publication's version decides
 /// which interval invalidations cover the entry. So where which of two
@@ -3268,19 +3302,23 @@ fn classes<'r>(
 /// entry was superseded, the entry is no unknown exclusion.
 /// The key search still orders the whole history in both views ([`owed`]): a
 /// row left out can be what explains a hit, ends a fill or carries a sample.
-/// A search that leaves an entry's class open keeps its reason in `bound`.
-pub(super) fn excluded_by_unknown<'r>(
-    rows: &[&'r Row],
+/// A search that leaves the entry's class open keeps its reason in `bound`,
+/// so the caller asks where it reads the answer and nowhere else.
+pub(super) fn excluded_by_unknown(
+    rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
-    retained: &[&'r Row],
+    entry: &Row,
     bound: &std::cell::Cell<Option<Inconclusive>>,
-) -> Vec<&'r Row> {
+) -> bool {
     let Some(cut) = activation.cut else {
-        return Vec::new();
+        return false;
     };
-    if !rows.iter().any(|row| row.pending_effect()) || dropped_by(rows, log, activation).is_some() {
-        return Vec::new();
+    if entry.label.is_none()
+        || !rows.iter().any(|row| row.pending_effect())
+        || dropped_by(rows, log, activation).is_some()
+    {
+        return false;
     }
     let captured = captured_in(rows, activation, cut);
     let own = |row: &Row| {
@@ -3300,35 +3338,38 @@ pub(super) fn excluded_by_unknown<'r>(
         .filter(|row| !row.pending_effect() || own(row))
         .collect();
     if known.len() == live.len() {
-        return Vec::new();
+        return false;
     }
-    let read =
-        |view: &[&Row], entry: &Row| owed_in(view, &live, log, activation, &captured, entry, bound);
-    let unknown = |entry: &&Row| {
-        let excluded =
-            entry.label.is_some() && !retained.iter().any(|kept| std::ptr::eq(*kept, *entry));
-        excluded
-            && match read(&known, entry) {
-                Owed::Restore => true,
-                Owed::Omission => read(&live, entry) != Owed::Omission,
-                // A key is undecided on the whole history alone, and the
-                // account reads this view behind a pass of `check`.
-                Owed::Nothing | Owed::Undecided | Owed::NoRestore => false,
-            }
+    let read = |view: &[&Row]| {
+        owed_in(
+            view,
+            &live,
+            log,
+            activation,
+            (&captured, rows),
+            entry,
+            bound,
+        )
     };
-    captured.iter().copied().filter(unknown).collect()
+    match read(&known) {
+        Owed::Restore => true,
+        Owed::Omission => read(&live) != Owed::Omission,
+        // A key is undecided on the whole history alone, and the account
+        // reads this view behind a pass of `check`.
+        Owed::Nothing | Owed::Undecided | Owed::NoRestore => false,
+    }
 }
 
 /// What `activation`'s tenure owes captured `entry` ([`owed`]) where `view`
 /// names the candidates and the removing effects and the key search orders
 /// `whole`, under the standing budget of one key. `captured` holds the
-/// entries of the activation's cut.
+/// entries of the activation's cut and `rows` every row of the history.
 fn owed_in(
     view: &[&Row],
     whole: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
-    captured: &[&Row],
+    (captured, rows): (&[&Row], &[&Row]),
     entry: &Row,
     bound: &std::cell::Cell<Option<Inconclusive>>,
 ) -> Owed {
@@ -3338,6 +3379,7 @@ fn owed_in(
         log,
         activation,
         captured,
+        every: &captures(rows),
         entry,
     };
     owed(&capture, &mut per_key_search, bound)
@@ -3373,7 +3415,15 @@ pub(super) fn retained_without(
     let left_out = |row: &&Row| without.iter().any(|out| std::ptr::eq(*out, *row));
     let view: Vec<&Row> = live.iter().copied().filter(|row| !left_out(row)).collect();
     let captured = captured_in(rows, activation, cut);
-    owed_in(&view, &live, log, activation, &captured, entry, bound) == Owed::Restore
+    owed_in(
+        &view,
+        &live,
+        log,
+        activation,
+        (&captured, rows),
+        entry,
+        bound,
+    ) == Owed::Restore
 }
 
 pub(crate) fn judge_retention(
@@ -3497,6 +3547,13 @@ fn refuses_at_recovery(
 /// [`judge_live_only`]). A cut that captured one key and label more than
 /// once holds one entry: it is live-only where each of its captures is,
 /// and its latest capture bounds what the cut can hold ([`held`]).
+///
+/// Damage excuses the missing restore of a retained entry and supplies no
+/// use of its label. Where the tenure restores such an entry nowhere and
+/// uses its label beside a publication with the witness behind the capture
+/// in the capture's own tenure, which no load holds, the reason in `bound`
+/// is [`Inconclusive::Republished`] at the capture unless a search has left
+/// one there.
 fn judge_cut(
     rows: &[&Row],
     log: &ActivationLog,
@@ -3548,6 +3605,21 @@ fn judge_cut(
                     rule!("a retained entry outside every damage set was lost on host loss")
                 },
             ));
+        }
+        // Damage excuses the omission and supplies no use of the label.
+        let used =
+            |row: &&Row| log.tag(row) == tenure && names_label(row, entry.key(), entry.label);
+        let unloadable = || {
+            let own = log.tag(entry);
+            (reading(&live, log, entry, &[]).again.iter())
+                .any(|&(row, segment)| row.provider.is_some() && segment == own)
+        };
+        if !restores.iter().any(named)
+            && bound.get().is_none()
+            && live.iter().any(used)
+            && unloadable()
+        {
+            bound.set(Some(Inconclusive::Republished { op: entry.op }));
         }
         activations.activate(Obligation::Restart);
     }
