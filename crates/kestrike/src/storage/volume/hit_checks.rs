@@ -18,7 +18,6 @@ use std::sync::{
 };
 
 use super::super::geometry::UNIT_BYTES;
-use super::super::prefetch::{LINE, hint_read};
 use super::super::record::Crc32c;
 
 pub(super) const HAND_LEAST: usize = 4096;
@@ -27,10 +26,17 @@ pub(super) const CUT_LEAST: usize = 96 * 1024;
 /// `cut` rounds the absolute midpoint to the nearest multiple of `CUT_EDGE` and returns the offset from `at`.
 pub const CUT_EDGE: u64 = 8192;
 
-const DONE_BITS: u32 = 16;
-
 pub const NOTE_WORDS: usize = 6;
-pub const RESULT_WORDS: usize = 82;
+/// The words of a result of `count` fragments. The low byte of its first word is `count`.
+pub const fn result_words(count: usize) -> usize {
+    if count == 0 {
+        1
+    } else {
+        2 + count.div_ceil(2) + 2 * count
+    }
+}
+
+pub const RESULT_WORDS: usize = result_words(32);
 pub type HitNote = [u64; NOTE_WORDS];
 pub type HitResult = [u64; RESULT_WORDS];
 
@@ -193,7 +199,43 @@ impl Back<'_> {
 }
 
 fn read_result(row: &[AtomicU64]) -> HitResult {
-    std::array::from_fn(|at| row[at].load(Ordering::Relaxed))
+    let mut result = [0; RESULT_WORDS];
+    let head = row[0].load(Ordering::Relaxed);
+    if let Some(words) = words_under(head) {
+        #[cfg(test)]
+        count_ring_words(1, words);
+        result[0] = head;
+        for (word, held) in result[1..words].iter_mut().zip(&row[1..]) {
+            *word = held.load(Ordering::Relaxed);
+        }
+    }
+    result
+}
+
+/// The words of the result that `head` begins, or `None` for a count past the row.
+fn words_under(head: u64) -> Option<usize> {
+    let words = result_words(usize::from(head as u8));
+    (words <= RESULT_WORDS).then_some(words)
+}
+
+#[cfg(test)]
+thread_local! {
+    static RING_WORDS: Cell<[usize; 3]> = const { Cell::new([0; 3]) };
+}
+
+#[cfg(test)]
+fn count_ring_words(kind: usize, words: usize) {
+    RING_WORDS.with(|counts| {
+        let mut each = counts.get();
+        each[kind] += words;
+        counts.set(each);
+    });
+}
+
+/// The result words that this thread stored, those it loaded and the job ends it stored since its last call.
+#[cfg(test)]
+pub(crate) fn take_ring_words() -> [usize; 3] {
+    RING_WORDS.with(Cell::take)
 }
 
 pub(super) enum Settled<'h> {
@@ -262,7 +304,7 @@ impl Lane {
 
 impl HitChecks {
     pub(super) fn charge(threads: usize, places: u32, reads: u32, parts: u32) -> Option<usize> {
-        if places == 0 || parts == 0 || u64::from(parts) >> DONE_BITS != 0 {
+        if places == 0 || parts == 0 || parts > u32::from(u16::MAX) {
             return None;
         }
         let threads = u16::try_from(threads).ok().filter(|&count| count > 0)?;
@@ -508,7 +550,7 @@ impl Lane {
         self.notes[slot as usize] = noted.map(|noted| noted.note);
         ring.order[self.told as usize & (ring.order.len() - 1)].store(slot, Ordering::Relaxed);
         self.told += 1;
-        self.last = (slot, self.told << DONE_BITS | u64::from(parts));
+        self.last = (slot, self.told);
         ring.told.0.store(self.told, Ordering::Release);
         self.owed += u64::from(total);
         Ticket {
@@ -521,8 +563,8 @@ impl Lane {
     }
 
     fn owes(&self) -> u64 {
-        let (slot, back) = self.last;
-        let ended = || self.ring.jobs[slot as usize].done.load(Ordering::Relaxed) == back;
+        let (slot, seq) = self.last;
+        let ended = || self.ring.jobs[slot as usize].done.load(Ordering::Relaxed) == seq;
         if self.owed == 0 || ended() {
             0
         } else {
@@ -532,12 +574,11 @@ impl Lane {
 
     fn back(&self, ticket: &Ticket) -> Option<bool> {
         let ring = &*self.ring;
-        let back = ticket.seq << DONE_BITS | u64::from(ticket.parts);
         let done = &ring.jobs[ticket.slot as usize].done;
-        if done.load(Ordering::Acquire) == back {
+        if done.load(Ordering::Acquire) == ticket.seq {
             Some(true)
         } else if ring.ended.load(Ordering::Acquire) {
-            Some(done.load(Ordering::Acquire) == back)
+            Some(done.load(Ordering::Acquire) == ticket.seq)
         } else {
             None
         }
@@ -571,33 +612,12 @@ impl HitTaker {
             return false;
         }
         let mask = ring.order.len() - 1;
-        let place = |job: &Job| {
-            (
-                job.base.load(Ordering::Relaxed).cast_const(),
-                job.total.load(Ordering::Relaxed),
-                job.first.load(Ordering::Relaxed),
-                job.chunk.load(Ordering::Relaxed),
-            )
-        };
         let slot = ring.order[self.next as usize & mask].load(Ordering::Relaxed) as usize;
         let job = &ring.jobs[slot];
-        let (base, total, first, chunk) = place(job);
+        let base = job.base.load(Ordering::Relaxed).cast_const();
+        let [total, first, chunk] =
+            [&job.total, &job.first, &job.chunk].map(|word| word.load(Ordering::Relaxed));
         let parts = parts_of(total, first, chunk);
-        let ahead = if self.part + 1 < parts {
-            let (start, len) = span_of(self.part + 1, total, first, chunk);
-            Some((base.wrapping_add(start), len))
-        } else if self.next + 1 < told {
-            let next = ring.order[(self.next + 1) as usize & mask].load(Ordering::Relaxed);
-            let (base, total, first, chunk) = place(&ring.jobs[next as usize]);
-            Some((base, span_of(0, total, first, chunk).1))
-        } else {
-            None
-        };
-        if let Some((from, len)) = ahead {
-            for line in (0..len).step_by(LINE) {
-                hint_read(from.wrapping_add(line));
-            }
-        }
         let (start, len) = span_of(self.part, total, first, chunk);
         let noted = (job.noted.load(Ordering::Relaxed) != 0).then(|| Noted {
             note: std::array::from_fn(|at| job.note[at].load(Ordering::Relaxed)),
@@ -616,13 +636,16 @@ impl HitTaker {
         };
         let sum = fold(raw, &mut self.result);
         self.part += 1;
-        let done = (self.next + 1) << DONE_BITS | u64::from(self.part);
+        let ends = self.part == parts;
         let slot_sum = &ring.sums[slot * ring.parts + self.part as usize - 1];
         let store_sum = || slot_sum.store(sum, Ordering::Relaxed);
         let store_result = || {
-            if noted.is_some() && self.part == parts {
+            if noted.is_some() && ends {
                 let row = &ring.results[slot * RESULT_WORDS..][..RESULT_WORDS];
-                for (word, value) in row.iter().zip(self.result.iter()) {
+                let words = words_under(self.result[0]).unwrap_or(1);
+                #[cfg(test)]
+                count_ring_words(0, words);
+                for (word, value) in row[..words].iter().zip(self.result.iter()) {
                     word.store(*value, Ordering::Relaxed);
                 }
             }
@@ -633,14 +656,18 @@ impl HitTaker {
         if R::RESULT_FIRST {
             store_result();
         }
-        job.done.store(done, Ordering::Release);
+        if ends {
+            #[cfg(test)]
+            count_ring_words(2, 1);
+            job.done.store(self.next + 1, Ordering::Release);
+        }
         if !R::SUM_FIRST {
             store_sum();
         }
         if !R::RESULT_FIRST {
             store_result();
         }
-        if self.part == parts {
+        if ends {
             self.part = 0;
             self.next += 1;
         }
@@ -787,7 +814,7 @@ impl HitTaker {
 
     pub fn take_one_with(&mut self, fold: &mut impl HitFold) -> bool {
         self.step::<Kept>(|raw, result| {
-            // SAFETY: the owner took `base..base + len` from the arrived bytes of a `Lent`, which keeps them in place and unchanged until it sees this job's last count or this taker's drop.
+            // SAFETY: the owner took `base..base + len` from the arrived bytes of a `Lent`, which keeps them in place and unchanged until it sees this job's end or this taker's drop.
             let bytes = unsafe { std::slice::from_raw_parts(raw.base, raw.len) };
             let chunk = HitChunk {
                 note: raw.noted.as_ref().map(|noted| &noted.note),

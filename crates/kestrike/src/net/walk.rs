@@ -249,7 +249,7 @@ impl Walks {
         let count = made.count();
         *walk = Walk {
             generation: op.generation,
-            live: count > 0 && count <= self.fragments,
+            live: count == fragments_of(range) && count <= self.fragments,
             start: range.start,
             next: range.end,
             chunk: range.end,
@@ -336,13 +336,12 @@ impl Walks {
         if !entered {
             return none;
         }
-        let first = range.start / FRAGMENT;
         let count = if range.end == walk.next {
-            (range.end - 1) / FRAGMENT - first + 1
+            fragments_of(range)
         } else {
-            range.end / FRAGMENT - first
+            (range.end / FRAGMENT - range.start / FRAGMENT) as usize
         };
-        let count = (count as usize).min(*fragments);
+        let count = count.min(*fragments);
         let keyed = session.is_some() && walk.session == session;
         let within = if count < u64::BITS as usize {
             (1 << count) - 1
@@ -355,6 +354,11 @@ impl Walks {
             whole: if keyed { walk.whole & within } else { 0 },
         }
     }
+}
+
+/// The fragments that hold a byte of `range`.
+fn fragments_of(range: &Range<u64>) -> usize {
+    (range.end.div_ceil(FRAGMENT) - range.start / FRAGMENT) as usize
 }
 
 fn enter(

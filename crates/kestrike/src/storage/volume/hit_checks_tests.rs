@@ -1684,7 +1684,7 @@ impl ChunkFold for Noting {
         _: Option<&HitResult>,
     ) {
         self.handed
-            .push((op, range, *note, [result[0], result[1], result[81]]));
+            .push((op, range, *note, [result[0] >> 32, result[1], result[81]]));
     }
 
     fn holds_another(&self) -> bool {
@@ -1712,7 +1712,8 @@ impl HitFold for Echo {
             self.first = chunk.at;
         }
         if chunk.part + 1 == chunk.parts {
-            (result[0], result[1], result[81]) = (self.first, chunk.total, 0xabc);
+            let head = self.first << 32 | 32;
+            (result[0], result[1], result[81]) = (head, chunk.total, 0xabc);
         }
         Crc32c::detect().checksum(chunk.bytes)
     }
@@ -1943,7 +1944,7 @@ fn a_job_s_result_is_its_own_fold_s_and_a_fold_that_writes_none_leaves_it_empty(
     assert!(taker.take_one_with(&mut echo) && taker.take_one_with(&mut echo));
     let (note, made) = result(&first, &mut hits);
     assert_eq!(note, Some([9, 8, 7, 6, 5, 4]));
-    assert_eq!((made[0], made[1], made[81]), (100, 1000, 0xabc));
+    assert_eq!((made[0] >> 32, made[1], made[81]), (100, 1000, 0xabc));
     assert_eq!(
         echo.seen.iter().map(|seen| seen.1).collect::<Vec<_>>(),
         [100, 116],
@@ -1969,4 +1970,58 @@ fn a_job_s_result_is_its_own_fold_s_and_a_fold_that_writes_none_leaves_it_empty(
         "a job handed over with no note"
     );
     assert_eq!(echo.seen[2].0, None);
+}
+
+struct Counting(u64);
+
+impl HitFold for Counting {
+    fn fold(&mut self, chunk: HitChunk<'_>, result: &mut HitResult) -> u32 {
+        result.fill(u64::MAX);
+        result[0] = self.0;
+        Crc32c::detect().checksum(chunk.bytes)
+    }
+}
+
+#[test]
+fn a_result_is_as_long_as_its_first_word_counts_and_one_past_the_row_is_empty() {
+    let (mut hits, mut taker) = HitChecks::one(1, 1, 1, Crc32c::detect()).expect("a ring");
+    for (count, words) in [
+        (32, 82),
+        (1, 5),
+        (2, 7),
+        (0, 1),
+        (16, 42),
+        (31, 80),
+        (33, 0),
+        (255, 0),
+        (3, 10),
+    ] {
+        let lent = Lent::<_>::new(Bytes(vec![count as u8; 16]));
+        let noted = Noted {
+            note: [1; 6],
+            at: 0,
+            total: 16,
+        };
+        assert!(lent.hand(&mut hits, 0..16, 16, 16, Some(noted)));
+        assert!(taker.take_one_with(&mut Counting(7 << 32 | count)));
+        let sum = Crc32c::detect().checksum(&[count as u8; 16]);
+        let Settled::Back(back) = lent.settle(&mut hits) else {
+            panic!("the job is back");
+        };
+        let sums = back
+            .sums
+            .iter()
+            .map(|sum| sum.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(
+            sums.collect::<Vec<_>>(),
+            [sum],
+            "{count}: the bytes' own checksum"
+        );
+        let mut expected = [0; 82];
+        expected[..words].fill(u64::MAX);
+        if words > 0 {
+            expected[0] = 7 << 32 | count;
+        }
+        assert_eq!(back.result(), expected, "a count of {count}");
+    }
 }
