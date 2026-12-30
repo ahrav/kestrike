@@ -2060,7 +2060,9 @@ fn an_owner_that_closes_under_a_parked_get_sends_nothing_and_its_reader_ends_the
 /// falls between two of the GET's resends, and the GET names 30 s. It parks behind a local fill that stays open, which no upload's
 /// deadline ends, and resends past its ladder with every frame answered.
 /// The owner ends it `TimedOut` at its own longest wait, counted from the
-/// GET's admission, and the reader records the owner as its decider and
+/// GET's admission, which falls in the turn of the reader's first frame:
+/// the owner's ERROR leaves in the turn at that wait's end, the reader
+/// takes it one turn behind, records the owner as its decider and
 /// sends no CANCEL. Up to that end the owner queued one answer for each GET
 /// frame it took and dropped none, the reader counted each, and the last
 /// answer left within one capped wait of the end.
@@ -2090,13 +2092,14 @@ fn an_answered_get_ends_timed_out_by_the_owner_at_the_owners_longest_wait() {
         }
         let ended = scene.clients[1].terminal(id);
         let behind = ended.map(|ended| (ended.outcome, ended.decided_by, ended.decided_us - asked));
-        // The owner admits the GET in the turn that brings its first frame and the reader takes the ERROR in a poll behind the turn that sent it: ten turns hold both.
+        // The reader's first frame leaves in the turn of the GET's admission at the reader and the owner admits it in that turn, so the owner's deadline stands `longest` behind `asked`. The owner sends the ERROR in the turn at that time, and the reader takes it in its next poll, one turn behind.
         assert!(
-            matches!(
-                behind,
-                Some((Outcome::Failed(Status::TimedOut), Decider::Owner, after))
-                    if after >= longest && after <= longest + 10 * TURN_US
-            ),
+            behind
+                == Some((
+                    Outcome::Failed(Status::TimedOut),
+                    Decider::Owner,
+                    longest + TURN_US
+                )),
             "an answered get ends timed out by the owner at the owner's longest wait of {longest}, past its ladder of {ladder}: {behind:?}"
         );
         let (queued, shared, dropped, frames) = counts(&scene, &before.0);
