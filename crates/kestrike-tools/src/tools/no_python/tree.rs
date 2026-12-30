@@ -1064,9 +1064,9 @@ pub fn started(
 /// whole tree, asks Git for the regular files at those paths alone and reads each as [`read`]
 /// reads a file of a tree it judges, so a line counts where the rule takes it as a starting
 /// line in that file. A line that the class on a program's name takes counts as well where a
-/// form of a literal's text or of the code stands on it or, in a shell text, where the line
-/// scan takes it, though the read gives it as a finding of that class alone. So of a file in
-/// which the read finds a line of the class, the function
+/// form of a literal's text or of the code stands on it outside the rule's own two directories
+/// or, in a shell text, where the line scan takes it, though the read gives it as a finding of
+/// that class alone. So of a file in which the read finds a line of the class, the function
 /// reads the bytes a second time, by the file's id and under [`WHOLE`], and the file's lines
 /// are those of [`forms`], each once, in the place of the starting lines that the read gave: a
 /// line that the class alone takes is none. It reads no other file of the tree, and no file a
@@ -1132,10 +1132,8 @@ pub fn started_of(
             continue;
         }
         // The read gives a line of the class on a program's name as a finding of that class
-        // alone, also where a form of a literal's text or of the code stands on it and, in a
-        // shell text, where the line scan takes it. So the file is read a
-        // second time, by its id and under the bound on one file, and its starting lines are
-        // those of `forms`, in the place of the ones the read gave: each line counts once.
+        // alone, also where it is a starting line as well. So the file is read a second time,
+        // and its starting lines are those of `forms`, in the place of the ones the read gave.
         let path = placed(&entry[0]);
         let at = listed.binary_search_by(|(known, _)| known.as_slice().cmp(path));
         let id = at.ok().and_then(|index| listed[index].1.as_deref());
