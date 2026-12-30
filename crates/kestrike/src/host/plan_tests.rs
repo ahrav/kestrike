@@ -177,10 +177,24 @@ pub(crate) fn planned_pace(word: &str) -> [u64; 4] {
     ]
 }
 
-/// The recovery CPUs the cases plan with, two CPUs written out: no case starts a thread of the helper pool, and a
-/// warm restart's scoped workers take them where the kernel admits them.
+/// The recovery CPUs the cases plan with: two CPUs that the thread may run on, the same pair at each call of the thread.
+/// The threads take the pairs of the permitted set in turn, so the warm loads of cases that run at once stand on
+/// processors apart where the set holds several pairs. No case starts a thread of the helper pool.
 pub(crate) fn cpus() -> CpuSet {
-    CpuSet::from_cpus(&[1, 2]).expect("two CPUs inside the set's width")
+    static THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    thread_local! {
+        static TURN: usize = THREADS.fetch_add(1, Ordering::Relaxed);
+    }
+    let permitted: Vec<usize> = (CpuSet::current()
+        .expect("the thread's affinity mask")
+        .cpus())
+    .collect();
+    let pairs = permitted.len() / 2;
+    let pair = match pairs {
+        0 => &[1, 2][..],
+        _ => &permitted[2 * (TURN.with(|turn| *turn) % pairs)..][..2],
+    };
+    CpuSet::from_cpus(pair).expect("two CPUs inside the set's width")
 }
 
 fn planned(config: &Config) -> Result<Plan, Refused> {
