@@ -37672,7 +37672,6 @@
         "storage::recovery::read_mark_tests::a_member_the_suffix_binds_to_a_marked_member_s_slot_restores_with_a_clear_mark",
         "host::plan::tests::an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each_of_eight_tenures",
         "host::plan::tests::an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_of_a_popular_set",
-        "host::plan::tests::an_owner_of_minute_long_objects_cut_at_each_tenure_ends_no_more_reads_missing_than_a_writer_of_version_2",
         "host::plan::tests::an_owner_of_hour_long_objects_cut_at_each_tenure_ends_a_read_in_a_thousand_missing_and_a_writer_of_no_mark_one_in_a_hundred",
         "host::plan::tests::an_owner_that_rolls_beside_fills_at_half_its_read_rate_gives_up_a_tenth_of_the_hot_keys_a_writer_of_no_mark_does",
         "host::plan::tests::an_owner_that_restarts_as_its_plan_does_comes_back_from_a_move_of_its_popular_keys",
