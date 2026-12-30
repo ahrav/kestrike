@@ -23,7 +23,7 @@ use std::thread;
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::process::Interrupt;
-use kestrike_tools::test_run::{Reproduction, Run, Stop, finish, release_units};
+use kestrike_tools::test_run::{Reproduction, Run, Stop, finish, release_settings};
 use kestrike_tools::text::Text;
 
 use super::fixture::{self, FALLBACK, State};
@@ -92,7 +92,7 @@ fn reproduction(request: &Object) -> Reproduction {
 fn environ_of(state: &State, recorded_run: &Object) -> Environ {
     let environ = state.environ(recorded_run.get("environment"));
     if reproduction(object(recorded_run.get("request"))).release {
-        release_units(&environ)
+        release_settings(&environ)
     } else {
         environ
     }
