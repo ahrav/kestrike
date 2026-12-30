@@ -1,10 +1,14 @@
 //! A sealed run uses one volume and one boot across three owner lives.
 
 super::super::binding::head_form! {
+use std::path::Path;
+
 use serde_json::{Map, Value, json};
 
+use super::super::inputs::Reader;
 use super::super::loads::{Ask, Load, Rows, Sealed, Tenure};
 use super::super::loads_tape::{LOAD, Round, SATURATION, STEADY, Section, taken, written};
+use super::super::measure::regular;
 use super::super::ops::Class;
 use super::super::phases::Plan as Phases;
 use super::super::samples::Samples;
@@ -17,14 +21,8 @@ pub(in super::super) const RESTART: &str = "restart";
 const REFILL: &str = "refill";
 const SECOND_NS: u64 = 1_000_000_000;
 pub(in super::super) const UNREAD: &str = "not read on the owner that ships";
-const RULES: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../verification/measurement/targets/value-rules.md"
-));
-const PAIRED: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../verification/measurement/targets/value-rules-paired.md"
-));
+const RULES: &str = "verification/measurement/targets/value-rules.md";
+const PAIRED: &str = "verification/measurement/targets/value-rules-paired.md";
 /// `VOID` and `READING` quote [`RULES`].
 pub(in super::super) const VOID: &str =
     "A run that reads `void` by the seal's gates is ordered again with its seed.";
@@ -375,8 +373,18 @@ pub(in super::super) fn counted(
     [tape, keys_max]: [u64; 2],
     (tools_sha256, targets_sha256): (&str, &str),
     build: Value,
-) -> Value {
-    json!({
+    top: &Path,
+) -> Result<Value, String> {
+    let digest = |file: &str| {
+        let path = top.join(file);
+        let read = regular(&path).map(|bytes| sha256_of(&bytes));
+        read.map_err(|error| {
+            let name = Reader::name("TOP");
+            format!("{name}: {}: {:?}", path.display(), error.kind())
+        })
+    };
+    let (rules, paired) = (digest(RULES)?, digest(PAIRED)?);
+    Ok(json!({
         "build": build,
         "workload_sha256": header.workload_sha256,
         "kind": header.kind,
@@ -385,11 +393,11 @@ pub(in super::super) fn counted(
         "keys": {"tape": tape, "above": keys_max.saturating_sub(tape), "keys_max": keys_max},
         "tools_sha256": tools_sha256,
         "targets_sha256": targets_sha256,
-        "value_rules_sha256": sha256_of(RULES.as_bytes()),
-        "value_rules_paired_sha256": sha256_of(PAIRED.as_bytes()),
+        "value_rules_sha256": rules,
+        "value_rules_paired_sha256": paired,
         "void": VOID,
         "reading": READING,
-    })
+    }))
 }
 
 pub(in super::super) fn played(
