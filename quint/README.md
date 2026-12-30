@@ -5529,7 +5529,7 @@ ties the module to the code: the records `return-under-closed-admission-recovers
 A case over `suffix` takes the text of that module alone, the file up to the line
 that closes it, and so do the digests of its replay traces. A change of
 `suffixClosed` therefore moves no copy, no digest and no pinned count of the
-first module. The traces of the joins pin the whole file, so a change to
+first module. The traces of capture with suffix pin the whole file, so a change to
 `suffixClosed` changes the `suffix_sha256` they must record.
 
 ### Stale attempt at a reused unit
