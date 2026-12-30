@@ -1602,19 +1602,25 @@ impl<'s, 'a> Device<'s, 'a> {
     }
 
     /// Polls the volume until its device holds one write to execute, and moves that write's bytes. Its completion is
-    /// never posted, so the tenure dies with the write outstanding. Which write it is shows in the bytes alone.
+    /// never posted, so the tenure dies with the write outstanding. Which write it is shows in the bytes alone. A read
+    /// that waits alone is refused and stays as it stands.
     pub(crate) fn land_waiting(&mut self) -> Result<(), String> {
         use super::device::sim::Stage;
         let (mut out, control) = (Vec::with_capacity(16), &self.control);
+        let command = |token| control.held().into_iter().find(|held| held.token == token);
         for _ in 0..COMMAND_ROUNDS {
             let _ = self.volume.poll_storage(0, &mut out);
             match control.ready(Stage::Execute)[..] {
                 [] => {}
                 [write] => {
+                    if command(write).is_none_or(|held| held.operation != Operation::Write) {
+                        return Err("land: another command than a write waits".into());
+                    }
                     control.hold(write);
                     control.execute(write);
-                    let held = control.held().into_iter().find(|held| held.token == write);
-                    let waits = held.is_some_and(|held| !held.posted).then_some(());
+                    let waits = command(write)
+                        .is_some_and(|held| !held.posted)
+                        .then_some(());
                     return waits.ok_or_else(|| "land: no write waits for its completion".into());
                 }
                 ref waiting => return Err(format!("land: {} commands wait", waiting.len())),
