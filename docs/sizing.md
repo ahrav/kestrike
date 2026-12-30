@@ -2124,17 +2124,21 @@ An owner on `hdd` that starts on an empty disk can miss gets of the newest keys
 for as long as they are read
 ([What one owner holds](#what-one-owner-holds) gives the case and what ends it).
 
-A large get of an owner on `hdd` is as fast as the queue that the host type's
-EBS controller gives. A queue pair of 256 entries or more takes a read above
-53,248 bytes in up to 8 equal parts of 28,672 bytes or more, and a write above
-65,536 bytes in up to 4. It holds 192 commands or more: 72 for the reads of 8
-gets and of a checkpoint pass, 4 for the journal's longest command, and 116 for
-29 writes. So at most 29 writes stand open there. On one `st1` volume of 12,800
-GiB, 90 of 100 raw reads of 241,011 bytes ended within 7.24 ms in 8 pieces and
-within 9.66 ms in 4, at half of its rate and at nine tenths. The pieces of a
-read adjoin. That volume carried its rate in 8 pieces of some 30 KB. In 16 of 15
-KB it did not, since it counts each such piece as an operation of its own. A
-volume that joins no pieces counts up to 8 operations for a large get. No volume
+A large get of an owner on `hdd` is as fast as the queue that the host
+type's EBS controller gives. A queue pair of 256 entries or more takes a
+read of 57,344 bytes or more in up to 8 parts of 28,672 bytes or more,
+and a write above 65,536 bytes in up to 4. It holds 192 commands or more:
+72 for the reads of 8 gets and of a checkpoint pass, 4 for the journal's
+longest command, and 116 for 29 writes. So at most 29 writes stand open
+there. Small puts join in runs of up to 262,144 bytes, and each run is one
+of the 29 from its first put on. With 29 open, a put whose place adjoins a
+run that still waits at the owner joins it, and every other put waits for
+the end of a write. On one `st1` volume of 12,800 GiB, 90 of 100 raw reads
+of 241,011 bytes ended within 7.24 ms in 8 pieces and within 9.66 ms in 4,
+at half of its rate and at nine tenths. The pieces of a read adjoin. That
+volume carried its rate in 8 pieces of some 30 KB. In 16 of 15 KB it did
+not, since it counts each such piece as an operation of its own. A volume
+that joins no pieces counts up to 8 operations for a large get. No volume
 was read with an owner's gets in 8 parts.
 
 A shorter queue pair takes a write of at most 262,144 bytes as one command,
