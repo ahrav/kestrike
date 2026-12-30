@@ -2142,6 +2142,14 @@ fn fields_and_fixtures() {
                 other: Some(0),
             },
             fills_waiting: Some(0),
+            get_refusals: GetRefusals {
+                busy: Some(0),
+                peer: Some(0),
+                table: Some(0),
+                reads: Some(0),
+                deadline: Some(0),
+                followers: Some(0),
+            },
             ..bare("vol-0a", RecordedRole::Owner)
         };
         assert_eq!(
