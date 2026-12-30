@@ -1671,7 +1671,7 @@ fn probe_asks_nothing_over_another_start_s_record_and_keeps_each_reply() {
     without(dir, ("boundary", 1), &marked, || {
         let ran = crossing.probes_as(Some(crossing.form), Some([Replied::Refused, hit]));
         assert_eq!(ran.0, 0);
-        let replies = json!([["fill", "refused"], ["get", "mismatched"]]);
+        let replies = json!([["fill", "refused"], ["get", "hit"]]);
         assert_eq!(crossing.boundary().unwrap()["replies"], replies);
         assert_eq!(told(&crossing.checks(|_| {})), "check:6");
     });

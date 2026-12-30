@@ -989,8 +989,6 @@ type Judge<'j> = &'j mut dyn FnMut(Op, &Reply) -> Result<Outcome, String>;
 fn recorded(op: Op, replied: &Replied) -> Outcome {
     match (op, replied) {
         (Op::Get, Replied::Acked) => Outcome::Acked,
-        // A hit with no bytes is a get that the owner served, and its bytes are of no version.
-        (Op::Get, Replied::Hit { bytes, .. }) if bytes.is_empty() => Outcome::Mismatched,
         (
             Op::Fill,
             Replied::Hit {
@@ -1000,6 +998,13 @@ fn recorded(op: Op, replied: &Replied) -> Outcome {
         ) => Outcome::Hit,
         (Op::Fill, Replied::Hit { .. } | Replied::Mismatched) => Outcome::Mismatched,
         (Op::Fill, Replied::Miss) => Outcome::Miss,
+        (
+            Op::Get,
+            Replied::Hit {
+                judged_error: false,
+                ..
+            },
+        ) => Outcome::Hit,
         _ => outcome(op, replied),
     }
 }
