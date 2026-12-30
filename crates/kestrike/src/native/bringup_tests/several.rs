@@ -185,11 +185,12 @@ fn a_drive_that_ran_ends_behind_the_reset_of_functions_no_owner_attached_and_a_k
     use ReleaseStage::*;
     let _live = Live::enter();
     let ends = [
-        ("0000:e7:11.0", Over::Requested, true),
-        ("0000:e7:12.0", Over::Requested, false),
-        ("0000:e7:13.0", Over::Kept, true),
+        ("0000:e7:11.0", Over::Requested, true, false),
+        ("0000:e7:12.0", Over::Requested, false, false),
+        ("0000:e7:13.0", Over::Kept, true, false),
+        ("0000:e7:14.0", Over::Requested, true, true),
     ];
-    for (bdf, over, resets) in ends {
+    for (bdf, over, resets, stuck) in ends {
         let setup = drives::rig(drives::NVME, bdf, drives::DRIVE);
         let drive = setup.lock.mappings().unwrap();
         let mut process = Process::new();
@@ -212,6 +213,9 @@ fn a_drive_that_ran_ends_behind_the_reset_of_functions_no_owner_attached_and_a_k
         let two = std::num::NonZeroU32::new(2).unwrap();
         let held = setup.lock.held_ranges(pool.pool(), two).unwrap();
         let start = held.start().made().unwrap().path().to_owned();
+        if stuck {
+            std::fs::create_dir(start.join("owner.1/no-file")).unwrap();
+        }
         let given = Given {
             drive: &drive,
             owners: &owners,
@@ -242,13 +246,15 @@ fn a_drive_that_ran_ends_behind_the_reset_of_functions_no_owner_attached_and_a_k
             (ran, "ran")
         });
         assert_eq!(ended.body.ok(), Some("ran"), "{bdf}");
-        assert!(
-            ended.unlifted.is_none() && ended.unreturned.is_none(),
-            "{bdf}: {:?}",
-            ended.unreturned
+        assert!(ended.unlifted.is_none(), "{bdf}");
+        assert_eq!(
+            ended.unreturned.map(|error| error.raw_os_error()),
+            stuck.then_some(Some(libc::EISDIR)),
+            "{bdf}: a directory that stays behind a proven stop is stated"
         );
         let (whole, live) = (over == Over::Requested && resets, process.mapped());
-        assert_eq!((ended.stopped, start.exists()), (whole, !whole), "{bdf}");
+        let stays = !whole || stuck;
+        assert_eq!((ended.stopped, start.exists()), (whole, stays), "{bdf}");
         match (ended.release, over) {
             (Ok(report), Over::Requested) if resets => {
                 let order = [
@@ -638,11 +644,12 @@ fn a_bring_up_takes_one_start_s_mark_records_locks_and_directories_and_gives_the
  {
     let _live = Live::enter();
     let ends = [
-        (None, true),
-        (Some(Stage::CallerAttach), true),
-        (Some(Stage::CallerAttach), false),
+        (None, true, false),
+        (None, true, true),
+        (Some(Stage::CallerAttach), true, false),
+        (Some(Stage::CallerAttach), false, false),
     ];
-    for (stage, resets) in ends {
+    for (stage, resets, stuck) in ends {
         let [first, second] = &owners(&drive())[..] else {
             unreachable!("two owners")
         };
@@ -652,6 +659,10 @@ fn a_bring_up_takes_one_start_s_mark_records_locks_and_directories_and_gives_the
         listed(&process, &controller_at)[1].resets.set(resets);
         process.script.fail.set(stage);
         let ready = world.ready();
+        if stuck {
+            let range = ready.held().unwrap().range(1).unwrap().made().unwrap();
+            std::fs::create_dir(range.path().join("no-file")).unwrap();
+        }
         let mut controller = Controller::of(&process);
         controller.refuses = stage.is_none();
         let seen = Rc::new(RefCell::new(None));
@@ -689,12 +700,13 @@ fn a_bring_up_takes_one_start_s_mark_records_locks_and_directories_and_gives_the
         assert_eq!(ended.stopped, resets, "{named}");
         assert_eq!(
             (world.mark().exists(), world.starts()),
-            (!resets, usize::from(!resets)),
-            "{named}: the mark and the directories go together, behind every proven stop"
+            (!resets, usize::from(!resets || stuck)),
+            "{named}: the mark goes behind every proven stop, and the directories that can go with it"
         );
-        assert!(
-            ended.unlifted.is_none() && ended.unreturned.is_none(),
-            "{named}"
+        assert_eq!(
+            (ended.unlifted.is_some(), ended.unreturned.is_some()),
+            (false, stuck),
+            "{named}: a directory that stays is stated"
         );
     }
 }
