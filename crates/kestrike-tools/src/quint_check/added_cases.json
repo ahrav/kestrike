@@ -181,6 +181,18 @@
 {"family": "loss", "name": "loss-succession-mutant-refused-claim-takes-foreign-disk", "after": "loss-succession-mutant-pick-takes-used-disk"},
 {"family": "loss", "name": "loss-succession-mutant-refused-claim-shares-disk", "after": "loss-succession-mutant-refused-claim-takes-foreign-disk"},
 {"family": "loss", "name": "loss-succession-mutant-next-attempt-needs-memory", "after": "loss-succession-mutant-refused-claim-shares-disk"},
+{"family": "loss", "name": "loss-overtaken-typecheck", "after": "loss-succession-mutant-next-attempt-needs-memory"},
+{"family": "loss", "name": "loss-overtaken-safety-named", "after": "loss-overtaken-typecheck"},
+{"family": "loss", "name": "loss-overtaken-safety-designated", "after": "loss-overtaken-safety-named"},
+{"family": "loss", "name": "loss-overtaken-safety-designated-unguarded", "after": "loss-overtaken-safety-designated"},
+{"family": "loss", "name": "loss-overtaken-reach-witnessSealed", "after": "loss-overtaken-safety-designated-unguarded"},
+{"family": "loss", "name": "loss-overtaken-reach-witnessStandbyStopsSeal", "after": "loss-overtaken-reach-witnessSealed"},
+{"family": "loss", "name": "loss-overtaken-reach-witnessFenceRefusesSeal", "after": "loss-overtaken-reach-witnessStandbyStopsSeal"},
+{"family": "loss", "name": "loss-overtaken-reach-witnessSealRefusesNaming", "after": "loss-overtaken-reach-witnessFenceRefusesSeal"},
+{"family": "loss", "name": "loss-overtaken-reach-witnessSuccessorServes", "after": "loss-overtaken-reach-witnessSealRefusesNaming"},
+{"family": "loss", "name": "loss-overtaken-mutant-seal-over-a-standby", "after": "loss-overtaken-reach-witnessSuccessorServes"},
+{"family": "loss", "name": "loss-overtaken-mutant-name-over-an-unfenced-page", "after": "loss-overtaken-mutant-seal-over-a-standby"},
+{"family": "loss", "name": "loss-overtaken-mutant-seal-ignores-version", "after": "loss-overtaken-mutant-name-over-an-unfenced-page"},
 {"family": "coverage", "name": "coverage-run-repeatRestsOnAcknowledgedWrite", "after": "coverage-run-fencedBeforeFirstFill"},
 {"family": "coverage", "name": "coverage-mutant-repeat-from-coverage", "after": "coverage-mutant-ack-on-failed-reply"},
 {"family": "coverage", "name": "coverage-mutant-repeat-on-committed-timeout", "after": "coverage-mutant-repeat-from-coverage"},
@@ -400,6 +412,9 @@
 {"family": "suffix", "name": "suffix-run-lostBlockInsideItsCommand-reached", "after": "suffix-run-lostBlockInsideItsCommand"},
 {"family": "suffix", "name": "suffix-replay", "after": "suffix-run-lostBlockInsideItsCommand-reached"},
 {"family": "suffix", "name": "suffix-run-appenderWrap", "after": "suffix-run-damagedTail-reached"},
-{"family": "suffix", "name": "suffix-run-appenderWrap-reached", "after": "suffix-run-appenderWrap"}
+{"family": "suffix", "name": "suffix-run-appenderWrap-reached", "after": "suffix-run-appenderWrap"},
+{"family": "saturation", "name": "saturation-reach-witnessWriteBesideStep", "after": "saturation-reach-witnessSettledByWrite"},
+{"family": "saturation", "name": "saturation-mutant-write-moves-the-reserved-slot", "after": "saturation-mutant-extend-past-capacity"},
+{"family": "saturation", "name": "saturation-mutant-stage-ends-beside-a-step", "after": "saturation-mutant-write-moves-the-reserved-slot"}
 ]
 }

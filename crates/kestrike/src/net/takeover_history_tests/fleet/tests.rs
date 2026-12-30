@@ -2929,7 +2929,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         shard: 3,
         ..once
     });
-    let at = "shard 1 deposed tenures 1 reads volume 2 shard 3 other 0 writes 0".to_owned();
+    let at = "shard 1 deposed tenures 1 reads volume 2 shard 3 moved 1 other 0 writes 0".to_owned();
     assert_eq!(
         twice,
         Verdict::Fail(apart, at),
@@ -3191,6 +3191,10 @@ impl Store for Unwinding {
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.0.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
     }
 }
 
