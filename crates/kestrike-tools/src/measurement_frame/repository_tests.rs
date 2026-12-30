@@ -1661,6 +1661,88 @@ fn a_lookup_reads_git_s_answer_and_any_other_end_is_a_fault() {
     assert_eq!(held_show(&reader, &second, &path), Ok(None));
 }
 
+/// A base that names a path in a commit names no commit. The commit holds the files `notes` and
+/// `notes^{commit}`: behind the colon Git reads `^{commit}` as part of the file's name, so its one
+/// lookup of `HEAD:notes^{commit}` prints the id of the second file's blob at exit 0, as the
+/// fixture's own Git shows. `git_show`, `prior_log` and `own_commit` refuse `HEAD:notes` as naming
+/// no commit, behind two starts: the name alone, and the commit of the id Git printed for it,
+/// which is the blob of `notes`. Three names that hold a colon and name the commit read the log
+/// behind those two starts: `HEAD` at a date with a time, `HEAD` at a commit found by a message
+/// that holds a colon, and a commit found by its message, `:/<text>`. That rejects a reader that
+/// takes the id Git prints for `<name>^{commit}` as the commit, under which `check --base` reads
+/// a blob as its base and skips its comparison, and one that refuses every name with a colon.
+#[test]
+fn a_base_that_names_a_path_in_a_commit_names_no_commit() {
+    let scratch = repository(
+        "path-base",
+        &[
+            ("notes", b"notes\n"),
+            ("notes^{commit}", b"other\n"),
+            ("verification/measurement/revisions.json", &committed_log()),
+        ],
+    );
+    let root = &scratch.0;
+    let id = commit(root, "Hold: notes and the log");
+    assert_eq!(
+        answer(root, &["rev-parse", "--verify", "HEAD:notes^{commit}"]),
+        fed(root, &["hash-object", "--stdin"], b"other\n"),
+        "Git reads the peel behind the colon as part of the file's name"
+    );
+    let notes = answer(root, &["rev-parse", "HEAD:notes"]);
+    let bin = Scratch::new("path-base-bin");
+    let log = bin.0.join("git.log");
+    let reader = Sources::new(root.clone(), root.clone(), git_stand_in(&bin.0, &log, ""));
+    let prefix = format!(
+        "--no-replace-objects -c core.useReplaceRefs=false -C {} rev-parse --verify --quiet \
+         --end-of-options",
+        root.display()
+    );
+    let path = Text::from("verification/measurement/revisions.json");
+    let base = Text::from("HEAD:notes");
+    let reads: [&dyn Fn() -> (Kind, String); 3] = [
+        &|| refused(git_show(&reader, &base, &path)),
+        &|| refused(prior_log(&reader, &base)),
+        &|| refused(own_commit(&reader, &base)),
+    ];
+    for read in reads {
+        assert_eq!(
+            read(),
+            (
+                Kind::Refused,
+                "revision 'HEAD:notes' names no commit of this repository".to_owned()
+            )
+        );
+        assert_eq!(
+            logged(&log),
+            [
+                format!("{prefix} HEAD:notes"),
+                format!("{prefix} {notes}^{{commit}}"),
+            ]
+        );
+    }
+    for name in [
+        "HEAD@{2000-01-01 00:00:00}",
+        "HEAD^{/Hold: notes}",
+        ":/Hold: notes",
+    ] {
+        assert_eq!(
+            prior_log(&reader, &Text::from(name)),
+            Ok(Some(parsed_log())),
+            "{name}"
+        );
+        let starts = logged(&log);
+        assert_eq!(starts.len(), 6, "{name}: {starts:?}");
+        assert_eq!(
+            starts[..2],
+            [
+                format!("{prefix} {name}"),
+                format!("{prefix} {id}^{{commit}}")
+            ],
+            "{name}"
+        );
+    }
+}
+
 /// A tree that Git cannot read on the way to a path is a fault of the read and no absent path.
 /// The root tree of the first commit names a tree the store lacks as `verification`, and the
 /// second is a commit object whose root tree the store lacks. The fixture's own Git ends its

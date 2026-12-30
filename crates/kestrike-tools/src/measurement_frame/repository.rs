@@ -128,28 +128,32 @@ impl Sources {
 /// `git_show` returns the bytes of the blob at `path` in the tree of the commit that `revision`
 /// resolves to, or `Ok(None)` where that commit holds no such path. It asks Git for
 /// `<revision>^{commit}`, with `--end-of-options` so Git treats a leading `-` as part of the name,
-/// and then lists the entry of `path` in the tree of the commit that lookup printed, with
+/// or, for a `revision` that holds a colon, for the name and then for the commit of the id Git
+/// printed, as `resolved` states; it then lists the entry of `path` in the tree of the commit
+/// that lookup printed, with
 /// `ls-tree -z --full-tree <commit> -- :(literal)<path>`. An empty listing at exit 0 is the absent
 /// path. A listing that ends in any other way is a fault: Git lists nothing, at exit 1, below a
 /// tree it cannot read, so a failed listing shows nothing about the path. The frame so reads Git's
 /// answer and not its failure, and it reads the path of the commit it first resolved: a name that
 /// moves or goes between the starts changes nothing of the read. The listing starts without the
-/// variables of [`git::PATHSPEC_MODES`], under which Git reads the magic `:(literal)` as part of
-/// the path's name and lists nothing for a path that stands.
+/// variables of [`git::PATHSPEC_MODES`]: in the literal mode Git reads the magic `:(literal)` as
+/// part of the path's name and lists nothing for a path that stands.
 ///
 /// The listing's output is held to one record of a mode, a kind, a full object id and `path`. The
 /// blob is then read by that id with `cat-file -t`, `-s` and `blob`, each status read before its
 /// output and before the next start, and its bytes are held to the size Git gave and to the id.
 /// Refusals and faults name `revision` as the caller gave it.
 ///
-/// The names `git_show` is held to are a commit's id, a branch, `HEAD`, and a tag's name or id
-/// where the tag ends at a commit, to which Git peels it. [`held_show`] is the read that holds
-/// `revision` to a commit's own id.
+/// The names `git_show` is held to are a commit's id, a branch, `HEAD`, a tag's name or id
+/// where the tag ends at a commit, to which Git peels it, and each other name that Git resolves
+/// to a commit. A name that resolves to another object, as `<revision>:<path>` does, names no
+/// commit. [`held_show`] is the read that holds `revision` to a commit's own id.
 ///
 /// # Errors
 ///
 /// Refusals: `revision '<revision>' names no commit of this repository` for an empty `revision`,
-/// ahead of any start of Git, for one whose lookup Git answers with exit 1, and for one whose
+/// ahead of any start of Git, for one whose lookup Git answers with exit 1, at either start of a
+/// name that holds a colon, and for one whose
 /// lookup prints anything but one full object id; and, for the blob, `<path> at <revision> is no
 /// readable blob` for an entry of another kind than a blob, as a tree and a submodule's commit
 /// are, for a `cat-file -t` that exits 1 or prints another kind, and for a `cat-file -s` that
@@ -179,7 +183,8 @@ pub fn git_show(
 /// `own_commit` passes where `id` resolves to itself as a commit: Git's lookup of `<id>^{commit}`
 /// exits 0 and prints `id`, byte for byte once the white space at both ends of the print is
 /// dropped. It makes that one lookup, with `--end-of-options` ahead of the name, in the repository
-/// Git finds from the root of `sources`.
+/// Git finds from the root of `sources`; an `id` that holds a colon, which no object id does,
+/// takes the two lookups of `resolved` and is refused, since no id Git prints for it equals it.
 ///
 /// Git peels the id of an annotated tag that ends at a commit, also through a tag of a tag, to
 /// that commit, and resolves a unique abbreviation and a branch to a commit: each prints another
@@ -243,15 +248,15 @@ fn unnamed(revision: &Text) -> Refusal {
 
 /// `parsed` is Git's answer to `rev-parse --verify --quiet --end-of-options <lookup>`, for which
 /// Git takes exactly one name: what Git prints, without the white space at both ends, for exit 0,
-/// and `None` for exit 1, Git's negative answer. `lookup` is encoded once, and the faults show it
-/// as the caller of the read wrote it.
+/// and `None` for exit 1, Git's negative answer. `lookup` is encoded once. `named` is the lookup
+/// as the caller of the read wrote it, which the fault of a failed Git shows.
 ///
 /// # Errors
 ///
 /// A `lookup` that cannot be encoded as an argument is a fault ahead of any start. Any end of Git
 /// other than exit 0 and exit 1, a signal among them, is a fault that carries Git's status and its
 /// standard error, so a failing Git does not read as an absent commit.
-fn parsed(sources: &Sources, lookup: &Text) -> Result<Option<Vec<u8>>, Refusal> {
+fn parsed(sources: &Sources, lookup: &Text, named: &Text) -> Result<Option<Vec<u8>>, Refusal> {
     let name = argument(lookup)?;
     let done = shown(
         sources,
@@ -261,7 +266,7 @@ fn parsed(sources: &Sources, lookup: &Text) -> Result<Option<Vec<u8>>, Refusal> 
     match done.status.code() {
         Some(0) => Ok(Some(stripped(&done.stdout).to_vec())),
         Some(1) => Ok(None),
-        _ => Err(failed("rev-parse", lookup, &done)),
+        _ => Err(failed("rev-parse", named, &done)),
     }
 }
 
@@ -281,19 +286,45 @@ fn failed(command: &str, named: &Text, done: &Output) -> Refusal {
     ))
 }
 
-/// `resolved` returns the id of the commit that `revision` resolves to, as Git prints it for
-/// `<revision>^{commit}`, or `None` where Git answers that it resolves to none, or prints anything
-/// but one full object id. An empty `revision` gives `None` ahead of any start of Git.
+/// `resolved` returns the id of the commit that `revision` resolves to, or `None` where Git
+/// answers that it resolves to none, or prints anything but one full object id. An empty
+/// `revision` gives `None` ahead of any start of Git.
+///
+/// A `revision` with no colon is looked up once, as `<revision>^{commit}`. Behind a colon Git
+/// reads `^{commit}` as part of a path's name, in `<revision>:<path>`, or of a searched text, in
+/// `:/<text>`, so the one lookup of `HEAD:notes^{commit}` can print the id of a blob at exit 0.
+/// A `revision` that holds a colon is therefore resolved once, by itself, and the id Git printed
+/// for it, held to a full object id, is then looked up as `<id>^{commit}`: a name that resolves
+/// to a blob or a tree resolves to no commit, and a name that Git resolves to a commit, as
+/// `HEAD@{<a date with a time>}` and `:/<text>`, keeps that commit. The fault of a failed Git
+/// names the lookup as the caller wrote it, `<revision>` at the first of the two starts and
+/// `<revision>^{commit}` at the second.
 fn resolved(sources: &Sources, revision: &Text) -> Result<Option<Text>, Refusal> {
     if revision.is_empty() {
         return Ok(None);
     }
-    let reply = parsed(sources, &text!(revision, "^{commit}"))?;
-    Ok(reply
+    let peeled = text!(revision, "^{commit}");
+    if !revision.as_bytes().contains(&b':') {
+        return Ok(object_id(parsed(sources, &peeled, &peeled)?));
+    }
+    let Some(named) = object_id(parsed(sources, revision, revision)?) else {
+        return Ok(None);
+    };
+    Ok(object_id(parsed(
+        sources,
+        &text!(named, "^{commit}"),
+        &peeled,
+    )?))
+}
+
+/// `object_id` is `reply` as a text where it is one full object id, and `None` for any other
+/// reply and for no reply.
+fn object_id(reply: Option<Vec<u8>>) -> Option<Text> {
+    reply
         .as_deref()
         .and_then(|reply| std::str::from_utf8(reply).ok())
         .filter(|id| git::is_object_id(id))
-        .map(Text::from))
+        .map(Text::from)
 }
 
 /// `blob_at` reads the blob at `path` in the tree of `commit`, the id its caller resolved, and

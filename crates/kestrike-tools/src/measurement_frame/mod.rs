@@ -67,7 +67,8 @@
 //! `--base REV` and a log Git finds at REV, a record whose digest that log does not hold last needs
 //! a new version behind that log's entries. With `--base REV`, each kind's list in the log
 //! committed at REV must be the start of the current list of that kind; `check` exits 2 where REV
-//! names no commit, or where the log Git finds at REV is no readable blob, passes the blob limit,
+//! names no commit, as a name that Git resolves to a blob or a tree does (`HEAD:notes`), or where
+//! the log Git finds at REV is no readable blob, passes the blob limit,
 //! is no JSON or lacks a list for a kind, and skips the prefix check where Git's listing of the
 //! commit REV resolves to holds no entry at the log's path. The log is read at the commit that REV
 //! first resolved to, so a branch or a tag that moves or goes while `check` runs changes nothing

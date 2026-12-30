@@ -788,6 +788,38 @@ fn check_reads_its_base_s_log_at_a_tag_s_id_its_name_a_branch_and_head() {
     }
 }
 
+/// `check --base` refuses a base that names a path in a commit, and takes one that names a commit
+/// by its message. The tree's commit holds the log and the files `notes` and `notes^{commit}`,
+/// for which Git's one lookup of `HEAD:notes^{commit}` prints a blob's id. `check --base
+/// HEAD:notes` exits 2 with the refusal of a revision that names no commit and prints no open
+/// list; `check --base` with `:/` and the commit's message replays the recorded row of a base
+/// with the log. That rejects a check that takes the printed id for the commit, reads no log at
+/// it and skips its comparison.
+#[test]
+fn check_refuses_a_base_that_names_a_path_in_a_commit() {
+    let name = "a base with the log";
+    let tree = tree(&[
+        (LOG, input("log").as_bytes()),
+        ("notes", b"notes\n"),
+        ("notes^{commit}", b"other\n"),
+    ]);
+    commit(tree.root(), name);
+    let mut sources = tree.sources();
+    let inputs = Inputs::of(row(name));
+    let args = recorded_args(row(name), &inputs.path(), "HEAD:notes");
+    assert_eq!(
+        ran(&args, &mut sources),
+        Ran {
+            exit: 2,
+            out: String::new(),
+            err: "measurement-frame: refused: revision 'HEAD:notes' names no commit of this \
+                  repository\n"
+                .to_owned(),
+        }
+    );
+    replayed(name, &mut sources, &format!(":/{name}"));
+}
+
 /// `check --base` ends as a fault at a base below which Git cannot read a tree. The tree's first
 /// commit holds the log; the bases are a commit whose root tree names a tree the store lacks as
 /// `verification` and a commit object whose root tree the store lacks. The fixture's own Git ends
