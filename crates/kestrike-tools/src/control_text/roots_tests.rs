@@ -598,6 +598,18 @@ fn a_placed_root_leaves_an_include_whose_literal_holds_a_backslash_as_written() 
     let kept = "::core::include!(\"a\\x2ers\");\n#[test]\nfn t() {}\n\n";
     let read = ("lib.rs", kept.to_owned());
     assert_eq!(placed_text(&package).unwrap(), Some(read));
+    let mut asked = Vec::new();
+    let opened = &mut |path: &Path| asked.push(path.to_owned());
+    super::roots::spliced_with(
+        root,
+        &source,
+        &package,
+        &source.join("lib.rs"),
+        super::walk::Walk::Placed,
+        opened,
+    )
+    .unwrap();
+    assert_eq!(asked, [source.join("plain.rs")]);
     let opened = "#[test]\nfn decoy() {}\n\n#[test]\nfn t() {}\n\n";
     assert_eq!(
         crate_roots(&package).unwrap(),
@@ -704,8 +716,8 @@ fn a_placed_root_leaves_a_sibling_that_declares_a_module_out_of_an_inline_module
 /// a module of its own. A strict read refuses each by a count of the sibling's masked
 /// delimiters, with the sibling's path, so no test is taken from the moved items: the first
 /// where a walk selects the inline module that includes it, the second at the root's read. A
-/// sibling whose groups close is spliced, and the two siblings the kernel's roots include
-/// are read: the module tree of its roots and the worker's contract case.
+/// sibling whose groups close is spliced, and so is the module tree that the kernel's roots
+/// include.
 #[test]
 fn a_placed_root_refuses_a_sibling_that_closes_or_leaves_open_a_scope_of_its_includer() {
     use std::ffi::OsStr;

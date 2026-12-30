@@ -1035,8 +1035,7 @@ fn unmet(written: &Text, test: &Text, stands: bool, expected: ExpectedPanic) -> 
             *test,
             " is unreadable: should_panic stands in another form than one #[should_panic] or ",
             "one #[should_panic(expected = \"<text>\")], or differs between the places of the ",
-            "function, or macro syntax hides where the function's body opens, or the interpreter ",
-            "line of the file changes how the text below it reads"
+            "function, or macro syntax hides where the function's body opens"
         )),
     }
 }

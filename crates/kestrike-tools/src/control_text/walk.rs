@@ -6,16 +6,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::LazyLock;
 
-use regex::Regex;
-use unicode_ident::is_xid_continue;
-
-use crate::classes::{compiled, word_edges};
+use crate::classes::word_edges;
 use crate::ownership::{self, PathError};
 use crate::paths::pure;
 use crate::rust_text::{Lexeme, lexemes};
-use crate::rust_tokens::{interpreted, shebang_end};
 use crate::text::Text;
 
 use super::cfg::word_of;
@@ -23,6 +18,8 @@ use super::declarations::{Declaration, Scan, declarations, disabled, opens_inner
 #[cfg(doc)]
 use super::generated::spliced;
 use super::generated::too_large;
+#[cfg(doc)]
+use super::roots::lexed;
 use super::roots::{
     LIMIT, Root, crate_roots, open_source_with, placed_root, source_root, spliced_text, target_root,
 };
@@ -277,7 +274,7 @@ pub(super) fn scopes_with(
 /// `crate_name` that is `*`, that holds a NUL or that is no one name of a directory entry, and for
 /// a target that holds a NUL or is no such name: a lookup from one root reads one literal package.
 /// `InvalidData` with the file's path for a root, a sibling file the root includes or a module
-/// file that holds a carriage return with no line feed behind it or that [`misread`] refuses,
+/// file that holds a carriage return with no line feed behind it or that [`lexed`] refuses,
 /// with the flat file's path
 /// for a module declared with no path attribute whose flat file and `mod.rs` both stand, and
 /// with the file of the scope for a declaration or a scope whose attributes `gate` has no
@@ -433,58 +430,6 @@ fn unread(source: &Path, words: String) -> PathError {
     PathError::new(source, io::Error::new(io::ErrorKind::InvalidData, words))
 }
 
-/// Whether `text`, a file's source, opens with an interpreter line on which a comment or a
-/// literal starts that ends below it. The compiler discards the line ahead of its lexer, so a
-/// mask of such a text shows other code below the line than the compiler reads: a place that
-/// the build holds can be blank in it, and a comment's text can stand as code.
-fn interpreter_runs_on(text: &str) -> bool {
-    if !interpreted(text) {
-        return false;
-    }
-    let line = shebang_end(text);
-    let mut ahead = lexemes(text).into_iter();
-    ahead.any(|(_, start, end)| start < line && line < end)
-}
-
-/// The spelling of a raw literal whose `r`, with a `b` or a `c` ahead of it, touches what can end
-/// a literal, or a character outside ASCII.
-static TOUCHING: LazyLock<Regex> =
-    LazyLock::new(|| compiled("(?:[\"'#]|[^\\x00-\\x7f])[bc]?r#*\""));
-
-/// Whether the mask of `text` opens a raw literal at an `r` that the compiler reads into the token
-/// ahead of it: the suffix of a literal that ends there, or a name or a suffix that a character
-/// such as U+0301 continues, which the mask takes for no part of a word. The compiler then reads
-/// a plain literal at the quote, whose `\"` ends nothing, and the two part behind it. A macro's
-/// input can hold each of those tokens.
-fn opens_raw_inside_a_token(text: &str) -> bool {
-    let mut ended = None;
-    TOUCHING.is_match(text)
-        && lexemes(text).into_iter().any(|(kind, start, end)| {
-            let head = &text[..start];
-            let head = head.strip_suffix(['b', 'c']).unwrap_or(head);
-            let inside = ended == Some(head.len()) || head.ends_with(is_xid_continue);
-            ended = matches!(kind, Lexeme::String | Lexeme::Char).then_some(end);
-            inside && text[start..].starts_with('r')
-        })
-}
-
-/// The refusal of `text`, the source of the file at `source`, where a mask of it shows other
-/// code than the compiler reads: a strict walk takes nothing from such a file. The interpreter
-/// line of the file opens a comment or a literal that ends below it, or the mask opens a raw
-/// literal at an `r` that the compiler reads into the token ahead of it.
-pub(super) fn misread(text: &str, source: &Path) -> Option<PathError> {
-    let words = if interpreter_runs_on(text) {
-        "the file's interpreter line opens a comment or a literal that ends below it, and the \
-         compiler reads the file without that line"
-    } else if opens_raw_inside_a_token(text) {
-        "the file holds a raw literal whose prefix the compiler reads into the token ahead of it, \
-         and the reader does not read what follows as the compiler does"
-    } else {
-        return None;
-    };
-    Some(unread(source, words.to_owned()))
-}
-
 fn names_path(inner: &str) -> bool {
     if !inner.contains("path") {
         return false;
@@ -636,10 +581,9 @@ pub(super) fn listing_walk(
 ///
 /// `gated_listing_walk` returns `InvalidData` with the module file's path and line for a
 /// carriage return at the end of the file or directly before a byte other than a line feed,
-/// with the file's path for one that [`misread`] refuses, and with the flat file's path for a
-/// module declared with no path attribute whose
-/// flat file and `mod.rs` both stand. At module depth 128, and for a walk that enqueues more
-/// than 65,536
+/// with the file's path for one that [`lexed`] refuses,
+/// and with the flat file's path for a module declared with no path attribute whose flat file
+/// and `mod.rs` both stand. At module depth 128, and for a walk that enqueues more than 65,536
 /// states, it returns `InvalidData` with the scope's file path, and with the file of the
 /// declaring scope for a declaration whose attributes `gate` has no meaning for. A fault
 /// checking or reading a module file reports its path. The count of [`counted`] covers this
@@ -796,12 +740,6 @@ fn walked(
                     format!("module path reaches the depth limit of {DEPTH_LIMIT}"),
                 ),
             ));
-        }
-        if walk.strict()
-            && opens_file
-            && let Some(refusal) = misread(&body, &source)
-        {
-            return Err(refusal);
         }
         if listing && names.is_empty() && body.contains("/*") {
             let unclosed = |item: &(Lexeme, usize, usize)| item.0 == Lexeme::Unclosed;

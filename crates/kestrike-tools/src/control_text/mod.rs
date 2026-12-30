@@ -12,7 +12,7 @@
 //! widely, from each root of a package or of every package, and its answer names no exact
 //! target.
 //!
-//! No admission of the receipt verifier rests on such an answer. The verifier reads every
+//! No read of the receipt verifier's catalog rests on such an answer. The verifier reads every
 //! citation by a strict lookup from one root: a holder from the one root of its target, a
 //! target that a committed list or the entry of the citing lane places, and the library of a
 //! lane that runs one crate's library. A
@@ -23,22 +23,25 @@
 //! which lists it: it has no root to be read from, no test function is asked for it, and a
 //! `kani` control alone is read, strictly, from the library of the package that declaration
 //! names. A citation of any other job that none of them places is refused. The lenient
-//! walk answers two reports alone, the tool `classify-atomics` and the verifier's bulk
-//! check of witness sources, and neither decides an admission.
+//! walk answers two reports alone: the tool `classify-atomics`, whose refusals the verifier's
+//! admission takes for its census, and the verifier's bulk check of witness sources.
+//!
+//! A strict lookup reads each file without its interpreter line, which the compiler discards
+//! ahead of its lexer: the line is blank ahead of every mask, so it opens no comment and no
+//! literal and holds no attribute.
 //!
 //! What a strict lookup refuses, by the two ways of the paragraph above. With the file's
-//! path: a source with a carriage return and no line feed behind it; a source whose
-//! interpreter line opens a comment or a literal that ends below it, since the compiler
-//! discards the line and what it opens; a source in which the compiler reads the `r` ahead
-//! of a quote into the token ahead of it, as into the suffix of a literal, and the reader
-//! opens a raw literal there; a module with no path
+//! path: a source with a carriage return and no line feed behind it; a source in which the
+//! compiler reads an `r` ahead of a quote into the token ahead of it, as into the suffix of a
+//! literal, and the reader's mask does not; a module with no path
 //! attribute for which both of its default files stand; a module or a scope on the way
 //! whose attributes the lookup's build cannot weigh; a walk past its bounds of depth, of
 //! states or of bytes; a sibling file that a root includes at a scope the lookup takes
 //! and that the reader cannot take as the build does, which is one it cannot read,
 //! one whose delimiters do not close within it, one that ends in a line comment with no
-//! line feed, and one with such an interpreter line or such an `r`; and, with the root's path,
-//! an include of a sibling file that stands under an outer
+//! line feed, and one with such an `r`; and, with the root's path, an include by another path
+//! than `::core::include!`, or in a root that gives the name `core` to another crate, and an
+//! include of a sibling file that stands under an outer
 //! attribute. The lookup asks for the sibling
 //! of each include it would take ahead of the include's own attributes, so a sibling it
 //! cannot read is refused under a `cfg` that leaves its include out of the build as well.
@@ -56,19 +59,18 @@
 //! splice reads, where it stands inside an inline module and the masked code of its sibling
 //! file holds the token `mod`, where it stands inside another delimiter than the brace of
 //! an inline module, where its sibling leaves a block comment open at its end, where its
-//! file name holds a backslash, where it stands in the place of an expression, where the root
-//! gives the name `core` to another crate, and where it is written otherwise than
-//! `::core::include!("<name>");` at its line's start, with no `/` in the file name: a file
-//! that the root does not spell can give every other name of the call to another macro. A test
+//! file name holds a backslash, where it stands in the place of an expression, which gives
+//! the scope no item, and where it is written otherwise than `include!("<name>");` at its
+//! line's start behind an optional `::`, `core::` or `std::`, with no `/` in the file name. A test
 //! that such a file alone declares is refused as one that its target does not declare. An
 //! include inside an inline module is read only where the lookup's walk selects that
 //! module: in a module that the build leaves out, or that the cited name's way does not
 //! enter, the sibling is not opened and refuses nothing.
 //!
 //! A strict lookup reads a crate of the edition 2021 or a later one, whose manifest names no
-//! dependency `core`: an earlier edition reads `cr"` as a name and a plain string and `::core`
-//! as a module of the root, and such a dependency takes the name `::core`. It takes the
-//! `include!` of a list of the build script for the standard library's macro.
+//! dependency `core`, and checks neither: an earlier edition reads `cr"` as a name and a plain
+//! string and `::core` as a module of the root, and such a dependency takes the name `::core`.
+//! A case of the receipt verifier's rooting holds the packages of this checkout to it.
 
 #[cfg(test)]
 pub(crate) mod built_tests;
@@ -103,7 +105,7 @@ pub(crate) use generated::{attributed, item_starts_at, spliced};
 pub(crate) use items::live_text;
 pub(crate) use items::{body_opens_inner, listed_name};
 pub use reader::{Reader, control_text, declares_test};
-pub(crate) use roots::{Root, Siblings, placed_root, source_root};
+pub(crate) use roots::{Root, Siblings, lexed, placed_root, source_root};
 pub(crate) use walk::{Declared, Input, gated_listing_walk};
 pub use walk::{Gate, Scope, Start, module_scopes};
 

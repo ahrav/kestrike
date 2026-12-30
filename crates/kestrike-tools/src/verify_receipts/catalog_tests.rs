@@ -1,6 +1,7 @@
 //! These tests exercise the catalog's record checks with small inventory, workflow, and crate
 //! fixtures.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path};
 
@@ -679,8 +680,7 @@ fn a_should_panic_of_an_unread_form_refuses_its_control_whatever_the_violation()
     let reason = "missing-violation: the expected panic text of m::conditional is unreadable: \
                   should_panic stands in another form than one #[should_panic] or one \
                   #[should_panic(expected = \"<text>\")], or differs between the places of the \
-                  function, or macro syntax hides where the function's body opens, or the \
-                  interpreter line of the file changes how the text below it reads";
+                  function, or macro syntax hides where the function's body opens";
     for violation in ["a text under a condition", "never"] {
         assert_eq!(
             violations(&[("m::conditional", violation)]),
@@ -1024,7 +1024,7 @@ const PLACED_SOURCES: [(&str, &str); 12] = [
     ),
     (
         "crates/kestrike-tools/tests/tools.rs",
-        "include!(concat!(env!(\"OUT_DIR\"), \"/cases.rs\"));\n",
+        "::core::include!(::core::concat!(::core::env!(\"OUT_DIR\"), \"/cases.rs\"));\n",
     ),
     (
         "crates/kestrike-tools/tests/words.rs",
@@ -1917,11 +1917,12 @@ fn a_target_at_another_file_of_src_is_read_from_its_own_file() {
     assert_eq!(far("unit", &files, "unit"), lacking("unit"));
 }
 
-/// The admission judges a control by the function that the compiler builds, or refuses it, in
-/// each source form of the rows that the strict read is held to. A control on the text that
+/// The catalog's admission judges a control by the function that the compiler builds, or refuses
+/// it, in each source form of the rows that the strict read is held to. A control on the text that
 /// the compiler does not apply is admitted in none of the crates. A control on the compiler's
-/// text is admitted where the read gives the function, and refused where it takes none. A read
-/// that ends in a fault ends the judgment with the fault's words, whatever the control says.
+/// text draws no refusal where the read gives the function, and is refused with its citation where
+/// it takes none. A read that ends in a fault ends the judgment with the fault's words and its
+/// file, whatever the control says.
 #[test]
 fn a_control_on_a_text_the_compiler_does_not_apply_is_admitted_in_no_source_form() {
     for row in rows() {
@@ -1940,7 +1941,7 @@ fn a_control_on_a_text_the_compiler_does_not_apply_is_admitted_in_no_source_form
         } else {
             ""
         };
-        let manifest = format!("[package]\nname = \"far\"\n{binary}{table}");
+        let manifest = format!("[package]\nname = \"far\"\nedition = \"2024\"\n{binary}{table}");
         let named: Vec<(String, &str)> = row
             .files
             .iter()
@@ -1952,22 +1953,61 @@ fn a_control_on_a_text_the_compiler_does_not_apply_is_admitted_in_no_source_form
         let inventory = FAR.replace("TARGET", target).replace("c::t", row.id);
         let inventory = json::parse(&inventory).unwrap();
         let form = &row.form;
-        for (violation, admitted) in [("decoy", false), ("built", row.strict == Strict::Built)] {
+        for violation in ["decoy", "built"] {
             let records = [cites("a", &[row.id], &[control(row.id, violation)])];
             match (judging(&sources, &inventory, &records), row.strict) {
-                (Err(fault), Strict::Fault(words)) => {
+                (Err(fault), Strict::Fault(file, words)) => {
                     let fault = fault.to_string();
-                    assert!(fault.contains(words), "{form}: {fault}");
+                    let named = fault.contains(&format!("/crates/far/{file}"));
+                    assert!(named && fault.contains(words), "{form}: {fault}");
                 }
                 (Ok(found), Strict::Built | Strict::Absent) => {
                     let found = of_record(&found, "a");
-                    let refused = found.iter().any(|(code, _)| code == "missing-violation");
-                    assert_eq!(refused, !admitted, "{form}, {violation}: {found:?}");
+                    let codes: BTreeSet<&str> = found.iter().map(|(code, _)| &**code).collect();
+                    let expected: &[&str] = match (row.strict, violation) {
+                        (Strict::Built, "built") => &[],
+                        (Strict::Built, _) => &["missing-violation"],
+                        _ => &["missing-violation", "nonexistent-test"],
+                    };
+                    assert!(codes.iter().eq(expected), "{form}, {violation}: {found:?}");
                 }
                 (found, strict) => panic!("{form}: {strict:?} is stated, and it is {found:?}"),
             }
         }
     }
+}
+
+/// A test has one definition for each architecture, and one of the two stands behind an include
+/// whose name the crate can give to another macro. No answer on the other definition stands for
+/// the test: the read of the build that holds the include ends in a fault with the root's path. A
+/// build that no definition reaches is passed over, and the control is judged on the other's text.
+#[test]
+fn a_definition_behind_an_include_of_an_unclear_name_refuses_the_control_of_every_build() {
+    let held = "#[cfg(target_arch = \"x86_64\")]\nmod m {\n    #[should_panic(expected = \"one\")]\n    #[test]\n    fn t() {\n        panic!(\"one\")\n    }\n}\n";
+    let behind = "#[cfg(target_arch = \"aarch64\")]\nmod m {\n    include!(\"cases.rs\");\n}\n";
+    let cases = "#[should_panic(expected = \"two\")]\n#[test]\nfn t() {\n    panic!(\"two\")\n}\n";
+    let inventory = FAR.replace("TARGET", "far").replace("c::t", "m::t");
+    let inventory = json::parse(&inventory).unwrap();
+    let judged = |root: &str| {
+        let mut sources = ROOTED_SOURCES[..2].to_vec();
+        sources.extend([
+            (
+                "crates/far/Cargo.toml",
+                "[package]\nname = \"far\"\nedition = \"2024\"\n",
+            ),
+            ("crates/far/src/lib.rs", root),
+            ("crates/far/src/cases.rs", cases),
+        ]);
+        let records = [cites("a", &["m::t"], &[control("m::t", "one")])];
+        judging(&sources, &inventory, &records).map(|found| of_record(&found, "a"))
+    };
+    let fault = judged(&format!("{held}{behind}")).unwrap_err().to_string();
+    let words = "the root includes a file by another call than `::core::include!`";
+    assert!(
+        fault.contains(words) && fault.contains("/crates/far/src/lib.rs"),
+        "{fault}"
+    );
+    assert_eq!(judged(held).unwrap(), []);
 }
 
 fn held(files: &[(&str, &str)], call: &str) -> Result<Vec<(String, String)>, Fault> {

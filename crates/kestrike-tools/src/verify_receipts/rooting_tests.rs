@@ -4,9 +4,11 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
+use toml::de::{DeTable, DeValue};
+
 use super::{
-    COMPARED, Kind, Listed, Named, Rooting, candidates, components, declared, names_library,
-    rooting, rooting_and_harness,
+    COMPARED, Kind, Listed, Named, Rooting, candidates, components, declared, member,
+    names_library, rooting, rooting_and_harness,
 };
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::fault::Fault;
@@ -2049,4 +2051,105 @@ fn a_place_the_system_cannot_look_up_holds_no_regular_file_and_is_shown_within_a
         &[("tests/loop.rs", "loop.rs")],
     );
     assert_eq!(looped, Ok(unrooted("tests/loop.rs")));
+}
+
+/// The packages below `crates` of `top`, where the rooting takes each crate it is asked for, that
+/// stand outside the premise of the strict read of a control's text: a package of the edition 2021
+/// or a later one, which no dependency's name gives the name `core`. An edition that a manifest
+/// inherits is the workspace's, and a manifest that states none is of 2015. A dependency's name is
+/// its key in one of the three tables, of the package or of a target of it.
+fn outside_the_premise(top: &Path) -> Vec<String> {
+    fn within<'a, 'i>(value: Option<&'a DeValue<'i>>, key: &str) -> Option<&'a DeValue<'i>> {
+        match value {
+            Some(DeValue::Table(table)) => member(table, key),
+            _ => None,
+        }
+    }
+    let read = |path: &Path| fs::read_to_string(path).unwrap();
+    let whole = read(&top.join("Cargo.toml"));
+    let whole = DeTable::parse(&whole).unwrap();
+    let shared = within(member(whole.get_ref(), "workspace"), "package");
+    let mut held = Vec::new();
+    for entry in fs::read_dir(top.join("crates")).unwrap() {
+        let package = entry.unwrap().path();
+        let name = package.file_name().unwrap().to_str().unwrap().to_owned();
+        let text = read(&package.join("Cargo.toml"));
+        let manifest = DeTable::parse(&text).unwrap();
+        let manifest = manifest.get_ref();
+        let edition = match within(member(manifest, "package"), "edition") {
+            Some(DeValue::Table(_)) => within(shared, "edition"),
+            stated => stated,
+        };
+        let late =
+            matches!(edition, Some(DeValue::String(year)) if ["2021", "2024"].contains(&&**year));
+        if !late {
+            held.push(format!("{name}: the edition {edition:?}"));
+        }
+        let mut parts = vec![manifest];
+        if let Some(DeValue::Table(targets)) = member(manifest, "target") {
+            parts.extend(
+                targets
+                    .values()
+                    .filter_map(|target| match target.get_ref() {
+                        DeValue::Table(target) => Some(target),
+                        _ => None,
+                    }),
+            );
+        }
+        for part in parts {
+            for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                if within(member(part, kind), "core").is_some() {
+                    held.push(format!("{name}: a dependency `core` of [{kind}]"));
+                }
+            }
+        }
+    }
+    held.sort();
+    held
+}
+
+/// The strict read of a control's text checks no manifest: an earlier edition reads `cr"` as a
+/// name and a plain string and `::core` as a module of the root, and a dependency named `core`
+/// takes `::core`. This case holds that no package of the checkout that the tools were built
+/// from is such a one. It holds nothing for another checkout that an admission judges.
+#[test]
+fn each_package_of_the_checkout_is_one_that_the_strict_read_of_a_control_s_text_reads() {
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert_eq!(outside_the_premise(&checkout), [""; 0]);
+    let scratch = Scratch::new("rooting-premise");
+    let named = |name: &str, rest: &str| format!("[package]\nname = \"{name}\"\n{rest}");
+    let manifests = [
+        ("absent", ""),
+        ("early", "edition = \"2018\"\n"),
+        ("inherits", "edition.workspace = true\n"),
+        (
+            "late",
+            "edition = \"2021\"\n[dependencies]\ncore-foundation = \"1\"\n",
+        ),
+        (
+            "renamed",
+            "edition = \"2024\"\n[dev-dependencies]\ncore = { package = \"far\", path = \"../far\" }\n",
+        ),
+        (
+            "target",
+            "edition = \"2024\"\n[target.'cfg(unix)'.dependencies.core]\npath = \"../far\"\n",
+        ),
+    ];
+    let workspace =
+        "[workspace]\nmembers = [\"crates/*\"]\n[workspace.package]\nedition = \"2018\"\n";
+    written(&scratch.0, &[("Cargo.toml", workspace.as_bytes())]);
+    for (name, rest) in manifests {
+        let path = format!("crates/{name}/Cargo.toml");
+        written(&scratch.0, &[(path.as_str(), named(name, rest).as_bytes())]);
+    }
+    let held = outside_the_premise(&scratch.0);
+    let shown: Vec<&str> = held
+        .iter()
+        .map(|line| line.split(':').next().unwrap())
+        .collect();
+    assert_eq!(
+        shown,
+        ["absent", "early", "inherits", "renamed", "target"],
+        "{held:?}"
+    );
 }

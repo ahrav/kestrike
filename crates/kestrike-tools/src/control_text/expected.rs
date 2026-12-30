@@ -14,17 +14,16 @@
 //! above it is not read. `const` or `extern "C"` on a line of its own is such code; `pub` and
 //! `async` on a line of their own belong to the header, so the attributes above them are read.
 //!
-//! The text is the reader's. A lookup from one root, which an admission rests on, refuses a
+//! The text is the reader's. A lookup from one root, by which the catalog reads, refuses a
 //! file whose text it cannot hold as the compiler reads it: one with a carriage return that no
-//! line feed follows, one whose interpreter line opens a comment or a literal that ends
-//! below it, and one in which the compiler reads the `r` ahead of a quote into the token ahead
-//! of it, where the reader opens a raw literal. It takes a module's file and an included sibling
-//! where it reads the name as the
+//! line feed follows, and one in which the compiler reads an `r` ahead of a quote into the
+//! token ahead of it and the reader's mask does not. The interpreter line of each file is blank
+//! in it, as the compiler discards the first line of a file that opens with `#!` and no `[`, so
+//! nothing spelled on it is read and nothing opens on it. It takes a module's file and an
+//! included sibling where it reads the name as the
 //! compiler does, and otherwise takes no function through them. A root holds each sibling that
-//! the reader splices in the place of its `include!` call. The sibling's own interpreter line is
-//! blank there, as the compiler discards the first line of an included file that opens with `#!`
-//! and no `[`, so nothing spelled on it is read, and an outer attribute on the call refuses the
-//! root.
+//! the reader splices in the place of its `include!` call, and an outer attribute on the call
+//! refuses the root.
 //!
 //! The walk over a package's roots refuses none of those files, and what it gives rests on the
 //! sources it reads. A carriage return with no line feed behind it, of a root or a module file,
@@ -117,8 +116,8 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// it, and [`ExpectedPanic::Unreadable`] where two name it or an inner attribute does, and
 /// where the search for the body ends with none behind macro syntax ([`Body::Unresolved`]).
 ///
-/// A lookup from one root refuses a file whose interpreter line runs on below it, so its two
-/// masks agree below the line. The walk over a package's roots takes such a file, and the
+/// A lookup from one root reads a file with its interpreter line blank, so it has one mask. The
+/// walk over a package's roots keeps the line, and the
 /// reader selects the item in its own mask. Behind an interpreter line the read therefore gives
 /// [`ExpectedPanic::Unreadable`] where the two masks differ on the item from its header on, or
 /// where the run of attributes ends at code that the reader's mask shows blank in a part, from

@@ -332,9 +332,8 @@ impl<'a> Reader<'a> {
     /// `InvalidInput` for a start at one root beside a `crate_name` that is `*`, that holds a
     /// NUL or that is no one name of a directory entry, and for a target that holds a NUL or is
     /// no such name; `InvalidData` for a source read from one root that holds a carriage return
-    /// with no line feed behind it, whose interpreter line opens a comment or a literal that
-    /// ends below it, or in which the compiler reads the `r` ahead of a quote into the token
-    /// ahead of it and the reader opens a raw literal; and the path and error of a failed
+    /// with no line feed behind it, or in which the compiler reads an `r` ahead of a quote into
+    /// the token ahead of it and the reader's mask does not; and the path and error of a failed
     /// [module lookup](module_scopes).
     pub fn control_text_from(
         &mut self,

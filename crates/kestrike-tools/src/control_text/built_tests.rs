@@ -2,13 +2,16 @@
 //! row plants one source form, with the text that the compiler's test expects under the word
 //! `built` and a text it does not apply under the word `decoy`. What the compiler expects is
 //! the answer of the pinned compiler's own test harness for the row's files, and no answer of
-//! the reader.
+//! the reader: for each row it was taken once from the harness that
+//! `rustc 1.99.0 --edition 2024 --crate-name k --test <root>` builds, as
+//! `-Zunpretty=expanded` prints its entry for the row's id. No case runs the compiler.
 //!
-//! The strict read, which the admission rests on, gives the compiler's text for a row or takes
+//! The strict read, by which the catalog's admission takes a control's expected text, gives the
+//! compiler's text for a row or takes
 //! no text at all. The case of this file holds that for the reader, and
-//! `verify_receipts::catalog_tests` holds it for the admission over the same rows. The walk
-//! over a package's roots, which decides no admission, takes the other text for many of the
-//! forms, and each row states what it gives.
+//! `verify_receipts::catalog_tests` holds it for that admission over the same rows. The walk
+//! over a package's roots, by which no expected text is taken there, gives the other text for
+//! many of the forms, and each row states what it gives.
 
 use std::ffi::OsStr;
 
@@ -23,8 +26,8 @@ pub(crate) enum Strict {
     Built,
     /// No function: the id names no test of the target.
     Absent,
-    /// A fault whose words hold these.
-    Fault(&'static str),
+    /// A fault with the path of this file of the package, whose words hold these.
+    Fault(&'static str, &'static str),
 }
 
 /// What the walk over a package's roots gives for a row's test.
@@ -54,13 +57,16 @@ pub(crate) struct Made {
 
 const LIB: &str = "src/lib.rs";
 const MAIN: &str = "src/main.rs";
-const RETURNED: Strict = Strict::Fault("a carriage return with no line feed behind it");
-const RUNS_ON: Strict = Strict::Fault("the file's interpreter line opens a comment or a literal");
+const RETURNED: &str = "a carriage return with no line feed behind it";
+const UNNAMED: Strict = Strict::Fault(LIB, "the root includes a file by another call");
+const PARTED: &str = "an `r` ahead of a quote that the compiler reads into the token ahead";
 
 /// A test that expects `built` and holds the word `decoy` as a guard's message.
 const BUILT: &str = "#[should_panic(expected = \"built\")]\n#[test]\nfn t() {\n    assert!(true, \"decoy\");\n    panic!(\"built\")\n}\n";
 /// A test that expects no text and does not hold the word `decoy`.
 const BARE: &str = "#[test]\nfn t() {\n    let _ = \"built\";\n}\n";
+/// A macro that drops its input.
+const QUIET: &str = "macro_rules! quiet {\n    ($($t:tt)*) => {};\n}\n";
 const DECOY: &str =
     "#[should_panic(expected = \"decoy\")]\n#[test]\nfn t() {\n    panic!(\"decoy\")\n}\n";
 
@@ -106,13 +112,13 @@ fn returns() -> Vec<Made> {
         (&behind, false, Lenient::Decoy),
         (&above, true, Lenient::Untold),
     ] {
-        let place = if expects { "below" } else { "behind" };
+        let place = if expects { "below" } else { "ahead of" };
         let mut add = |file: &str, id, files: &[(&'static str, &str)], start, lenient| {
             let form = format!("a lone carriage return {place} the attribute, in {file}");
             rows.push(Made {
                 start,
                 expects,
-                strict: RETURNED,
+                strict: Strict::Fault(files.last().unwrap().0, RETURNED),
                 lenient,
                 ..made(&form, id, files)
             });
@@ -301,9 +307,9 @@ fn paths() -> Vec<Made> {
     ]
 }
 
-/// The rows of a file whose interpreter line opens a comment or a literal, which the compiler
-/// discards with the line and a mask of the whole text reads on. What the line opens hides the
-/// place that the compiler builds and ends inside a comment or a literal of the compiler's,
+/// The rows of a file's interpreter line, which the compiler discards ahead of its lexer. In most
+/// of them the line opens a comment or a literal, and a mask of the whole text reads it on: it hides
+/// the place that the compiler builds and ends inside a comment or a literal of the compiler's,
 /// whose text then stands as code. No `cfg` tells the two places apart but in the two rows
 /// that say so.
 fn interpreter_lines() -> Vec<Made> {
@@ -313,8 +319,8 @@ fn interpreter_lines() -> Vec<Made> {
     let shown =
         |live: &str, shown: &str| format!("#!/usr/bin/env tool \"\n/* \"\n{shown}*/ {live}");
     let (live, other) = (module("n", BUILT), module("n", DECOY));
-    let refused = |row: Made| Made {
-        strict: RUNS_ON,
+    let read = |row: Made| Made {
+        strict: Strict::Built,
         ..row
     };
     let mut rows = Vec::new();
@@ -330,30 +336,39 @@ fn interpreter_lines() -> Vec<Made> {
             ("src/m/n.rs", BUILT),
         ];
         let what = form("a module's declaration in a module file");
-        rows.push(refused(made(&what, "m::n::t", &files)));
+        rows.push(read(made(&what, "m::n::t", &files)));
         let files = [(LIB, &*declared), ("src/n.rs", BUILT)];
         let what = form("a module's declaration in a root");
-        rows.push(refused(made(&what, "n::t", &files)));
+        rows.push(read(made(&what, "n::t", &files)));
         let inline = make(&live, &other);
         let what = form("an inline module of a root");
-        rows.push(refused(made(&what, "n::t", &[(LIB, &*inline)])));
+        rows.push(read(made(&what, "n::t", &[(LIB, &*inline)])));
         let what = form("an inline module of a target's root");
         rows.push(Made {
             start: Start::Target("probe"),
             lenient: Lenient::Absent,
-            ..refused(made(&what, "n::t", &[("tests/probe.rs", &*inline)]))
+            ..read(made(&what, "n::t", &[("tests/probe.rs", &*inline)]))
         });
         let what = form("an inline module of a target's root in the sources");
         rows.push(Made {
             start: Start::Source("unit.rs"),
             lenient: Lenient::Absent,
-            ..refused(made(&what, "n::t", &[("src/unit.rs", &*inline)]))
+            ..read(made(&what, "n::t", &[("src/unit.rs", &*inline)]))
         });
         let included = make("::core::include!(\"cases.rs\");\n", &other);
         let files = [(LIB, &*included), ("src/cases.rs", &*live)];
         let what = form("an include of a root");
-        rows.push(refused(made(&what, "n::t", &files)));
-        let direct = make(BUILT, DECOY) + "fn main() {}\n";
+        // The call behind the comment of the second form does not open its line.
+        let strict = if opened == "a comment" {
+            Strict::Built
+        } else {
+            Strict::Absent
+        };
+        rows.push(Made {
+            strict,
+            ..made(&what, "n::t", &files)
+        });
+        let direct = make(&format!("\n{BUILT}"), DECOY) + "fn main() {}\n";
         let lenient = if opened == "a comment" {
             Lenient::Unreadable
         } else {
@@ -364,58 +379,81 @@ fn interpreter_lines() -> Vec<Made> {
             rows.push(Made {
                 start,
                 lenient,
-                ..refused(made(&what, "t", &[(root, &*direct)]))
+                ..read(made(&what, "t", &[(root, &*direct)]))
             });
         }
     }
     rows.extend([
-        refused(named(
+        read(named(
             "an interpreter line that opens a comment over a path",
             "#!/usr/bin/env tool /*\n#[path = \"named.rs\"]\n// */\n",
         )),
-        refused(named(
+        named(
             "an interpreter line that opens a comment over an applied path",
             "#!/usr/bin/env tool /*\n#[cfg_attr(all(), path = \"named.rs\")]\n// */\n",
-        )),
+        ),
     ]);
-    // Both masks show the keyword of the test's function at one offset, and the reader's own
-    // shows no header on its line.
+    // Both masks show the keyword of the test's function at one offset, and the mask of the whole
+    // text shows no header on its line.
     let second = format!("#[cfg(not(test))]\n{DECOY}");
-    for (form, opened, header) in [
+    for (form, opened, header, strict) in [
         (
             "an interpreter line whose raw string ends on the header's line, ahead of a second function under a `cfg`",
             "r#\"",
             "/* \"# */ fn t()",
+            Strict::Built,
         ),
         (
             "an interpreter line whose comment ends on the header's line, ahead of a second function under a `cfg`",
             "/*",
             "#[doc = \"*/\\\"\"] fn t()",
+            Strict::Absent,
         ),
     ] {
         let first = BUILT.replace("fn t()", header);
         let root = format!("#!/usr/bin/env tool {opened}\n#[cfg(test)]\n{first}{second}");
-        rows.push(refused(made(form, "t", &[(LIB, &*root)])));
+        rows.push(Made {
+            strict,
+            ..made(form, "t", &[(LIB, &*root)])
+        });
     }
     // Both masks show the keyword here as well. The head of the macro's call, which makes the
     // first function its input, stands in what the line opens, and the compiler's function
     // stands behind other code on its line, where no reader looks.
-    let quiet = "macro_rules! quiet {\n    ($($t:tt)*) => {};\n}\nquiet! {";
+    let quiet = format!("{QUIET}quiet! {{");
     let live = format!("const A: u8 = 0; {}", BUILT.replace("]\n", "] "));
     for (what, opened, closed) in [("a raw string", "r#\"", "\"#"), ("a comment", "/*", "*/")] {
         let root =
             format!("#!/usr/bin/env tool {opened}\n{quiet} // {closed}\n;\n{DECOY}}}\n{live}");
         let form = format!("an interpreter line that opens {what} over the head of a macro's call");
-        rows.push(refused(made(&form, "t", &[(LIB, &*root)])));
+        rows.push(made(&form, "t", &[(LIB, &*root)]));
     }
-    let gated = format!("#!/usr/bin/env tool /*\n#![cfg(any())]\n// */\n{DECOY}");
-    rows.push(Made {
-        expects: false,
-        lenient: Lenient::Unreadable,
-        ..refused(made(
+    for (form, gate, lenient) in [
+        (
             "an interpreter line that opens a comment over a gate no build holds",
-            "m::t",
-            &[(LIB, "mod m;\n"), ("src/m.rs", &*gated)],
+            "#!/usr/bin/env tool /*\n#![cfg(any())]\n// */\n",
+            Lenient::Unreadable,
+        ),
+        (
+            "an interpreter line whose literal stands ahead of a list, above a gate no build holds",
+            "#!\"tool\" [x];\n#![cfg(any())]\n",
+            Lenient::Decoy,
+        ),
+    ] {
+        let gated = format!("{gate}{DECOY}");
+        rows.push(Made {
+            expects: false,
+            lenient,
+            ..made(form, "m::t", &[(LIB, "mod m;\n"), ("src/m.rs", &*gated)])
+        });
+    }
+    let touching = format!("#!/usr/bin/env tool \"a\"r\"b\"\n{BUILT}");
+    rows.push(Made {
+        lenient: Lenient::Built,
+        ..read(made(
+            "an interpreter line on which an `r` ends a string's suffix",
+            "t",
+            &[(LIB, &*touching)],
         ))
     });
     // The included file's text ends the compiler's comment in the reader's text of the root,
@@ -423,8 +461,8 @@ fn interpreter_lines() -> Vec<Made> {
     let alone = "#!/usr/bin/env tool r#\"\n#[should_panic(expected = \"built\")]\n/* \"#\n::core::include!(\"gap.rs\");\n// */\n#[test]\nfn t() {\n    assert!(true, \"decoy\");\n    panic!(\"built\")\n}\n";
     rows.push(Made {
         lenient: Lenient::Untold,
-        ..refused(made(
-            "an include that the reader alone takes",
+        ..read(made(
+            "an include that a mask of the interpreter line alone shows",
             "t",
             &[
                 (LIB, alone),
@@ -489,14 +527,11 @@ fn includes() -> Vec<Made> {
             "t",
             &[(LIB, cases), ("src/cases.rs", &*line)],
         )),
-        Made {
-            strict: RUNS_ON,
-            ..read(made(
-                "an interpreter line of an included file that opens a comment",
-                "t",
-                &[(LIB, cases), ("src/cases.rs", &*below)],
-            ))
-        },
+        read(made(
+            "an interpreter line of an included file that opens a comment",
+            "t",
+            &[(LIB, cases), ("src/cases.rs", &*below)],
+        )),
         untexted(made(
             "an attribute on the interpreter line of main.rs, which lib.rs includes",
             "m::t",
@@ -519,13 +554,12 @@ fn includes() -> Vec<Made> {
             ))
         },
         Made {
-            strict: RUNS_ON,
             lenient: Lenient::Absent,
-            ..made(
+            ..read(made(
                 "an interpreter line of main.rs that opens a literal, which lib.rs includes",
                 "m::t",
                 &[(LIB, "::core::include!(\"main.rs\");\n"), (MAIN, &*two)],
-            )
+            ))
         },
     ];
     let quiet = |name: &str| format!("macro_rules! {name} {{\n    ($($t:tt)*) => {{}};\n}}\n");
@@ -584,9 +618,12 @@ fn includes() -> Vec<Made> {
             ("src/names.rs", names),
         ];
         let form = format!("an include whose name {form} takes");
-        rows.push(made(&form, "m::t", &files));
+        rows.push(Made {
+            strict: UNNAMED,
+            ..made(&form, "m::t", &files)
+        });
     }
-    let absolute = "#[macro_use]\nmod names;\n::core::include!(\"cases.rs\");\n";
+    let absolute = "#[macro_use]\nmod names;\nconst A: u8 = 0 as core::primitive::u8;\n::core::include!(\"cases.rs\");\n";
     let files = [
         (LIB, absolute),
         ("src/names.rs", &*taken),
@@ -609,24 +646,31 @@ fn includes() -> Vec<Made> {
         ("src/names.rs", &*exported),
     ];
     let form = "an include of an inline module whose name an alias of the crate takes";
-    rows.push(made(form, "m::t", &files));
+    rows.push(Made {
+        strict: UNNAMED,
+        ..made(form, "m::t", &files)
+    });
     rows
 }
 
-/// The rows of a macro's input in which the compiler reads the `r` ahead of a quote into the
-/// token ahead of it, and the literal behind it as a plain one, whose `\"` does not end it. The
-/// mask takes a raw literal there, which ends at that quote, and a comment that the compiler's
-/// literal holds opens in it. The comment hides the compiler's function and ends inside a
-/// literal of the compiler's, whose text then stands as code.
+/// The rows of a macro's input in which the compiler reads a first `r` into the token ahead of
+/// it and the mask does not. In most of them the literal behind the `r` is a plain one, whose `\"`
+/// does not end it: the mask takes a raw literal there, which ends at that quote, and a comment
+/// that the compiler's literal holds opens in it. The comment hides the compiler's function and
+/// ends inside a literal of the compiler's, whose text then stands as code. In the others the
+/// compiler's literal is a raw one behind a second `r`, and the mask's plain one runs on.
 fn literals() -> Vec<Made> {
     let file = |tokens: &str, live: &str, shown: &str| {
         format!(
-            "macro_rules! quiet {{\n    ($($t:tt)*) => {{}};\n}}\nquiet!({tokens}\"\\\" /* \");\n{live}const S: &str = r#\"*/ );\n{shown}\"#;\n// \"\n"
+            "{QUIET}quiet!({tokens}\"\\\" /* \");\n{live}const S: &str = r#\"*/ );\n{shown}\"#;\n// \"\n"
         )
     };
-    let refused = |row: Made| Made {
-        strict: Strict::Fault("the file holds a raw literal whose prefix the compiler reads"),
-        ..row
+    let refused = |row: Made| {
+        let held = row.files.last().unwrap().0;
+        Made {
+            strict: Strict::Fault(held, PARTED),
+            ..row
+        }
     };
     let mut rows = Vec::new();
     for (what, tokens) in [
@@ -641,6 +685,22 @@ fn literals() -> Vec<Made> {
         rows.push(refused(made(&form, "t", &[(LIB, &*root)])));
     }
     let text = file("\"a\"r", BUILT, DECOY);
+    for (what, tokens) in [
+        ("a raw string", "\"a\"r#r\"\\\""),
+        ("a raw byte string with marks", "'a'r#br#\"\\\"#"),
+        (
+            "a raw string behind a number with a combining mark",
+            "1x\u{301}r#r\"\\\"",
+        ),
+    ] {
+        let shown = module("m", DECOY);
+        let root = format!(
+            "{QUIET}quiet!({tokens});\nmod m;\nconst S: &str = r#\" );\n{shown}\"#;\n// \"\n"
+        );
+        let form = format!("an `r` and a sign ahead of {what}");
+        let files = [("src/m.rs", BUILT), (LIB, &*root)];
+        rows.push(refused(made(&form, "m::t", &files)));
+    }
     let form = |place: &str| format!("an `r` that ends a string's suffix, in {place}");
     let files = [(LIB, "mod m;\n"), ("src/m.rs", &*text)];
     rows.push(refused(made(&form("a module file"), "m::t", &files)));
@@ -691,9 +751,9 @@ pub(crate) fn rows() -> Vec<Made> {
 }
 
 /// A read from one root gives the function that the compiler builds with the text its test
-/// expects, or it gives neither: a fault that names the form, or no function of the id. No row
-/// gives the decoy, and none gives the function without its text. The walk over a package's
-/// roots gives what each row states.
+/// expects, or it gives neither: a fault that names the form's file, or no function of the id. No
+/// row gives the decoy, and none gives the function without its text. The gate of the strict read
+/// is that of a test build. The walk over a package's roots gives what each row states.
 #[test]
 fn a_read_from_one_root_gives_the_compiler_s_expected_text_or_takes_no_function() {
     let krate = OsStr::new("k");
@@ -711,33 +771,39 @@ fn a_read_from_one_root_gives_the_compiler_s_expected_text_or_takes_no_function(
             ExpectedPanic::NoText
         };
         let mut reader = Reader::new(&top.0);
-        let mut read = |start| {
-            let gate = &mut constant_gate;
-            let own = reader.own_text_in(row.id, krate, start, "", gate)?;
-            let said = reader.expected_panic_in(row.id, krate, start, "", gate)?;
-            Ok::<_, crate::ownership::PathError>((own, said))
+        let tested = &mut |attributes: &str| {
+            let left_out = attributes.contains("#[cfg(not(test))]");
+            constant_gate(attributes).map(|holds| holds && !left_out)
         };
-        match (row.strict, read(row.start)) {
-            (Strict::Built, Ok((own, said))) => {
+        let own = reader.own_text_in(row.id, krate, row.start, "", tested);
+        let said = reader.expected_panic_in(row.id, krate, row.start, "", tested);
+        match (row.strict, own, said) {
+            (Strict::Built, Ok(own), Ok(said)) => {
                 assert!(own.contains("built"), "{form}: {own}");
                 assert_eq!(said, expected, "{form}");
             }
-            (Strict::Absent, Ok(found)) => {
-                assert_eq!(found, (String::new(), ExpectedPanic::NoText), "{form}");
+            (Strict::Absent, Ok(own), Ok(said)) => {
+                assert_eq!((&*own, said), ("", ExpectedPanic::NoText), "{form}");
             }
-            (Strict::Fault(words), Err(fault)) => {
-                let said = fault.error().to_string();
-                assert!(said.contains(words), "{form}: {said}");
+            (Strict::Fault(file, words), Err(own), Err(said)) => {
+                for fault in [own, said] {
+                    let told = fault.error().to_string();
+                    assert!(told.contains(words), "{form}: {told}");
+                    assert_eq!(fault.path(), top.0.join("crates/k").join(file), "{form}");
+                }
             }
-            (strict, found) => panic!("{form}: {strict:?} is stated, and the read is {found:?}"),
+            (strict, own, said) => {
+                panic!("{form}: {strict:?} is stated, and the read is {own:?}, {said:?}")
+            }
         }
-        let (own, said) = read(Start::Roots).unwrap();
-        let lenient = match said {
+        let own = reader.own_text(row.id, krate).unwrap();
+        let lenient = match reader.expected_panic(row.id, krate).unwrap() {
             _ if own.is_empty() => Lenient::Absent,
             ExpectedPanic::Unreadable => Lenient::Unreadable,
             ExpectedPanic::Text(text) if text == "decoy" => Lenient::Decoy,
             said if said == expected => Lenient::Built,
-            _ => Lenient::Untold,
+            ExpectedPanic::NoText => Lenient::Untold,
+            other => panic!("{form}: the walk over the roots gives {other:?}"),
         };
         assert_eq!(lenient, row.lenient, "{form}");
     }

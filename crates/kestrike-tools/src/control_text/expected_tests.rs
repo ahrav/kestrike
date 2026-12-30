@@ -1170,8 +1170,9 @@ fn unread_sources(directory: &Path) -> (usize, Vec<String>) {
 /// comment at such a byte, so behind one the two would part: the walk's text would show the
 /// comment's tail as code, a `should_panic` spelled there as an attribute, and a comment between
 /// an attribute and its `fn` as the end of the run. What that walk gives rests on what this case
-/// holds, and no admission rests on that walk: a lookup from one root refuses each form below or
-/// reads it as the compiler does, which the rows of `built_tests` hold on made crates. No
+/// holds, and so does the census of the atomic sites, which reads its witnesses through it. The
+/// catalog reads by lookups from one root, which refuse each form below or
+/// read it as the compiler does, which the rows of `built_tests` hold on made crates. No
 /// Rust source below `crates` of this checkout holds such a byte, and a root or a module file
 /// that those sources name is such a source, since no `#[path]` attribute of theirs names
 /// another file and no link to a directory stands there. The case also holds that no Rust

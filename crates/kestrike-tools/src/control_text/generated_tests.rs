@@ -18,7 +18,8 @@ use crate::paths::tests::Scratch;
 use crate::rust_text::code_text;
 
 const TOOLS_INCLUDE: &str = "include!(concat!(env!(\"OUT_DIR\"), \"/tools.rs\"));\n";
-const CASES_INCLUDE: &str = "include!(concat!(env!(\"OUT_DIR\"), \"/cases.rs\"));\n";
+const CASES_INCLUDE: &str =
+    "::core::include!(::core::concat!(::core::env!(\"OUT_DIR\"), \"/cases.rs\"));\n";
 const TOOLS: &str = "kestrike-tools";
 
 /// The script's own call: the listed directory is the file the list is read for, and the
@@ -120,7 +121,7 @@ fn the_restated_rule_declares_the_modules_the_build_script_wrote_for_the_checkou
         include_str!(concat!(env!("OUT_DIR"), "/cases.rs")),
     ];
     for (generated, wrote) in GENERATED.iter().zip(wrote) {
-        let file = generated.file;
+        let file = generated.includer;
         let listed = package.join(generated.directory);
         let modules = list(&listed, generated.skip, generated.taken).unwrap();
         assert!(modules.len() >= 2, "{file}");
@@ -209,6 +210,15 @@ fn an_include_reads_as_its_declarations_in_its_own_file_of_a_tools_package_alone
         (package.join("src/lib.rs"), TOOLS_INCLUDE.to_owned()),
         (tools.join("mod.rs"), CASES_INCLUDE.to_owned()),
         (cases.join("tools.rs"), TOOLS_INCLUDE.to_owned()),
+        // A macro that a case module exports takes each bare name of a call in the target's root.
+        (
+            cases.join("tools.rs"),
+            CASES_INCLUDE.replace("::core::", ""),
+        ),
+        (
+            cases.join("tools.rs"),
+            CASES_INCLUDE.replace("::core::env", "env"),
+        ),
         (tools.join("mod.rs"), format!("// {TOOLS_INCLUDE}")),
         (tools.join("mod.rs"), format!("/*\n{TOOLS_INCLUDE}*/\n")),
         (
@@ -233,6 +243,12 @@ fn an_include_reads_as_its_declarations_in_its_own_file_of_a_tools_package_alone
             path.display()
         );
     }
+    let root = cases.join("tools.rs");
+    let aliased = format!("extern crate self as core;\n{CASES_INCLUDE}");
+    let refused = spliced(aliased, &root).unwrap_err();
+    assert_eq!(refused.path(), root);
+    let words = "the file gives the name `core` to another crate";
+    assert!(refused.error().to_string().starts_with(words));
 }
 
 /// A tool's test resolves from the library's root through the tool rule, and a case's test from
@@ -585,10 +601,10 @@ fn the_keywords_and_the_list_parameters_are_the_build_script_s() {
     assert_eq!(keywords, KEYWORDS);
     let mut calls = calls.into_iter();
     for generated in &GENERATED {
-        let mut words = calls.next().expect(generated.file);
+        let mut words = calls.next().expect(generated.includer);
         assert_eq!(words.remove(0), generated.directory);
         assert_eq!(words.remove(0), generated.skip);
-        assert_eq!(words, generated.taken, "{}", generated.file);
+        assert_eq!(words, generated.taken, "{}", generated.includer);
     }
     assert_eq!(calls.next(), None);
 }

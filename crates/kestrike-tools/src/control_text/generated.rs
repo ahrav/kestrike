@@ -26,17 +26,13 @@ use std::fs;
 use std::io;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::LazyLock;
 
-use regex::Regex;
-
-use crate::classes::compiled;
 use crate::ownership::PathError;
 use crate::rust_text::code;
 use crate::rust_tokens::shebang_end;
 
 use super::declarations::{blanks, nested, outermost};
-use super::roots::LIMIT;
+use super::roots::{ALIASING, LIMIT};
 
 /// One module of a listed directory: `id` is the module's name, `root` the path of its source
 /// file under the directory as the caller names it, and `relative` the same file's path from the
@@ -195,11 +191,11 @@ pub(super) fn list_within(
     Ok(modules)
 }
 
-/// One file the build script generates: `includer` is the file of the package that includes it,
-/// `directory` the directory the script lists for it, with `skip` and `taken` as it passes them to
-/// its `list`, and `public` whether it declares each module `pub`.
+/// One file the build script generates: `includer` is the file of the package that includes it by
+/// the statement `call`, `directory` the directory the script lists for it, with `skip` and
+/// `taken` as it passes them to its `list`, and `public` whether it declares each module `pub`.
 struct Generated {
-    file: &'static str,
+    call: &'static str,
     includer: &'static str,
     directory: &'static str,
     skip: &'static str,
@@ -210,9 +206,15 @@ struct Generated {
 /// The tools package's directory below a checkout's top, which the build script holds as `PLACE`.
 const PACKAGE: &str = "crates/kestrike-tools";
 
+/// The two generated files. `tests/tools.rs` is a root, where a macro that any case module exports
+/// takes a bare `include!`, `concat!` or `env!`, so its call is read by the standard library's
+/// paths alone. The names of the call in `src/tools/mod.rs` are bare, and the reader takes them for
+/// the standard library's: no module of the crate gives them to another macro, which the seal cases
+/// of `tests/measure/above.rs` hold for `macro_use`, for a definition ahead of the module and for
+/// an import of the file.
 const GENERATED: [Generated; 2] = [
     Generated {
-        file: "tools.rs",
+        call: r#"include!(concat!(env!("OUT_DIR"), "/tools.rs"));"#,
         includer: "src/tools/mod.rs",
         directory: "src/tools",
         skip: "mod.rs",
@@ -220,7 +222,7 @@ const GENERATED: [Generated; 2] = [
         public: true,
     },
     Generated {
-        file: "cases.rs",
+        call: r#"::core::include!(::core::concat!(::core::env!("OUT_DIR"), "/cases.rs"));"#,
         includer: "tests/tools.rs",
         directory: "tests",
         skip: "tools.rs",
@@ -228,11 +230,6 @@ const GENERATED: [Generated; 2] = [
         public: false,
     },
 ];
-
-/// The include of a generated file at a line's start; group 1 is the file's name in `OUT_DIR`.
-static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(r#"(?m)^[ \t]*include!\(concat!\(env!\("OUT_DIR"\), "/([a-z]+\.rs)"\)\);"#)
-});
 
 /// Whether the masked code `before` ends, blanks aside, with an outer attribute `#[...]`.
 /// Bracket balance finds the attribute's `[`, so an attribute may span several lines. The
@@ -331,7 +328,8 @@ impl Generated {
 
 /// `spliced` returns `text`, the source of the file at `path`, with each include of a file the
 /// tools crate's build script generates replaced by a declaration of each module the script
-/// writes there. An include counts where it stands in code at a line's start and outside every
+/// writes there. An include counts where it stands in code at a line's start, is the file's
+/// `call` in [`GENERATED`], and stands outside every
 /// delimiter group of [`nested`], in the one file of a tools package, `crates/kestrike-tools`
 /// under any top, that includes that generated file: `src/tools/mod.rs` for `tools.rs` and
 /// `tests/tools.rs` for `cases.rs`. `spliced` preserves all other text, including includes
@@ -355,7 +353,8 @@ impl Generated {
 /// include of a generated list. A `cfg` or `cfg_attr` on the macro call gates the whole list,
 /// and Rust ignores any other attribute on a macro call.
 /// In the declarations, the attribute would apply only to the first module, so `spliced`
-/// refuses every outer attribute.
+/// refuses every outer attribute. It refuses the file the same way where the include's path
+/// opens with `::core` and the file gives that name to another crate ([`ALIASING`]).
 pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
     spliced_with(text, path, nested)
 }
@@ -383,14 +382,22 @@ fn spliced_with(
     let mut kept = 0;
     let mut declared: Option<String> = None;
     let mut bytes = text.len() as u64;
-    for found in INCLUDE.captures_iter(&text) {
-        let whole = found.get_match();
-        let in_code = masked[whole.range()].trim_start().starts_with("include!")
-            && masked.as_bytes()[whole.end() - 1] == b';';
-        if !in_code || generated.file != &found[1] || !outermost(&groups, whole.start()) {
+    let macros = &generated.call[..=generated.call.find('(').expect("a call opens")];
+    for (at, call) in text.match_indices(generated.call) {
+        let line = text[..at].rfind('\n').map_or(0, |feed| feed + 1);
+        let whole = line..at + call.len();
+        let in_code = masked[at..].starts_with(macros)
+            && masked.as_bytes()[whole.end - 1] == b';'
+            && text[line..at].trim_start_matches([' ', '\t']).is_empty();
+        if !in_code || !outermost(&groups, whole.start) {
             continue;
         }
-        if attributed(&masked[..whole.start()]) {
+        if call.starts_with("::core") && ALIASING.is_match(&masked) {
+            let reason = "the file gives the name `core` to another crate, and includes a generated \
+                          module list by a macro of that name";
+            return Err(refused(path, reason.to_owned()));
+        }
+        if attributed(&masked[..whole.start]) {
             let reason = "an outer attribute on the include of a generated module list: a cfg \
                           or cfg_attr gates the whole expansion and Rust ignores any other \
                           attribute on a macro call, and the reader can restate neither";
@@ -413,9 +420,9 @@ fn spliced_with(
                 format!("the file holds more than {LIMIT} bytes with its generated declarations");
             return Err(too_large(path, reason));
         }
-        spliced.push_str(&text[kept..whole.start()]);
+        spliced.push_str(&text[kept..whole.start]);
         spliced.push_str(declarations);
-        kept = whole.end();
+        kept = whole.end;
     }
     spliced.push_str(&text[kept..]);
     Ok(spliced)

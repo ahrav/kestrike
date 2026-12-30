@@ -16,7 +16,7 @@ use super::rooting::{Kind, Rooting, names_library, rooting};
 use super::shared::{READ_LIMIT, spelled};
 use super::values::listed;
 use crate::classes::is_word;
-use crate::control_text::{Root, module_scopes, placed_root, source_root, spliced};
+use crate::control_text::{Root, lexed, module_scopes, placed_root, source_root, spliced};
 use crate::json::Value;
 use crate::ownership;
 use crate::python;
@@ -85,14 +85,14 @@ pub(super) fn manifest_text(path: &Path) -> Result<String, Fault> {
 }
 
 /// The text of a target's Rust root as [`source_text`] reads it, without one byte order mark
-/// at its start, which Rust drops too. A carriage return with no line
+/// at its start, which Rust drops too, and as [`lexed`] gives it. A carriage return with no line
 /// feed behind it is refused: Rust reads on through it inside a line comment, so taking it for
 /// a line end would list the comment's rest as code. A manifest is read by [`manifest_text`].
 ///
 /// # Errors
 ///
-/// The faults of [`source_text`], and a `ValueError` fault with the path and the line of the
-/// first such carriage return.
+/// The faults of [`source_text`] and of [`lexed`], and a `ValueError` fault with the path and the
+/// line of the first such carriage return.
 fn root_text(path: &Path) -> Result<String, Fault> {
     let mut text = decoded(path)?;
     if text.starts_with('\u{feff}') {
@@ -100,7 +100,7 @@ fn root_text(path: &Path) -> Result<String, Fault> {
     }
     match lone_return(&text) {
         Some(line) => Err(returned(path, line)),
-        None => Ok(newlines(text)),
+        None => Ok(lexed(newlines(text), path)?),
     }
 }
 
