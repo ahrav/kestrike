@@ -12022,6 +12022,8 @@ fn rested(fill: &[u32]) -> Vec<Rested> {
     rested_behind(fill, behind)
 }
 
+/// The tenures that lay the volume load as a build ahead of the order in parts did, and those that rest load as this
+/// build does. Loads by place gather the free units: laid by them, this volume's longest free run was 516 units.
 fn rested_behind(fill: &[u32], requests: BehindRest) -> Vec<Rested> {
     const STREAMS: usize = 8;
     const RUN_WAIT: u64 = 400_000;
@@ -12048,7 +12050,6 @@ fn rested_behind(fill: &[u32], requests: BehindRest) -> Vec<Rested> {
     let mut rests = Vec::new();
     for turn in 0..STREAMS + 3 {
         let idle = turn > STREAMS;
-        // An earlier build left the volume: its free units lie apart, where a load by place gathers them.
         UNPLACED.set(!idle);
         let before = last_suffix(&volume);
         let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
@@ -12216,8 +12217,8 @@ fn one_window_a_restart(fill: &[u32]) {
     };
     assert!(
         first.kept == 63 && first.longest < 63,
-        "premise: the load keeps the run of its 63-unit resident over a longest free run that is shorter: \
-         {first:?}"
+        "premise: loads of an earlier build, which order no part by place (`UNPLACED`), left the free units apart, so \
+         this load keeps the run of its 63-unit resident over a longest free run that is shorter: {first:?}"
     );
     let window = first.kept - first.longest;
     assert!(
@@ -12274,8 +12275,8 @@ fn a_put_at_the_cap_as_the_first_request_behind_a_restart_is_published_and_read_
     };
     assert!(
         first.kept == 63 && first.longest < 63,
-        "premise: the load keeps the run of its 63-unit resident over a longest free run that is shorter: \
-         {first:?}"
+        "premise: loads of an earlier build, which order no part by place (`UNPLACED`), left the free units apart, so \
+         this load keeps the run of its 63-unit resident over a longest free run that is shorter: {first:?}"
     );
     let window = first.kept - first.longest;
     assert!(

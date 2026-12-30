@@ -17,6 +17,7 @@
 //!   samples the same readings.
 
 use super::super::policy::POLICY_NONE;
+use super::Part;
 
 /// The most readings in the sample.
 const SAMPLED: usize = 1023;
@@ -93,19 +94,35 @@ impl ByReading {
         older
     }
 
-    /// The next part to order by place that holds a member: its number, its newest member, and the newest of the
-    /// nearest older part that holds one, or [`POLICY_NONE`].
-    pub(super) fn unplaced(&mut self) -> Option<(usize, u32, u32)> {
-        while self.placed < self.parts() {
-            let part = self.placed;
-            self.placed += 1;
-            if self.newest[part] != POLICY_NONE {
-                return Some((part, self.newest[part], newest_of(&self.newest[..part])));
+    /// The parts that a step of the order by place takes: those that hold a member among the next `run / mean` parts,
+    /// where `mean` is the members a part, rounded up to a multiple of `beside`. None once every part is taken.
+    pub(super) fn next_parts(&mut self, run: usize, beside: usize) -> Vec<Part> {
+        let parts = self.parts();
+        let span = (run as u64 * parts as u64 / self.members.max(1)) as usize;
+        let span = span.max(1).next_multiple_of(beside);
+        let mut taken = Vec::new();
+        while taken.is_empty() && self.placed < parts {
+            let end = parts.min(self.placed + span);
+            for number in self.placed..end {
+                if self.newest[number] != POLICY_NONE {
+                    taken.push(Part {
+                        number,
+                        newest: self.newest[number],
+                        older: newest_of(&self.newest[..number]),
+                    });
+                }
             }
+            self.placed = end;
         }
-        None
+        taken
     }
 
+    /// Whether every part that holds a member was taken.
+    pub(super) fn placed(&self) -> bool {
+        newest_of(&self.newest[self.placed..]) == POLICY_NONE
+    }
+
+    /// `newest` leads `part` from here on.
     pub(super) fn leads(&mut self, part: usize, newest: u32) {
         self.newest[part] = newest;
     }

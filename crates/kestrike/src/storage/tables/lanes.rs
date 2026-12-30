@@ -98,10 +98,60 @@ pub(crate) struct Folded {
 /// [`Tables::order_by_place`] budgets this many region visits per movable member.
 const REGIONS_A_MEMBER: usize = 64;
 
-/// The parts whose members [`Tables::order_parts`] walks side by side. Each step along one list waits for the step
+/// The parts whose members one lane of [`Tables::order_parts`] walks side by side. Each step along one list waits for the step
 /// before it, and those of several lists overlap: at 1,834,944 members on a Neoverse V2 core one list at a time took
 /// 182 to 202 ms, four 122 to 126, eight 109 to 112 and sixteen 109 to 114.
 const PARTS_BESIDE: usize = 8;
+
+/// A part of one age that a step of [`Tables::order_parts`] strings: its number, its newest member, and the newest
+/// member of the nearest older part that holds one, or [`POLICY_NONE`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Part {
+    pub(super) number: usize,
+    pub(super) newest: u32,
+    pub(super) older: u32,
+}
+
+/// The policy list as the lanes of a step read it.
+#[derive(Clone, Copy)]
+pub(crate) struct Lists<'t> {
+    records: &'t [Record],
+    next: &'t [u32],
+}
+
+impl Lists<'_> {
+    /// The members of each of `parts` by the first units of their extents, the lowest first.
+    pub(crate) fn by_place(&self, parts: &[Part]) -> Vec<Vec<u32>> {
+        let mut placed: [Vec<(u64, u32)>; PARTS_BESIDE] = Default::default();
+        let mut sorted = Vec::with_capacity(parts.len());
+        for parts in parts.chunks(PARTS_BESIDE) {
+            let mut members: [u32; PARTS_BESIDE] = [POLICY_NONE; PARTS_BESIDE];
+            for (member, part) in members.iter_mut().zip(parts) {
+                *member = part.newest;
+            }
+            let mut walking = true;
+            while std::mem::take(&mut walking) {
+                for ((part, member), placed) in parts.iter().zip(&mut members).zip(&mut placed) {
+                    if *member == part.older {
+                        continue;
+                    }
+                    let place = match Held::decode(self.records[*member as usize].locator()) {
+                        Some(Held::Direct(extent)) => extent.start_unit(),
+                        _ => u64::MAX,
+                    };
+                    placed.push((place, *member));
+                    *member = self.next[*member as usize];
+                    walking = true;
+                }
+            }
+            for placed in placed.iter_mut().take(parts.len()) {
+                placed.sort_unstable();
+                sorted.push(placed.drain(..).map(|(_, member)| member).collect());
+            }
+        }
+        sorted
+    }
+}
 
 /// A warm load's walk of the lists by place: the allocator's cursor at the first visit and the region visits made.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -307,58 +357,47 @@ impl<'t> Tables<'t> {
         Ordered::Whole
     }
 
-    /// Strings the next parts of `ranks` by the places of their members (ORDER-IN-PARTS). A step pauses once it strung
-    /// `run` members, so it strings at most the members of [`PARTS_BESIDE`] parts beyond them.
-    pub(in crate::storage) fn order_parts(&mut self, ranks: &mut ByReading, run: usize) -> Ordered {
+    /// Strings the next parts of `ranks` by the places of their members (ORDER-IN-PARTS): as many parts as hold `run`
+    /// members in the mean, dealt to `lanes` lanes. `sort` runs [`Lists::by_place`] over each lane's parts and returns
+    /// what it gave, in the order of the lanes. The lanes read the lists alone, and the caller's thread then links.
+    pub(in crate::storage) fn order_parts(
+        &mut self,
+        ranks: &mut ByReading,
+        (run, lanes): (usize, usize),
+        sort: impl FnOnce(Lists<'_>, Vec<&[Part]>) -> Vec<Vec<Vec<u32>>>,
+    ) -> Ordered {
+        let parts = ranks.next_parts(run, lanes * PARTS_BESIDE);
+        let (Some(first), Some(last)) = (parts.first(), parts.last()) else {
+            return Ordered::Whole;
+        };
+        let lists = Lists {
+            records: self.records,
+            next: self.policy_next,
+        };
+        let sorted = sort(lists, parts.chunks(parts.len().div_ceil(lanes)).collect());
         let (records, next) = (self.records, &mut *self.policy_next);
-        let mut members: [Vec<(u64, u32)>; PARTS_BESIDE] = Default::default();
-        let mut strung = 0;
-        while strung < run {
-            let mut walks: Vec<_> = std::iter::from_fn(|| ranks.unplaced())
-                .take(PARTS_BESIDE)
-                .map(|(part, newest, older)| (part, newest, older, newest))
-                .collect();
-            let (Some(&(_, _, older, _)), Some(&(_, newest, ..))) = (walks.first(), walks.last())
-            else {
-                return Ordered::Whole;
-            };
-            let newer = records[newest as usize].prev();
-            let mut walking = true;
-            while std::mem::take(&mut walking) {
-                for ((_, _, older, member), members) in walks.iter_mut().zip(&mut members) {
-                    if member == older {
-                        continue;
-                    }
-                    let place = match Held::decode(records[*member as usize].locator()) {
-                        Some(Held::Direct(extent)) => extent.start_unit(),
-                        _ => u64::MAX,
-                    };
-                    members.push((place, *member));
-                    *member = next[*member as usize];
-                    walking = true;
+        let newer = records[last.newest as usize].prev();
+        let mut behind = first.older;
+        for (part, members) in parts.iter().zip(sorted.iter().flatten()) {
+            for &member in members {
+                next[member as usize] = behind;
+                match behind {
+                    POLICY_NONE => self.domain.tail = member,
+                    older => records[older as usize].set_prev(member),
                 }
+                behind = member;
             }
-            let mut behind = older;
-            for (&(part, ..), members) in walks.iter().zip(&mut members) {
-                members.sort_unstable();
-                strung += members.len();
-                for (_, member) in members.drain(..) {
-                    next[member as usize] = behind;
-                    match behind {
-                        POLICY_NONE => self.domain.tail = member,
-                        older => records[older as usize].set_prev(member),
-                    }
-                    behind = member;
-                }
-                ranks.leads(part, behind);
-            }
-            records[behind as usize].set_prev(newer);
-            match newer {
-                POLICY_NONE => self.domain.head = behind,
-                newer => next[newer as usize] = behind,
-            }
+            ranks.leads(part.number, behind);
         }
-        Ordered::Paused
+        records[behind as usize].set_prev(newer);
+        match newer {
+            POLICY_NONE => self.domain.head = behind,
+            newer => next[newer as usize] = behind,
+        }
+        match ranks.placed() {
+            true => Ordered::Whole,
+            false => Ordered::Paused,
+        }
     }
 
     /// Links `list` into the domain ahead of `older`, on its head side, or at the tail where `older` is

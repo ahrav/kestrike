@@ -11,7 +11,7 @@
 //! whole list on a single-place volume and inside each part of one age on another, the index publication, and the commit. The collision check and the marks run
 //! on at most one scoped worker per lane, which takes the destinations dealt to it and its band, the installs split
 //! over one scoped worker for each lane that has an entry to install, and a publication tick runs one worker for each
-//! destination it takes, at most one per lane; the hold, the order by place and the commit run on the owner. A lane owns a slot range for the installs and a unit band
+//! destination it takes, at most one per lane; the order inside the parts sorts one share a lane and links on the owner; the hold, the order by place of a whole list and the commit run on the owner. A lane owns a slot range for the installs and a unit band
 //! for the marks, and a publication worker owns one destination's pairs.
 //!
 //! Invariants owned by this module:
@@ -110,9 +110,10 @@
 //!   its estimate.
 //!   On a single-place volume, each tick of the order by place pauses before a region visit once it moved
 //!   [`ORDER_RUN`] members; the tick reads the lists by place directly. On another, the tick of the last
-//!   install takes the first step in a hold behind its own, and a step pauses behind the
-//!   first eight parts that bring it to as many members, and holds the places of eight parts, 16 bytes a member, where
-//!   the marks' band vectors, freed by then, held 24 bytes an entry.
+//!   install takes the first step in a hold behind its own. A step takes the parts that hold [`ORDER_RUN`] members in
+//!   the mean, and holds four bytes for each and, for each lane, the places of eight parts, 16 bytes a member: less
+//!   than the 24 bytes an entry of the marks' band vectors, freed by then. A step reads no stop. The next tick does,
+//!   as behind an install.
 
 use std::sync::Arc;
 
@@ -2665,7 +2666,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
+    /// One step of the order by place: over the whole list on a single-place volume, and inside the next parts of one
+    /// age on another, whose lanes each sort a share of them.
     fn order(&mut self) {
+        let cpus = self.storage.recovery.cpus;
         let Some((pool, mut access)) = self.admitted() else {
             return;
         };
@@ -2676,7 +2680,23 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let ordered = match tables.places() {
             #[cfg(test)]
             0 if UNPLACED.get() => Ordered::Whole,
-            0 => tables.order_parts(&mut warm.readings, ORDER_RUN),
+            0 => {
+                let step = (ORDER_RUN, warm.split.lanes);
+                tables.order_parts(&mut warm.readings, step, |lists, dealt| {
+                    // The owner's thread takes the last share beside the workers, and any share whose worker did not
+                    // start: a share writes nothing.
+                    let last = dealt.len() - 1;
+                    let sorted = spread(
+                        dealt.clone(),
+                        |share| share < last,
+                        &cpus,
+                        |_, parts| lists.by_place(parts),
+                    );
+                    (sorted.into_iter().zip(dealt))
+                        .map(|(sorted, parts)| sorted.unwrap_or_else(|| lists.by_place(parts)))
+                        .collect()
+                })
+            }
             _ => tables.order_by_place(pool, &mut warm.walk, ORDER_RUN),
         };
         access.release();

@@ -280,9 +280,9 @@ volume then gives up adjoins, and small puts that take the units share write
 commands. In a simulation of a full `ebs` volume of 1,834,944 objects of 4,096
 bytes, a put behind a warm start took 0.60 to 0.66 write commands, for 0.94 to
 0.96 with each group in the order of its slots. On `nvme` a put of 2,000 bytes
-took 0.14 for 0.30 and 0.37. The order takes a start 0.11 s of the owner's
-thread at 1,834,944 objects and 1.07 s at 14,500,000, each read three times on
-one server.
+took 0.14 for 0.30 and 0.37. On the two recovery threads of the plan the
+order takes a start 0.06 s at 1,834,944 objects and 0.67 s at 14,500,000, each
+read three times on one server.
 
 Gets that come back to more than nine tenths of a full volume's objects lose
 some of them to eviction, but for the newest objects above. In a simulation of
