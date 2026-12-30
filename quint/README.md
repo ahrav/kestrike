@@ -3220,15 +3220,29 @@ compare-and-swap of the value it read that keeps the named slot. The set
 shrinks to a committed write's slot on that write's acknowledged success when
 its version is at least the newest the host knows and every other own write
 that has not succeeded was submitted before it, and every slot the shrink
-drops that a capture wrote enters the quarantine, which no later capture of
-the tenure places into; the slot named at the start, which no capture of the
-tenure wrote, goes free. The preservation model quarantines every slot a
-shrink drops; this model adds that exception for the start's slot, which rests
-on the END premise that the tenure's fence ended every earlier attempt. With no
-in-tenure barrier, a tenure of `SLOTS` slots publishes at most `SLOTS` captures.
-A stale unit attempt of an earlier capture may land on its slot
-whenever a later capture wrote that slot, and recovery reads the named slot
-and starts warm only when the slot holds the named capture's units.
+drops that a capture wrote enters the quarantine; the slot named at the start,
+which no capture of the tenure wrote, goes free. The preservation model
+quarantines every slot a shrink drops; this model adds that exception for the
+start's slot, which rests on the END premise that the tenure's fence ended
+every earlier attempt.
+
+A capture places into a quarantined slot while `reuses` stands. `drain` sets
+the flag ahead of the tenure's first write: the host builds every tenure's
+set to take a quarantined slot again (`PossiblyNamed::drained`), and a set
+built without it, as the replay's is, publishes at most `SLOTS` captures. A
+unit command of a capture that ends in another way than a posted success
+clears the flag (`placed` with `strays`, which `capture` draws while the flag
+stands), and the attempt of that command joins `loose`. A stale unit attempt
+is one of `loose`: it may land on its slot whenever a later capture wrote
+that slot. A unit command whose success the device posted lands no later,
+which is COMPLETED-LANDS-NO-LATER of `docs/storage-assumptions.md`, an
+assumption about the device. With the flag down no placement reads how a unit
+command ended, and `capture` takes each unit for one whose attempt may still
+land, as the model did for every unit before the flag.
+The capture whose unit command ended badly goes on and publishes,
+as the code's retry of a unit does; the model has no step for that retry.
+Recovery reads the named slot and starts warm only when the slot holds the
+named capture's units.
 
 The scheduler's `step` takes captures, applications, replies, reads, Confirms
 and stale unit attempts; the recovery read runs only in the directed recipes
@@ -3251,8 +3265,11 @@ of `storage::checkpoint`.
 
 [The prefix family](../crates/kestrike-tools/src/quint_check/prefix.rs) declares the cases: the first four
 properties and their conjunction at `BOUND = 8` steps, with `SLOTS = 3`,
-`NMAX = 2` and at most `CAPTURES = 4` captures; four reachability witnesses,
-each checked as the inverted invariant `not(witness)`; runs, each a recipe
+`NMAX = 2` and at most `CAPTURES = 4` captures, 503,550 distinct states
+each; six reachability witnesses, a capture into a quarantined slot
+(`witnessReused`) and a capture with a unit command that ended badly
+(`witnessStrayed`) among them, each checked as the inverted invariant
+`not(witness)`; runs, each a recipe
 checked with `BOUND` set to its length: `slotsExhausted` (two captures fill
 the slots outside the named one, and a third is refused with two units
 submitted), `entriesAboveCap` (a capture within the cap, then one above it
@@ -3271,12 +3288,24 @@ field-scoped condition it commits and `safety` must fail), `ceWarm` (a
 published capture with no stale attempt recovers warm) and `ceE4` (three
 captures publish and succeed, the first shrink frees slot 0 and the next two
 quarantine slots 1 and 0, a fourth capture is refused, and recovery starts
-warm), the last two checked with `NoStaleLoad` as well; and eleven mutations
+warm), `reusedBehindSuccess` (a tenure whose set was built by `drain`
+publishes three captures with every unit command ended in a posted success:
+the third goes into slot 1, which the second capture's success quarantined,
+and recovery starts warm) and `strayedKeepsTheQuarantine` (the same tenure
+with a unit command of its first capture ended badly: the third capture
+leaves slot 1 alone and takes slot 2), the last four checked with
+`NoStaleLoad` as well; and twelve mutations
 that must each break one property: a shrink that frees the slots it drops
-reuses slot 1 on a schedule of three published captures, and the first
-capture's attempt landing there breaks `NamedSlotHoldsItsCapture`, and with a
-recovery that starts warm whatever the slot holds the same schedule breaks
-`NoStaleLoad`, placement that ignores the set and placement
+whatever the flag reads reuses slot 1 on a schedule of three published
+captures, and the attempt of the first capture's failed unit command landing
+there breaks `NamedSlotHoldsItsCapture`, and with a recovery that starts warm
+whatever the slot holds the same schedule breaks `NoStaleLoad` (a shrink that
+frees a written slot was a planted fault while a tenure used each slot once;
+it is the code's rule now while the flag stands, and the mutant is that rule
+with no flag), a unit command's bad end that leaves the flag up lets the third
+capture of a draining tenure take slot 1 again, where the first capture's
+attempt lands (`stray-leaves-the-flag`, `NamedSlotHoldsItsCapture`),
+placement that ignores the set and placement
 against the named slot alone each break `NamedSlotHoldsItsCapture`, an
 unchecked entry count breaks `EntriesBounded`, a slot refusal that writes a
 unit, an entries refusal that writes a unit and a slot refusal that resubmits
@@ -3350,7 +3379,10 @@ setup's, and the model's cap of two entries is the layout's cap of 82 rows.
 The write of a call not yet made is compared as the slot, the capture and the
 version the driver is about to hand it. The stored record's chain is empty at
 every state, so the reader replays no suffix block. The model's `nextId`,
-`prior`, `priorSubmits`, `turn` and `pending` are compared nowhere.
+`prior`, `priorSubmits`, `turn`, `pending`, `reuses` and `loose` are compared
+nowhere. The replay's set is built without `drained`, and no trace takes
+`drain`, so `reuses` is down in every recorded state: the eight traces state
+a tenure that uses each slot once, and `loose` holds each unit they write.
 
 The difference that is ruled reads: "The model's `pending` holds the own
 writes whose reply the host awaits and drops a write at `unresolved`;
@@ -3378,8 +3410,9 @@ the set. The next Publish reuses the initial slot and quarantines the slot the
 late write named. The replay ends at the slot reader's report. It assumes the
 store double's exact-version semantics and intact unit writes.
 
-No trace takes `stale`, submits a write at a version the record has passed, has
-a success that leaves the set unshrunk, recovers cold or meets a damaged slot.
+No trace takes `stale` or `drain`, submits a write at a version the record has
+passed, has a success that leaves the set unshrunk, recovers cold or meets a
+damaged slot.
 A set that settles on a success while a later own write is unresolved therefore
 passes all eight; the unit test
 `a_success_settles_the_set_only_after_every_earlier_write` holds that rule.
@@ -5846,25 +5879,31 @@ one restart path, the owner's own on a volume of shared reach, under
 [saturation.qnt](saturation.qnt) is the finite-resource accounting of one
 shard's recovery history (P7): the LSNs of a delta region of `J = 2`
 blocks and three checkpoint slots. Its log part holds the settled floor, the
-tenure's first LSN, the head, the durable prefix, the reserved end, the
-capacity, the count of recorded suffixes under a cap of two, and whether the
-store records the tenure's suffix. Its slot part holds each slot's place in
-the possibly named set (free, named, submitted, pending, reserved or
-quarantined), the slot the store names, the slots a unit write of the tenure
-reached, and the store's in-flight set: the sent Publishes that expect the
-store's current version and so may still apply.
+tenure's first LSN (`origin`), the start of the tenure's suffix in the stored
+record (`start`), the head, the durable prefix, the reserved end, the
+capacity, the count of recorded suffixes under a cap of two, whether the
+store records the tenure's suffix, whether the tenure's ring turns (`turns`)
+and, behind a bad end, the durable end as that end found it (`stop`). Its
+slot part holds each slot's place in the possibly named set (free, named,
+submitted, pending, reserved or quarantined), the slot the store names, the
+slots a unit write of the tenure reached, the store's in-flight set (the sent
+Publishes that expect the store's current version and so may still apply),
+the copy that a suffix step left of the reservation (`step`), whether the
+tenure takes a quarantined slot again (`reuses`), whether the reserved slot
+is one that the tenure wrote before (`again`), and the slots on which an
+attempt of a unit write that ended badly can still land (`late`).
 
 A tenure records its suffix, or is refused when the chain is at its cap. It
 extends the reserved end within the capacity. An append seals one block at
 the head, or is refused with no recorded suffix, at the reserved end, or with
-the queue's one block awaiting durability. A settled Publish raises the floor
-and the capacity, and a cut at or past the tenure's start drops every
-predecessor suffix. A reservation takes a free slot, or is refused when none
-is free. A unit write reaches the reserved slot. An abandoned stage and a slot
+the queue's one block awaiting durability. A settled Publish raises the
+floor, and a cut at or past the record's start drops every predecessor
+suffix. A reservation takes a free slot, or is refused when none can be
+taken. A unit write reaches the reserved slot. An abandoned stage and a slot
 leaving the set at a settling success go to quarantine when a unit write of
 the tenure reached them, and free otherwise; the Rust set also quarantines an
-unexposed slot that leaves, except the slot named at the tenure's start, so the
-model frees more slots than the Rust rule and its slot invariant covers it. A
+unexposed slot that leaves, except the slot named at the tenure's start, and
+takes it again under the same flag. A
 Publish is submitted, recorded in the set before it is sent, and a submitted
 Publish the client refused before sending leaves the set by the same rule. A
 sent Publish is pending and enters the in-flight set; the store applies an
@@ -5875,54 +5914,119 @@ success of a later own write that names no new checkpoint, a suffix record,
 extension or certification, settles the set the same way once no Publish is
 recorded and unsent, and its committed version ends every Publish in flight;
 the model takes that slot half as its own step beside the write's log half.
-The recorded reserved end stays within the capacity, the lower of the floor
-and the start plus `J`, which `reserve_suffix` enforces in Rust by refusing a
-suffix ending past it. The
+A suffix step takes the set to the store lane and leaves a copy of its
+reservation (`stepOut`); a unit write beside the step reads that copy, and
+the step ends acknowledged, refused or unknown (`stepEnd`) with the
+reservation that its copy named. The recorded reserved end stays within the
+capacity, the lower of the floor and the record's start plus `J`, which
+`reserve_suffix` enforces in Rust by refusing a suffix ending past it. The
 takeover starts the successor's suffix at the predecessor's reserved end with
 nothing recorded, keeps the chain, and, under `END`, leaves the store's slot
-named and every other slot free and unexposed.
+named and every other slot free and unexposed, with both flags up.
+
+### Second uses inside a tenure
+
+A tenure takes a journal unit and a checkpoint slot a second time while each
+of its metadata writes ended in a success that the device posted. `turns` in
+the log part and `reuses` in the slot part say so, and one step clears both:
+`stray(k)`, a metadata write that ends in another way, which is a journal
+block or another command of the tenure (`k` is -1) or a unit command of the
+stage on the reserved slot `k`. The code holds one mark for both
+(`journal_words.stray()` at the terminal of a failed, quiesced or abandoned
+metadata write), from which the owner sets `SuffixLog::strayed` and
+`PossiblyNamed::stray`.
+The second use rests on COMPLETED-LANDS-NO-LATER of
+`docs/storage-assumptions.md`, an assumption about the device: a write whose
+completion the device posted lands no later. A stale attempt is therefore
+one of a command that ended badly, and the model keeps no other.
+
+While the ring turns, a settled Publish at a cut above the start of the
+tenure's recorded suffix moves that start to the cut in the same write
+(`checkpoint::publish`, `raises`), and the room is one region past the lower
+of the cut and the durable end (`SuffixLog::covered`). A posted success of a
+block (`written`) gives the room over that block, up to one region past the
+settled floor. The room is taken over a posted success and never over a sent
+block: `posted` is the durable end while the ring turns. Behind a bad end the
+ring keeps the room that it has and gets one region past the lower of the
+cut and the tenure's first LSN, which is no more; `stop` holds the durable
+end as the bad end found it, and `posted` is that end from then on, since an
+attempt of any block from there on can still land.
+
+A reservation takes a slot in quarantine while `reuses` stands
+(`PossiblyNamed::unavailable`), and `again` marks it (`UnitTerms`'
+`quarantined`). A unit write into such a slot asks `reuses` as it stands at
+the write (`UnitTerms::admits`). Beside a suffix step the copy holds the flag
+of the step's start, and the writer reads the tenure's mark again at each
+command (`Duties::held`), so `stray` is offered while the step is out. A
+first use goes on behind a bad end of its own unit command, as the code's
+retry of a unit does; the model has no step for that retry. A stage that
+ends with a unit command out is `stray(k)` and then `abandonStage(k)`.
 
 | Property | Guarantee |
 |---|---|
-| `LogInductive` | `logInv` and the log part's typed domain, so a step that leaves the domain the inductive case starts from fails the case. `logInv`: start, durable prefix, head, reserved end and capacity are in order; the capacity is within `J` of the lower of the floor and the start; the blocks awaiting durability are within the queue; the chain is within its cap; a tenure with no recorded suffix has appended nothing. It implies that the required history and the tenure each span at most `J` blocks, so no two of their blocks share a unit (P7). |
-| `SlotInductive` | `slotInv`: at most one named and one reserved slot; the store's slot is named or pending in the set; no slot a unit write of the tenure reached is free; every in-flight Publish is pending in the set. It implies the store's slot is never the reserved slot, the only slot a unit write targets (P7). |
+| `LogInductive` | `logInv` and the log part's typed domain, so a step that leaves the domain the inductive case starts from fails the case. `logInv`: origin, durable prefix, head, reserved end and capacity are in order, and the record's start lies from the origin to the head; the capacity is within `J` of the lower of the floor and the record's start, and within `J` of the lower of the floor and the posted end; the ring turns exactly while no write ended badly, and then the floor lies at or below the record's start; the blocks awaiting durability are within the queue; the chain is within its cap; a tenure with no recorded suffix has appended nothing. It implies that the required history spans at most `J` blocks, so no two of its blocks share a unit, and that a block takes the unit of an own block only below the posted end, so no attempt of the earlier write can land over it (P7). |
+| `SlotInductive` | `slotInv`: at most one named and one reserved slot; the store's slot is named or pending in the set; no slot a unit write of the tenure reached is free, and every slot in quarantine is one that a unit write reached; every in-flight Publish is pending in the set; beside a step no Publish is recorded and unsent and the step's copy is the set's reservation; an attempt can land only on a slot that a unit write reached, and `reuses` is down while one can. It implies the store's slot is never the reserved slot, the only slot a unit write targets (P7). With it stand `StepKeepsReservation` and `SecondUseIsSettled`. |
+| `StepKeepsReservation` | The set that a suffix step returns holds the reservation that the step's copy named, whatever the step's end (RESERVED-APART). |
+| `SecondUseIsSettled` | A slot is reserved a second time, and written a second time, only where no attempt of an earlier unit write can still land on it. |
 | `WriteMissesNamed` | A unit write lands on a slot other than the one the store names. |
 | `RefusalChangesNothing` | A refused suffix, append or reservation leaves both parts unchanged. The refusal actions assign both parts unchanged, so this holds by construction and records the model's refusal events rather than evidence for R9. |
+
+Two statements of the model before this one are replaced. `logInv` held the
+capacity within `J` of the lower of the floor and the tenure's first LSN, and
+`historyOwnsUnits` held the tenure to `J` blocks from that LSN: a turning
+tenure breaks both by design. The capacity is now held to the record's
+start, which follows the cut, and to the posted end, and the tenure's blocks
+to one region past the posted end. `slotInv` keeps "no slot a unit write
+reached is free" in its words, since a used slot keeps the status
+"quarantined", and that status bars a reservation no more while `reuses`
+stands: `SecondUseIsSettled` carries the safety of the second use.
 
 ### Inductive checks
 
 `saturation-inductive-log` starts from every typed log state that satisfies
 `logInv`, with LSNs 0 to 5 and a capacity up to 7, beside the initial slots,
-takes one step and checks `LogInductive`: 3,862 distinct states. The start
+takes one step and checks `LogInductive`: 3,556 start states and 39,566
+distinct states. The start
 draws cover head, durable prefix and reserved end up to 7, every value the
 model reaches from `init`. `saturation-inductive-slots` starts from every typed
 slot state that satisfies `slotInv` beside the initial log and checks
-`SlotInductive`: 179,688 distinct states. TLC checks the invariant in the start states too, so each case also
+`SlotInductive`: 127,376 start states and 1,485,940 distinct states. Each
+start action draws a field from a set that the fields drawn ahead of it
+bound by a conjunct of the part's invariant, so the draws leave out no state
+that the invariant admits. A count by hand of the typed slot states under
+`slotInv`, in a program apart from the model, gives the same 127,376, and an
+earlier text of the two start actions, which drew each field from its whole
+typed domain, gave the same start states and distinct states in one run of
+each case. TLC checks the invariant in the start states too, so each case also
 checks that the invariant implies its P7 property over the typed domain. The
 two cases cover the conjunction because every action reads and writes one
 part: a log step leaves the slots as they were and reads none of them, a slot
-step does the same for the log, and the takeover's log half reads the log and
-its slot half reads the slots. These are checks over the typed domain at the
-stated constants. A closure argument for larger regions, slot counts and LSNs
-is not mechanized. A settled Publish raises the floor as a log action that
-reads no slot, so the model takes the floor's settlement as given; the Rust
-rule `settled_floor`, which returns a floor only once the possibly named set
-holds the committed checkpoint alone, and its test
+step does the same for the log, and the takeover's and `stray`'s log half
+reads the log and their slot half reads the slots. These are checks over the
+typed domain at the stated constants. A closure argument for larger regions,
+slot counts and LSNs is not mechanized. A settled Publish raises the floor as
+a log action that reads no slot, so the model takes the floor's settlement as
+given; the Rust rule `settled_floor`, which returns a floor only once the
+possibly named set holds the committed checkpoint alone, and its test
 `an_unknown_publish_keeps_the_floor_unsettled` check that coupling, and the
 `prefixSaturation` projection of [Cross-model joins](#cross-model-joins)
 checks it against the prefix model's Publishes and Confirms at finite bounds.
 
 ### Cases
 
-[The saturation family](../crates/kestrike-tools/src/quint_check/saturation.rs) declares 26 cases.
+[The saturation family](../crates/kestrike-tools/src/quint_check/saturation.rs) declares 38 cases.
 `saturation-safety` checks `safety` from the initial state at `BOUND = 8`:
-38,984 distinct states. Twelve reachability witnesses are each checked as the
+104,698 distinct states. Sixteen reachability witnesses are each checked as the
 inverted invariant: the chain, queue, reserved-end and slot refusals, a
 Publish that clears a full chain, an append past the region's first lap, a
 quarantined slot, a settling success, a takeover with a named slot, a unit
 write while the store names a slot (the antecedent of `WriteMissesNamed`), a
-submitted Publish abandoned before sending, and a later own write's success
-that ends a Publish in flight.
+submitted Publish abandoned before sending, a later own write's success
+that ends a Publish in flight, a step that ends unknown behind a unit write
+that its copy admitted, an append of a turning tenure past its first region
+(`witnessSecondLap`), a reservation of a slot that the tenure wrote before
+(`witnessReservedAgain`), and a bad end beside a suffix step whose copy names
+a slot in its second use (`witnessStrayBesideStep`).
 Each mutant replaces model text and must break its part's invariant one step
 after a start state of the inductive case.
 
@@ -5938,13 +6042,39 @@ after a start state of the inductive case.
 | `queue-uncapped` | `LogInductive`: an append is acknowledged with the queue at its bound. |
 | `append-past-reserved` | `LogInductive`: an append is acknowledged at the recorded reserved end. |
 | `extend-past-capacity` | `LogInductive`: an extension records an end past the capacity. |
+| `write-moves-the-reserved-slot` | `SlotInductive`: a settling success moves the reserved slot as it moves a slot of the set, so a step's end returns another reservation than its copy named. |
+| `stage-ends-beside-a-step` | `SlotInductive`: a stage ends while a suffix step holds the set, and the step's copy names a reservation that the set has no more. |
+| `room-over-a-sent-block` | `LogInductive`: a turning ring takes its room past the head and not past the durable end, so a block gets the unit of an own block whose write has no posted success. |
+| `publish-keeps-the-start` | `LogInductive`: a Publish of a turning tenure gives the room past the cut and leaves the start of the tenure's suffix in the record, so the capacity passes the store's bound on a reserved end. |
+| `stray-keeps-the-ring` | `LogInductive`: a write ends badly and the ring goes on turning. |
+| `reserve-ignores-the-flag` | `SlotInductive`: a reservation takes a quarantined slot whatever the flag reads, on which an attempt of an earlier unit write can still land. |
+| `write-beside-a-step-skips-the-flag` | `SlotInductive`: beside a suffix step a unit write goes into a slot in its second use by the step's copy alone, behind a bad end that came while the step was out. |
+| `stray-leaves-the-flag` | `SlotInductive`: a unit command ends badly and `reuses` stays up. |
 
 The model counts blocks and slots and carries no record, payload or replay;
 the suffix and preservation models check those. It states and does not
-establish `END`. No refinement maps its counts to the appender, the possibly
-named set or the store record: the Rust tests of `storage::checkpoint`,
-`storage::recovery::suffix` and `storage::recovery::capture` check those
-bounds, and the record `recovery-history-saturation-witnesses` lists them.
+establish `END` and COMPLETED-LANDS-NO-LATER. No refinement maps its counts
+to the appender, the possibly named set or the store record: the Rust tests
+of `storage::checkpoint`, `storage::recovery::suffix` and
+`storage::recovery::capture` check those bounds, and the record
+`recovery-history-saturation-witnesses` lists them.
+
+What the saturation model does not say:
+
+- It holds no content of a slot and no landing, so it does not show that a
+  named slot holds its capture's units behind a second use: `late` marks
+  where an attempt can land, and [the prefix model](#prefix-model) lands it.
+- A unit command that ends badly in a slot's first use is asked again by the
+  code, up to three times, and the pass can publish. The model lets that
+  stage write on and has no step for the retry or for its read-back.
+- `turnOn` of the suffix model is no step here: a tenure's ring turns from
+  its start, as every tenure's set is built to reuse, and a region whose
+  queue exceeds its blocks, where the code leaves the ring unturned, is no
+  instance.
+- The queue holds one block, so a command of several blocks is no state, and
+  `written` gives the room of each block by itself.
+- The `prefixSaturation` projection takes no `stray`: it joins the prefix
+  model's Publishes with a log whose ring turns and never stops.
 
 ## Cross-model joins
 
@@ -6142,7 +6272,7 @@ cases.
 |---|---|---|---|---|---|---|
 | `join-capture-suffix-safety` | two entries, their INSERT blocks durable (8 steps) | 24 | 16 | 249,279 | 25 | 36.2 |
 | `join-coverage-preserve-safety` | both keys filled under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 19 | 14 | 5,851,736 | 20 | 149.6 |
-| `join-prefix-saturation-safety` | the initial state | 11 | 11 | 8,031,786 | 12 | 79.4 |
+| `join-prefix-saturation-safety` | the initial state | 11 | 11 | 8,040,938 | 12 | 90.4 |
 | `join-coverage-replacement-safety` | both keys filled on disk 1 under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 51 | 46 | 11,265,567 | 52 | 449.1 |
 
 The last row's seconds are one run at eight TLC workers on a 32-vCPU Graviton4
