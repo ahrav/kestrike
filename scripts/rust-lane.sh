@@ -998,7 +998,10 @@ native_identity() {
   # here where a build would end for that line. The word judges a target line that is present: for a record
   # that holds none it gives an empty line, which the lane reads as the record of another install, where the
   # build refuses the record. It reads a record as the word `named-output` does, a regular file of at most 1 MiB
-  # that is no link, so the lane ends here at a linked record, which the build follows.
+  # that is no link, so the lane ends here at a linked record, which the build follows. Of a record it reads, the
+  # word judges the encoding and the target line and no other line: the build also refuses every record for one
+  # that holds no `Header digest: ` line, an `Output: ` value of another form or a lineage outside its form, and
+  # for such a record the lane ends at its build step, behind this function.
   stored=$(bash scripts/tool.sh native-install target-line "${installs[@]}" 2>"$EVIDENCE/pkg-config.txt") \
     || fail "an install record's target line: $(cat "$EVIDENCE/pkg-config.txt")"
   mapfile -t targets <<<"$stored"
