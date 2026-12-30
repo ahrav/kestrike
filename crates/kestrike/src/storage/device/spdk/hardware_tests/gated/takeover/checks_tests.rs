@@ -1162,19 +1162,46 @@ fn rows(unequal: Option<usize>) -> [Reread; EXTENTS] {
     })
 }
 
-fn written(read: Reread) -> Written {
+/// The row of the extent `at` whose verified block, of the session `session` and an overwrite whose first block has the
+/// sequence number 5, `read` read back.
+fn written(session: u64, (at, read): (usize, Reread)) -> Written {
+    let sequence = 5 + at as u64;
     Written {
-        sequence: 5,
-        sha256: String::new(),
+        sequence,
+        sha256: named(session, at, sequence),
         write: Some(Raw::Kernel(4096)),
         read,
     }
 }
 
+/// The digest of the verified block of the extent `at`.
+fn named(session: u64, at: usize, sequence: u64) -> String {
+    let block = Block {
+        tag: Tag::Verified,
+        session,
+        extent: at as u64,
+        sequence,
+    };
+    sha256_of(&block.bytes())
+}
+
+/// `record` with the digests of the session that it states.
+pub(super) fn restated(mut record: Overwrite) -> Overwrite {
+    for (at, row) in record.extents.iter_mut().enumerate() {
+        row.sha256 = named(record.of.session, at, row.sequence);
+    }
+    record
+}
+
 fn overwrite_of(of: Of, unequal: Option<usize>) -> String {
-    let extents = rows(unequal).map(written);
+    line(&verified_of(of, unequal))
+}
+
+fn verified_of(of: Of, unequal: Option<usize>) -> Overwrite {
+    let mut at = 0..;
+    let extents = rows(unequal).map(|read| written(of.session, (at.next().unwrap(), read)));
     let at_us = AT_US;
-    line(&Overwrite { of, at_us, extents })
+    Overwrite { of, at_us, extents }
 }
 
 /// The record of a readback behind the overwrite of the ask `overwrite_ask`.
@@ -1201,6 +1228,7 @@ fn stream_of(of: Of) -> String {
         first: 1,
         together: true,
         ended: None,
+        store_files: None,
     })
 }
 
@@ -1260,9 +1288,11 @@ fn each_check_s_exit_follows_its_reads_and_the_readback_waits_behind_the_tenure_
 }
 
 /// A record is evidence only where it states each of the four named extents once, in their order, and no row reads
-/// equal beside a transfer that failed or a byte that differs. Another record is no answer and no base for a further
-/// check: the command exits 1 with no line, and a standing one stays. Each row changes one valid record's text and
-/// leaves it in its canonical form, so no row is refused for its form.
+/// equal beside a transfer that failed or a byte that differs. An overwrite's row names its verified block by the digest
+/// that its session, extent and sequence number give, the four numbers stand one behind the other, and no block has the
+/// number 0: a row that an earlier overwrite of the same extent left is none of this one's. Another record is no answer
+/// and no base for a further check: the command exits 1 with no line, and a standing one stays. Each row changes one valid
+/// record's text and leaves it in its canonical form, so no row is refused for its form.
 #[test]
 fn a_record_that_does_not_state_four_whole_reads_of_the_named_extents_is_no_answer_and_no_base() {
     let played = Played::new();
@@ -1299,17 +1329,31 @@ fn a_record_that_does_not_state_four_whole_reads_of_the_named_extents_is_no_answ
         changed(&|row| row.read = Some(Raw::Kernel(512))).to_vec(),
         changed(&|row| row.differs = Some(differs)).to_vec(),
     ];
+    let session = played.of(1).session;
+    let written_all = |rows: &[Reread]| -> Vec<Written> {
+        let rows = rows.iter().cloned().enumerate();
+        rows.map(|row| written(session, row)).collect()
+    };
     let mut overwrites: Vec<_> = (listed.iter())
-        .map(|rows| texts(rows.iter().cloned().map(written)))
+        .map(|rows| texts(written_all(rows)))
         .collect();
-    for write in [
-        None,
-        Some(Raw::Nvme(0x80 << 1)),
-        Some(Raw::Kernel(512)),
-        Some(Raw::Unsent),
-    ] {
-        let mut all = rows(None).map(written);
-        all[2].write = write;
+    type Change<'a> = &'a dyn Fn(&mut Vec<Written>);
+    let numbered = |all: &mut Vec<Written>, at: usize, sequence: u64| {
+        (all[at].sequence, all[at].sha256) = (sequence, named(session, at, sequence));
+    };
+    let changes: [Change<'_>; 8] = [
+        &|all| all[2].write = None,
+        &|all| all[2].write = Some(Raw::Nvme(0x80 << 1)),
+        &|all| all[2].write = Some(Raw::Kernel(512)),
+        &|all| all[2].write = Some(Raw::Unsent),
+        &|all| all[2].sha256 = all[1].sha256.clone(),
+        &|all| (0..EXTENTS).for_each(|at| numbered(all, at, at as u64)),
+        &|all| numbered(all, 2, 3),
+        &|all| numbered(all, 0, 1),
+    ];
+    for change in changes {
+        let mut all = written_all(&rows(None));
+        change(&mut all);
         overwrites.push(texts(all));
     }
     let none = |given: Answered| (given.0, given.1.is_some());
@@ -1474,11 +1518,7 @@ fn records_that_wait_together_are_published_in_the_order_in_which_the_disk_left_
         session: SESSION,
         ask,
     };
-    let overwrite = |ask: u64| Overwrite {
-        of: of(ask),
-        at_us: AT_US,
-        extents: rows(None).map(written),
-    };
+    let overwrite = |ask: u64| verified_of(of(ask), None);
     let readback = |ask: u64| Readback {
         of: of(ask),
         asked_wait_us: 0,
