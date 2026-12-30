@@ -5783,8 +5783,8 @@ fn second_tenure_of_the_marks_case(
     assert_eq!(
         unpublished,
         (1, Value::Null),
-        "a standing check that read a hit with other bytes and failed the publication of its report stays \
-         that check's exit of 1, with no RESULT"
+        "a check whose scan read a hit with other bytes and whose publication of its report failed exits 1, \
+         with no RESULT"
     );
     assert!(
         left && stands,
@@ -5796,8 +5796,8 @@ fn second_tenure_of_the_marks_case(
     assert_eq!(
         (unsynced, begun),
         ((1, Value::Null), 0),
-        "a standing check whose report's publication fails behind its rename stays that check's exit of 1, \
-         with no RESULT and no further publication"
+        "a check whose report's publication fails behind its rename exits 1, with no RESULT and no further \
+         publication"
     );
     assert_eq!(
         completed.get("scan"),
@@ -5950,7 +5950,7 @@ fn second_tenure_of_the_marks_case(
     assert_eq!(reread, Ok(true), "the standing check's own report is read");
     // The standing report is read as the judged start's own, and its `result` is left to the judgment: over
     // a report that states another result than the standing check printed, the cycle is judged by the printed
-    // one, which the rewritten report states.
+    // one, which the report that the judgment returns states.
     assert_eq!(another.0, Ok(true), "{another:?}");
 }
 
@@ -6074,15 +6074,30 @@ fn unfinished_scans(
     )
 }
 
-/// A check whose standing scan finishes behind a hit of `key` with other bytes and whose standing check then
-/// fails the publication of its report: another writer takes the report's staging name between that
-/// publication's file sync and its rename. It returns the check's exit and `RESULT`, whether the other
+/// A check whose standing scan finishes behind a hit of `key` with other bytes and whose publication of its
+/// report then fails: another writer takes the report's staging name between that publication's link at the
+/// name and its rename. It returns the check's exit and `RESULT`, whether the other
 /// writer's file stands at the staging name with its inode and its bytes, the count of publications begun
 /// behind the one that failed, and whether the report that stood ahead of the check stands as it was.
 fn failed_publication(exercise: &Exercise, key: u64) -> (Checked, bool, u32, bool) {
     use super::super::cell::binding::{RecordStep, SCRIPT, Script};
+    use crate::bind::LINKED;
     use std::os::unix::fs::MetadataExt;
     const OTHER: &[u8] = b"another writer's report\n";
+    /// The record writer syncs its file unnamed and links it at the staging name behind the sync. The first
+    /// link that leaves `staging` standing is the report's: another writer replaces that entry with [`OTHER`].
+    /// A link that leaves `staging` absent arms the next one.
+    fn taken_behind_the_link(staging: std::path::PathBuf, planted: Rc<Cell<Option<(u64, u64)>>>) {
+        LINKED.set(Some(Box::new(move || {
+            if !staging.exists() {
+                return taken_behind_the_link(staging, planted);
+            }
+            std::fs::remove_file(&staging).unwrap();
+            std::fs::write(&staging, OTHER).unwrap();
+            let meta = std::fs::metadata(&staging).unwrap();
+            planted.set(Some((meta.dev(), meta.ino())));
+        })));
+    }
     let (dir, name) = (exercise.base.state.as_path(), record_name("check", 2));
     let staging = dir.join(format!("{name}.tmp"));
     let stood = state::read(dir, &name).unwrap();
@@ -6090,16 +6105,12 @@ fn failed_publication(exercise: &Exercise, key: u64) -> (Checked, bool, u32, boo
     let begun = Rc::new(Cell::new(0));
     let checked = check_through(exercise, |exercise, acts, opening| {
         let call = commands::remote(exercise, acts, opening)?;
-        let (staging, planted, begun) = (staging.clone(), Rc::clone(&planted), Rc::clone(&begun));
-        let observe = move |step: RecordStep| match planted.get() {
-            None if step == RecordStep::FileSync && staging.exists() => {
-                std::fs::remove_file(&staging).unwrap();
-                std::fs::write(&staging, OTHER).unwrap();
-                let meta = std::fs::metadata(&staging).unwrap();
-                planted.set(Some((meta.dev(), meta.ino())));
+        taken_behind_the_link(staging.clone(), Rc::clone(&planted));
+        let (planted, begun) = (Rc::clone(&planted), Rc::clone(&begun));
+        let observe = move |step: RecordStep| {
+            if planted.get().is_some() && step == RecordStep::Create {
+                begun.set(begun.get() + 1);
             }
-            Some(_) if step == RecordStep::Create => begun.set(begun.get() + 1),
-            _ => {}
         };
         SCRIPT.set(Some(Script {
             outcomes: Vec::new(),
@@ -6114,6 +6125,7 @@ fn failed_publication(exercise: &Exercise, key: u64) -> (Checked, bool, u32, boo
         })
     });
     drop(SCRIPT.take());
+    drop(LINKED.take());
     let entry = std::fs::metadata(&staging).ok();
     let entry = entry.map(|meta| (meta.dev(), meta.ino()));
     let left = planted.get().is_some()
@@ -6124,9 +6136,9 @@ fn failed_publication(exercise: &Exercise, key: u64) -> (Checked, bool, u32, boo
     (checked, left, begun.get(), stands)
 }
 
-/// A check whose standing scan finishes behind a hit of `key` with other bytes and whose standing check then
-/// fails the publication of its report behind the rename: the sync of the directory fails, so the completed
-/// report stands under its name and the standing check exits 1. It returns the check's exit and `RESULT`, the
+/// A check whose standing scan finishes behind a hit of `key` with other bytes and whose publication of its
+/// report then fails behind the rename: the sync of the directory fails, so the completed
+/// report stands under its name and the check exits 1. It returns the check's exit and `RESULT`, the
 /// report that stands behind the check, and the count of publications begun behind the one that failed.
 fn unsynced_publication(exercise: &Exercise, key: u64) -> (Checked, Value, u32) {
     use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
@@ -6136,7 +6148,7 @@ fn unsynced_publication(exercise: &Exercise, key: u64) -> (Checked, Value, u32) 
     let checked = check_through(exercise, |exercise, acts, opening| {
         let call = commands::remote(exercise, acts, opening)?;
         let (failed, begun) = (Rc::clone(&failed), Rc::clone(&begun));
-        // The first directory sync behind the connection is the one of the standing report's publication.
+        // The first directory sync behind the connection is the one of the report's publication.
         let observe = move |step: RecordStep| match (step, failed.get()) {
             (RecordStep::DirectorySync, false) => failed.set(true),
             (RecordStep::Create, true) => begun.set(begun.get() + 1),
@@ -6157,7 +6169,7 @@ fn unsynced_publication(exercise: &Exercise, key: u64) -> (Checked, Value, u32) 
     drop(SCRIPT.take());
     assert!(
         failed.get(),
-        "premise: the standing publication reached its directory sync"
+        "premise: the report's publication reached its directory sync"
     );
     (checked, check_report(dir, 2), begun.get())
 }
@@ -6821,11 +6833,11 @@ fn swapped_reuse(exercise: &Exercise) -> (i32, bool, bool) {
 }
 
 /// A shape that is no report of the standing check, the refusal of `judged` at it, and the text that stands
-/// behind that refusal and behind `void`.
+/// behind that refusal and behind `voided`.
 type Refused = (&'static str, Option<String>, Option<String>);
 
 /// Whether `judged` judged over a standing report that states another result than the standing check printed,
-/// and the result the rewritten report then states.
+/// and the result that the report it returns then states.
 type Rejudged = (Result<bool, String>, Value);
 
 /// The verdict beside a report that `judged` returns: the `RESULT` object with the `CLOCK` text, or the reason
@@ -6834,7 +6846,7 @@ type Verdict = Result<(Value, String), String>;
 
 /// A standing report of each shape that is no report of the judged start; whether `judged` reads the standing
 /// check's own report once it is back; and whether it judges over that report with another result than the
-/// standing check printed, with the result the rewritten report then states.
+/// standing check printed, with the result that the report it returns then states.
 fn refused_reports(exercise: &Exercise) -> (Vec<Refused>, Result<bool, String>, Rejudged) {
     let (dir, name) = (exercise.base.state.as_path(), record_name("check", 2));
     assert_eq!(check(exercise).0, 0, "a judged cycle leaves its report");
@@ -6870,9 +6882,20 @@ fn refused_reports(exercise: &Exercise) -> (Vec<Refused>, Result<bool, String>, 
     let text = format!("{altered}\n");
     state::publish(dir, &name, text.as_bytes()).unwrap();
     let stood = handed(&text);
-    let another = judged(exercise, 2, &none, (&stood, &printed), &ledger).map(judges);
-    let rewritten = check_report(dir, 2)["result"].clone();
+    let another = judged(exercise, 2, &none, (&stood, &printed), &ledger);
+    // The judgment publishes nothing: the entry under the report's name holds the text that the case put
+    // there, and the report that the judgment returns states the result that the standing check printed.
+    assert_eq!(
+        state::read(dir, &name).unwrap().as_deref(),
+        Some(text.as_str()),
+        "the judgment writes no report"
+    );
+    let rewritten = match &another {
+        Ok(Some((returned, _))) => returned["result"].clone(),
+        _ => Value::Null,
+    };
     assert_eq!(rewritten, report["result"], "the printed result");
+    let another = another.map(judges);
     state::publish(dir, &name, standing.as_bytes()).unwrap();
     (refused.to_vec(), reread, (another, rewritten))
 }
