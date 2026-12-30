@@ -11,7 +11,7 @@
 //!     --gets <n> --limit-ms <n>
 //! kestrike-client status --state <dir>
 //! kestrike-client check requests --state <dir> --seed <n> --cycle <n> \
-//!     --threads <n> --gets <n>
+//!     --threads <n> --gets <n> [--arm control|restart|takeover]
 //! kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>
 //! kestrike-client stop --state <dir> -- systemctl stop <unit>
 //! kestrike-client check --state <dir>
@@ -403,11 +403,15 @@
 //! handle, one request word at a time, and decides nothing of a request:
 //! it submits again only a request the table refused for want of a free
 //! entry or one that ended with nothing sent, until the step's limit.
+//! The word `put` is beside that a caller that puts again, by its own
+//! decision and as a new write, which its entry below states.
 //! A step whose asker has closed its end, as a word that ended for want of
 //! its reply, is not run. A reply holds at most 4,096 bytes with its line
 //! feed; one that would pass them is answered `failed code=check:frame`,
-//! which a status reaches near the 35th put of a start whose `get` read
-//! each of them. Once the puts a start keeps fill such a frame by
+//! which a status reaches near the 34th put of a start whose `get` read
+//! each of them, with the owners of its last two puts stated beside its
+//! facts. Once the puts a start
+//! keeps fill such a frame by
 //! themselves, a further `put` is refused with that same line ahead of
 //! its submit, so what a start keeps of its puts has that bound.
 //! An accept that a signal cut, or whose connection was lost ahead of it,
@@ -429,11 +433,30 @@
 //! - `fill` puts the fill set, bodies of 8,192, 15,743, 200,000 and 241,011
 //!   bytes, and passes where each put ended `Published`.
 //! - `put` publishes one further object, of 30,000 bytes of body, and
-//!   passes where it ended `Published`.
+//!   passes where it ended `Published`. It is a caller that puts again:
+//!   behind an attempt that ended otherwise than `Published`, `Stopped` or
+//!   `Contained`, a failed put of any status and a put that may have
+//!   published among them, it rests 5 ms and submits the same key, version
+//!   and bytes as a new write, while that leaves time ahead of the step's
+//!   deadline. It ends at the first `Published` or at that limit, with the
+//!   last attempt's ending as its answer, and its reply states the count
+//!   of its attempts as `attempts`. The first attempt behind an owner
+//!   change goes out on a session no owner holds, and the session the
+//!   client then opens serves a later one. An owner publishes such a put
+//!   again where an earlier attempt had published unseen: the key, the
+//!   version and the bytes are the word's own, so the object is the same.
+//!   Behind a put it published the service reads the put's deciding
+//!   endpoint and that endpoint's session, for `status`.
 //! - `get` reads the fill set and each object a `put` of this start
 //!   published, writes nothing, and passes where each get ended `Complete`
 //!   with the object's exact bytes. It starts no read at or behind the
-//!   step's deadline, and a walk the deadline cut fails the step.
+//!   step's deadline, and a walk the deadline cut fails the step. Once
+//!   the start saw an owner change, a put published by another endpoint,
+//!   under another owner boot nonce or under another tenure than the put
+//!   before it, a get of an object put ahead of that change, the fill set
+//!   among them, passes as `Missing` as well: a cold owner holds nothing
+//!   an earlier tenure held. Each object put from the change on must read
+//!   exact, and every other ending, and other bytes, fail the step.
 //! - `miss` reads the key no step puts and passes only where its get ended
 //!   `Missing`, which the owner decided: an expiry, a refusal and a failure
 //!   are no miss.
@@ -448,7 +471,16 @@
 //!   others are waited for, and the service answers on.
 //! - `status` prints the facts of the steps so far: `fill`, `put`, `get`,
 //!   `miss` and `concurrent`, each as its last step left it, a start's puts
-//!   in one fact and the miss with the name of the key it read. It makes no
+//!   in one fact and the miss with the name of the key it read. Beside
+//!   them it prints `session`, the owners of the last two puts the start
+//!   published, the later one last, each as
+//!   `<object>:<endpoint>:<nonce>:<generation>.<epoch>`: the put's
+//!   deciding endpoint, and the owner boot nonce, 32 hexadecimal digits,
+//!   and the tenure of that endpoint's session as its row read behind the
+//!   put, with `-` for a value that was not read; and `first_hit_us`, the
+//!   microseconds from the service's taking of a `put` word that met an
+//!   owner change to the end of the first `Complete` get of the `get` step
+//!   behind it, which the next `put` clears. It makes no
 //!   request of the handle.
 //! - `loaded-stop` stops the start with requests in flight. It publishes
 //!   the fill set's third object and waits for it, submits a put of the
@@ -501,12 +533,13 @@
 //! service for its status, derives each object's bytes and digest from its
 //! own `--seed` and `--cycle`, and prints the same one line as `check`,
 //! `RESULT` with `ok`,
-//! `open` null and `reason_code`. Which puts the start made it takes from
+//! `open`, `reason_code` and `first_hit_ms`. Which puts the start made it takes from
 //! the status: it holds each put of the put fact to the generation that
 //! seed and cycle give and
 //! asks a read of each, and no word gives it the places an order expects.
-//! A status is read only where its first word is `ok`, whole, and every
-//! other word is a pair of a key, not empty, given once. `ok` is true only where the
+//! A status is read only where its first word is `ok`, whole, every
+//! other word is a pair of a key, not empty, given once, and its
+//! `first_hit_us`, where it holds one, is a number. `ok` is true only where the
 //! fill set's
 //! four puts read `Published`, the start's put fact holds one put or more
 //! and each of its puts is of the generation that seed and cycle give,
@@ -517,9 +550,39 @@
 //! from `--threads` threads read `Complete` with their objects' digests.
 //! It takes `--threads` and `--gets` as `concurrent-gets` does and exits 2
 //! for a count that word refuses.
+//!
+//! `--arm` names the owner change the checked run went through, `control`,
+//! `restart` or `takeover`; a check that names no arm is a control's, and
+//! an arm of another name exits 2. The arm is held to the status's
+//! `session`, the owners of the start's last two puts. Under `control` two
+//! owners that were both read and differ in endpoint, owner boot nonce or
+//! tenure fail the check: a run that met an owner change is no control.
+//! A status that states no owner, or one put's, passes a control, as the
+//! status of a service that reads no owner does. `restart` and `takeover`
+//! ask two puts or more of the put fact, the put behind the change beside
+//! the one ahead of it, and a `session` that names the last two of them in
+//! their order, each with its owner read: under `restart` the same
+//! endpoint under another owner boot nonce, under `takeover` another
+//! endpoint, and under both the later tenure above the earlier one,
+//! generation first and then epoch. Of the gets they ask what a cold
+//! owner gives: the last put's object `Complete` with its digest, and each
+//! other object so or `Missing`. So under an event arm `ok` is true only
+//! where the start's last put was published by the owner the arm names,
+//! under a tenure above that of the put before it, and a get returned
+//! that put's bytes. The check reads the client's facts alone: what the
+//! owner kept across the change is no fact of the client.
+//!
+//! `open` reads the fill set's four gets of the get fact, whatever `ok`
+//! reads: `warm` where each returned its object's bytes, `cold` where one
+//! or more ended `Missing` and each other returned its bytes, `refused`
+//! where each ended `OwnerUnavailable`, and null for every other reading
+//! and for a status that was not read. `first_hit_ms` is the status's
+//! `first_hit_us` in whole milliseconds, rounded up, under `restart` and
+//! `takeover`, and null under `control` and where the status holds none.
 //! `reason_code` names the first fact that was not read or does not hold:
-//! `check:status`, `check:fill`, `check:put`, `check:get`, `check:miss`,
-//! `check:concurrent`. It exits 0 once the line went out, as `check` does.
+//! `check:status`, `check:fill`, `check:put`, `check:session`,
+//! `check:tenure`, `check:get`, `check:miss`,
+//! `check:concurrent`; it is null where `ok` is true. It exits 0 once the line went out, as `check` does.
 //!
 //! Every step exits 2 for words it refuses, a start's deadline word of zero
 //! among them, with the usage line, before any
