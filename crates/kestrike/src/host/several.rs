@@ -220,11 +220,23 @@ impl Several {
         Ok(Admitted { cost })
     }
 
-    pub fn held(&self, lock: &OwnerLock, pool: &Path) -> Result<Option<HeldRanges>, String> {
+    /// Lays the ranges' directories of a process whose devices can reach memory without an IOMMU. `laid` is the
+    /// process's own mark of the boot, which stands ahead of the first directory.
+    ///
+    /// # Errors
+    ///
+    /// `held` refuses such a process that laid no mark, and a pool that is no mount of the arena's page size.
+    pub fn held(
+        &self,
+        lock: &OwnerLock,
+        pool: &Path,
+        laid: Option<&BootMark>,
+    ) -> Result<Option<HeldRanges>, String> {
         let first = self.owners.first().map(|planned| planned.plan.dataplane());
         let Some(first) = first.filter(|dataplane| dataplane.dma.allow_no_iommu) else {
             return Ok(None);
         };
+        laid.ok_or("the process laid no mark of the boot ahead of its ranges' directories")?;
         let page = u64::try_from(first.arena.hugepage.bytes()).unwrap_or(u64::MAX);
         let ranges = u32::try_from(self.owners.len()).ok();
         let ranges = ranges.and_then(NonZeroU32::new);

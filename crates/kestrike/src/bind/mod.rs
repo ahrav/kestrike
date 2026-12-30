@@ -604,7 +604,7 @@ pub use held_directory::{HeldDirectory, reaches_held};
 pub(crate) use held_memory::ScratchStart;
 pub use held_memory::{Held, HeldMemory, HeldRanges, HeldStart, SWEPT, Standing, apart};
 #[cfg(test)]
-pub(crate) use held_memory::{KILLED_AT, step as removal_step};
+pub(crate) use held_memory::{KILLED_AT, PAGED_RANGES, step as removal_step};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -651,6 +651,8 @@ pub(crate) use owners_root::recorded_owners;
 pub(crate) use owners_root::recorded_volumes;
 pub use owners_root::{OwnerPlace, RootRule, drive_above};
 pub(crate) use record_create::Taken;
+#[cfg(test)]
+pub(crate) use replay_control::ahead_of;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
 pub(crate) use tool::{Word, idle, raw};
