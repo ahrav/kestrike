@@ -1451,6 +1451,10 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
             Some(custody),
             "{arm}: the custody the stop was handed"
         );
+        assert!(
+            !ran.told_ahead,
+            "{arm}: no parked status stood in the cell as the stop ran"
+        );
     }
 }
 

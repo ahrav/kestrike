@@ -47,6 +47,21 @@ fn keeping_at(
     }
 }
 
+/// A stop hook that leaves in the returned cell whether a parked status stood in `link`'s cell as the stop
+/// ran. It looks at the cell as the agent's side would and takes nothing out of it, so it shows the cell at
+/// that moment alone.
+fn parked_at_the_stop(link: &Link) -> (Rc<Cell<Option<bool>>>, Box<dyn FnMut()>) {
+    let (parked, cell) = (Rc::new(Cell::new(None)), link.status.clone());
+    let seen = Rc::clone(&parked);
+    let hook = move || {
+        let status = *cell.hold();
+        seen.set(Some(
+            status.is_some_and(|status| status.phase == Phase::Parked),
+        ));
+    };
+    (parked, Box::new(hook))
+}
+
 /// `base` with a connect that counts one kept controller a call in `kept` and unwinds behind its count, so the
 /// closure returns neither a driver nor an attach error.
 fn unwinding<'d>(kept: &Rc<Cell<u32>>, base: Drive<'d>) -> Drive<'d> {
@@ -95,7 +110,12 @@ fn asked_up_to_the_bump(asked: &[Request]) {
 fn a_fresh_role_whose_connect_kept_a_controller_hands_its_stop_a_custody_that_says_so() {
     let (world, link, kept) = (World::fresh(), Link::default(), Rc::default());
     let bumped = Rc::new(Cell::new(None));
-    let ran = incarnation(&world, &link, keeping_at(&kept, &world.store, &bumped));
+    let (parked, stopping) = parked_at_the_stop(&link);
+    let drive = Drive {
+        stopping,
+        ..keeping_at(&kept, &world.store, &bumped)
+    };
+    let ran = incarnation(&world, &link, drive);
     let ending = ran.ending.expect("a fresh role runs its sequence");
     assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
     assert_eq!(kept.get(), 1, "premise: the connect ran once");
@@ -114,6 +134,11 @@ fn a_fresh_role_whose_connect_kept_a_controller_hands_its_stop_a_custody_that_sa
         ),
         "one stop, ahead of the park"
     );
+    assert_eq!(
+        parked.get(),
+        Some(false),
+        "no parked status stood in the cell as the stop ran"
+    );
     asked_up_to_the_bump(&ran.before_stop);
 }
 
@@ -124,8 +149,10 @@ fn a_fresh_role_whose_connect_kept_a_controller_hands_its_stop_a_custody_that_sa
 fn a_stop_that_fails_for_the_custody_of_a_refused_connect_is_followed_by_no_park() {
     let (world, link, kept) = (World::fresh(), Link::default(), Rc::default());
     let bumped = Rc::new(Cell::new(None));
+    let (parked, stopping) = parked_at_the_stop(&link);
     let drive = Drive {
         unproven: true,
+        stopping,
         ..keeping_at(&kept, &world.store, &bumped)
     };
     let ran = incarnation(&world, &link, drive);
@@ -141,6 +168,18 @@ fn a_stop_that_fails_for_the_custody_of_a_refused_connect_is_followed_by_no_park
         (&ran.events[..], ending.stopped, ending.left),
         (&["told", "stop"][..], Stopped::Custody(Err(())), None),
         "no park behind the stop that failed"
+    );
+    assert_eq!(
+        parked.get(),
+        Some(false),
+        "no parked status stood in the cell as the stop ran"
+    );
+    let queued: Vec<Status> = std::iter::from_fn(|| link.status.take()).collect();
+    let unpublished = ending.unpublished.as_deref().copied();
+    let parked = |status: &Status| status.phase == Phase::Parked;
+    assert!(
+        !queued.iter().chain(&unpublished).any(parked),
+        "no parked status behind the stop that failed: {queued:?}, {unpublished:?}"
     );
     asked_up_to_the_bump(&ran.before_stop);
     assert!(
