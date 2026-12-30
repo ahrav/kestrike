@@ -375,6 +375,20 @@ impl<P: Platform> Put<'_, '_, P> {
         asked_until.min(self.deadline_us.saturating_sub(ANSWER_WAY_US))
     }
 
+    pub(super) fn peer(&self) -> PeerId {
+        self.peer
+    }
+
+    /// Whether the fragment that claimed `place` settles under `header`, whose session this end admitted. With `further` set, a header that agrees with this one in every field of the upload settled in the same call, and what is the fragment's own is left to ask: its index, below the grant and, for a fragment sent ahead of READY, below the count that the owner takes so.
+    #[inline(always)]
+    pub(super) fn settles(&self, place: Place, header: &Header, further: bool) -> bool {
+        header.index == place.index
+            && match further {
+                true => header.index < self.granted && self.names(header),
+                false => header.request == self.request && self.takes(header.epoch, header),
+            }
+    }
+
     #[inline(always)]
     fn takes(&self, epoch: u64, header: &Header) -> bool {
         let manifest = self.fingerprint.manifest();
@@ -3200,6 +3214,27 @@ impl<'m> PutCore<'m> {
         let Some(Request::Put(put)) = requests.table().get(place.table) else {
             return None;
         };
+        self.placed_of(put, place).map(|held| (held, put.peer))
+    }
+
+    /// [`placed`](Self::placed) with the upload that owes the check.
+    #[inline]
+    pub(super) fn placed_mut<'r, 's, 'a, C, P: Platform>(
+        &self,
+        requests: &'r mut Requests<C, Put<'s, 'a, P>>,
+        place: Place,
+    ) -> Option<(&'r mut Put<'s, 'a, P>, &PacketLease<'m>)> {
+        let put = requests.put_mut(place.table)?;
+        let held = self.placed_of(put, place)?;
+        Some((put, held))
+    }
+
+    #[inline]
+    fn placed_of<P: Platform>(
+        &self,
+        put: &Put<'_, '_, P>,
+        place: Place,
+    ) -> Option<&PacketLease<'m>> {
         let lane = &self.lanes[usize::from(put.lane)];
         let at = (place.index % self.config.window) as usize;
         if !lane.owes(at) {
@@ -3212,7 +3247,7 @@ impl<'m> PutCore<'m> {
             let kept = lane.kept.get(place.index as usize).and_then(Option::as_ref);
             kept.filter(|_| (put.base..put.consumed).contains(&place.index))
         };
-        waiting.or_else(lent).map(|held| (held, put.peer))
+        waiting.or_else(lent)
     }
 
     pub(super) fn settle_place<C, P: Platform>(
@@ -3247,7 +3282,7 @@ impl<'m> PutCore<'m> {
         true
     }
 
-    fn pass_place<P: Platform>(&mut self, put: &mut Put<'_, '_, P>, place: Place) {
+    pub(super) fn pass_place<P: Platform>(&mut self, put: &mut Put<'_, '_, P>, place: Place) {
         let window = self.config.window;
         let lane = &mut self.lanes[usize::from(put.lane)];
         let at = (place.index % window) as usize;

@@ -4686,15 +4686,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         step(Step::Verdicts);
         // The verdicts of one upload come in runs, and the upload is looked at once behind each run.
         let mut run = None;
+        let mut first = None;
         while let Some(verdict) = self.checks.take() {
             self.copied_out -= u32::from(verdict.place.copied());
             let table = verdict.place.table();
             if let Some(ended) = run.take_if(|open| *open != table) {
                 self.count_run(ended, now_us);
+                first = None;
             }
-            match self.settle_verdict(&verdict, now_us) {
+            match self.settle_verdict(&verdict, &mut first, now_us) {
                 Ok(()) => run = Some(table),
                 Err(reason) => {
+                    first = None;
                     self.report.handled -= 1;
                     self.drop_as(reason, 1);
                 }
@@ -4706,37 +4709,54 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.publish_ended(now_us);
     }
 
-    fn settle_verdict(&mut self, verdict: &Verdict<Place>, now_us: u64) -> Result<(), DropReason> {
+    /// Settles one verdict with one look at its upload: the frame's checks, its session and its sequence, and then the upload's own terms.
+    ///
+    /// `first` holds the header of the fragment that this call of [`take_verdicts`](Self::take_verdicts) settled just ahead of this one, where that fragment passed and belongs to the same upload. A frame whose header agrees with it in every field of the session, the upload and the manifest ([`same_upload`]) passes the checks of those fields with it, since nothing between the two verdicts changes a session or an upload. Every other frame is checked whole, and its header takes the place in `first` once it passes.
+    fn settle_verdict(
+        &mut self,
+        verdict: &Verdict<Place>,
+        first: &mut Option<[u8; HEADER_LEN]>,
+        now_us: u64,
+    ) -> Result<(), DropReason> {
         let place = verdict.place;
         let lost = self.volume.is_lost();
-        if !verdict.passed {
-            let refused = match verdict.checked().tagged() {
-                true => Unsettled::upload(DropReason::Body),
-                false => Unsettled::frame(DropReason::Unauthenticated),
+        let failed = match verdict.checked().tagged() {
+            _ if verdict.passed => None,
+            true => Some(Unsettled::upload(DropReason::Body)),
+            false => Some(Unsettled::frame(DropReason::Unauthenticated)),
+        };
+        let Some((put, packet)) = self.put.placed_mut(&mut self.requests, place) else {
+            return Err(failed.map_or(DropReason::Declined, |refused| refused.reason));
+        };
+        let checked = failed.map_or(Ok(()), Err).and_then(|()| {
+            let (head, rest) =
+                (packet.bytes().split_first_chunk()).ok_or(Unsettled::upload(DropReason::Body))?;
+            let frame = accepted_put_data(head, rest).ok_or(Unsettled::upload(DropReason::Body))?;
+            let frame = (self.ring)
+                .authenticate_checked(&frame, put.peer(), verdict)
+                .map_err(|_| Unsettled::upload(DropReason::Unauthenticated))?;
+            (frame.check_body(self.crc)).map_err(|_| Unsettled::upload(DropReason::Body))?;
+            let further = (first.as_ref()).is_some_and(|first| same_upload(first, head));
+            let session = match further {
+                true => self.sessions.admit_further(&frame),
+                false => self.sessions.admit_checked(&frame).map(|_| ()),
             };
-            let held = self.put.placed(&self.requests, place).is_some();
-            self.settle_checked(place, held.then_some(Err(refused)), lost, now_us);
-            return Err(refused.reason);
-        }
-        let checked = self
-            .put
-            .placed(&self.requests, place)
-            .map(|(packet, peer)| {
-                let frame = (packet.bytes().split_first_chunk())
-                    .and_then(|(head, rest)| accepted_put_data(head, rest))
-                    .ok_or(Unsettled::upload(DropReason::Body))?;
-                let frame = (self.ring)
-                    .authenticate_checked(&frame, peer, verdict)
-                    .map_err(|_| Unsettled::upload(DropReason::Unauthenticated))?;
-                (frame.check_body(self.crc)).map_err(|_| Unsettled::upload(DropReason::Body))?;
-                let session = (self.sessions.admit_checked(&frame)).map_err(Unsettled::session)?;
-                Ok((session, frame.header()))
-            });
-        let passed = self.settle_checked(place, checked, lost, now_us);
-        match checked {
-            Some(Err(refused)) => Err(refused.reason),
-            _ => declined(passed),
-        }
+            session.map_err(Unsettled::session)?;
+            Ok((head, frame.header(), further))
+        });
+        let refused = match checked {
+            Ok((head, header, further)) if !lost && put.settles(place, &header, further) => {
+                if !further {
+                    *first = Some(*head);
+                }
+                self.put.pass_place(put, place);
+                return Ok(());
+            }
+            Ok(_) => Unsettled::upload(DropReason::Declined),
+            Err(refused) => refused,
+        };
+        self.settle_checked(place, Some(Err(refused)), lost, now_us);
+        Err(refused.reason)
     }
 
     /// `checked` is `None` where the lane no longer holds the frame of `place`; the call then changes nothing. The return value indicates whether the upload accepted the frame, whose caller then owes the upload one [`count_run`](Self::count_run). Volume loss takes precedence over a check's result and ends the upload with `OwnerUnavailable`. Otherwise, a refusal with `ends == false` affects only the frame; a refusal with `ends == true` ends the upload with `IntegrityError`.
