@@ -211,9 +211,9 @@ const THIRTY_S: u64 = 30_000_000;
 /// One tenure whose duties capture, over the simulated device. Its client sends GET 1. Where `held`, the device
 /// drops the read command of that GET and the first write command it is handed, so it answers neither; every other
 /// command it answers in the round behind its submit. [`SEEN_ROUNDS`] behind the drops, or behind the GET's
-/// answer, the clock steps 30 s, and the tenure stops at the first status behind the step. Returns what each
-/// status turn left as the duties' count of unanswered commands, with the count of the turns ahead of the step,
-/// and the operations the device dropped.
+/// answer, the clock steps 30 s, and the tenure stops at the first entry behind the step. Returns the count of
+/// unanswered commands in each entry the duties published in a status, with the count of the entries ahead of the
+/// step, and the operations the device dropped.
 fn unanswered_at_each_status(held: bool) -> (Vec<Option<u32>>, usize, Vec<Operation>) {
     staged_over(warm_volume_certified(0), |mut stage| {
         let link = leaked();
@@ -251,8 +251,8 @@ fn unanswered_at_each_status(held: bool) -> (Vec<Option<u32>>, usize, Vec<Operat
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
-                if link.status.take().is_some() {
-                    counts.borrow_mut().push(duties.observed().unanswered);
+                if let Some(entry) = link.status.take().and_then(|status| status.entry) {
+                    counts.borrow_mut().push(entry.unanswered);
                 }
                 exit
             },
@@ -262,21 +262,21 @@ fn unanswered_at_each_status(held: bool) -> (Vec<Option<u32>>, usize, Vec<Operat
     })
 }
 
-/// A device that never answers a read and a write shows in the duties' part of the entry. Each status turn ahead
-/// of the clock's step reads a known zero, since neither command is 30 s old, and the first status turn 30 s
-/// behind the turn that first saw them reads 2, one for each. Duties that take no status turn over the table, or
-/// that read commands of one operation alone, fail here.
+/// A device that never answers a read and a write shows in the entry of the owner's status. Each entry ahead of
+/// the clock's step carries a known zero, since neither command is 30 s old, and the first entry 30 s behind the
+/// turn that first saw them carries 2, one for each. Duties that take no status turn over the table, duties that
+/// read commands of one operation alone, and an owner whose entry leaves the duties' count out fail here.
 #[test]
 fn a_read_and_a_write_the_device_never_answers_count_in_the_first_status_thirty_seconds_on() {
     let (counts, ahead, dropped) = unanswered_at_each_status(true);
     assert_eq!(dropped.len(), 2, "{dropped:?}");
     assert!(dropped.contains(&Operation::Read) && dropped.contains(&Operation::Write));
-    assert!(ahead >= 4, "status turns saw the held commands: {ahead}");
+    assert!(ahead >= 4, "entries ahead of the step: {ahead}");
     assert_eq!(counts[..ahead], vec![Some(0); ahead]);
     assert_eq!(counts[ahead..], [Some(2)]);
 }
 
-/// The twin: the device answers every command, the clock steps the same 30 s, and each status reads a known zero.
+/// The twin: the device answers every command, the clock steps the same 30 s, and each entry carries a known zero.
 #[test]
 fn a_device_that_answers_every_command_counts_none_unanswered_across_thirty_seconds() {
     let (counts, ahead, dropped) = unanswered_at_each_status(false);
@@ -762,7 +762,7 @@ fn a_status_counts_the_frames_of_another_version_and_no_other_drop() {
 fn count_bytes(status: &Status) -> [u8; 25] {
     let mut bytes = vec![0; crate::host::link::STATUS_LEN];
     let len = encode_status(status, &mut bytes).unwrap();
-    bytes[len - 71..len - 46].try_into().unwrap()
+    bytes[len - 75..len - 50].try_into().unwrap()
 }
 
 /// `got` sends one GET for each object in `objects` after the previous GET's answer. It returns the client's

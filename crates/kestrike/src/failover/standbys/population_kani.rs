@@ -787,6 +787,7 @@ mod verification {
             read_failed: None,
             write_failed: None,
             holds_refused: None,
+            unanswered: None,
             holdings: crate::failover::report::Holdings::UNAVAILABLE,
         }
     }

@@ -36,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 14), (14, 14)),
-    ("Report", (9, 13), (13, 13)),
+    ("Link", (10, 15), (15, 15)),
+    ("Report", (9, 14), (14, 14)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -69,8 +69,8 @@ const TABLE: &[Row] = &[
     ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 15), (15, 15)),
-    ("Report", (9, 14), (14, 14)),
+    ("Link", (10, 16), (16, 16)),
+    ("Report", (9, 15), (15, 15)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -170,12 +170,17 @@ format-step-migrations; the build of this step writes report schema 14, which no
 gate joins the two builds in no wave, and how such a build rolls out is the open question of step 10 of \
 RB-activation";
 
+const COUNT_STEP_WORK: &str = "\
+format-step-migrations; the build of this step writes report schema 15, which no build before it reads, so the \
+gate joins the two builds in no wave, and how such a build rolls out is the open question of step 10 of \
+RB-activation";
+
 const MAPPINGS_WRITER: Versions = Versions {
     reads: (4, 5),
     writes: (5, 5),
 };
 
-const BREAKS: [Break; 41] = [
+const BREAKS: [Break; 43] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -606,6 +611,36 @@ const BREAKS: [Break; 41] = [
             work: LABEL_STEP_WORK,
         },
     },
+    Break {
+        family: "Link",
+        change: "unanswered-commands-count-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (10, 15),
+                writes: (15, 15),
+            },
+            after: Versions {
+                reads: (10, 16),
+                writes: (16, 16),
+            },
+            work: COUNT_STEP_WORK,
+        },
+    },
+    Break {
+        family: "Report",
+        change: "unanswered-commands-count-in-the-host-report",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (9, 14),
+                writes: (14, 14),
+            },
+            after: Versions {
+                reads: (9, 15),
+                writes: (15, 15),
+            },
+            work: COUNT_STEP_WORK,
+        },
+    },
 ];
 
 fn named(name: &str) -> Option<Family> {
@@ -763,26 +798,29 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     };
     let (link, report) = (Family::Link, Family::Report);
     let written = current.versions(link).writes.0;
-    assert_eq!(current.versions(link), reads(written - 5, written, written));
-    assert_eq!(current.versions(report), reads(9, 14, 14));
+    assert_eq!(current.versions(link), reads(written - 6, written, written));
+    assert_eq!(current.versions(report), reads(9, 15, 15));
     let with = |link: Versions, report: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::Link.position()] = link;
         rows[Family::Report.position()] = report;
         FormatSet::new(rows).unwrap()
     };
-    let one_form = with(Versions::one(written - 5), Versions::one(9));
-    let readers = with(Versions::one(written - 5), reads(9, 10, 9));
+    let one_form = with(Versions::one(written - 6), Versions::one(9));
+    let readers = with(Versions::one(written - 6), reads(9, 10, 9));
     let writers = with(
-        reads(written - 5, written - 4, written - 4),
+        reads(written - 6, written - 5, written - 5),
         reads(9, 10, 10),
     );
-    // `sealing_12` and `reading_13` write Report schema 12, and `sealing_13` writes schema 13. The current build
-    // writes Report schema 14, which of these sets `reading_14` alone reads.
+    // `sealing_12` and `reading_13` write Report schema 12, `sealing_13` and `reading_14` write schema 13, and
+    // `sealing_14` writes schema 14. The current build writes Report schema 15, which of these sets `reading_15`
+    // alone reads.
     let sealing_12 = with(reads(10, 13, 13), reads(9, 12, 12));
     let reading_13 = with(reads(10, 14, 13), reads(9, 13, 12));
     let sealing_13 = with(reads(10, 14, 14), reads(9, 13, 13));
     let reading_14 = with(reads(10, 15, 14), reads(9, 14, 13));
+    let sealing_14 = with(reads(10, 15, 15), reads(9, 14, 14));
+    let reading_15 = with(reads(10, 16, 15), reads(9, 15, 14));
     for (present, target, rollback) in [
         (&one_form, &readers, false),
         (&readers, &one_form, true),
@@ -798,6 +836,8 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
         &sealing_12,
         &reading_13,
         &sealing_13,
+        &reading_14,
+        &sealing_14,
     ] {
         assert_eq!(
             compatible(earlier, &current, false),
@@ -810,10 +850,10 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
         );
     }
     for rollback in [false, true] {
-        assert_eq!(compatible(&reading_14, &current, rollback), Ok(()));
-        assert_eq!(compatible(&current, &reading_14, rollback), Ok(()));
+        assert_eq!(compatible(&reading_15, &current, rollback), Ok(()));
+        assert_eq!(compatible(&current, &reading_15, rollback), Ok(()));
     }
-    for earlier in [Versions::one(written - 5), writers.versions(link)] {
+    for earlier in [Versions::one(written - 6), writers.versions(link)] {
         let level = with(earlier, current.versions(report));
         assert_eq!(compatible(&level, &current, false), Ok(()));
         assert_eq!(compatible(&current, &level, true), Ok(()));
