@@ -1098,8 +1098,8 @@ fn unverifiable(what: &str) -> Option<String> {
             "the IPv4 route listings show no route with no encapsulation that lists a table, or \
              the IPv6 route listing holds a route with no table, or, in a network namespace \
              that holds an IPv6 address, or that holds none while the kernel's own listing of \
-             its IPv6 routes holds a route or could not be read, no route outside the main \
-             table, as where the host's table names file names a table all"
+             its IPv6 routes holds a route, no route outside the main table, as where the \
+             host's table names file names a table all"
         }
         "network" => UNSHOWN,
         "name" => {
@@ -1170,7 +1170,9 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
                  the interface of --eni {eni}, a word of one of its altnames or one of its \
                  addresses, as a table's or a protocol's name can be, or the iif or oif of an \
                  IPv6 rule is, whole, that name or one of its altnames, or its src or dst the \
-                 interface's link-local address, or a rule of the IPv6 listing stands outside \
+                 interface's link-local address, or the iif or oif of an IPv6 rule stands \
+                 without the kernel's mark of a detached name and no link of the capture's \
+                 link listing holds that name, or a rule of the IPv6 listing stands outside \
                  the form the tool takes"
             ),
             classes,
