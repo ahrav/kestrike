@@ -540,7 +540,7 @@ fn a_request_that_staged_its_last_fragment_is_not_visited_again_in_the_round() {
         core.read_done(id, ReadEnd::Complete(manifest), 0);
         take_send_visits();
         assert_eq!(poll(&mut core, 0).len(), fragments as usize);
-        assert_eq!(take_send_visits(), fragments as usize);
+        assert_eq!(take_send_visits(), 1, "one visit stages the request's run");
         core.check_indexes();
         assert!(poll(&mut core, 1).is_empty());
         assert_eq!(take_send_visits(), 0, "the request is not ready");
