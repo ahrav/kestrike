@@ -182,6 +182,15 @@ simulated device, on a volume whose units bind, objects of one unit under an
 `object_bytes` of 253,888 held 90 percent of the units or more at every
 publication behind the fill.
 
+On a fast volume of the kind `ebs` the setting also decides how many small
+puts the clients hold open. Where the file states 172,856 operations and
+1,416,036,352 bytes a second or more, they hold 128 in all with an
+`object_bytes` of 8,128 or less and 64 with a larger one, whatever size the
+bodies then have ([Under a stated rate](#under-a-stated-rate)). In runs on a
+simulated volume of 256,000 operations a second, three a row, 1, 2, 4 and 16
+clients published at least 173,648 puts of 1,000 bytes a second with the
+first count and at most 166,119 with the second.
+
 A put that finds no free run for its object waits for one, 60 ms at the
 most, and each of the owner's puts, 4 on `ebs`, may wait at once. A client's waiting
 puts hold places of that client's own share, so they refuse no put of
@@ -2003,11 +2012,25 @@ on and 208 from 524,288 slots on. Beside the 23 puts of a volume of 16,000
 operations a second it is 16 on a volume of 98,304 slots and 233 from
 542,720 slots on.
 Where a file states 54,000 operations and 884,736,000 bytes a second or more,
-the owner's thread is full ahead of the volume, and an upload more only waits
-at the owner. There the slots of all sessions hold 64 puts beside their gets,
-32 for each of two clients, while the owner keeps 128 places for the puts of
-each. A client that offers more keeps the rest in its own queue, its gets
-among them, in the order of their submit.
+a put past a count only waits, at the volume or at the owner's thread. There
+the slots of all sessions hold 64 puts beside their gets, 32 for each of two
+clients, while the owner keeps 128 places for the puts of each. From 172,856
+operations and 1,416,036,352 bytes a second on, one command for each put that
+the owner's thread takes, they hold 128 where `object_bytes` is 8,128 or less,
+which one fragment carries with its metadata: 64 for each of two clients. A
+volume under 360,448 slots has fewer small places than that: it holds as many
+puts as its clients have small places, and 64 at the least. With a larger
+`object_bytes` they hold 64 at every such rate, since a put of a large body
+takes the thread for several small ones. In runs on a simulated volume of
+256,000 operations a second whose writes took 120 microseconds and 4.1 more a
+KiB, three a row over 540,000 keys with an owner's thread of 5.7 microseconds a
+put, two clients whose sessions held 32 puts each published at least 146,030
+puts of 4,096 bytes a second and 99 of 100 ended within 911 microseconds; with
+64 each it was 171,550 puts and 1,244 microseconds. Over 300,000 keys, which
+have 98 small places, two clients went from 141,719 puts and 1,015 microseconds
+with 64 in all to 160,388 and 2,096 with 98, and sixteen from 95,577 and 1,172
+to 137,784 and 1,281 with 96. A client that offers more keeps the rest in its
+own queue, its gets among them, in the order of their submit.
 With no stated rate a session has slots for every place of its puts, and the
 count is the caller's to choose. In runs on a simulated volume that ends each
 command 100 microseconds behind its submit, three a row over 1,000,000 keys,
