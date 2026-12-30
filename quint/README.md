@@ -3575,7 +3575,13 @@ The model does not say: a purge by versions that writes at once, on
 already holds, which the code answers with its own removal; an interval
 bound above one, under which a key holds several intervals and a fold comes
 later; and the upload that a purge spares, which `fill` admits or refuses
-in one step.
+in one step. Two older steps of the code have no step here. The store of
+the model never gives back an older or weaker page, so the tenure that the
+code withdraws at a re-read page that blocks less than the known one, or at
+a committed write that would, is not shown. And an acknowledgment names a
+tenure, a key, a version and a write, with no asker: that a wire INVALIDATE
+joins the pair of its own session ahead of a pair under no asker is not
+said.
 
 ### Replay against the coverage client
 
@@ -6415,7 +6421,7 @@ against `Storage` and fed to that oracle as rows.
 | `UnitsConserved` | The free, reserved, resident and retired ledger terms equal the slot census and sum to the unit count. | P-N-15. |
 | `RemovalLegal` | An expiry removes only an unleased resident at or past its deadline, and an eviction only an unleased resident while no undeparted attempt is current. | `storage::expire` and `storage::evict` module documentation; the oracle's rules for an expiry before the deadline and an eviction while a fill is current. |
 | `ClosedAdmitsNothing` | After close no grant, reservation, receive, publication, hit or invalidation is acknowledged. | The `storage` module documentation of close; the oracle's rules for each operation after the cache closed. |
-| `SparedLiesAbove` | Behind an acknowledged INVALIDATE no resident and no current attempt of the key has a version at or below its high end. | The documentation of `Storage::invalidate_sparing` and of `Fencing::spares`. No obligation record states it. |
+| `SparedLiesAbove` | Behind an acknowledged INVALIDATE no resident and no current attempt of the key has a version at or below its high end. | The documentation of `Storage::invalidate_sparing` and of `Fencing::spares`; the record `purge-by-versions-spares-what-the-coverage-admits-model`. |
 
 [The keyops family](../crates/kestrike-tools/src/quint_check/keyops.rs) declares 84 cases. Every trace issues at
 most `SERIALS = 4` attempts and advances the clock at most `MAXT = 2`
@@ -6515,7 +6521,12 @@ hold one unit each, so `CleanReserve` stands for every space refusal
 only what lies above its high end, and says nothing of whether the coverage
 admits what it left; [the coverage model](#coverage-model) states that half.
 A refused INVALIDATE refunds the revoked upload's place in the index, which
-the model does not hold. These stay outside it,
+the model does not hold. The model's clock misses no time: a suspend, in
+which the clock of an entry's deadline stands still, has no step, so
+`NoServeAtDeadline` says nothing of a span that the host slept. The code
+ends the tenure at a suspend that its serving clock detects, which the
+tenure model's `observe` allows, and a shorter suspend ends nothing. These
+stay outside it,
 each with the Rust tests that check it: fill joins and their followers
 (`storage::join_tests`), fingerprint collisions (`storage::publish_tests`,
 `storage::lookup_tests`), multi-extent objects and the builder escrow
