@@ -4770,6 +4770,7 @@ pub(crate) use replacement_tests::single_reach_replacements;
 #[test]
 fn an_older_block_unit_and_payload_planted_over_the_later_one_on_a_shared_volume_are_refused_behind_a_takeover()
  {
+    let _memory = crate::host::plan::tests::holding_mib(540);
     older_images_planted(35, true);
     older_images_planted(30, false);
 }
