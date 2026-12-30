@@ -974,8 +974,9 @@ fn control_a_shell_that_exits_ahead_of_its_child_s_end_fails_a_stop_leaves_no_ch
 }
 
 /// The judge of a child at its starter's end (ORPHAN-ENDS): inside `bound`, `child` ends with exit 0, the
-/// stub's answer to `SIGTERM`, and is reaped here. A child that still runs at the bound is sent its
-/// `SIGTERM` through its descriptor, so that no stub is left, and is told.
+/// stub's answer to `SIGTERM`, and is reaped here. A child that still runs at the bound is told, with the
+/// kernel's lines on its state and its signals, and is sent its `SIGTERM` through its descriptor, so that no
+/// stub is left.
 fn ended_with_its_starter(child: &Child, bound: Duration) -> Result<(), String> {
     let process = [(Some(child.descriptor.as_raw_fd()), libc::POLLIN)];
     let until = Instant::now() + bound;
@@ -988,6 +989,15 @@ fn ended_with_its_starter(child: &Child, bound: Duration) -> Result<(), String> 
         }
     };
     if !ended {
+        let status = fs::read_to_string(format!("/proc/{}/status", child.pid)).unwrap_or_default();
+        let told = |line: &&str| {
+            let named = ["State", "PPid", "Sig", "ShdPnd"];
+            named.iter().any(|name| line.starts_with(name))
+        };
+        eprintln!(
+            "behind its starter's end: {:?}",
+            status.lines().filter(told).collect::<Vec<_>>()
+        );
         let sent = descriptor::signal(&child.descriptor, libc::SIGTERM);
         sent.map_err(|error| format!("the stop of a child that outlived its starter: {error}"))?;
     }
