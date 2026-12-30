@@ -1305,6 +1305,7 @@ fn incarnation_over(
         client: incarnated.client,
         unreceived: incarnated.unreceived,
         counted: incarnated.counted,
+        passes: incarnated.passes,
     });
     let events = events.take();
     if let Some(ending) = &ending {

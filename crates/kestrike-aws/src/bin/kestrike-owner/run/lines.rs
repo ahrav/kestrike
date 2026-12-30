@@ -23,7 +23,7 @@ use std::os::fd::AsFd;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use kestrike::host::duties::NamedVersion;
+use kestrike::host::duties::{NamedVersion, PassEnd};
 use kestrike::native::{Handoff, Tally};
 use kestrike::storage::RunBounds;
 
@@ -239,6 +239,21 @@ pub(crate) fn tell(out: &Handoff, told: &mut Option<NamedVersion>, named: Option
         && offered(out, named)
     {
         *told = Some(named);
+    }
+}
+
+/// Offers each of `ends` that ended behind the pass `told` as one of the run's own lines, once. `told` is the `capture`
+/// of the last one offered.
+pub(crate) fn tell_passes(
+    err: &Handoff,
+    told: &mut Option<u32>,
+    ends: impl IntoIterator<Item = PassEnd>,
+) {
+    for end in ends {
+        if told.is_none_or(|told| told < end.capture) {
+            *told = Some(end.capture);
+            said(err, end);
+        }
     }
 }
 

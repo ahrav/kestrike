@@ -11,7 +11,7 @@ use super::tests::{
     Filling, fill_bytes_until, fill_step, log_open, periods, records, rewrite, unnamed_volume,
 };
 use super::view_tests::{Events, Listing};
-use super::{CaptureRefusal, Duties, NamedVersion, Open, Uncaptured};
+use super::{CaptureRefusal, Duties, NamedVersion, Open, PassEnd, Uncaptured, Unpublished};
 use crate::failover::fresh::tests as fresh_tests;
 pub(super) use crate::failover::fresh::tests::shard_now as shard_record;
 use crate::failover::records::{
@@ -5426,13 +5426,20 @@ fn a_publish_conditions_on_a_newer_view_of_the_tenure() {
     });
 }
 
+/// Each of the two passes leaves its end behind, the refused one among them. The case reads the log's head, the
+/// residents and the turn's time itself where a pass starts and where it ends, and a FILL's block lands while the
+/// first pass runs. An end that named the refused pass published, gave the head for the cut, or counted the residents
+/// at its end differs from what the case read.
 #[test]
 fn a_publish_that_loses_its_condition_to_a_write_back_is_followed_by_one_that_commits() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage);
-        let store = stage.store.clone();
+        let (store, storage) = (stage.store.clone(), stage.storage);
         let mut written = false;
         let mut refused = None;
+        let (mut filling, mut filled): (Filling<'_>, _) = (None, None);
+        let (mut stood, mut expected) = (None, Vec::new());
+        let head = || storage.with_suffix(|log| log.head()).unwrap();
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
@@ -5443,18 +5450,48 @@ fn a_publish_that_loses_its_condition_to_a_write_back_is_followed_by_one_that_co
             |owner, now| {
                 let exit = duties.turn(owner, now);
                 let capture = duties.capture.as_ref().unwrap();
-                if !written && matches!(capture.pass, Pass::Proving { .. }) {
+                let idle = matches!(capture.pass, Pass::Idle);
+                if !idle && stood.is_none() {
+                    stood = Some((now, head(), residents(storage) as u64));
+                } else if idle && let Some((began, cut, objects)) = stood.take() {
+                    expected.push(PassEnd {
+                        capture: expected.len() as u32 + 1,
+                        published: match expected.is_empty() {
+                            true => Err(Unpublished::Refused),
+                            false => Ok(()),
+                        },
+                        began_us_ago: now - began,
+                        cut,
+                        log: Some((head(), region() / 2)),
+                        objects,
+                    });
+                }
+                if !idle && filled.is_none() {
+                    filled = fill_step(owner, storage, &mut filling, 9);
+                    (storage.with_suffix(|log| log.flush_due(u64::MAX))).expect("a live suffix");
+                }
+                if !written && filled.is_some() && matches!(capture.pass, Pass::Proving { .. }) {
                     replaced_record(&store, |_| {});
                     written = true;
                 }
                 refused = refused.or(capture.refusal);
-                ended.set(capture.published == 1 && matches!(capture.pass, Pass::Idle));
+                ended.set(capture.published == 1 && idle);
                 exit
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
         let condition = StoreError::Refused(Refusal::Condition);
         assert_eq!(refused, Some(WriteRefused::Store(condition)));
+        assert_eq!(filled, Some(Ok(())));
+        assert_eq!(duties.pass_ends().collect::<Vec<_>>(), expected);
+        let [first, second] = expected[..] else {
+            panic!("a refused pass and then a published one: {expected:?}");
+        };
+        assert!(
+            first.log.is_some_and(|(head, _)| head > first.cut),
+            "premise: {first:?}"
+        );
+        assert_eq!(second.cut, shard_record(&stage.store).cut);
         assert_eq!(duties.open, Open::Opened, "the owner serves on");
     });
 }
