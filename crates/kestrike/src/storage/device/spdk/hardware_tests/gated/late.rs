@@ -226,19 +226,22 @@ impl<D: Disk> Late<D> {
         (line.handed_us, line.handed) = (now, true);
     }
 
+    /// `sorted` hands on or holds each completion of `fresh` in the driver's order. It reads the clock ahead of its
+    /// take of a Report's `pending` entry, and a completion leaves `fresh` behind its push or its move to `held`. A
+    /// pick that unwinds at the clock therefore keeps the Report and its entry for the next pick, and no pick hands on
+    /// a completion twice.
     fn sorted(&mut self, sink: &mut CompletionSink<'_>, now: &mut dyn FnMut() -> Option<u64>) {
-        let mut taken = 0;
-        while taken < self.fresh.len() && sink.remaining() > 0 {
-            let completion = self.fresh[taken];
-            taken += 1;
+        while !self.fresh.is_empty() && sink.remaining() > 0 {
+            let completion = self.fresh[0];
             let report = (self.pending.iter()).position(|(token, ..)| *token == completion.token);
             let Some(report) = report else {
                 let pushed = sink.push(completion);
                 debug_assert!(pushed.is_ok(), "a sink with room refused a completion");
+                self.fresh.remove(0);
                 continue;
             };
-            let (_, line, release) = self.pending.swap_remove(report);
             let now = now();
+            let (_, line, release) = self.pending.swap_remove(report);
             self.reports.borrow_mut().lines[line].ended_us = now;
             match (release, now) {
                 (Some(release), Some(now)) if now < release => {
@@ -246,8 +249,8 @@ impl<D: Disk> Late<D> {
                 }
                 _ => self.delivered(sink, completion, line, now),
             }
+            self.fresh.remove(0);
         }
-        self.fresh.drain(..taken);
     }
 }
 
