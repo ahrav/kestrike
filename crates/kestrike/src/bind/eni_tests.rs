@@ -6569,21 +6569,28 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
         tables(),
         "beside an empty listing, a kernel listing that holds {paired:?} behind the root entries"
     );
-    // The kernel's own `multicast ff00::/8` of an ENI that is up, at the metric the kernel gives it, is a
-    // route of the kernel's listing and no root's entry: alone behind the root entries, beside listings
-    // that hold no route, it refuses.
-    let multicast_alone = entry(
-        "ff000000000000000000000000000000",
-        "08",
-        "00000100",
-        "00000001",
-        "ens6",
-    );
+    // The kernel's own `multicast ff00::/8` of a device that is up, at the metric the kernel gives it, is
+    // a route of the kernel's listing and no root's entry. Another device's, alone behind the root
+    // entries and beside a listing that holds no route, refuses with `tables`. The ENI's own is there a
+    // line beyond the routes the listing of `ip` holds, which may be a route of another table in the
+    // entry's shape, and refuses with `routes`.
+    let multicast_alone = |device: &str| {
+        entry(
+            "ff000000000000000000000000000000",
+            "08",
+            "00000100",
+            "00000001",
+            device,
+        )
+    };
     assert_eq!(
-        captured("", Some(&format!("{roots}{multicast_alone}")), EMPTY),
-        tables(),
-        "beside an empty listing, a kernel listing that holds the kernel's multicast entry of the ENI \
-         alone behind the root entries: {multicast_alone:?}"
+        ["ens5", "ens6"].map(|device| {
+            let table = format!("{roots}{}", multicast_alone(device));
+            captured("", Some(&table), EMPTY)
+        }),
+        [tables(), routes()],
+        "beside an empty listing, a kernel listing that holds the kernel's multicast entry alone \
+         behind the root entries: (another device's, the ENI's)"
     );
     // The judgment of the tables stands behind every refusal of what the listing holds. A main-table
     // route of the ENI that is none of the kernel's entries refuses with `routes`, beside a kernel
@@ -6618,7 +6625,15 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
 /// the listing of `ip` alone would return the record in both.
 ///
 /// The controls return the record: the same line on another device, and
-/// the ENI's kernel entries alone at other reference counts. A line on the
+/// the ENI's kernel entries alone at other reference counts. The kernel's
+/// listing prints no table, so a line in the shape of a kernel entry can
+/// be a route of another table, which the listing of `ip` left out and
+/// which the kernel does not make again. A second line of the link-local
+/// prefix's tuple on the ENI, beside one such route in the listing of
+/// `ip`, refuses with `routes`, and so does the multicast entry beside a
+/// listing of `ip` that lacks it; an entry that the listing of `ip` holds
+/// and the kernel's listing lacks returns the record. A capture that
+/// admitted a line by its shape alone would return it in all three. A line on the
 /// ENI in the shape of one of its kernel entries but for one field is no
 /// such entry and refuses: the link-local prefix at another metric, the
 /// local entry of another address, the multicast entry through a next
@@ -6722,6 +6737,30 @@ fn a_capture_holds_the_eni_s_ipv6_routes_against_the_kernel_s_own_listing() {
         [record.clone(), record.clone()],
         "the controls: the same line on another device, and the ENI's kernel entries alone at other \
          reference counts"
+    );
+    // The kernel's listing prints no table. A line in the shape of a kernel entry can so be a route of
+    // another table, which the kernel does not make again: the listing may hold no more lines on the
+    // ENI in an entry's shape than the listing of `ip` holds routes of that entry.
+    let second = line(prefix, "40", &zero, "00000100", 1, "00000001", "ens6");
+    let own_multicast = line(multicast, "08", &zero, "00000100", 1, "00000001", "ens6");
+    let unlisted = || {
+        let mut listed = listed();
+        listed.pop();
+        listed
+    };
+    assert_eq!(
+        [
+            captured(Some(&format!("{second}{}", entries(1))), listed()),
+            captured(Some(&entries(1)), unlisted()),
+        ],
+        [routes(), routes()],
+        "a line beyond the routes the listing of `ip` holds: a second line in the shape of the \
+         link-local prefix's entry, and the multicast entry beside a listing of `ip` that lacks it"
+    );
+    assert_eq!(
+        captured(Some(&entries(1).replace(&own_multicast, "")), listed()),
+        record,
+        "the control: an entry that the listing of `ip` holds and the kernel's listing lacks"
     );
     let other = "fe80000000000000081122fffe334466";
     let shaped = [
