@@ -885,6 +885,51 @@ fn a_fill_that_waits_for_its_get_s_miss_leaves_the_fill_behind_it_a_free_place()
     assert_eq!(phase.waited, [false, true, false, false, false]);
 }
 
+#[test]
+fn a_bounded_phase_holds_its_count_in_order_and_leaves_out_what_its_end_finds_unsent() {
+    let mut sends = vec![
+        send(Op::Get, 1, 0),
+        send(Op::Get, 2, 0),
+        send(Op::Get, 3, 0),
+    ];
+    sends.push(Planned {
+        behind: true,
+        ..send(Op::Fill, 3, 0)
+    });
+    sends.push(send(Op::Get, 4, 0));
+    let mut phase = Phase::of((sends.into(), (0..5).collect(), true), Arc::default());
+    phase = phase.bounded(Some(2), Some(1_000), 0);
+    let ended = |end_kind| Answer {
+        end_kind,
+        ..super::loads_tests::answered(&send(Op::Get, 1, 0), 0, 0)
+    };
+    let admit = |phase: &mut Phase, now: u64| {
+        let mut started = Vec::new();
+        let start = |at: usize, _, _| {
+            started.push(at);
+            true
+        };
+        phase
+            .admit((now, now), |_| Ok(GETS), start)
+            .expect("the phase admits");
+        started
+    };
+    assert_eq!(admit(&mut phase, 10), [0, 1]);
+    assert!(admit(&mut phase, 20).is_empty());
+    phase.answer(1, ended(End::Hit));
+    assert_eq!(admit(&mut phase, 30), [2]);
+    phase.answer(0, ended(End::Hit));
+    assert!(
+        admit(&mut phase, 999).is_empty(),
+        "the fill waits for its get, and the get behind it for the fill"
+    );
+    assert!(admit(&mut phase, 1_000).is_empty());
+    phase.answer(2, ended(End::Miss));
+    assert!(admit(&mut phase, 1_001).is_empty());
+    let left: Vec<bool> = (0..5).map(|at| phase.left_out(at)).collect();
+    assert_eq!(left, [false, false, false, true, true]);
+}
+
 fn told() -> Told {
     Told {
         owner_refused: json!({}),

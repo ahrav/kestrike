@@ -6,7 +6,8 @@ use std::sync::atomic::Ordering;
 
 use super::super::super::statistics::StatisticsHandle;
 use super::cap::Capped;
-use super::counted::{asked, beside, form_of, late_ns, logged, said, seated, stand, unattended};
+use super::counted::sealed::{Lived, readied};
+use super::counted::{asked, form_of, late_ns, logged, played, said, seated, stand, unattended};
 use super::inputs_tests::{admitted, given, refusal};
 use super::loads::{Ask, Load, Pace, Tenure};
 use super::loads_tape::{Road, restarted};
@@ -159,12 +160,12 @@ impl<'a, 'x> Device<'a, TestPlatform> for Simulated<'x> {
     }
 }
 
-struct Ground {
+pub(super) struct Ground {
     setup: Setup,
     mapped: NvmeBinding,
-    plan: Plan,
-    store: Behind,
-    marks: Marks,
+    pub(super) plan: Plan,
+    pub(super) store: Behind,
+    pub(super) marks: Marks,
     media: Option<Media>,
     turns: Vec<u64>,
 }
@@ -173,7 +174,7 @@ fn monotonic_ns() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
 }
 
-fn ground(kind: DeviceKind, store_ms: u64) -> Ground {
+pub(super) fn ground(kind: DeviceKind, store_ms: u64) -> Ground {
     let mapped = entry(kind);
     let setup = bound(&mapped);
     let instance = owner_records(&setup).binding.instance.clone();
@@ -209,6 +210,17 @@ fn lived(
     load: &mut Load,
     (asks, kill): (&[Ask<'_>], bool),
 ) -> Tenure<Report> {
+    lived_keeping(ground, incarnation, load, (asks, kill), false).tenure
+}
+
+pub(super) fn lived_keeping(
+    ground: &mut Ground,
+    incarnation: u64,
+    load: &mut Load,
+    (asks, kill): (&[Ask<'_>], bool),
+    keeps: bool,
+) -> Lived {
+    let ahead = monotonic_ns().expect("a reading");
     let storage = ground
         .plan
         .storage(TestPlatform::heap(4096))
@@ -236,9 +248,10 @@ fn lived(
     let (card, far, wires) = Card::laid(&ground.plan);
     let control = Control::default();
     control.kill.store(kill, Ordering::Relaxed);
+    readied(load, &control, asks).expect("the load plans the life");
     let moved = || card.moved();
     let mut clocks = || Ok(ScriptedClock::trusted());
-    let tenure = beside(
+    let tenure = played(
         &control,
         (far, wires),
         (load, asks, unattended()),
@@ -266,15 +279,21 @@ fn lived(
             Card::close(lived.transport)?;
             Ok(lived.report)
         },
+        keeps,
     );
-    let tenure = tenure.expect("the load's thread returns");
+    let (tenure, rounds) = tenure.expect("the load's thread returns");
     assert_eq!(device.borrow().connects, 1, "{:?}", tenure.report);
     ground.turns = device.into_inner().turns;
-    tenure
+    Lived {
+        tenure,
+        rounds,
+        ahead,
+        command: super::loads::Flags::command(&control),
+    }
 }
 
 const KEYS: u64 = 8;
-const CLASSES: [Class; 2] = [
+pub(super) const CLASSES: [Class; 2] = [
     Class {
         metadata: 64,
         body: 4_096,
@@ -1157,7 +1176,7 @@ const STEPS: [&str; 23] = [
 ];
 
 /// Each reach of a file of the counted command into the product's owner, with its reason.
-const REACHES: [(&str, &str, &str); 42] = [
+const REACHES: [(&str, &str, &str); 43] = [
     (
         "shipped.rs",
         "owner.volume_disk",
@@ -1278,13 +1297,22 @@ const REACHES: [(&str, &str, &str); 42] = [
     ("shipped.rs", "owner.hits_hashed", "reads a count"),
     ("shipped.rs", "owner.put_report", "reads counters"),
     ("shipped.rs", "owner.report", "reads counters"),
+    (
+        "shipped.rs",
+        "owner.recovery_report",
+        "reads the count of a warm load once a life",
+    ),
     ("shipped.rs", "owner.serve_report", "reads counters"),
     (
         "shipped.rs",
         "owner.serving_window",
         "reads the window's start",
     ),
-    ("shipped.rs", "owner.storage", "reads the journal's log"),
+    (
+        "shipped.rs",
+        "owner.storage",
+        "reads the journal's log, and the pool's count once a life",
+    ),
     ("shipped.rs", "owner.volume_report", "reads counters"),
     (
         "shipped.rs",
@@ -1346,6 +1374,7 @@ fn no_file_of_a_counted_run_takes_a_step_of_the_product_s_turn() {
         "loads_tape.rs",
         "memory.rs",
         "peer.rs",
+        "sealed.rs",
         "shipped.rs",
     ];
     let found: Vec<(String, String)> = (files.iter())

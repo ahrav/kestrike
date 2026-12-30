@@ -167,6 +167,30 @@ impl Pace {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rows<'r> {
+    Laid,
+    Open { rows: &'r [Row], each: bool },
+    Cycled(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Sealed<'r> {
+    pub(super) name: &'static str,
+    pub(super) rows: Rows<'r>,
+    pub(super) most: u32,
+    pub(super) span_ns: Option<u64>,
+    pub(super) commanded: bool,
+    pub(super) patience_ns: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Bound {
+    pub(super) most: Option<u32>,
+    pub(super) span_ns: Option<u64>,
+    pub(super) from: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ask<'r> {
     /// For the initial lay and each refill, `Standing` fills each standing key once at the next version.
     Standing,
@@ -194,6 +218,7 @@ pub(super) enum Ask<'r> {
     Held,
     /// `Kept` asks once for each key that the last `Held` kept.
     Kept,
+    Sealed(Sealed<'r>),
     /// One closed get of each standing key, in the order of the lay, whose every byte is compared.
     #[cfg(any(test, kestrike_lab))]
     Own,
@@ -225,6 +250,14 @@ impl Ask<'_> {
             #[cfg(any(test, kestrike_lab))]
             Self::Own => true,
             Self::Given { sends, .. } => sends.iter().any(|row| row.request.op == Op::Get),
+            Self::Sealed(sealed) => sealed.rows != Rows::Laid,
+        }
+    }
+
+    fn sealed(&self) -> Option<&Sealed<'_>> {
+        match self {
+            Self::Sealed(sealed) => Some(sealed),
+            _ => None,
         }
     }
 }
@@ -311,6 +344,7 @@ pub(super) struct Load {
     opened: u64,
     held: Vec<Planned>,
     spared: u64,
+    ahead: Option<Phase>,
 }
 
 fn coprime(mut left: u64, mut right: u64) -> bool {
@@ -391,7 +425,14 @@ impl Load {
             opened: fresh,
             held: Vec::new(),
             spared: 0,
+            ahead: None,
         })
+    }
+
+    pub(super) fn plan_ahead(&mut self, ask: Ask<'_>) -> Result<(), String> {
+        let phase = self.phase(ask)?;
+        self.ahead = Some(phase);
+        Ok(())
     }
 
     /// `evicted` counts what the owner evicted from the begin of the phase `Held` to its stop: so many of the kept keys
@@ -525,6 +566,12 @@ impl Load {
     }
 
     pub(super) fn phase(&mut self, ask: Ask<'_>) -> Result<Phase, String> {
+        if let Some(sealed) = ask.sealed() {
+            let named = |phase: &mut Phase| phase.name == sealed.name;
+            if let Some(phase) = self.ahead.take_if(named) {
+                return Ok(phase);
+            }
+        }
         let laid = self.standing.len() as u64;
         let (name, pace, lead, counted) = match ask {
             Ask::Standing if self.version == 0 => ("lay", Pace::Closed, Some(0), laid),
@@ -547,6 +594,14 @@ impl Load {
                 let pace = Pace::Given { flood };
                 (name, pace, Some(0), sends.len() as u64)
             }
+            Ask::Sealed(Sealed { name, rows, .. }) => match rows {
+                Rows::Laid => (name, Pace::Closed, Some(0), laid),
+                Rows::Open { rows, .. } => {
+                    let pace = Pace::Given { flood: false };
+                    (name, pace, Some(0), rows.len() as u64)
+                }
+                Rows::Cycled(gets) => (name, Pace::Closed, Some(0), gets),
+            },
             #[cfg(any(test, kestrike_lab))]
             Ask::Own => ("own", Pace::Closed, Some(0), laid),
             #[cfg(any(test, kestrike_lab))]
@@ -561,8 +616,10 @@ impl Load {
             );
         }
         let total = lead.and_then(|lead| lead.checked_add(counted));
-        let asked = matches!(ask, Ask::Standing | Ask::Held | Ask::Kept);
-        let behind = u64::from(self.full && !asked) + 1;
+        let asked = matches!(ask, Ask::Standing | Ask::Held | Ask::Kept | Ask::Sealed(_));
+        let open = ask.sealed().map(|sealed| sealed.rows);
+        let open = open.is_some_and(|rows| matches!(rows, Rows::Open { .. }));
+        let behind = u64::from(self.full && !asked || open) + 1;
         let total = total.filter(|&total| {
             counted > 0
                 && total
@@ -574,7 +631,9 @@ impl Load {
                 "the load: a phase of {name} counts no send or holds more than {SENDS_MOST}"
             ));
         };
-        let drawn = matches!(ask, Ask::Hits { .. } | Ask::Mix { .. });
+        let cycled = ask.sealed().map(|sealed| sealed.rows);
+        let cycled = cycled.is_some_and(|rows| matches!(rows, Rows::Cycled(_)));
+        let drawn = cycled || matches!(ask, Ask::Hits { .. } | Ask::Mix { .. });
         if (ask.gets() || ask == Ask::Held) && self.version == 0 || drawn && self.asked.is_empty() {
             return Err(format!(
                 "the load: a phase of {name} ahead of the lay, or with no row to ask"
@@ -585,7 +644,8 @@ impl Load {
         sends
             .try_reserve_exact((total * behind) as usize)
             .map_err(short)?;
-        if ask == Ask::Standing {
+        let lays = ask.sealed().is_some_and(|sealed| sealed.rows == Rows::Laid);
+        if ask == Ask::Standing || lays {
             let next = self.version.checked_add(1);
             self.version = next.ok_or("the load: the standing keys' versions are spent")?;
             self.evicting = false;
@@ -593,7 +653,11 @@ impl Load {
         for index in 0..total {
             let unpaced = || format!("the load: {name} states a rate of 0 or an instant past u64");
             let at = match ask {
-                Ask::Given { sends: rows, .. } => {
+                Ask::Given { sends: rows, .. }
+                | Ask::Sealed(Sealed {
+                    rows: Rows::Open { rows, .. },
+                    ..
+                }) => {
                     let at = rows[index as usize].offset_us;
                     let at = at.and_then(|us| us.checked_mul(1_000));
                     at.filter(|&at| sends.last().is_none_or(|last| last.at <= at))
@@ -602,15 +666,26 @@ impl Load {
             };
             let at = at.ok_or_else(unpaced)?;
             let send = match ask {
-                Ask::Standing => {
+                Ask::Standing
+                | Ask::Sealed(Sealed {
+                    rows: Rows::Laid, ..
+                }) => {
                     let row = self.standing[index as usize];
                     Some(self.send(at, Op::Fill, row, self.version))
                 }
-                Ask::Hits { .. } => Some(self.get(at)),
+                Ask::Hits { .. }
+                | Ask::Sealed(Sealed {
+                    rows: Rows::Cycled(_),
+                    ..
+                }) => Some(self.get(at)),
                 Ask::Fills { .. } => self.new_key(at),
                 Ask::Mix { .. } if index % MIX == MIX - 1 => self.new_key(at),
                 Ask::Mix { .. } => Some(self.get(at)),
-                Ask::Given { sends: rows, .. } => self.given(at, rows[index as usize].request),
+                Ask::Given { sends: rows, .. }
+                | Ask::Sealed(Sealed {
+                    rows: Rows::Open { rows, .. },
+                    ..
+                }) => self.given(at, rows[index as usize].request),
                 Ask::Held => Some(match self.standing.get(index as usize) {
                     Some(&row) => self.send(at, Op::Get, row, self.version),
                     None => {
@@ -644,7 +719,16 @@ impl Load {
             let asked = |get: &Planned| get.op == Op::Get && (get.at, get.key) == (at, send.key);
             send.behind = send.op == Op::Fill && sends.last().is_some_and(asked);
             sends.push(send);
-            if self.full && send.op == Op::Get && !matches!(ask, Ask::Held | Ask::Kept) {
+            let answered = match ask {
+                Ask::Held | Ask::Kept => false,
+                Ask::Sealed(Sealed {
+                    rows: Rows::Open { each, .. },
+                    ..
+                }) => each || !send.laid,
+                Ask::Sealed(_) => false,
+                _ => self.full,
+            };
+            if answered && send.op == Op::Get {
                 sends.push(Planned {
                     op: Op::Fill,
                     behind: true,
@@ -851,6 +935,8 @@ pub(super) struct Stated {
     pub(super) most: (u32, u32, u32),
     pub(super) failed: Option<String>,
     keeps: bool,
+    cuts: Option<(Cuts, u64)>,
+    pub(super) left: [u64; 2],
     rows: Vec<u8>,
     pub(super) begin: Option<u64>,
     pub(super) end: Option<u64>,
@@ -971,6 +1057,8 @@ impl Stated {
             most: (0, 0, 0),
             failed: None,
             keeps: false,
+            cuts: None,
+            left: [0; 2],
             rows: Vec::new(),
             begin: None,
             end: None,
@@ -990,6 +1078,14 @@ impl Stated {
             held: (ask == Ask::Held).then(Vec::new),
             allowed: (ask == Ask::Kept).then_some(load.spared),
             full: load.full,
+            cuts: ask.sealed().and_then(|sealed| {
+                let cuts = match sealed.rows {
+                    Rows::Laid => Cuts::Lay,
+                    Rows::Open { .. } => Cuts::Replay,
+                    Rows::Cycled(_) => Cuts::Cycle,
+                };
+                sealed.span_ns.map(|span| (cuts, span))
+            }),
             ..self
         }
     }
@@ -1070,6 +1166,13 @@ impl Stated {
             }
             if answer.end_kind == End::Unsent {
                 let missed = asked.is_some_and(|get| get.end_kind.missed());
+                if let Some((_, span)) = self.cuts.filter(|_| !began) {
+                    let slack = SLACK_NS.min(span / 10);
+                    let overdue = !send.behind && send.at.saturating_add(slack) <= span;
+                    self.left[0] += u64::from(asked.is_none() || missed);
+                    self.left[1] += u64::from(overdue);
+                    continue;
+                }
                 if began || asked.is_none() || missed && !self.full {
                     self.fail(|| format!("the peer left send {index} out"));
                 }
@@ -1248,7 +1351,31 @@ impl Stated {
         (outlasts && bound(self.flood_by[class])).then_some("carrying class")
     }
 
+    fn spanned(&mut self) {
+        let Some((cuts, span)) = self.cuts else {
+            return;
+        };
+        let ([left, overdue], hits) = (self.left, self.ended);
+        match cuts {
+            Cuts::Lay if left > 0 => {
+                self.fail(|| format!("{left} fills had not begun at the end of its {span} ns"));
+            }
+            Cuts::Replay if overdue > 0 => self.fail(|| {
+                format!(
+                    "{overdue} rows that were due well ahead of its end at {span} ns had not begun"
+                )
+            }),
+            Cuts::Cycle if left == 0 => self.fail(|| {
+                format!(
+                    "its {hits} planned gets ended ahead of its {span} ns: state more gets a second"
+                )
+            }),
+            _ => {}
+        }
+    }
+
     pub(super) fn judge(&mut self) {
+        self.spanned();
         if let Some((send, byte, End::Stored, false)) = self.changed {
             self.fail(|| {
                 format!("the owner stored send {send}, a fill, from a laid body whose byte {byte} was changed")
@@ -1344,6 +1471,9 @@ impl Stated {
             "in_flight_most": {"gets": self.most.0, "puts": self.most.1, "small_puts": self.most.2},
             "failed": self.failed,
         });
+        if let Some((_, span)) = self.cuts {
+            stated["span"] = json!({"ns": span, "left_out": self.left[0], "overdue": self.left[1]});
+        }
         if let Some(allowed) = self.allowed {
             stated["evicted_ahead_of_the_stop"] = json!(allowed);
         }
@@ -1788,6 +1918,7 @@ fn full(phases: &mut [Stated], evicted: &[u64]) {
 pub(super) trait Flags: Sync {
     fn live(&self) -> bool;
     fn phase(&self, index: u32);
+    fn command(&self) -> Option<u64>;
     fn stop(&self);
     fn evicts(&self) -> bool;
 }
@@ -1795,8 +1926,18 @@ pub(super) trait Flags: Sync {
 /// Gives the begin of a phase from the earliest one that a peer can keep.
 pub(super) type Begins<'b> = &'b (dyn Fn(u64) -> u64 + Sync);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cuts {
+    Lay,
+    Replay,
+    Cycle,
+}
+
+const SLACK_NS: u64 = 1_000_000_000;
+
 pub(super) trait Peer: Send {
     fn ready(&mut self) -> Result<bool, String>;
+    fn bound(&mut self, bound: Bound);
     /// Takes the sends of a phase and gives its begin, which is `begins` of the earliest one that this peer can keep.
     fn offer_from(&mut self, sends: &[Planned], begins: Begins<'_>) -> Result<u64, String>;
     fn offer(&mut self, sends: &[Planned]) -> Result<u64, String> {
@@ -1903,7 +2044,7 @@ impl Drop for Place<'_> {
 
 fn rounds(
     (peer, ended, waits): (&mut impl Peer, Ended<'_>, &Waits<'_>),
-    place: Option<&Place<'_>>,
+    begins: Option<Begins<'_>>,
     stated: &mut Stated,
     (mut sends, mut lead): (Vec<Planned>, usize),
     again: bool,
@@ -1913,8 +2054,8 @@ fn rounds(
     (answers.try_reserve_exact(sends.len()))
         .map_err(|error| format!("the answers of {} sends: {error}", sends.len()))?;
     for round in 1..=LAY_ROUNDS {
-        let begin = match place.filter(|_| round == 1) {
-            Some(place) => peer.offer_from(&sends, &|earliest| place.begin(earliest))?,
+        let begin = match begins.filter(|_| round == 1) {
+            Some(begins) => peer.offer_from(&sends, begins)?,
             None => peer.offer(&sends)?,
         };
         let last = sends.last().map_or(0, |send| send.at);
@@ -1991,6 +2132,30 @@ impl<F: Flags, P: Peer> Running<'_, F, P> {
         if self.answers.is_some() {
             stated = stated.keeping();
         }
+        let sealed = ask.sealed().copied();
+        let from = match sealed.is_some_and(|sealed| sealed.commanded) {
+            true => Some(
+                flags
+                    .command()
+                    .ok_or("the owner's start stated no instant")?,
+            ),
+            false => None,
+        };
+        peer.bound(sealed.map_or(Bound::default(), |sealed| Bound {
+            most: Some(sealed.most),
+            span_ns: sealed.span_ns,
+            from,
+        }));
+        let longer = sealed.map_or(0, |sealed| {
+            let span = sealed.span_ns.unwrap_or(0);
+            sealed.patience_ns.saturating_add(span)
+        });
+        let waits = &Waits {
+            clock: waits.clock,
+            wait_ns: waits.wait_ns.saturating_add(longer),
+        };
+        let own = from.filter(|_| pace != Pace::Closed);
+        let begins = |earliest: u64| own.unwrap_or_else(|| place.begin(earliest));
         flags.phase(index);
         let ran = (|| {
             let mut counted = (Vec::new(), 0);
@@ -2011,7 +2176,7 @@ impl<F: Flags, P: Peer> Running<'_, F, P> {
             }
             rounds(
                 (&mut *peer, ended, waits),
-                Some(place),
+                Some(&begins),
                 &mut stated,
                 counted,
                 ask.again(),

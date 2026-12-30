@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{Scope, ScopedJoinHandle};
 
-use super::loads::{self, Answer, Begins, End, Planned};
+use super::loads::{self, Answer, Begins, Bound, End, Planned};
 use super::memory::{Far, PEERS, Port, Posted};
 use super::ops::{Class, Op};
 use crate::net::{
@@ -443,6 +443,7 @@ pub(crate) struct Peer<'s> {
     /// Each thread's answers that `take` has fetched and not handed on.
     left: [VecDeque<Answer>; PEERS],
     taken: usize,
+    bound: Bound,
     /// The thread that hands the sessions' finished datagrams over. It ends behind theirs.
     watcher: Option<(Arc<Shared>, Option<ScopedJoinHandle<'s, ()>>)>,
 }
@@ -466,6 +467,7 @@ impl<'s> Peer<'s> {
             threads_of: Vec::new(),
             left: Default::default(),
             taken: 0,
+            bound: Bound::default(),
             watcher: None,
         };
         if let Some(cpu) = watch.seat(form, &cpus) {
@@ -608,6 +610,10 @@ pub(super) struct Phase {
     pub(super) waited: Vec<bool>,
     /// Offer threads share this map. Each key maps to `u64::MAX` during a claimed fill and to `answer.end` after `End::Stored`. Other fill outcomes remove the entry.
     filled: Arc<Mutex<HashMap<[u8; 32], u64>>>,
+    most: Option<u32>,
+    held: u32,
+    until: Option<u64>,
+    offered: u64,
 }
 
 impl Phase {
@@ -628,6 +634,50 @@ impl Phase {
             started: 0,
             sends,
             filled,
+            most: None,
+            held: 0,
+            until: None,
+            offered: 0,
+        }
+    }
+
+    pub(super) fn bounded(self, most: Option<u32>, until: Option<u64>, offered: u64) -> Self {
+        Self {
+            most,
+            until,
+            offered,
+            ..self
+        }
+    }
+
+    pub(super) fn ordered(&self) -> bool {
+        self.most.is_some()
+    }
+
+    fn begun(
+        &mut self,
+        start: &mut impl FnMut(usize, Planned, usize) -> bool,
+        (at, planned, kind): (usize, Planned, usize),
+    ) -> bool {
+        let free = self.most.is_none_or(|most| self.held < most);
+        let started = free && start(at, planned, kind);
+        self.held += u32::from(started);
+        started
+    }
+
+    fn cut(&mut self) {
+        for at in self.next..self.len() {
+            self.answers[at] = Some(UNSENT);
+        }
+        self.next = self.len();
+        for kind in [GETS, LARGE, SMALL] {
+            let waiting = std::mem::take(&mut self.waiting[kind]);
+            for at in waiting {
+                match self.stand(at) {
+                    Stand::Wait => self.waiting[kind].push_back(at),
+                    Stand::Leave | Stand::Start => self.answers[at] = Some(UNSENT),
+                }
+            }
         }
     }
 
@@ -681,12 +731,16 @@ impl Phase {
         mut start: impl FnMut(usize, Planned, usize) -> bool,
     ) -> Result<bool, String> {
         let mut admitted = false;
+        if self.until.is_some_and(|cut| now >= cut) {
+            self.cut();
+            return Ok(admitted);
+        }
         while self.next_due() <= until {
             let (at, planned) = (self.next, self.send(self.next));
             let kind = kind_of(&planned)?;
             match self.stand(at) {
                 _ if !self.closed => self.waiting[kind].push_back(at),
-                Stand::Start if start(at, planned, kind) => admitted = true,
+                Stand::Start if self.begun(&mut start, (at, planned, kind)) => admitted = true,
                 Stand::Leave => self.answers[at] = Some(UNSENT),
                 Stand::Start | Stand::Wait => break,
             }
@@ -702,9 +756,10 @@ impl Phase {
                         continue;
                     }
                     Stand::Leave => self.answers[at] = Some(UNSENT),
-                    Stand::Start if start(at, send, kind) => {
+                    Stand::Start if self.begun(&mut start, (at, send, kind)) => {
                         let instant = self.begin.saturating_add(send.at);
-                        self.waited[at] = self.full[kind].is_some_and(|full| full <= instant);
+                        self.waited[at] = instant < self.offered
+                            || self.full[kind].is_some_and(|full| full <= instant);
                         self.started = now;
                         admitted = true;
                     }
@@ -725,6 +780,7 @@ impl Phase {
 
     /// A missed get claims its key in `filled` for the fill behind it when the key is absent or its entry is below `answer.sent`. Otherwise, the get marks that fill `End::Unsent`.
     pub(super) fn answer(&mut self, at: usize, answer: Answer) {
+        self.held = self.held.saturating_sub(1);
         self.answers[at] = Some(Answer {
             waited: self.waited[at],
             ..answer
@@ -1330,12 +1386,24 @@ impl loads::Peer for Peer<'_> {
             .fold(true, |all, one| all & one))
     }
 
+    fn bound(&mut self, bound: Bound) {
+        self.bound = bound;
+    }
+
     fn offer_from(&mut self, sends: &[Planned], begins: Begins<'_>) -> Result<u64, String> {
         self.failed()?;
         if self.taken != self.threads_of.len() {
             return Err("the phase before has sends with no answer taken".to_owned());
         }
+        let Bound {
+            most,
+            span_ns,
+            from,
+        } = self.bound;
         let mut mine = vec![Vec::new(); self.threads.len()];
+        if most.is_some() && mine.len() > 1 {
+            return Err("a bounded phase asks for both sessions on one thread".to_owned());
+        }
         let mut next = 0;
         self.threads_of.clear();
         for (at, send) in sends.iter().enumerate() {
@@ -1353,6 +1421,7 @@ impl loads::Peer for Peer<'_> {
             .collect();
         let now = loads::clock().ok_or("the load's clock gave no reading")?;
         let begin = begins(now.saturating_add(LEAD_NS));
+        let until = span_ns.map(|span| from.unwrap_or(begin).saturating_add(span));
         let mut mails: Vec<_> = (self.threads.iter())
             .map(|(shared, _)| shared.mail())
             .collect();
@@ -1361,7 +1430,7 @@ impl loads::Peer for Peer<'_> {
         }
         for (mail, mut phase) in mails.iter_mut().zip(phases.drain(..)) {
             phase.begin = begin;
-            mail.offer = Some(phase);
+            mail.offer = Some(phase.bounded(most, until, now));
         }
         self.taken = 0;
         Ok(begin)
