@@ -6721,12 +6721,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.replacing()
     }
 
-    /// The capture duty found `named` current on the turn at `now_us` and deferred a start. Where the last accepted
-    /// shard read names that checkpoint, the checkpoint age of [`Self::report_entry`] counts from `now_us`. While
-    /// the duty reaches its deferrals, the age of a tenure with nothing to publish stays below one deferral's
-    /// distance and the age of a tenure whose pass waits keeps counting. While the duty reaches none, because it is
-    /// not ready for a start (its last view did not read the tenure's record, as in a store outage), the age of an
-    /// unchanged tenure keeps counting too.
+    /// The capture duty found `named` current on the turn at `now_us`: it deferred a start there, or a start was
+    /// due and it reached no decision, because its last view did not read the tenure's record or a planned exit
+    /// held every elective start. Where the last accepted shard read names that checkpoint, the checkpoint age of
+    /// [`Self::report_entry`] counts from `now_us`. So the age of a tenure with nothing to publish stays below one
+    /// deferral's distance, through a store outage or a roll it restarts about once a view period, and the age of
+    /// a tenure whose pass waits keeps counting. The age of an unchanged tenure keeps counting where the duty
+    /// makes this call on no turn: between two time ceilings of its capture policy, with no capture policy, while
+    /// the tenure's open has not reached `Opened`, while the duty holds no read of the record or a settling write
+    /// waits, and once the tenure refuses every later start.
     pub(crate) fn checkpoint_current(
         &mut self,
         named: crate::failover::records::NamedCheckpoint,

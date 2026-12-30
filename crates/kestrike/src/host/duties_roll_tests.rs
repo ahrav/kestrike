@@ -400,7 +400,7 @@ fn rolled_tenure(
 const SUCCESSOR_LEAST_US: u64 = 400_000;
 const VIEW_US: u64 = crate::host::duties::tests::TEST_VIEW_US;
 
-fn mismatched() -> Box<dyn super::Composes> {
+pub(super) fn mismatched() -> Box<dyn super::Composes> {
     let pools = specs_with((16, BUFFER), (9, BUFFER), 4096, 2);
     let limits = Some(crate::storage::gate_fixture::limits());
     let next = Composition::over(pools, 1 << 26)

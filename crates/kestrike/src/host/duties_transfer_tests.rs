@@ -6893,7 +6893,7 @@ fn a_restart_sent_again(above: u64, lets: u64, meets: Meets, aged_us: u64) -> Ag
             let storage = owner.storage();
             session.set(Some(owner.tenure().get()));
             let opened = duties.open() == super::Open::Opened;
-            let cut = duties.own_cut(owner);
+            let cut = duties.own_cut(owner).map(|(_, cut)| cut);
             let idle = storage.with_suffix(|log| log.idle()) == Ok(true);
             let ends = storage.with_suffix(|log| (log.head(), log.exit_reach()));
             let over = cut
