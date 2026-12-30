@@ -129,8 +129,8 @@ fn a_sizing_under_both_rates_counts_each_kind_over_the_region_that_a_start_on_th
     let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
     for (keys, regions) in [
         (90_000, [16_387, 65_539, 65_539]),
-        (600_000, [262_147, 65_539, 65_539]),
-        (1_437_356, [262_147, 262_147, 65_539]),
+        (300_000, [65_539, 65_539, 65_539]),
+        (600_000, [262_147, 262_147, 65_539]),
     ] {
         let bare = configured(64 * GIB, keys, 1_024, 8 * ENGINE_BYTES).unwrap();
         let rated = Config {
@@ -2441,14 +2441,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
         parts[1] / 100,
         parts[1] % 100
     ));
+    let full = sizes.map(|volume| {
+        hundredths(configured(volume, volume / 262_144, 253_888, ENGINE_BYTES).unwrap())
+    });
     page.states(&format!(
         "loses the most where those keys just fill the volume: {}.{:02} in 100 of its hits at 64 GiB and {}.{:02} at 400 GB, \
          for 0.71 and 0.12 with a room of 80 ms, {} MiB. It loses none where they take 98 in 100 of the volume or less. \
          Over keys of four sizes from 4,096 to 253,888 bytes it lost up to 3.3 in 100 at 64 GiB and 0.7 at 400 GB",
-        parts[0] / 100,
-        parts[0] % 100,
-        parts[1] / 100,
-        parts[1] % 100,
+        full[0] / 100,
+        full[0] % 100,
+        full[1] / 100,
+        full[1] % 100,
         (told.units * unit + (1 << 19)) >> 20
     ));
     let start_rests = |kind| {
@@ -3711,7 +3714,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(
         "**What the journal's region of an `nvme` owner carries.** The region is 65,536 blocks, or 262,144 on a new \
-         volume of 64 GiB or more from 1,437,356 keys on, and two passes have to fit it here as well. The counts \
+         volume of 64 GiB or more from 335,832 keys on, and two passes have to fit it here as well. The counts \
          here are over 65,536.",
     );
     page.states(
@@ -4292,8 +4295,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
             blocks(&local(million, nvme, false)),
             blocks(&local(least, hdd, true)),
             blocks(&local(least, nvme, true)),
+            blocks(&local(million, nvme, true)),
         ],
-        [longer - 4, longer, longer, delta, delta],
+        [longer - 4, longer, 262_147, delta, delta, delta],
         "the region of each local kind, new and by the record"
     );
     assert_eq!(
@@ -4317,9 +4321,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (4_097, 16_387, [16_391, 16_391]),
         (16_383, 16_387, [65_535, 65_535]),
         (16_384, 16_387, [65_539, 65_539]),
-        (million, 16_387, [65_539, 65_539]),
-        (1_437_355, 16_387, [65_539, 65_539]),
-        (1_437_356, 16_387, [262_147, 65_539]),
+        (335_831, 16_387, [65_539, 65_539]),
+        (335_832, 16_387, [262_147, 65_539]),
+        (million, 16_387, [262_147, 65_539]),
         (1_566_915, 65_539, [262_147, 65_539]),
     ] {
         for (kind, region) in [(DeviceKind::Ebs, printed), (nvme, on_nvme), (hdd, on_hdd)] {
@@ -4333,10 +4337,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
     }
     assert_eq!(
         [DeviceKind::Ebs, nvme, hdd].map(|kind| line(million, kind).0.units),
-        [114_652, 163_804, 163_804]
+        [114_652, 360_412, 163_804]
     );
     let sentence = "For 1,000,000 keys of 1,024 bytes on 64 GiB the line gives 114,652 units with 16,387 delta \
-        blocks for `ebs` and 163,804 with 65,539 for the two others.";
+        blocks for `ebs`, 360,412 with 262,147 for `nvme` and 163,804 with 65,539 for `hdd`.";
     assert!(
         guide.contains(sentence),
         "the reconciler's guide states: {sentence}"
@@ -4385,13 +4389,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "The longer region adds {} bytes to the prefix, and a warm start is charged for what the records of a \
          full region can leave standing: for an owner of {} keys of 1,024 bytes on 64 GiB a start asks {} bytes \
-         at the most on `hdd` over {} blocks where {} take {}, and on `nvme` {} where they take {}.",
+         at the most on `hdd` over {} blocks where {} take {}, and on `nvme` over {} blocks {} where they take {}.",
         grouped(prefix(false) - prefix(true)),
         grouped(million),
         grouped(charged(hdd, false)),
         grouped(longer),
         grouped(delta),
         grouped(charged(hdd, true)),
+        grouped(262_147),
         grouped(charged(nvme, false)),
         grouped(charged(nvme, true))
     ));
@@ -4451,6 +4456,16 @@ fn the_sizing_page_states_the_plan_s_figures() {
          `hdd` and 2.0 s on `nvme`, and the start that zeroes 3.1 s and 6.1 s; at 10 ms a command they take 10.3 \
          s and 20.5 s, and 30.8 s and 61.5 s.",
     );
+    assert_eq!(reads(262_147)[1], 8_193);
+    assert_eq!(
+        [1, 3].map(|times| [1, 10].map(|ms| times * ms * reads(262_147)[1] / 100)),
+        [[81, 819], [245, 2_457]],
+        "tenths of a second, rounded down"
+    );
+    page.states(
+        "An `nvme` region of 262,147 blocks is 8,193 commands for each of these readings: 8.2 s and 24.6 s at 1 ms a \
+         command, and 81.9 s and 245.8 s at 10 ms.",
+    );
     page.states(&format!(
         "While the device answers the bootstrap's commands the owner renews its status each second, for {} s \
          from its start, and the agent reads a process silent {} s behind its last status.",
@@ -4481,6 +4496,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(
         "So 65,536 blocks ask 44,739,243 stated bytes a second and 262,144 ask 178,956,971.",
     );
+    let permille = |region: u64| 1_000 * read(900_000).0 / (region / 2 * unit);
+    assert_eq!([65_536, 262_144].map(permille), [669, 167]);
+    assert_eq!(read(900_000).0.div_ceil(1_000_000), 90);
+    page.states(
+        "At 900,000 keys a pass writes 90 MB: 67 bytes for each 100 of the log over 65,536 blocks, and 17 over 262,144.",
+    );
     page.states("at 83,886,080 a second on `ebs` where none are stated");
     let ebs = DeviceKind::Ebs;
     let rules = [
@@ -4493,7 +4514,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (ebs, (Some(3_000), Some(125_000_000)), Some(188_238), None),
         (ebs, (None, None), Some(1_566_915), None),
         (ebs, (Some(3_000), None), Some(1_915_122), None),
-        (nvme, (None, None), Some(16_384), Some(1_437_356)),
+        (nvme, (None, None), Some(16_384), Some(335_832)),
         (hdd, (None, None), Some(16_384), None),
     ];
     for (kind, (volume_iops, volume_bytes_per_sec), long, longest) in rules {
@@ -4524,7 +4545,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "| `ebs`, 3,000 operations and 125,000,000 bytes | 27,465 | 188,238 keys | none |",
         "| `ebs`, no rate stated | 3,300 | 1,566,915 keys | none |",
         "| `ebs`, 3,000 operations alone | 2,700 | 1,915,122 keys | none |",
-        "| `nvme` | 4,800 | 16,384 keys | 1,437,356 keys |",
+        "| `nvme` | 4,800 | 16,384 keys | 335,832 keys |",
         "| `hdd` | 1,190 | 16,384 keys | none |",
     ] {
         page.states(row);

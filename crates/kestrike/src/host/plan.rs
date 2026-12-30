@@ -380,14 +380,19 @@ const fn unit_ns(bytes: u64) -> u64 {
 }
 /// `pass_ns` estimates the duration in nanoseconds of one capture pass over `objects` objects.
 fn pass_ns(objects: u64, unit_ns: u64, slot_ns: u64) -> u64 {
-    let units = objects.div_ceil(UNIT_ENTRIES).saturating_add(1);
-    (units.saturating_mul(unit_ns)).saturating_add(objects.saturating_mul(slot_ns))
+    (pass_units(objects).saturating_mul(unit_ns)).saturating_add(objects.saturating_mul(slot_ns))
 }
+
+fn pass_units(objects: u64) -> u64 {
+    objects.div_ceil(UNIT_ENTRIES).saturating_add(1)
+}
+
 #[derive(Debug, Clone, Copy)]
 struct AskedRegion {
     objects: u64,
     pass_ns: u64,
     least: u64,
+    by_rate: u64,
     region: u64,
 }
 
@@ -398,11 +403,15 @@ impl AskedRegion {
         let pressed = unit_ns(AttachShape::pass_share_stated(kind, config.volume_bytes_per_sec).1);
         let pass_ns = pass_ns(objects, pressed, AttachShape::pass_slot_ns(kind));
         let rates = (config.volume_iops, config.volume_bytes_per_sec);
+        let asks = |units| {
+            AttachShape::new_delta_region(kind, rates, (pass_ns, units), config.volume_bytes)
+        };
         Self {
             objects,
             pass_ns,
             least: AttachShape::least_region(kind),
-            region: AttachShape::new_delta_region(kind, rates, pass_ns, config.volume_bytes),
+            by_rate: asks(0),
+            region: asks(pass_units(objects)),
         }
     }
 }
@@ -1947,9 +1956,13 @@ impl Plan {
             (true, true) => "it holds that region",
             (true, false) => "it holds the shorter one, by its volume record",
         };
+        let rule = match asked.by_rate == region {
+            true => "the volume's block rate asks",
+            false => "the writes of one pass ask",
+        };
         Some(format!(
             "the volume's delta region holds {} blocks, which two capture passes of {objects} objects fill at {} \
-             blocks a second; the volume's block rate asks a region of {region} blocks, and {took}",
+             blocks a second; {rule} a region of {region} blocks, and {took}",
             delta_blocks(&self.layout),
             self.region_blocks_a_second()
         ))

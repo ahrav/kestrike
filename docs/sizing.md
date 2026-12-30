@@ -1581,9 +1581,9 @@ in `crates/kestrike/src/host/duties.rs`), and the reserve follows neither. An
 removals of 80 ms.
 
 On `nvme` that room is a sixteenth of a payload under 15.38 GiB and 984 MiB of
-a larger one: 1.52 in 100 of a volume of 64 GiB and 0.26 of one of 400 GB. A
+a larger one: 1.53 in 100 of a volume of 64 GiB and 0.26 of one of 400 GB. A
 reader that spreads its gets evenly over keys of 253,888 bytes loses the most
-where those keys just fill the volume: 1.52 in 100 of its hits at 64 GiB and
+where those keys just fill the volume: 1.51 in 100 of its hits at 64 GiB and
 0.26 at 400 GB, for 0.71 and 0.12 with a room of 80 ms, 458 MiB. It loses none
 where they take 98 in 100 of the volume or less. Over keys of four sizes from
 4,096 to 253,888 bytes it lost up to 3.3 in 100 at 64 GiB and 0.7 at 400 GB
@@ -1647,7 +1647,7 @@ tree take for each owner of one `nvme` drive:
 | Processors, one kept for the host | 11 | 21 | 41 |
 | Pages of 2 MiB for the arenas | 82 | 164 | 328 |
 | Pages of 2 MiB with the page of the thread that holds the drive and the native environment's heap | 85 | 168 | 333 |
-| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 6,113,337,034 | 16,030,572,108 | 33,796,588,608 |
+| Bytes of the three budgets of all owners, on a drive of 5,625 GB with no `engine_bytes` stated | 7,147,547,830 | 16,030,572,108 | 33,796,588,608 |
 
 - **Interfaces and addresses.** Each owner takes one interface with one
   address, bound in a directory of its own
@@ -1710,7 +1710,7 @@ neither memory nor network traffic, and no run on such a host stands behind
 it.
 
 With no `engine_bytes` stated 2, 4 and 8 owners of a drive of 5,625 GB hold at
-most 1,062,518, 1,449,930 and 1,643,512 keys each, and that many objects of
+most 1,062,757, 1,449,930 and 1,643,512 keys each, and that many objects of
 1,000 bytes fill under 1 in 100 of the drive. So state the key for the share
 of the drive that small objects are to fill. Each owner more adds its fixed
 bytes, so the same share asks more memory in all of 8 owners than of 2:
@@ -1945,6 +1945,14 @@ counted so:
 - On `nvme`, at 4,800 blocks a second.
 - On `hdd`, at one full command of 256 blocks each 215 ms, 1,190 a second.
 
+On `nvme` a new volume also takes the next limit while one pass writes more
+than a quarter of the log that half of the region holds. Each half region of
+log asks one pass, and a pass writes the table once, so on a full drive at its
+own rate the passes take that share from the fills. At 900,000 keys a pass
+writes 90 MB: 67 bytes for each 100 of the log over 65,536 blocks, and 17 over
+262,144. The start's line says which of the two rules asked the region: the
+volume's block rate, or the writes of one pass.
+
 Two bounds hold a limit above the kind's least. It takes at most a 64th of
 the volume, so 65,536 blocks ask 16 GiB and 262,144 ask 64 GiB. And the volume
 carries the whole of it in 6 s, which is more than a planned restart leaves
@@ -1959,7 +1967,7 @@ volume of 64 GiB:
 | `ebs`, 3,000 operations and 125,000,000 bytes | 27,465 | 188,238 keys | none |
 | `ebs`, no rate stated | 3,300 | 1,566,915 keys | none |
 | `ebs`, 3,000 operations alone | 2,700 | 1,915,122 keys | none |
-| `nvme` | 4,800 | 16,384 keys | 1,437,356 keys |
+| `nvme` | 4,800 | 16,384 keys | 335,832 keys |
 | `hdd` | 1,190 | 16,384 keys | none |
 
 The start prints a line with the region, its blocks a second and the region
@@ -2057,16 +2065,16 @@ its keys. At the other counts of 58 keys or more its words say that no
 `keys_max` plans the
 record, so a return to that build takes a new volume, which starts cold.
 
-- **What it costs in bytes.** The longer region adds 201,326,592 bytes to
-  the prefix, and a warm start is charged for what the records of a full
-  region can leave standing: for an owner of 1,000,000 keys of 1,024 bytes
-  on 64 GiB a start asks 1,432,751,288 bytes at the most on `hdd` over
-  65,539 blocks where 16,387 take 1,073,741,824, and on `nvme` 1,418,396,189
-  where they take 1,073,741,824. The three budgets of an owner of 16,384
-  such keys sum to 2,415,919,104 bytes on `hdd` and 2,415,919,104 on `nvme`,
-  where 2,415,919,104 on `hdd` and 2,415,919,104 on `nvme` held a region of
-  16,387 blocks. A start whose host reports less memory available than that
-  sum ends ahead of its storage, with both counts in its line.
+- **What it costs in bytes.** The longer region adds 201,326,592 bytes to the
+  prefix, and a warm start is charged for what the records of a full region
+  can leave standing: for an owner of 1,000,000 keys of 1,024 bytes on 64 GiB
+  a start asks 1,432,751,288 bytes at the most on `hdd` over 65,539 blocks
+  where 16,387 take 1,073,741,824, and on `nvme` over 262,147 blocks
+  1,879,406,094 where they take 1,073,741,824. The three budgets of an owner
+  of 16,384 such keys sum to 2,415,919,104 bytes on `hdd` and 2,415,919,104 on
+  `nvme`, where 2,415,919,104 on `hdd` and 2,415,919,104 on `nvme` held a
+  region of 16,387 blocks. A start whose host reports less memory available
+  than that sum ends ahead of its storage, with both counts in its line.
 - **What a restart reads.** A restart behind a tenure that filled the longer
   region reads 268,447,744 bytes of delta blocks, in 1,025 commands of
   262,144 bytes on `hdd` and 2,049 of 131,072 on `nvme`, two outstanding.
@@ -2084,8 +2092,10 @@ record, so a return to that build takes a new volume, which starts cold.
   bytes, and the second 1,025 and 2,049. Where the device answers a command
   in 1 ms, the open over a region with no such block takes 1.0 s on `hdd`
   and 2.0 s on `nvme`, and the start that zeroes 3.1 s and 6.1 s; at 10 ms a
-  command they take 10.3 s and 20.5 s, and 30.8 s and 61.5 s. No run of a
-  first open on a device stands behind these figures.
+  command they take 10.3 s and 20.5 s, and 30.8 s and 61.5 s. An `nvme` region
+  of 262,147 blocks is 8,193 commands for each of these readings: 8.2 s and
+  24.6 s at 1 ms a command, and 81.9 s and 245.8 s at 10 ms. No run of a first
+  open on a device stands behind these figures.
 - **What waits for it.** No wait of a start ends such an open. The
   supervisor gives a start 10 s to its first status, which the incarnation
   publishes ahead of its attach. A bootstrap command has 30 s. While the
@@ -2733,7 +2743,7 @@ behind such a write:
   Those are device readings of one run each and no bound.
 
   **What the journal's region of an `nvme` owner carries.** The region is 65,536
-  blocks, or 262,144 on a new volume of 64 GiB or more from 1,437,356 keys on,
+  blocks, or 262,144 on a new volume of 64 GiB or more from 335,832 keys on,
   and two passes have to fit it here as well. The counts here are over
   65,536. On one drive that writes
   6,500 MB a second an owner of 14.5 million objects took 15.5 to 18.5 s a pass,

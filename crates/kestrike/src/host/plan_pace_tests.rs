@@ -649,6 +649,18 @@ fn a_plan_s_region_line_names_its_region_and_the_blocks_a_second_that_two_passes
              at {rate} blocks a second; the volume's block rate asks a region of 65536 blocks, and {took}"
         ))
     };
+    let nvme = crate::bind::DeviceKind::Nvme;
+    let local = [335_832, 1_437_356].map(|keys| {
+        let plan = super::planned_on(&config(keys, 64 << 30), nvme).expect("the sizing plans");
+        plan.region_line()
+            .expect("a longer region than the kind's least")
+    });
+    for (line, rule) in local.iter().zip([
+        "; the writes of one pass ask a region of 262144 blocks, and it holds that region",
+        "; the volume's block rate asks a region of 262144 blocks, and it holds that region",
+    ]) {
+        assert!(line.ends_with(rule), "{line}");
+    }
     let large = config(1_566_915, 16 << 30);
     let new = planned(&large).expect("the sizing plans");
     assert_eq!(
