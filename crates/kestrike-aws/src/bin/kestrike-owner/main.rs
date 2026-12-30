@@ -14,8 +14,8 @@
 //! where the three are set, no write of it ends or stops the process. The line is a notice to the
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
 //! behind a line that was written.
-//! The lab build recognizes nine commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
-//! `status` and `launch`. For an empty argument list, an unknown first argument, or `format-set` with trailing
+//! The lab build recognizes ten commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
+//! `status`, `launch` and `page`. For an empty argument list, an unknown first argument, or `format-set` with trailing
 //! arguments, it writes `UNANSWERED` to standard error and exits with
 //! status 2: the
 //! default build's refusal says that the build constructs no host gate, and a lab build's `run` constructs
@@ -29,7 +29,7 @@
 //!
 //! Under the lab cfg the test build of this target holds the lab cases (`lab_tests`), which construct both gates
 //! from the qualification of a verified assignment, the cases of the word `run` and the cases of the words
-//! `supervise` and `status` (`supervise_tests`), with those of the word `launch`.
+//! `supervise` and `status` (`supervise_tests`), with those of the words `launch` and `page`.
 //! Under the lab cfg the binary also answers the three words of its lab module (`lab`), `init`, `reset` and
 //! `format-set`, behind its lab line. The three construct no gate, serve no volume and open no device; `init` and
 //! `reset` each load the configuration their command line names and work on the files and the store records that
@@ -44,7 +44,7 @@
 //! qualification of the state directory's verified assignment, and serves the volume of its mappings through
 //! the incarnation function, behind the bound claim of the mapped device entry. The bound claim requires the
 //! instance mark recorded at bind time and rejects every format 4 entry before dataplane acquisition.
-//! The last three words are the module `supervise`. `supervise` is the owner's supervisor, the command of the
+//! The last four words are the module `supervise`. `supervise` is the owner's supervisor, the command of the
 //! unit `kestrike-owner@.service`: a parent process that starts each incarnation of one volume's owner as its
 //! child `run`, takes that child's statuses from a status pipe and publishes them to the volume's status
 //! cell, reads each end through the child's process descriptor and starts the next behind it, after a
@@ -58,6 +58,10 @@
 //! the entry shows a regular file. Each line states a digest that was read or
 //! `unread` with its cause. The first is the running supervisor's own digest only where that supervisor
 //! was started from the same file and the file was not replaced since, which the word does not show.
+//! `page` hands one request for a reading of the volume's statistics page, for the run and the edge its
+//! command line names, to the owner that serves the state directory on the same host, through files of
+//! that directory, and prints that owner's answer, the lines of the raw volume case, on standard output.
+//! It takes no gate, no owner lock and no device.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -89,7 +93,7 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
 #[cfg(kestrike_lab)]
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status and launch, and this command line opens with none of them";
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch and page, and this command line opens with none of them";
 
 /// For an empty argument list, an unknown first argument, or `format-set` with trailing arguments, the lab build
 /// writes `UNANSWERED` to standard error and exits with status 2.

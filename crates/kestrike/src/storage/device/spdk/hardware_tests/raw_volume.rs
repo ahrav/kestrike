@@ -173,7 +173,11 @@
 //! reading, and the driver's sequence number of the reading, and behind it
 //! `{"page_read_latency":[[LOWER_US,UPPER_US,COUNT],...]}` and `{"page_write_latency":[...]}`, the bins of the
 //! page's two histograms in the page's order. The page's queue length is written nowhere. A page of 64 bins of
-//! the longest figures gives no line above 4,096 bytes, the longest line the tool's reader takes. A reading
+//! the longest figures gives no line above 4,096 bytes, the longest line the tool's reader takes. The lines
+//! of a reading, the three of a page and the one of a state, and the sentences of a reading that did not
+//! return and of one out of sequence are written by the functions of the driver's module `page_reading`,
+//! which states the bound as well: a lab build's page ask, which answers a measuring program through the
+//! word `page`, writes its answers by those functions, so the case and that ask write one form. A reading
 //! that gave no page is the one line `{"page":AT,"state":STATE,"failed":REASON}`: its state, one word of a
 //! closed set, and its reason in words. The states are `unanswered`, a reading that did not return inside
 //! [`PAGE_BOUND_US`]; `out-of-sequence`, one the driver published under another number than the next;

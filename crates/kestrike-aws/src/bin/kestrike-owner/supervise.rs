@@ -1,8 +1,11 @@
-//! The lab build's words `supervise`, `status` and `launch`: the supervisor of one volume's owner, the read of
-//! its record, and the read of three executables' digests beside that record. Each is a thin caller of the
-//! supervisor's shell and of its reader (`kestrike::bind::supervise`).
+//! The lab build's words `supervise`, `status`, `launch` and `page`: the supervisor of one volume's owner, the
+//! read of its record, the read of three executables' digests beside that record, and the ask for one reading
+//! of the volume's statistics page. The first three are thin callers of the
+//! supervisor's shell and of its reader (`kestrike::bind::supervise`), and `page` of the page exchange in
+//! that module's tree (`kestrike::bind::supervise::page`).
 //! `supervise` opens no device and starts `run` as its child; `status` and `launch` read the supervisor's
-//! record and open no device. `status` and `launch` take no lock. `supervise` takes the owner lock through
+//! record and open no device; `page` opens no device and reads no record. `status`, `launch` and `page` take
+//! no lock. `supervise` takes the owner lock through
 //! the shell alone, once and ahead of its first child, for the shell's one read of the host key and the
 //! assignment.
 //!
@@ -92,6 +95,25 @@
 //!   executable that answered. It is the running supervisor's own digest only where that supervisor was
 //!   started from the same file and the file was not replaced since, and the word shows neither. A digest
 //!   is printed only for the thing it was read from.
+//! - `page --config FILE --run NAME --at open|close`: it loads the configuration as `status` does, holds
+//!   its process to the initial time namespace, as the owner does ahead of its first clock reading, and
+//!   places one request in the directory `page-requests` of the state directory: the run `NAME`, 1 to 64
+//!   lower-case letters, digits and hyphens, the edge, and a deadline five seconds ahead of the boot
+//!   clock. The owner that serves that state directory takes the request on its own thread, asks its
+//!   driver for one reading of the volume's statistics page and writes its answer beside the request.
+//!   The word looks for the answer each 10 ms until two seconds behind the deadline, prints it on standard
+//!   output and removes it, and removes its own request at its end. An answer is the raw volume case's
+//!   lines of one reading and nothing else: the three lines of a page, or the one line
+//!   `{"page":AT,"state":WORD,"failed":REASON}` of a reading that gave none, whose state is `failed` (a
+//!   refused or failed page command, or a page that does not parse, or no clock reading behind the
+//!   request), `lost` (the driver's device is gone), `unanswered` (no reading inside one second),
+//!   `out-of-sequence` (a publication that bears another number than the next) or `unasked`
+//!   (a deadline that had passed or stood more than five seconds ahead, a `close` of a run whose `open`
+//!   that owner's incarnation did not answer, an earlier request's page command that has not ended, or
+//!   no clock reading for the request). A command that a measuring program starts with the arguments
+//!   `EDGE` and `RUN` calls the word as `kestrike-owner page --config FILE --run "$2" --at "$1"`. The
+//!   word takes no gate, no owner lock and no device, so it answers beside the supervisor and the owner
+//!   it asks.
 //!
 //! The statuses of `supervise`, one table: [`STOPPED`] for a stop request that was carried out, with no child
 //! left; [`FAILED`] for a supervision that ended short, a second supervisor of one state directory among
@@ -103,7 +125,13 @@
 //! with [`STOPPED`] only where it read all three digests and its standard output took the lines, with
 //! [`FAILED`] where one of the three reads `unread`, an examined part of the record with no complete start
 //! among them, and also where its standard output refused the lines, which it then says on standard error,
-//! and with [`REFUSED`] as `supervise` does.
+//! and with [`REFUSED`] as `supervise` does. `page` ends with [`STOPPED`] only where an answer came and its
+//! standard output took the lines, the answer and nothing else; with [`FAILED`] where no answer came, the
+//! exchange's directory being absent or refused among the causes, and where the time namespace is refused,
+//! each with an empty standard output and one line on standard error, which behind a request that was
+//! placed says whether an owner took it, and also where its standard output refused the lines; and with
+//! [`REFUSED`] for a command line of another form, a run of another form among them, and as `supervise`
+//! does for a configuration.
 //!
 //! What the calling process owes the shell (the text of the shell's `supervise`), and how this word holds
 //! each:

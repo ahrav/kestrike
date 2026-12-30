@@ -78,6 +78,21 @@
 //!   incarnation returned unpublished are then written from the body's thread, so the run's last frame
 //!   rests on no ordering between the two threads. A run with no descriptor starts no relay, publishes to a
 //!   cell that nothing takes from, and its tenure publishes no status.
+//! - PAGES-IN-TURN: a request of the lab word `page` is served on the owner's thread, by the hook the
+//!   incarnation function runs behind the duties of each serving turn. The hook runs the page ask
+//!   (`kestrike::storage::device::page_reading`) ahead of its own early return, with the owner's service of
+//!   its driver as the ask's service call, at the one place of this file whose code names that call, and
+//!   with a boot clock of its own; the ask makes one such call a step and sends the driver nothing else. A
+//!   turn with no request open pays the test of one value of the hook's own and one relaxed load of a
+//!   flag, and reads no channel. The files of the page exchange (`kestrike::bind::supervise::page`) are a
+//!   helper thread's alone, which stands in the incarnation's scope as the status relay does and places
+//!   itself on the recovery CPUs ahead of its first look: it takes a request from the state directory,
+//!   hands it to the hook through a channel of one and sets the flag, hands on no other until the hook's
+//!   answer to it came, and writes each answer. The hook offers an answer without a wait and writes to no
+//!   descriptor (LINES-NEVER-WAIT). The helper ends when the scope's body drops the hook's side, at the
+//!   incarnation's return and where it unwinds, behind every answer it was handed. A helper whose start,
+//!   placement or directory fails serves nothing: the body says so once, ahead of the incarnation, and
+//!   the owner answers no page.
 
 use std::cell::Cell;
 use std::convert::Infallible;

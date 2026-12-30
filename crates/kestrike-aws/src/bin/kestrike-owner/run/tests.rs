@@ -2787,9 +2787,9 @@ fn unprotected() {
 }
 
 /// The lab build prints a newline-terminated refusal and exits with status 2 when it rejects the first argument.
-/// It prints the same line for `format-set` with a word behind it. The line names eight of the nine lab words
+/// It prints the same line for `format-set` with a word behind it. The line names nine of the ten lab words
 /// and not `format-set`.
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status and launch, and this command line opens with none of them\n";
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch and page, and this command line opens with none of them\n";
 
 /// What the binary's entry answers for `line`, and what it writes to standard error while a pipe of the
 /// child's own stands in that stream's place.
@@ -2875,7 +2875,16 @@ fn unanswered() {
     let retire = act("retire", ["--volume", "vol-0a"]);
     let mut abandon = act("abandon", ["--volume", "vol-0a"]);
     abandon.extend(["--others", "0"]);
-    let forms: [(&[&str], &str); 9] = [
+    let paged = [
+        "page",
+        "--config",
+        "relative.conf",
+        "--run",
+        "span-1",
+        "--at",
+        "open",
+    ];
+    let forms: [(&[&str], &str); 10] = [
         (&["init", "--config", "relative.conf"], unloaded),
         (&["reset", "--config", "relative.conf"], unloaded),
         (&retire, unloaded),
@@ -2883,6 +2892,7 @@ fn unanswered() {
         (&["supervise", "--config", "relative.conf"], unloaded),
         (&["status", "--config", "relative.conf"], unloaded),
         (&["launch", "--config", "relative.conf"], unloaded),
+        (&paged, unloaded),
         (&run, unloaded),
         (
             &relayed,
