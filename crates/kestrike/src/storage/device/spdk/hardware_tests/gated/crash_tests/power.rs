@@ -19,7 +19,7 @@ use super::super::crash::{Shared, held_fill, held_fill_at, powered};
 use super::super::hold::{self, Arming, Recording, TRIP, Trip, WRITES};
 use super::super::instant::Instant as State;
 use super::super::owner::{BOUNDS, TIME_CEILING_NS};
-use super::super::owner_tests::{Made, widened};
+use super::super::owner_tests::{Made, tenured_by, widened};
 use super::super::sizing;
 use super::point::{Devices, flags, served};
 use super::*;

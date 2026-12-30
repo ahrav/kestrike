@@ -2371,14 +2371,15 @@ fn stop_refuses_a_tenure_took_or_ready_record_above_the_last_start_and_a_tenure_
     );
 }
 
-/// A gated owner writes the endings record of its start behind that start's tenure record, and no other
-/// command writes it, so an entry at its name above the last start is of a tenure this history cannot place,
-/// empty or ending in a cut line. `none_above` refuses it by name, and stop returns that refusal whether it
-/// ended a unit now or not, in the place of the 0 that the last start's clean end gives where no such entry
-/// stands. The last start's own endings entry is none above it: beside that start's accepted open and clean
-/// end, `none_above` passes it and stop answers 0.
+/// An entered owner alone writes these records of its start, behind that start's tenure record: a gated owner ten
+/// of them, and the fixture owner its hold record. So an entry at such a name above the last start is of a tenure
+/// this history cannot place, empty or ending in a cut line. `none_above` refuses it by name, and stop returns that
+/// refusal whether it ended a unit now or not, in the place of the 0 that the last start's clean end gives where no
+/// such entry stands. The last start's own entry is none above it: beside that start's accepted open and clean
+/// end, `none_above` passes it and stop answers 0, with its staging name beside it too, as they do for the staging
+/// name of an entry above it.
 #[test]
-fn stop_refuses_an_endings_entry_above_the_last_start_ahead_of_that_start_s_clean_end() {
+fn stop_refuses_an_owner_s_record_above_the_last_start_ahead_of_that_start_s_clean_end() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let start = start_record(&base, 1, "boot", (5, None, None), true);
@@ -2393,31 +2394,107 @@ fn stop_refuses_an_endings_entry_above_the_last_start_ahead_of_that_start_s_clea
         (none_above(dir, 1), stop(false), stop(true))
     };
     assert_eq!(read(), (Ok(()), Ok(0), Ok(0)), "no entry above the start 1");
-    let above = dir.join(record_name("endings", 2));
     let (empty, cut) = (&b""[..], &b"{\"form\":1,\"run\":\"made"[..]);
-    let counted = [empty, cut].map(|held| {
-        std::fs::write(&above, held).unwrap();
-        read()
-    });
-    let refused = || {
-        let why = "cell-endings.2 stands above the last start 1".to_owned();
-        (Err(why.clone()), Err(why.clone()), Err(why))
-    };
-    assert_eq!(
-        counted,
-        [refused(), refused()],
-        "an empty entry and one that ends in a cut line"
-    );
-    std::fs::remove_file(above).unwrap();
-    assert_eq!(read(), (Ok(()), Ok(0), Ok(0)), "the endings entry gone");
-    // A reader that takes the first endings ordinal it lists for one above the last start, with no comparison,
-    // gives every answer above and refuses this entry, and with it the stop of a clean gated run's one start.
-    std::fs::write(dir.join(record_name("endings", 1)), cut).unwrap();
+    for kind in super::exercise_tests::ENTERED {
+        let above = dir.join(record_name(kind, 2));
+        let counted = [empty, cut].map(|held| {
+            std::fs::write(&above, held).unwrap();
+            read()
+        });
+        let refused = || {
+            let why = format!("cell-{kind}.2 stands above the last start 1");
+            (Err(why.clone()), Err(why.clone()), Err(why))
+        };
+        assert_eq!(
+            counted,
+            [refused(), refused()],
+            "{kind}: an empty entry and one that ends in a cut line"
+        );
+        std::fs::remove_file(above).unwrap();
+        assert_eq!(read(), (Ok(()), Ok(0), Ok(0)), "the {kind} entry gone");
+        // A reader that takes the first ordinal it lists of the kind for one above the last start, with no
+        // comparison, gives every answer above and refuses this entry, and with it the stop of a clean
+        // run's one start.
+        let own = dir.join(record_name(kind, 1));
+        std::fs::write(&own, cut).unwrap();
+        assert_eq!(
+            read(),
+            (Ok(()), Ok(0), Ok(0)),
+            "the start 1's own {kind} entry"
+        );
+        let staging = dir.join(record_name(kind, 1) + ".tmp");
+        std::fs::write(&staging, cut).unwrap();
+        assert_eq!(
+            read(),
+            (Ok(()), Ok(0), Ok(0)),
+            "the start 1's own {kind} entry beside its staging name"
+        );
+        std::fs::remove_file(staging).unwrap();
+        std::fs::remove_file(own).unwrap();
+        let staging = dir.join(record_name(kind, 2) + ".tmp");
+        std::fs::write(&staging, cut).unwrap();
+        assert_eq!(
+            read(),
+            (Ok(()), Ok(0), Ok(0)),
+            "the staging name of a {kind} entry above the start 1"
+        );
+        std::fs::remove_file(staging).unwrap();
+    }
+    // The record of a takeover's form stands ahead of its start's tenure record and shows no entered tenure.
+    std::fs::write(dir.join(record_name("takeover", 2)), empty).unwrap();
     assert_eq!(
         read(),
         (Ok(()), Ok(0), Ok(0)),
-        "the start 1's own endings entry"
+        "the form's record above the start 1"
     );
+}
+
+/// An owner writes a ready record, and a gated owner's recording disk each of its four, behind the start's accepted
+/// open. One that stands with no open record of its start, at the last start or below it, is what a lost open left:
+/// stop refuses it by name, where the history reads otherwise as one that never opened. Beside its open record it
+/// changes no answer. A loop over the ready records alone answers 0 for each of the other four. The gated owner's other
+/// six are held to no open record: it writes its gated and successor records ahead of the open record, can write its
+/// instant and status records there, and leaves its tenure record and its status record with no open record where it is
+/// killed ahead of that one. A loop that took one of the six would refuse the stop of such a start.
+#[test]
+fn stop_refuses_a_record_written_behind_an_open_that_its_start_does_not_hold() {
+    for kind in ["ready", "pending", "fence", "overwrite", "readback"] {
+        for ordinal in [1, 2] {
+            let scratch = Scratch::new();
+            let (dir, base) = (scratch.path(), base(scratch.path()));
+            for start in [1, 2] {
+                let line = start_record(&base, start, "boot", (5, None, None), true);
+                publish(&scratch.anchored(), "start", start, &line);
+                publish(
+                    &scratch.anchored(),
+                    "tenure",
+                    start,
+                    &tenure_record(&base, start),
+                );
+            }
+            let stop = || stop_exit(dir, &base, false);
+            assert_eq!(stop(), Ok(0), "no start opened");
+            for free in [
+                "endings",
+                "instant",
+                "successor",
+                "returned",
+                "gated",
+                "status",
+            ] {
+                publish(&scratch.anchored(), free, ordinal, "");
+                assert_eq!(stop(), Ok(0), "{free}: no open record");
+            }
+            publish(&scratch.anchored(), kind, ordinal, "");
+            let why = format!("cell-{kind}.{ordinal} stands with no open record of its start");
+            assert_eq!(stop(), Err(why));
+            let open = open_record(&base, ordinal, &record(Opened::Warm));
+            publish(&scratch.anchored(), "open", ordinal, &open);
+            let beside = stop();
+            std::fs::remove_file(dir.join(record_name(kind, ordinal))).unwrap();
+            assert_eq!((beside, stop()), (Ok(1), Ok(1)), "{kind} beside its open");
+        }
+    }
 }
 
 #[test]

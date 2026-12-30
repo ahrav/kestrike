@@ -165,12 +165,16 @@ impl Made {
         )
     }
 
-    fn settled(&self, bytes_per_s: u64) -> String {
+    fn burst_bytes(&self) -> u64 {
         let share = self.point_share.unwrap_or(1.0);
-        let ceiling = (CEILING as f64 * share).round() as u64 * self.drives;
+        20 * (CEILING as f64 * share).round() as u64
+    }
+
+    fn settled(&self, bytes_per_s: u64) -> String {
         let burst = match (self.metric, self.load) {
             ("fill", "saturation") => {
-                format!("\"burst_s\": null, \"burst_bytes\": {}", 20 * ceiling)
+                let bytes = self.burst_bytes() * self.drives;
+                format!("\"burst_s\": null, \"burst_bytes\": {bytes}")
             }
             _ => "\"burst_s\": 20, \"burst_bytes\": null".to_owned(),
         };
@@ -189,10 +193,11 @@ impl Made {
         });
         let owners = owners.collect::<Vec<_>>().join(", ");
         let settled = self.settled(bytes_per_s * self.drives);
+        let bytes = bytes_per_s * self.drives * 10;
         swapped(
             settled,
             "\"begin_us\": 25000000",
-            &format!("\"owners\": [{owners}], \"begin_us\": {begin_us}"),
+            &format!("\"owners\": [{owners}], \"bytes\": {bytes}, \"begin_us\": {begin_us}"),
         )
     }
 
@@ -279,8 +284,12 @@ impl Made {
                 (_, _, "steady") => total,
                 _ => total / 3,
             };
-            let shares = (0..self.drives)
-                .map(|at| format!("{{\"serial\": \"DRIVE{at}\", \"bytes_per_s\": {total}}}"));
+            let bytes = total * 10 + self.burst_bytes();
+            let shares = (0..self.drives).map(|at| {
+                format!(
+                    "{{\"serial\": \"DRIVE{at}\", \"bytes\": {bytes}, \"bytes_per_s\": {total}}}"
+                )
+            });
             let shares = shares.collect::<Vec<_>>().join(", ");
             format!(
                 "{{\"phase\": \"{name}\", \"begin_us\": {begin}, \"end_us\": {end}, {more}\
@@ -358,6 +367,11 @@ impl Case {
             let point = made.point_share.map(|share| {
                 let began = format!("\"fio_start_us\": {}, \"length\"", start(0) + 60_000_900);
                 let record = swapped(made.point(share, &sizes, false), "\"length\"", &began);
+                let bytes = made.burst_bytes() * made.drives;
+                let record = record.replace(
+                    &format!("\"burst_s\": null, \"burst_bytes\": {bytes}"),
+                    "\"burst_s\": 20, \"burst_bytes\": null",
+                );
                 let record = file("ceiling-point", record).1;
                 side(0, record, file("ceiling-state", state(0)).1, "")
             });
@@ -920,7 +934,8 @@ fn a_drive_more_on_one_side_two_roads_and_a_second_build_or_shape_in_one_series_
                     .expect("two owners");
                 let (_, behind) = behind.split_once("}}").expect("the owner's end");
                 let text = format!("{ahead}{behind}");
-                let phase = ", {\"serial\": \"DRIVE1\", \"bytes_per_s\": 6553600000}";
+                let phase = ", {\"serial\": \"DRIVE1\", \"bytes\": 196608000000, \
+                             \"bytes_per_s\": 6553600000}";
                 let settled = ", {\"serial\": \"DRIVE1\", \"bytes\": 65536000000, \
                                \"bytes_per_s\": 6553600000}";
                 swapped(swapped(text, phase, ""), settled, "")
@@ -1685,8 +1700,8 @@ fn a_phase_under_another_name_or_without_an_owner_and_a_rung_of_another_drive_ar
     let owner: Edit = |name, text| match name {
         "cache-3" => swapped(
             text,
-            "\"owners\": [{\"serial\": \"DRIVE0\", \"bytes_per_s\"",
-            "\"owners\": [{\"serial\": \"DRIVE9\", \"bytes_per_s\"",
+            "\"owners\": [{\"serial\": \"DRIVE0\", \"bytes\": 196608000000",
+            "\"owners\": [{\"serial\": \"DRIVE9\", \"bytes\": 196608000000",
         ),
         _ => text,
     };
@@ -1759,6 +1774,27 @@ fn a_raw_side_is_held_to_what_fio_offered_and_to_a_condition_it_made_itself() {
         _ => text,
     };
     judged(&edited("hit", "half", short));
+    macro_rules! settled_as {
+        ($form:literal) => {
+            |name, text| match name {
+                "raw-3" => swapped(
+                    raw_settled_null(text),
+                    "\"settled\": null",
+                    concat!("\"settled\": ", $form),
+                ),
+                _ => text,
+            }
+        };
+    }
+    let forms: [Edit; 3] = [
+        settled_as!("\"none\""),
+        settled_as!("[]"),
+        settled_as!("20"),
+    ];
+    for form in forms {
+        let reasons = ["raw-3 holds another form of settled"];
+        refused("unread", &reasons, &edited("hit", "half", form));
+    }
     let ahead: Edit = |name, text| match name {
         "raw-3" => swapped(
             raw_settled_null(text),
@@ -1772,6 +1808,126 @@ fn a_raw_side_is_held_to_what_fio_offered_and_to_a_condition_it_made_itself() {
         "the cache side counts its whole steady",
     ];
     refused("unlike", &reasons, &edited("hit", "half", ahead));
+}
+
+#[test]
+fn a_load_and_a_pacing_of_one_percent_off_are_taken_and_one_request_more_is_not() {
+    macro_rules! load_of {
+        ($rate:literal) => {
+            |name, text| match name.split_once('-') {
+                None if name == "workload" => {
+                    let own = concat!("\"requests_per_second\": ", $rate);
+                    swapped(text, "\"requests_per_second\": 50000", own)
+                }
+                Some(("raw", at)) if !at.starts_with("state") => {
+                    let own = concat!("\"asked_per_s\": ", $rate, ", \"offered_per_s\": ", $rate);
+                    swapped(
+                        text,
+                        "\"asked_per_s\": 50000, \"offered_per_s\": 50000",
+                        own,
+                    )
+                }
+                _ => text,
+            }
+        };
+    }
+    macro_rules! offered {
+        ($rate:literal) => {
+            |name, text| match name {
+                "raw-3" => swapped(
+                    text,
+                    "\"offered_per_s\": 50000",
+                    concat!("\"offered_per_s\": ", $rate),
+                ),
+                _ => text,
+            }
+        };
+    }
+    let taken: [Edit; 4] = [
+        load_of!(49500),
+        load_of!(50500),
+        offered!(49500),
+        offered!(50500),
+    ];
+    for edit in taken {
+        judged(&edited("hit", "half", edit));
+    }
+    let load = "where its load is 0.5 of the ceiling's 6553600000, which is 3276800000";
+    let pacing = "50000 requests a second";
+    let refusals: [(Edit, &str, &str); 4] = [
+        (load_of!(49499), "offers 3243966464 payload bytes", load),
+        (load_of!(50501), "offers 3309633536 payload bytes", load),
+        (offered!(49499), "49499 requests a second", pacing),
+        (offered!(50501), "50501 requests a second", pacing),
+    ];
+    for (edit, own, other) in refusals {
+        refused("unlike", &[own, other], &edited("hit", "half", edit));
+    }
+    macro_rules! mix_of {
+        ($rate:literal) => {
+            |name, text| match name {
+                "workload" => {
+                    let own = concat!("\"requests_per_second\": ", $rate);
+                    swapped(text, "\"requests_per_second\": 110000", own)
+                }
+                _ => text,
+            }
+        };
+    }
+    let taken: [Edit; 2] = [mix_of!(108900), mix_of!(111100)];
+    for edit in taken {
+        judged(&edited("mixed", "saturation", edit));
+    }
+    let load = "where its load is 1.1 of the ceiling's 6553600000, which is 7208960000";
+    let refusals: [(Edit, &str); 2] = [
+        (mix_of!(108899), "offers 7136804864 payload bytes"),
+        (mix_of!(111101), "offers 7281115136 payload bytes"),
+    ];
+    for (edit, own) in refusals {
+        refused("unlike", &[own, load], &edited("mixed", "saturation", edit));
+    }
+}
+
+#[test]
+fn delivered_holds_each_side_to_the_rate_that_it_was_offered() {
+    let fewer: Edit = |name, text| match name.split_once('-') {
+        Some(("raw", at)) if !at.starts_with("state") => {
+            let text = swapped(text, "\"offered_per_s\": 50000", "\"offered_per_s\": 49500");
+            let text = swapped(
+                text,
+                "\"requests_per_s\": 50000",
+                "\"requests_per_s\": 49500",
+            );
+            swapped(text, "3276800000", "3244032000")
+        }
+        _ => text,
+    };
+    let series = Made {
+        rates: vec![0.945; 10],
+        edit: fewer,
+        ..made("hit", "half")
+    };
+    let (_, record) = judged(&[series]);
+    let ratio = said(&record, "rows.0.builds.0.ratio");
+    assert_eq!(
+        ratio, "0.945000",
+        "the cache served 47250 of 50000 = 0.945, the raw side 49500 of 49500 = 1"
+    );
+    assert_eq!(states(&record, 0, 0), ["met", "missed"]);
+    let short = "load not served: the bound of delivered is 0.9450, under 0.95";
+    stated(
+        &record,
+        &[
+            ("rows.0.row", "hit.half.delivered"),
+            ("rows.1.builds.0.unjudged", short),
+        ],
+    );
+    let silent: Edit = |name, text| match name {
+        "raw-3" => swapped(text, ", \"offered_per_s\": 50000", ""),
+        _ => text,
+    };
+    let reasons = ["raw-3 lacks the member rungs.0.pacing.offered_per_s"];
+    refused("unread", &reasons, &edited("hit", "half", silent));
 }
 
 #[test]
@@ -1818,6 +1974,34 @@ fn a_member_of_another_type_is_unread_though_it_prints_alike() {
         &["names the node disk1"],
         &edited("hit", "half", node),
     );
+}
+
+#[test]
+fn a_shape_states_a_boolean_under_best_fit_and_hold_full_and_under_no_other_name() {
+    macro_rules! shape_of {
+        ($members:literal) => {
+            |name, text| match name.strip_prefix("cache-") {
+                Some(at) if !at.starts_with("state") => swapped(
+                    text,
+                    "\"shape\": {\"read_ops\": 64}",
+                    concat!("\"shape\": {", $members, "}"),
+                ),
+                _ => text,
+            }
+        };
+    }
+    let placed: Edit = shape_of!("\"read_ops\": 64, \"best_fit\": true, \"hold_full\": false");
+    let (_, record) = judged(&edited("hit", "half", placed));
+    let shape = "(read_ops 64, best_fit true, hold_full false)";
+    stated(&record, &[("series.0.shape", shape)]);
+    let other: [Edit; 2] = [
+        shape_of!("\"read_ops\": true"),
+        shape_of!("\"read_ops\": 64, \"best_fit\": 1"),
+    ];
+    for edit in other {
+        let reason = "cache-0 holds another form of shape";
+        refused("unread", &[reason], &edited("hit", "half", edit));
+    }
 }
 
 fn stalled(text: String) -> String {
@@ -1925,10 +2109,20 @@ fn a_drive_that_worked_in_the_burst_alone_voids_its_pair_and_an_early_imbalance_
     let stalled: Edit = |name, text| match name {
         "cache-3" => {
             let own = "\"serial\": \"DRIVE1\", \"bytes\": 65536000000, \"bytes_per_s\": 6553600000";
-            swapped(
+            let text = swapped(
                 text,
                 own,
                 "\"serial\": \"DRIVE1\", \"bytes\": 0, \"bytes_per_s\": 0",
+            );
+            let text = swapped(
+                text,
+                "\"bytes\": 131072000000, \"begin_us\"",
+                "\"bytes\": 65536000000, \"begin_us\"",
+            );
+            swapped(
+                text,
+                "\"payload_bytes_per_s\": 13107200000, \"bytes_per_s\": 13107200000}",
+                "\"payload_bytes_per_s\": 13107200000, \"bytes_per_s\": 6553600000}",
             )
         }
         _ => text,
@@ -1943,8 +2137,8 @@ fn a_drive_that_worked_in_the_burst_alone_voids_its_pair_and_an_early_imbalance_
     let early: Edit = |name, text| match name {
         "cache-3" => swapped(
             text,
-            "{\"serial\": \"DRIVE0\", \"bytes_per_s\": 6553600000}",
-            "{\"serial\": \"DRIVE0\", \"bytes_per_s\": 1000}",
+            "{\"serial\": \"DRIVE0\", \"bytes\": 196608000000, \"bytes_per_s\": 6553600000}",
+            "{\"serial\": \"DRIVE0\", \"bytes\": 196608000000, \"bytes_per_s\": 1000}",
         ),
         _ => text,
     };
@@ -2199,30 +2393,69 @@ fn a_host_whose_steady_had_no_get_due_gives_no_figure_and_no_share() {
 }
 
 #[test]
-fn a_settled_count_of_fills_over_several_drives_is_refused_by_name() {
-    let seconds: Edit = |name, text| match name {
-        "ceiling-point" => {
-            let bytes = format!("\"burst_s\": null, \"burst_bytes\": {}", 40 * CEILING);
-            swapped(text, &bytes, "\"burst_s\": 20, \"burst_bytes\": null")
+fn a_settled_rate_or_begin_that_the_record_s_other_members_do_not_give_is_unread() {
+    let rate: Edit = |name, text| match name {
+        "cache-3" => swapped(
+            text,
+            "\"payload_bytes_per_s\": 6553600000, \"bytes_per_s\": 6553600000}",
+            "\"payload_bytes_per_s\": 6553600000, \"bytes_per_s\": 7208960000}",
+        ),
+        _ => text,
+    };
+    let sum = "cache-3 states a settled rate of 7208960000 bytes a second, and its 65536000000 bytes \
+               over 10000000 us give 6553600000";
+    refused("unread", &[sum], &edited("hit", "saturation", rate));
+    let begin: Edit = |name, text| match name {
+        "cache-3" => {
+            let text = swapped(text, "\"begin_us\": 1361001000", "\"begin_us\": 1363001000");
+            swapped(
+                text,
+                "\"payload_bytes_per_s\": 6553600000, \"bytes_per_s\": 6553600000}",
+                "\"payload_bytes_per_s\": 6553600000, \"bytes_per_s\": 8192000000}",
+            )
         }
         _ => text,
     };
-    let over = |metric, load, edit| {
-        [Made {
-            drives: 2,
-            point_share: Some(1.0),
-            edit,
-            ..made(metric, load)
-        }]
+    let sum = "cache-3 states a settled begin of 1363001000, and its phases.2 began at 1341001000 and \
+               leaves out 20 seconds";
+    refused("unread", &[sum], &edited("hit", "saturation", begin));
+    let total: Edit = |name, text| match name {
+        "cache-3" => swapped(
+            text,
+            "\"bytes\": 65536000000, \"begin_us\": 1361001000, \
+             \"payload_bytes_per_s\": 6553600000, \"bytes_per_s\": 6553600000}",
+            "\"bytes\": 131072000000, \"begin_us\": 1361001000, \
+             \"payload_bytes_per_s\": 6553600000, \"bytes_per_s\": 13107200000}",
+        ),
+        _ => text,
+    };
+    let sum =
+        "cache-3 states 131072000000 settled bytes, and those of its owners sum to 65536000000";
+    refused("unread", &[sum], &edited("hit", "saturation", total));
+}
+
+#[test]
+fn fills_at_saturation_over_two_drives_leave_each_owner_s_own_part_of_the_burst_out() {
+    let (_, record) = judged(&two("fill", "saturation", same));
+    let row = [
+        ("rows.0.row", "fill.saturation.rate"),
+        ("rows.0.builds.0.pairs", "10"),
+        ("rows.0.builds.0.ratio", "1.000000"),
+    ];
+    stated(&record, &row);
+    let lagging: Edit = |name, text| match name {
+        "cache-3" => swapped(
+            text,
+            "\"serial\": \"DRIVE1\", \"bytes\": 196608000000",
+            "\"serial\": \"DRIVE1\", \"bytes\": 196607999999",
+        ),
+        _ => text,
     };
     let reasons = [
-        "over 2 drives",
-        "leaves out each drive's own part of the burst's bytes",
-        "the first bytes of all owners together",
+        "cache-3 leaves 131071999999 bytes of DRIVE1 out of its settled count",
+        "that drive's own part of the burst is 131072000000",
     ];
-    refused("unlike", &reasons, &over("fill", "saturation", seconds));
-    judged(&over("hit", "saturation", same));
-    judged(&[made("fill", "saturation")]);
+    refused("unread", &reasons, &two("fill", "saturation", lagging));
 }
 
 #[test]
@@ -2302,6 +2535,28 @@ fn a_fill_s_owner_is_busy_for_its_turns_less_the_time_in_which_its_fills_are_mad
     let over: Edit = made_ns!(",\\\"made_ns\\\":36000000001");
     let reasons = ["made fills for longer than it is busy"];
     refused("unread", &reasons, &slow(over));
+    macro_rules! behind_a_silent_line {
+        ($from:literal, $rest:literal) => {
+            |name, text| match name {
+                "series" => {
+                    let text = text.replacen($from, "", 1);
+                    swapped(text, ",\\\"made_ns\\\":0", $rest)
+                }
+                _ => text,
+            }
+        };
+    }
+    let one: Edit = behind_a_silent_line!(",\\\"made_ns\\\":0", ",\\\"made_ns\\\":1");
+    let (_, record) = judged(&slow(one));
+    stated(&record, &[("rows.0.builds.0.limit", "unstated")]);
+    let made: Edit = behind_a_silent_line!(",\\\"made_ns\\\":0", ",\\\"made_ns\\\":36000000001");
+    let busy: Edit = behind_a_silent_line!(
+        "\\\"busy_ns\\\":36000000000,",
+        ",\\\"made_ns\\\":36000000001"
+    );
+    for later in [made, busy] {
+        refused("unread", &reasons, &slow(later));
+    }
 }
 
 #[test]
@@ -3373,24 +3628,22 @@ fn a_cache_record_that_contradicts_itself_or_lacks_its_end_is_unread() {
     }
 }
 
+fn halved(text: String, end_us: u64) -> String {
+    let text = swapped(text, "\"bytes\": 65536000000", "\"bytes\": 32768000000");
+    let own = format!("\"end_us\": {end_us}, \"owners\"");
+    swapped(text, "\"end_us\": 1371001000, \"owners\"", &own)
+}
+
 #[test]
 fn a_settled_window_of_five_seconds_is_whole_and_one_microsecond_less_is_short() {
     let five: Edit = |name, text| match name {
-        "cache-3" => swapped(
-            text,
-            "\"begin_us\": 1361001000,",
-            "\"begin_us\": 1366001000,",
-        ),
+        "cache-3" => halved(text, 1_366_001_000),
         _ => text,
     };
     let (_, record) = judged(&edited("hit", "saturation", five));
     stated(&record, &[("rows.0.builds.0.pairs", "10")]);
     let less: Edit = |name, text| match name {
-        "cache-3" => swapped(
-            text,
-            "\"begin_us\": 1361001000,",
-            "\"begin_us\": 1366001001,",
-        ),
+        "cache-3" => halved(text, 1_366_000_999),
         _ => text,
     };
     let (_, record) = judged(&edited("hit", "saturation", less));
@@ -3522,8 +3775,8 @@ fn a_settled_part_that_leaves_out_an_owner_is_unread() {
     let renamed: Edit = |name, text| match name {
         "cache-3" => swapped(
             text,
-            "{\"serial\": \"DRIVE1\", \"bytes\": ",
-            "{\"serial\": \"DRIVE9\", \"bytes\": ",
+            "{\"serial\": \"DRIVE1\", \"bytes\": 65536000000",
+            "{\"serial\": \"DRIVE9\", \"bytes\": 65536000000",
         ),
         _ => text,
     };

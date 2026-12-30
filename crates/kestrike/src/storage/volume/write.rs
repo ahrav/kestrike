@@ -1,6 +1,6 @@
 //! The fill write path: write sets, their progress, the in-flight write right, and the rule that only a successful terminal completes units.
 //!
-//! A fill's write set tiles each extent of its object once, in order, with commands of `min(remaining, buffer length, max_transfer)` bytes, and of at most `write_cut` bytes where a record of one extent leaves as lists ([`Volume::lists`]), each a unit multiple at the unit offset the fill names in the extent it writes now.
+//! A fill's write set tiles each extent of its object once, in order, with commands of `min(remaining, buffer length, max_transfer)` bytes, and of at most the bytes [`ReadSpan::meeting`](super::read::ReadSpan::meeting) returns where a record of one extent leaves as lists ([`Volume::lists`]), each a unit multiple at the unit offset the fill names in the extent it writes now.
 //! Every fill's writes share `depth - read_commands - metadata_commands - report_commands` table slots, the write share, and each metadata slot that no staged or outstanding metadata command claims. A command is charged before its driver call and uncharged by a definite refusal, its terminal, or the proven stop after a call that unwound.
 //! WRITE-ROOM: A write may submit while `write_held` is below the write limit. The limit includes the write share and unclaimed metadata slots. Each metadata cell claims its slot from staging until its command ends. Beside other cells that claim every reserved slot, a checkpoint-unit command claims a slot of the write share (UNIT-BESIDE-JOURNAL, the `metadata` module). When `read_share` is `ReadShare::Lent`, as on the `ebs` kind, all reads are idle, and all metadata cells are unclaimed, the limit gains `read_free.saturating_sub(1)` slots, reserving one read slot for an arriving read. Admitting a read or staging metadata ends lending for later writes; submitted writes keep their slots until their terminals. A staged metadata command may submit when `write_held` plus the outstanding metadata count is below the combined write and metadata shares. [`Volume::share_full`] counts read slots held by writes against the read share.
 //! OPEN-WRITES-BOUND: `write_held` counts every write command that stands open, in the write share, in an unclaimed metadata slot or in a lent read slot. The write limit is at most the volume's bound on that count, which an attach leaves unset and `Volume::bound_open_writes` sets, so the lending gives a volume at most as many open writes as its bound.
@@ -539,7 +539,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The write limit includes the write share and unclaimed metadata slots. When `read_share` is `ReadShare::Lent`, no read is live and no metadata cell is claimed, the limit gains `read_free.saturating_sub(1)` slots. The limit is at most the volume's bound on open writes (OPEN-WRITES-BOUND). `write_room` returns the limit less `write_held`, zero when `write_held` meets or exceeds it.
     /// A metadata cell claims its slot from staging through its command's end. Staging metadata or admitting a read ends the read-slot lending for later writes; submitted writes keep their slots until their terminals, so the room reads zero while the writes already held exceed the lowered limit. [`write_at`](Self::write_at) runs its own authority check at any room, and at zero room refuses a segment sent as its own command `TableFull` ahead of its range check.
     pub(crate) fn write_room(&self) -> u32 {
-        let claimed = self.metadata.commands.iter().flatten().count() as u32;
+        let claimed = self.metadata.commands.claimed();
         let reserved = self.storage.metadata_commands;
         let unclaimed = reserved.saturating_sub(claimed);
         // UNIT-BESIDE-JOURNAL: beside cells that claim every reserved slot, each unit command claims one write-share slot.
@@ -890,11 +890,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let token = record.authority;
         let armed = self.armed.replace(true);
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-        let refused = self.closed
-            || self
-                .authority
-                .admit(crate::failover::serving::Operation::Fill, token)
-                .is_err();
+        // Each submitted write command takes one fresh serving-clock reading: `admit` takes it for a segment that `joins` sends on its own, and `ending_before_submit` takes it ahead of the command of a run or of a longer segment. A segment that joins issues no command, so the latest deadline sample admits it.
+        let fill = crate::failover::serving::Operation::Fill;
+        let joined = joins(write_join, pages_out, record.progress.len_units);
+        let admitted = match joined {
+            false => self.authority.admit(fill, token),
+            true => self.authority.admit_at_sample(fill, token),
+        };
+        let refused = self.closed || admitted.is_err();
         withdrawal.returned();
         self.armed.set(armed);
         if refused {
@@ -909,7 +912,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if let Some(refusal) = record.flush_refusal.refusal() {
             return Err((buffer, refusal));
         }
-        if joins(write_join, pages_out, record.progress.len_units) {
+        if joined {
             let len = cut.segment(record, offset_units);
             // Between ticks, `observe_unwound` counts a volume loss if a tick, `close`, `flush_writes` or `write_at` unwound while armed.
             self.observe_unwound();
@@ -1226,6 +1229,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         &mut self,
         token: Option<crate::failover::serving::Token>,
     ) -> Option<(Ending, Refusal)> {
+        let fill = crate::failover::serving::Operation::Fill;
+        self.ending_unless(|volume| volume.admit_authority(fill, token).is_ok())
+    }
+
+    fn ending_at_sample(
+        &mut self,
+        token: Option<crate::failover::serving::Token>,
+    ) -> Option<(Ending, Refusal)> {
+        let fill = crate::failover::serving::Operation::Fill;
+        self.ending_unless(|volume| volume.admit_authority_at_sample(fill, token).is_ok())
+    }
+
+    #[inline(always)]
+    fn ending_unless(&mut self, admitted: impl FnOnce(&Self) -> bool) -> Option<(Ending, Refusal)> {
         const LOST: (Ending, Refusal) = (Ending::Failed, Refusal::DeviceLost);
         if self.observe_recorded_loss() {
             Some(LOST)
@@ -1236,9 +1253,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 super::super::readiness::State::Withheld | super::super::readiness::State::Closed
             )
             || !self.metadata.is_open()
-            || self
-                .admit_authority(crate::failover::serving::Operation::Fill, token)
-                .is_err()
+            || !admitted(self)
         {
             Some(if self.flush_reads_loss() {
                 LOST
@@ -1436,7 +1451,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let mut at = 0;
         while let Some(&index) = self.open_runs.get(at) {
             let token = self.runs[index as usize].token;
-            if let Some((ending, refusal)) = self.ending_before_submit(token) {
+            if let Some((ending, refusal)) = self.ending_at_sample(token) {
                 self.open_runs.remove(at);
                 self.refuse_members(index, refusal);
                 self.end_run(index, ending);
@@ -1466,6 +1481,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             // JOIN-HOLD: the kept run is last in `open_runs`, so the pass ends here and the run stays open for later segments.
             if held == Some(index) {
                 return (submitted, false);
+            }
+            if let Some((ending, refusal)) = self.ending_before_submit(token) {
+                self.open_runs.pop_front();
+                self.refuse_members(index, refusal);
+                self.end_run(index, ending);
+                continue;
             }
             let run = &mut self.runs[index as usize];
             let Some(buffer) = run.buffer.take() else {
@@ -1758,14 +1779,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(crate) fn write_progress(&self, set: WriteSet) -> Option<WriteProgress> {
         self.writes.get(set.slot, set.generation).map(|record| {
             let mut progress = record.progress;
-            progress.failed |= self
-                .admit_authority_at_sample(
-                    crate::failover::serving::Operation::Fill,
-                    record.authority,
-                )
-                .is_err();
+            progress.failed |= !self.fills_admitted(record);
             progress
         })
+    }
+
+    pub(crate) fn write_ready(&self, set: WriteSet) -> bool {
+        (self.writes.get(set.slot, set.generation))
+            .is_some_and(|record| record.progress.is_ready() && self.fills_admitted(record))
+    }
+
+    pub(crate) fn write_unsent(&self, set: WriteSet) -> Option<bool> {
+        let record = self.writes.get(set.slot, set.generation)?;
+        let progress = &record.progress;
+        let unsent = progress.submitted_units < progress.len_units && !progress.failed;
+        Some(unsent && self.fills_admitted(record))
+    }
+
+    #[inline]
+    fn fills_admitted(&self, record: &WriteRecord<'_>) -> bool {
+        let fills = crate::failover::serving::Operation::Fill;
+        (self.admit_authority_at_sample(fills, record.authority)).is_ok()
     }
 
     /// A live set reports whether a device terminal of the set failed or a submit of it unwound. `write_progress` also
@@ -1864,6 +1898,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let record = self.writes.get_mut(set.slot, set.generation);
         let record = record.filter(|_| tag != UNTAGGED);
         record.map(|record| record.tag = tag).is_some()
+    }
+
+    /// Whether the next [`take_ended`](Self::take_ended) names `tag` or tells that it lost some.
+    #[cfg(test)]
+    pub(crate) fn tells_end(&self, tag: u16) -> bool {
+        let ended = &self.ended;
+        ended.over || ended.tags[..usize::from(ended.len)].contains(&tag)
     }
 
     pub(crate) fn take_ended(&mut self, mut each: impl FnMut(u16)) -> bool {
