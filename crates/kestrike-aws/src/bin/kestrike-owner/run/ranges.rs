@@ -252,5 +252,4 @@ pub(crate) fn closed(finished: Finished, unproven: &Unproven) -> (End, String) {
 }
 
 #[cfg(test)]
-#[path = "ranges_tests.rs"]
 mod tests;
