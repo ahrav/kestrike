@@ -542,6 +542,14 @@ pub(crate) fn removed(dirs: [PathBuf; 2]) {
 /// holds no host key, so the assignment's read ends the start ahead of the gates, the store and the dataplane.
 const UNSTARTED: &str = "kestrike-owner: run: the assignment: ";
 
+const PLACED: &str = "kestrike-owner: run: the engine budget holds the last bytes of a record for 1156 of the \
+                      storage's 1156 slots\n";
+
+fn placed_unstarted(lines: &str) -> bool {
+    let behind = lines.strip_prefix(PLACED);
+    behind.is_some_and(|behind| behind.starts_with(UNSTARTED))
+}
+
 /// REFUSE-BEFORE-ACCESS: a configuration that does not load, a key file that does not load, a key file that
 /// holds a key for one of the configuration's two clients alone, a second configuration of the same host
 /// whose `put` line grants a principal that is no client of it, a configuration that stands under a record's
@@ -622,7 +630,7 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
     let locked = "kestrike-owner: run: refused: the state directory's lock is held\n";
     for accepted in [&config, &rated] {
         let accepted = kept(dirs, &line(accepted, "7", "rerun"));
-        assert_eq!(accepted, (1, locked.to_owned()));
+        assert_eq!(accepted, (1, format!("{PLACED}{locked}")));
     }
     drop(held);
     removed([files, state]);
@@ -642,7 +650,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     assert!(ahead.len() >= 2, "the cases need a thread of two CPUs");
     let bound = ran_in(&line(&config, "1", "none"), Some(BOOT));
     assert!(
-        bound.status == 1 && bound.err.starts_with(UNSTARTED),
+        bound.status == 1 && placed_unstarted(&bound.err),
         "{}: {}",
         bound.status,
         bound.err
@@ -699,15 +707,12 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
     let unmade = threaded(sampled.clone(), false);
     let short = (
         1,
-        said("the output streams: no thread starts"),
+        format!("{PLACED}{}", said("the output streams: no thread starts")),
         cpus(&recovery),
     );
     assert_eq!(unmade, short, "handoffs that cannot be made");
     let (status, lines, behind) = threaded(sampled, true);
-    assert!(
-        status == 1 && lines.starts_with(UNSTARTED),
-        "{status}: {lines}"
-    );
+    assert!(status == 1 && placed_unstarted(&lines), "{status}: {lines}");
     assert_eq!(behind, [highest]);
     assert_eq!(snapshot([&files, &state]), before);
     removed([files, state]);
@@ -806,7 +811,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
     };
     assert!(
         matches!(
-            paged(&direct),
+            direct.strip_prefix(PLACED).and_then(paged),
             Some([Some(4_096..2_097_152), Some(4_096..2_097_152)])
         ),
         "a table of less than 2 MiB lies in no page of 2 MiB, and the start's one line states both: {direct}"
@@ -1184,7 +1189,7 @@ fn a_run_refuses_a_mappings_record_that_other_users_can_write_at_its_plan_and_un
         let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
         assert_eq!(
             (status, lines),
-            (1, refused),
+            (1, format!("{PLACED}{refused}")),
             "{row}: the read under the owner lock, behind a plan made on a stub of the record's entry"
         );
         assert_eq!(snapshot([&files, &state]), before, "{row}");
@@ -1192,7 +1197,7 @@ fn a_run_refuses_a_mappings_record_that_other_users_can_write_at_its_plan_and_un
         mode(&record, 0o600);
         let (status, lines, _) = planned_run(&config, None, BUDGETS);
         assert!(
-            status == 1 && lines.starts_with(UNSTARTED),
+            status == 1 && placed_unstarted(&lines),
             "{row}: a record of mode 0600 passes both reads, to the assignment's read: {status}: {lines}"
         );
         removed([files, state]);
@@ -1223,6 +1228,7 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
         let ran = ran_in(&line(config, "3", "stopped"), boot);
         (ran.status, ran.err)
     };
+    let placed = |line: &str| format!("{PLACED}{line}");
 
     std::fs::write(&mark, BOOT).expect("a mark of the running boot");
     let before = snapshot([&files, &state]);
@@ -1230,10 +1236,10 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
                    state directory's device in this boot, and no proof of a quiet controller lifts the mark: \
                    the mapped device entry carries no mark of the instance its bind bound; reboot the host \
                    before the next start\n";
-    assert_eq!(run(&config, Some(BOOT)), (10, current.to_owned()));
+    assert_eq!(run(&config, Some(BOOT)), (10, placed(current)));
     let unread = "kestrike-owner: run: cell-unstopped stands and the host's boot id cannot be read; reboot \
                   the host before the next start\n";
-    assert_eq!(run(&config, None), (10, unread.to_owned()));
+    assert_eq!(run(&config, None), (10, placed(unread)));
     assert_eq!(snapshot([&files, &state]), before);
     drop(OwnerLock::acquire(&state).expect("the lock is free behind a refused run"));
 
@@ -1248,7 +1254,7 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
         .expect("the refusal's words");
     let reboot = "; reboot the host before the next start\n";
     assert!(
-        status == 10 && lines.starts_with(unlifted) && lines.ends_with(reboot),
+        status == 10 && lines.starts_with(&placed(unlifted)) && lines.ends_with(reboot),
         "{status}: {lines}"
     );
     assert!(
@@ -1266,33 +1272,27 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     let set_aside = "kestrike-owner: run: cell-unstopped.4242.aside holds this boot's id: a process may have \
                      taken this state directory's device in this boot, and no stop of it was proven; reboot \
                      the host before the next start\n";
-    assert_eq!(run(&config, Some(BOOT)), (10, set_aside.to_owned()));
+    assert_eq!(run(&config, Some(BOOT)), (10, placed(set_aside)));
     assert_eq!(snapshot([&files, &state]), before);
     drop(OwnerLock::acquire(&state).expect("the lock is free behind a refused run"));
     std::fs::remove_file(&aside).expect("the entry at the aside name");
 
     std::fs::write(&mark, EARLIER).expect("a mark of another boot");
     let (status, lines) = run(&config, Some(BOOT));
-    assert!(
-        status == 1 && lines.starts_with(UNSTARTED),
-        "{status}: {lines}"
-    );
+    assert!(status == 1 && placed_unstarted(&lines), "{status}: {lines}");
     assert!(!mark.exists(), "the stale mark is removed");
 
     let listed = changed(&config, "listed.conf", "no_iommu=0\n", "no_iommu=1\n");
     let unlaid = "kestrike-owner: run: the host's boot id cannot be read, so no mark of the boot is laid, \
                   and this host may run without an IOMMU\n";
-    assert_eq!(run(&listed, None), (1, unlaid.to_owned()));
+    assert_eq!(run(&listed, None), (1, placed(unlaid)));
     let unheld = "kestrike-owner: run: the host's instance and boot cannot be read, so the mappings are \
                   held to no boot\n";
-    assert_eq!(run(&config, None), (1, unheld.to_owned()));
+    assert_eq!(run(&config, None), (1, placed(unheld)));
     let other = "kestrike-owner: run: the mappings are not this host's from this boot: Boot\n";
-    assert_eq!(run(&config, Some(EARLIER)), (1, other.to_owned()));
+    assert_eq!(run(&config, Some(EARLIER)), (1, placed(other)));
     let (status, lines) = run(&listed, Some(BOOT));
-    assert!(
-        status == 1 && lines.starts_with(UNSTARTED),
-        "{status}: {lines}"
-    );
+    assert!(status == 1 && placed_unstarted(&lines), "{status}: {lines}");
     assert!(
         !mark.exists(),
         "a start that acquired nothing leaves no mark"
@@ -1347,7 +1347,10 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
         seat.starts_with("kestrike-owner: run: the owner takes processor "),
         "{seat}"
     );
-    assert_eq!((status, format!("{rest}{lines}")), (10, unread.to_owned()));
+    assert_eq!(
+        (status, format!("{rest}{lines}")),
+        (10, format!("{PLACED}{unread}"))
+    );
     assert!(
         held,
         "a run that drops its entry behind `enter` leaves it with no lock at its handoffs"
@@ -3634,6 +3637,7 @@ fn a_listed_start_that_ends_by_a_kill_leaves_its_files_and_the_mark_where_no_iom
     let refused = "kestrike-owner: run: cell-unstopped holds this boot's id: a process may have taken this \
                    state directory's device in this boot, and no proof of a quiet controller lifts the mark: \
                    the mapped device entry carries no mark of the instance its bind bound";
+    let refused = format!("{PLACED}{refused}");
     let reboot = "; reboot the host before the next start\n";
     for (row, observed, contained) in POSED {
         let (files, state, config) = keyed_host(&format!("run-posed-{row}"));
@@ -3693,11 +3697,11 @@ fn a_listed_start_that_ends_by_a_kill_leaves_its_files_and_the_mark_where_no_iom
         let (status, lines) = next(Some(BOOT));
         match contained {
             true => assert!(
-                status == 1 && lines.starts_with(UNSTARTED),
+                status == 1 && placed_unstarted(&lines),
                 "{row}: the next start goes on: {status}: {lines}"
             ),
             false => assert!(
-                status == 10 && lines.starts_with(refused) && lines.ends_with(reboot),
+                status == 10 && lines.starts_with(&refused) && lines.ends_with(reboot),
                 "{row}: {status}: {lines}"
             ),
         }
@@ -3706,7 +3710,7 @@ fn a_listed_start_that_ends_by_a_kill_leaves_its_files_and_the_mark_where_no_iom
         std::fs::write(state.join(MARK), BOOT).expect("a mark that another build left");
         let (status, lines) = next(Some(BOOT));
         assert!(
-            status == 10 && lines.starts_with(refused) && lines.ends_with(reboot),
+            status == 10 && lines.starts_with(&refused) && lines.ends_with(reboot),
             "{row}: {status}: {lines}"
         );
         std::fs::remove_file(state.join(MARK)).expect("the mark's removal");
