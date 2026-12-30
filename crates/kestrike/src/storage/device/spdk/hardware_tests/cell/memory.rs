@@ -11,6 +11,7 @@
 //! - WATCHED: a lane that a [`Watcher`] serves has two threads at the peer's end. The thread that holds the [`Port`] takes buffers and lays each datagram in one of the lane's two queues. It writes a prompt datagram into its buffer itself. A first frame it lays with its bytes, and the watcher writes them into the posted buffer at its first clock reading at or behind the frame's instant. The watcher alone stores `filled`. Each queue has one writer, which stores `laid`, and one reader, which stores `handed`.
 //! - STOP: each peer call marks its port inside before checking `closed`, and a watcher marks its lane `watching` before the same check. A call or a watcher that observes `closed` exits before accessing the owner's buffers. [`Memory::stop`] waits for every port and every watcher to exit before recalling postings and dropping references.
 
+super::binding::head_form! {
 use std::cell::UnsafeCell;
 use std::collections::VecDeque;
 use std::ptr::NonNull;
@@ -968,4 +969,5 @@ impl Inside<'_> {
         self.port.read += 1;
         Some(result)
     }
+}
 }

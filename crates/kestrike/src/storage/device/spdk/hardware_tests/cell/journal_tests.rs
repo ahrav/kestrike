@@ -2037,7 +2037,6 @@ fn the_steps_that_adopt_an_encode_and_publish_free_less_than_an_eighth_of_the_st
         "one step freed {adopted} bytes behind the encode and {published} at the proof, beside a stage of {stage}"
     );
 }
-}
 
 fn turn(
     ops: &mut impl Ops,
@@ -2123,4 +2122,5 @@ fn the_log_s_stage_passes_at_most_four_turns_that_start_or_end_a_request_and_les
     );
     drop(ops);
     stop(&mut rig, tenure).unwrap();
+}
 }

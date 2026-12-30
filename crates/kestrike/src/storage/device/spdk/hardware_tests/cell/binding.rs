@@ -2898,6 +2898,109 @@ pub(crate) use bounded::{bounded_limits, draw_bounded, serving_member, window_en
 mod journal;
 pub(crate) use journal::Journal;
 
+pub(crate) use super::arrival::{Arrival, Buffers, over as arrival_over};
+pub(crate) use crate::storage::KeptBytes;
+#[cfg(test)]
+pub(crate) use crate::storage::Rest;
+
+/// The pass that `tended` of `cell/ops.rs` gives the log's stage: the consecutive turns that may skip the stage and the microseconds since it last ran, as the product's owner holds them for its maintenance stage.
+pub(crate) const LOG_PASS: (u32, u64) = (
+    crate::net::MAINTAIN_PASS_TURNS,
+    crate::net::MAINTAIN_PASS_US,
+);
+
+/// The kind of a turn that a case writes by hand: the one the attach shape takes where a mapping states none.
+#[cfg(test)]
+pub(crate) const UNMAPPED: DeviceKind = crate::storage::AttachShape::UNMAPPED;
+
+/// Whether a publication's refusal is the suffix log's, whatever shortage the log states.
+pub(crate) fn history_refused(error: &crate::storage::FillPublishError) -> bool {
+    matches!(error, crate::storage::FillPublishError::History(_))
+}
+
+/// Sets the bytes of a kept tail on the volume's config, as a shape's plan in `cell/owner.rs` states them where the host's plan keeps tails for the kind.
+pub(crate) fn kept_tail(volume: &mut crate::storage::VolumeConfig, bytes: KeptBytes) {
+    volume.kept_bytes = bytes;
+}
+
+/// The part of the test process's shared memory that a large case takes ahead of all it builds, by the host plan's cases.
+#[cfg(test)]
+pub(crate) fn holding_mib(mib: u32) -> crate::host::plan::tests::SharedMemory {
+    crate::host::plan::tests::holding_mib(mib)
+}
+
+/// The lends that the volume's write commands checked, as its report counts them.
+pub(crate) fn lends_checked<D: crate::storage::Disk>(
+    volume: &crate::storage::warm_cycle::RigVolume<'_, '_, D>,
+) -> u64 {
+    volume.counters().lends_checked
+}
+
+/// The storage's invalidation of `key` that spares a resident whose version `spares` answers true for.
+pub(crate) fn invalidated(
+    storage: &Storage<TestPlatform>,
+    key: &[u8; 32],
+    spares: impl Fn(crate::storage::CacheVersion) -> bool,
+    tries: usize,
+    budget: &mut crate::storage::WorkBudget,
+) -> Result<crate::storage::Invalidation, crate::storage::InvalidateError> {
+    storage.invalidate_sparing(key, spares, tries, budget)
+}
+
+/// Seats the calling thread on `set` under the local memory policy, as `CpuSet::seat_current` answers it.
+pub(crate) fn seated(set: &crate::storage::CpuSet) -> io::Result<Option<io::Error>> {
+    set.seat_current()
+}
+
+/// A cold tenure's volume lends ahead of its certified end, which starts at 0.
+pub(crate) fn cold_lent<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+) {
+    volume.lend_ahead(true);
+    volume.certify_to(0);
+}
+
+/// Writes the key pair that the storage's capture states into a clean stop's cut, where it states one.
+pub(crate) fn cut_keyed(
+    storage: &Storage<TestPlatform>,
+    cut: &mut crate::storage::checkpoint::Cut,
+) {
+    if let Some(pair) = storage.capture_key_pair() {
+        cut.key(pair);
+    }
+}
+
+/// Has the storage's platform unmap at its drop the ranges that its kernel backing still maps, for a storage that an input check builds for a figure.
+pub(crate) fn returning(storage: &Storage<TestPlatform>) {
+    storage.platform.returning();
+}
+
+/// [`returning`] for the platform of an arena that an input check builds for a figure.
+pub(crate) fn arena_returning(arena: &crate::storage::BufferArena<TestPlatform>) {
+    arena.platform().returning();
+}
+
+/// Rests the storage's marks by `rest` until its certified end, as `Storage::rest_until_certified` answers it.
+#[cfg(test)]
+pub(crate) fn rested(
+    storage: &Storage<TestPlatform>,
+    rest: Rest,
+) -> Result<(), impl std::fmt::Debug> {
+    storage.rest_until_certified(rest)
+}
+
+/// Whether a maintenance report's domain is short of a mark, by the storage's own rule.
+#[cfg(test)]
+pub(crate) fn domain_short(domain: &crate::storage::DomainReport) -> bool {
+    domain.short()
+}
+
+/// The slots that fills hold, which a maintenance report's domain counts apart from its free slots.
+#[cfg(test)]
+pub(crate) fn filling_slots(domain: &crate::storage::DomainReport) -> usize {
+    domain.filling_slots
+}
+
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
     use std::num::{NonZeroU16, NonZeroU32};
 

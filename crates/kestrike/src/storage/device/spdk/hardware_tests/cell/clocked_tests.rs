@@ -1341,7 +1341,6 @@ fn a_checkpoint_over_the_simulated_device_takes_the_time_its_bytes_ask_of_the_sh
         "{units} units took {free_us} us under the fixture's share, which never binds"
     );
 }
-}
 
 /// A cell that lays every kind's payload in the fixture's one part reads 1 for `nvme` here.
 #[test]
@@ -1356,4 +1355,5 @@ fn a_run_under_the_plan_s_shape_lays_its_payload_in_the_parts_of_its_kind() {
     }
     let (_, config, _) = plan().shape.plan(false).unwrap();
     assert_eq!(config.volume().payload_parts, 1, "no shape record");
+}
 }

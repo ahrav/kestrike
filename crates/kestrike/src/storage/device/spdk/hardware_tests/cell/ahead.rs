@@ -1,5 +1,6 @@
 //! The product's `Sessions`, `KeyRing` and frame encoders make every frame.
 
+super::binding::head_form! {
 use std::collections::VecDeque;
 
 use super::loads::{self, Answer, End, Planned};
@@ -1813,4 +1814,5 @@ pub(super) fn run(
         }
     }
     Ok(())
+}
 }

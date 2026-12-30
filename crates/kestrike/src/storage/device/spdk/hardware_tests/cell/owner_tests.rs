@@ -718,6 +718,7 @@ fn a_clean_stop_stages_its_checkpoint_under_the_shard_of_the_attach() {
     stop(&mut rig, tenure).unwrap();
 }
 
+super::binding::head_form! {
 #[test]
 fn a_warm_open_behind_a_clean_stop_reads_the_index_key_pair_that_the_stop_s_cut_stated() {
     let scratch = Scratch::new();
@@ -741,6 +742,7 @@ fn a_warm_open_behind_a_clean_stop_reads_the_index_key_pair_that_the_stop_s_cut_
         "{hits:?}"
     );
     stop(&mut rig, tenure).unwrap();
+}
 }
 
 /// A cold open beside a standing owner file removes the file before it attaches, so the file is gone ahead of any acknowledgment. Behind that tenure's clean stop the opens are warm for as long as a tenure only reads; a warm tenure's fill is refused for the history a warm load requires, yet its start removes the owner file, so the open behind that tenure finds no owner file and is cold.
@@ -3336,7 +3338,7 @@ fn an_owner_file_longer_than_the_bound_opens_cold_as_the_fallback() {
 
 #[test]
 fn a_tenure_fills_as_many_objects_above_one_extent_as_its_shape_counts() {
-    let _memory = crate::host::plan::tests::holding_mib(550);
+    let _memory = super::binding::holding_mib(550);
     let body = crate::storage::EXTENT_PAYLOAD as usize;
     let large = Shape {
         bytes: 560 << 20,
@@ -10279,6 +10281,7 @@ fn relabeled(relabel: Relabel, read: Read) -> Judged {
     }
 }
 
+super::binding::head_form! {
 #[test]
 fn a_hit_reported_from_the_draining_state_is_counted_and_a_get_reported_at_its_done_is_not() {
     const HELD: usize = 8;
@@ -10348,6 +10351,7 @@ fn a_hit_reported_from_the_draining_state_is_counted_and_a_get_reported_at_its_d
     drop(ops);
     assert!(exchanged.exchange.released());
     stop(&mut rig, tenure).unwrap();
+}
 }
 
 fn kept(rig: &Sim<'_>, dir: &std::path::Path) -> (Option<String>, Option<String>, Vec<u8>) {
@@ -13702,7 +13706,7 @@ fn the_seam_s_work_follows_the_volume_s_counters_through_failed_writes_and_count
 #[test]
 fn a_clean_stop_that_charges_past_2_pow_28_under_131072_byte_buffers_opens_warm_for_nvme_and_hdd_alone()
  {
-    let _memory = crate::host::plan::tests::holding_mib(1_620);
+    let _memory = super::binding::holding_mib(1_620);
     use super::owner::ENGINE_BUDGET;
     use super::shape::{Arena, Dry, REFUSED, charged, dry_checked};
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
@@ -14198,6 +14202,7 @@ fn one_seed_chooses_the_same_gets_for_the_whole_compare_twice_and_another_seed_o
     assert!((800..1200).contains(&share), "{share} of 64000");
 }
 
+super::binding::head_form! {
 /// A start that reads the thread's CPUs and leaves its memory policy as it found it reads `MPOL_DEFAULT` behind the call.
 #[test]
 fn the_cell_s_start_puts_its_thread_under_the_local_memory_policy_and_keeps_its_cpus() {
@@ -14219,4 +14224,5 @@ fn the_cell_s_start_puts_its_thread_under_the_local_memory_policy_and_keeps_its_
         allowed.is_some() && kept == allowed,
         "the thread's CPUs stand"
     );
+}
 }

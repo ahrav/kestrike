@@ -1,5 +1,6 @@
 //! [`Peer`] dispatches the load's planned sends to the owner over two sessions and returns one [`Answer`] per send.
 
+super::binding::head_form! {
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroU32;
@@ -1395,4 +1396,5 @@ impl loads::Peer for Peer<'_> {
         };
         (read(GETS), read(LARGE), read(SMALL))
     }
+}
 }

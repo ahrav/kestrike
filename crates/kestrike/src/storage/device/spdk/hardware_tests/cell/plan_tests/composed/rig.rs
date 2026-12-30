@@ -75,7 +75,7 @@ pub(super) fn substitute(
     let storage =
         Storage::initialize_indexed(&planned.config, planned.index, &placement, shape.platform())
             .map_err(|failure| refused(format!("storage: {:?}", failure.error)))?;
-    (storage.rest_until_certified(planned.rest))
+    super::cell::binding::rested(&storage, planned.rest)
         .map_err(|failure| refused(format!("rest: {failure:?}")))?;
     storage.platform.ticks(&[Some(1)]);
     let storage = match clocks {

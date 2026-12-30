@@ -2373,7 +2373,7 @@ pub(crate) struct OwnerTurn {
     pub(crate) run_waiters: u32,
     pub(crate) run_wait_us: u64,
     pub(crate) requests: u32,
-    pub(crate) kind: DeviceKind,
+    pub(crate) kind: Unkinded,
 }
 
 #[cfg(test)]
@@ -2424,15 +2424,8 @@ pub(crate) fn plan_marked(
     _config: crate::storage::StorageConfig,
     _keys: usize,
     _marked: (u32, (u32, u32)),
-    _kind: DeviceKind,
-) -> Result<
-    (
-        crate::storage::ValidatedConfig,
-        serde_json::Value,
-        crate::storage::Rest,
-    ),
-    String,
-> {
+    _kind: Unkinded,
+) -> Result<(crate::storage::ValidatedConfig, serde_json::Value, Rest), String> {
     Err("this build plans no owner".to_owned())
 }
 
@@ -2672,7 +2665,7 @@ impl Journal {
     pub(crate) fn covered(
         &mut self,
         _key: &[u8; 32],
-        _version: u64,
+        _versions: (u64, u64),
     ) -> Result<bool, super::owner::Cut> {
         match *self {}
     }
@@ -2761,6 +2754,206 @@ impl Journal {
     pub(crate) fn region(&self) -> u64 {
         match *self {}
     }
+}
+
+/// The arrival of a fill's body in fragments as the start form names it: a type with no value. The start commit's crate holds no body checker, no lending fill and no edged hold, and the start form's input check refuses the word `fragments`, so no pool holds an arrival and no method here is reached.
+pub(crate) enum Arrival {}
+
+impl Arrival {
+    pub(crate) fn cut(&self, _len: usize) -> Option<(super::arrival::Parts, usize)> {
+        match *self {}
+    }
+
+    pub(crate) fn lay<'a>(
+        &self,
+        _pool: &super::ops::Pool,
+        _arena: &'a crate::storage::BufferArena<TestPlatform>,
+        _recovery: Option<crate::storage::CpuSet>,
+    ) -> Result<Buffers<'a>, String> {
+        match *self {}
+    }
+
+    pub(crate) fn offer(
+        &self,
+        _pool: &super::ops::Pool,
+        _id: u64,
+        _object: (u64, u64, usize),
+    ) -> Option<usize> {
+        match *self {}
+    }
+
+    pub(crate) fn begins(&self, _id: u64, _at_us: u64) -> u64 {
+        match *self {}
+    }
+
+    pub(crate) fn turn(&self, _at_us: u64) {
+        match *self {}
+    }
+
+    pub(crate) fn receive(&self) {
+        match *self {}
+    }
+
+    pub(crate) fn hand_over(&self, _buffers: &mut Buffers<'_>) {
+        match *self {}
+    }
+
+    pub(crate) fn verdicts(&self, _buffers: &mut Buffers<'_>) {
+        match *self {}
+    }
+
+    pub(crate) fn lend<'s, 'a, D: crate::storage::Disk>(
+        &self,
+        _slot: usize,
+        _buffers: &Buffers<'a>,
+        _fill: &mut crate::storage::WritableFill<'s, 'a, TestPlatform>,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'s, 'a, D>,
+    ) -> super::arrival::Lent {
+        match *self {}
+    }
+
+    pub(crate) fn dropped(&self, _slot: usize) {
+        match *self {}
+    }
+
+    pub(crate) fn ended(&self, _slot: usize) {
+        match *self {}
+    }
+
+    pub(crate) fn record(&self) -> (serde_json::Value, serde_json::Value) {
+        match *self {}
+    }
+
+    pub(crate) fn waited(&self, _fills: u64) {
+        match *self {}
+    }
+
+    pub(crate) fn closed(&self, _phase: &'static str) {
+        match *self {}
+    }
+}
+
+/// The buffers of an arrival as the start form names them: a type with no value, which borrows the arena as the head form's does.
+pub(crate) struct Buffers<'a>(std::convert::Infallible, std::marker::PhantomData<&'a ()>);
+
+/// The pool as given where no turn is asked or no pool stands, as the head form answers there, and else an error: the start form lays no fragment.
+pub(crate) fn arrival_over(
+    pool: Option<super::ops::Pool>,
+    _classes: &[super::ops::Class],
+    _stride: usize,
+    asked: Option<(super::arrival::Turn, u64)>,
+) -> Result<Option<super::ops::Pool>, String> {
+    match (pool.as_ref(), asked) {
+        (Some(_), Some(_)) => Err("arrival: the start form lays no fragment".to_owned()),
+        _ => Ok(pool),
+    }
+}
+
+/// The bytes of a kept tail as the start form names them: a marker with the one value `NONE`, since the start commit's volume keeps no tail and its crate holds no type of those bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KeptBytes;
+
+impl KeptBytes {
+    pub(crate) const NONE: Self = Self;
+}
+
+/// The owner's rest until its certified end as the start form names it: a marker with the one value `NONE`, since the start commit's storage rests on no certified end.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Rest;
+
+#[cfg(test)]
+impl Rest {
+    pub(crate) const NONE: Self = Self;
+}
+
+/// The kind of a turn as the start form names it: one value, since the start commit's mappings record states no kind.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unkinded;
+
+/// No pass: the start commit's owner holds no bound of turns or of time under which a turn skips its maintenance stage, so `tended` of `cell/ops.rs`, which skips the log's stage only while its count of skipped turns is below the first number and the time since the stage last ran is below the second, runs the stage in each turn that read a time.
+pub(crate) const LOG_PASS: (u32, u64) = (0, 0);
+
+/// The one kind of a turn that a case writes by hand.
+#[cfg(test)]
+pub(crate) const UNMAPPED: Unkinded = Unkinded;
+
+/// Whether a publication's refusal is the suffix log's: the start commit's variant carries no shortage.
+pub(crate) fn history_refused(error: &crate::storage::FillPublishError) -> bool {
+    matches!(error, crate::storage::FillPublishError::History)
+}
+
+/// Nothing: the start commit's `VolumeConfig` holds no bytes of a kept tail, and the start form's `keeps` answers false, so no plan states them.
+pub(crate) fn kept_tail(_volume: &mut crate::storage::VolumeConfig, _bytes: KeptBytes) {}
+
+/// Nothing held: the cases of the start commit share no bound of their process's memory, so a case of the start tree takes no part of one.
+#[cfg(test)]
+pub(crate) fn holding_mib(_mib: u32) {}
+
+/// No lend, for every volume: the start commit's volume lends no fill and its report counts no lend.
+pub(crate) fn lends_checked<D: crate::storage::Disk>(
+    _volume: &crate::storage::warm_cycle::RigVolume<'_, '_, D>,
+) -> u64 {
+    0
+}
+
+/// The start commit's `Storage::invalidate` of `key`, which spares no resident and so asks `_spares` nothing.
+pub(crate) fn invalidated(
+    storage: &Storage<TestPlatform>,
+    key: &[u8; 32],
+    _spares: impl Fn(crate::storage::CacheVersion) -> bool,
+    tries: usize,
+    budget: &mut crate::storage::WorkBudget,
+) -> Result<crate::storage::Invalidation, crate::storage::InvalidateError> {
+    storage.invalidate(key, tries, budget)
+}
+
+/// No seat and no error: the start commit's `CpuSet` seats no thread under a memory policy, so the thread keeps the policy it has.
+pub(crate) fn seated(_set: &crate::storage::CpuSet) -> io::Result<Option<io::Error>> {
+    Ok(None)
+}
+
+/// Nothing: the start commit's volume lends no fill ahead of a certified end and holds no such end.
+pub(crate) fn cold_lent<P: crate::storage::Platform, D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, P, D>,
+) {
+}
+
+/// Nothing: the start commit's capture states no key pair, and its cut holds none.
+pub(crate) fn cut_keyed(
+    _storage: &Storage<TestPlatform>,
+    _cut: &mut crate::storage::checkpoint::Cut,
+) {
+}
+
+/// Nothing: the start commit's test platform holds no such word, so a storage that an input check builds for a figure keeps its ranges mapped as that platform's drop leaves them.
+pub(crate) fn returning(_storage: &Storage<TestPlatform>) {}
+
+/// Nothing, as [`returning`]: the start commit's arena names no platform.
+pub(crate) fn arena_returning(_arena: &crate::storage::BufferArena<TestPlatform>) {}
+
+/// `Ok`: the start commit's storage rests on no certified end, and the start form's `Rest` holds the one value `NONE`.
+#[cfg(test)]
+pub(crate) fn rested(
+    _storage: &Storage<TestPlatform>,
+    _rest: Rest,
+) -> Result<(), std::convert::Infallible> {
+    Ok(())
+}
+
+/// Whether a maintenance report's domain is short of a mark, by the rule of the start commit's `DomainReport::short`, which that crate keeps private: a domain with a member whose placeable units less its escrow, with the units in flight, stand below its low mark, or whose free slots with those in flight stand below its slot mark.
+#[cfg(test)]
+pub(crate) fn domain_short(domain: &crate::storage::DomainReport) -> bool {
+    let units = domain.placeable_units.saturating_sub(domain.escrow_units) + domain.in_flight_units;
+    let slots = domain.free_slots + domain.in_flight;
+    domain.members > 0 && (units < domain.low_units || slots < domain.min_free_slots)
+}
+
+/// 0: the start commit's report counts no slot of a fill apart.
+#[cfg(test)]
+pub(crate) fn filling_slots(_domain: &crate::storage::DomainReport) -> usize {
+    0
 }
 
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {

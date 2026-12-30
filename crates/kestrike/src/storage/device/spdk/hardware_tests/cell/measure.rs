@@ -17,8 +17,10 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
-use super::arrival::{self, Arrival, Turn};
-use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
+use super::arrival::{self, Turn};
+use super::binding::{
+    self, Arrival, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound,
+};
 pub(crate) use super::binding::{cleared, stale_step};
 use super::clocked::{Clocks, Provider};
 use super::device::{
@@ -3995,7 +3997,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                     .map_err(Untenured::refused)?;
                 pool_bytes = pool.as_ref().map(Pool::run_bytes);
                 let stride = super::owner::BUFFER_BYTES as usize;
-                let pool = arrival::over(pool, &plan.shape.classes, stride, arrival)
+                let pool = binding::arrival_over(pool, &plan.shape.classes, stride, arrival)
                     .map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,

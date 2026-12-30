@@ -32,7 +32,7 @@ use crate::storage::{
 };
 
 const TURN: OwnerTurn = OwnerTurn {
-    kind: crate::storage::AttachShape::UNMAPPED,
+    kind: super::cell::binding::UNMAPPED,
     small_puts: 0,
     maintain: 1,
     rest_us: 1_000,
@@ -232,6 +232,7 @@ fn driven_over(
     history(&mut driven);
 }
 
+super::cell::binding::head_form! {
 /// The storage of these cases holds no object and takes no operation: its first maintenance call reports more work and each later call none. A stage that calls in each turn calls at 300. A stage that rests behind each call makes its second call at 1,100. A rest that always runs out makes its fourth call at 2,200.
 #[test]
 fn the_planned_stage_calls_again_behind_work_left_rests_behind_none_and_ends_its_rest_at_an_ended_fill_and_an_invalidation()
@@ -267,7 +268,9 @@ fn the_planned_stage_calls_again_behind_work_left_rests_behind_none_and_ends_its
         assert_eq!(driven.ops.tally.waits, None);
     });
 }
+}
 
+super::cell::binding::head_form! {
 /// A loop that refuses at once ends the fill refused at 300. A wait that leaves the rest standing makes its third call at 1,200.
 #[test]
 fn a_fill_with_no_free_run_waits_ends_the_rest_and_is_acknowledged_behind_the_next_call_with_one_wait_and_no_refusal()
@@ -288,7 +291,9 @@ fn a_fill_with_no_free_run_waits_ends_the_rest_and_is_acknowledged_behind_the_ne
         assert_eq!(driven.ops.ops.log, ["start 1", "claim 1"]);
     });
 }
+}
 
+super::cell::binding::head_form! {
 /// The wait begins in the turn of 300 and lasts 5,000 us: 49 turns claim again, from 400 to 5,200 by hundreds, and the turn of 5,300 ends the fill. A wait without end gives no outcome there. With two PUTs, a loop without the bound starts key 5.
 #[test]
 fn a_wait_ends_refused_under_its_own_cause_at_the_plan_s_run_wait_and_a_fill_past_the_plan_s_puts_is_not_started()
@@ -325,7 +330,9 @@ fn a_wait_ends_refused_under_its_own_cause_at_the_plan_s_run_wait_and_a_fill_pas
         assert_eq!(driven.ops.tally.refused.get("puts"), Some(&1));
     });
 }
+}
 
+super::cell::binding::head_form! {
 /// The wait begins in the turn of 300 and ends at 5,300. The stage rests 1,000 us behind a call that found no more work, so its calls fall at 400, 1,400 and on to 4,400, and the reading behind each call stands 900 us past the one that started its turn: 5,300 in the turn of 4,400. The owner judges a wait by the reading that started the turn, so the fill claims again at 4,400 and ends refused in the turn of 5,300. A loop that judges by the reading behind the call ends the fill in the turn of 4,400.
 #[test]
 fn a_wait_s_end_is_judged_by_the_reading_that_started_its_turn_and_not_by_the_one_behind_the_call()
@@ -345,7 +352,9 @@ fn a_wait_s_end_is_judged_by_the_reading_that_started_its_turn_and_not_by_the_on
         assert_eq!(driven.ops.tally.refused.get("run wait"), Some(&1));
     });
 }
+}
 
+super::cell::binding::head_form! {
 /// The loop can reuse an ended fill's place before maintenance releases its record. When every record is held, the planned turn keeps the fill in flight, counts one record wait, and retries after maintenance in the same turn. The cell's turn reports a refusal on the first start.
 #[test]
 fn a_fill_whose_start_finds_every_fill_record_held_starts_again_behind_its_turn_s_call_and_counts_one_record_wait()
@@ -378,7 +387,9 @@ fn a_fill_whose_start_finds_every_fill_record_held_starts_again_behind_its_turn_
         assert_eq!(driven.ops.tally.record_waits, None);
     });
 }
+}
 
+super::cell::binding::head_form! {
 /// While a fill waits for a fill record it holds one of the plan's PUTs: with two PUTs, one such fill and one fill in flight, a third fill is not started. A bound that left the waiting fill out starts key 3.
 #[test]
 fn a_fill_that_waits_for_a_fill_record_counts_among_the_plan_s_puts() {
@@ -393,6 +404,7 @@ fn a_fill_that_waits_for_a_fill_record_counts_among_the_plan_s_puts() {
         assert_eq!(driven.ops.tally.refused.get("puts"), Some(&1));
         assert_eq!(driven.ops.ops.log, ["start 1", "start 2", "start 1"]);
     });
+}
 }
 
 fn calls_from(first_us: u64, step_us: u64, turns: u64, held: Option<(u64, Play)>) -> Vec<u64> {
@@ -414,6 +426,7 @@ fn calls_from(first_us: u64, step_us: u64, turns: u64, held: Option<(u64, Play)>
     calls
 }
 
+super::cell::binding::head_form! {
 #[test]
 fn under_an_offer_in_every_turn_the_planned_stage_runs_at_the_fifth_turn_or_15_us_behind_the_last_turn_that_reached_it()
  {
@@ -449,7 +462,9 @@ fn under_an_offer_in_every_turn_the_planned_stage_runs_at_the_fifth_turn_or_15_u
     assert_eq!(reached(20, 3), [1_020, 1_040, 1_060], "each turn");
     assert_eq!(calls_from(2_100, 1, 8, None), [2_105], "the fifth turn");
 }
+}
 
+super::cell::binding::head_form! {
 #[test]
 fn a_fill_that_waits_for_a_run_or_a_record_and_a_domain_short_of_a_mark_bring_the_planned_stage_in_their_turn()
  {
@@ -510,7 +525,9 @@ fn a_fill_that_waits_for_a_run_or_a_record_and_a_domain_short_of_a_mark_bring_th
         "an ended fill passes as a begun one"
     );
 }
+}
 
+super::cell::binding::head_form! {
 #[test]
 fn a_planned_turn_that_takes_an_offer_makes_its_maintenance_call_behind_the_offer_s_start_and_the_cell_s_ahead_of_it()
  {
@@ -573,7 +590,9 @@ fn a_planned_turn_that_takes_an_offer_makes_its_maintenance_call_behind_the_offe
         stop(&mut sim, tenure).unwrap();
     }
 }
+}
 
+super::cell::binding::head_form! {
 /// The owner places an object of several extents one extent at a time, and the cell's claim waits for one run of the whole object, so the planned turn takes a workload whose largest object is of one extent and refuses another by name. The full workload's largest body, 241,011 bytes, lies under one extent's 262,144; a body of 300,000 takes two. A check that left the rule out takes both.
 #[test]
 fn the_planned_turn_refuses_by_name_a_workload_whose_largest_object_takes_more_than_one_extent() {
@@ -591,12 +610,14 @@ fn the_planned_turn_refuses_by_name_a_workload_whose_largest_object_takes_more_t
     let named = "KESTRIKE_CELL_TURN: plan: cell for a workload whose largest object takes more than one extent";
     assert!(refused.starts_with(named), "{refused}");
 }
+}
 
 fn largest_units() -> u64 {
     let (_, config, _) = shape().plan(false).unwrap();
     config.largest_geometry().total_units()
 }
 
+super::cell::binding::head_form! {
 /// The cell's own watermarks hold `apart_units` at 2^64 - 1, no `read_units` and no spare right, and their retired allowance is the member's.
 #[test]
 fn the_planned_watermarks_are_the_plan_s_for_the_shape_s_keys_the_turn_s_puts_and_its_request_slots()
@@ -627,6 +648,7 @@ fn the_planned_watermarks_are_the_plan_s_for_the_shape_s_keys_the_turn_s_puts_an
     let under = |turn| marked(&shape, false, (own, 0), turn).unwrap().low_units[1];
     assert_eq!(under(Some(&TURN)), made.low_units[1]);
     assert_eq!(under(None), reserve + 2 * largest + own, "the member's own");
+}
 }
 
 #[test]
@@ -698,6 +720,7 @@ fn drained<'a, R: Rig<'a>>(local: &mut Local<'_, '_, 'a, R>, ended: &mut Vec<(u6
     assert_eq!(local.in_flight(), 0, "{ended:?}");
 }
 
+super::cell::binding::head_form! {
 /// The shape's one shard holds two fill records, and a published fill keeps its record until a fill service. A replace retires the object it replaces, 2 units for 64 bytes of metadata and a body of 4,096, until a certification and a slot service return them. Operations that make those services themselves begin the third fill at once and leave no retired unit in both runs.
 #[test]
 fn under_the_planned_turn_a_fill_s_record_and_a_replaced_object_s_units_return_at_a_maintenance_call_alone()
@@ -755,6 +778,7 @@ fn under_the_planned_turn_a_fill_s_record_and_a_replaced_object_s_units_return_a
         stop(&mut sim, tenure).unwrap();
     }
 }
+}
 
 fn run_under(turn: Option<OwnerTurn>, population: u64) -> (Plan, Ran) {
     let text = full_workload(population, 531, 8);
@@ -785,6 +809,7 @@ fn count(value: &Value) -> u64 {
     value.as_u64().unwrap_or_else(|| panic!("a count: {value}"))
 }
 
+super::cell::binding::head_form! {
 /// A load of 3,000 objects of four sizes passes the low mark of a volume of 64 MiB, so each later fill needs an eviction. The cell's loop holds 8 fills in flight.
 #[test]
 fn a_full_volume_s_load_under_the_planned_turn_acks_each_fill_behind_evictions_with_the_plan_s_puts_in_flight()
@@ -836,6 +861,7 @@ fn a_full_volume_s_load_under_the_planned_turn_acks_each_fill_behind_evictions_w
         rows.iter().filter(open).count()
     });
     assert_eq!(most.max(), Some(4), "the load's fills in flight");
+}
 }
 
 /// A tape of the full workload whose `steady` rows are gets of the population's keys alone, from the first key up, and whose `saturation` rows name each key once, from the last key down.
@@ -899,6 +925,7 @@ fn ran_phases(ran: &Ran) -> Vec<&'static str> {
     ran.commands.iter().map(|(phase, _)| *phase).collect()
 }
 
+super::cell::binding::head_form! {
 #[test]
 fn a_phase_of_fills_with_a_fill_in_flight_for_each_of_the_plan_s_puts_over_a_volume_that_evicts_ends_no_fill_refused()
  {
@@ -927,7 +954,9 @@ fn a_phase_of_fills_with_a_fill_in_flight_for_each_of_the_plan_s_puts_over_a_vol
     assert_eq!(line["refused"], json!({}), "{line}");
     assert_eq!(count(&line["restarted"]), 0, "{line}");
 }
+}
 
+super::cell::binding::head_form! {
 /// The population is three quarters of the objects the volume of 64 MiB holds, and the load's phase of fills runs 3 seconds. The policy evicts first in, first out, so those fills of new keys evict the whole population. The control arms are the cell's turn and a tape whose steady phase fills, which run no `fills-back`.
 #[test]
 fn behind_the_load_s_phase_of_fills_the_planned_turn_fills_the_population_back_and_every_get_behind_it_hits()
@@ -991,6 +1020,7 @@ fn behind_the_load_s_phase_of_fills_the_planned_turn_fills_the_population_back_a
         ran_phases(&mixed),
         ["load", "fills-load", "steady", "saturation"]
     );
+}
 }
 
 #[derive(Debug, Clone)]
@@ -1100,6 +1130,7 @@ fn gated_hits(
     (ran, read)
 }
 
+super::cell::binding::head_form! {
 #[test]
 fn two_runs_under_one_gate_do_no_work_of_a_phase_until_both_stand_at_its_word() {
     let population = ruled(531, 8) * 3 / 4;
@@ -1165,6 +1196,7 @@ fn two_runs_under_one_gate_do_no_work_of_a_phase_until_both_stand_at_its_word() 
     assert!(first.behind > 8, "the first run waited at load: {first:?}");
     let held = &stands.words[1][0];
     assert!(first.released > Some(held.stood), "{first:?} {held:?}");
+}
 }
 
 super::cell::binding::head_form! {
@@ -1326,7 +1358,7 @@ super::cell::binding::head_form! {
             shape.record = Some(super::cell::shape::Record::lending(None, shape.concurrency, packets));
         }
         let turn = OwnerTurn {
-            kind: crate::storage::AttachShape::UNMAPPED,
+            kind: super::cell::binding::UNMAPPED,
             small_puts: 0,
             maintain: 1,
             rest_us: 1_000,

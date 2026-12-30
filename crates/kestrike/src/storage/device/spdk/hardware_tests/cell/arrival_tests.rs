@@ -1,5 +1,6 @@
 //! The cases of a fill's arrival in fragments, over the simulated drive and the timed loop.
 
+super::binding::head_form! {
 use std::cell::Cell;
 use std::num::NonZeroUsize;
 
@@ -1261,4 +1262,5 @@ fn a_fill_s_commands_leave_in_the_tend_behind_its_start_and_the_settle_behind_th
             assert_eq!(ended, [(0, Outcome::Acked), (1, Outcome::Hit)]);
         }
     );
+}
 }

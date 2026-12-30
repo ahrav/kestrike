@@ -330,7 +330,16 @@ fn slotless(ran: &Ran) -> u64 {
 #[test]
 fn a_phase_of_fills_names_more_new_keys_than_the_plan_has_slots_evicts_as_many_and_ends_whole() {
     let population = ruled(531, 8);
-    let (plan, ran) = full_asked([population, 531], 8, (TWO_SECONDS, End::Refill), None);
+    // A phase of fills lasts two seconds in the head form and four in the start form, so that each names more new keys than the plan has slots in both. The start commit's volume admits the fills' writes into its write share alone (`write_room` of its `storage/volume/write.rs`), where the head's lends them the idle read share's slots, so it acknowledges fewer fills in a span of the run's clock.
+    let seconds = match include_str!("../../binding.rs") != include_str!("../../binding_start.rs") {
+        true => TWO_SECONDS.seconds,
+        false => 4,
+    };
+    let asked = Fills {
+        seconds,
+        ..TWO_SECONDS
+    };
+    let (plan, ran) = full_asked([population, 531], 8, (asked, End::Refill), None);
     assert_eq!(ran.cell.cut, None);
     let all = [
         "load",
@@ -381,7 +390,7 @@ fn a_phase_of_fills_names_more_new_keys_than_the_plan_has_slots_evicts_as_many_a
     let settings = serde_json::json!({
         "ends": "refill",
         "fills": ["load", "reads"],
-        "fills_s": 2,
+        "fills_s": seconds,
         "spare_slots": 539,
         "min_free_slots": 540,
         "retired_units": 531,

@@ -118,8 +118,17 @@ fn the_input_check_refuses_a_stated_rate_of_a_kind_the_product_plans_no_start_fo
         ("VOLUME_IOPS", "256000"),
         ("VOLUME_BYTES_PER_SEC", "4194304000"),
     ];
-    let named = "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC: the product plans no \
-                 start for the kind made-composed";
+    // The head form's `granted` refuses the rates in the plan's words. The start form's refuses every stated rate by the two variables' names, since the start commit's crate plans no start from a rate.
+    let named = match include_str!("../../binding.rs") != include_str!("../../binding_start.rs") {
+        true => {
+            "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC: the product plans no \
+             start for the kind made-composed"
+        }
+        false => {
+            "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC: the start commit's \
+             crate plans no start from a rate"
+        }
+    };
     assert_eq!(refusal(&whole, &rates), named);
     assert!(!scratch.path().join("state").exists());
 }
@@ -444,6 +453,7 @@ fn the_composed_judge_holds_the_clock_first_and_a_short_run_to_its_state_directo
     assert_eq!(behind.matches(judged).count(), 1);
 }
 
+super::cell::binding::head_form! {
 #[test]
 fn a_workload_at_72_in_flight_on_nvme_attaches_under_the_plan_s_turn_and_is_refused_by_name_under_the_cell_s()
  {
@@ -486,7 +496,9 @@ fn a_workload_at_72_in_flight_on_nvme_attaches_under_the_plan_s_turn_and_is_refu
     let refused = check("cell").map(drop).unwrap_err();
     assert_eq!(refused, "shape-record: ReceiveBuffersBelowFills");
 }
+}
 
+super::cell::binding::head_form! {
 #[test]
 fn the_input_check_reads_the_bodies_word_and_the_pace_and_asks_the_kind_s_turn_for_fragments() {
     use super::cell::arrival::{PACE_WHOLE, PLANNED, POOLED, SEALED, Turn, Word};
@@ -556,6 +568,7 @@ fn the_input_check_reads_the_bodies_word_and_the_pace_and_asks_the_kind_s_turn_f
         refused(&[class, ("ARRIVAL_US", "5")]),
         format!("KESTRIKE_CELL_ARRIVAL_US: 5: {PACE_WHOLE}")
     );
+}
 }
 
 super::cell::binding::head_form! {

@@ -119,13 +119,13 @@ pub(super) struct Shipped {
 }
 
 fn room(storage: &Storage<TestPlatform>, domain: &DomainReport) -> u64 {
-    if domain.short() {
+    if binding::domain_short(domain) {
         return 0;
     }
     let terms = storage.floor_terms();
     let record = terms.map_or(u64::MAX, |terms| terms.record_units.max(1));
     let retired = domain.retired_limit.saturating_sub(domain.retired_units);
-    let slots = domain.free_slots + domain.filling_slots + domain.in_flight;
+    let slots = domain.free_slots + binding::filling_slots(domain) + domain.in_flight;
     let above_mark = slots.saturating_sub(domain.min_free_slots);
     let free = domain.placeable_units.min(domain.free_units) + domain.in_flight_units;
     let above_low = free.saturating_sub(domain.escrow_units + domain.low_units);
@@ -191,7 +191,10 @@ impl Shipped {
     ) {
         match result {
             Ok(Maintained::Open(report)) => {
-                self.owed = report.more_work || report.domain.is_some_and(|domain| domain.short());
+                self.owed = report.more_work
+                    || report
+                        .domain
+                        .is_some_and(|domain| binding::domain_short(&domain));
                 if let Some(domain) = &report.domain {
                     self.room = room(storage, domain);
                 }

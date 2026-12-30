@@ -1732,7 +1732,13 @@ fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
     assert_eq!(listed, [read, behind].concat());
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
+    // The start form holds no owner of the product's, so its input check does not read `OWNER`: with that variable and each one behind it emptied, the start form's first refusal is the next row's.
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     for (at, (first, rule)) in BEHIND.into_iter().enumerate() {
+        let (first, rule) = match first == "OWNER" && !head_form {
+            true => BEHIND[at + 1],
+            false => (first, rule),
+        };
         let emptied: Vec<(&str, &str)> = (listed[EMPTIED.len() + at..].iter())
             .map(|name| (*name, ""))
             .collect();

@@ -1,3 +1,4 @@
+super::binding::head_form! {
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1394,4 +1395,5 @@ fn a_fill_of_three_fragments_hands_its_window_over_behind_its_prepare_at_the_ins
             );
         });
     }
+}
 }

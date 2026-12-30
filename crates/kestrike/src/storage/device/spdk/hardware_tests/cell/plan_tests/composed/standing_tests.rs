@@ -18,7 +18,7 @@ use crate::storage::seeded::SplitMix64;
 use crate::storage::test_platform::TestPlatform;
 
 pub(super) const TURN: OwnerTurn = OwnerTurn {
-    kind: crate::storage::AttachShape::UNMAPPED,
+    kind: super::cell::binding::UNMAPPED,
     small_puts: 0,
     maintain: 1,
     rest_us: 1_000,
@@ -102,6 +102,7 @@ pub(super) fn ran_under(turn: Option<OwnerTurn>, end: End, asked: u64) -> (u64, 
     (plan.shape.keys, ran)
 }
 
+super::cell::binding::head_form! {
 #[test]
 fn a_tape_of_more_new_keys_than_the_table_holds_runs_under_the_planned_turn_to_its_end_and_each_hit_is_the_pattern_s_bytes()
  {
@@ -151,6 +152,7 @@ fn a_tape_of_more_new_keys_than_the_table_holds_runs_under_the_planned_turn_to_i
     let restart = phased(&ran, "restart");
     let (hits, misses) = gets(&restart);
     assert!(hits > 0 && misses > 0, "{restart}");
+}
 }
 
 #[test]
@@ -231,6 +233,7 @@ fn drive_planned(population: u64, (planned, fills): (bool, Fills)) -> Result<(),
     composed.planned(&plan)
 }
 
+super::cell::binding::head_form! {
 #[test]
 fn the_planned_turn_admits_the_largest_population_of_a_drive_s_table_at_a_rate_whose_new_keys_the_cell_s_turn_refuses()
  {
@@ -267,11 +270,13 @@ fn the_planned_turn_admits_the_largest_population_of_a_drive_s_table_at_a_rate_w
         ))
     );
 }
+}
 
+super::cell::binding::head_form! {
 #[test]
 fn a_run_in_fragments_on_a_drive_counts_its_packet_buffers_into_the_pools_and_holds_the_largest_table_of_a_run_in_whole_bodies()
  {
-    let _memory = crate::host::plan::tests::holding_mib(810);
+    let _memory = super::cell::binding::holding_mib(810);
     use super::cell::shape::{Arena, charged};
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
@@ -323,7 +328,9 @@ fn a_run_in_fragments_on_a_drive_counts_its_packet_buffers_into_the_pools_and_ho
         "one key more passes the engine budget"
     );
 }
+}
 
+super::cell::binding::head_form! {
 #[test]
 fn the_cell_charges_a_table_of_the_host_plan_s_most_slots_no_more_than_the_plan_and_on_a_drive_both_pass_the_default_budget()
  {
@@ -370,11 +377,13 @@ fn the_cell_charges_a_table_of_the_host_plan_s_most_slots_no_more_than_the_plan_
     assert!(cell <= plan.engine_charge);
     assert_eq!(plan.engine_charge - cell, 28_672);
 }
+}
 
+super::cell::binding::head_form! {
 #[test]
 fn the_input_check_plans_the_population_s_table_under_the_planned_turn_and_the_tape_s_keys_under_the_cell_s()
  {
-    let _memory = crate::host::plan::tests::holding_mib(1_250);
+    let _memory = super::cell::binding::holding_mib(1_250);
     let scratch = Scratch::new();
     let workload = scratch.path().join("composed.json");
     let changes = [
@@ -412,4 +421,5 @@ fn the_input_check_plans_the_population_s_table_under_the_planned_turn_and_the_t
         refused,
         "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume: the input check plans 4147988 keys, the 8 of the population, 4125000 expected new keys of the open rows, 22980 above them and 0 spare slots, and the largest count that this plan holds is 852414"
     );
+}
 }

@@ -10,7 +10,7 @@ pub(super) struct Watermarked {
     pub(super) config: ValidatedConfig,
     pub(super) index: ValidatedIndex,
     pub(super) low_units: [u64; 2],
-    pub(super) rest: crate::storage::Rest,
+    pub(super) rest: binding::Rest,
 }
 
 pub(super) fn restated(planned: &ValidatedConfig) -> StorageConfig {
@@ -51,7 +51,7 @@ pub(super) fn watermarked(
         config: config.validate().map_err(refused)?,
         index,
         low_units: [ceiling, floor],
-        rest: crate::storage::Rest::NONE,
+        rest: binding::Rest::NONE,
     })
 }
 

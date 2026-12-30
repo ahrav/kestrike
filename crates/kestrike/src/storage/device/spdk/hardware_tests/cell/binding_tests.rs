@@ -410,7 +410,7 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     );
 }
 
-/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form or a file under `binding/`. The walk reads the binding cases as it reads every other file of the cell: the listed texts they hold stand in literals, which the walk blanks. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; a path into the module `io2`; the crate's `DmaObserved`; the volume's `waiting_runs` and `ring`; the `Disk` methods `ring`, `submit_write_list` and `write_lane`; the gate double's `with_medium_open`; the host plan's `keeping`; the volume config's `best_fit`, `hold_full` and `payload_parts`; the suffix limits' `rest_ns`; and the `Disk` methods `long_write`, `service_waits` and `statistics_handle`. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them. Seven entries stand in `LEFT`, each a file outside the binding file and a listed item that it names. The start form compiles those files too, and its build does not pass in them, since the start commit lacks the items. So the case does not hold those items behind the binding file: it holds the tree to that list, and a tree whose start form builds has no entry in it.
+/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form or a file under `binding/`. The walk reads the binding cases as it reads every other file of the cell: the listed texts they hold stand in literals, which the walk blanks. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; a path into the module `io2`; the crate's `DmaObserved`; the volume's `waiting_runs` and `ring`; the `Disk` methods `ring`, `submit_write_list` and `write_lane`; the gate double's `with_medium_open`; the host plan's `keeping`; the volume config's `best_fit` and `hold_full`; the suffix limits' `rest_ns`; the `Disk` methods `long_write`, `service_waits` and `statistics_handle`; the volume config's `payload_parts`, behind any receiver, and its `kept_bytes`; the crate's `KeptBytes` and `Rest` by their paths; the body checker's module and `HEADER_TAG_LEN`; the host plan's `tests`, `sizing` and `planned_shape` and the host's `config`; the owner's `MAINTAIN_PASS_` constants by their path; `History(`, a publication's refusal with its shortage; the volume's `cpus_tests`; the calls `seat_current`, `lend_ahead`, `certify_to`, `capture_key_pair`, `index_key_pair`, `invalidate_sparing`, `rest_until_certified` and `returning`; the members `lends_checked`, `rx_drawn` and `filling_slots`; and the simulated drive's `Unwind::Pushed`. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them. No file outside the binding file names a listed item: a tree whose start form builds leaves no line out.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let held = outside_head_form(concat!(
@@ -555,8 +555,99 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         ),
         (
             "volume.payload_parts = parts;\n".to_owned(),
-            "volume.payload_parts",
+            ".payload_parts",
         ),
+        (
+            "let parts = config.volume().payload_parts;\n".to_owned(),
+            ".payload_parts",
+        ),
+        (
+            "volume.kept_bytes = bytes;\n".to_owned(),
+            "volume.kept_bytes",
+        ),
+        (
+            "let none = crate::storage::KeptBytes::NONE;\n".to_owned(),
+            "storage::KeptBytes",
+        ),
+        (
+            "use crate::net::body_check::{Checkers, Held, Job};\n".to_owned(),
+            "net::body_check",
+        ),
+        (
+            "const BODY_AT: usize = HEADER_LEN + HEADER_TAG_LEN;\n".to_owned(),
+            "HEADER_TAG_LEN",
+        ),
+        (
+            "let rest = crate::storage::Rest::NONE;\n".to_owned(),
+            "storage::Rest",
+        ),
+        (
+            "let _memory = crate::host::plan::tests::holding_mib(350);\n".to_owned(),
+            "plan::tests::",
+        ),
+        (
+            "use crate::host::plan::sizing::Sizing;\n".to_owned(),
+            "plan::sizing",
+        ),
+        (
+            "let (kind, shape) = crate::host::plan::planned_shape(word);\n".to_owned(),
+            "plan::planned_shape",
+        ),
+        (
+            "use crate::host::config::ENGINE_BYTES;\n".to_owned(),
+            "host::config",
+        ),
+        (
+            "let turns = crate::net::MAINTAIN_PASS_TURNS;\n".to_owned(),
+            "net::MAINTAIN_PASS_",
+        ),
+        (
+            "Err(FillPublishError::History(_)) => declined(),\n".to_owned(),
+            "History(",
+        ),
+        (
+            "use crate::storage::volume::cpus_tests::policy;\n".to_owned(),
+            "cpus_tests",
+        ),
+        (
+            "let seated = set.seat_current();\n".to_owned(),
+            ".seat_current(",
+        ),
+        ("volume.lend_ahead(true);\n".to_owned(), ".lend_ahead("),
+        ("volume.certify_to(0);\n".to_owned(), ".certify_to("),
+        (
+            "let pair = storage.capture_key_pair();\n".to_owned(),
+            ".capture_key_pair(",
+        ),
+        (
+            "let stated = storage.index_key_pair();\n".to_owned(),
+            ".index_key_pair(",
+        ),
+        (
+            "let checked = volume.counters().lends_checked;\n".to_owned(),
+            ".lends_checked",
+        ),
+        (
+            "let ended = storage.invalidate_sparing(&key, reads, tries, &mut budget);\n".to_owned(),
+            ".invalidate_sparing(",
+        ),
+        (
+            "let rested = storage.rest_until_certified(rest);\n".to_owned(),
+            ".rest_until_certified(",
+        ),
+        (
+            "let drawn = datagrams.rx_drawn();\n".to_owned(),
+            ".rx_drawn",
+        ),
+        (
+            "let slots = domain.filling_slots;\n".to_owned(),
+            ".filling_slots",
+        ),
+        (
+            "control.unwind_next(Some(Unwind::Pushed));\n".to_owned(),
+            "Unwind::Pushed",
+        ),
+        ("storage.platform.returning();\n".to_owned(), ".returning()"),
     ];
     for (source, item) in direct {
         assert_eq!(head_only(&source), [item], "{source}");
@@ -578,18 +669,9 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         let found = head_only(text).into_iter();
         named.extend(found.map(|item| format!("{name}: {item}")));
     }
-    // Each entry is a file outside the binding file and a listed item that it names. The start form compiles these files too, and its build does not pass in them, since the start commit lacks the items. The walk holds the tree to this list: a further entry fails, and so does an entry of the list that is gone. A tree whose start form builds has no entry here.
-    const LEFT: [&str; 7] = [
-        "arrival_tests.rs: AttachShape",
-        "arrival_tests.rs: QueueGrant",
-        "arrival_tests.rs: identify.grant(",
-        "plan_tests/composed/fragments_tests.rs: AttachShape",
-        "plan_tests/composed/standing_tests.rs: AttachShape",
-        "plan_tests/composed/turn_tests.rs: AttachShape",
-        "shape.rs: arena.platform()",
-    ];
+    // No file outside the binding file names a listed item: a tree whose start form builds leaves no line out.
     named.sort_unstable();
-    assert_eq!(named, LEFT);
+    assert_eq!(named, [""; 0]);
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     let (head, start) = (
         uncommented(include_str!("binding.rs"), false),
@@ -634,13 +716,32 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
         "self.disk.service_waits()",
         "self.disk.statistics_handle()",
         "volume.payload_parts = parts;",
+        "pub(crate) use super::arrival::{Arrival, Buffers, over as arrival_over};",
+        "pub(crate) use crate::storage::KeptBytes;",
+        "pub(crate) use crate::storage::Rest;",
+        "crate::net::MAINTAIN_PASS_TURNS,",
+        "pub(crate) const UNMAPPED: DeviceKind = crate::storage::AttachShape::UNMAPPED;",
+        "matches!(error, crate::storage::FillPublishError::History(_))",
+        "volume.kept_bytes = bytes;",
+        "crate::host::plan::tests::holding_mib(mib)",
+        "volume.counters().lends_checked",
+        "storage.invalidate_sparing(key, spares, tries, budget)",
+        "set.seat_current()",
+        "volume.lend_ahead(true);",
+        "volume.certify_to(0);",
+        "if let Some(pair) = storage.capture_key_pair() {",
+        "storage.platform.returning();",
+        "arena.platform().returning();",
+        "storage.rest_until_certified(rest)",
+        "domain.short()",
+        "domain.filling_slots",
     ] {
         assert_eq!(head.contains(item), head_form, "{item}");
         assert!(!start.contains(item), "{item}");
     }
 }
 
-const HEAD_ONLY: [&str; 36] = [
+const HEAD_ONLY: [&str; 60] = [
     ".write_members",
     ".write_join =",
     "volume.write_join",
@@ -676,7 +777,31 @@ const HEAD_ONLY: [&str; 36] = [
     "long_write",
     "service_waits",
     "statistics_handle",
-    "volume.payload_parts",
+    ".payload_parts",
+    "volume.kept_bytes",
+    "storage::KeptBytes",
+    "net::body_check",
+    "HEADER_TAG_LEN",
+    "storage::Rest",
+    "plan::tests::",
+    "plan::sizing",
+    "plan::planned_shape",
+    "host::config",
+    "net::MAINTAIN_PASS_",
+    "History(",
+    "cpus_tests",
+    ".seat_current(",
+    ".lend_ahead(",
+    ".certify_to(",
+    ".capture_key_pair(",
+    ".index_key_pair(",
+    ".lends_checked",
+    ".invalidate_sparing(",
+    ".rest_until_certified(",
+    ".rx_drawn",
+    ".filling_slots",
+    "Unwind::Pushed",
+    ".returning()",
 ];
 
 /// `head_only` returns the `HEAD_ONLY` items in `source` outside comments, literal text and `head_form` bodies. An item that ends in ` =` counts as an assignment unless a second `=` follows it.
@@ -877,10 +1002,14 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ["STORE_DIR", "SoakFailure"].map(str::to_owned).into();
     assert!(named.is_subset(&held), "{named:?}");
     let expected: std::collections::BTreeMap<String, usize> = [
+        ("ahead.rs".to_owned(), 1),
+        ("arrival.rs".to_owned(), 1),
+        ("arrival_tests.rs".to_owned(), 1),
         ("binding_tests.rs".to_owned(), 2),
         ("clocked_tests.rs".to_owned(), 1),
         ("commands_tests.rs".to_owned(), 1),
         ("commands_tests/replaced.rs".to_owned(), 1),
+        ("composition_tests.rs".to_owned(), 1),
         ("counted.rs".to_owned(), 1),
         ("device.rs".to_owned(), 1),
         ("device_tests.rs".to_owned(), 6),
@@ -888,31 +1017,40 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("holds_tests/gone.rs".to_owned(), 1),
         ("journal_tests.rs".to_owned(), 1),
         ("lent.rs".to_owned(), 1),
+        ("loads_tests.rs".to_owned(), 2),
         ("measure.rs".to_owned(), 4),
         ("measure_steps_tests.rs".to_owned(), 2),
-        ("measure_tests.rs".to_owned(), 1),
+        ("measure_tests.rs".to_owned(), 5),
+        ("memory.rs".to_owned(), 1),
+        ("memory_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 2),
-        ("owner_tests.rs".to_owned(), 6),
+        ("owner_tests.rs".to_owned(), 9),
+        ("owner_tests/program_lock.rs".to_owned(), 1),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("owners.rs".to_owned(), 1),
         ("owners_tests.rs".to_owned(), 1),
+        ("peer.rs".to_owned(), 1),
+        ("peer_tests.rs".to_owned(), 1),
         ("phases.rs".to_owned(), 1),
-        ("phases_tests.rs".to_owned(), 4),
-        ("plan_tests/composed/measure_tests.rs".to_owned(), 2),
+        ("phases_tests.rs".to_owned(), 7),
+        ("plan_tests/composed/fragments_tests.rs".to_owned(), 2),
+        ("plan_tests/composed/measure_tests.rs".to_owned(), 4),
         ("plan_tests/composed/rig_tests.rs".to_owned(), 1),
         ("plan_tests/composed/run_tests.rs".to_owned(), 2),
-        ("plan_tests/composed/turn_tests.rs".to_owned(), 3),
+        ("plan_tests/composed/standing_tests.rs".to_owned(), 5),
+        ("plan_tests/composed/turn_tests.rs".to_owned(), 19),
+        ("plan_tests/composed/young_tests.rs".to_owned(), 2),
         ("replace_tests/act.rs".to_owned(), 1),
         ("returned_tests.rs".to_owned(), 1),
         ("rules_tests.rs".to_owned(), 2),
-        ("shape_tests.rs".to_owned(), 4),
+        ("seconds_tests.rs".to_owned(), 1),
+        ("shape_tests.rs".to_owned(), 5),
         ("shipped.rs".to_owned(), 1),
         ("shipped_ebs_tests.rs".to_owned(), 1),
         ("shipped_hdd_tests.rs".to_owned(), 1),
         ("shipped_tests.rs".to_owned(), 1),
         ("sim.rs".to_owned(), 1),
         ("volumes_tests.rs".to_owned(), 1),
-        ("owner_tests/program_lock.rs".to_owned(), 1),
     ]
     .into();
     assert_eq!(head_forms, expected, "the uses of the head form's macro");
@@ -1990,6 +2128,7 @@ const DRY: &str = "dry";
 const SUFFIX: &str = "suffix";
 const FIT: &str = "fit";
 const KEPT: &str = "kept";
+const LACKED: &str = "lacked";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -2115,8 +2254,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word`, its forwards of `long_write`, `submit_write_list`, `service_waits`, `statistics_handle`, `ring` and `write_lane` in a macro of their own, and the `mod` line of their cases' file `binding/forward_tests.rs`; `dry` covers the dry driver's `ring`, which the start form leaves out; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks, and at the list's end the count of the runs that wait for a flush, which the start form answers with 0; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`; `queue` covers the config the bind step is asked, at its call and for a count of queue pairs, and the queue grant an attach states, which the start form answers with a config of the queue depth alone, no grant and a null `queue` member; `program` covers the lock of the program's pages, which the start form leaves out; `once-free` covers the two helpers by which a case asks a busy owner lock or lifecycle lock again, which the head form takes from the module `io2` and the start form holds as a retry of its own; `frames` covers the words by which a start refuses a host for its DMA posture, which the head form takes from the crate's admission, the rule of held frames within it, and the start form from a read of its own of the two roads under the caller's allowance; `suffix` covers the limits of a suffix log that a case opens, to which the head form gives a pacing deadline that the start commit's type does not hold; `fit` covers the volume config's two switches of joined writes, the parts of its payload and the attach shape's row of the switches and of the bytes of a kept tail, none of which the start form sets or states; `kept` covers the tails the host's plan keeps, which the start form answers with the validated config as given.
-const REPLACEMENTS: [(&str, &str, &str); 99] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word`, its forwards of `long_write`, `submit_write_list`, `service_waits`, `statistics_handle`, `ring` and `write_lane` in a macro of their own, and the `mod` line of their cases' file `binding/forward_tests.rs`; `dry` covers the dry driver's `ring`, which the start form leaves out; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks, and at the list's end the count of the runs that wait for a flush, which the start form answers with 0; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`; `queue` covers the config the bind step is asked, at its call and for a count of queue pairs, and the queue grant an attach states, which the start form answers with a config of the queue depth alone, no grant and a null `queue` member; `program` covers the lock of the program's pages, which the start form leaves out; `once-free` covers the two helpers by which a case asks a busy owner lock or lifecycle lock again, which the head form takes from the module `io2` and the start form holds as a retry of its own; `frames` covers the words by which a start refuses a host for its DMA posture, which the head form takes from the crate's admission, the rule of held frames within it, and the start form from a read of its own of the two roads under the caller's allowance; `suffix` covers the limits of a suffix log that a case opens, to which the head form gives a pacing deadline that the start commit's type does not hold; `fit` covers the volume config's two switches of joined writes, the parts of its payload and the attach shape's row of the switches and of the bytes of a kept tail, none of which the start form sets or states; `kept` covers the tails the host's plan keeps, which the start form answers with the validated config as given; `lacked` covers the items of the crate that the cell's shared files and cases named themselves and that the start commit lacks or holds in another form: the arrival of a fill in fragments with its buffers, the types of the kept bytes and of the owner's rest, the pass of the log's stage, the kind of a turn written by hand, the suffix log's refusal of a publication, the bytes of a kept tail, the share of the test process's memory, the count of the checked lends, the sparing invalidation, the seat of the owner's thread, the lend ahead of a cold tenure, the key pair of a clean stop's cut, the return of an input check's ranges, the rest of a composed storage and the two readings of a maintenance report's domain, each of which the start form answers as the start commit's code does at that place.
+const REPLACEMENTS: [(&str, &str, &str); 100] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -4170,7 +4309,7 @@ const REPLACEMENTS: [(&str, &str, &str); 99] = [
             "    pub(crate) run_waiters: u32,\n",
             "    pub(crate) run_wait_us: u64,\n",
             "    pub(crate) requests: u32,\n",
-            "    pub(crate) kind: DeviceKind,\n",
+            "    pub(crate) kind: Unkinded,\n",
             "}\n",
             "\n",
             "#[cfg(test)]\n",
@@ -4221,15 +4360,8 @@ const REPLACEMENTS: [(&str, &str, &str); 99] = [
             "    _config: crate::storage::StorageConfig,\n",
             "    _keys: usize,\n",
             "    _marked: (u32, (u32, u32)),\n",
-            "    _kind: DeviceKind,\n",
-            ") -> Result<\n",
-            "    (\n",
-            "        crate::storage::ValidatedConfig,\n",
-            "        serde_json::Value,\n",
-            "        crate::storage::Rest,\n",
-            "    ),\n",
-            "    String,\n",
-            "> {\n",
+            "    _kind: Unkinded,\n",
+            ") -> Result<(crate::storage::ValidatedConfig, serde_json::Value, Rest), String> {\n",
             "    Err(\"this build plans no owner\".to_owned())\n",
             "}\n",
             "\n",
@@ -4520,7 +4652,7 @@ const REPLACEMENTS: [(&str, &str, &str); 99] = [
             "    pub(crate) fn covered(\n",
             "        &mut self,\n",
             "        _key: &[u8; 32],\n",
-            "        _version: u64,\n",
+            "        _versions: (u64, u64),\n",
             "    ) -> Result<bool, super::owner::Cut> {\n",
             "        match *self {}\n",
             "    }\n",
@@ -4609,6 +4741,314 @@ const REPLACEMENTS: [(&str, &str, &str); 99] = [
             "    pub(crate) fn region(&self) -> u64 {\n",
             "        match *self {}\n",
             "    }\n",
+            "}\n",
+        ),
+    ),
+    (
+        LACKED,
+        concat!(
+            "pub(crate) use super::arrival::{Arrival, Buffers, over as arrival_over};\n",
+            "pub(crate) use crate::storage::KeptBytes;\n",
+            "#[cfg(test)]\n",
+            "pub(crate) use crate::storage::Rest;\n",
+            "\n",
+            "/// The pass that `tended` of `cell/ops.rs` gives the log's stage: the consecutive turns that may skip the stage and the microseconds since it last ran, as the product's owner holds them for its maintenance stage.\n",
+            "pub(crate) const LOG_PASS: (u32, u64) = (\n",
+            "    crate::net::MAINTAIN_PASS_TURNS,\n",
+            "    crate::net::MAINTAIN_PASS_US,\n",
+            ");\n",
+            "\n",
+            "/// The kind of a turn that a case writes by hand: the one the attach shape takes where a mapping states none.\n",
+            "#[cfg(test)]\n",
+            "pub(crate) const UNMAPPED: DeviceKind = crate::storage::AttachShape::UNMAPPED;\n",
+            "\n",
+            "/// Whether a publication's refusal is the suffix log's, whatever shortage the log states.\n",
+            "pub(crate) fn history_refused(error: &crate::storage::FillPublishError) -> bool {\n",
+            "    matches!(error, crate::storage::FillPublishError::History(_))\n",
+            "}\n",
+            "\n",
+            "/// Sets the bytes of a kept tail on the volume's config, as a shape's plan in `cell/owner.rs` states them where the host's plan keeps tails for the kind.\n",
+            "pub(crate) fn kept_tail(volume: &mut crate::storage::VolumeConfig, bytes: KeptBytes) {\n",
+            "    volume.kept_bytes = bytes;\n",
+            "}\n",
+            "\n",
+            "/// The part of the test process's shared memory that a large case takes ahead of all it builds, by the host plan's cases.\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn holding_mib(mib: u32) -> crate::host::plan::tests::SharedMemory {\n",
+            "    crate::host::plan::tests::holding_mib(mib)\n",
+            "}\n",
+            "\n",
+            "/// The lends that the volume's write commands checked, as its report counts them.\n",
+            "pub(crate) fn lends_checked<D: crate::storage::Disk>(\n",
+            "    volume: &crate::storage::warm_cycle::RigVolume<'_, '_, D>,\n",
+            ") -> u64 {\n",
+            "    volume.counters().lends_checked\n",
+            "}\n",
+            "\n",
+            "/// The storage's invalidation of `key` that spares a resident whose version `spares` answers true for.\n",
+            "pub(crate) fn invalidated(\n",
+            "    storage: &Storage<TestPlatform>,\n",
+            "    key: &[u8; 32],\n",
+            "    spares: impl Fn(crate::storage::CacheVersion) -> bool,\n",
+            "    tries: usize,\n",
+            "    budget: &mut crate::storage::WorkBudget,\n",
+            ") -> Result<crate::storage::Invalidation, crate::storage::InvalidateError> {\n",
+            "    storage.invalidate_sparing(key, spares, tries, budget)\n",
+            "}\n",
+            "\n",
+            "/// Seats the calling thread on `set` under the local memory policy, as `CpuSet::seat_current` answers it.\n",
+            "pub(crate) fn seated(set: &crate::storage::CpuSet) -> io::Result<Option<io::Error>> {\n",
+            "    set.seat_current()\n",
+            "}\n",
+            "\n",
+            "/// A cold tenure's volume lends ahead of its certified end, which starts at 0.\n",
+            "pub(crate) fn cold_lent<P: crate::storage::Platform, D: crate::storage::Disk>(\n",
+            "    volume: &mut crate::storage::Volume<'_, '_, P, D>,\n",
+            ") {\n",
+            "    volume.lend_ahead(true);\n",
+            "    volume.certify_to(0);\n",
+            "}\n",
+            "\n",
+            "/// Writes the key pair that the storage's capture states into a clean stop's cut, where it states one.\n",
+            "pub(crate) fn cut_keyed(\n",
+            "    storage: &Storage<TestPlatform>,\n",
+            "    cut: &mut crate::storage::checkpoint::Cut,\n",
+            ") {\n",
+            "    if let Some(pair) = storage.capture_key_pair() {\n",
+            "        cut.key(pair);\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "/// Has the storage's platform unmap at its drop the ranges that its kernel backing still maps, for a storage that an input check builds for a figure.\n",
+            "pub(crate) fn returning(storage: &Storage<TestPlatform>) {\n",
+            "    storage.platform.returning();\n",
+            "}\n",
+            "\n",
+            "/// [`returning`] for the platform of an arena that an input check builds for a figure.\n",
+            "pub(crate) fn arena_returning(arena: &crate::storage::BufferArena<TestPlatform>) {\n",
+            "    arena.platform().returning();\n",
+            "}\n",
+            "\n",
+            "/// Rests the storage's marks by `rest` until its certified end, as `Storage::rest_until_certified` answers it.\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn rested(\n",
+            "    storage: &Storage<TestPlatform>,\n",
+            "    rest: Rest,\n",
+            ") -> Result<(), impl std::fmt::Debug> {\n",
+            "    storage.rest_until_certified(rest)\n",
+            "}\n",
+            "\n",
+            "/// Whether a maintenance report's domain is short of a mark, by the storage's own rule.\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn domain_short(domain: &crate::storage::DomainReport) -> bool {\n",
+            "    domain.short()\n",
+            "}\n",
+            "\n",
+            "/// The slots that fills hold, which a maintenance report's domain counts apart from its free slots.\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn filling_slots(domain: &crate::storage::DomainReport) -> usize {\n",
+            "    domain.filling_slots\n",
+            "}\n",
+        ),
+        concat!(
+            "/// The arrival of a fill's body in fragments as the start form names it: a type with no value. The start commit's crate holds no body checker, no lending fill and no edged hold, and the start form's input check refuses the word `fragments`, so no pool holds an arrival and no method here is reached.\n",
+            "pub(crate) enum Arrival {}\n",
+            "\n",
+            "impl Arrival {\n",
+            "    pub(crate) fn cut(&self, _len: usize) -> Option<(super::arrival::Parts, usize)> {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn lay<'a>(\n",
+            "        &self,\n",
+            "        _pool: &super::ops::Pool,\n",
+            "        _arena: &'a crate::storage::BufferArena<TestPlatform>,\n",
+            "        _recovery: Option<crate::storage::CpuSet>,\n",
+            "    ) -> Result<Buffers<'a>, String> {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn offer(\n",
+            "        &self,\n",
+            "        _pool: &super::ops::Pool,\n",
+            "        _id: u64,\n",
+            "        _object: (u64, u64, usize),\n",
+            "    ) -> Option<usize> {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn begins(&self, _id: u64, _at_us: u64) -> u64 {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn turn(&self, _at_us: u64) {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn receive(&self) {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn hand_over(&self, _buffers: &mut Buffers<'_>) {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn verdicts(&self, _buffers: &mut Buffers<'_>) {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn lend<'s, 'a, D: crate::storage::Disk>(\n",
+            "        &self,\n",
+            "        _slot: usize,\n",
+            "        _buffers: &Buffers<'a>,\n",
+            "        _fill: &mut crate::storage::WritableFill<'s, 'a, TestPlatform>,\n",
+            "        _volume: &mut crate::storage::warm_cycle::RigVolume<'s, 'a, D>,\n",
+            "    ) -> super::arrival::Lent {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn dropped(&self, _slot: usize) {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn ended(&self, _slot: usize) {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn record(&self) -> (serde_json::Value, serde_json::Value) {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn waited(&self, _fills: u64) {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn closed(&self, _phase: &'static str) {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "/// The buffers of an arrival as the start form names them: a type with no value, which borrows the arena as the head form's does.\n",
+            "pub(crate) struct Buffers<'a>(std::convert::Infallible, std::marker::PhantomData<&'a ()>);\n",
+            "\n",
+            "/// The pool as given where no turn is asked or no pool stands, as the head form answers there, and else an error: the start form lays no fragment.\n",
+            "pub(crate) fn arrival_over(\n",
+            "    pool: Option<super::ops::Pool>,\n",
+            "    _classes: &[super::ops::Class],\n",
+            "    _stride: usize,\n",
+            "    asked: Option<(super::arrival::Turn, u64)>,\n",
+            ") -> Result<Option<super::ops::Pool>, String> {\n",
+            "    match (pool.as_ref(), asked) {\n",
+            "        (Some(_), Some(_)) => Err(\"arrival: the start form lays no fragment\".to_owned()),\n",
+            "        _ => Ok(pool),\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "/// The bytes of a kept tail as the start form names them: a marker with the one value `NONE`, since the start commit's volume keeps no tail and its crate holds no type of those bytes.\n",
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n",
+            "pub(crate) struct KeptBytes;\n",
+            "\n",
+            "impl KeptBytes {\n",
+            "    pub(crate) const NONE: Self = Self;\n",
+            "}\n",
+            "\n",
+            "/// The owner's rest until its certified end as the start form names it: a marker with the one value `NONE`, since the start commit's storage rests on no certified end.\n",
+            "#[cfg(test)]\n",
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n",
+            "pub(crate) struct Rest;\n",
+            "\n",
+            "#[cfg(test)]\n",
+            "impl Rest {\n",
+            "    pub(crate) const NONE: Self = Self;\n",
+            "}\n",
+            "\n",
+            "/// The kind of a turn as the start form names it: one value, since the start commit's mappings record states no kind.\n",
+            "#[cfg(test)]\n",
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n",
+            "pub(crate) struct Unkinded;\n",
+            "\n",
+            "/// No pass: the start commit's owner holds no bound of turns or of time under which a turn skips its maintenance stage, so `tended` of `cell/ops.rs`, which skips the log's stage only while its count of skipped turns is below the first number and the time since the stage last ran is below the second, runs the stage in each turn that read a time.\n",
+            "pub(crate) const LOG_PASS: (u32, u64) = (0, 0);\n",
+            "\n",
+            "/// The one kind of a turn that a case writes by hand.\n",
+            "#[cfg(test)]\n",
+            "pub(crate) const UNMAPPED: Unkinded = Unkinded;\n",
+            "\n",
+            "/// Whether a publication's refusal is the suffix log's: the start commit's variant carries no shortage.\n",
+            "pub(crate) fn history_refused(error: &crate::storage::FillPublishError) -> bool {\n",
+            "    matches!(error, crate::storage::FillPublishError::History)\n",
+            "}\n",
+            "\n",
+            "/// Nothing: the start commit's `VolumeConfig` holds no bytes of a kept tail, and the start form's `keeps` answers false, so no plan states them.\n",
+            "pub(crate) fn kept_tail(_volume: &mut crate::storage::VolumeConfig, _bytes: KeptBytes) {}\n",
+            "\n",
+            "/// Nothing held: the cases of the start commit share no bound of their process's memory, so a case of the start tree takes no part of one.\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn holding_mib(_mib: u32) {}\n",
+            "\n",
+            "/// No lend, for every volume: the start commit's volume lends no fill and its report counts no lend.\n",
+            "pub(crate) fn lends_checked<D: crate::storage::Disk>(\n",
+            "    _volume: &crate::storage::warm_cycle::RigVolume<'_, '_, D>,\n",
+            ") -> u64 {\n",
+            "    0\n",
+            "}\n",
+            "\n",
+            "/// The start commit's `Storage::invalidate` of `key`, which spares no resident and so asks `_spares` nothing.\n",
+            "pub(crate) fn invalidated(\n",
+            "    storage: &Storage<TestPlatform>,\n",
+            "    key: &[u8; 32],\n",
+            "    _spares: impl Fn(crate::storage::CacheVersion) -> bool,\n",
+            "    tries: usize,\n",
+            "    budget: &mut crate::storage::WorkBudget,\n",
+            ") -> Result<crate::storage::Invalidation, crate::storage::InvalidateError> {\n",
+            "    storage.invalidate(key, tries, budget)\n",
+            "}\n",
+            "\n",
+            "/// No seat and no error: the start commit's `CpuSet` seats no thread under a memory policy, so the thread keeps the policy it has.\n",
+            "pub(crate) fn seated(_set: &crate::storage::CpuSet) -> io::Result<Option<io::Error>> {\n",
+            "    Ok(None)\n",
+            "}\n",
+            "\n",
+            "/// Nothing: the start commit's volume lends no fill ahead of a certified end and holds no such end.\n",
+            "pub(crate) fn cold_lent<P: crate::storage::Platform, D: crate::storage::Disk>(\n",
+            "    _volume: &mut crate::storage::Volume<'_, '_, P, D>,\n",
+            ") {\n",
+            "}\n",
+            "\n",
+            "/// Nothing: the start commit's capture states no key pair, and its cut holds none.\n",
+            "pub(crate) fn cut_keyed(\n",
+            "    _storage: &Storage<TestPlatform>,\n",
+            "    _cut: &mut crate::storage::checkpoint::Cut,\n",
+            ") {\n",
+            "}\n",
+            "\n",
+            "/// Nothing: the start commit's test platform holds no such word, so a storage that an input check builds for a figure keeps its ranges mapped as that platform's drop leaves them.\n",
+            "pub(crate) fn returning(_storage: &Storage<TestPlatform>) {}\n",
+            "\n",
+            "/// Nothing, as [`returning`]: the start commit's arena names no platform.\n",
+            "pub(crate) fn arena_returning(_arena: &crate::storage::BufferArena<TestPlatform>) {}\n",
+            "\n",
+            "/// `Ok`: the start commit's storage rests on no certified end, and the start form's `Rest` holds the one value `NONE`.\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn rested(\n",
+            "    _storage: &Storage<TestPlatform>,\n",
+            "    _rest: Rest,\n",
+            ") -> Result<(), std::convert::Infallible> {\n",
+            "    Ok(())\n",
+            "}\n",
+            "\n",
+            "/// Whether a maintenance report's domain is short of a mark, by the rule of the start commit's `DomainReport::short`, which that crate keeps private: a domain with a member whose placeable units less its escrow, with the units in flight, stand below its low mark, or whose free slots with those in flight stand below its slot mark.\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn domain_short(domain: &crate::storage::DomainReport) -> bool {\n",
+            "    let units = domain.placeable_units.saturating_sub(domain.escrow_units) + domain.in_flight_units;\n",
+            "    let slots = domain.free_slots + domain.in_flight;\n",
+            "    domain.members > 0 && (units < domain.low_units || slots < domain.min_free_slots)\n",
+            "}\n",
+            "\n",
+            "/// 0: the start commit's report counts no slot of a fill apart.\n",
+            "#[cfg(test)]\n",
+            "pub(crate) fn filling_slots(_domain: &crate::storage::DomainReport) -> usize {\n",
+            "    0\n",
             "}\n",
         ),
     ),
@@ -5936,13 +6376,63 @@ fn the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line() {
     let parent = blob("storage/device/spdk/hardware_tests.rs");
     assert_eq!(parent.matches("\nmod warm_cycle;\n").count(), 1);
     let parent_file = parent.replace("\nmod warm_cycle;\n", "\nmod cell;\nmod warm_cycle;\n");
+    let waited = |file: &str| {
+        patched(
+            &blob(file),
+            include_str!("wait.patch"),
+            &format!("crates/kestrike/src/{file}"),
+        )
+    };
+    let (helpers_file, volume_file) = (
+        waited("storage/volume/helpers.rs"),
+        waited("storage/volume/mod.rs"),
+    );
     for (file, text) in [
         ("$volume/warm_cycle_tests.rs", &cycle_file),
         ("$volume/warm.rs", &warm_file),
+        ("$volume/helpers.rs", &helpers_file),
+        ("$volume/mod.rs", &volume_file),
         ("$parent", &parent_file),
     ] {
         assert_eq!(sha256_of(text.as_bytes()), digest_stated(file), "{file}");
     }
+}
+
+/// `wait.patch` opens the start commit's wait of its recovery helpers to the crate and changes no other thing: in `storage/volume/helpers.rs` it takes one line out and puts in the same line with `pub(crate)` in the place of `pub(super)`, and in `storage/volume/mod.rs` it adds the re-exporting line with its `cfg` attribute. Each added line stands in this tree's file of the same name, the two of `mod.rs` as one run, so the name the start tree gets is the one this tree's `polled` clears.
+#[test]
+fn the_patch_of_the_wait_changes_one_visibility_and_adds_this_tree_s_re_export() {
+    let patch = include_str!("wait.patch");
+    assert_eq!(
+        sha256_of(patch.as_bytes()),
+        digest_stated("$cell/wait.patch")
+    );
+    let files = patch_files(patch).expect("the patch reads");
+    let named: Vec<&str> = files.iter().map(|(file, _)| *file).collect();
+    let (helpers, volume) = (
+        "crates/kestrike/src/storage/volume/helpers.rs",
+        "crates/kestrike/src/storage/volume/mod.rs",
+    );
+    assert_eq!(named, [helpers, volume]);
+    let changed = |at: usize, sign: char| -> Vec<&str> {
+        let lines = files[at].1.iter().flat_map(|hunk| hunk.lines.iter());
+        let signed = lines.filter(|(found, _)| *found == sign);
+        signed.map(|(_, text)| *text).collect()
+    };
+    let private =
+        "    pub(super) static WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };";
+    let opened = private.replacen("pub(super)", "pub(crate)", 1);
+    assert_eq!(changed(0, '-'), [private]);
+    assert_eq!(changed(0, '+'), [opened.as_str()]);
+    let held = include_str!("../../../../volume/helpers.rs");
+    assert_eq!(held.matches(&format!("\n{opened}\n")).count(), 1);
+    assert_eq!(changed(1, '-'), [""; 0]);
+    let added = changed(1, '+');
+    assert_eq!(added.len(), 2, "{added:?}");
+    assert!(added[0].starts_with("#[cfg("), "{added:?}");
+    assert_eq!(added[1], "pub(crate) use helpers::WAIT as WAIT_RECOVERY;");
+    let run = format!("\n{}\n{}\n", added[0], added[1]);
+    let held = include_str!("../../../../volume/mod.rs");
+    assert_eq!(held.matches(&run).count(), 1);
 }
 
 #[test]
@@ -6827,7 +7317,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         keys.extend([
             r#"git worktree add --detach "$tree" "$start""#,
             "sha256sum --quiet -c <<EOF",
-            r#"git -C "$tree" apply "$cell/warmed.patch" "$cell/tick.patch""#,
+            r#"git -C "$tree" apply "$cell/warmed.patch" "$cell/tick.patch" "$cell/wait.patch""#,
             "overlaid --ignored",
             held_tree,
             &linked,
@@ -8639,7 +9129,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             r#"    test "$(git hash-object --no-filters -- "$tree/$path")" = "$blob" || exit 1; done || return 1"#,
             "  found=\"$(git -C \"$tree\" status --porcelain -z --untracked-files=all \"$@\" | LC_ALL=C sort -z \\",
             "    | sha256sum)\" || return 1",
-            "  wanted=\"$({ printf ' M %s\\0' \"$parent\" \"$volume/warm.rs\" \"$volume/warm_cycle_tests.rs\"",
+            "  wanted=\"$({ printf ' M %s\\0' \"$parent\" \"$volume/helpers.rs\" \"$volume/mod.rs\" \"$volume/warm.rs\" \"$volume/warm_cycle_tests.rs\"",
             "      git -C \"$root\" ls-tree -r -z --name-only \"$head\" -- \"${overlay[@]}\" | sed -z 's/^/?? /'; } \\",
             "    | LC_ALL=C sort -z | sha256sum)\" || return 1",
             r#"  test "$found" = "$wanted" || {"#,
@@ -8649,7 +9139,7 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             "}",
         ],
     );
-    assert_eq!(function(first, "overlaid").lines().count(), 24);
+    assert_eq!(function(first, "overlaid").lines().count(), 26);
     assert_eq!(function(first, "overlaid").matches("<(").count(), 0);
     let digest = |line: &&str| {
         (line.get(..64)).is_some_and(|digest| digest.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -8661,6 +9151,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "  $tree/$parent",
         "  $tree/$volume/warm_cycle_tests.rs",
         "  $tree/$volume/warm.rs",
+        "  $tree/$volume/helpers.rs",
+        "  $tree/$volume/mod.rs",
     ];
     assert_eq!(stated, files);
     checks(

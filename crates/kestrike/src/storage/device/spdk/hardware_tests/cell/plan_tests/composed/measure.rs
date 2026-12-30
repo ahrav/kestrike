@@ -6,8 +6,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::cell::arrival::{self, Arrival};
-use super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock, OwnerTurn};
+use super::cell::arrival;
+use super::cell::binding::{self, Arrival, HeldLog, Host, Manifest, OwnerLock, OwnerTurn};
 use super::cell::clocked::{Clocks, Provider};
 use super::cell::commands::{Var, crosses, own_euid, within};
 use super::cell::device::{Bound, Spdk};
@@ -936,7 +936,7 @@ fn measured(var: Var<'_>) -> i32 {
                     .map_err(Untenured::refused)?;
                 pool_bytes = pool.as_ref().map(Pool::run_bytes);
                 let stride = super::cell::owner::BUFFER_BYTES as usize;
-                let pool = arrival::over(pool, &plan.shape.classes, stride, arrival)
+                let pool = binding::arrival_over(pool, &plan.shape.classes, stride, arrival)
                     .map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,

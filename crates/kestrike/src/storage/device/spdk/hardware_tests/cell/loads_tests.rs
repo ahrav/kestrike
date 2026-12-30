@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 
-use super::ahead::status_end;
 use super::loads::{
     Answer, Ask, Begins, Beside, End, Flags, LAY_ROUNDS, Life, Load, Pace, Peer, Planned, ROW,
     Running, Said, Stated, TOP_UP, TURNED_AWAY, Tenure, Times, Told, Waits, alike, clock, phase,
@@ -12,10 +11,8 @@ use super::loads::{
 use super::loads_tape::restarted;
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request, key_bytes};
 use super::owner_tests::Scratch;
-use super::peer::wire_status;
 use super::phases::{self, Step};
 use super::timed::Row;
-use crate::net::Status;
 
 pub(super) const CLASSES: [Class; 2] = [
     Class {
@@ -634,6 +631,7 @@ fn edges_compare_the_first_and_last_block_and_whole_every_byte() {
     assert_eq!(alike(Compare::Edges, short, 0, short), (true, 100));
 }
 
+super::binding::head_form! {
 #[test]
 fn a_run_of_the_product_s_owner_reads_128_bytes_of_a_hit_where_no_word_says_whole() {
     let named = |word: Option<&'static str>| {
@@ -666,6 +664,7 @@ fn a_run_of_the_product_s_owner_reads_128_bytes_of_a_hit_where_no_word_says_whol
         let read = read.filter(|read| *read == 128).count();
         assert!(edges.contains(&read), "{word:?}: {read} of 640");
     }
+}
 }
 
 #[test]
@@ -969,6 +968,7 @@ fn a_phase_states_a_fill_s_own_time_and_its_copied_bodies_and_fails_by_neither()
     );
 }
 
+super::binding::head_form! {
 #[test]
 fn an_answer_that_contradicts_its_send_fails_the_phase() {
     let mut load = load(4, Compare::Whole);
@@ -996,8 +996,11 @@ fn an_answer_that_contradicts_its_send_fails_the_phase() {
         spoiled(&|answer| answer.end_kind = End::Unanswered),
         Some("send 1 had no answer".to_owned())
     );
-    let status = Status::TimedOut as u16;
-    let owner_s = [status_end(status), wire_status(Status::TimedOut)];
+    let status = crate::net::Status::TimedOut as u16;
+    let owner_s = [
+        super::ahead::status_end(status),
+        super::peer::wire_status(crate::net::Status::TimedOut),
+    ];
     assert_eq!(owner_s[0], owner_s[1], "both forms of the peer");
     assert_eq!(
         spoiled(&|answer| answer.end_kind = owner_s[0]),
@@ -1011,6 +1014,7 @@ fn an_answer_that_contradicts_its_send_fails_the_phase() {
         counted(pace, &sends, &good[..1]).failed,
         Some("the peer answered 1 of 2 sends".to_owned())
     );
+}
 }
 
 fn said() -> Said {

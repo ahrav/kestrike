@@ -1,3 +1,4 @@
+super::binding::head_form! {
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -237,4 +238,5 @@ fn a_batch_raises_the_count_of_sent_datagrams_once() {
             owner.reclaim();
         }
     });
+}
 }

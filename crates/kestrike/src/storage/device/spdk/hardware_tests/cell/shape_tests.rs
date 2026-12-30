@@ -195,7 +195,7 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         gets: None,
         packets: None,
         kept_tails: false,
-        kept_bytes: crate::storage::KeptBytes::NONE,
+        kept_bytes: super::binding::KeptBytes::NONE,
     };
     assert_eq!((absent.values(), filed.values()), (default, default));
     for warm in [false, true] {
@@ -733,6 +733,21 @@ fn a_record_s_best_fit_and_hold_full_reach_the_plan_and_the_ebs_kind_s_record_st
             assert_eq!((values.best_fit, values.hold_full), row, "{kind}");
         }
     }
+}
+
+super::binding::head_form! {
+/// A record that keeps tails hands the bytes of its kept tail to the plan's volume config: the record that the host's plan selects for `ebs` keeps tails and states bytes other than none, and the planned config holds those bytes.
+#[test]
+fn a_record_that_keeps_tails_hands_its_kept_bytes_to_the_plan_s_volume_config() {
+    let mut shape = plan().shape;
+    shape.record = Record::selected("ebs", None).unwrap();
+    let values = shape.values();
+    assert!(values.kept_tails, "premise: the host's plan keeps tails for ebs");
+    let none = crate::storage::KeptBytes::NONE;
+    assert_ne!(values.kept_bytes, none, "premise: the row of ebs states kept bytes");
+    let (_, validated, _) = shape.plan(false).unwrap();
+    assert_eq!(validated.volume().kept_bytes, values.kept_bytes);
+}
 }
 
 #[test]

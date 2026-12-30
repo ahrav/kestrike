@@ -2,7 +2,7 @@
 
 The executor under this directory builds in two trees: the tree of the commit that holds this file, and a
 checkout of the start commit `a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3` that receives the harness alone.
-The harness is six things:
+The harness is seven things:
 
 1. this directory, `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`;
 2. the line `mod cell;` in `crates/kestrike/src/storage/device/spdk/hardware_tests.rs`;
@@ -13,9 +13,12 @@ The harness is six things:
 4. the test build's definition of the warm load's install tick `INSTALL_RUN` in
    `crates/kestrike/src/storage/volume/warm.rs`, carried as `cell/tick.patch`, one hunk against the start
    commit's file;
-5. the three golden files the cases of `cell/` include from `crates/kestrike-tools/tests/measure/`:
+5. the name `WAIT_RECOVERY` of the recovery helpers' wait in `crates/kestrike/src/storage/volume/mod.rs`, with
+   the crate-wide visibility of `WAIT` in `crates/kestrike/src/storage/volume/helpers.rs` that the name needs,
+   carried as `cell/wait.patch`, one hunk against each of the start commit's two files;
+6. the three golden files the cases of `cell/` include from `crates/kestrike-tools/tests/measure/`:
    `tape.jsonl`, `samples.jsonl` and `workload.json`;
-6. `cell/binding_start.rs` copied over `cell/binding.rs`.
+7. `cell/binding_start.rs` copied over `cell/binding.rs`.
 
 The kind's dependency set comes from the `Cargo.lock` the repository tracks at its root. The start commit tracks
 none, so the start checkout takes a copy of the head's tracked file and lets Cargo adapt it once to the start
@@ -116,6 +119,20 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `fit` | the two switches that the attach shape's row states for a kind, by `AttachShape::named`, which `Record::selected` of `cell/shape.rs` writes into the selected record's values: both for `ebs`, `best_fit` alone for `nvme`, neither for `hdd` or for a word that names no kind | neither, for every kind: the start commit holds no attach shape, so no row states a switch |
 | `kept_bytes` | the bytes of a kept tail that the attach shape's row states for a kind, by `AttachShape::named`, which `Record::selected` of `cell/shape.rs` writes into the selected record's values beside the two switches, and the caller's `none` for a word that names no kind | the caller's `none`, for every kind: the start commit holds no attach shape, so no row states the bytes, and no type of them, so the function takes and returns any type |
 | `kept` | the validated config with the tails the host's plan keeps, by `keeping` of `host/plan.rs`, which a shape's plan in `cell/owner.rs` takes where `keeps` answers that the plan keeps tails for the kind | the validated config as given: the start commit holds no host plan and its volume keeps no tails. `keeps` answers false there, so the plan does not ask |
+| `Arrival`, `Buffers`, `arrival_over` | the arrival of a fill's body in fragments and its buffers, which `cell/arrival.rs` holds inside `head_form!` with the product's body checker, the lending fill and the edged hold, and `over` of that file, which lays an arrival over a pool where a turn is asked | two types of which the start form makes no value, and an `arrival_over` that returns the pool as given where no turn is asked or no pool stands and else the error `arrival: the start form lays no fragment`: the start commit's crate holds no body checker, no lending fill and no edged hold. The start form's input check refuses the word `fragments`, so no pool of a start-form run holds an arrival and no method of the two types is reached |
+| `KeptBytes`, `kept_tail` | the crate's type of the bytes of a kept tail, and the assignment of a shape's bytes to `kept_bytes` of the volume's config, which a shape's plan in `cell/owner.rs` makes where the shape keeps tails | a marker with the one value `NONE` and nothing: the start commit's `VolumeConfig` holds no such member and its crate no type of those bytes. No run of the start form calls `kept_tail`: its `keeps` answers false, so no shape keeps tails |
+| `Rest`, `rested` | under `cfg(test)`, the crate's type of the owner's rest until its certified end, and `Storage::rest_until_certified` over the storage that the composed measure's rig builds | under `cfg(test)`, a marker with the one value `NONE` and `Ok`: the start commit's storage rests on no certified end |
+| `LOG_PASS` | the pass of the log's stage in `tended` of `cell/ops.rs`, the owner's `MAINTAIN_PASS_TURNS` and `MAINTAIN_PASS_US`: a turn that started or ended a request skips the stage while fewer than the first number of consecutive turns skipped it and less than the second number of microseconds passed since it last ran | `(0, 0)`, under which no turn skips the stage: the start commit's owner holds no such pass, and runs its maintenance stage in each turn outside the rest behind a call that found no work |
+| `UNMAPPED`, `Unkinded` | under `cfg(test)`, `AttachShape::UNMAPPED`, the kind of a turn that a case writes by hand | under `cfg(test)`, the one value of `Unkinded`, the type that the start form's `OwnerTurn` and `plan_marked` take for a kind: the start commit's mappings record states none |
+| `history_refused` | whether a publication's refusal is the suffix log's, `FillPublishError::History` with its shortage | the same of the start commit's `FillPublishError::History`, which carries no shortage |
+| `holding_mib` | under `cfg(test)`, the part of the test process's shared memory that a large case takes, by `host::plan::tests::holding_mib` | under `cfg(test)`, nothing held: the cases of the start commit share no bound of their process's memory |
+| `lends_checked` | the lends that the volume's write commands checked, `lends_checked` of its report, which `Local::waited` of `cell/ops.rs` reads for an arrival | 0: the start commit's volume lends no fill, and no start-form run holds an arrival that reads the count |
+| `invalidated` | `Storage::invalidate_sparing`, which hands each resident's version to the caller ahead of its removal; `Local::invalidate` of `cell/ops.rs` takes the first version it is handed as the journal's resident endpoint | the start commit's `Storage::invalidate` with the same key, tries and budget, which hands no version on: the start form opens no journal, so nothing reads the endpoint |
+| `seated` | `CpuSet::seat_current`, which seats the calling thread on its set under the local memory policy ahead of `cpus` of `cell/owner.rs` | no seat and no error: the start commit's `CpuSet` seats no thread, so the owner's thread keeps the memory policy it was started under |
+| `cold_lent` | behind a cold open, `Volume::lend_ahead(true)` and `Volume::certify_to(0)`: the tenure's volume lends ahead of its certified end, which starts at 0 | nothing: the start commit's volume lends no fill ahead of a certified end and holds no such end |
+| `cut_keyed` | the key pair that the storage's capture states, written into a clean stop's cut where the capture states one | nothing: the start commit's capture states no key pair and its cut holds none |
+| `returning`, `arena_returning` | `TestPlatform::returning` on the platform of a storage and of an arena that the input check builds for a figure, so the platform's drop unmaps the ranges its kernel backing still maps | nothing: the start commit's test platform holds no such word and its arena names no platform, so the ranges of an input check's storage stay mapped as that platform's drop leaves them |
+| `domain_short`, `filling_slots` | under `cfg(test)`, `DomainReport::short` and the report's `filling_slots`, which the planned turn of `cell/plan_tests/composed/turn.rs` reads | under `cfg(test)`, the rule of the start commit's `DomainReport::short`, which that crate keeps private, stated over the report's public members, and 0: the start commit's report counts no slot of a fill apart. The start form plans no turn, so only a case that writes a turn by hand reaches either |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
 cell of `ebs` alone, in both forms: the head form's device rig refuses a mapping of another kind at its admission
@@ -206,22 +223,53 @@ The two cases of a start with no IOMMU,
 `device_tests::a_start_with_no_iommu_waits_on_no_fifo_at_a_file_of_its_roads`, each write the function at the
 recorded address into their host inside the macro, with the record's PCI pair, since the head form's `pooled`
 claims that function ahead of its checks and the start form's `claimed` holds nothing.
+Five files stand whole in the macro behind their `//!` lines, as `cell/counted.rs` stands in it: `cell/ahead.rs`,
+`cell/memory.rs` and `cell/peer.rs`, the peer of the product's own owner with its rings, and their cases' files
+`cell/memory_tests.rs` and `cell/peer_tests.rs`. Only `cell/counted.rs`, `cell/owners.rs` and `cell/shipped.rs`,
+whole in the macro themselves, and two cases of `cell/loads_tests.rs` name them, and those two cases stand in
+the macro as well. `cell/arrival.rs` holds its engine in one body: the buffers, the body checker, the lends and
+the record of a fill that arrives in fragments, with the imports and the constants that the engine alone reads.
+The word, its rules, the turn and the lengths of a body's parts stand outside that body, and the binding file's
+two forms give shared code `Arrival`, `Buffers` and `arrival_over`. `cell/arrival_tests.rs` stands whole in the
+macro, since each case of it drives that engine, and so do the cases of
+`cell/plan_tests/composed/fragments_tests.rs`, but the one that runs with the word unset, and the case of
+`cell/plan_tests/composed/young_tests.rs` that runs in fragments.
+The macro also holds each case that asks a thing the start commit does not have. The cases of the planned owner
+turn build an `OwnerTurn` by hand, and the start form's `plan_marked` answers that this build plans no owner:
+sixteen cases of `cell/plan_tests/composed/turn_tests.rs`, one of which also writes a report's `filling_slots`
+by hand, four of `cell/plan_tests/composed/standing_tests.rs`,
+two of `cell/plan_tests/composed/measure_tests.rs` and one of `cell/plan_tests/composed/young_tests.rs`. One more
+case of `cell/plan_tests/composed/standing_tests.rs` compares the cell's charge with the host plan's sizing. The
+cases of the product's own owner are
+`composition_tests::a_composed_file_is_admitted_beside_the_words_of_the_played_road_alone` and
+`measure_tests::a_run_of_the_product_s_owner_reads_its_workload_under_the_engine_bytes_it_states`. Seven cases
+hold a get that is reported from the draining state, one in `cell/owner_tests.rs`, three in
+`cell/phases_tests.rs` and three in `cell/measure_tests.rs`: their fixture arms on the two commands of one get
+that stand at the simulated drive together, which a read whose commands leave side by side gives and the start
+commit's volume does not send. The lines of `cell/ops.rs` that report such a get stand outside the macro, and
+the start tree holds no case of them. The macro holds as well the case of the journal's pass with its `turn`
+(`cell/journal_tests.rs`), the case of a kind's payload parts (`cell/clocked_tests.rs`), the case of the memory
+policy of the owner's thread and the case of the index key pair of a clean stop's cut (`cell/owner_tests.rs`),
+the case of a pick that unwinds behind a pushed completion (`cell/seconds_tests.rs`), and the case of a record's
+kept bytes (`cell/shape_tests.rs`), which reads the member `kept_bytes` of the plan's volume config.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
-`cell/sim.rs`, one in `cell/owner_tests/reach.rs`, one in `cell/owner_tests/program_lock.rs`, two in
+`cell/ahead.rs`, one in `cell/arrival.rs`, one in `cell/arrival_tests.rs`, two in
 `cell/binding_tests.rs`, one in `cell/clocked_tests.rs`, one in `cell/commands_tests.rs`, one in
-`cell/counted.rs`, one in `cell/device.rs`, six in
-`cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in `cell/journal_tests.rs`, one in `cell/lent.rs`,
-four in `cell/measure.rs`, one in
-`cell/measure_tests.rs`, two in `cell/measure_steps_tests.rs`, one in `cell/phases.rs`, four in
-`cell/phases_tests.rs`, two in
-`cell/rules_tests.rs`, one in
-`cell/returned_tests.rs`, six in `cell/owner_tests.rs`, one in `cell/owners.rs`, one in `cell/owners_tests.rs`,
-four in `cell/shape_tests.rs`, two in
-`cell/merge_tests.rs`, one in each of `cell/shipped.rs`, `cell/shipped_tests.rs`, `cell/shipped_ebs_tests.rs` and
-`cell/shipped_hdd_tests.rs`, two in `cell/plan_tests/composed/measure_tests.rs`, one in
-`cell/plan_tests/composed/rig_tests.rs`, two in `cell/plan_tests/composed/run_tests.rs`, three in
-`cell/plan_tests/composed/turn_tests.rs`, one in `cell/volumes_tests.rs`, one in each of
-`cell/holds_tests/gone.rs`, `cell/replace_tests/act.rs` and `cell/commands_tests/replaced.rs`, and none in any
+`cell/commands_tests/replaced.rs`, one in `cell/composition_tests.rs`, one in `cell/counted.rs`, one in
+`cell/device.rs`, six in `cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in
+`cell/holds_tests/gone.rs`, one in `cell/journal_tests.rs`, one in `cell/lent.rs`, two in
+`cell/loads_tests.rs`, four in `cell/measure.rs`, two in `cell/measure_steps_tests.rs`, five in
+`cell/measure_tests.rs`, one in `cell/memory.rs`, one in `cell/memory_tests.rs`, two in `cell/merge_tests.rs`,
+nine in `cell/owner_tests.rs`, one in `cell/owner_tests/program_lock.rs`, one in `cell/owner_tests/reach.rs`,
+one in `cell/owners.rs`, one in `cell/owners_tests.rs`, one in `cell/peer.rs`, one in `cell/peer_tests.rs`, one
+in `cell/phases.rs`, seven in `cell/phases_tests.rs`, two in `cell/plan_tests/composed/fragments_tests.rs`,
+four in `cell/plan_tests/composed/measure_tests.rs`, one in `cell/plan_tests/composed/rig_tests.rs`, two in
+`cell/plan_tests/composed/run_tests.rs`, five in `cell/plan_tests/composed/standing_tests.rs`, nineteen in
+`cell/plan_tests/composed/turn_tests.rs`, two in `cell/plan_tests/composed/young_tests.rs`, one in
+`cell/replace_tests/act.rs`, one in `cell/returned_tests.rs`, two in `cell/rules_tests.rs`, one in
+`cell/seconds_tests.rs`, five in `cell/shape_tests.rs`, one in `cell/shipped.rs`, one in
+`cell/shipped_ebs_tests.rs`, one in `cell/shipped_hdd_tests.rs`, one in `cell/shipped_tests.rs`, one in
+`cell/sim.rs`, one in `cell/volumes_tests.rs`, and none in any
 other `.rs` file of this directory beside the two binding files, `cell/binding.rs` and
 `cell/binding_start.rs`, which the case leaves out of its count and which hold one use each, in `shard_held`,
 and the files under `cell/binding/`, which the case's walk reads and leaves out of its count.
@@ -818,7 +866,7 @@ overlaid() {
     test "$(git hash-object --no-filters -- "$tree/$path")" = "$blob" || exit 1; done || return 1
   found="$(git -C "$tree" status --porcelain -z --untracked-files=all "$@" | LC_ALL=C sort -z \
     | sha256sum)" || return 1
-  wanted="$({ printf ' M %s\0' "$parent" "$volume/warm.rs" "$volume/warm_cycle_tests.rs"
+  wanted="$({ printf ' M %s\0' "$parent" "$volume/helpers.rs" "$volume/mod.rs" "$volume/warm.rs" "$volume/warm_cycle_tests.rs"
       git -C "$root" ls-tree -r -z --name-only "$head" -- "${overlay[@]}" | sed -z 's/^/?? /'; } \
     | LC_ALL=C sort -z | sha256sum)" || return 1
   test "$found" = "$wanted" || {
@@ -827,6 +875,8 @@ overlaid() {
 445e6b370a85d3290f23592fa9e0ca93971ed896c4db568779408a60398423d2  $tree/$parent
 0a1480c551dc05a947804ee15e26cee97081ac7f5f7d9df826cbfadc8c0669da  $tree/$volume/warm_cycle_tests.rs
 bbe11e7d81e091e459bf714ad552aca9cc3a606a28d6d491fd181a29dfa88f2e  $tree/$volume/warm.rs
+3de35c42772bf2f44941e24bb340af1a06beac8672e8bdee38240afb1eb01f88  $tree/$volume/helpers.rs
+113d529f6d07efbe0e5aea02c99c9f574d2dd382a5c0f8a2715f4003ebccdb8d  $tree/$volume/mod.rs
 EOF
 }
 packages() {
@@ -939,8 +989,9 @@ git archive "$head" "${overlay[@]}" | tar -x -C "$tree"
 sha256sum --quiet -c <<EOF
 ae10efc8b20c43095a038631b847a98eedeadfd9485ec8b0d6042cf7cdfc612d  $tree/$cell/warmed.patch
 40ff9a44d548f4b9290b83eb8891a9789558d1501cf20513d6d13fb65891df1f  $tree/$cell/tick.patch
+06a3091250b6741a2632e5dd92c764d9c0fdb5663897e82606711fb286248ea9  $tree/$cell/wait.patch
 EOF
-git -C "$tree" apply "$cell/warmed.patch" "$cell/tick.patch"
+git -C "$tree" apply "$cell/warmed.patch" "$cell/tick.patch" "$cell/wait.patch"
 sed -i 's/^mod warm_cycle;$/mod cell;\nmod warm_cycle;/' "$tree/$parent"
 git -C "$tree" diff --stat
 test ! -L "$tree/$cell/binding.rs"
@@ -1935,10 +1986,17 @@ as no pair.
   default `Rig::read_failure` that the cell's rigs override, and 71 for the four functions. The test build's
   definition of `INSTALL_RUN` reaches it as the file `cell/tick.patch`, one hunk against the start commit's
   `storage/volume/warm.rs` whose changed lines stand behind the line `#[cfg(test)]`, so no line that a build
-  outside tests compiles changes in either form. The archive's extraction puts both files into the start tree,
+  outside tests compiles changes in either form. The name `WAIT_RECOVERY` reaches it as the file
+  `cell/wait.patch`, one hunk against each of the start commit's `storage/volume/helpers.rs` and
+  `storage/volume/mod.rs`: the first gives the helpers' `WAIT` the visibility `pub(crate)` in the place of
+  `pub(super)`, and the second adds the re-exporting line with its `cfg` attribute as this tree's file holds
+  both. Neither hunk changes what the start commit does: `WAIT` is a thread's word under `cfg(test)` that makes a
+  recovery pool wait at each poll for a running job's terminal, the start commit keeps it private to its volume,
+  and `polled` of `cell/plan_tests/composed/measure.rs` clears it on the measure's thread through that name in
+  both trees, so a baseline's pools and a candidate's poll alike. The archive's extraction puts the three files into the start tree,
   and `git apply` reads them there behind the check of their SHA-256 values against the ones this text states.
   This commit's own files may differ from the start commit's in other lines, which the baseline does not take;
-  the cases of `cell/` hold the added lines of each hunk of the two patches to one run of lines in this tree's
+  the cases of `cell/` hold the added lines of each hunk of the three patches to one run of lines in this tree's
   file, the tick's added
   lines to the place directly behind a `#[cfg(test)]` line and ahead of a blank line of this tree's `warm.rs`,
   the tick's removed line to no line of it, and each patch's digest to the one stated above. The line

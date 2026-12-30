@@ -205,6 +205,7 @@ fn a_run_s_load_states_seconds_whose_bytes_are_whole_units() {
     assert!(phased("steady").is_some() && phased("saturation").is_some());
 }
 
+super::binding::head_form! {
 #[test]
 fn a_pick_that_unwinds_in_a_phase_hands_the_table_the_completion_it_pushed() {
     let arena = arena_with(4, 8);
@@ -220,6 +221,7 @@ fn a_pick_that_unwinds_in_a_phase_hands_the_table_the_completion_it_pushed() {
     seconds::end();
     assert!(picked.is_err(), "the pick's unwind reaches the caller");
     assert!(matches!(drive.out.as_slice(), [Terminal::Written { .. }]));
+}
 }
 
 /// Two reads go out at 1,000 us, one more read and a write at 3,000 us. The device ends all that stand at 5,000 us and

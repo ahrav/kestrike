@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::super::super::limits::{Limits, NamespaceFacts};
 use super::super::TICK;
-use super::binding::{Rated, session_at};
+use super::binding::{KeptBytes, Rated, session_at};
 use super::device::{limits, queue_depth};
 use super::json::{self, Field};
 use super::owner::{BUFFER_BYTES, ENGINE_BUDGET, OwnerFile, Shape, sourced, variant};
@@ -23,7 +23,7 @@ use crate::storage::volume_fixture::facts_for;
 use crate::storage::warm_cycle::{Captured, warmed};
 use crate::storage::{
     AttachError, AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry,
-    DeviceRange, Disk, DmaRange, EngineBudget, IO_UNIT, KeptBytes, QuiesceStatus, RefusalReason,
+    DeviceRange, Disk, DmaRange, EngineBudget, IO_UNIT, QuiesceStatus, RefusalReason,
     ReservationCommand, ReservationLimits, ServingAuthority, SubmitRefusal, TickConfig,
     ValidatedBufferConfig, Volume,
 };
@@ -589,7 +589,7 @@ pub(crate) fn planned(
     session: Session,
 ) -> Result<usize, String> {
     let storage = shape.storage(true)?;
-    storage.platform.returning();
+    super::binding::returning(&storage);
     let specs: Vec<PoolSpec> = (PoolKind::ALL.into_iter())
         .map(|kind| pools.pool(kind))
         .filter(|spec| spec.count > 0)
@@ -731,9 +731,9 @@ pub(crate) fn charged(shape: &Shape, arena: Arena) -> Result<usize, String> {
         return planned((planner, &pools), &disk, (shape, layout), &file, session);
     }
     let storage = shape.storage(false)?;
-    storage.platform.returning();
+    super::binding::returning(&storage);
     let arena = unbudgeted_arena(&pools, shape.platform())?;
-    arena.platform().returning();
+    super::binding::arena_returning(&arena);
     let authority = ServingAuthority::fixture_limits_under(limits, session);
     let charged = Volume::attach_charge(
         &storage,
