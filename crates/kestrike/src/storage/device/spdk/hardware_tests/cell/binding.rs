@@ -489,6 +489,14 @@ macro_rules! forward_write_list {
             Ok(())
         }
 
+        fn service_waits(&self) -> bool {
+            self.disk.service_waits()
+        }
+
+        fn statistics_handle(&self) -> Option<crate::storage::StatisticsHandle> {
+            self.disk.statistics_handle()
+        }
+
         fn ring(&mut self) -> u32 {
             self.disk.ring()
         }
@@ -3126,6 +3134,11 @@ pub(crate) fn waiting_runs<D: crate::storage::Disk>(
 /// Sets the volume's two switches of joined writes, `best_fit` and `hold_full`. Both act under a nonzero `write_join` alone: the volume's placement leaves address order under `best_fit`, and `hold_full` changes when a flush holds the newest open run.
 pub(crate) fn fitted(volume: &mut crate::storage::VolumeConfig, best_fit: bool, hold_full: bool) {
     (volume.best_fit, volume.hold_full) = (best_fit, hold_full);
+}
+
+/// Sets the parts the volume lays its payload in, which a shape's record states.
+pub(crate) fn parted(volume: &mut crate::storage::VolumeConfig, parts: u32) {
+    volume.payload_parts = parts;
 }
 
 /// The two switches that the attach shape's row states for `kind`, `best_fit` then `hold_full`, and neither for a word that names no kind.

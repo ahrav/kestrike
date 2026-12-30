@@ -445,7 +445,7 @@ impl Shape {
         volume.metadata_commands = values.metadata_commands;
         super::binding::joined(&mut volume, values.write_join)?;
         if let Some(parts) = self.record.as_ref().and_then(Record::parts) {
-            volume.payload_parts = parts;
+            super::binding::parted(&mut volume, parts);
         }
         super::binding::fitted(&mut volume, values.best_fit, values.hold_full);
         volume.block_roots = self.roots()?;

@@ -3004,6 +3004,9 @@ pub(crate) fn fitted(
 ) {
 }
 
+/// Nothing: the start commit's `VolumeConfig` holds no `payload_parts`. The start form's plan selects no shape and its `parts` answers 1 for every kind, so the one value that could reach this call is the one part the start commit's volume lays its payload in.
+pub(crate) fn parted(_volume: &mut crate::storage::VolumeConfig, _parts: u32) {}
+
 /// Neither switch, for every kind: the start commit holds no attach shape, so no row states one.
 pub(crate) fn fit(_kind: &str) -> (bool, bool) {
     (false, false)

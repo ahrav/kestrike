@@ -108,10 +108,11 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `posture_refused` | the words by which `pooled` of `cell/device.rs` refuses a start whose DMA posture the crate's own admission, `DmaObserved::admitted` over `DmaObserved::read` under a policy that allows no-IOMMU mode where the caller does, does not admit: `registration: Frames:` and each road the rule of held frames does not show closed, under the allowance, and `registration: Mode:` and the posture otherwise; none where the admission holds | under the caller's allowance alone, the start form's own read of the two roads, since the start commit's crate reads neither, in words that open `registration: Frames:` and name each road it does not show closed. It leaves the roads unread only where the posture rules out a physical address, under a guest IOMMU that reads present or with VFIO's no-IOMMU mode read as off, and reads them under every other reading, one that did not read among them, since the start commit's registration reads the posture again and holds no such check: `CmaTotal` of `meminfo` must read 0, or the text hold no line of the areas and one `Hugepagesize` line, each a count of kibibytes whose bytes fit a `u64`, and `vm.enable_soft_offline` must read 0, or be absent with `vm.memory_failure_recovery` absent too; a file or a value of the roads that does not read shows no closed road. It reads each file through the cell's own checked reader, `shown_or_absent` of `cell/measure.rs`, which pins the entry with no link followed, opens a regular file alone, with no wait, and reads it where it stands on the mount of its root. It holds `sys/vm` and each directory of VFIO's parameter as a directory of that mount ahead of the next lookup, with no link followed at a name, so only a name missing from a held directory reads as the kernel's own absence, which for VFIO's parameter is the mode off. Where the allowance is clear it reads nothing. The start form rebuilds no rule of the mode: under a posture that the crate's rule does not admit, the head form refuses ahead of its environment in words that open `registration: Mode:`, and the start form leaves the start to the start commit's registration, which refuses that posture at its own mode step; neither form makes a measured run there |
 | `asked_of`, which `cell/device.rs` exports again under its own name for the gated owner | the config a bind step is asked at a table's depth for a count of queue pairs: the queue depth that `queue_depth` of `cell/device.rs` gives, with the pairs, or the harness's own count where none is given, and with no report of a slow command registered, a `timeout_io_us` of none | a config of that queue depth alone, with no word of the pairs and with the harness's own `timeout_io_us`: the start commit's `SpdkConfig` holds `queue_depth`, `timeout_io_us` and `timeout_admin_us` alone, and its `timeout_io_us` is no option |
 | `waiting_runs` | the runs of the attached volume that wait for a flush, which `Local::spent` of `cell/ops.rs` reads where a fill waits for a command in a turn: the turn stages no further waiting fill once the volume has no write room and no waiting run | 0 for every volume: the start commit's volume joins no writes into runs, so none waits there, and the turn stages no further waiting fill once the volume has no write room |
-| `forward_write_list!` | the capped driver's forwards of the longest write one command takes, of a write list that ends at or below the cap, of the ring and of the write lane, which `cell/cap.rs` expands inside the capped driver's `Disk` impl beside `forward_single_reach!` | expands to nothing: the start commit's `Disk` holds no `long_write`, no list write, no `ring` and no `write_lane` |
+| `forward_write_list!` | the capped driver's forwards of the longest write one command takes, of a write list that ends at or below the cap, of whether a service call waits, of the statistics handle, of the ring and of the write lane, which `cell/cap.rs` expands inside the capped driver's `Disk` impl beside `forward_single_reach!` | expands to nothing: the start commit's `Disk` holds no `long_write`, no list write, no `service_waits`, no `statistics_handle`, no `ring` and no `write_lane` |
 | `dry_ring!` | the dry driver's `ring`, which `cell/shape.rs` expands inside the `Disk` impl of `Dry` and which answers 0: the dry driver accepts no command, so it holds none to ring, and the head's `Disk` requires the method of each driver | expands to nothing: the start commit's `Disk` holds no `ring` |
 | `suffix_limits` | under `cfg(test)`, the limits of a suffix log that a case opens: the `flush_ns`, `queue_blocks`, `oldest_ns` and `uncertified` it is given, with a `rest_ns` of 50,000,000, the cap of the pacing deadline from an open block's first record | the same four values in the start commit's type, which holds those four members alone and `flush_ns` as a `u64` |
 | `fitted` | the two switches of joined writes on the volume's config, `best_fit` and `hold_full`, set to the shape's at its plan. The head's volume reads each under a nonzero `write_join` alone: `best_fit` in `places` of `storage/tables.rs`, behind `volume.write_join > 0`, and `hold_full` in `held_run` of `storage/volume/write.rs`, for an open run, which `write_at` opens under `self.write_join > 0` alone | nothing: the start commit's `VolumeConfig` holds neither switch. `joined`, ahead of the call, refuses every nonzero `write_join` there, so at the one join the start form admits the head's volume reads neither switch; the start commit's volume places a record at the best fit of its free-run index and holds no run |
+| `parted` | the parts the volume lays its payload in, `payload_parts` of the volume's config, set at the shape's plan where the shape's record states them | nothing: the start commit's `VolumeConfig` holds no `payload_parts`. The start form's plan selects no shape and its `parts` answers 1 for every kind, so the one value that could reach the call there is the one part the start commit's volume lays its payload in |
 | `fit` | the two switches that the attach shape's row states for a kind, by `AttachShape::named`, which `Record::selected` of `cell/shape.rs` writes into the selected record's values: both for `ebs`, `best_fit` alone for `nvme`, neither for `hdd` or for a word that names no kind | neither, for every kind: the start commit holds no attach shape, so no row states a switch |
 | `kept` | the validated config with the tails the host's plan keeps, by `keeping` of `host/plan.rs`, which a shape's plan in `cell/owner.rs` takes where `keeps` answers that the plan keeps tails for the kind | the validated config as given: the start commit holds no host plan and its volume keeps no tails. `keeps` answers false there, so the plan does not ask |
 
@@ -225,7 +226,8 @@ other `.rs` file of this directory beside the two binding files, `cell/binding.r
 and the files under `cell/binding/`, which the case's walk reads and leaves out of its count.
 The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
-and the loss word, and `forward_write_list!` alone for its forwards of the longest write, a write list, the ring
+and the loss word, and `forward_write_list!` alone for its forwards of the longest write, a write list, the
+service's wait, the statistics handle, the ring
 and the write lane. Their bodies stand in the binding file, as the next paragraph states, and the cases of the
 first four and of the write list stand in `cell/binding/forward_tests.rs`.
 
@@ -238,15 +240,16 @@ stand in `cell/binding/forward_tests.rs`, which the one line `mod forward_tests;
 none of the four, and the form holds no `mod forward_tests;` line, so the start tree leaves the cases' file as
 text. The timing driver of `hardware_tests/warm_cycle/bootstrap_deadline.rs`, a file the start tree does not
 hold, expands the macro in its own `Disk` impl too. The macro `forward_write_list!` stands beside it, and the
-capped driver's impl expands it as well. In `cell/binding.rs` it gives four methods: `long_write`, which returns
+capped driver's impl expands it as well. In `cell/binding.rs` it gives six methods: `long_write`, which returns
 the inner driver's longest write of one command; `submit_write_list`, which
 forwards a write list that ends at or below the cap, refuses one past it and, in a test build, each list of a
 driver whose `unlisted` a case set, and counts and notes an accepted list as the driver's `submit_write` does a
-write; `ring`, which returns the inner
+write; `service_waits` and `statistics_handle`, each of which returns the inner driver's answer unchanged;
+`ring`, which returns the inner
 driver's count unchanged, and so shows nothing of what that driver sent; and `write_lane`, which hands the lane of a write to the inner
 driver. The cases of the write list stand in `cell/binding/forward_tests.rs`. In `cell/binding_start.rs` it
-gives nothing, since the start commit's trait holds none of the four. The timing driver of
-`bootstrap_deadline.rs` defines those four itself, so they stand in no macro that it expands.
+gives nothing, since the start commit's trait holds none of the six. The timing driver of
+`bootstrap_deadline.rs` defines those six itself, so they stand in no macro that it expands.
 The macro `dry_ring!` serves the dry
 driver of `cell/shape.rs`, whose `Disk` impl expands it: in `cell/binding.rs` it gives the one method `ring`,
 which answers 0, since the head's trait requires the method of each driver, and in `cell/binding_start.rs` it
@@ -346,11 +349,11 @@ the head form tries the lock of the program's pages where the start form locks n
 ahead of the environment's start in both forms, and so inside no open. One call of the
 table's rows stands on the fill path, and so inside each span whose turns stage fills: where a fill waits for
 a command in a turn, the head form's `waiting_runs` reads the volume's count of the runs that wait for a flush
-where the start form's answers 0, and both forms carry `#[inline]`. Two more stand in the plan of the storage
+where the start form's answers 0, and both forms carry `#[inline]`. Three more stand in the plan of the storage
 that an open builds for each of its attaches, beside
-`joined`: the head form's `fitted`
+`joined`: the head form's `parted` sets the parts of the payload where the shape's record states them, its `fitted`
 sets the two switches of joined writes, and where the plan keeps tails for the kind its `kept` sizes them, where
-the start form's two do nothing. `fit` runs where the measure command
+the start form's three do nothing. `fit` runs where the measure command
 selects its shape, ahead of every open. This list is of the rows named here, and
 the table holds further rows whose two forms differ inside an open. The start form is the start tree's library
 test executable, and the head form is the binary `kestrike-measure`, which the crate compiles outside tests with

@@ -162,14 +162,6 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         self.disk.service();
     }
 
-    fn service_waits(&self) -> bool {
-        self.disk.service_waits()
-    }
-
-    fn statistics_handle(&self) -> Option<crate::storage::StatisticsHandle> {
-        self.disk.statistics_handle()
-    }
-
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
     }
