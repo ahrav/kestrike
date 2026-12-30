@@ -3747,7 +3747,7 @@ fn cross_every_call<'p>(
     });
     let ask = ask.expect("the GET");
     let hit = hit_for(&ask.header, 4 * 8192);
-    let calls: [(&str, CrossedCall<'p, '_>); 15] = [
+    let calls: [(&str, CrossedCall<'p, '_>); 20] = [
         (
             "fetch",
             Box::new(|core, requests| {
@@ -3828,6 +3828,32 @@ fn cross_every_call<'p>(
         (
             "unsend",
             Box::new(|core, requests| core.unsend(requests, Asked::from(&ask))),
+        ),
+        (
+            "terminal",
+            Box::new(|core, requests| {
+                let _ = core.terminal(requests, id);
+            }),
+        ),
+        (
+            "first_taken",
+            Box::new(|core, requests| {
+                let _ = core.first_taken(requests, id);
+            }),
+        ),
+        (
+            "first_taken_us",
+            Box::new(|core, requests| {
+                let _ = core.first_taken_us(requests, id);
+            }),
+        ),
+        (
+            "expire",
+            Box::new(|core, requests| core.expire(requests, 0)),
+        ),
+        (
+            "taken",
+            Box::new(|core, requests| core.taken(requests, &[Asked::from(&ask)], 0)),
         ),
     ];
     for (name, call) in calls {
