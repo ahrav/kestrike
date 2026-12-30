@@ -226,17 +226,26 @@
 //!   version while it waits, and its place in the list carries the
 //!   version's identity, the allocation's slot and incarnation. When a seat
 //!   comes free the owner looks the key up, joins no fill, and starts the
-//!   read only where the key's object is that allocation: the GET then
-//!   reads the version it joined. Where another object replaced the version
-//!   the read is declined and the GET ends `RequestPressure`, the status of
-//!   a declined read, so that its reader asks again; where the key holds no
-//!   live object, behind an eviction, an invalidation or the object's
-//!   expiry, it ends with the lookup's status, `Missing` or `Expired`. In
-//!   each case it reads the version it joined or ends with a status, and it
-//!   reads no other version's bytes and follows no later fill. An owner
-//!   that does not count its GETs by bytes keeps no seat list: a joined
-//!   read that finds no seat there ends at the fill's end with its
-//!   refusal's status, as the entry on refusals below states.
+//!   read only where the object the lookup finds is that allocation: the
+//!   GET then reads the version it joined. The lookup goes by the key's
+//!   fingerprint and compares no full key, so what it finds is that
+//!   version, a later upload's object of the key, or another key's object
+//!   under the same fingerprint. Where it finds no live object, behind an
+//!   eviction, an invalidation or the object's expiry, the GET ends with
+//!   the lookup's status, `Missing` or `Expired`. Where it finds another
+//!   object than that version, the read is declined at its comparison of
+//!   the allocation and the GET ends `RequestPressure`, the status of a
+//!   declined read; the lookup's limits and the read's own checks of the
+//!   object found (the holder's rights, the response buffer, the operation
+//!   record) stand ahead of that comparison, and one that refuses ends the
+//!   GET with its own status, whichever object was found. Under a pressure
+//!   status a client's GET ends with no byte, and its caller may submit a
+//!   fresh GET, which the owner looks up by its key as it does any GET. In
+//!   each case the GET reads the version it joined or ends with a status,
+//!   no byte of another object is read for it, and it follows no later
+//!   fill. An owner that does not count its GETs by bytes keeps no seat
+//!   list: a joined read that finds no seat there ends at the fill's end
+//!   with its refusal's status, as the entry on refusals below states.
 //! - The owner ends it `TimedOut` at its deadline: the lesser of the wait
 //!   its GET named and the owner's `max_wait_us`, counted from admission.
 //!   The wire carries the wait as a count of milliseconds in 32 bits, about
