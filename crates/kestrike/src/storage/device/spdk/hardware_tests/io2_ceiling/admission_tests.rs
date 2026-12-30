@@ -23,7 +23,7 @@ use super::held::{guarded_lock_beside, unmarked};
 use super::node::{node_of, node_opened, serial_admitted, serial_shown, volume_admitted};
 use super::pinned::regular_opened;
 use super::probe::probed;
-use super::reserved::unlocked;
+use super::reserved::{serial_reader, unlocked};
 use crate::storage::CpuSet;
 
 /// A workload that the cell's input check admits, of one weighted class of one block.
@@ -202,9 +202,12 @@ fn a_volume_that_the_caller_did_not_name_is_refused_by_the_device_s_variable() {
         }
         _ => variables.get(name).cloned(),
     };
-    // The driver reads the variable ahead of the input check, whose own read of it gets the second answer.
+    // The driver reads the variable once and serves that answer to the input check, so the caller's second answer reaches neither.
     let kept = serial_named(&once).unwrap().expect("the first answer");
-    Inputs::read(&once).unwrap();
+    let served = serial_reader(&once, Some(&kept));
+    let again = served("KESTRIKE_CELL_ADMITTED_SERIAL");
+    assert_eq!(again, Some(OsString::from(&kept)), "the one read");
+    Inputs::read(&served).unwrap();
     let refused = serial_admitted(OsStr::new(&kept), probed);
     assert_eq!(refused, Err(refusal.to_owned()), "the first answer");
 }
