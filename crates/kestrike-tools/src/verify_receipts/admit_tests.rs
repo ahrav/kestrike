@@ -929,14 +929,16 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
 
 /// The admission answers from the upload step whose artifact name opens with the Quint
 /// upload's words. Each row plants a step ahead of that one which lists the shards directory
-/// behind another text than the key `name:` and those words, and the answer stays the no of the real step,
-/// which lists `receipt.json` alone; a workflow that holds the planted step alone has no
-/// upload step of the form the admission reads. The first four rows hold a name that only ends in
-/// the words, behind a `-` or a blank, folded and on the key's line: they refuse a pattern that
-/// takes the words anywhere in a name, or behind a blank, in either form. The next two hold the
-/// words behind another key, and in a comment: they refuse a pattern that asks nothing of what
-/// stands ahead of the key. The last folds the name behind another mark than `>-`, a form that
-/// the admission does not read.
+/// behind another text than the inputs' key `name:` and those words, and the answer stays the no
+/// of the real step, which lists `receipt.json` alone; a workflow that holds the planted step
+/// alone has no upload step of the form the admission reads. The first four rows hold a name
+/// that only ends in the words, behind a `-` or a blank, folded and on the key's line: they refuse
+/// a pattern that takes the words anywhere in a name, or behind a blank, in either form. The next
+/// three hold the words behind another key, in a comment, and under `name:` in the step's
+/// environment: they refuse a pattern that asks nothing of what stands ahead of the key. The
+/// next two fold the name behind another mark than `>-`, a form that the admission does not
+/// read. The last two are the real step's own form with a blank or a comment behind the mark:
+/// the workflow's reader drops both, so the planted step answers with its own list.
 #[test]
 fn the_admission_answers_from_the_upload_step_whose_name_opens_with_the_quint_upload_s_words() {
     let scratch = Scratch::new("verify-receipts-admit");
@@ -946,19 +948,46 @@ fn the_admission_answers_from_the_upload_step_whose_name_opens_with_the_quint_up
     let no_step = "Crash: the committed workflow holds no evidence-quint upload step of the shape this checkout reads";
     let listed = "            ${{ steps.prepare.outputs.path }}/shards\n";
     let mut differing = Vec::new();
-    for named in [
-        "name: >-\n            backup-evidence-quint-",
-        "name: >-\n            backup evidence-quint-",
-        "name: backup-evidence-quint-",
-        "name: backup evidence-quint-",
-        "artifact-name: evidence-quint-",
-        "# name: evidence-quint-",
-        "name: >\n            evidence-quint-",
+    let (passed_over, read) = ([Ok(false), Err(no_step)], [Ok(true), Ok(true)]);
+    for (named, answers) in [
+        (
+            "with:\n          name: >-\n            backup-evidence-quint-",
+            passed_over,
+        ),
+        (
+            "with:\n          name: >-\n            backup evidence-quint-",
+            passed_over,
+        ),
+        ("with:\n          name: backup-evidence-quint-", passed_over),
+        ("with:\n          name: backup evidence-quint-", passed_over),
+        (
+            "with:\n          artifact-name: evidence-quint-",
+            passed_over,
+        ),
+        ("with:\n          # name: evidence-quint-", passed_over),
+        ("env:\n          name: evidence-quint-", passed_over),
+        (
+            "with:\n          name: >\n            evidence-quint-",
+            passed_over,
+        ),
+        (
+            "with:\n          name: |-\n            evidence-quint-",
+            passed_over,
+        ),
+        (
+            "with:\n          name: >- \n            evidence-quint-",
+            read,
+        ),
+        (
+            "with:\n          name: >- # the join's\n            evidence-quint-",
+            read,
+        ),
     ] {
-        let planted = AHEAD_OF_LIST.replace("name: >-\n            evidence-quint-", named);
+        let own = "with:\n          name: >-\n            evidence-quint-";
+        let planted = AHEAD_OF_LIST.replace(own, named);
         assert_ne!(planted, AHEAD_OF_LIST);
         let planted = planted + listed;
-        for (behind, wanted) in [(real.as_str(), Ok(false)), (BEHIND_LIST, Err(no_step))] {
+        for (behind, wanted) in [real.as_str(), BEHIND_LIST].into_iter().zip(answers) {
             fs::write(&workflow, planted.clone() + behind).expect("the workflow is written");
             let said = quint_shards_uploaded(&scratch.0).map_err(|fault| fault.to_string());
             if said != wanted.map_err(str::to_owned) {
