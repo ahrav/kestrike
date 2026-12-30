@@ -10,7 +10,7 @@ use super::{
     recorded_on, shared_table, single, single_reach_serving, tenure_under, turning_key,
     volume_record,
 };
-use crate::failover::records::{Layout, delta_blocks};
+use crate::failover::records::Layout;
 use crate::host::Exit;
 use crate::host::config::Config;
 use crate::net::owner_tests::OWNER;
@@ -80,8 +80,6 @@ struct Loaded {
     rate: u64,
 }
 
-const STANDING_REGION: u64 = 16_387;
-
 const DRIVE: Loaded = Loaded {
     kind: Some(DeviceKind::Nvme),
     stated: false,
@@ -116,17 +114,11 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
         true => rated(256_000, 4_194_304_000),
         false => unrated(),
     };
-    let new = match kind {
+    let plan = match kind {
         Some(kind) => planned_on(&config, kind),
         None => planned(&config),
     };
-    let new = new.expect("the configuration plans").layout();
-    let shorter = Layout {
-        units: new.units - (delta_blocks(&new) - STANDING_REGION),
-        ..new
-    };
-    let plan = recorded_on(&config, kind, &shorter).expect("the standing volume plans");
-    assert_eq!(delta_blocks(&plan.layout()), STANDING_REGION, "premise");
+    let plan = plan.expect("the configuration plans");
     let single_reach = kind == Some(DeviceKind::Nvme);
     let volume = match single_reach {
         true => {
@@ -337,17 +329,7 @@ fn an_ebs_owner_at_100_000_small_puts_a_second_beside_a_store_of_20_milliseconds
     assert!(LISTED.get() >= 1, "premise: a listing ends in the load");
 }
 
-/// A store of 44 ms a call. The step's own call stands behind the one that is out and behind the view's read, three
-/// calls in all. On `nvme` 80,910 fills a second retire 3,508 slots until the step is asked and 10,680 in those 132
-/// ms, 14,188 of the mark's 18,822. On `ebs` 100,000 a second retire 4,320 and 13,200 of 19,510, and on a mapped `ebs`
-/// volume with no stated rate 58,480 a second retire 3,508 and 7,719 of 10,992, where the call that is out began ahead
-/// of the ask.
-///
-/// At 50,000 fills a second the same `nvme` mark carries a store of 60 ms: 3,508 slots until the step is asked and 9,000
-/// in three calls.
-///
-/// Marks that hold what the rate retires in 80 ms, or in 120 where the file states it, leave no slot free: for 44 ms
-/// on `nvme`, 38 and 41 on the two others and 25 beside the store of 60 ms, no PUT of the owner is published.
+/// The step's call waits behind the view's read, so two store calls pass between the storage's ask and its answer.
 #[test]
 fn a_full_owner_keeps_a_slot_free_beside_a_store_of_44_and_of_60_milliseconds_with_a_call_out_and_a_view_ahead_of_its_step()
  {
@@ -365,18 +347,18 @@ fn a_full_owner_keeps_a_slot_free_beside_a_store_of_44_and_of_60_milliseconds_wi
         rate: 58_480,
     };
     let rows = [
-        (DRIVE, CALL_US, 150_000, 3),
-        (DRIVE, CALL_US, 200_000, 3),
-        (DRIVE, CALL_US, 250_000, 3),
-        (DRIVE, CALL_US, 300_000, 3),
-        (DRIVE, CALL_US, 500_000, 3),
-        (FAST_EBS, CALL_US, 200_000, 3),
-        (mapped, CALL_US, 250_000, 2),
-        (slower, SLOWER_US, 200_000, 3),
+        (DRIVE, CALL_US, 150_000),
+        (DRIVE, CALL_US, 200_000),
+        (DRIVE, CALL_US, 250_000),
+        (DRIVE, CALL_US, 300_000),
+        (DRIVE, CALL_US, 500_000),
+        (FAST_EBS, CALL_US, 200_000),
+        (mapped, CALL_US, 250_000),
+        (slower, SLOWER_US, 200_000),
     ];
-    let runs = rows.map(|(loaded, call_us, view_us, calls)| {
+    let runs = rows.map(|(loaded, call_us, view_us)| {
         let run = std::thread::spawn(move || a_load_finds_room(loaded, (call_us, view_us)));
-        (loaded, calls * call_us, run)
+        (loaded, 2 * call_us, run)
     });
     for (loaded, calls_us, run) in runs {
         let load = run.join().expect("each PUT of the load found room");
