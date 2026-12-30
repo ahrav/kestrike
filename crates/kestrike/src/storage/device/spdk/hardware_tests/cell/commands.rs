@@ -19,10 +19,10 @@ use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
 };
 use super::exercise::{
-    Ended, Exercise, Scene, USAGE, blank_book, caused_end_record, clean, composed, end_record,
-    end_status, identity_serial, in_host_time, last_start, last_start_of_all, open_record,
-    open_row, opening, record_name, serial_held, serial_named, serve, start_reading, start_record,
-    started, successor_pattern, tenure_record, unopened,
+    DISK, Ended, Exercise, OWNED, Scene, USAGE, blank_book, caused_end_record, clean, composed,
+    end_record, end_status, identity_serial, in_host_time, last_start, last_start_of_all,
+    open_record, open_row, opening, ordinals, record_name, serial_held, serial_named, serve,
+    start_reading, start_record, started, successor_pattern, tenure_record, unopened,
 };
 use super::extend::Extending;
 use super::inputs::{Base, Launch, Reader};
@@ -1069,15 +1069,16 @@ fn took_cleared(dir: &Path, ordinal: u64) -> bool {
 
 /// `unentered` is `Ok` where no owner of start `ordinal` has run: no entry stands at the name of the start's
 /// tenure record or of a record that only an owner writes behind it, which are the open, ready, took and end
-/// records and a gated owner's endings record. An entry of any type at such a name counts by its presence,
-/// whatever it holds.
+/// records, a gated owner's endings, instant, successor, returned and gated records and its record of its last
+/// status, the pending, fence, overwrite and readback records of its recording disk, and the fixture owner's hold
+/// record. An entry of any type at such a name counts by its presence, whatever it holds.
 ///
 /// # Errors
 ///
 /// `unentered` returns an error where such an entry stands, and where the lookup of one of the names fails for
 /// another cause than that no entry stands.
 pub(crate) fn unentered(dir: &Path, ordinal: u64) -> Result<(), String> {
-    for kind in ["tenure", "open", "ready", "took", "end", "endings"] {
+    for kind in ["tenure"].into_iter().chain(OWNED) {
         match std::fs::symlink_metadata(dir.join(record_name(kind, ordinal))) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             _ => return Err(format!("an owner of start {ordinal} has run")),
@@ -1365,6 +1366,9 @@ fn extending(limit_s: u64) -> std::io::Result<Extending> {
     Extending::begin(socket.as_deref(), timeout)
 }
 
+/// What an owner's command has its entry do under the owner lock, ahead of the tenure record: one step, or none.
+pub(crate) type Step<'s> = Option<&'s dyn Fn() -> Result<(), String>>;
+
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
 /// The last start is the highest start record. An entry above it at the name of a record that only an owner
@@ -1372,7 +1376,14 @@ fn extending(limit_s: u64) -> std::io::Result<Extending> {
 /// the code `history`, tells the line of `none_above` and returns that line as the refusal's reason. It reads
 /// the start's own records first: an entry of any type at one of their names answers `entered`, also one that
 /// the listing of `none_above` would refuse.
-pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<OwnerLock, Refused> {
+/// `step` runs behind that admission and ahead of the tenure record. An owner whose step fails leaves no tenure
+/// record, and an owner that is refused ahead of it takes no step.
+pub(crate) fn entered(
+    base: &Base,
+    ordinal: u64,
+    lock: OwnerLock,
+    step: Step<'_>,
+) -> Result<OwnerLock, Refused> {
     let dir = base.state.as_path();
     if let Err(reason) = super::binding::state_held(Some(&lock), dir) {
         told(format_args!("{reason}"));
@@ -1391,6 +1402,11 @@ pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<Owne
         drop(lock);
         told(format_args!("{reason}"));
         return Err(Refused::new("history"));
+    }
+    if let Some(Err(reason)) = step.map(|step| step()) {
+        drop(lock);
+        told(format_args!("{reason}"));
+        return Err(Refused::new("step"));
     }
     let line = tenure_record(base, ordinal);
     let entry = state::publish(dir, &record_name("tenure", ordinal), line.as_bytes());
@@ -1718,6 +1734,7 @@ impl From<bool> for Parted {
 pub(crate) fn owned<P: Into<Parted>>(
     base: &Base,
     ordinal: u64,
+    step: Step<'_>,
     tenure: impl FnOnce(OwnerLock) -> P,
 ) -> i32 {
     let _said = super::said::Deferred::begin();
@@ -1729,7 +1746,9 @@ pub(crate) fn owned<P: Into<Parted>>(
             held.map(|_| lock)
                 .map_err(|cut| format!("start {ordinal}: {}", cut.what))
         })
-        .and_then(|lock| entered(base, ordinal, lock).map_err(|refused| another(&refused.code)));
+        .and_then(|lock| {
+            entered(base, ordinal, lock, step).map_err(|refused| another(&refused.code))
+        });
     match claimed {
         Ok(lock) => {
             let Parted { clean, cause } = tenure(lock).into();
@@ -2045,7 +2064,7 @@ fn served(
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
     binder: &dyn Owner,
 ) -> i32 {
-    owner_held(&exercise.base, ordinal, |lock| {
+    owner_held(&exercise.base, ordinal, None, |lock| {
         tenure(exercise, (ordinal, lock), loaded, shape, binder)
     })
 }
@@ -2053,6 +2072,7 @@ fn served(
 pub(crate) fn owner_held<P: Into<Parted>>(
     base: &Base,
     ordinal: u64,
+    step: Step<'_>,
     tenure: impl FnOnce(OwnerLock) -> P,
 ) -> i32 {
     let (serving, banner) = super::binding::serving();
@@ -2062,7 +2082,7 @@ pub(crate) fn owner_held<P: Into<Parted>>(
     if let Some(banner) = banner {
         super::said::said(format_args!("{banner}"));
     }
-    let exit = owned(base, ordinal, tenure);
+    let exit = owned(base, ordinal, step, tenure);
     drop(said);
     drop(held);
     drop(serving);
@@ -3711,6 +3731,32 @@ fn booked(
     Ok((ledger, book, strayed))
 }
 
+/// `formless` is `Ok` where the directory lists no record of a takeover's cycle: no `cell-takeover.<start>`, which a gated
+/// owner that enters a start under a takeover's form leaves, and no pending, fence, overwrite or readback record of that
+/// owner's recording disk ([`DISK`]). A disk's record with no form record beside it is of a takeover's cycle that lost
+/// its form's record, since only a tenure that was given a form leaves one. The crash exercise's check judges such a
+/// cycle. A record counts by its name, whatever it holds, also above the last start. One listing of a kind answers for
+/// every start, whose ordinals can lie far apart.
+///
+/// # Errors
+///
+/// `formless` names the record of the first kind that stands, by its lowest start, and that check. It returns the words of
+/// [`ordinals`]' error: the listing's failure, an entry at such a name that is no regular file, and a name under the
+/// prefix with no ordinal.
+pub(crate) fn formless(dir: &Path) -> Result<(), String> {
+    for kind in ["takeover"].into_iter().chain(DISK) {
+        let starts = ordinals(dir, kind);
+        let starts = starts.map_err(|error| format!("the {kind} records: {error}"))?;
+        if let Some(start) = starts.into_iter().min() {
+            return Err(format!(
+                "{} stands: the crash exercise's check judges the cycle of a takeover",
+                record_name(kind, start)
+            ));
+        }
+    }
+    Ok(())
+}
+
 const CHECK_FORM: u64 = 1;
 
 const UNREPLACED: &str = "no reconciler and no provider runs on the cell, so nothing on the cell could start a \
@@ -3748,6 +3794,10 @@ pub(crate) fn check_report(
 /// go to `out` behind the publication's answer, so such a caller holds `out` back until its own judgment ends.
 /// A publication that fails, the check's own or the publisher's, exits 1 with the refusal `the check report:`
 /// and no `RESULT`. A publisher serves the one call it is handed to.
+///
+/// With no `publisher` it refuses the cycle of a takeover ([`formless`]) with exit 2, ahead of the ledger, the
+/// connection and the report: this check knows no rule of a takeover, and its report would take the place of the
+/// crash exercise's.
 ///
 /// The check holds the ledger's lock from its read of the ledger to its return, so its own publication runs
 /// under that lock. A caller that publishes a report behind the check's return hands a [`Seam::keeping`] and
@@ -3790,6 +3840,9 @@ pub(crate) fn checked<'p, C: Call>(
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
+        if publisher.is_none() {
+            formless(dir)?;
+        }
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
         let (_, stands) = patterned(exercise, &workload)?;

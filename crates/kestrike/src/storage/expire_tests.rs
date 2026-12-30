@@ -1005,10 +1005,6 @@ fn a_scan_from_the_hand_reads_eight_members_and_leaves_the_rest_to_the_slot_walk
     assert_eq!(removed(&expire(&storage)), None);
 }
 
-/// Seven living members stand between the first and the second expired
-/// member. The second step's scan from the hand reaches the second expired
-/// member on its eighth read, and the four leave in the order of their
-/// publications.
 #[test]
 fn a_scan_from_the_hand_passes_seven_living_members_and_names_the_expired_member_behind_them() {
     let storage = joining(12);

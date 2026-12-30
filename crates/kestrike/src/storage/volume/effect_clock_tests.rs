@@ -402,6 +402,109 @@ fn a_reply_is_refused_on_its_own_reading_after_its_request_was_admitted_inside_t
     );
 }
 
+const JOIN: u32 = 16_384;
+
+#[derive(Debug, PartialEq)]
+struct Joined {
+    write: Result<usize, ReceiveError>,
+    /// The tuple counts serving-clock reads during the join and flush, respectively.
+    readings: (u32, u32),
+    writes_submitted: u64,
+    pending: u32,
+    flush_refusal: Option<ReceiveError>,
+}
+
+fn joined_after(at_join: Option<u64>, at_flush: Option<u64>) -> Joined {
+    let storage = storage_with(|volume| volume.write_join = JOIN);
+    let arena = arena_with(4, 5);
+    let mut dev = Device::new(&storage, &arena);
+    let (script, _) = serve_window(&mut dev.volume);
+    let mut fill = super::super::writable_tests::reserve(&storage, &[3; 32], 0, 20)
+        .expect("premise: the fill reserves");
+    let mut io = ample_io();
+    let writes_before = dev.volume.report().writes_submitted;
+
+    script.reading.set(at_join);
+    let before = script.readings.get();
+    assert_eq!(fill.receive(&mut dev.volume, &[3; 20], &mut io), Ok(20));
+    let write = fill.receive(&mut dev.volume, &[], &mut io);
+    let joined = script.readings.get() - before;
+    script.reading.set(at_flush);
+    dev.volume.flush_writes();
+    let flushed = script.readings.get() - before - joined;
+    let writes_submitted = dev.volume.report().writes_submitted - writes_before;
+    let pending = dev.volume.table_report().pending;
+    let flush_refusal = fill.flush_refusal(&dev.volume);
+
+    let closing = [at_join, at_flush]
+        .into_iter()
+        .flatten()
+        .fold(SAMPLE, u64::max);
+    script.reading.set(Some(closing));
+    dev.control.tick(64);
+    poll(&mut dev);
+    assert_eq!(
+        dev.volume.authority.faulted_at, None,
+        "premise: the closing poll records no clock fault"
+    );
+    drop(fill);
+    dev.volume.close();
+    Joined {
+        write,
+        readings: (joined, flushed),
+        writes_submitted,
+        pending,
+        flush_refusal,
+    }
+}
+
+/// On a joining volume a segment joins its run at the deadline sample, and the run's command takes the one
+/// reading of its flush.
+#[test]
+fn on_a_joining_volume_a_segment_joins_at_the_sample_and_its_command_takes_one_reading() {
+    assert_eq!(
+        joined_after(Some(WINDOW - 1), Some(WINDOW - 1)),
+        Joined {
+            write: Ok(0),
+            readings: (0, 1),
+            writes_submitted: 1,
+            pending: 1,
+            flush_refusal: None,
+        }
+    );
+}
+
+#[test]
+fn on_a_joining_volume_a_segment_joined_behind_the_window_s_end_sends_no_command() {
+    let inside = Some(WINDOW - 1);
+    let ends = [
+        (Some(WINDOW), Some(WINDOW)),
+        (inside, Some(WINDOW)),
+        (None, None),
+        (inside, None),
+        (inside, Some(SAMPLE - 1)),
+    ];
+    for (at_join, at_flush) in ends {
+        let joined = joined_after(at_join, at_flush);
+        assert_eq!(
+            (joined.writes_submitted, joined.pending),
+            (0, 0),
+            "a joined segment's command reached the device: join at {at_join:?}, flush at {at_flush:?}"
+        );
+        assert_eq!(
+            joined,
+            Joined {
+                write: Ok(0),
+                readings: (0, 1),
+                writes_submitted: 0,
+                pending: 0,
+                flush_refusal: Some(ReceiveError::Closed),
+            },
+            "join at {at_join:?}, flush at {at_flush:?}"
+        );
+    }
+}
+
 /// A raw read takes one clock reading, for its first command. The clock answers `WINDOW` to that reading, so the device receives no command.
 #[test]
 fn a_raw_read_admitted_inside_the_window_submits_no_command_once_the_clock_passed_the_window_end() {
