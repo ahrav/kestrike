@@ -399,6 +399,29 @@ fn a_session_of_fewer_slots_than_its_client_s_puts_still_asks_the_64_gets_the_ow
     );
 }
 
+/// Two clients of an owner of 168 GETs hold 42 places each and 84 in common; of an owner of 8 they hold 2 each and 4 in common.
+#[test]
+fn a_peer_asks_its_part_of_the_common_gets_less_eight_and_of_few_all_of_it() {
+    let asked = |(own, common): (u32, u32)| {
+        let mut config = OWNER;
+        config.peer_requests = own + config.peer_put_reserve;
+        config.common_gets = common;
+        config.caps.slots = 512;
+        let wire = Wire {
+            endpoint: OWNER.endpoint,
+            peers: PRINCIPALS.map(|principal| (principal, [0; 32])),
+            epoch: 1,
+            config,
+        };
+        wire.bounds().1[GETS]
+    };
+    assert_eq!(
+        [(42, 84), (2, 4), (4, 8), (8, 0)].map(asked),
+        [76, 4, 7, 8],
+        "the gets that one of two peers asks at once"
+    );
+}
+
 #[test]
 fn an_invalidate_the_owner_drops_is_unanswered_at_its_bound() {
     let asked = Asked {
