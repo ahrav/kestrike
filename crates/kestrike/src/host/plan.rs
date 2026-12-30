@@ -201,6 +201,7 @@ use crate::net::{
     SMALL_FRAGMENTS, ServeConfig,
 };
 
+use crate::storage::begin_most;
 use crate::storage::checkpoint::{
     PER_UNIT, READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS, removes_a_block,
 };
@@ -211,8 +212,8 @@ use crate::storage::portable::{ProviderShape, StartReading};
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, Follows, HostGrant, HostShare,
-    HugepageSize, IO_UNIT, KeptBytes, KindFacts, LoadLimits, NextStart, NodeMask, PUTS_ALL,
-    PUTS_MAX, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US,
+    HugepageSize, IO_UNIT, KeptBytes, KindFacts, LoadLimits, NextStart, NodeMask, PUTS_MAX,
+    PUTS_MOST, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec, REPORT_SERVICE_US,
     RecordConfig, RecoveryLimits, ReportShare, ReservationLimits, Rest, RunBounds, SMALL_EXTENT,
     SMALL_UNITS, ServingClock, ShapeRefusal, Shaped, Slice, SpdkConfig, Storage, StorageCharges,
     StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
@@ -340,6 +341,9 @@ const UPLOAD_US: u64 = 600;
 /// `UPLOADS` estimates concurrent uploads at [`Rest::OWNER_REMOVES`] fills per second and [`UPLOAD_US`] microseconds per upload.
 const UPLOADS: u32 = (Rest::OWNER_REMOVES * UPLOAD_US / 1_000_000) as u32;
 const _: () = assert!(PUTS_MAX <= UPLOADS && UPLOADS == 64 && UPLOAD_US < UPLOAD_RETRY_US);
+const LOOKUP_TRIES: usize = 3;
+const LOOKUP_WORK: usize = 1024;
+const _: () = assert!(begin_most(PUTS_MOST as usize, LOOKUP_TRIES) <= LOOKUP_WORK);
 const OUTRUN: (u64, u64) = (
     Rest::OWNER_REMOVES / 2,
     Rest::OWNER_REMOVES * 2 * IO_UNIT as u64,
@@ -347,7 +351,6 @@ const OUTRUN: (u64, u64) = (
 /// `OWNER_FILLS` models one owner's fill rate in fills per second.
 const OWNER_FILLS: u64 = 172_856;
 const FULL_UPLOADS: u32 = 2 * UPLOADS;
-const _: () = assert!(FULL_UPLOADS <= PUTS_ALL - PUTS_MAX);
 const FULL: (u64, u64) = (OWNER_FILLS, OWNER_FILLS * 2 * IO_UNIT as u64);
 
 /// When `follows` is `Follows::Stated`, both rates meet their [`FULL`] thresholds, and the largest object plus [`METADATA_CAP`] fits in one fragment, the upload limit is the clients' small put places, held between [`UPLOADS`] and [`FULL_UPLOADS`].
@@ -992,8 +995,8 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
             max_wait_us: 30_000_000,
         },
         batch,
-        lookup_retries: 3,
-        lookup_work: 1024,
+        lookup_retries: LOOKUP_TRIES,
+        lookup_work: LOOKUP_WORK,
         request_slots: 0,
         peer_requests: 0,
         get_reserve: 1,
