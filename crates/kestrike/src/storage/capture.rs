@@ -602,7 +602,8 @@ impl<P: Platform> Storage<P> {
         )?;
         // The start sealed the open block, which now waits for its write.
         pool.suffix_wake(&capture.suffix);
-        Ok(super::recovery::CaptureStarted { counter, t0 })
+        let cut = capture.cut().ok_or(CaptureError::Idle)?;
+        Ok(super::recovery::CaptureStarted { counter, t0, cut })
     }
     #[cfg(test)]
     pub(crate) fn step_read_again(&self) {
@@ -1287,13 +1288,22 @@ impl<P: Platform> Storage<P> {
         policy: &mut super::recovery::CapturePolicy,
         counter: u32,
     ) -> Result<(), CaptureError> {
+        self.end_capture(policy, counter).map(|_| ())
+    }
+    /// As [`finish_capture`](Self::finish_capture). Returns the suffix log's head at that end, and its `exit_reach`.
+    pub(crate) fn end_capture(
+        &self,
+        policy: &mut super::recovery::CapturePolicy,
+        counter: u32,
+    ) -> Result<(u64, u64), CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
         capture.finish();
         pool.suffix_wake(&capture.suffix);
+        let log = (capture.suffix.head(), capture.suffix.exit_reach());
         drop(capture);
         policy.finished();
-        Ok(())
+        Ok(log)
     }
 }

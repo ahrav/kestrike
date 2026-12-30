@@ -48,7 +48,7 @@ use kestrike::failover::restart::Check;
 use kestrike::failover::retire::Target;
 use kestrike::host::config::{ClockSource, Config};
 use kestrike::host::cycle::CycleEnd;
-use kestrike::host::duties::NamedVersion;
+use kestrike::host::duties::{NamedVersion, PassEnd, Unpublished};
 use kestrike::host::lab::LabStop;
 use kestrike::host::link::Incarnation;
 use kestrike::host::panic_note;
@@ -73,7 +73,7 @@ use super::clock::{Clocks, clocks};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{
-    Counted, Last, Lines, Under, kept_panic, offered, panicked, quiet_panics, tell,
+    Counted, Last, Lines, Under, kept_panic, offered, panicked, quiet_panics, tell, tell_passes,
 };
 use super::start::{
     Seated, Start, Words, cleaned, closed, finished, guarded, held_under, left, mapped, on,
@@ -3417,6 +3417,50 @@ fn the_tenure_s_line_gives_its_last_counts_and_the_greatest_age_that_its_view_re
         counted.to_string(),
         format!("{sampled} following_reads=70 kept_reads=700 undated_fills=0 journal_waits=3")
     );
+}
+
+/// Each pass that ended has one line, in the order of the ends, a pass that published nothing among them. A run that
+/// wrote only the latest end, or only the published ones, hides a pass that a record of a measured run has to count.
+#[test]
+fn each_pass_that_ended_has_one_line_and_an_unpublished_one_says_why() {
+    let (out, err) = (Kept::default(), Kept::default());
+    let lines = patient(out, err.clone()).expect("the handoffs");
+    let pass = |capture, published| PassEnd {
+        capture,
+        published,
+        began_us_ago: 3_100_000,
+        cut: 20_480,
+        log: Some((24_000, 32_768)),
+        objects: 1_165_536,
+    };
+    let (seventh, eighth) = (pass(7, Err(Unpublished::Refused)), pass(8, Ok(())));
+    let ninth = PassEnd {
+        log: None,
+        ..pass(9, Err(Unpublished::Stopped))
+    };
+    let mut told = None;
+    for ends in [
+        &[][..],
+        &[seventh],
+        &[seventh],
+        &[seventh, eighth],
+        &[seventh, eighth, ninth],
+    ] {
+        tell_passes(&lines.err, &mut told, ends.iter().copied());
+    }
+    lines.finish();
+    let said = |capture: u32, published: &str, head: &str, reach: &str| {
+        format!(
+            "kestrike-owner: run: pass: capture={capture} published={published} began_us_ago=3100000 cut=20480 \
+             head={head} objects=1165536 reach={reach}\n"
+        )
+    };
+    let lines = [
+        said(7, "no:refused", "24000", "32768"),
+        said(8, "yes", "24000", "32768"),
+        said(9, "no:stopped", "none", "none"),
+    ];
+    assert_eq!(err.text(), lines.concat());
 }
 
 /// The panic a process kept is named where a line of the run is written ([`panicking`]): by the run's end,

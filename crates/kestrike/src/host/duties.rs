@@ -2330,7 +2330,7 @@ fn cause(trigger: &Trigger) -> Cause {
 mod capture;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use capture::{Ahead, PassAt, Passes, blocks_let_in, publish_ahead_due};
-pub use capture::{CaptureRefusal, NamedVersion, Uncaptured};
+pub use capture::{CaptureRefusal, NamedVersion, PassEnd, Uncaptured, Unpublished};
 #[path = "duties_status.rs"]
 mod status;
 pub use status::{Linked, STATUS_US, StorePace};
