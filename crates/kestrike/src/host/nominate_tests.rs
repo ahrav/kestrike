@@ -164,11 +164,13 @@ impl<S: Store> Store for Behind<'_, S> {
 }
 
 /// What a nomination did beside its store: the witnesses it wrote, the clock's reading at each listing
-/// it asked for, how often it waited, and how often it looked for the service.
+/// it asked for and at that listing's return, how often it waited, and how often it looked for the
+/// service.
 #[derive(Debug, Default)]
 struct Beheld {
     witnesses: Vec<Revalidated>,
     listed_us: Vec<u64>,
+    returned_us: Vec<u64>,
     waits: usize,
     looks: usize,
 }
@@ -183,7 +185,19 @@ fn nominated<S: Store>(
     store: &Shared,
     over: S,
     traced: Option<&Recorder>,
+    at: impl FnMut(&'static str),
+) -> (Result<Option<Revalidated>, Unnominated>, Beheld) {
+    nominated_taking(store, over, traced, at, (0, 0))
+}
+
+/// [`nominated`] on a clock on which each listing takes `took.0` and each write of a witness `took.1`,
+/// in microseconds, between its request and its return.
+fn nominated_taking<S: Store>(
+    store: &Shared,
+    over: S,
+    traced: Option<&Recorder>,
     mut at: impl FnMut(&'static str),
+    took: (u64, u64),
 ) -> (Result<Option<Revalidated>, Unnominated>, Beheld) {
     let (gate, bounds) = (StandbyGate::qualified(), bounds_of(limits()));
     let (now, ended) = (Cell::new(START_US), Cell::new(false));
@@ -222,6 +236,8 @@ fn nominated<S: Store>(
             listed: &mut || {
                 beheld.borrow_mut().listed_us.push(now.get());
                 (*at.borrow_mut())("listing");
+                now.set(now.get() + took.0);
+                beheld.borrow_mut().returned_us.push(now.get());
                 Ok(vec![instance_of(d_host()).as_str().to_owned()])
             },
             witness: &mut |witness| {
@@ -230,6 +246,7 @@ fn nominated<S: Store>(
                 }
                 beheld.borrow_mut().witnesses.push(*witness);
                 (*at.borrow_mut())("witness");
+                now.set(now.get() + took.1);
                 Ok(())
             },
             serves: &mut || {
@@ -391,6 +408,57 @@ fn a_target_that_moves_inside_the_fence_asks_a_second_witness_and_both_settle_ti
     ];
     assert_eq!(beheld.listed_us, listed);
     assert_eq!(beheld.waits, 1 + 4 + 600 + 4 + 600 + 1);
+    assert!(volume_now(&store).deposed(owner_host()).is_some());
+}
+
+/// FENCE-STATED on a clock on which a listing takes time: each returns eleven seconds behind its request.
+/// The first listing of the mark is dated behind its return and the second ahead of its request, and a
+/// settle time lies between the two. Worked by hand for a nomination with no retry: the witness is
+/// written at 1,001,000 and expires at 5,001,000, where the end's listing is asked; it returns at
+/// 16,001,000, the end's write takes seven seconds, and the reading behind it is 23,001,000. The first
+/// listing is asked 300 s behind that, at 323,001,000, and returns at 334,001,000; the second is asked
+/// 300 s behind that return, at 634,001,000, and the mark's newest behind its return, at 645,001,000.
+/// The second half moves the target inside the fence, as the case above does, and holds the same
+/// distance in the first round and in the retried one. A nomination that dated the first listing ahead
+/// of its request asks the second 300 s behind that request, 289 s behind the first's return, and fails
+/// each half.
+#[test]
+fn the_second_listing_of_the_mark_is_asked_a_settle_time_behind_the_first_s_return() {
+    const LISTING_US: u64 = 11_000_000;
+    let store = served();
+    let took = (LISTING_US, 0);
+    let (ended, beheld) = nominated_taking(&store, store.clone(), None, |_| {}, took);
+    assert_eq!(ended.ok(), Some(Some(witness(ATTEMPTS))));
+    let listed = [5_001_000, 323_001_000, 634_001_000, 645_001_000];
+    assert_eq!(
+        (beheld.listed_us.as_slice(), beheld.waits),
+        (&listed[..], 606)
+    );
+    assert_eq!(beheld.returned_us[1], 334_001_000);
+    assert_eq!(beheld.listed_us[2] - beheld.returned_us[1], 300_000_000);
+    assert!(volume_now(&store).deposed(owner_host()).is_some());
+
+    let store = served();
+    let waits = Cell::new(0_usize);
+    let bump = |point: &'static str| {
+        waits.set(waits.get() + usize::from(point == "wait"));
+        if point == "wait" && waits.get() == 1 + 4 + 450 {
+            let mut owner = client(&store);
+            let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            owner.bump(&read).expect("the owner's next attempt");
+        }
+    };
+    let (ended, beheld) = nominated_taking(&store, store.clone(), None, bump, took);
+    assert!(ended.is_ok(), "{ended:?}");
+    assert_eq!(
+        beheld.listed_us.len(),
+        7,
+        "two rounds of three and the newest"
+    );
+    for (first, second) in [(1, 2), (4, 5)] {
+        let apart = beheld.listed_us[second] - beheld.returned_us[first];
+        assert_eq!(apart, 300_000_000, "the listings {first} and {second}");
+    }
     assert!(volume_now(&store).deposed(owner_host()).is_some());
 }
 

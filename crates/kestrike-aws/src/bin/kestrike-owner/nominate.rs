@@ -148,7 +148,7 @@ this host's boot clock, and whether or not this host's owner took the file, it \
 writes the takeover fence of the owner the shard's record names: the end of that owner's attach entry, \
 over a listing that names both instances of the pair, and then the fence's mark, behind two listings of \
 this host's configured instance, the first stated 300 s behind the end's return and the second 300 s \
-behind the first, on this host's boot clock. A nomination that writes the mark so takes 600 s at the \
+behind the first's return, on this host's boot clock. A nomination that writes the mark so takes 600 s at the \
 least, and no option, configuration member or environment value shortens it. One that finds the \
 former owner's mark standing follows a nomination that stopped: it waits no settle time and writes no \
 mark, and its cycle does not count. It takes no owner lock and reads nothing of the \

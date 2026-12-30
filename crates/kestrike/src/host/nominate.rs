@@ -37,9 +37,11 @@
 //!   behind a control plane's detach of the owner's instance, and a lab pair has no such loop, so the
 //!   nomination writes the fence through the reconciler's own functions in that loop's order
 //!   ([`fenced`]): `Reconciler::deposition` and `Reconciler::end_deposed`, over a listing that names both
-//!   instances of the pair; a reading of the clock behind that end's return; two listings, each stated
-//!   behind a wait of the zone loop's settle time, [`DETACH_SETTLE_US`], from the reading ahead of it,
-//!   with the reading at which it was stated; and `Reconciler::deposition` again and
+//!   instances of the pair; a reading of the clock behind that end's return; two listings, the first
+//!   stated behind a wait of the zone loop's settle time, [`DETACH_SETTLE_US`], from that reading and
+//!   dated by a reading behind its return, the second stated behind a wait of that settle time from
+//!   the first's date and dated by a reading ahead of its request, so a settle time lies between the
+//!   first's return and the second's request; and `Reconciler::deposition` again and
 //!   `Reconciler::mark_deposed`, whose newest listing is stated anew. The two listings of the mark and
 //!   its newest listing are the caller's statement, the standby's configured instance alone. No option
 //!   shortens a settle time, and a retry behind a moved target waits both again. A mark that stands is
@@ -342,15 +344,18 @@ fn fenced<S: Store, L: WatermarkLog>(
         });
     ended.map_err(Unnominated::Fence)?;
     let requested = now()?;
-    let mut settled = |after: u64| -> Result<(u64, Vec<String>), Unnominated> {
+    // The earlier listing is dated by a reading behind its return and the later one by a reading ahead
+    // of its request, as the reconciler's `Listing` asks: the two are stated a settle time apart.
+    let mut settled = |after: u64, behind: bool| -> Result<(u64, Vec<String>), Unnominated> {
         while now()?.saturating_sub(after) < DETACH_SETTLE_US {
             pause().map_err(Unnominated::Look)?;
         }
-        let at = now()?;
-        Ok((at, stated()?))
+        let ahead = now()?;
+        let rows = stated()?;
+        Ok((if behind { now()? } else { ahead }, rows))
     };
-    let first = settled(requested)?;
-    let second = settled(first.0)?;
+    let first = settled(requested, true)?;
+    let second = settled(first.0, false)?;
     let listings = [&first, &second].map(|(at, rows)| Listing {
         at: *at,
         instances: rows,

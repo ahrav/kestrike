@@ -285,7 +285,7 @@
 //! seconds behind its write and whether or not the standby's owner took the witness file, and then the
 //! fence's mark, behind two listings stated from
 //! the standby's configuration, the first 300 s behind the end's return and the second 300 s behind the
-//! first. In the standby's wait that mark starts the takeover: a witness with no mark starts a takeover
+//! first's return. In the standby's wait that mark starts the takeover: a witness with no mark starts a takeover
 //! that is refused with no write and no device command. So the mark that the lab command
 //! wrote started the takeover, or the run cannot tell from its records which of the two the wait took
 //! first; what the nomination did is the designation, the witness and the fence. A cycle counts only
