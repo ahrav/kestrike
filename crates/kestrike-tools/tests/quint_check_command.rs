@@ -748,10 +748,11 @@ struct Tally {
 
 /// The rows [`held`] may skip, in the document's order. Each names a model whose blob in the checkout
 /// differs from the recorded one.
-const SKIPPED: [&str; 7] = [
+const SKIPPED: [&str; 8] = [
     "the-session-family-runs-a-case",
     "the-preserve-family-runs-a-case",
     "the-suffix-family-runs-a-case",
+    "the-put-family-runs-a-case",
     "the-settle-family-runs-a-case",
     "the-window-family-runs-a-case",
     "the-watermark-family-runs-a-case",

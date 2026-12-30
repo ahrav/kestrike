@@ -432,6 +432,7 @@ const MODELS: [(&str, &[&str]); 57] = [
     (
         "put.qnt",
         &[
+            "GrantNeedsStandingRecord",
             "HeaderLast",
             "PublishedClientBytes",
             "PublishedComplete",

@@ -2486,6 +2486,9 @@ when the step's test selection or the nightly pin changes.
   case-seconds at eight workers one case at a time beside builds on that host
   under the same versions, `window-safety-lent` 108 seconds for 4,428,726
   distinct states,
+  the thirteen put cases of an upload revoked ahead of its READY and of a
+  publication that waits, which took 58 case-seconds at eight workers one case
+  at a time on that host under the same versions,
   and the 207 gate, grace, visit, extent, lookup and escrow cases, which took
   707 seconds at eight workers on an 18-core Apple silicon workstation, under
   macOS builds of Node.js v24.22.0 and the pinned JDK version. The runner has
