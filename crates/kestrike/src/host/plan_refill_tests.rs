@@ -30,14 +30,14 @@ const LOOKS: u32 = 50_000;
 /// `Clock` holds a store or listing call on the lane's threads until the owner's simulated time passes the call's end.
 /// The owner advances simulated time only when the kernel reports that the lane's threads are asleep.
 #[derive(Default)]
-struct Clock {
+pub(super) struct Clock {
     state: Mutex<(u64, Vec<u64>)>,
     turned: Condvar,
     tasks: Mutex<BTreeSet<PathBuf>>,
 }
 
 impl Clock {
-    fn pass(&self, length_us: u64) -> (u64, u64) {
+    pub(super) fn pass(&self, length_us: u64) -> (u64, u64) {
         let task = std::fs::read_link("/proc/thread-self").expect("the calling thread's entry");
         self.tasks
             .lock()
@@ -66,7 +66,7 @@ impl Clock {
         (from, state.0)
     }
 
-    fn settle(&self) {
+    pub(super) fn settle(&self) {
         let tasks = self.tasks.lock().unwrap().clone();
         let runs = |task: &PathBuf| {
             let stat = std::fs::read_to_string(task.join("stat"));
@@ -87,7 +87,7 @@ impl Clock {
         panic!("a thread of the lane never slept in {LOOKS} looks at its state: {tasks:?}");
     }
 
-    fn set(&self, now: u64) {
+    pub(super) fn set(&self, now: u64) {
         let mut state = self.state.lock().unwrap();
         state.0 = now;
         if state.1.iter().all(|end| *end > now) {
