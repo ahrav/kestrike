@@ -1,19 +1,19 @@
 //! The cases of the lab nomination, over the store's test double under the test build's gate: the order of its
-//! writes, a stale target retried from a new read, a census refusal that ends it with no further write, and
-//! the same writes beside an owner that serves.
+//! writes, a stale target retried from a new read, a census refusal that ends it with no further write, an
+//! owner that is not the pair's other host, and the same writes beside an owner that serves.
 
 use std::cell::{Cell, RefCell};
 
 use super::{Beside, Standby, Unnominated, ZONE, nominate};
 use crate::bind::supervise::WITNESS_US;
-use crate::failover::attachments::Peer;
+use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::bounds::Bounds;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{Pair, Registrant, Report, ReservationType};
 use crate::failover::identity::{Incarnation, Key as ReservationKey};
 use crate::failover::poll::{self, Reads, Verdict};
 use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, enroll_standby};
-use crate::failover::records::{ShardRecord, VolumeRecord};
+use crate::failover::records::{Host, ShardRecord, VolumeRecord};
 use crate::failover::restart::tests::{
     host as owner_host, own, shard_now, shard_record, store, volume_id, volume_record_of,
 };
@@ -59,12 +59,22 @@ fn pair_of_hosts() -> [Peer; 2] {
     })
 }
 
+/// The lookup of an owner host's instance, as the standby's configuration lists the pair: A and D.
+fn listed(host: Host) -> Option<InstanceId> {
+    [owner_host(), d_host()]
+        .contains(&host)
+        .then(|| instance_of(host))
+}
+
+/// A lookup of an owner host's instance, as a nomination takes one.
+type Lookup<'l> = &'l dyn Fn(Host) -> Option<InstanceId>;
+
 /// The standby D of the cases.
-fn standby<'s>(peers: &'s [Peer], bounds: &'s Bounds) -> Standby<'s> {
+fn standby(bounds: &Bounds) -> Standby<'_> {
     Standby {
         shard: shard(),
         holder: holder_of(d_host()),
-        peers,
+        instance: &listed,
         bounds,
     }
 }
@@ -111,14 +121,13 @@ fn nominated<S: Store>(
     mut at: impl FnMut(&'static str),
 ) -> (Result<Option<Revalidated>, Unnominated>, Vec<Revalidated>) {
     let (gate, bounds) = (StandbyGate::qualified(), bounds_of(limits()));
-    let peers = pair_of_hosts();
     let mut reconciler = Reconciler::new(Client::open(over, MemLog::default()).unwrap());
     let (enrolled, witnesses) = (Cell::new(false), RefCell::new(Vec::new()));
     let at = RefCell::new(&mut at);
     let ended = nominate(
         &gate,
         &mut reconciler,
-        &standby(&peers, &bounds),
+        &standby(&bounds),
         Beside {
             now_us: &mut || Some(1_000),
             pause: &mut || {
@@ -250,6 +259,47 @@ fn a_census_refusal_ends_the_nomination_with_its_error_and_no_further_write() {
     assert_eq!(writes(&traced), ordered()[..2]);
     assert_eq!(slot(&store), Some(taken));
     assert_eq!(shard_now(&store).standby, None);
+}
+
+/// A nomination ends by name ahead of its first write where the shard's record names an owner that is not
+/// the pair's other host: a host whose instance the standby's lookup does not give, and the standby's own
+/// host. The first row's lookup knows D alone, and the second row's standby is A itself, which the record
+/// names owner. A nomination that took its own instance for an unlisted owner, or that went on for the host
+/// the record names owner, ends with the attach record's refusal, which names no owner.
+#[test]
+fn an_owner_that_is_not_the_pair_s_other_host_ends_the_nomination_ahead_of_its_first_write() {
+    let d_alone = |host: Host| (host == d_host()).then(|| instance_of(host));
+    let rows: [(Lookup<'_>, Host); 2] = [(&d_alone, d_host()), (&listed, owner_host())];
+    let mut wrong = Vec::new();
+    for (instance, host) in rows {
+        let store = served();
+        let traced = Recorder::new(&store);
+        let (gate, bounds) = (StandbyGate::qualified(), bounds_of(limits()));
+        let mut reconciler =
+            Reconciler::new(Client::open(traced.clone(), MemLog::default()).unwrap());
+        let named = Standby {
+            holder: holder_of(host),
+            instance,
+            ..standby(&bounds)
+        };
+        let ended = nominate(
+            &gate,
+            &mut reconciler,
+            &named,
+            Beside {
+                now_us: &mut || Some(1_000),
+                pause: &mut || panic!("a nomination that named no pair waits for nothing"),
+                witness: &mut |_| panic!("a nomination that named no pair writes no witness"),
+                serves: &mut || panic!("a nomination that named no pair looks for no service"),
+            },
+        );
+        let owner = owner_host();
+        let refused = matches!(&ended, Err(Unnominated::Owner(named)) if *named == owner);
+        if !refused || !writes(&traced).is_empty() {
+            wrong.push((host, format!("{ended:?}"), writes(&traced)));
+        }
+    }
+    assert!(wrong.is_empty(), "(standby, end, writes): {wrong:#?}");
 }
 
 /// The poll of the owner A over the records as they stand, as an owner that serves makes it: its Report

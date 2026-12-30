@@ -14,8 +14,9 @@
 //! output stays empty and no complete line is owed: the stream holds
 //! none of it or a prefix of it. A build under
 //! the lab cfg prints a line that names it a lab build first; it answers
-//! twelve words, `init`, `reset`, `format-set`, `retire`, `abandon`, `run`,
-//! `supervise`, `status`, `start`, `kill`, `supervised-restart` and `stop`,
+//! thirteen words, `init`, `reset`, `format-set`, `retire`, `abandon`, `run`,
+//! `supervise`, `status`, `start`, `kill`, `supervised-restart`, `stop` and
+//! `nominate`,
 //! and refuses every other
 //! invocation behind that line.
 //! The serving composition of `kestrike::host` stands behind

@@ -6,7 +6,8 @@
 //!
 //! Invariants:
 //!
-//! - ORDER: one nomination makes, in this order: the standby's attach record
+//! - ORDER: one nomination makes, in this order: a read of the shard's record for the host it names owner
+//!   (PAIR-BY-LOOKUP); the standby's attach record
 //!   (`Reconciler::record_standby`); the wait for the pair that the standby's own wait enrolls, which the
 //!   nomination reads and never writes; a read of the shard's `(g, owner, E)`; the census slot of the
 //!   candidate at that target (`Reconciler::reserve`); the designation (`Reconciler::designate`); a second
@@ -24,6 +25,10 @@
 //!   time.
 //! - REFUSAL-ENDS: every other refusal ends the nomination with that refusal and no further write, the
 //!   census's refusal of the candidate among them.
+//! - PAIR-BY-LOOKUP: the nomination is given the standby and a lookup of an owner host's instance, and
+//!   takes the pair's other host from the shard's record: the host that record names owner, with the
+//!   instance the lookup gives for it. Where that record names the standby's own host, or a host the
+//!   lookup does not know, the nomination ends by name ahead of its first write.
 //! - NOTHING-OF-THE-OWNER: a nomination takes no status, record or report of the shard's owner and no
 //!   evidence that a host is gone: it tells the reservation that no host is lost. Its writes are the same
 //!   beside an owner that serves and beside one whose processes are lost.
@@ -49,12 +54,12 @@ use std::path::Path;
 
 use crate::bind::supervise::WITNESS_US;
 use crate::bind::{HeldDirectory, KEPT_ACT, KeptStaging};
-use crate::failover::attachments::Peer;
+use crate::failover::attachments::{InstanceId, Peer};
 use crate::failover::bounds::Bounds;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{Binding, ReconcileError, Reconciler, StandbyGate};
-use crate::failover::records::{ERA, ShardRecord, VolumeRecord};
+use crate::failover::records::{ERA, Host, ShardRecord, VolumeRecord};
 use crate::failover::report::{
     BuildIdentity, Detector, Gauge, Headroom, HostReport, HostState, Members, SCHEMA, WriterId,
 };
@@ -78,13 +83,13 @@ pub(crate) fn log_entry(name: &[u8]) -> bool {
     super::owner_store::entry_of(name, NOMINATE_LOG)
 }
 
-/// The standby a nomination names: its shard, its volume, host and instance, the instance of each owner
-/// host of the pair, which the attach record binds an unbound live entry to, and the owner's bounds.
-#[derive(Debug, Clone, Copy)]
+/// The standby a nomination names: its shard, its volume, host and instance, the lookup of an owner host's
+/// instance, as the standby's configuration lists it, and the owner's bounds.
+#[derive(Clone, Copy)]
 pub(crate) struct Standby<'s> {
     pub(crate) shard: Shard,
     pub(crate) holder: Holder,
-    pub(crate) peers: &'s [Peer],
+    pub(crate) instance: &'s dyn Fn(Host) -> Option<InstanceId>,
     pub(crate) bounds: &'s Bounds,
 }
 
@@ -103,6 +108,9 @@ pub(crate) struct Beside<'b> {
 pub(crate) enum Unnominated {
     /// The attach record's refusal.
     Attach(ReconcileError),
+    /// The shard's record names an owner that is not the pair's other host: the standby's own host, or a
+    /// host whose instance the lookup does not give.
+    Owner(Host),
     /// A read of the volume's record or of the shard's failed.
     Records(StoreError),
     /// The census's refusal of the candidate, or the reservation's store error.
@@ -119,6 +127,12 @@ impl std::fmt::Display for Unnominated {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Attach(refused) => write!(f, "the standby's attach record: {refused:?}"),
+            Self::Owner(owner) => write!(
+                f,
+                "the shard's record names host {} owner, which is not the other owner host the \
+                 configuration lists",
+                owner.get()
+            ),
             Self::Records(error) => write!(f, "the records: {error:?}"),
             Self::Census(refused) => write!(f, "the census slot: {refused:?}"),
             Self::Designation(refused) => write!(f, "the designation: {refused:?}"),
@@ -194,7 +208,7 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
     let Standby {
         shard,
         holder,
-        peers,
+        instance,
         bounds,
     } = *standby;
     let Beside {
@@ -204,10 +218,29 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
         serves,
     } = beside;
     let (volume, host) = (holder.volume, holder.host);
+    let target = |reconciler: &mut Reconciler<S, L>| {
+        let record = reconciler.read::<ShardRecord>(Key::Shard(shard));
+        record
+            .map(|record| Target::of(record.value()))
+            .map_err(Unnominated::Records)
+    };
+    // PAIR-BY-LOOKUP: the pair is the standby and the owner the shard's record names, ahead of every write.
+    let owner = target(reconciler)?.owner;
+    let listed = instance(owner).filter(|_| owner != host);
+    let peers = [
+        Peer {
+            host: owner,
+            instance: listed.ok_or(Unnominated::Owner(owner))?,
+        },
+        Peer {
+            host,
+            instance: holder.instance,
+        },
+    ];
     // NO-LISTING: the attach record is written with no listing.
     let binding = Binding {
         instance: holder.instance,
-        unbound: peers,
+        unbound: &peers,
         listing: None,
         stated: &[],
     };
@@ -230,12 +263,6 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
         }
         pause().map_err(Unnominated::Look)?;
     }
-    let target = |reconciler: &mut Reconciler<S, L>| {
-        let record = reconciler.read::<ShardRecord>(Key::Shard(shard));
-        record
-            .map(|record| Target::of(record.value()))
-            .map_err(Unnominated::Records)
-    };
     let candidate = candidate(&holder);
     let mut last = None;
     loop {
@@ -317,8 +344,8 @@ pub(crate) fn session<S: Store>(state: &Path, store: S) -> Result<Client<S, File
 /// waiting owner: the nomination of `holder` over `store`, the store both owner hosts read, under the
 /// standby gate its caller built from the host's verified assignment. The witness goes to the witness file
 /// of the state directory `state` (`bind::supervise::witnessed`), with its expiry on this host's boot clock.
-/// `looks` holds the wait between two looks and the look at the standby's record, which answers whether its
-/// newest child serves.
+/// `instance` is the configuration's lookup of an owner host's instance, and `looks` holds the wait between
+/// two looks and the look at the standby's record, which answers whether its newest child serves.
 ///
 /// # Errors
 ///
@@ -329,7 +356,7 @@ pub fn lab_nominate<S: Store>(
     state: &Path,
     store: S,
     holder: &Holder,
-    peers: &[Peer],
+    instance: &dyn Fn(Host) -> Option<InstanceId>,
     bounds: &Bounds,
     looks: (
         &mut dyn FnMut() -> io::Result<()>,
@@ -350,7 +377,7 @@ pub fn lab_nominate<S: Store>(
     let standby = Standby {
         shard: super::owner_store::shard(),
         holder: *holder,
-        peers,
+        instance,
         bounds,
     };
     let beside = Beside {

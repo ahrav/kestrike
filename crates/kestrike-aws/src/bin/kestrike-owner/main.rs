@@ -14,8 +14,8 @@
 //! where the three are set, no write of it ends or stops the process. The line is a notice to the
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
 //! behind a line that was written.
-//! The lab build recognizes twelve commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
-//! `status`, `start`, `kill`, `supervised-restart` and `stop`. For an empty argument list, an unknown first
+//! The lab build recognizes thirteen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
+//! `status`, `start`, `kill`, `supervised-restart`, `stop` and `nominate`. For an empty argument list, an unknown first
 //! argument, or `format-set` with trailing arguments, it
 //! writes `UNANSWERED` to standard error and exits with
 //! status 2: the
@@ -66,6 +66,10 @@
 //! The words themselves open no device and take no owner lock; `start` runs the bind command its caller
 //! gives, which acts on what its own words name, and no word checks that those name the configuration's
 //! volume or state directory; the child that `kill` ends holds its device.
+//! The thirteenth word, `nominate`, is the module `nominate`: on the standby's host of a lab pair, beside
+//! that host's supervised owner, it builds the standby gate from the qualification of the state directory's
+//! verified assignment, which it reads under no owner lock, opens the configuration's table and runs the
+//! nomination of its own host through the lab door. It starts no owner and opens no device.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -76,6 +80,8 @@ mod exercise;
 mod lab;
 #[cfg(all(test, kestrike_lab))]
 mod lab_tests;
+#[cfg(kestrike_lab)]
+mod nominate;
 #[cfg(kestrike_lab)]
 mod run;
 #[cfg(kestrike_lab)]
@@ -101,7 +107,7 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
 #[cfg(kestrike_lab)]
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, start, kill, supervised-restart and stop, and this command line opens with none of them";
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, start, kill, supervised-restart, stop and nominate, and this command line opens with none of them";
 
 /// For an empty argument list, an unknown first argument, or `format-set` with trailing arguments, the lab build
 /// writes `UNANSWERED` to standard error and exits with status 2.
@@ -145,7 +151,8 @@ fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
         _ => lab::invoked(words)
             .or_else(|| run::invoked(words))
             .or_else(|| supervise::invoked(words))
-            .or_else(|| exercise::invoked(words)),
+            .or_else(|| exercise::invoked(words))
+            .or_else(|| nominate::invoked(words)),
     };
     Some(answer.unwrap_or_else(|| {
         let _ = writeln!(std::io::stderr().lock(), "{UNANSWERED}");

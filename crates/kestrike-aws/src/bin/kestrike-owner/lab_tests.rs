@@ -60,6 +60,7 @@ use kestrike::storage::{CpuSet, OpenReason, ReservationLimits};
 
 use super::lab::acts::{Asked, UNKNOWN, UNWRITTEN};
 use super::lab::{DONE, FAILED, Lab, REFUSED, format_set, pair};
+use super::nominate::Nominate;
 
 /// The host key the stored assignment's tag verifies under.
 const KEY: [u8; 32] = [0x42; 32];
@@ -2052,6 +2053,100 @@ fn reset_fresh_on_a_host_with_an_owner_host_numbered_below_it_is_refused_by_name
         (status, out.as_str()),
         (Some(DONE), "reset: 1 entries removed\n")
     );
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// One `nominate` over `words`, with the table of the configuration's state directory as its store, a
+/// record whose children do not run, and no wait: a word that waited fails its case.
+fn nominate(words: &[&str]) -> (Option<u8>, String, String) {
+    let words: Vec<OsString> = words.iter().map(OsString::from).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let status = Nominate {
+        store: &opened,
+        running: &|_| false,
+        pause: &|_| panic!("a nomination that is refused waits for nothing"),
+        out: &mut out,
+        err: &mut err,
+    }
+    .invoked(&words);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("text");
+    (status, text(out), text(err))
+}
+
+/// A command line of `nominate` in another form than `nominate --config FILE`, and a FILE the loader
+/// refuses, each end at status 2 with the usage text or the refusal's line and nothing else: no table is
+/// opened and no byte of either directory changes. A first word that is not `nominate` is not the word's.
+#[test]
+fn nominate_refuses_another_command_line_and_a_refused_configuration_at_status_2_with_nothing_opened()
+ {
+    let _locks = locking();
+    let (files, state, path) = lab_host("nominate-refused", None);
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    let before = snapshot([&files, &state]);
+    let usage = format!("{}\n", crate::nominate::USAGE);
+    let lines: [&[&str]; 4] = [
+        &["nominate"],
+        &["nominate", "--config"],
+        &["nominate", "--file", config],
+        &["nominate", "--config", config, "fresh"],
+    ];
+    for words in lines {
+        let refused = (Some(REFUSED), String::new(), usage.clone());
+        assert_eq!(nominate(words), refused, "{words:?}");
+    }
+    let absent = files.join("absent.conf");
+    let absent = absent.to_str().expect("a path of text");
+    let (status, out, err) = nominate(&["nominate", "--config", absent]);
+    let opening = "kestrike-owner: nominate: the configuration is refused: ";
+    assert_eq!((status, out.as_str()), (Some(REFUSED), ""));
+    assert!(err.starts_with(opening), "{err}");
+    assert_eq!(nominate(&["start", "--config", config]).0, None);
+    assert_eq!((table.opens(), table.calls()), (0, (0, 0)));
+    assert_eq!(snapshot([&files, &state]), before);
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// `nominate` reads the host's assignment beside a held owner lock and reads the shard's record through
+/// the table it opened: on the host a seed named owner, the word ends at status 1 with the nomination's
+/// refusal of an owner that is not the pair's other host, by name, behind one open of the table and no
+/// write, and it prints no report. On a host that `init` has not run on, it ends at status 1 with the
+/// assignment's refusal and opens no table. A word that took the owner lock ends on the held lock with
+/// another line, and one that opened the table ahead of the assignment opens it on the unprovisioned host.
+#[test]
+fn nominate_reads_the_assignment_beside_a_held_lock_and_ends_with_the_nomination_s_refusal_by_name()
+{
+    let _locks = locking();
+    let (files, state, path) = lab_host("nominate-held", None);
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    let words = ["nominate", "--config", config];
+    let unsigned = "kestrike-owner: nominate: the assignment: HostKey\n";
+    let failed = |line: &str| (Some(FAILED), String::new(), line.to_owned());
+    assert_eq!(nominate(&words), failed(unsigned));
+    assert_eq!(
+        table.opens(),
+        0,
+        "no table is opened ahead of the assignment"
+    );
+    for word in [
+        &["init", "--config", config][..],
+        &["reset", "--config", config, "fresh"],
+    ] {
+        let (status, ..) = invoked(word, Some(INSTANCE));
+        assert_eq!(status, Some(DONE), "{word:?}");
+    }
+    let (opens, (_, writes)) = (table.opens(), table.calls());
+    let held = OwnerLock::acquire(&state).expect("the owner lock");
+    let owned = "kestrike-owner: nominate: the shard's record names host 7 owner, which is not the other \
+                 owner host the configuration lists\n";
+    assert_eq!(nominate(&words), failed(owned));
+    drop(held);
+    assert_eq!((table.opens(), table.calls().1), (opens + 1, writes));
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }

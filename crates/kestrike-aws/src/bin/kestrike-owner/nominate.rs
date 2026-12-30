@@ -1,0 +1,217 @@
+//! The lab build's word `nominate`: the nomination of the standby on the host the word runs on, the second
+//! owner host of a lab pair, beside that host's supervised owner while it waits.
+//!
+//! The word is a thin caller. The order of the nomination's writes and its looks are the lab door's
+//! (`kestrike::host::lab::lab_nominate`), the store is the configuration's table, and the standby's record
+//! is read through the kernel crate's reader of the supervisor's record. The word starts no owner, opens no
+//! device and takes no owner lock: the standby's owner holds that lock for its whole run.
+//!
+//! - `nominate --config FILE`: it loads the configuration through the admission the lab's other words
+//!   pass, reads the host's verified assignment from the state directory under no lock
+//!   (`lab_unlocked_assignment`) and builds the standby gate from its qualification, opens the
+//!   configuration's table, and runs the nomination of its own host for the volume the assignment names,
+//!   with the configuration's lookup of an owner host's instance (`Config::instance`), by which the
+//!   nomination names the pair's other host: the host the shard's record names owner. It ends at 0
+//!   once the supervisor's record of the state directory shows a child that serves, and prints that child.
+//!
+//! What the word keeps:
+//!
+//! - NO-LOCK-READ: the gate's assignment is read under no owner lock, through the function the lock's own
+//!   read calls: the state directory's check, the private reads of the host key and of the assignment, and
+//!   the tag's verification. The read is sound with no lock since the tag holds the assignment's bytes to
+//!   the host key read beside them, `init` alone writes the two files, under the owner lock and each only
+//!   where absent, and `reset` keeps both; a read that meets an `init` between its two files is refused.
+//! - OWN-HOST-ALONE: the standby the word nominates is the configuration's own host under the assignment's
+//!   instance, which must be the instance the configuration lists for its own host. The word is given
+//!   no other host to name.
+//! - NOTHING-OF-THE-OWNER: the word reads no status, record or report of the shard's owner and no evidence
+//!   that a host is gone. It reads the store's records and the standby's own record alone.
+//! - WAITS-HAVE-NO-BOUND: the word waits for the pair the standby's owner enrolls and for a child that
+//!   serves with no bound of its own, at looks a quarter of a second apart. Beside a host on which no
+//!   supervised owner waits, it waits until its caller's deadline ends it.
+//! - REPORTS-OR-NO-ZERO: the word's report is one line on standard output, and a word whose report that
+//!   stream refused does not end at 0.
+//!
+//! The statuses are the three of the words `supervise` and `status`: 0 for a nomination that ran to a
+//! serving child, 1 for a word that ended short behind a configuration it accepted, the nomination's
+//! refusal among its causes, and 2 for a command line or a configuration that is refused, with nothing
+//! read of the state directory and no table opened.
+
+use std::cell::Cell;
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::path::Path;
+use std::time::Duration;
+
+use kestrike::bind::pause;
+use kestrike::bind::supervise::{Run, recorded, running};
+use kestrike::failover::attachments::InstanceId;
+use kestrike::failover::poll::Holder;
+use kestrike::failover::reconcile::StandbyGate;
+use kestrike::failover::records::VolumeId;
+use kestrike::host::LabQualification;
+use kestrike::host::config::Config;
+use kestrike::host::lab::{lab_nominate, lab_unlocked_assignment};
+use kestrike::storage::store::Store;
+
+use crate::exercise::serving;
+use crate::supervise::{FAILED, REFUSED, loaded, said};
+
+/// The nomination ran to a child of the standby that serves.
+pub(crate) const DONE: u8 = 0;
+
+/// The one command line this module answers, and what the word prints.
+pub(crate) const USAGE: &str = "\
+usage: kestrike-owner nominate --config FILE
+nominate runs on the standby's host of a lab pair, beside that host's supervised owner while it waits. It \
+reads the host's verified assignment from the state directory under no owner lock, by the checks and the \
+reads of the lock's own read, which is sound because the assignment's tag verifies under the host key \
+read beside it and init alone writes the two files, each only where absent. It opens the configuration's \
+table and nominates its own host for the assignment's volume: the standby's attach record, the census \
+slot, the designation, and the witness, which it writes as the file `witness` of the state directory. It \
+takes no owner lock and reads nothing of the shard's owner. It prints \
+`nominate volume=V incarnation=N serving_us=T witness=G.H.E`, with `witness=none` where it wrote no \
+witness, once the supervisor's record shows a child that serves, as start reads one: G, H and E are the \
+generation, the owner's host number and the attempt counter of the target the last witness named. It \
+waits with no bound of its own, and its caller's deadline ends it.
+statuses:
+  0  the nomination ran, and the supervisor's record shows a child that serves
+  1  the word ended short behind a configuration it accepted
+  2  the command line or the configuration is refused, and nothing was read or opened";
+
+/// The wait between two looks at the store's records or at the supervisor's record.
+const LOOK: Duration = Duration::from_millis(250);
+
+/// What the word reads and does beside its files: the open of the store a configuration names, whether a
+/// child of the supervisor's record runs, the wait between two looks, and the two streams it prints to. The
+/// process's own invocation gives the open of the configuration's table (`table::opened`) and the kernel
+/// crate's reading of a recorded child and its pause.
+pub(crate) struct Nominate<'a, S> {
+    pub(crate) store: &'a dyn Fn(&Config) -> Result<S, String>,
+    pub(crate) running: &'a dyn Fn(&Run) -> bool,
+    pub(crate) pause: &'a dyn Fn(Duration) -> io::Result<()>,
+    pub(crate) out: &'a mut dyn Write,
+    pub(crate) err: &'a mut dyn Write,
+}
+
+/// The process's own invocation, whose words behind its name are `words`: the status of `nominate`, or
+/// `None` where the first word is another.
+pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
+    let (mut out, mut err) = (io::stdout(), io::stderr());
+    let mut nominate = Nominate {
+        store: &crate::table::opened,
+        running: &running,
+        pause: &pause,
+        out: &mut out,
+        err: &mut err,
+    };
+    nominate.invoked(words)
+}
+
+impl<S: Store> Nominate<'_, S> {
+    /// The status of the word `words` name, or `None` where their first word is not `nominate`.
+    pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
+        let (word, rest) = words.split_first()?;
+        if word != "nominate" {
+            return None;
+        }
+        let file = match rest {
+            [flag, file] if flag == "--config" => Path::new(file),
+            _ => {
+                let _ = writeln!(self.err, "{USAGE}");
+                return Some(REFUSED);
+            }
+        };
+        Some(match loaded("nominate", file, self.err) {
+            Ok(config) => self.nominate(&config),
+            Err(status) => status,
+        })
+    }
+
+    /// Prints `line` on the error stream as the word's last word to its operator and returns `status`.
+    fn ended(&mut self, status: u8, line: impl std::fmt::Display) -> u8 {
+        said(self.err, format_args!("nominate: {line}"));
+        status
+    }
+
+    /// The nomination of `config`'s own host (NO-LOCK-READ, OWN-HOST-ALONE), and its report.
+    fn nominate(&mut self, config: &Config) -> u8 {
+        let assignment = match lab_unlocked_assignment(&config.state) {
+            Ok(assignment) => assignment,
+            Err(error) => return self.ended(FAILED, format_args!("the assignment: {error:?}")),
+        };
+        let qualification = LabQualification::new(&assignment);
+        let gate = StandbyGate::lab(&qualification);
+        let named = (
+            VolumeId::new(qualification.volume()),
+            InstanceId::new(qualification.instance()),
+        );
+        let (Some(volume), Some(instance)) = named else {
+            let unnamed = "the assignment names a volume or an instance no record names";
+            return self.ended(FAILED, unnamed);
+        };
+        if config.instance(config.host) != Some(instance) {
+            let other = "the assignment names another instance than the configuration lists for its own host";
+            return self.ended(FAILED, other);
+        }
+        let holder = Holder {
+            volume,
+            host: config.host,
+            instance,
+        };
+        let listed = |host| config.instance(host);
+        let store = match (self.store)(config) {
+            Ok(store) => store,
+            Err(failed) => return self.ended(FAILED, failed),
+        };
+        // The child that the last look took as one that serves, for the report.
+        let served = Cell::new(None);
+        let (pause, running) = (self.pause, self.running);
+        let mut wait = || pause(LOOK);
+        let mut serves = || {
+            let runs = match recorded(&config.state) {
+                Ok(runs) => runs,
+                // No record stands ahead of a supervisor's first start.
+                Err(absent) if absent.kind() == io::ErrorKind::NotFound => Vec::new(),
+                Err(error) => return Err(error),
+            };
+            let child = serving(&runs, running);
+            served.set(child.map(|(run, serving_us)| (run.start.incarnation.get(), serving_us)));
+            Ok(served.get().is_some())
+        };
+        let state = &config.state;
+        let looks: (&mut dyn FnMut() -> _, &mut dyn FnMut() -> _) = (&mut wait, &mut serves);
+        let nominated = lab_nominate(&gate, state, store, &holder, &listed, &config.bounds, looks);
+        let witness = match nominated {
+            Ok(witness) => witness,
+            // The door's text names the word.
+            Err(refused) => {
+                said(self.err, refused);
+                return FAILED;
+            }
+        };
+        let Some((incarnation, serving_us)) = served.get() else {
+            return self.ended(FAILED, "the nomination ended with no child that serves");
+        };
+        let witness = witness.map_or_else(
+            || "none".to_owned(),
+            |witness| {
+                let target = witness.target;
+                let (g, owner, e) = (target.generation.get(), target.owner.get(), target.attempts);
+                format!("{g}.{owner}.{e}")
+            },
+        );
+        let volume = volume.as_str();
+        let report = format!(
+            "nominate volume={volume} incarnation={incarnation} serving_us={serving_us} witness={witness}\n"
+        );
+        let written = self.out.write_all(report.as_bytes());
+        match written.and_then(|()| self.out.flush()) {
+            Ok(()) => DONE,
+            Err(error) => {
+                let line = format_args!("standard output refused the report: {error}");
+                self.ended(FAILED, line)
+            }
+        }
+    }
+}
