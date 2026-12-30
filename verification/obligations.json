@@ -17340,6 +17340,68 @@
       "reference": "quint/joins.qnt module captureSuffix, instances of quint/capture.qnt and quint/suffix.qnt at UNCERTIFIED 4, with the prefix and the reduction CAP = 1 that crates/kestrike-tools/src/quint_check/join.rs declares and quint-check projection_cases expands; a passing case covers every joint schedule from the prefix up to the bound and is no inductive or refinement proof; capture slot s is suffix key s + 1 over units 1 and 2, split records and damage stay with the suffix model's own cases, and the capture model's crash and load are unused; retention of S rests on END and the lineage-fence premises provider-contract-handoff holds, so this record credits no unconditional P4 or R2 retention, which preserve-p4-retention-proposed holds"
     },
     {
+      "id": "join-capture-suffix-trace-correspondence",
+      "property": "join-capture-suffix-trace-correspondence; LiveAgrees; CutIsCapture; AllocatorHonorsHold; CheckpointRecovered",
+      "transition": "five committed ITF traces of the module captureSuffix of quint/joins.qnt, 82 steps together, each driven from its initial state to its last against one heap Storage of the capture model's shape with a volume attached over a simulated device, its suffix log opened by open_suffix over the store double's record: bind as the claim cursor pointed at the slot and a fill reserved and streamed through the volume, publish as the fill's publication, which appends the INSERT, start as a capture start, which seals the cut, remove as Storage::evict_step, which appends the REMOVE or is refused, release as one certification of the slots and service until the slot returns, scan as one slot through capture_next, complete as Storage::cut_intact and the pass's finish, then the stage, its units landed and read back and checkpoint::publish, seal as the log's seal, blockDone as volume ticks until the durable prefix moves, certify as checkpoint::certify, then certify_to of the certain end that the stored record gives, extend as the store's reservation of one more block and SuffixLog::extend, land as the device's execution of the waiting block write, whose completion is never posted, lose as the volume and both drivers of the storage dropped, recover as a SlotReader's load of the record's named checkpoint with its suffixes from the media, which installs nothing",
+      "invariant": "on each of the five traces, at the initial state and after each of the 82 steps: ahead of a lose the capture model's variables agree with the storage as capture-trace-correspondence compares them, and the suffix model's variables agree with the log, the four region units on the media and the stored record as suffix-trace-correspondence compares them; behind a lose the capture model's variables stand as they did ahead of it, and the region units and the stored record are compared; the model's idOf is the map from each published entry to the id of the INSERT that its publication appended, and its startCut is the cut that the pass's start sealed, which the pass's proof names too; the checkpoint that complete publishes holds the entries of the capture pass; an eviction takes the entry of the step's slot, and one that the log refuses leaves the log printing as before; at each of the four recovers the load's source is the slot that the pass's publication staged with the entries that the capture driver gave it, or the empty one of the start where the pass was lost, and the entries that the load gives, its counts of excluded, superseded and dropped records, its damage and the end it establishes are the model's; each recorded turn and action is that of its recipe's entry, a refused removal by its own name; each witness holds at the last state of its trace and at no earlier one; and a trace of another text of joins.qnt, capture.qnt or suffix.qnt, of another step count or of another recipe is refused",
+      "job": "workspace",
+      "tests": [
+        "storage::join_replay_tests::committed_join_traces_replay",
+        "storage::join_replay_tests::a_driver_that_departs_at_one_step_fails_at_a_named_state",
+        "storage::join_replay_tests::an_altered_joint_trace_fails_at_the_state_it_changes",
+        "storage::join_replay_tests::a_region_unit_that_the_medium_does_not_hold_fails_at_its_state",
+        "storage::join_replay_tests::a_removal_of_another_slot_than_the_hand_takes_fails_at_the_removal",
+        "storage::join_replay_tests::a_joint_trace_of_another_model_text_step_count_or_recipe_is_refused"
+      ],
+      "controls": [
+        {
+          "test": "storage::join_replay_tests::a_driver_that_departs_at_one_step_fails_at_a_named_state",
+          "violation": "state 2: capture: slot 0"
+        },
+        {
+          "test": "storage::join_replay_tests::a_driver_that_departs_at_one_step_fails_at_a_named_state",
+          "violation": "state 18: release returned no slot"
+        },
+        {
+          "test": "storage::join_replay_tests::a_driver_that_departs_at_one_step_fails_at_a_named_state",
+          "violation": "state 16: suffix: outstanding write"
+        },
+        {
+          "test": "storage::join_replay_tests::a_driver_that_departs_at_one_step_fails_at_a_named_state",
+          "violation": "state 18: load: recovered entries"
+        },
+        {
+          "test": "storage::join_replay_tests::a_driver_that_departs_at_one_step_fails_at_a_named_state",
+          "violation": "state 16: load: source"
+        },
+        {
+          "test": "storage::join_replay_tests::an_altered_joint_trace_fails_at_the_state_it_changes",
+          "violation": "identity map"
+        },
+        {
+          "test": "storage::join_replay_tests::an_altered_joint_trace_fails_at_the_state_it_changes",
+          "violation": "start cut"
+        },
+        {
+          "test": "storage::join_replay_tests::a_region_unit_that_the_medium_does_not_hold_fails_at_its_state",
+          "violation": "state 4: suffix: region unit 0"
+        },
+        {
+          "test": "storage::join_replay_tests::a_removal_of_another_slot_than_the_hand_takes_fails_at_the_removal",
+          "violation": "state 10: the hand took slot 0"
+        },
+        {
+          "test": "storage::join_replay_tests::a_joint_trace_of_another_model_text_step_count_or_recipe_is_refused",
+          "violation": "fixture suffix_sha256"
+        },
+        {
+          "test": "storage::join_replay_tests::a_joint_trace_of_another_model_text_step_count_or_recipe_is_refused",
+          "violation": "fixture steps"
+        }
+      ],
+      "reference": "class: simulation result, a comparison of the code with the model on five committed runs that is exhaustive over no bound of either. The sample: one directed run for each of witnessSavedExcluded (18 steps), witnessSavedKept (16), witnessReuseAfterDurable (25), witnessLostMidPass (11) and witnessRefusedInPass (12), under crates/kestrike/src/storage/join_replay_fixtures, each over the unreduced texts of joins.qnt, capture.qnt and suffix.qnt, whose SHA-256 digests its record holds; no other schedule, and no seeded trace. Steps by action: bind 11, publish 11, start 5, remove 4 and one more that the log refuses, release 1, scan 9, complete 3, seal 14, blockDone 11, certify 1, extend 1, land 2, lose 4 and recover 4. What the doubles supply: the volume runs over a simulated device whose medium outlives it, the store is an in-memory double, and the storage's clock repeats one sample; no owner, no owner thread and no takeover world runs, so nothing is shown of the owner's own order of these calls, of a fence of the lost tenure or of an install. The driver makes the seals, stages and lands the checkpoint's units in the media itself and picks the entries of the cut from the pass. The lens: an entry's id is the capture model's turn at its bind; a model unit stands for the extent that its first bind reserved; each recipe seals behind each record, where the code gathers records in one block; the model's one refusal, refusedRange, stands for the log's several causes, and the trace reaches the uncertified limit's or the reserved end's alone; the replayed schedule certifies ahead of the reuse, where the model admits the reuse without it; and the reuse is of the second bound unit, which borders the free run, since the run index of a volume of three slots holds one run. The six witnesses of the projection: these five, and witnessAbandonedRecovered, which has no trace, because it is reached only over the capture text reduced to a side list of one entry. The witnesses of the other projections of joins.qnt are replayed by no record of this name. The committed traces were made ahead of the program that this repository will hold for them: no committed program makes them again, and the replay holds each to the digests of the three model files alone"
+    },
+    {
       "id": "join-coverage-ack-recovered-membership-model",
       "property": "p5-conditional-on-end; P-N-338; AcksAgree; InvalidationNotReinstated; ExclusionCovered; DropCovered",
       "transition": "the coveragePreserve projection of quint/joins.qnt: tenure 1 of the coverage model, with both pages fenced, serves the preservation model's first tenure from the published and settled cut S = {1, 2}, up to BOUND 19 joint steps counted from the initial state and so 14 after the five-step prefix: tenure 1's INVALIDATE page compare-and-swap of key 0, the store's application, failed condition, answer or timeout, the acknowledgment together with preservation's drop by invalidation, re-reads, captures, Publish application and acknowledgment, host loss, takeover, the lineage fence, the successor's page fences and confirms, recovery once the successor fenced every page, preservation's fallback (the successor's drop of the named checkpoint, catalog entry G3 of the cold fallback's specification) once the successor fenced every page, and FILLs that coverage admits with preservation's fill or refuses alone",
