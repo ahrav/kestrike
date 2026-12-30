@@ -8,7 +8,9 @@ use super::extent::ExtentLocator;
 use super::failed_read_leaves_tests::{UNRECOVERED, held, run};
 use super::failed_writes::ReadFault;
 use super::hit_tests::{drain, last_read, published};
-use super::kept::PLACE_WORDS;
+use super::kept::KeptBytes;
+
+const PLACE_WORDS: usize = KeptBytes::of(128).words();
 use super::lease::ExtentLease;
 use super::lookup::LookupError;
 use super::lookup_tests::lookup;

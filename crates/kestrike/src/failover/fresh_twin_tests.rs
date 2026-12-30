@@ -8,6 +8,7 @@ use super::*;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::fresh::resume::Hold;
 use crate::failover::records::Namespace;
+use crate::failover::sim::on_threads;
 use crate::storage::store::{Item, Outcome, Store, Unavailable, Write};
 
 const BUMP: usize = 5;
@@ -553,21 +554,25 @@ fn name_of(end: &End) -> &'static str {
 type Pairs = std::collections::BTreeSet<(&'static str, &'static str)>;
 
 fn every_race(paused: Paused, pauses: std::ops::RangeInclusive<usize>) -> Pairs {
-    let mut seen = Pairs::new();
+    let mut races = Vec::new();
     for at in pauses {
         let paused = Paused { at, ..paused };
         let acts = undisturbed(paused).acts.get();
         for wakes in (0..=acts).flat_map(|one| (one..=acts).map(move |two| [one, two])) {
             for rests_at in at..=paused.road.last() + 1 {
-                let ran = raced(paused, wakes, rests_at);
-                let name = format!("{at} {wakes:?} {rests_at}: {:?}", ran.ends);
-                let (first, later) = &ran.ends;
-                seen.insert((name_of(first), name_of(later)));
-                one_owner(&ran, &name);
+                races.push((paused, wakes, rests_at));
             }
         }
     }
-    seen
+    let seen = on_threads(races.len(), |index| {
+        let (paused, wakes, rests_at) = races[index];
+        let ran = raced(paused, wakes, rests_at);
+        let name = format!("{} {wakes:?} {rests_at}: {:?}", paused.at, ran.ends);
+        one_owner(&ran, &name);
+        let (first, later) = &ran.ends;
+        (name_of(first), name_of(later))
+    });
+    seen.into_iter().collect()
 }
 
 fn one_owner(ran: &Raced, name: &str) {

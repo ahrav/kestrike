@@ -94,7 +94,7 @@ fn exchange(one: u64, other: u64) {
 }
 
 fn each_hit_is_the_version_last_published(disk: Disk, bdf: &str) {
-    let device = Device::blank((disk.row, disk.kind), bdf);
+    let device = Device::blank((disk.row, disk.kind), bdf, Attaches::AtTheConnect);
     let mut published = Versions::new();
     let mut serves = |tenure: &str, warm: bool, steps: &'static [Step]| {
         let (ran, _) = device.start(steps);
@@ -191,7 +191,7 @@ const FILLED: &[Step] = &[
 
 fn opens_warm_behind_each_landing(disk: Disk, bdf: &str, plant: Option<ReplayPlant>) {
     for (at, lands) in disk.lands.iter().enumerate() {
-        let device = Device::blank((disk.row, disk.kind), bdf);
+        let device = Device::blank((disk.row, disk.kind), bdf, Attaches::AtTheConnect);
         let mut published = Versions::new();
         let arm = format!("{:?}, landing {at}", disk.kind);
         device.lands.set(*lands);
@@ -253,7 +253,7 @@ fn opens_warm_behind_each_landing(disk: Disk, bdf: &str, plant: Option<ReplayPla
 }
 
 fn opens_cold_behind_a_failed_check(disk: Disk, bdf: &str) {
-    let device = Device::blank((disk.row, disk.kind), bdf);
+    let device = Device::blank((disk.row, disk.kind), bdf, Attaches::AtTheConnect);
     let store = &device.store;
     let (filled, _) = device.start(FILLED);
     assert_eq!(filled.exit, Exit::Stopped, "{:?}", filled.open);

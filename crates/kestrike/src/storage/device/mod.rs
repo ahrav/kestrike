@@ -200,13 +200,13 @@ pub use identify::{
 };
 pub(crate) use packet::{MEMPOOL_FLAGS, object_overhead};
 pub use packet::{PRIVATE, PacketLayout, RECEIVE_DATA, RECEIVE_PRIVATE};
-pub(crate) use pool::Pool;
 pub(crate) use pool::PoolAnchor;
 #[cfg(test)]
 pub(crate) use pool::Pools;
 pub use pool::{
     Buffer, BufferPoolReport, HoldError, NicHold, PoolExhausted, RxPosted, SourceRange, SpanError,
 };
+pub(crate) use pool::{Pool, Postings};
 pub use profile::{
     AtomicsRefusal, Boundary, DeriveRefusal, PersistenceProfile, ProfileKind, ProfileRefusal,
     UnitSource, completion_is_durable,
@@ -257,9 +257,9 @@ pub(crate) use spdk::{
 };
 pub use spdk::{
     DRAIN_BOUND_US, DeviceClaim, DeviceNotes, Drive, EbsCounters, EbsStatistics, Grown, HeadRead,
-    HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram, LendRefusal, Lent, LimitsError,
-    PROOF_BOUND_US, Reading, Seat, SeatPhase, Slice, SpdkAttachError, SpdkConfig, SpdkDisk,
-    StatisticsError, StatisticsFailure, StatisticsHandle, StatisticsReceipt, Turn,
+    HeadWord, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram, Leased, LendRefusal, Lent,
+    LimitsError, PROOF_BOUND_US, Reading, Seat, SeatPhase, Slice, SpdkAttachError, SpdkConfig,
+    SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle, StatisticsReceipt, Turn,
 };
 pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
 #[cfg(any(test, kestrike_lab))]

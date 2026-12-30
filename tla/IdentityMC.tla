@@ -22,6 +22,7 @@ IdNoReuseBesideUnbound == ~(\E p \in Peers, s \in Slots : wire[p][s].active # 0 
 IdNoSuperseded ==
     \A h \in Live : ~(table[h].unbound /\ table[h].op = "GET" /\ LET w == wire[table[h].peer][table[h].slot] IN
                         w.active = 0 /\ w.row = NoRow /\ w.mark = table[h].gen)
+IdNoSecondAdmission == \A e \in Epochs, p \in Peers, s \in Slots, g \in Gens : admits[e][p][s][g]["GET"] < 2
 IdNoSharedPressure == counts.pressure = 0
 IdNoReplacementDrain == ~(\E p \in Peers : epoch[p] > 1 /\ \E s \in Slots : wire[p][s].active # 0 /\ wire[p][s].mark = 0)
 IdNoStaleData == counts.dropped = 0

@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::{
-    AGREED, CLIENTS_MAX, Client, Config, ConfigError, FIELDS, FILE_BYTES, FileError, Key, admit,
-    agreed, lines_of, mapped, read, user,
+    AGREED, CLIENTS_MAX, Client, ClockSource, Config, ConfigError, FIELDS, FILE_BYTES, FileError,
+    Key, admit, agreed, lines_of, mapped, read, user,
 };
 use crate::bind::fixture::StandInOverflow;
 use crate::failover::attachments::InstanceId;
@@ -602,6 +602,8 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
         keys_max: 1024,
         object_bytes: 1 << 20,
         engine_bytes: 1 << 28,
+        clock: ClockSource::Fixture,
+        store_call_us: 0,
         volume_iops: None,
         volume_bytes_per_sec: None,
         owners: 1,
@@ -779,6 +781,60 @@ fn the_two_rates_of_the_volume_are_stated_together_and_each_is_a_count_above_zer
             "{key}"
         );
     }
+}
+
+/// The key `clock` names the owner's clock provider by one of two words, matched byte for byte. A value that
+/// is neither word is refused by the key's name, the fixture's test name, an empty value, a word in another
+/// case and a word ahead of a space among them: a loader that read an unknown word as either clock would
+/// start an owner under a provider its file does not name. A second line is refused as a repeated key, also
+/// where both lines hold the same word. A file with no line of the key loads as the fixture, so a file
+/// written ahead of the key keeps the provider its volume was written under. Each word loads as the source it
+/// names and changes no other field: the load equals the load of the file without the line, the clock apart.
+#[test]
+fn the_key_clock_takes_one_of_two_words_and_a_file_without_it_reads_the_fixture() {
+    let field = Key::Field;
+    let clock = |text: &str| parse(text).map(|config| config.clock);
+    for value in ["scripted", "", "Segment", "fixture "] {
+        let refused = clock(&and(&format!("clock={value}")));
+        assert_eq!(
+            refused,
+            Err(ConfigError::Value(field("clock"))),
+            "clock={value}"
+        );
+    }
+    let twice = clock(&and("clock=segment\nclock=segment"));
+    assert_eq!(twice, Err(ConfigError::Repeated(field("clock"))));
+    let bare = parse(VALID).expect("the file with no line of the key");
+    assert_eq!(bare.clock, ClockSource::Fixture);
+    let words = [
+        ("segment", ClockSource::Segment),
+        ("fixture", ClockSource::Fixture),
+    ];
+    for (word, source) in words {
+        let loaded = parse(&and(&format!("clock={word}"))).expect("a word of the key");
+        assert_eq!(loaded.clock, source, "clock={word}");
+        let apart = Config {
+            clock: bare.clock,
+            ..loaded
+        };
+        assert_eq!(apart, bare, "clock={word} changes no other field");
+    }
+}
+
+/// A build without the lab cfg opens no file store, so it refuses the key `store_call_us` by its name, at 0 as well,
+/// and a file without the key loads with none. A loader that took the key here would let a file that a lab run wrote
+/// start under a build that keeps no such pace.
+#[test]
+fn the_key_store_call_us_is_refused_by_name_outside_a_lab_build() {
+    for value in ["0", "5000", "", "x"] {
+        assert_eq!(
+            parse(&and(&format!("store_call_us={value}"))),
+            Err(ConfigError::Value(Key::Field("store_call_us"))),
+            "store_call_us={value}"
+        );
+    }
+    let bare = parse(VALID).expect("the file with no line of the key");
+    assert_eq!(bare.store_call_us, 0);
 }
 
 /// Each number is read into the whole width of its type. The widest value a constructor takes loads, and so

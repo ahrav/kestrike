@@ -6,8 +6,9 @@
     "blobs": {
       "quint/check.py": "8747df080ea10438b2836b802fe1524cc37038d0",
       "quint/binder_check.py": "d696f8cbec08219ce7174e199701851d3959440e",
-      "quint/binder.qnt": "b6dfacae27b192b0a0c7244ec43c93d9bb284fbd"
-    }
+      "quint/binder.qnt": "d1782798472823548411286d76f30fbf3703e711"
+    },
+    "again": {"commit": "0d8bbe8f2139b0e1cde54bdfd928ebd4c3d626ce", "paths": ["quint/binder.qnt"], "rows": 86, "command": "each row's digest of its binder.qnt copy, in its files and, where the row holds a result, in that result's inputs, is the digest of the binder.qnt copy that the frozen quint/binder_check.py gives for each case over the model at commit, where the model takes a reboot, a serial for the device at each address, a bind over the binder's own earlier record and a function that leaves its address; over the model of the head's blobs ahead of this entry the same program gave each of the 67 case rows and input rows as recorded; blobs names the model's blob at commit; every other part of each row stands as recorded, and so do the stand-in's logs, whose state counts are those of the model of this head's commit"}
   },
   "quint": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\" >&2\nIFS= read -r status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
   "cargo": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\" >&2\nIFS= read -r status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
@@ -402,7 +403,7 @@
               "COOPERATING": "Set((0, 1), (1, 0))"
             },
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9"
             }
           }
@@ -419,7 +420,7 @@
       },
       "files": {
         "binder-typecheck/": "",
-        "binder-typecheck/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-typecheck/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-typecheck/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
         "binder-typecheck/quint.log": "arg=typecheck\narg=binder.qnt\n",
         "binder-typecheck/tlc.json": "{\"workers\": 2}\n"
@@ -470,7 +471,7 @@
             ],
             "depth": 5,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9"
             }
           }
@@ -487,7 +488,7 @@
       },
       "files": {
         "binder-safety/": "",
-        "binder-safety/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-safety/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-safety/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
         "binder-safety/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-safety/tlc.json\narg=--invariant\narg=safety\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
         "binder-safety/tlc.json": "{\"workers\": 2}\n"
@@ -540,7 +541,7 @@
             ],
             "depth": 226,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "f8df5c4fe7e69700b93c83f5c9b656838da1b19a76b3bd85d668e4030d1cc2ea"
             }
           }
@@ -557,7 +558,7 @@
       },
       "files": {
         "binder-campaign/": "",
-        "binder-campaign/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-campaign/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-campaign/case.qnt": "f8df5c4fe7e69700b93c83f5c9b656838da1b19a76b3bd85d668e4030d1cc2ea",
         "binder-campaign/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-campaign/tlc.json\narg=--invariant\narg=safety\narg=--step\narg=recipe\n[ok] No violation found\nModel checking completed. No error has been found.\n452 states generated, 226 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 226\n",
         "binder-campaign/tlc.json": "{\"workers\": 2}\n"
@@ -601,7 +602,7 @@
             "traces": 2,
             "actions": 232,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9"
             }
           }
@@ -620,7 +621,7 @@
         "binder-replay/": "",
         "binder-replay/bin/": "",
         "binder-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
-        "binder-replay/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-replay/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-replay/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
         "binder-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=bind::replay_tests::generated_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=232 agreement=all\ntest result: ok. 1 passed;\n",
         "binder-replay/tlc.json": "{\"workers\": 2}\n"
@@ -672,7 +673,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "6f5f598559457fcf7e3bb14b64ed4d2399253a0a3609781afa8cce621531c7c3"
             }
           }
@@ -689,7 +690,7 @@
       },
       "files": {
         "binder-reach-bindOwner/": "",
-        "binder-reach-bindOwner/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-bindOwner/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-bindOwner/case.qnt": "6f5f598559457fcf7e3bb14b64ed4d2399253a0a3609781afa8cce621531c7c3",
         "binder-reach-bindOwner/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-bindOwner/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-bindOwner/tlc.json": "{\"workers\": 2}\n"
@@ -741,7 +742,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "4c947b074d7f6d003540181ade1c462a38042b2a9eda1848c1b7d94a4f423c6a"
             }
           }
@@ -758,7 +759,7 @@
       },
       "files": {
         "binder-reach-bindPreflight/": "",
-        "binder-reach-bindPreflight/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-bindPreflight/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-bindPreflight/case.qnt": "4c947b074d7f6d003540181ade1c462a38042b2a9eda1848c1b7d94a4f423c6a",
         "binder-reach-bindPreflight/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-bindPreflight/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-bindPreflight/tlc.json": "{\"workers\": 2}\n"
@@ -810,7 +811,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "35b977bc5e90f8f08bc8487a9fbd59fea474432e26fb4b7fa771fdc184c5e374"
             }
           }
@@ -827,7 +828,7 @@
       },
       "files": {
         "binder-reach-bindDeviceLock/": "",
-        "binder-reach-bindDeviceLock/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-bindDeviceLock/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-bindDeviceLock/case.qnt": "35b977bc5e90f8f08bc8487a9fbd59fea474432e26fb4b7fa771fdc184c5e374",
         "binder-reach-bindDeviceLock/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-bindDeviceLock/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-bindDeviceLock/tlc.json": "{\"workers\": 2}\n"
@@ -879,7 +880,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "55bea83b4dd46895fe769762ac7d0478c25a019fa2911f82ffaf382f4a537f3b"
             }
           }
@@ -896,7 +897,7 @@
       },
       "files": {
         "binder-reach-consultRecords/": "",
-        "binder-reach-consultRecords/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-consultRecords/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-consultRecords/case.qnt": "55bea83b4dd46895fe769762ac7d0478c25a019fa2911f82ffaf382f4a537f3b",
         "binder-reach-consultRecords/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-consultRecords/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-consultRecords/tlc.json": "{\"workers\": 2}\n"
@@ -948,7 +949,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "51c604f398adf50dbe0bc9fe941ec0df2adcb9f9a31445795d8cf380e4b747e1"
             }
           }
@@ -965,7 +966,7 @@
       },
       "files": {
         "binder-reach-resolveHops/": "",
-        "binder-reach-resolveHops/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-resolveHops/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-resolveHops/case.qnt": "51c604f398adf50dbe0bc9fe941ec0df2adcb9f9a31445795d8cf380e4b747e1",
         "binder-reach-resolveHops/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-resolveHops/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-resolveHops/tlc.json": "{\"workers\": 2}\n"
@@ -1017,7 +1018,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "9827ff6c8bc3d4792d2df3b093cc38910bdbd500d76effb2607098f091c0944f"
             }
           }
@@ -1034,7 +1035,7 @@
       },
       "files": {
         "binder-reach-publish/": "",
-        "binder-reach-publish/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-publish/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-publish/case.qnt": "9827ff6c8bc3d4792d2df3b093cc38910bdbd500d76effb2607098f091c0944f",
         "binder-reach-publish/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-publish/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-publish/tlc.json": "{\"workers\": 2}\n"
@@ -1086,7 +1087,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "82268758ac9171f7d09a39a70bce4c4ac6fefebd5db2b3687219122ba922c52e"
             }
           }
@@ -1103,7 +1104,7 @@
       },
       "files": {
         "binder-reach-secondCapture/": "",
-        "binder-reach-secondCapture/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-secondCapture/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-secondCapture/case.qnt": "82268758ac9171f7d09a39a70bce4c4ac6fefebd5db2b3687219122ba922c52e",
         "binder-reach-secondCapture/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-secondCapture/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-secondCapture/tlc.json": "{\"workers\": 2}\n"
@@ -1155,7 +1156,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "1bacf1be5c9c6e3031e51804caa87c598a47573855815c1b1018a619626c1c5a"
             }
           }
@@ -1172,7 +1173,7 @@
       },
       "files": {
         "binder-reach-setOverride/": "",
-        "binder-reach-setOverride/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-setOverride/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-setOverride/case.qnt": "1bacf1be5c9c6e3031e51804caa87c598a47573855815c1b1018a619626c1c5a",
         "binder-reach-setOverride/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-setOverride/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-setOverride/tlc.json": "{\"workers\": 2}\n"
@@ -1224,7 +1225,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "fce70b325458a8bc8adeb8ee3da630dd1f707c37421ba70cd0df2ba4a1e1d6c8"
             }
           }
@@ -1241,7 +1242,7 @@
       },
       "files": {
         "binder-reach-unbind/": "",
-        "binder-reach-unbind/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-unbind/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-unbind/case.qnt": "fce70b325458a8bc8adeb8ee3da630dd1f707c37421ba70cd0df2ba4a1e1d6c8",
         "binder-reach-unbind/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-unbind/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-unbind/tlc.json": "{\"workers\": 2}\n"
@@ -1293,7 +1294,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "c30f96615094e741bd412660e69c6292f3397c132ad8df31fc596b0e225c6d73"
             }
           }
@@ -1310,7 +1311,7 @@
       },
       "files": {
         "binder-reach-vfioBind/": "",
-        "binder-reach-vfioBind/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-vfioBind/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-vfioBind/case.qnt": "c30f96615094e741bd412660e69c6292f3397c132ad8df31fc596b0e225c6d73",
         "binder-reach-vfioBind/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-vfioBind/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-vfioBind/tlc.json": "{\"workers\": 2}\n"
@@ -1362,7 +1363,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "32d1c19fc5f524c0dee2ab5b01b84731a3c926921053edaf4e48d9ce65c658b5"
             }
           }
@@ -1379,7 +1380,7 @@
       },
       "files": {
         "binder-reach-bindReturn/": "",
-        "binder-reach-bindReturn/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-bindReturn/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-bindReturn/case.qnt": "32d1c19fc5f524c0dee2ab5b01b84731a3c926921053edaf4e48d9ce65c658b5",
         "binder-reach-bindReturn/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-bindReturn/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-bindReturn/tlc.json": "{\"workers\": 2}\n"
@@ -1431,7 +1432,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "b30ec0c5cac9406cfa5513ca4a472821b1dda45709dd23f302f5a129d15fc684"
             }
           }
@@ -1448,7 +1449,7 @@
       },
       "files": {
         "binder-reach-crash/": "",
-        "binder-reach-crash/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-crash/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-crash/case.qnt": "b30ec0c5cac9406cfa5513ca4a472821b1dda45709dd23f302f5a129d15fc684",
         "binder-reach-crash/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-crash/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-crash/tlc.json": "{\"workers\": 2}\n"
@@ -1500,7 +1501,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "50f344548f62fabc331345165d3aa6876e390b836271fa9aa637715e28211826"
             }
           }
@@ -1517,7 +1518,7 @@
       },
       "files": {
         "binder-reach-liveOwnerRefusal/": "",
-        "binder-reach-liveOwnerRefusal/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-liveOwnerRefusal/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-liveOwnerRefusal/case.qnt": "50f344548f62fabc331345165d3aa6876e390b836271fa9aa637715e28211826",
         "binder-reach-liveOwnerRefusal/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-liveOwnerRefusal/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-liveOwnerRefusal/tlc.json": "{\"workers\": 2}\n"
@@ -1569,7 +1570,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "d6071347e6b923df308ed948be51eff76ae7467432cf7ff7e3f9cb900c51a598"
             }
           }
@@ -1586,7 +1587,7 @@
       },
       "files": {
         "binder-reach-releaseOwner/": "",
-        "binder-reach-releaseOwner/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-releaseOwner/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-releaseOwner/case.qnt": "d6071347e6b923df308ed948be51eff76ae7467432cf7ff7e3f9cb900c51a598",
         "binder-reach-releaseOwner/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-releaseOwner/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-releaseOwner/tlc.json": "{\"workers\": 2}\n"
@@ -1638,7 +1639,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "685d0d474545c99568bf8b751159add912e84cc8ab7a7747dac82bd8b2eba4c1"
             }
           }
@@ -1655,7 +1656,7 @@
       },
       "files": {
         "binder-reach-readRecord/": "",
-        "binder-reach-readRecord/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-readRecord/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-readRecord/case.qnt": "685d0d474545c99568bf8b751159add912e84cc8ab7a7747dac82bd8b2eba4c1",
         "binder-reach-readRecord/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-readRecord/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-readRecord/tlc.json": "{\"workers\": 2}\n"
@@ -1707,7 +1708,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "863b10a9ea157b67cd87e9b5cba8cdf3a9ad566eeaeef020c60251ca24658c25"
             }
           }
@@ -1724,7 +1725,7 @@
       },
       "files": {
         "binder-reach-releaseDeviceLock/": "",
-        "binder-reach-releaseDeviceLock/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-releaseDeviceLock/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-releaseDeviceLock/case.qnt": "863b10a9ea157b67cd87e9b5cba8cdf3a9ad566eeaeef020c60251ca24658c25",
         "binder-reach-releaseDeviceLock/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-releaseDeviceLock/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-releaseDeviceLock/tlc.json": "{\"workers\": 2}\n"
@@ -1776,7 +1777,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "7ce0c479b2f85c5aa4cfc0b473dc4ea1400f99b6f19daacf0198e331bc357073"
             }
           }
@@ -1793,7 +1794,7 @@
       },
       "files": {
         "binder-reach-releaseConsult/": "",
-        "binder-reach-releaseConsult/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-releaseConsult/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-releaseConsult/case.qnt": "7ce0c479b2f85c5aa4cfc0b473dc4ea1400f99b6f19daacf0198e331bc357073",
         "binder-reach-releaseConsult/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-releaseConsult/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-releaseConsult/tlc.json": "{\"workers\": 2}\n"
@@ -1845,7 +1846,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "b3b1cad9d5ece9ce7a5b580edac6340576eb9f48c3d53b76b8c4f7b3635c79d9"
             }
           }
@@ -1862,7 +1863,7 @@
       },
       "files": {
         "binder-reach-groupGuard/": "",
-        "binder-reach-groupGuard/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-groupGuard/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-groupGuard/case.qnt": "b3b1cad9d5ece9ce7a5b580edac6340576eb9f48c3d53b76b8c4f7b3635c79d9",
         "binder-reach-groupGuard/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-groupGuard/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-groupGuard/tlc.json": "{\"workers\": 2}\n"
@@ -1914,7 +1915,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "f6625194baa2ed391fbfc0f0292a12ee4a0a5fb34b654c04caa1c7d13da2753e"
             }
           }
@@ -1931,7 +1932,7 @@
       },
       "files": {
         "binder-reach-restoreUnbind/": "",
-        "binder-reach-restoreUnbind/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-restoreUnbind/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-restoreUnbind/case.qnt": "f6625194baa2ed391fbfc0f0292a12ee4a0a5fb34b654c04caa1c7d13da2753e",
         "binder-reach-restoreUnbind/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-restoreUnbind/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-restoreUnbind/tlc.json": "{\"workers\": 2}\n"
@@ -1983,7 +1984,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "6b31124196f0bb05631d01346c6587969b23b2686efc2d67e290780619a63353"
             }
           }
@@ -2000,7 +2001,7 @@
       },
       "files": {
         "binder-reach-restoreOverride/": "",
-        "binder-reach-restoreOverride/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-restoreOverride/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-restoreOverride/case.qnt": "6b31124196f0bb05631d01346c6587969b23b2686efc2d67e290780619a63353",
         "binder-reach-restoreOverride/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-restoreOverride/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-restoreOverride/tlc.json": "{\"workers\": 2}\n"
@@ -2052,7 +2053,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "6cca750d1ad3da272460f74520085bf26fd036ad7191e98837ab7f121a33568d"
             }
           }
@@ -2069,7 +2070,7 @@
       },
       "files": {
         "binder-reach-restoreBind/": "",
-        "binder-reach-restoreBind/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-restoreBind/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-restoreBind/case.qnt": "6cca750d1ad3da272460f74520085bf26fd036ad7191e98837ab7f121a33568d",
         "binder-reach-restoreBind/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-restoreBind/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-restoreBind/tlc.json": "{\"workers\": 2}\n"
@@ -2121,7 +2122,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "143d9d9eb109f26ccc361fa29e6704b97c8ce84d45d0487830e3d4c64df04986"
             }
           }
@@ -2138,7 +2139,7 @@
       },
       "files": {
         "binder-reach-restoreOriginalOverride/": "",
-        "binder-reach-restoreOriginalOverride/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-restoreOriginalOverride/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-restoreOriginalOverride/case.qnt": "143d9d9eb109f26ccc361fa29e6704b97c8ce84d45d0487830e3d4c64df04986",
         "binder-reach-restoreOriginalOverride/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-restoreOriginalOverride/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-restoreOriginalOverride/tlc.json": "{\"workers\": 2}\n"
@@ -2190,7 +2191,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "dec41c74f9e703c7f6444ae874d17fe2c7803acc5a980934bd355d6e805df441"
             }
           }
@@ -2207,7 +2208,7 @@
       },
       "files": {
         "binder-reach-networkBatch/": "",
-        "binder-reach-networkBatch/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-networkBatch/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-networkBatch/case.qnt": "dec41c74f9e703c7f6444ae874d17fe2c7803acc5a980934bd355d6e805df441",
         "binder-reach-networkBatch/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-networkBatch/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-networkBatch/tlc.json": "{\"workers\": 2}\n"
@@ -2259,7 +2260,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "f1437dd37ed315168b0f38bb986bb92fb8eb875f343590f33c8861859590b95a"
             }
           }
@@ -2276,7 +2277,7 @@
       },
       "files": {
         "binder-reach-unlink/": "",
-        "binder-reach-unlink/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-unlink/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-unlink/case.qnt": "f1437dd37ed315168b0f38bb986bb92fb8eb875f343590f33c8861859590b95a",
         "binder-reach-unlink/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-unlink/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-unlink/tlc.json": "{\"workers\": 2}\n"
@@ -2328,7 +2329,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "ca0d1f883e3d1f33b25c2024c4354af4bd8ba6541362f1c164c7ba7d05f40970"
             }
           }
@@ -2345,7 +2346,7 @@
       },
       "files": {
         "binder-reach-releaseReturn/": "",
-        "binder-reach-releaseReturn/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-releaseReturn/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-releaseReturn/case.qnt": "ca0d1f883e3d1f33b25c2024c4354af4bd8ba6541362f1c164c7ba7d05f40970",
         "binder-reach-releaseReturn/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-releaseReturn/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-releaseReturn/tlc.json": "{\"workers\": 2}\n"
@@ -2397,7 +2398,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "da6186fd15addd900aa23ec1a4fa213d08f20a7fe368199250803fdd087277d4"
             }
           }
@@ -2414,7 +2415,7 @@
       },
       "files": {
         "binder-reach-rollbackUnbind/": "",
-        "binder-reach-rollbackUnbind/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-rollbackUnbind/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-rollbackUnbind/case.qnt": "da6186fd15addd900aa23ec1a4fa213d08f20a7fe368199250803fdd087277d4",
         "binder-reach-rollbackUnbind/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-rollbackUnbind/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-rollbackUnbind/tlc.json": "{\"workers\": 2}\n"
@@ -2466,7 +2467,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "39fa6d2cae64f80d33f2d8cc32e4e991b331ee459c6e83c46fac2751a27256f9"
             }
           }
@@ -2483,7 +2484,7 @@
       },
       "files": {
         "binder-reach-rollbackOverride/": "",
-        "binder-reach-rollbackOverride/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-rollbackOverride/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-rollbackOverride/case.qnt": "39fa6d2cae64f80d33f2d8cc32e4e991b331ee459c6e83c46fac2751a27256f9",
         "binder-reach-rollbackOverride/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-rollbackOverride/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-rollbackOverride/tlc.json": "{\"workers\": 2}\n"
@@ -2535,7 +2536,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "dc32509fcbd9ca3f2943c966a092ca12ef5ee47c17cee5487f3c29ba44973b2b"
             }
           }
@@ -2552,7 +2553,7 @@
       },
       "files": {
         "binder-reach-rollbackBind/": "",
-        "binder-reach-rollbackBind/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-rollbackBind/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-rollbackBind/case.qnt": "dc32509fcbd9ca3f2943c966a092ca12ef5ee47c17cee5487f3c29ba44973b2b",
         "binder-reach-rollbackBind/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-rollbackBind/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-rollbackBind/tlc.json": "{\"workers\": 2}\n"
@@ -2604,7 +2605,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "58e63404143a5a3dc361635eeaab9a4efbcd7c4f34464ac28038173f4b89cd58"
             }
           }
@@ -2621,7 +2622,7 @@
       },
       "files": {
         "binder-reach-rollbackOriginalOverride/": "",
-        "binder-reach-rollbackOriginalOverride/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-rollbackOriginalOverride/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-rollbackOriginalOverride/case.qnt": "58e63404143a5a3dc361635eeaab9a4efbcd7c4f34464ac28038173f4b89cd58",
         "binder-reach-rollbackOriginalOverride/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-rollbackOriginalOverride/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-rollbackOriginalOverride/tlc.json": "{\"workers\": 2}\n"
@@ -2673,7 +2674,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "db0caacc82e7cdffd9d58c7016afda45f18aa09f5a3713a2204ab569db522020"
             }
           }
@@ -2690,7 +2691,7 @@
       },
       "files": {
         "binder-reach-rollbackNetworkBatch/": "",
-        "binder-reach-rollbackNetworkBatch/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-rollbackNetworkBatch/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-rollbackNetworkBatch/case.qnt": "db0caacc82e7cdffd9d58c7016afda45f18aa09f5a3713a2204ab569db522020",
         "binder-reach-rollbackNetworkBatch/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-rollbackNetworkBatch/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-rollbackNetworkBatch/tlc.json": "{\"workers\": 2}\n"
@@ -2742,7 +2743,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "15f30fbfa4a81ec8d6bb8cadfa823c591eaedfe783160971bb3a1cacdb74f848"
             }
           }
@@ -2759,7 +2760,7 @@
       },
       "files": {
         "binder-reach-rollbackReturn/": "",
-        "binder-reach-rollbackReturn/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-rollbackReturn/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-rollbackReturn/case.qnt": "15f30fbfa4a81ec8d6bb8cadfa823c591eaedfe783160971bb3a1cacdb74f848",
         "binder-reach-rollbackReturn/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-rollbackReturn/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-rollbackReturn/tlc.json": "{\"workers\": 2}\n"
@@ -2811,7 +2812,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "470bbfc2130cd73df1ef76d5887704883cddaf144b7ddd5e5948f0c76d939d5b"
             }
           }
@@ -2828,7 +2829,7 @@
       },
       "files": {
         "binder-reach-preflight-refused/": "",
-        "binder-reach-preflight-refused/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-preflight-refused/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-preflight-refused/case.qnt": "470bbfc2130cd73df1ef76d5887704883cddaf144b7ddd5e5948f0c76d939d5b",
         "binder-reach-preflight-refused/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-preflight-refused/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-preflight-refused/tlc.json": "{\"workers\": 2}\n"
@@ -2880,7 +2881,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "1116a056f8db24a1b01d8d0187cba6a6572d6f9e7ca5b44e58dfb6036b8999f1"
             }
           }
@@ -2897,7 +2898,7 @@
       },
       "files": {
         "binder-reach-contention-refused/": "",
-        "binder-reach-contention-refused/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-contention-refused/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-contention-refused/case.qnt": "1116a056f8db24a1b01d8d0187cba6a6572d6f9e7ca5b44e58dfb6036b8999f1",
         "binder-reach-contention-refused/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-contention-refused/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-contention-refused/tlc.json": "{\"workers\": 2}\n"
@@ -2949,7 +2950,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "6369f77909848678b22cff7005d584e0f93dd0fc43a7c21c752b9a6d951fd4a8"
             }
           }
@@ -2966,7 +2967,7 @@
       },
       "files": {
         "binder-reach-other-owner-refused/": "",
-        "binder-reach-other-owner-refused/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-other-owner-refused/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-other-owner-refused/case.qnt": "6369f77909848678b22cff7005d584e0f93dd0fc43a7c21c752b9a6d951fd4a8",
         "binder-reach-other-owner-refused/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-other-owner-refused/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-other-owner-refused/tlc.json": "{\"workers\": 2}\n"
@@ -3018,7 +3019,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "42be3a472002903cf55ebe442bc1a87a937c7ca86d9a5bc4aa7fbc9adbd97ae5"
             }
           }
@@ -3035,7 +3036,7 @@
       },
       "files": {
         "binder-reach-published/": "",
-        "binder-reach-published/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-published/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-published/case.qnt": "42be3a472002903cf55ebe442bc1a87a937c7ca86d9a5bc4aa7fbc9adbd97ae5",
         "binder-reach-published/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-published/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-published/tlc.json": "{\"workers\": 2}\n"
@@ -3087,7 +3088,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "f42e5c85d02bc91b9b884eb13e33b4da9cb4eed0d818152cfaa22df054288271"
             }
           }
@@ -3104,7 +3105,7 @@
       },
       "files": {
         "binder-reach-second-capture-refused/": "",
-        "binder-reach-second-capture-refused/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-second-capture-refused/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-second-capture-refused/case.qnt": "f42e5c85d02bc91b9b884eb13e33b4da9cb4eed0d818152cfaa22df054288271",
         "binder-reach-second-capture-refused/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-second-capture-refused/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-second-capture-refused/tlc.json": "{\"workers\": 2}\n"
@@ -3156,7 +3157,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "eecfee6964adc052df1aa5152162559292c0ebe0bcf19a10b76b0378452adc59"
             }
           }
@@ -3173,7 +3174,7 @@
       },
       "files": {
         "binder-reach-driver-refused/": "",
-        "binder-reach-driver-refused/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-driver-refused/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-driver-refused/case.qnt": "eecfee6964adc052df1aa5152162559292c0ebe0bcf19a10b76b0378452adc59",
         "binder-reach-driver-refused/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-driver-refused/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-driver-refused/tlc.json": "{\"workers\": 2}\n"
@@ -3225,7 +3226,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "c90c90e669740688c31ad321e24933fc10af5143047a8cf776a3be54fd98aeca"
             }
           }
@@ -3242,7 +3243,7 @@
       },
       "files": {
         "binder-reach-bound/": "",
-        "binder-reach-bound/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-bound/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-bound/case.qnt": "c90c90e669740688c31ad321e24933fc10af5143047a8cf776a3be54fd98aeca",
         "binder-reach-bound/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-bound/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-bound/tlc.json": "{\"workers\": 2}\n"
@@ -3294,7 +3295,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "e19a1217989a63bb2e9d3541968d224d4aaecf706ed57e0152a017a1a3602750"
             }
           }
@@ -3311,7 +3312,7 @@
       },
       "files": {
         "binder-reach-crash-before-publish/": "",
-        "binder-reach-crash-before-publish/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-crash-before-publish/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-crash-before-publish/case.qnt": "e19a1217989a63bb2e9d3541968d224d4aaecf706ed57e0152a017a1a3602750",
         "binder-reach-crash-before-publish/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-crash-before-publish/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-crash-before-publish/tlc.json": "{\"workers\": 2}\n"
@@ -3363,7 +3364,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "80ab0535def8949c682fe90640818d5c775428b1a735615539be78a4489ce11d"
             }
           }
@@ -3380,7 +3381,7 @@
       },
       "files": {
         "binder-reach-crash-after-publish/": "",
-        "binder-reach-crash-after-publish/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-crash-after-publish/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-crash-after-publish/case.qnt": "80ab0535def8949c682fe90640818d5c775428b1a735615539be78a4489ce11d",
         "binder-reach-crash-after-publish/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-crash-after-publish/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-crash-after-publish/tlc.json": "{\"workers\": 2}\n"
@@ -3432,7 +3433,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "d61d89abb8d81c9e679e44e9ec03a065875483a8aea0699daa9f1c9ffa5826b4"
             }
           }
@@ -3449,7 +3450,7 @@
       },
       "files": {
         "binder-reach-fresh-release-refuses-missing/": "",
-        "binder-reach-fresh-release-refuses-missing/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-fresh-release-refuses-missing/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-fresh-release-refuses-missing/case.qnt": "d61d89abb8d81c9e679e44e9ec03a065875483a8aea0699daa9f1c9ffa5826b4",
         "binder-reach-fresh-release-refuses-missing/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-fresh-release-refuses-missing/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-fresh-release-refuses-missing/tlc.json": "{\"workers\": 2}\n"
@@ -3501,7 +3502,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "df857e48d4affa227de6e27dd06cdefa3091e82ad4710eb6c882b61dc794c83b"
             }
           }
@@ -3518,7 +3519,7 @@
       },
       "files": {
         "binder-reach-guard-refused/": "",
-        "binder-reach-guard-refused/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-guard-refused/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-guard-refused/case.qnt": "df857e48d4affa227de6e27dd06cdefa3091e82ad4710eb6c882b61dc794c83b",
         "binder-reach-guard-refused/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-guard-refused/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-guard-refused/tlc.json": "{\"workers\": 2}\n"
@@ -3570,7 +3571,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "c83b55910802e8e036cb00ba3814022c60f6c6bb07770da00c68beec0639d5d7"
             }
           }
@@ -3587,7 +3588,7 @@
       },
       "files": {
         "binder-reach-fresh-release-restores/": "",
-        "binder-reach-fresh-release-restores/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-fresh-release-restores/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-fresh-release-restores/case.qnt": "c83b55910802e8e036cb00ba3814022c60f6c6bb07770da00c68beec0639d5d7",
         "binder-reach-fresh-release-restores/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-fresh-release-restores/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-fresh-release-restores/tlc.json": "{\"workers\": 2}\n"
@@ -3639,7 +3640,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "3fbe359c2c2e69818e7f5a3884976d1e76267157c01b6685ce82be3c53a67116"
             }
           }
@@ -3656,7 +3657,7 @@
       },
       "files": {
         "binder-reach-rolled-back/": "",
-        "binder-reach-rolled-back/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-rolled-back/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-rolled-back/case.qnt": "3fbe359c2c2e69818e7f5a3884976d1e76267157c01b6685ce82be3c53a67116",
         "binder-reach-rolled-back/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-rolled-back/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-rolled-back/tlc.json": "{\"workers\": 2}\n"
@@ -3708,7 +3709,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "1ff71f0a373328a85d77eac945a662943f970e416ca62f2bed9cfde426e0da14"
             }
           }
@@ -3725,7 +3726,7 @@
       },
       "files": {
         "binder-reach-live-owner-refused/": "",
-        "binder-reach-live-owner-refused/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-live-owner-refused/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-live-owner-refused/case.qnt": "1ff71f0a373328a85d77eac945a662943f970e416ca62f2bed9cfde426e0da14",
         "binder-reach-live-owner-refused/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-live-owner-refused/tlc.json\narg=--invariant\narg=unreached\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-live-owner-refused/tlc.json": "{\"workers\": 2}\n"
@@ -3777,7 +3778,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "08006f400867212877743b275d36a6c2475c023effe59a80f612fe9c3c583183"
             }
           }
@@ -3794,7 +3795,7 @@
       },
       "files": {
         "binder-mutant-lock-gap/": "",
-        "binder-mutant-lock-gap/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-mutant-lock-gap/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-mutant-lock-gap/case.qnt": "08006f400867212877743b275d36a6c2475c023effe59a80f612fe9c3c583183",
         "binder-mutant-lock-gap/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-lock-gap/tlc.json\narg=--invariant\narg=OneLiveRecordPerVfioDevice\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-mutant-lock-gap/tlc.json": "{\"workers\": 2}\n"
@@ -3846,7 +3847,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "b4118311c80ef60317b41b61906637c6f171b36be6bf04ecc8eaed13cf64a15c"
             }
           }
@@ -3863,7 +3864,7 @@
       },
       "files": {
         "binder-mutant-one-way/": "",
-        "binder-mutant-one-way/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-mutant-one-way/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-mutant-one-way/case.qnt": "b4118311c80ef60317b41b61906637c6f171b36be6bf04ecc8eaed13cf64a15c",
         "binder-mutant-one-way/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-one-way/tlc.json\narg=--invariant\narg=OneLiveRecordPerVfioDevice\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-mutant-one-way/tlc.json": "{\"workers\": 2}\n"
@@ -3915,7 +3916,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "00f939585c83e0dae1429c0cabbc86e4c40dbe1d95cd7c6f64c4ba7eb357caa5",
+              "binder.qnt": "bffda64bd2fd5e033540be35a2107d0766832358a8280850aa5eef71501d6c04",
               "case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9"
             }
           }
@@ -3932,7 +3933,7 @@
       },
       "files": {
         "binder-mutant-unrecorded-move/": "",
-        "binder-mutant-unrecorded-move/binder.qnt": "00f939585c83e0dae1429c0cabbc86e4c40dbe1d95cd7c6f64c4ba7eb357caa5",
+        "binder-mutant-unrecorded-move/binder.qnt": "bffda64bd2fd5e033540be35a2107d0766832358a8280850aa5eef71501d6c04",
         "binder-mutant-unrecorded-move/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
         "binder-mutant-unrecorded-move/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-unrecorded-move/tlc.json\narg=--invariant\narg=RecordBeforeDriverExit\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-mutant-unrecorded-move/tlc.json": "{\"workers\": 2}\n"
@@ -3984,7 +3985,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "2a48446efa2e6f1c82ed5b7299705d2a1a5a9306856dac470631adb3c9a47dd2",
+              "binder.qnt": "166aa9bfba7413df230342f162adb3272bb7da6eaf9d290a15848b12d04a8b48",
               "case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9"
             }
           }
@@ -4001,7 +4002,7 @@
       },
       "files": {
         "binder-mutant-release-ignores-record/": "",
-        "binder-mutant-release-ignores-record/binder.qnt": "2a48446efa2e6f1c82ed5b7299705d2a1a5a9306856dac470631adb3c9a47dd2",
+        "binder-mutant-release-ignores-record/binder.qnt": "166aa9bfba7413df230342f162adb3272bb7da6eaf9d290a15848b12d04a8b48",
         "binder-mutant-release-ignores-record/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
         "binder-mutant-release-ignores-record/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-release-ignores-record/tlc.json\narg=--invariant\narg=ReleaseRestoresOwnRecordOnly\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-mutant-release-ignores-record/tlc.json": "{\"workers\": 2}\n"
@@ -4052,7 +4053,7 @@
             ],
             "depth": 5,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "d120a110f2a4ff0c8ef94275e7e3fd7283e5190082c2b9b43dbeed4fe822e76b"
             }
           }
@@ -4069,7 +4070,7 @@
       },
       "files": {
         "binder-rollback-only-moved/": "",
-        "binder-rollback-only-moved/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-rollback-only-moved/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-rollback-only-moved/case.qnt": "d120a110f2a4ff0c8ef94275e7e3fd7283e5190082c2b9b43dbeed4fe822e76b",
         "binder-rollback-only-moved/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-rollback-only-moved/tlc.json\narg=--invariant\narg=RollbackOnlyMoved\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
         "binder-rollback-only-moved/tlc.json": "{\"workers\": 2}\n"
@@ -4121,7 +4122,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "d120a110f2a4ff0c8ef94275e7e3fd7283e5190082c2b9b43dbeed4fe822e76b"
             }
           }
@@ -4138,7 +4139,7 @@
       },
       "files": {
         "binder-reach-rollback-of-both/": "",
-        "binder-reach-rollback-of-both/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-rollback-of-both/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-rollback-of-both/case.qnt": "d120a110f2a4ff0c8ef94275e7e3fd7283e5190082c2b9b43dbeed4fe822e76b",
         "binder-reach-rollback-of-both/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-rollback-of-both/tlc.json\narg=--invariant\narg=neverRollsBackBoth\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-rollback-of-both/tlc.json": "{\"workers\": 2}\n"
@@ -4190,7 +4191,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "d120a110f2a4ff0c8ef94275e7e3fd7283e5190082c2b9b43dbeed4fe822e76b"
             }
           }
@@ -4207,7 +4208,7 @@
       },
       "files": {
         "binder-reach-rollback-of-the-controller-alone/": "",
-        "binder-reach-rollback-of-the-controller-alone/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-rollback-of-the-controller-alone/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-rollback-of-the-controller-alone/case.qnt": "d120a110f2a4ff0c8ef94275e7e3fd7283e5190082c2b9b43dbeed4fe822e76b",
         "binder-reach-rollback-of-the-controller-alone/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-rollback-of-the-controller-alone/tlc.json\narg=--invariant\narg=neverRollsBackTheControllerAlone\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-rollback-of-the-controller-alone/tlc.json": "{\"workers\": 2}\n"
@@ -4259,7 +4260,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "0ce3b417cce3d42bbba1062506b581ff4e7e366b2e01a4fef2e7eee909672a38",
+              "binder.qnt": "5e34152d81f674eeeb512836bf3191f3c8b20fc850c95cbb7c591ea5baf71e6f",
               "case.qnt": "d120a110f2a4ff0c8ef94275e7e3fd7283e5190082c2b9b43dbeed4fe822e76b"
             }
           }
@@ -4276,7 +4277,7 @@
       },
       "files": {
         "binder-mutant-rollback-follows-request/": "",
-        "binder-mutant-rollback-follows-request/binder.qnt": "0ce3b417cce3d42bbba1062506b581ff4e7e366b2e01a4fef2e7eee909672a38",
+        "binder-mutant-rollback-follows-request/binder.qnt": "5e34152d81f674eeeb512836bf3191f3c8b20fc850c95cbb7c591ea5baf71e6f",
         "binder-mutant-rollback-follows-request/case.qnt": "d120a110f2a4ff0c8ef94275e7e3fd7283e5190082c2b9b43dbeed4fe822e76b",
         "binder-mutant-rollback-follows-request/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-rollback-follows-request/tlc.json\narg=--invariant\narg=RollbackOnlyMoved\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-mutant-rollback-follows-request/tlc.json": "{\"workers\": 2}\n"
@@ -4328,7 +4329,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "341fdd297a761f163ea22b091210860fa6b331d705544681872fe6ab0bdb1aec",
+              "binder.qnt": "7017119cc5f4e6248cbea509a8a63cae5f160ce5ff5ec057e20bd26ce6164e75",
               "case.qnt": "d120a110f2a4ff0c8ef94275e7e3fd7283e5190082c2b9b43dbeed4fe822e76b"
             }
           }
@@ -4345,7 +4346,7 @@
       },
       "files": {
         "binder-mutant-rollback-skips-network/": "",
-        "binder-mutant-rollback-skips-network/binder.qnt": "341fdd297a761f163ea22b091210860fa6b331d705544681872fe6ab0bdb1aec",
+        "binder-mutant-rollback-skips-network/binder.qnt": "7017119cc5f4e6248cbea509a8a63cae5f160ce5ff5ec057e20bd26ce6164e75",
         "binder-mutant-rollback-skips-network/case.qnt": "d120a110f2a4ff0c8ef94275e7e3fd7283e5190082c2b9b43dbeed4fe822e76b",
         "binder-mutant-rollback-skips-network/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-rollback-skips-network/tlc.json\narg=--invariant\narg=RollbackOnlyMoved\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-mutant-rollback-skips-network/tlc.json": "{\"workers\": 2}\n"
@@ -4397,7 +4398,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "4964bc31b1af36f7a6e3b4ffcdd6371bffc7df0236fd5bd7861213adce2fb84e",
+              "binder.qnt": "92c9daa026527fde6c2eeca5b208d6a1632e0838838c5707ec90469dccbc0b59",
               "case.qnt": "d120a110f2a4ff0c8ef94275e7e3fd7283e5190082c2b9b43dbeed4fe822e76b"
             }
           }
@@ -4414,7 +4415,7 @@
       },
       "files": {
         "binder-mutant-rollback-always-runs-network/": "",
-        "binder-mutant-rollback-always-runs-network/binder.qnt": "4964bc31b1af36f7a6e3b4ffcdd6371bffc7df0236fd5bd7861213adce2fb84e",
+        "binder-mutant-rollback-always-runs-network/binder.qnt": "92c9daa026527fde6c2eeca5b208d6a1632e0838838c5707ec90469dccbc0b59",
         "binder-mutant-rollback-always-runs-network/case.qnt": "d120a110f2a4ff0c8ef94275e7e3fd7283e5190082c2b9b43dbeed4fe822e76b",
         "binder-mutant-rollback-always-runs-network/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-rollback-always-runs-network/tlc.json\narg=--invariant\narg=RollbackOnlyMoved\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-mutant-rollback-always-runs-network/tlc.json": "{\"workers\": 2}\n"
@@ -4466,7 +4467,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "78b1d660521f558005e2716c79d9716f68716dc360828a3bf23e6f1fc5f42d18",
+              "binder.qnt": "e2ae4240d61bbefa5774d34c97c2b92317dd360d7a74a833a0bcb1d9bb33c430",
               "case.qnt": "d120a110f2a4ff0c8ef94275e7e3fd7283e5190082c2b9b43dbeed4fe822e76b"
             }
           }
@@ -4483,7 +4484,7 @@
       },
       "files": {
         "binder-mutant-rollback-keeps-override/": "",
-        "binder-mutant-rollback-keeps-override/binder.qnt": "78b1d660521f558005e2716c79d9716f68716dc360828a3bf23e6f1fc5f42d18",
+        "binder-mutant-rollback-keeps-override/binder.qnt": "e2ae4240d61bbefa5774d34c97c2b92317dd360d7a74a833a0bcb1d9bb33c430",
         "binder-mutant-rollback-keeps-override/case.qnt": "d120a110f2a4ff0c8ef94275e7e3fd7283e5190082c2b9b43dbeed4fe822e76b",
         "binder-mutant-rollback-keeps-override/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-rollback-keeps-override/tlc.json\narg=--invariant\narg=RollbackOnlyMoved\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-mutant-rollback-keeps-override/tlc.json": "{\"workers\": 2}\n"
@@ -4535,7 +4536,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "d037296245039e08abe94f5dc933a34ed5401f508de34359ff3dd819e780e6ea",
+              "binder.qnt": "981c7553debc09a4758a840998907ed3220e81d9ac926cab93c13244fd662a1b",
               "case.qnt": "d120a110f2a4ff0c8ef94275e7e3fd7283e5190082c2b9b43dbeed4fe822e76b"
             }
           }
@@ -4552,7 +4553,7 @@
       },
       "files": {
         "binder-mutant-rollback-skips-rebind/": "",
-        "binder-mutant-rollback-skips-rebind/binder.qnt": "d037296245039e08abe94f5dc933a34ed5401f508de34359ff3dd819e780e6ea",
+        "binder-mutant-rollback-skips-rebind/binder.qnt": "981c7553debc09a4758a840998907ed3220e81d9ac926cab93c13244fd662a1b",
         "binder-mutant-rollback-skips-rebind/case.qnt": "d120a110f2a4ff0c8ef94275e7e3fd7283e5190082c2b9b43dbeed4fe822e76b",
         "binder-mutant-rollback-skips-rebind/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-rollback-skips-rebind/tlc.json\narg=--invariant\narg=RollbackOnlyMoved\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-mutant-rollback-skips-rebind/tlc.json": "{\"workers\": 2}\n"
@@ -4603,7 +4604,7 @@
             ],
             "depth": 5,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "5886a96bfcd6176ec1b0c0947c866fa5f1a61c6253562e645c9d145ce0079d0a"
             }
           }
@@ -4620,7 +4621,7 @@
       },
       "files": {
         "binder-unlink-only-after-restores/": "",
-        "binder-unlink-only-after-restores/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-unlink-only-after-restores/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-unlink-only-after-restores/case.qnt": "5886a96bfcd6176ec1b0c0947c866fa5f1a61c6253562e645c9d145ce0079d0a",
         "binder-unlink-only-after-restores/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-unlink-only-after-restores/tlc.json\narg=--invariant\narg=UnlinkOnlyAfterRestores\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\n",
         "binder-unlink-only-after-restores/tlc.json": "{\"workers\": 2}\n"
@@ -4672,7 +4673,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "5886a96bfcd6176ec1b0c0947c866fa5f1a61c6253562e645c9d145ce0079d0a"
             }
           }
@@ -4689,7 +4690,7 @@
       },
       "files": {
         "binder-reach-guarded-unlink/": "",
-        "binder-reach-guarded-unlink/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-guarded-unlink/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-guarded-unlink/case.qnt": "5886a96bfcd6176ec1b0c0947c866fa5f1a61c6253562e645c9d145ce0079d0a",
         "binder-reach-guarded-unlink/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-guarded-unlink/tlc.json\narg=--invariant\narg=neverUnlinksUnderBothGuards\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-guarded-unlink/tlc.json": "{\"workers\": 2}\n"
@@ -4741,7 +4742,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+              "binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
               "case.qnt": "5886a96bfcd6176ec1b0c0947c866fa5f1a61c6253562e645c9d145ce0079d0a"
             }
           }
@@ -4758,7 +4759,7 @@
       },
       "files": {
         "binder-reach-unlink-with-nothing-to-unbind/": "",
-        "binder-reach-unlink-with-nothing-to-unbind/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-reach-unlink-with-nothing-to-unbind/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-reach-unlink-with-nothing-to-unbind/case.qnt": "5886a96bfcd6176ec1b0c0947c866fa5f1a61c6253562e645c9d145ce0079d0a",
         "binder-reach-unlink-with-nothing-to-unbind/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-reach-unlink-with-nothing-to-unbind/tlc.json\narg=--invariant\narg=neverUnlinksWithNothingToUnbind\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-reach-unlink-with-nothing-to-unbind/tlc.json": "{\"workers\": 2}\n"
@@ -4810,7 +4811,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "fe1db4445dea02dfc055c273631d9dd7f9c261d79d180bfefd7244244298dd3f",
+              "binder.qnt": "e98146f9c1c3b2794d067a09071fde63089ad3e5a415edea6ecc0b758c5fbd7c",
               "case.qnt": "5886a96bfcd6176ec1b0c0947c866fa5f1a61c6253562e645c9d145ce0079d0a"
             }
           }
@@ -4827,7 +4828,7 @@
       },
       "files": {
         "binder-mutant-release-skips-network/": "",
-        "binder-mutant-release-skips-network/binder.qnt": "fe1db4445dea02dfc055c273631d9dd7f9c261d79d180bfefd7244244298dd3f",
+        "binder-mutant-release-skips-network/binder.qnt": "e98146f9c1c3b2794d067a09071fde63089ad3e5a415edea6ecc0b758c5fbd7c",
         "binder-mutant-release-skips-network/case.qnt": "5886a96bfcd6176ec1b0c0947c866fa5f1a61c6253562e645c9d145ce0079d0a",
         "binder-mutant-release-skips-network/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-release-skips-network/tlc.json\narg=--invariant\narg=UnlinkOnlyAfterRestores\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-mutant-release-skips-network/tlc.json": "{\"workers\": 2}\n"
@@ -4879,7 +4880,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "e31203b42507c620647caef9e0224b9d33b65e86312b0d7725a6b54dab1fb55e",
+              "binder.qnt": "4034c1f41158e97b8fa47bc268445d008e12d2cad7353b9795250b18a5ac4b10",
               "case.qnt": "5886a96bfcd6176ec1b0c0947c866fa5f1a61c6253562e645c9d145ce0079d0a"
             }
           }
@@ -4896,7 +4897,7 @@
       },
       "files": {
         "binder-mutant-release-keeps-override/": "",
-        "binder-mutant-release-keeps-override/binder.qnt": "e31203b42507c620647caef9e0224b9d33b65e86312b0d7725a6b54dab1fb55e",
+        "binder-mutant-release-keeps-override/binder.qnt": "4034c1f41158e97b8fa47bc268445d008e12d2cad7353b9795250b18a5ac4b10",
         "binder-mutant-release-keeps-override/case.qnt": "5886a96bfcd6176ec1b0c0947c866fa5f1a61c6253562e645c9d145ce0079d0a",
         "binder-mutant-release-keeps-override/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-release-keeps-override/tlc.json\narg=--invariant\narg=UnlinkOnlyAfterRestores\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-mutant-release-keeps-override/tlc.json": "{\"workers\": 2}\n"
@@ -4948,7 +4949,7 @@
             "depth": 5,
             "trace": 2,
             "inputs": {
-              "binder.qnt": "523c34b412cae16cac088d539b9d7972bf826a3f8ed4c627f592afcd98b6703b",
+              "binder.qnt": "4394bfc28c63bf2a6f6274a4da9bcfada3c5a3c7c915130f79ccde19522db27b",
               "case.qnt": "5886a96bfcd6176ec1b0c0947c866fa5f1a61c6253562e645c9d145ce0079d0a"
             }
           }
@@ -4965,7 +4966,7 @@
       },
       "files": {
         "binder-mutant-release-skips-rebind/": "",
-        "binder-mutant-release-skips-rebind/binder.qnt": "523c34b412cae16cac088d539b9d7972bf826a3f8ed4c627f592afcd98b6703b",
+        "binder-mutant-release-skips-rebind/binder.qnt": "4394bfc28c63bf2a6f6274a4da9bcfada3c5a3c7c915130f79ccde19522db27b",
         "binder-mutant-release-skips-rebind/case.qnt": "5886a96bfcd6176ec1b0c0947c866fa5f1a61c6253562e645c9d145ce0079d0a",
         "binder-mutant-release-skips-rebind/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-release-skips-rebind/tlc.json\narg=--invariant\narg=UnlinkOnlyAfterRestores\n[violation] Found an issue\nError: Invariant q_inv is violated.\n4 states generated, 2 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 5\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-mutant-release-skips-rebind/tlc.json": "{\"workers\": 2}\n"
@@ -5001,7 +5002,7 @@
       },
       "files": {
         "binder-typecheck/": "",
-        "binder-typecheck/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-typecheck/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-typecheck/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
         "binder-typecheck/quint.log": "arg=typecheck\narg=binder.qnt\nerror: bad model\n",
         "binder-typecheck/tlc.json": "{\"workers\": 2}\n"
@@ -5041,7 +5042,7 @@
       },
       "files": {
         "binder-campaign/": "",
-        "binder-campaign/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-campaign/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-campaign/case.qnt": "f8df5c4fe7e69700b93c83f5c9b656838da1b19a76b3bd85d668e4030d1cc2ea",
         "binder-campaign/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-campaign/tlc.json\narg=--invariant\narg=safety\narg=--step\narg=recipe\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 226\n",
         "binder-campaign/tlc.json": "{\"workers\": 2}\n"
@@ -5081,7 +5082,7 @@
       },
       "files": {
         "binder-mutant-lock-gap/": "",
-        "binder-mutant-lock-gap/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-mutant-lock-gap/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-mutant-lock-gap/case.qnt": "08006f400867212877743b275d36a6c2475c023effe59a80f612fe9c3c583183",
         "binder-mutant-lock-gap/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-lock-gap/tlc.json\narg=--invariant\narg=OneLiveRecordPerVfioDevice\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 3: <action>\n/\\ count = 1\n",
         "binder-mutant-lock-gap/tlc.json": "{\"workers\": 2}\n"
@@ -5121,7 +5122,7 @@
       },
       "files": {
         "binder-campaign/": "",
-        "binder-campaign/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-campaign/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-campaign/case.qnt": "f8df5c4fe7e69700b93c83f5c9b656838da1b19a76b3bd85d668e4030d1cc2ea",
         "binder-campaign/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-campaign/tlc.json\narg=--invariant\narg=safety\narg=--step\narg=recipe\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 3 distinct states found, 1 states left on queue\nThe depth of the complete state graph search is 226\n",
         "binder-campaign/tlc.json": "{\"workers\": 2}\n"
@@ -5163,7 +5164,7 @@
         "binder-replay/": "",
         "binder-replay/bin/": "",
         "binder-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
-        "binder-replay/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-replay/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-replay/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
         "binder-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=bind::replay_tests::generated_traces_replay\narg=--nocapture\ncore replay: traces=3 actions=232 agreement=all\ntest result: ok. 1 passed;\n",
         "binder-replay/tlc.json": "{\"workers\": 2}\n"
@@ -5205,7 +5206,7 @@
         "binder-replay/": "",
         "binder-replay/bin/": "",
         "binder-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
-        "binder-replay/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-replay/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-replay/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
         "binder-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=bind::replay_tests::generated_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=233 agreement=all\ntest result: ok. 1 passed;\n",
         "binder-replay/tlc.json": "{\"workers\": 2}\n"
@@ -5247,7 +5248,7 @@
         "binder-replay/": "",
         "binder-replay/bin/": "",
         "binder-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
-        "binder-replay/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-replay/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-replay/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
         "binder-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=bind::replay_tests::generated_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=232 agreement=none\ntest result: ok. 1 passed;\n",
         "binder-replay/tlc.json": "{\"workers\": 2}\n"
@@ -5289,7 +5290,7 @@
         "binder-replay/": "",
         "binder-replay/bin/": "",
         "binder-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
-        "binder-replay/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-replay/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-replay/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
         "binder-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=bind::replay_tests::generated_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=232 agreement=all\ntest result: FAILED. 0 passed;\n",
         "binder-replay/tlc.json": "{\"workers\": 2}\n"
@@ -5331,7 +5332,7 @@
         "binder-replay/": "",
         "binder-replay/bin/": "",
         "binder-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
-        "binder-replay/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-replay/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-replay/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
         "binder-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=bind::replay_tests::generated_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=232 agreement=all\ntest result: ok. 1 passed;\n",
         "binder-replay/tlc.json": "{\"workers\": 2}\n"
@@ -5373,7 +5374,7 @@
         "binder-replay/": "",
         "binder-replay/bin/": "",
         "binder-replay/bin/quint": "#!/bin/sh\nexec {dir}/quint \"$@\"\n",
-        "binder-replay/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-replay/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-replay/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
         "binder-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=bind::replay_tests::generated_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=232 agreement=all\ntest result: ok. 1 passed;\n",
         "binder-replay/tlc.json": "{\"workers\": 2}\n"
@@ -5413,7 +5414,7 @@
       },
       "files": {
         "binder-campaign/": "",
-        "binder-campaign/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-campaign/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-campaign/case.qnt": "f8df5c4fe7e69700b93c83f5c9b656838da1b19a76b3bd85d668e4030d1cc2ea",
         "binder-campaign/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-campaign/tlc.json\narg=--invariant\narg=safety\narg=--step\narg=recipe\n[ok] No violation found\n4 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 226\n",
         "binder-campaign/tlc.json": "{\"workers\": 2}\n"
@@ -5453,7 +5454,7 @@
       },
       "files": {
         "binder-campaign/": "",
-        "binder-campaign/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-campaign/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-campaign/case.qnt": "f8df5c4fe7e69700b93c83f5c9b656838da1b19a76b3bd85d668e4030d1cc2ea",
         "binder-campaign/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-campaign/tlc.json\narg=--invariant\narg=safety\narg=--step\narg=recipe\nModel checking completed. No error has been found.\n4 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 226\n",
         "binder-campaign/tlc.json": "{\"workers\": 2}\n"
@@ -5493,7 +5494,7 @@
       },
       "files": {
         "binder-campaign/": "",
-        "binder-campaign/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-campaign/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-campaign/case.qnt": "f8df5c4fe7e69700b93c83f5c9b656838da1b19a76b3bd85d668e4030d1cc2ea",
         "binder-campaign/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-campaign/tlc.json\narg=--invariant\narg=safety\narg=--step\narg=recipe\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 0 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 226\n",
         "binder-campaign/tlc.json": "{\"workers\": 2}\n"
@@ -5533,7 +5534,7 @@
       },
       "files": {
         "binder-campaign/": "",
-        "binder-campaign/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-campaign/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-campaign/case.qnt": "f8df5c4fe7e69700b93c83f5c9b656838da1b19a76b3bd85d668e4030d1cc2ea",
         "binder-campaign/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-campaign/tlc.json\narg=--invariant\narg=safety\narg=--step\narg=recipe\n[ok] No violation found\nModel checking completed. No error has been found.\n4 states generated, 3 distinct states found, 0 states left on queue\nThe depth of the complete state graph search is 225\n",
         "binder-campaign/tlc.json": "{\"workers\": 2}\n"
@@ -5573,7 +5574,7 @@
       },
       "files": {
         "binder-mutant-lock-gap/": "",
-        "binder-mutant-lock-gap/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-mutant-lock-gap/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-mutant-lock-gap/case.qnt": "08006f400867212877743b275d36a6c2475c023effe59a80f612fe9c3c583183",
         "binder-mutant-lock-gap/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-lock-gap/tlc.json\narg=--invariant\narg=OneLiveRecordPerVfioDevice\nError: Invariant q_inv is violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-mutant-lock-gap/tlc.json": "{\"workers\": 2}\n"
@@ -5613,7 +5614,7 @@
       },
       "files": {
         "binder-mutant-lock-gap/": "",
-        "binder-mutant-lock-gap/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-mutant-lock-gap/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-mutant-lock-gap/case.qnt": "08006f400867212877743b275d36a6c2475c023effe59a80f612fe9c3c583183",
         "binder-mutant-lock-gap/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-lock-gap/tlc.json\narg=--invariant\narg=OneLiveRecordPerVfioDevice\n[violation] Found an issue\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-mutant-lock-gap/tlc.json": "{\"workers\": 2}\n"
@@ -5653,7 +5654,7 @@
       },
       "files": {
         "binder-mutant-lock-gap/": "",
-        "binder-mutant-lock-gap/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-mutant-lock-gap/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-mutant-lock-gap/case.qnt": "08006f400867212877743b275d36a6c2475c023effe59a80f612fe9c3c583183",
         "binder-mutant-lock-gap/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-lock-gap/tlc.json\narg=--invariant\narg=OneLiveRecordPerVfioDevice\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\nState 2: <action>\n/\\ count = 1\n",
         "binder-mutant-lock-gap/tlc.json": "{\"workers\": 2}\n"
@@ -5693,7 +5694,7 @@
       },
       "files": {
         "binder-mutant-lock-gap/": "",
-        "binder-mutant-lock-gap/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-mutant-lock-gap/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-mutant-lock-gap/case.qnt": "08006f400867212877743b275d36a6c2475c023effe59a80f612fe9c3c583183",
         "binder-mutant-lock-gap/quint.log": "arg=verify\narg=case.qnt\narg=--main\narg=binderCase\narg=--server-endpoint\narg=127.0.0.1:{port}\narg=--backend\narg=tlc\narg=--tlc-config\narg={dir}/out/binder-mutant-lock-gap/tlc.json\narg=--invariant\narg=OneLiveRecordPerVfioDevice\n[violation] Found an issue\nError: Invariant q_inv is violated.\n6 states generated, 4 distinct states found, 0 states left on queue\nState 1: <action>\n/\\ count = 0\n",
         "binder-mutant-lock-gap/tlc.json": "{\"workers\": 2}\n"
@@ -5733,7 +5734,7 @@
       },
       "files": {
         "binder-typecheck/": "",
-        "binder-typecheck/binder.qnt": "846594af5446f160aeeff75b6cc15c5ffc94a305d266b2bb272be8dff629cd73",
+        "binder-typecheck/binder.qnt": "2402801cccf364aee5facc8dcd82d13c6da4dc7d8cce1bd15e5bfcbef3cc84e0",
         "binder-typecheck/case.qnt": "0a7b5fef3f45d6e01fc93c5d9e74a3b73ae9e63ac920690b7c30eb27746678b9",
         "binder-typecheck/quint.log": "arg=typecheck\narg=binder.qnt\n",
         "binder-typecheck/tlc.json": "{\"workers\": 2}\n"

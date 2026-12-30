@@ -600,6 +600,7 @@ fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() 
             store: true,
         },
         unnamed: Some(0),
+        unjudged: 0,
         gate: None,
         owed: 0,
         tick: 1,
