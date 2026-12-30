@@ -47,8 +47,15 @@ use kept_threads::forget_payload;
 /// devices or host. [`contain`](Self::contain) runs on the watchdog's thread
 /// when a teardown missed its deadline, possibly while the owner thread is
 /// still inside a stalled call, so `contain` works only with state shared
-/// across threads. Dropping the watchdog waits for `contain` to return, so the
-/// owner thread stays parked until the supervisor has acted on the request.
+/// across threads. Dropping the watchdog waits until `contain` has returned or
+/// unwound, so the owner thread stays parked until the supervisor has acted
+/// on the request or its `contain` has panicked.
+/// A `contain` that panics has contained nothing: the watchdog's worker ends
+/// with the panic, and the watchdog's drop then joins a thread that has
+/// unwound and returns with nothing contained; a port's stop passes the
+/// panic to the stop's caller, and a port dropped on a thread that already
+/// unwinds ends it in its drop. Such a drop asks at most once: through its stop,
+/// or itself where its stop panicked ahead of its request.
 pub trait Supervisor: Send + Sync {
     fn contain(&self);
 

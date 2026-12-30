@@ -873,9 +873,9 @@ laid this way under five recordings: the 44 input rows of `coverage_recorded.jso
 of its copy of the model from the tool's `quint-check cases` at that commit, the two command rows the
 copy's byte length as well, and each keeps every other part of its first record.
 The suffix model that holds the closed end, the three roads of a planned transfer, the steps of a tenure
-whose ring turns, a journal command of up to two blocks whose blocks name it and the record at the stop of all
-mutations was laid this way under
-four recordings, with the `quint/joins.qnt` that carries its sixteen further variables and also holds the
+whose ring turns, a journal command of up to two blocks whose blocks name it, the record at the stop of all
+mutations and the host loss that ends a drain phase was laid this way under
+four recordings, with the `quint/joins.qnt` that carries its seventeen further variables and also holds the
 module `coverageReplacement`. In `suffix_recorded.json`: the 119 input rows and the refusal rows that
 render the model; the fields of twelve case rows, of which three runs with their reach twins and two mutants
 take other recipes or outcomes, three further mutants replace other text and `suffix-safety` takes another bound; the whole row of one mutant
@@ -4940,6 +4940,12 @@ section lists the commands and states how to read their lines.
 | `measure-judge fio-run` | starts fio on one device, or with `--shape` and `--devices` on each device that the devices file names, hands fio the names of the descriptors it holds of each device, the job file and the output, and publishes the run's receipt |
 | `measure-judge fio-shape` | judges the output of a shape run, which a receipt of form 2 binds to its run |
 | `measure-raw` | runs `fio-run` and `fio` as one raw measure of a cell and writes the cell's record |
+
+One refusal of `measure-judge fio-run` removes nothing, where its usage text says that a refusal behind the creates
+removes the `.part` name. A staged file that holds a byte or stands past offset 0 when the receipt is written, or
+whose offset or attributes are unread, is refused ahead of the write: the `.part` name and the name of `--receipt`
+are left as they are, and this refusal looks `--receipt` up nowhere. A handle that takes no seek has no offset to
+read, and its length alone is held to 0.
 
 A `MEASURE` line holds `value`, `low` and `high` in one unit, which follows from the target's name:
 
