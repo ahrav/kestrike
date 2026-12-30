@@ -135,6 +135,9 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         holds_refused: None,
         holdings: crate::failover::report::Holdings::UNAVAILABLE,
         connect_us: None,
+        put_refusals: PutRefusals::UNAVAILABLE,
+        fills_waiting: None,
+        store_silent: None,
     }
 }
 
@@ -2742,6 +2745,9 @@ mod field_by_field {
                 slots_floor,
             },
             connect_us: None,
+            put_refusals: PutRefusals::UNAVAILABLE,
+            fills_waiting: None,
+            store_silent: None,
         })
     }
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
@@ -4474,6 +4480,9 @@ fn largest(at: usize) -> VolumeEntry {
         holds_refused: None,
         holdings: crate::failover::report::Holdings::UNAVAILABLE,
         connect_us: None,
+        put_refusals: PutRefusals::UNAVAILABLE,
+        fills_waiting: None,
+        store_silent: None,
     }
 }
 
@@ -4579,6 +4588,17 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
                 ..kept
             }),
             connect_us: Some(u64::MAX),
+            put_refusals: PutRefusals {
+                journal: Some(COUNT_MOST),
+                class: Some(COUNT_MOST),
+                slots: Some(COUNT_MOST),
+                runs: Some(COUNT_MOST),
+                retired: Some(COUNT_MOST),
+                client: Some(COUNT_MOST),
+                other: Some(COUNT_MOST),
+            },
+            fills_waiting: Some(COUNT_MOST),
+            store_silent: Some(COUNT_MOST),
             ..*entry
         })
         .collect();
@@ -4607,7 +4627,7 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
                 78_562,
             ),
         };
-        assert_eq!((sealed.len(), MAX_LEN), (len, 79_723), "schema {schema}");
+        assert_eq!((sealed.len(), MAX_LEN), (len, 84_331), "schema {schema}");
         let report = Reader::default().accept(&sealed, key_of).unwrap();
         let expected = HostReport {
             schema,
@@ -4615,12 +4635,12 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
                 unstarted_owners: host.unstarted_owners.filter(|_| schema >= 15),
                 ..host
             },
-            entries: (widest.into_iter())
-                .map(|entry| VolumeEntry {
-                    connect_us: entry.connect_us.filter(|_| schema >= 15),
-                    ..entry
-                })
-                .collect(),
+            entries: match schema {
+                15 => widest,
+                _ => (widest.into_iter())
+                    .map(super::form_tests::fourteenth)
+                    .collect(),
+            },
             ..expected.clone()
         };
         assert_eq!(report, expected, "schema {schema}");

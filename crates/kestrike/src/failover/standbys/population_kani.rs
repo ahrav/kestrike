@@ -790,6 +790,9 @@ mod verification {
             holds_refused: None,
             holdings: crate::failover::report::Holdings::UNAVAILABLE,
             connect_us: None,
+            put_refusals: crate::failover::report::PutRefusals::UNAVAILABLE,
+            fills_waiting: None,
+            store_silent: None,
         }
     }
 
