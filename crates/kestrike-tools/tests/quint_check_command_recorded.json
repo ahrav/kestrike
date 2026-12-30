@@ -35,7 +35,7 @@
    "quint/capture.qnt": "22ca4211896cbda1c2e8ba26c4e3019618091218",
    "quint/claims.qnt": "7dee2246d7deae3eacd6aff43be6f4d318eaec66",
    "quint/coverage.qnt": "f90fbfd7788ca8e79551497a756fe24f47878f87",
-   "quint/creation.qnt": "799c00e771eeff0c3bae583c5d2a33550fb296ad",
+   "quint/creation.qnt": "51c1142f94fd21f6ceaeb0fdcc421ca8ae3f75bd",
    "quint/custody.qnt": "0c5d968ab7ed7945249a71abeb4f3d011d5f1f0e",
    "quint/detect.qnt": "67afc968791921383c8f44c19f06d0f15f7babaa",
    "quint/endbind.qnt": "f33d87fb7101aa26982e71213a0902ddc29d35f9",
@@ -183,6 +183,19 @@
      "the-binder-family-runs-a-case"
     ],
     "command": "the row's values for its copy of binder.qnt, written from the file commit holds with no start of the recorder, where the model takes a reboot, a serial for the device at each address, a bind over the binder's own earlier record and a function that leaves its address: the SHA-256 and the byte length of the copy and that digest in its results.json; models names that blob for quint/binder.qnt, and the row differs from the record of the head's commit in those values and in nothing else"
+   },
+   {
+    "commit": "67ec726ceadcb006059565a1993ccb581fd6f360",
+    "paths": [
+     "quint/creation.qnt"
+    ],
+    "blobs": {
+     "quint/creation.qnt": "51c1142f94fd21f6ceaeb0fdcc421ca8ae3f75bd"
+    },
+    "rows": [
+     "the-creation-family-runs-a-case"
+    ],
+    "command": "the row's values for its copy of creation.qnt, written from the file commit holds with no start of the recorder, where the model holds the first creation of two shards over the one volume, with the shard's name on the volume record: the SHA-256 and the byte length of the copy and that digest in its results.json; models names that blob for quint/creation.qnt, and the row differs from the record of the head's commit in those values and in nothing else"
    }
   ],
   "note": "Each row is the record of one start of the Python runner quint/check.py in a clean worktree of this commit. The model changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe, which models names for it. For that model the same runner, under Python 3.9.25 and over the row's stand-ins, made the start of the row the-loss-family-runs-a-case again in a worktree of this commit that held that file in the model's place, on main at 22c6ef1b206c210aa0c3dfc1425c47a4bf19c6cb. That row differs from the record of this commit in the SHA-256 and the byte length of its copy of loss.qnt and in that digest in its results.json, and in nothing else. The model of the watchdog family changed twice since as well: quint/watchdog.qnt stands at blob f37f1bb62e01a939a4a500fe212829c9b12ec727, which models names for it. For that model the same runner, under Python 3.9.25 and over the row's stand-ins, made the start of the row the-watchdog-family-runs-a-case again in a tree of this commit that held that file in the model's place. That row differs from the record of this commit in its copy of watchdog.qnt, which it holds by SHA-256 and byte length where the record held the text, and in that digest in its results.json, and in nothing else. Over the unchanged worktree the same start, read the same way, gave the row of this commit. Every other row, and every other blob of models, is the record of this commit. The model of the overlap family changed once since as well: quint/overlap.qnt stands at blob 8964c4c1495ee39c32426d70404b3cf5bbd0d332, which models names for it. The row the-overlap-family-runs-a-case holds that model's SHA-256 and byte length for its copy of overlap.qnt, and that digest, which the same runner's inputs gave for the row's case under Python 3.9.25, in its results.json; it differs from the record of this commit in nothing else."
@@ -2129,8 +2142,8 @@
      "text": "module creationCase {\n  import creation(BOUND = 14).* from \"./creation\"\n}\n"
     },
     "out/creation-typecheck/creation.qnt": {
-     "sha256": "0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781",
-     "bytes": 9636
+     "sha256": "44fb1bfde43a91763f86225e4d05af37ede4cc6521637dd4e6d8f96890a5e069",
+     "bytes": 14703
     },
     "out/creation-typecheck/quint.log": {
      "text": ""
@@ -2139,7 +2152,7 @@
      "text": "{\"workers\": 8}\n"
     },
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"creation-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"creation.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"14\"\n      },\n      \"inputs\": {\n        \"creation.qnt\": \"0316016f1096f2d3febb54f28dff356d4651b2ff12f0cf1e7d49254501959781\",\n        \"case.qnt\": \"a865e2a639c426c4294792733399e896866786c7cfbffb08c91d9bd5092eaef1\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"creation-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"creation.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"14\"\n      },\n      \"inputs\": {\n        \"creation.qnt\": \"44fb1bfde43a91763f86225e4d05af37ede4cc6521637dd4e6d8f96890a5e069\",\n        \"case.qnt\": \"a865e2a639c426c4294792733399e896866786c7cfbffb08c91d9bd5092eaef1\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     }
    }
   },
