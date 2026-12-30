@@ -25,6 +25,9 @@ mod admission_tests;
 #[path = "duties_transfer_writes_tests.rs"]
 mod writes_tests;
 
+#[path = "duties_whole_volume_tests.rs"]
+mod whole_volume_tests;
+
 #[path = "handoff_replay_tests.rs"]
 mod handoff_replay_tests;
 
