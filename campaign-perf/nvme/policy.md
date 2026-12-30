@@ -75,7 +75,7 @@ check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
   is no change that these units can judge.
 - **The evidence of a run.** The check and the driver each hold the run's `cell-record` to
   the form they read and an exit of 0, to the run, the kind, the seed, the workload, the
-  shape and the compare that they launched, the samples file to the SHA-256 that the
+  shape, the compare and the clock that they launched, the samples file to the SHA-256 that the
   record states, and the samples' first line to the run, the kind, the seed and the
   workload that they launched. Each ends at 128 where one of these does not hold. Each
   also holds the record's `executable_sha256` to the SHA-256 of the program that stands
@@ -105,7 +105,7 @@ check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
   of every hit to its key's pattern at the version the read reports. It also holds that
   version to the get's own, which is 1 in this workload. The check fails a run by an
   assertion where the measure exits nonzero, a get reads `mismatched`, a get of the
-  saturation reads `error`, or the saturation holds no hit. A candidate that hands off
+  saturation reads `error`, `refused` or `miss`, or the saturation holds no hit. A candidate that hands off
   other bytes between a record's first and last 64 is refused there; a bench run would
   show it on one hit in 64 alone. Under `whole` the harness hands a fill's bytes over in
   one piece, and under `edges` 64 bytes and then the rest. So a fault of the second

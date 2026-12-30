@@ -136,7 +136,7 @@ fn launched() -> Launched {
 fn record_of(samples: &str) -> String {
     let digest = crate::sha256::hex(samples.as_bytes());
     format!(
-        "{{\"form\":1,\"exit\":0,\"compare\":\"whole\",\"run\":\"r\",\"kind\":\"ebs\",\"seed\":3,\"workload_sha256\":\"ab\",\"shape\":{{\"sha256\":\"cd\"}},\"executable_sha256\":\"ef\",\"samples_sha256\":\"{digest}\"}}\n"
+        "{{\"form\":1,\"exit\":0,\"compare\":\"whole\",\"clock\":\"scripted\",\"run\":\"r\",\"kind\":\"ebs\",\"seed\":3,\"workload_sha256\":\"ab\",\"shape\":{{\"sha256\":\"cd\"}},\"executable_sha256\":\"ef\",\"samples_sha256\":\"{digest}\"}}\n"
     )
 }
 
@@ -206,6 +206,27 @@ fn an_exit_0_with_a_fifo_in_the_samples_file_s_place_is_unknown_with_no_wait_for
         .expect_err("a FIFO is refused");
     assert!(refusal.contains("its outcome is unknown"), "{refusal}");
     assert!(refusal.contains("no regular file"), "{refusal}");
+}
+
+#[test]
+fn an_exit_0_with_a_record_that_states_no_digest_beside_a_readable_samples_file_is_unknown() {
+    let scratch = Scratch::new("undated");
+    let digest = crate::sha256::hex(CLEAN.as_bytes());
+    let digest = format!(",\"samples_sha256\":\"{digest}\"");
+    for stated in ["", ",\"samples_sha256\":null"] {
+        kept(&scratch.0, CLEAN);
+        let record = record_of(CLEAN);
+        assert_eq!(record.matches(&digest).count(), 1, "{record}");
+        let record = record.replace(&digest, stated);
+        fs::write(scratch.0.join(CELL_RECORD), record).expect("written");
+        let ended = judged(&launched(), &scratch.0, ExitStatus::from_raw(0));
+        let refusal = ended.expect_err("a record with no digest is refused");
+        let wanted = "cell-record: the record states no digest of the samples file";
+        assert!(
+            refusal.contains("unknown") && refusal.ends_with(wanted),
+            "{stated:?}: {refusal}"
+        );
+    }
 }
 
 #[test]
@@ -354,7 +375,20 @@ fn a_missing_repeated_unknown_or_malformed_option_is_refused() {
 }
 
 #[test]
-fn a_saturation_with_hits_and_no_error_row_holds() {
+fn a_saturation_of_hits_alone_holds() {
+    let counted = Saturation {
+        gets: 5,
+        hits: 5,
+        errors: 0,
+        first_error: None,
+        ..Saturation::default()
+    };
+    hold("run", &counted);
+}
+
+#[test]
+#[should_panic(expected = "1 of the saturation's 5 get rows read refused or miss")]
+fn a_refused_or_missed_get_row_of_the_saturation_fails_the_assertion() {
     let counted = Saturation {
         gets: 5,
         hits: 4,
@@ -1074,8 +1108,8 @@ if [ -e "$plan/samples" ]; then
       "${KESTRIKE_CELL_KIND-ebs}" "$KESTRIKE_CELL_SEED" "$(digest "$KESTRIKE_CELL_WORKLOAD")" "$KESTRIKE_CELL_RUN"
     tail -n +2 "$plan/samples"
   } > "$state/cell-samples"
-  printf '{"form":1,"exit":%s,"compare":"%s","run":"%s","kind":"%s","seed":%s,"workload_sha256":"%s","shape":{"sha256":"%s"},"executable_sha256":"%s","samples_sha256":"%s"}\n' \
-    "$(cat "$plan/exit")" "$(cat "$plan/compare" 2> /dev/null || echo "$KESTRIKE_CELL_COMPARE")" \
+  printf '{"form":1,"exit":%s,"compare":"%s","clock":"%s","run":"%s","kind":"%s","seed":%s,"workload_sha256":"%s","shape":{"sha256":"%s"},"executable_sha256":"%s","samples_sha256":"%s"}\n' \
+    "$(cat "$plan/exit")" "$(cat "$plan/compare" 2> /dev/null || echo "$KESTRIKE_CELL_COMPARE")" "$KESTRIKE_CELL_CLOCK" \
     "$(cat "$plan/run" 2> /dev/null || echo "$KESTRIKE_CELL_RUN")" "${KESTRIKE_CELL_KIND-ebs}" "$KESTRIKE_CELL_SEED" \
     "$(digest "$KESTRIKE_CELL_WORKLOAD")" "$(digest "$(cat "$plan/shape" 2> /dev/null || echo "$KESTRIKE_CELL_SHAPE")")" \
     "$(cat "$plan/executable" 2> /dev/null || digest "$0")" "$(digest "$state/cell-samples")" > "$state/cell-record"
@@ -1530,6 +1564,39 @@ fn a_run_with_a_saturation_error_row_fails_verify_by_an_assertion() {
     let cell = Cell::new("refused-row");
     cell.plan(0, Some(&CLEAN.replace("8192,\"hit\"", "8192,\"error\"")));
     let _ = cell.run();
+}
+
+#[test]
+fn a_run_with_a_refused_or_missed_get_in_the_saturation_fails_verify_by_an_assertion_and_one_in_the_steady_phase_or_the_restart_passes()
+ {
+    let cell = Cell::new("refused-get");
+    let steady = ("{\"phase\":\"steady\",\"begin_us\":3}\n", "3,3,4");
+    let hit = ("[5,5,6,\"get\",1,8192,\"hit\"]\n", "6,6,7");
+    let restart = ("{\"phase\":\"restart\",\"begin_us\":8}\n", "8,8,9");
+    let laid = |(behind, times): (&str, &str), outcomes: &[&str]| {
+        assert_eq!(CLEAN.matches(behind).count(), 1, "{behind}");
+        let row = |outcome: &&str| format!("[{times},\"get\",2,8192,\"{outcome}\"]\n");
+        let rows: String = outcomes.iter().map(row).collect();
+        CLEAN.replace(behind, &format!("{behind}{rows}"))
+    };
+    for outcomes in [&["refused"][..], &["miss"], &["refused", "miss"]] {
+        cell.plan(0, Some(&laid(hit, outcomes)));
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cell.run()));
+        let refusal = ended.expect_err("verify fails by an assertion");
+        let said = refusal.downcast_ref::<String>().expect("a message");
+        let (run, what) = said
+            .split_once(": ")
+            .expect("the run's name and the refusal");
+        assert!(run.starts_with("the measure run check-"), "{said}");
+        let (count, gets) = (outcomes.len(), outcomes.len() + 1);
+        let wanted = format!("{count} of the saturation's {gets} get rows read refused or miss");
+        assert_eq!(what, wanted);
+    }
+    for phase in [steady, restart] {
+        cell.plan(0, Some(&laid(phase, &["refused", "miss"])));
+        let counted = cell.run().expect("the units read no figure of the phase");
+        assert_eq!((counted.gets, counted.hits), (1, 1));
+    }
 }
 
 #[test]
