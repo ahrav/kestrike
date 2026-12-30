@@ -111,13 +111,6 @@ refusal's line as `REFUSAL` and the lab build's first line, up to the pair
 of digests that ends it, as `LAB`, and its head comment states when the
 program writes each.
 
-A build whose command gives no `KESTRIKE_SOURCE_REVISION`, as each command
-of this section, records no source revision, so each of the five programs of
-the second command answers `--version` with the word `unrecorded` and a
-receipt of `kestrike-soak` holds that word as its `revision`:
-`crates/kestrike/help/kestrike-bind.md` gives the build command that records
-the revision.
-
 Build the C library with its own command, the first above, as
 `crates/kestrike-c/src/lib.rs` says: a build of the whole workspace can give
 another artifact. `kestrike-measure` is built only with the feature `measure`,
@@ -138,11 +131,13 @@ The commands above set no `KESTRIKE_SOURCE_REVISION`, the variable a build
 takes its source revision from. Run with `--version`, each of the five
 programs of the second command then prints on standard output
 `<program> unrecorded` and one line for each format it reads or writes, names
-the variable on the error stream and exits 1. The text on `--version` in
-`crates/kestrike/help/kestrike-bind.md` gives the command that sets the
-variable to the checkout's commit and builds `kestrike-bind`. Set the same
-way ahead of the second command above, the variable records that commit in
-all five, and each then prints it in the place of `unrecorded` and exits 0.
+the variable on the error stream and exits 1, and a receipt of
+`kestrike-soak` holds the word `unrecorded` as its `revision`. The text on
+`--version` in `crates/kestrike/help/kestrike-bind.md` gives the command that
+sets the variable to the checkout's commit and builds `kestrike-bind`. Set
+the same way ahead of the second command above, the variable records that
+commit in all five, and each then prints it in the place of `unrecorded` and
+exits 0.
 
 A build runs on a CPU that has the features of the CPU it was made for: the
 install's code is compiled for the build host's core, and the C library and
