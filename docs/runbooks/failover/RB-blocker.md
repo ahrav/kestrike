@@ -4593,9 +4593,12 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   host: `clock_error_us` states the host's clock error, which no code enforces, and `store_deadline_us` the longest store
   request: a start whose store class states a longer one ends with a fault that holds both numbers, so a lower
   `store_deadline_us` needs the store client's own deadline lowered with it ([RB-activation](RB-activation.md), step 2). Where the times that hold do not fit a window of 10 s, change nothing
-  and escalate to `{escalation_owner}`. The loader has further rules: check the whole new file ahead of the stop:
-  `TBD - BLOCKS EXECUTION` (no command checks a file without starting an owner). The parked process then has to end,
-  since a process reads the file at its start alone. It holds no tenure and serves nothing, so step T2's proofs of a
+  and escalate to `{escalation_owner}`. The loader has further rules: check the whole new file ahead of the stop
+  with `kestrike-inspect plan --config <file>` on that host, as the user the owner runs as. It loads the file by the
+  owner's loader and makes the start's plan, and starts no owner. Exit 0 with one line that opens `shape=` is a file
+  that loads and plans. Exit 1 is the plan's refusal. Exit 2 names what was not read or was refused: the file
+  (`--config`) or the host's mappings. The command does not hold `window_us` to 10,000,000. The parked process then
+  has to end, since a process reads the file at its start alone. It holds no tenure and serves nothing, so step T2's proofs of a
   stall and of a standby do not apply: `{oncall}` and `{approver}` agree on the process whose latest entry reads
   this refusal. Stopping it: `TBD - BLOCKS EXECUTION` (no owner process or supervisor ships on this tree). The stop
   leaves its supervisor free to start the next incarnation, which runs the sequence: return to step 2 on the next
