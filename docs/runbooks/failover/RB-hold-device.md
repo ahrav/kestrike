@@ -567,11 +567,14 @@ its command and its approver.
   with no act of this procedure
   ([a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host)). A second host's attach met no
   wait in the readings above, and no takeover was read in that state.
-- **Expected invariant:** the volume stays active and retained, and `E` stands, since the refusal comes ahead
-  of the bump.
+- **Expected invariant:** the volume stays active and retained. `E` stands behind a restart, whose refusal comes
+  ahead of the bump; a takeover raises `E` ahead of its device steps.
 - **Timeout:** 399 s behind the first refusal. The longest run of refused starts that was read ended at most
   399 s behind its kill, which stands ahead of its first refusal.
-- **Deviation:** the entry reads another check on a rerun: route that check by step D1's table. The shard
+- **Deviation:** the entry reads another check on a rerun: route that check by step D1's table. A rerun that
+  refuses `host-id` again sooner than 30 s behind its start passed no limit: where that recurs, stop the wait and
+  take it to the Deviation of [step D2](#step-d2-watch-the-hold-end), as another check that recurs on every rerun.
+  A report that lists no entry of the owner shows no end of the hold. The shard
   record names another owner at a later `E`: a takeover ended the hold; record the successor and stop.
 - **Retry or reconcile:** the reads may repeat.
 - **Rollback or roll-forward:** none.
