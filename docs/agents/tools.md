@@ -410,7 +410,7 @@ row to [Rules held twice](#rules-held-twice).
    table to eight workers and the available processor count. It returns results in table
    order. Keep rows that depend on earlier results in sequence.
 
-On Linux with glibc, each process of `tools`, a case that is started again included, arranges two
+On Linux with glibc, each process of `tools`, a case that is started again included, arranges three
 things before `main` (`crates/kestrike-tools/tests/tools.rs`). They hold for every case of the
 executable:
 
@@ -419,12 +419,21 @@ executable:
   to the kernel a free top of that size or more.
 - A `pthread_atfork` prepare handler calls `malloc_trim` ahead of one in 64 of the forks the process
   makes through the C library's `fork`. A start through `posix_spawn` runs no fork handler.
+- The process starts a guard, a process in a session of its own that is no child of it. A start
+  through `bounded` (`crates/kestrike-tools/tests/restart/bounded.rs`) hands the guard a pidfd of
+  its child, and the guard sends each child it still holds `SIGKILL` once the process that handed
+  it over has ended. Under the guard `bounded` registers no `pre_exec` hook, so the standard library
+  starts the command through `posix_spawn` where it can. Where the guard does not start, each
+  `bounded` start registers the hook that sets the child's parent-death signal.
 
 The cases run as threads of one process and glibc keeps what a thread frees in that thread's arena.
 A fork copies the page tables of the process's resident memory, so a start behind a `pre_exec` hook
-costs time in proportion to what the process holds resident. The case
+costs time in proportion to what the process holds resident, and the C library lets one thread of
+the process fork at a time, with every arena of the allocator locked. The case
 `a_freed_block_leaves_the_mmap_threshold_and_a_fork_returns_freed_chunks` checks both settings in a
-process of its own, since its readings count the whole process's allocator and resident memory.
+process of its own, since its readings count the whole process's allocator and resident memory, and
+the case `a_bounded_start_under_the_guard_goes_through_no_fork_of_this_process` holds the guard the
+same way: three bounded starts run the fork handler at no fork.
 On Linux the stand-in writer of `crates/kestrike-tools/tests/stand_in/` carries no hook: its
 working directory is the staging directory's descriptor under `/proc/self/fd`, which needs procfs
 at `/proc`. The standard library then starts the writer through `posix_spawn` where the C library

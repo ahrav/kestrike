@@ -1,5 +1,6 @@
-//! A child that [`bounded`] starts leads a process group of its own and gets `SIGKILL` when the
-//! thread that started it ends. The calling thread is the child's one waiter from the start to the
+//! A child that [`bounded`] starts leads a process group of its own and gets `SIGKILL` when its
+//! starter ends: in a process that holds a guard ([`GUARD`]), when that process ends, and in any
+//! other, when the thread that started it ends. The calling thread is the child's one waiter from the start to the
 //! return: it reads both streams itself, holds the child unreaped while it signals the child's
 //! group, and reaps the child before it returns or panics. The calling thread determines the
 //! child's state solely through `waitid`. The integration tests and the library's unit tests both
@@ -27,9 +28,63 @@ const REAP: Duration = Duration::from_secs(10);
 /// stderr combined.
 pub(super) const KEPT: usize = 256 << 20;
 
+/// This process's end of the socket to its guard, or [`NO_GUARD`]. The test executable `tools`
+/// stores the descriptor ahead of `main` where it started a guard: a process outside this one's
+/// session that holds a pidfd of each child it is handed and sends each `SIGKILL` once this end
+/// closes, which the kernel does where this process ends in any way. Under a guard
+/// [`Held::start`] registers no `pre_exec` hook, so the standard library starts a command it can
+/// start so through `posix_spawn` and the start copies no page table of this process.
+pub(crate) static GUARD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(NO_GUARD);
+const NO_GUARD: i32 = -1;
+
+/// Room for one control message that carries one descriptor.
+#[repr(C, align(8))]
+struct Control([u8; 64]);
+
+/// `handed` sends the guard at `guard` a copy of the pidfd `watch` in one message.
+///
+/// # Errors
+///
+/// The send fails, as it does with `EPIPE` where the guard has ended.
+fn handed(guard: libc::c_int, watch: &OwnedFd) -> io::Result<()> {
+    let mut byte = [0u8; 1];
+    let mut part = libc::iovec {
+        iov_base: byte.as_mut_ptr().cast(),
+        iov_len: 1,
+    };
+    let mut control = Control([0; 64]);
+    // SAFETY: the header names one part of one byte and a control buffer of 64 aligned bytes,
+    // which holds one header and one descriptor; each pointer names a local that outlives the call.
+    unsafe {
+        let mut message: libc::msghdr = std::mem::zeroed();
+        message.msg_iov = &raw mut part;
+        message.msg_iovlen = 1;
+        message.msg_control = control.0.as_mut_ptr().cast();
+        message.msg_controllen = libc::CMSG_SPACE(4) as _;
+        let header = libc::CMSG_FIRSTHDR(&raw const message);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(4) as _;
+        std::ptr::write_unaligned(
+            libc::CMSG_DATA(header).cast::<libc::c_int>(),
+            watch.as_raw_fd(),
+        );
+        loop {
+            if libc::sendmsg(guard, &raw const message, libc::MSG_NOSIGNAL) == 1 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+}
+
 /// `bounded` starts `command` as a process-group leader and returns its output. The child must
 /// exit and close both streams within `limit` of the monotonic clock reading taken before the
-/// start. The child gets `SIGKILL` when the thread that started it ends; that signal reaches the
+/// start. The child gets `SIGKILL` when its starter ends, as the module's first sentence states;
+/// that signal reaches the
 /// direct child alone. When the clock reads past the deadline, `bounded` stops the run through
 /// [`Held::kill`]. `bounded` compares the clock with the deadline once `spawn` has returned, so a
 /// start that stays inside `spawn` runs without a bound. `bounded` needs a kernel that opens a
@@ -309,6 +364,10 @@ struct Held {
 impl Held {
     /// `start` starts `command` as the leader of a new process group with standard input connected
     /// to `/dev/null` and both output streams piped, and takes the child's pidfd from `open`.
+    /// Where the process holds a guard it hands the guard that pidfd; with no guard it registers
+    /// the hook of [`at_parent_death`] ahead of the start. A hand-over that fails leaves its error
+    /// in `watch`, so the run ends as one whose pidfd could not be opened: the child is stopped
+    /// and no output is returned.
     ///
     /// # Panics
     ///
@@ -317,7 +376,10 @@ impl Held {
         command: &mut Command,
         open: &dyn Fn(libc::pid_t) -> io::Result<OwnedFd>,
     ) -> (Self, Streams) {
-        at_parent_death(command);
+        let guard = GUARD.load(std::sync::atomic::Ordering::Relaxed);
+        if guard == NO_GUARD {
+            at_parent_death(command);
+        }
         let child = command
             .process_group(0)
             .stdin(Stdio::null())
@@ -325,7 +387,14 @@ impl Held {
             .stderr(Stdio::piped())
             .spawn()
             .expect("the binary starts");
-        Self::of(child, open)
+        let (mut held, streams) = Self::of(child, open);
+        if guard != NO_GUARD
+            && let Ok(watch) = &held.watch
+            && let Err(error) = handed(guard, watch)
+        {
+            held.watch = Err(error);
+        }
+        (held, streams)
     }
 
     fn of(mut child: Child, open: &dyn Fn(libc::pid_t) -> io::Result<OwnedFd>) -> (Self, Streams) {

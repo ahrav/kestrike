@@ -41,7 +41,7 @@ pub(crate) use crate::stand_in::waitable;
 #[cfg(target_os = "linux")]
 pub(crate) use beside::install_beside;
 #[cfg(target_os = "linux")]
-pub(crate) use bounded::{bounded, bounded_started, nonblocking, read_once};
+pub(crate) use bounded::{GUARD, bounded, bounded_started, nonblocking, read_once};
 #[cfg(target_os = "linux")]
 pub(crate) use holder::Holder;
 #[cfg(target_os = "linux")]

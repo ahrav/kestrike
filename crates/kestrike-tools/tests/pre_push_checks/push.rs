@@ -729,14 +729,27 @@ impl Fixture {
         fixture
     }
 
-    /// `command` prepares `program` in the repository with the fixture's environment alone.
+    /// `command` prepares `program` in the repository with the fixture's environment alone. A
+    /// bare name is named by the first file the fixture's `PATH` gives for it, with the name as
+    /// the child's first word, and the umask hook is registered only for a fixture whose umask
+    /// is another than this process's own: a command with no hook, a program named by a path
+    /// and an environment of its own starts through `posix_spawn` where the standard library
+    /// can, and that start copies no page table of this process.
     pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
-        let mut command = Command::new(program);
+        let program = program.as_ref();
+        let found = self.searched(program);
+        let mut command = Command::new(found.as_deref().map_or(program, Path::as_os_str));
+        if found.is_some() {
+            command.arg0(program);
+        }
         command
             .env_clear()
             .envs(self.env.iter().cloned())
             .current_dir(&self.repo);
         let umask = self.umask;
+        if Some(umask) == own_umask() {
+            return command;
+        }
         // SAFETY: the closure runs in the child before `execve` and calls `umask` alone, which is
         // async-signal-safe and always succeeds.
         unsafe {
@@ -746,6 +759,26 @@ impl Fixture {
             });
         }
         command
+    }
+
+    /// `searched` returns the first file of the fixture's `PATH` that `program`, a bare name,
+    /// names and that this process may execute, or `None` for a name that holds a `/` or that
+    /// no directory of the `PATH` holds so.
+    fn searched(&self, program: &std::ffi::OsStr) -> Option<PathBuf> {
+        if program.as_bytes().contains(&b'/') || program.is_empty() {
+            return None;
+        }
+        let (_, path) = self.env.iter().rev().find(|(key, _)| key == "PATH")?;
+        std::env::split_paths(path)
+            .filter(|directory| directory.is_absolute())
+            .map(|directory| directory.join(program))
+            .find(|candidate| {
+                let Ok(text) = std::ffi::CString::new(candidate.as_os_str().as_bytes()) else {
+                    return false;
+                };
+                // SAFETY: `text` is a null-terminated path that outlives the call.
+                candidate.is_file() && unsafe { libc::access(text.as_ptr(), libc::X_OK) } == 0
+            })
     }
 
     /// `git` runs `git args`, fails the case unless it passes, and returns its trimmed standard output.
@@ -1418,6 +1451,19 @@ pub fn hunks(staged_line: &str) -> Hunks {
             cases,
         ),
     ])
+}
+
+/// The file mode creation mask of this process, by the `Umask` line of its status record, read
+/// once: the read changes no mask, where the `umask` call that returns one sets another.
+fn own_umask() -> Option<libc::mode_t> {
+    static OWN: std::sync::OnceLock<Option<libc::mode_t>> = std::sync::OnceLock::new();
+    *OWN.get_or_init(|| {
+        let status = fs::read_to_string("/proc/self/status").ok()?;
+        let line = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Umask:"))?;
+        libc::mode_t::from_str_radix(line.trim(), 8).ok()
+    })
 }
 
 fn git_passes(git: &dyn Fn() -> Command, args: &[&str]) -> Vec<u8> {
