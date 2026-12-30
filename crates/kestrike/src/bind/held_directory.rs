@@ -91,8 +91,8 @@ impl std::error::Error for Misplaced {}
 pub(crate) enum PlacedLink {
     /// The entry the look pinned at the name is the caller's file, and the file has a link.
     Linked,
-    /// The entry the look pinned is the caller's file, and the file has no link left: its entry was unlinked
-    /// behind the pin.
+    /// The entry the look pinned is the caller's file, and the file has no link left: its last entry was
+    /// unlinked behind the pin, or its unlink was under way at the pin.
     Unlinked,
     /// The entry the look pinned is another file than the caller's.
     Another,

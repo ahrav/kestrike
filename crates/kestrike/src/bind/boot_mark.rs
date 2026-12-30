@@ -541,7 +541,8 @@ impl OwnerLock {
     /// where the directory's own entry at the name, on the directory's mount, is the file it laid:
     /// [`BootMarkRefusal::Displaced`] where the name links another file on that mount, which stays;
     /// [`BootMarkRefusal::Unlinked`] where the entry the look pinned is the file the lay laid and that file
-    /// has no link left, its entry unlinked behind the pin; and `Step` where the name links nothing or
+    /// has no link left, its last entry unlinked behind the pin or its unlink under way at the pin; and
+    /// `Step` where the name links nothing or
     /// the look fails. The look fails, with an error of invalid data that names the entry, for an entry that
     /// the directory's mount does not hold: one on another mount, as a file mounted over the name is, also
     /// where that file is the one the lay laid; one whose mount ID the kernel does not give; and one whose
