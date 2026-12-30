@@ -388,9 +388,11 @@ fn changed(tree: &str, copy: &str) -> Vec<String> {
     differs.map(|(_, new)| new.trim().to_owned()).collect()
 }
 
-fn further(prefix: &str) -> Vec<(CaseFields, InputTexts, String, usize)> {
+/// The listed cases whose name `own` takes, each with its texts, its command and its count of states. No text is
+/// rendered for any other case.
+fn further(own: impl Fn(&str) -> bool) -> Vec<(CaseFields, InputTexts, String, usize)> {
     let listed = cases(None).unwrap().into_iter();
-    let own = listed.filter(|case| case.fields().name.starts_with(prefix));
+    let own = listed.filter(|case| own(&case.fields().name));
     own.map(|case| {
         let f = case.fields();
         let depth = f.depth.as_ref().map(|depth| depth.as_str().to_owned());
@@ -418,12 +420,34 @@ fn searched(f: &CaseFields) -> String {
     format!("{head} {}{step}", f.invariant.as_deref().unwrap())
 }
 
+/// The action that the text `frame` of `case.qnt` schedules at each of its `bound` turns. `extra` is the whole text
+/// between the model's import and that schedule.
+fn scheduled<'a>(name: &str, frame: &'a str, bound: usize, extra: &str) -> Vec<&'a str> {
+    let opening = format!(
+        "module suffixCase {{\n  import suffix(BOUND = {bound}, UNCERTIFIED = 4).* from \"./suffix\"\n{extra}  \
+         action recipe = any {{\n"
+    );
+    let lines = frame.strip_prefix(&opening).expect(name);
+    let lines = lines.strip_suffix("  }\n}\n").expect(name);
+    let mut turns = vec![""; bound];
+    for line in lines.lines() {
+        let line = line.strip_prefix("    all { Set(").expect(name);
+        let line = line.strip_suffix(" },").expect(name);
+        let (at, action) = line.split_once(").contains(turn), ").expect(name);
+        for turn in at.split(", ") {
+            let turn = &mut turns[turn.parse::<usize>().unwrap()];
+            assert_eq!(std::mem::replace(turn, action), "", "{name}");
+        }
+    }
+    turns
+}
+
 #[test]
 fn the_closed_cases_check_the_second_module_of_the_whole_file_and_no_other_case_reads_it() {
     let whole = source_text(&source(), "suffix.qnt");
     let pinned = "module suffixClosed {\n  pure val BOUND = 12\n  import suffix(BOUND = BOUND, UNCERTIFIED = 4) as S\n";
     assert_eq!(whole.matches(pinned).count(), 1);
-    let found = further("suffix-closed-");
+    let found = further(|name| name.starts_with("suffix-closed-"));
     assert_eq!(found.len(), CLOSED_CASES.len());
     for ((f, texts, argv, states), &(name, invariant, count, lines)) in
         found.iter().zip(CLOSED_CASES)
@@ -463,7 +487,7 @@ fn the_closed_cases_check_the_second_module_of_the_whole_file_and_no_other_case_
 #[test]
 fn the_attempt_cases_check_their_own_model_over_the_first_module_under_each_case_s_bound() {
     let model = source_text(&source(), "attempt.qnt");
-    let found = further("suffix-attempt-");
+    let found = further(|name| name.starts_with("suffix-attempt-"));
     assert_eq!(found.len(), ATTEMPT_CASES.len());
     for ((f, texts, argv, states), &(name, invariant, count, lines)) in
         found.iter().zip(ATTEMPT_CASES)
@@ -577,24 +601,7 @@ fn each_kept_record_case_writes_one_member_of_the_record_otherwise_and_keeps_eve
             panic!("{name}: two texts")
         };
         assert_eq!((&**model, &**file), ("suffix.qnt", "case.qnt"), "{name}");
-        let bound = count - 1;
-        let opening = format!(
-            "module suffixCase {{\n  import suffix(BOUND = {bound}, UNCERTIFIED = 4).* from \"./suffix\"\n  \
-             action recipe = any {{\n"
-        );
-        let scheduled = frame.strip_prefix(&opening).expect(name);
-        let scheduled = scheduled.strip_suffix("  }\n}\n").expect(name);
-        let mut turns = vec![""; bound];
-        for line in scheduled.lines() {
-            let line = line.strip_prefix("    all { Set(").expect(name);
-            let line = line.strip_suffix(" },").expect(name);
-            let (at, action) = line.split_once(").contains(turn), ").expect(name);
-            for turn in at.split(", ") {
-                let turn = &mut turns[turn.parse::<usize>().unwrap()];
-                assert_eq!(std::mem::replace(turn, action), "", "{name}");
-            }
-        }
-        assert_eq!(f.recipe, turns, "{name}");
+        assert_eq!(f.recipe, scheduled(name, frame, count - 1, ""), "{name}");
         let ([(old, _)], [write]) = (&f.mutations[..], departs) else {
             panic!("{name}: one write of one edit departs")
         };
@@ -615,15 +622,8 @@ fn each_kept_record_case_writes_one_member_of_the_record_otherwise_and_keeps_eve
 #[test]
 fn each_drain_loss_case_loses_the_host_ahead_of_the_transfer_over_the_model_with_its_one_edit() {
     let whole = standing();
-    let found = further("suffix-");
-    let found: Vec<_> = found
-        .iter()
-        .filter(|(f, ..)| {
-            f.name.contains("drain-loss")
-                || f.name.contains("DrainLost")
-                || f.name.contains("DuringDrainDamaged")
-        })
-        .collect();
+    let of_a_drain_loss = ["drain-loss", "DrainLost", "DuringDrainDamaged"];
+    let found = further(|name| of_a_drain_loss.iter().any(|part| name.contains(part)));
     assert_eq!(found.len(), DRAIN_LOSS_CASES.len());
     // The exit's own publish cuts at LSN 1, and X's REMOVE is sealed in block 1 and pending.
     let completed = "nondet b = pending.oneOf() complete(b)";
@@ -658,25 +658,35 @@ fn each_drain_loss_case_loses_the_host_ahead_of_the_transfer_over_the_model_with
         "recover",
     ];
     let outcome = r#"ev == "coldOpen" and recovered == Set() and live == Set() and not(named) and drainLoss.phase == "published""#;
+    let rooted = r#"module suffixCase {
+  import suffix(BOUND = 14, UNCERTIFIED = 4).* from "./suffix"
+  action prefix = any {
+    all { turn == 0, fill(1, 1, false) },
+    all { turn == 1, seal },
+    all { turn == 2, nondet b = pending.oneOf() complete(b) },
+    all { turn == 3, certify },
+  }
+  action prefixed = any { prefix, all { turn >= 4, drainStep } }
+  val unreached = not(witnessDrainLostDamaged)
+}
+"#;
     for ((f, texts, argv, states), &(name, invariant, count, lines)) in
-        found.into_iter().zip(DRAIN_LOSS_CASES)
+        found.iter().zip(DRAIN_LOSS_CASES)
     {
         assert_eq!(f.name, format!("suffix-{name}"));
         assert_eq!(f.invariant.as_deref(), Some(invariant), "{name}");
         assert_eq!(*states, count, "{name}");
         assert_eq!(*argv, searched(f), "{name}");
-        let [(model, text), (_, frame)] = &texts[..] else {
+        let [(model, text), (file, frame)] = &texts[..] else {
             panic!("{name}: two texts")
         };
-        assert_eq!(model, "suffix.qnt", "{name}");
+        assert_eq!((&**model, &**file), ("suffix.qnt", "case.qnt"), "{name}");
         assert_eq!(changed(&whole, text), lines, "{name}");
-        let (recipe, judged) = match name {
+        let (recipe, extra) = match name {
             "handoff-reach-witnessDrainLostDamaged" => {
-                assert!(frame.contains("all { turn >= 4, drainStep }"), "{frame}");
-                (
-                    Vec::new(),
-                    "val unreached = not(witnessDrainLostDamaged)\n".into(),
-                )
+                assert_eq!(*frame, rooted);
+                assert!(argv.ends_with(" --step prefixed"), "{argv}");
+                continue;
             }
             "mutant-drain-loss-drop-without-damage" => (
                 [&published[..], &["lose", "fallBack"]].concat(),
@@ -685,15 +695,17 @@ fn each_drain_loss_case_loses_the_host_ahead_of_the_transfer_over_the_model_with
             "mutant-drain-loss-with-open-block" => (unsealed.to_vec(), String::new()),
             "run-handoffLostDuringDrainDamaged" => (
                 [&published[..], &damaged].concat(),
-                format!("val runSafety = safety and (turn == 13 implies ({outcome}))\n"),
+                format!("  val runSafety = safety and (turn == 13 implies ({outcome}))\n"),
             ),
-            _ => (
+            "run-handoffLostDuringDrainDamaged-reached" => (
                 [&published[..], &damaged].concat(),
-                format!("val unreached = not(turn == 13 and ({outcome}))\n"),
+                format!("  val unreached = not(turn == 13 and ({outcome}))\n"),
             ),
+            _ => panic!("{name}: no schedule stands here for it"),
         };
         assert_eq!(f.recipe, recipe, "{name}");
-        assert!(frame.contains(&judged), "{name}: {frame}");
+        let turns = scheduled(name, frame, recipe.len(), &extra);
+        assert_eq!(turns, recipe, "{name}");
     }
 }
 
@@ -1205,13 +1217,10 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
             );
         }
     }
-    let twins = RUNS
-        .iter()
-        .chain(HANDOFF_RUNS)
-        .chain(RING_RUNS)
-        .chain(COMMAND_RUNS)
-        .chain(DRAIN_LOSS_RUNS);
-    let twins = twins.map(|row| row.0);
+    let tables = [RUNS, HANDOFF_RUNS, RING_RUNS, COMMAND_RUNS, DRAIN_LOSS_RUNS];
+    assert_eq!(tables.map(<[_]>::len), [33, 7, 13, 1, 1]);
+    let runs = tables.into_iter().flatten();
+    let twins = runs.clone().map(|row| row.0);
     let twins = twins.map(|run| format!("suffix-run-{run}-reached"));
     let mutants = MUTANTS.iter().map(|row| row.0);
     let mutants = mutants.chain(HANDOFF_MUTANTS.iter().map(|row| row.0));
@@ -1229,24 +1238,10 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
         let f = case.fields();
         assert_eq!(f.trace.is_some(), declared.contains(&f.name), "{}", f.name);
     }
-    for &(run, recipe, _) in RUNS
-        .iter()
-        .chain(HANDOFF_RUNS)
-        .chain(RING_RUNS)
-        .chain(COMMAND_RUNS)
-        .chain(DRAIN_LOSS_RUNS)
-    {
+    for &(run, recipe, _) in runs {
         let twin = named(&generated, &format!("suffix-run-{run}-reached"));
         assert_eq!(twin.recipe, recipe.concat(), "{run}");
     }
-    let runs = (
-        RUNS.len(),
-        HANDOFF_RUNS.len(),
-        RING_RUNS.len(),
-        COMMAND_RUNS.len(),
-        DRAIN_LOSS_RUNS.len(),
-    );
-    assert_eq!(runs, (33, 7, 13, 1, 1));
     let tomb_lost = named(&generated, "suffix-run-tombLost-reached");
     assert_eq!(tomb_lost.trace, Some(Integer::from(9u64)));
 }
@@ -1374,7 +1369,7 @@ fn the_replay_s_argv_names_its_test_and_its_case_text_binds_the_defaults() {
 }
 
 #[test]
-fn the_replay_declares_a_trace_for_each_run_with_its_recipe_steps_limit_and_model() {
+fn the_replay_declares_a_trace_for_each_run_of_two_tables_with_its_recipe_steps_limit_and_model() {
     let declared = DISPATCH.replay_traces(&replay()).unwrap().unwrap();
     let key = (declared.directory(), declared.key());
     assert_eq!(key, (FIXTURES, "suffix"));

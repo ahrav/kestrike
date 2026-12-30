@@ -8,9 +8,9 @@
 //!
 //! A trace of a recipe's length plus one states holds the initial state and the state after each action.
 //!
-//! The replay case comes last and binds one committed trace for each run, the recipe as the unchanged model
-//! takes it under the run's settings. The replay against the suffix log and its store steps drives each trace's
-//! leading steps.
+//! The replay case comes last and binds one committed trace for each run of [`RUNS`] and [`HANDOFF_RUNS`], the
+//! recipe as the unchanged model takes it under the run's settings. The replay against the suffix log and its store
+//! steps drives each trace's leading steps.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -726,8 +726,8 @@ pub(super) const SUFFIX: Family = Family {
 /// A run that a trace replays: its name, its recipe and the settings its case binds.
 type Replayed = (&'static str, Vec<&'static str>, Settings);
 
-/// Each run with its settings, which [`recipe_settings`] checks as it does the registered run's: one replay trace a
-/// run.
+/// Each run of [`RUNS`] and [`HANDOFF_RUNS`] with its settings, which [`recipe_settings`] checks as it does the
+/// registered run's: one replay trace a run. The other tables' runs have none.
 fn replayed() -> Result<Vec<Replayed>, Refusal> {
     let runs = RUNS.iter().chain(HANDOFF_RUNS);
     runs.map(|&(name, recipe, _)| {
