@@ -2409,10 +2409,12 @@ fn absent(path: &Path) -> Result<(), String> {
 /// unchanged, if it holds a byte or stands past offset 0; another writer can change the file or its
 /// offset behind that check. `published` calls
 /// `calls.link` only after `calls.staged_sync` confirms that the complete receipt is synced. A
-/// check that finds another file at `part` or `path` leaves that entry in place and returns `Err`
-/// naming its path. `Ok(None)` means that the receipt stands at `path` and `part` is removed, and
-/// `Ok(Some(note))` that the receipt stands and `note` says why `part` stays.
-/// `calls.directory_sync` makes the directory entry of `path` durable.
+/// check of `part` ahead of the link, or of `path` behind it, that does not find the staged file
+/// returns `Err` naming that path and leaves an entry it finds there in place. Behind the link a
+/// `part` that the removal does not find or cannot remove is no error: `Ok(None)` means that the
+/// receipt stands at `path` and `part` is removed, and `Ok(Some(note))` that the receipt stands,
+/// where `note` says what the removal met at `part`, an absent entry among it.
+/// `calls.directory_sync` makes the directory entry of `path` durable, and its error returns `Err`.
 pub fn published(
     path: &Path,
     part: &Path,
