@@ -1,10 +1,7 @@
 //! [`Pace`] selects the payload-write hold from the volume's measured write rate.
 //!
-//! [`Pace::hold`] returns [`HOLD_NEAR_FULL`] if the last closed window's write rate met or exceeded the limit from [`AttachShape::near_full_rate`]; otherwise it returns [`HOLD_WRITES`].
+//! [`Pace::hold`] returns [`HOLD_NEAR_FULL`] if the last closed window's write rate met or exceeded the limit that `AttachShape::near_full_rate` gives the volume's kind and length; otherwise it returns [`HOLD_WRITES`].
 //! [`Pace::begin_turn`] closes a window of at least [`Pace::WINDOW_US`]; the hold changes there alone.
-
-use super::super::device::AttachShape;
-use crate::bind::DeviceKind;
 
 pub(super) const HOLD_WRITES: u32 = 2;
 
@@ -22,10 +19,11 @@ pub(super) struct Pace {
 impl Pace {
     pub(super) const WINDOW_US: u64 = 250_000;
 
-    pub(super) fn of(kind: DeviceKind, length: u64) -> Self {
+    /// The pace of a volume of `length` bytes on a device whose kind has the full-rate edge `near_full_rate`.
+    pub(super) fn of(near_full_rate: impl FnOnce(u64) -> Option<u64>, length: u64) -> Self {
         #[cfg(test)]
         let length = super::super::volume_fixture::RateOf::length(length);
-        Self::at(AttachShape::near_full_rate(kind, length))
+        Self::at(near_full_rate(length))
     }
 
     pub(super) const fn at(limit: Option<u64>) -> Self {

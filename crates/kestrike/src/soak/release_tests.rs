@@ -116,7 +116,7 @@ fn ran(case: Case) -> Ran {
     let arena = arena_with(
         TestPlatform::heap(4096),
         Some(pool),
-        DeviceKind::Ebs,
+        EBS.maintenance_pool(DeviceKind::Ebs),
         &EBS,
         case.files.as_ref(),
     )
@@ -822,7 +822,7 @@ fn soaked(soak: &Soaked) -> Ended {
     let arena = arena_with(
         TestPlatform::heap(4096),
         Some(bounds),
-        DeviceKind::Ebs,
+        EBS.maintenance_pool(DeviceKind::Ebs),
         &EBS,
         None,
     )

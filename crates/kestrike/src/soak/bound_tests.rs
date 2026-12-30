@@ -892,8 +892,14 @@ fn refused_arena(
         code: OsCode(libc::ENOMEM),
         region: None,
     }));
-    let error = arena_with(platform, reservations, kind, shape, None)
-        .expect_err("the platform refuses the arena's map");
+    let error = arena_with(
+        platform,
+        reservations,
+        shape.maintenance_pool(kind),
+        shape,
+        None,
+    )
+    .expect_err("the platform refuses the arena's map");
     assert_eq!(
         arena_log
             .calls(Op::MapHuge(crate::storage::HugepageSize::TwoMiB))
@@ -951,7 +957,7 @@ fn a_retained_arena_rollback_is_in_the_initiating_error_ahead_of_the_storage_rep
     let error = arena_with(
         platform,
         Some(reservation_limits()),
-        DeviceKind::Ebs,
+        EBS.maintenance_pool(DeviceKind::Ebs),
         &EBS,
         None,
     )
@@ -1303,7 +1309,7 @@ fn sim_arena() -> BufferArena<TestPlatform> {
     arena_with(
         TestPlatform::heap(4096),
         Some(gate_fixture::limits()),
-        DeviceKind::Ebs,
+        EBS.maintenance_pool(DeviceKind::Ebs),
         &EBS,
         None,
     )
@@ -2015,7 +2021,7 @@ fn the_soak_s_arena_maps_six_hugepages_at_every_registrant_count_the_input_check
         let arena = arena_with(
             TestPlatform::heap(4096),
             Some(limits),
-            DeviceKind::Ebs,
+            EBS.maintenance_pool(DeviceKind::Ebs),
             &EBS,
             None,
         )
@@ -2039,8 +2045,14 @@ fn the_soak_s_arena_maps_six_hugepages_at_every_registrant_count_the_input_check
 #[test]
 fn a_warm_open_over_the_soak_s_arena_keeps_each_of_its_eight_reads_outstanding_at_once() {
     use crate::storage::warm_read::{Table, held_open, wide, wide_tenure};
-    let arena = arena_with(TestPlatform::heap(4096), None, DeviceKind::Ebs, &EBS, None)
-        .expect("the soak's arena");
+    let arena = arena_with(
+        TestPlatform::heap(4096),
+        None,
+        EBS.maintenance_pool(DeviceKind::Ebs),
+        &EBS,
+        None,
+    )
+    .expect("the soak's arena");
     let (store, named, suffix, _) = wide_tenure();
     let storage = wide(|limits| {
         limits.input_bytes = 16 * 16_384;
@@ -2732,7 +2744,7 @@ fn serving_arena() -> BufferArena<TestPlatform> {
     arena_with(
         TestPlatform::heap(4096),
         Some(reservation_limits()),
-        DeviceKind::Ebs,
+        EBS.maintenance_pool(DeviceKind::Ebs),
         &EBS,
         None,
     )
@@ -5467,7 +5479,7 @@ impl Attaching<'static, TestPlatform, crate::storage::device::Scripted> for Step
         let arena = arena_with(
             TestPlatform::heap(4096),
             Some(reservation_limits()),
-            self.kind,
+            shape.maintenance_pool(self.kind),
             shape,
             None,
         )?;
@@ -5961,7 +5973,7 @@ fn cleanup_refused_between_the_attaches(
     let arena = arena_with(
         platform,
         Some(reservation_limits()),
-        DeviceKind::Ebs,
+        EBS.maintenance_pool(DeviceKind::Ebs),
         &EBS,
         None,
     )

@@ -11,9 +11,9 @@ use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient, VolumeLabel};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
-    CROSSING, DeviceKind, ESCALATE, HeldStart, Host, InstanceMark, MAPPINGS_NAME, Mappings,
-    MappingsError, NOT_THE_WRITER, NodePages, NvmeBinding, OwnerLock, Trusted, VfioPosture,
-    escaped_path, held_authority_directory, mappings_path, shell_word,
+    CROSSING, ESCALATE, HeldStart, Host, InstanceMark, MAPPINGS_NAME, Mappings, MappingsError,
+    NOT_THE_WRITER, NodePages, NvmeBinding, OwnerLock, Trusted, VfioPosture, escaped_path,
+    held_authority_directory, mappings_path, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::failover::records::Reach;
@@ -548,7 +548,7 @@ const _: () = assert!(
 pub(super) fn arena_with<P: Platform>(
     platform: P,
     reservations: Option<ReservationLimits>,
-    kind: DeviceKind,
+    maintenance: PoolSpec,
     shape: &AttachShape,
     files: Option<&HeldStart>,
 ) -> Result<BufferArena<P>, String> {
@@ -563,11 +563,7 @@ pub(super) fn arena_with<P: Platform>(
             count: 8,
             buffer_len: shape.buffer_bytes,
         },
-        PoolSpec {
-            kind: PoolKind::Maintenance,
-            count: shape.maintenance(),
-            buffer_len: AttachShape::maintenance_bytes(kind, shape.buffer_bytes),
-        },
+        maintenance,
     ];
     pools.extend(reservations.map(reservation_pool));
     pooled(platform, &pools, files)
@@ -1153,7 +1149,7 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
         match arena_with(
             LinuxPlatform,
             self.limits,
-            self.nvme.kind,
+            shape.maintenance_pool(self.nvme.kind),
             shape,
             self.files,
         ) {
