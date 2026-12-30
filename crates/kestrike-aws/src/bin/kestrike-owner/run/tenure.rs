@@ -79,11 +79,13 @@
 //!   record of a cleared checkpoint (`OwnerLock::kept_status`), ahead of the composition: the status of no
 //!   attempt, with the refusal, the cause and the tenure of an earlier owner process's clear noted where
 //!   that record reads, and nothing else of a status is carried into the process. A record that stands and
-//!   does not read gives the status of no attempt and one line on standard error, and holds no start back.
+//!   does not read gives the status of no attempt and holds no start back, and the body offers one line for
+//!   it to the handoff in front of standard error.
 //!   The composition's writer keeps the record of this incarnation's own clear through the same lock
-//!   (`OwnerLock::keep_drop`): on this thread, inside the fallback of a bring-up that ended short of
-//!   `Live`, once for the checkpoint it clears, with a sync of the record's file and of the state directory
-//!   ahead of the clear. Where the write fails the body says one line and the fallback sends no clear. The
+//!   ([`kept_through`], over `OwnerLock::keep_drop`): on this thread, inside the fallback of a bring-up that
+//!   ended short of `Live`, once for the checkpoint it clears, with a sync of the record's file and of the
+//!   state directory ahead of the clear. Where the write fails the body offers one line, the writer returns
+//!   the lock's error and the fallback sends no clear. The handoff can refuse or lose either line. The
 //!   write stands on no serving path.
 
 use std::cell::Cell;

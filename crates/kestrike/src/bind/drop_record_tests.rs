@@ -2,10 +2,15 @@
 //! removes a staging entry an ended process left, and reads back into a recovery status only as a private
 //! file that decodes.
 //!
-//! The expected bytes are written out by hand from the record's form: the version 1; the refusal's code, one
-//! past its place among the refusals `LoadRefusal` declares; the cause's code, 1 for `Saved` and 2 for
-//! `Limit`; two zero bytes; the generation, the owner and `E`, little-endian; and the crc32c of those 28
-//! bytes, worked apart from the crate, bit by bit over the reflected Castagnoli polynomial `0x82F63B78`.
+//! Three records are written out by hand from the record's form, each with a crc32c worked apart from the
+//! crate, bit by bit over the reflected Castagnoli polynomial `0x82F63B78`: [`KEPT`], the record that
+//! replaces it at the next `E`, and [`LAID`]. Their bytes are the version 1; the refusal's code, one past its
+//! place among the refusals `LoadRefusal` declares; the cause's code, 1 for `Saved` and 2 for `Limit`; two
+//! zero bytes; the generation, the owner and `E`, little-endian; and the crc32c of those 28 bytes. Every
+//! other row is sealed with the crate's own crc32c, by [`sealed`] or as the encoder's bytes read back: the
+//! rows of the twelve refusals and the two causes, the wide tenure, the bound of `E` and the departures
+//! behind the checksum. Those rows hold the place of each code and the field checks, and show nothing of the
+//! checksum.
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};

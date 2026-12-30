@@ -4797,6 +4797,7 @@
             "host::fallback::reach_tests::a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing",
             "host::fallback::reach_tests::a_bring_up_that_held_before_its_load_ended_holds_on_the_outcome",
             "host::fallback::reach_tests::a_bring_up_that_returned_no_owner_drops_nothing",
+            "host::fallback::reach_tests::a_drop_whose_cause_the_record_cannot_hold_sends_no_clear_and_ends_held_on_the_record",
             "host::fallback::reach_tests::a_failed_read_of_a_suffix_block_alone_records_no_cause_and_holds_on_the_cause",
             "host::fallback::reach_tests::a_failed_slot_unit_read_beside_a_suffix_past_its_region_holds_on_the_unread_unit",
             "host::fallback::reach_tests::a_fencing_that_a_later_fence_withdrew_holds_on_coverage_under_a_standing_authority",
