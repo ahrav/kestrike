@@ -1,6 +1,7 @@
 //! A GET that joined a fill and finds every read seat taken at the fill's end: it waits for a seat with the
 //! identity of the version it joined and holds no right on that version meanwhile. When the seat comes it reads
-//! that version where the version is still the key's object, and ends with a status where it is not.
+//! that version where the version is still the key's object, and ends with a status where it is not. A GET that
+//! joined no fill waits with no version and reads the object its key holds when its seat comes.
 
 use crate::net::adapters::{FRAGMENT, upload};
 use crate::net::fetch::Outcome;
@@ -20,11 +21,11 @@ use super::{
 /// The scene's seeded object of 1,000 bytes, whose read stands at the device.
 const STANDING: u8 = 1;
 
-/// A woken GET that waits for the one read seat, and the standing read that holds the seat.
+/// A GET that waits for the one read seat, and the standing read that holds the seat.
 struct Waiting {
-    /// Client 1's GET of [`NAME`], which joined the first upload's fill.
+    /// Client 1's GET of [`NAME`]: it joined the first upload's fill, or found that upload's object by its lookup.
     id: RequestId,
-    /// The bytes that upload published.
+    /// The bytes the first upload published.
     joined: Vec<u8>,
     /// Client 0's GET of the seeded object.
     standing: RequestId,
@@ -292,6 +293,53 @@ fn a_joined_get_reads_no_byte_of_a_later_object_in_the_slot_its_version_left() {
             (outcome, version(&bytes, &waiting.joined, &replacement)),
             (Some(Outcome::Pressure(Status::RequestPressure)), "no bytes"),
             "the GET reads no byte of the object that took its version's slot"
+        );
+    });
+}
+
+/// A GET that joined no fill finds the key's object and no seat, and waits with no version. A second PUT
+/// replaces the key meanwhile, and the GET reads the newer object when its seat comes, as a GET that arrived
+/// then would. An owner whose seat list gave every waiter the identity of the object its first lookup found
+/// would end this GET `RequestPressure`.
+#[test]
+fn a_get_that_joined_no_fill_and_waits_for_a_read_seat_reads_the_object_its_key_holds_when_the_seat_comes()
+ {
+    scene(&PRINCIPALS, |mut scene| {
+        scene.owner.bound_gets(Some(1));
+        let (standing, held) = standing_read(&mut scene);
+        let (put, first) = open_upload(&mut scene);
+        finish_upload(&mut scene, put, &first);
+        assert_eq!(uploaded(&mut scene, put), Some(UploadOutcome::Published));
+        assert!(scene.clients[0].retire(put), "premise: the upload retires");
+        let id = get(&mut scene, 1, 30_000_000);
+        for _ in 0..400 {
+            if scene.owner.get_waits() != [0, 0] {
+                break;
+            }
+            drive(&mut scene, 1);
+        }
+        assert_eq!(
+            (
+                scene.owner.get_waits(),
+                scene.owner.report().parked.joined,
+                scene.clients[1].outcome(id),
+            ),
+            ([1, 0], 0, None),
+            "premise: the GET joined no fill, found the seat taken and waits for it undecided"
+        );
+        let waiting = Waiting {
+            id,
+            joined: first,
+            standing,
+            held,
+        };
+        let replacement = replaced(&mut scene);
+        assert_ne!(replacement, waiting.joined);
+        let (outcome, bytes) = seated(&mut scene, &waiting);
+        assert_eq!(
+            (outcome, version(&bytes, &waiting.joined, &replacement)),
+            (Some(Outcome::Complete), "the replacement"),
+            "the GET that joined no fill reads the object the key holds when its seat comes"
         );
     });
 }
