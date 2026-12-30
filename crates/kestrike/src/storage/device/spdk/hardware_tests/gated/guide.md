@@ -453,8 +453,11 @@ Under the scripted clock, and under `segment` with an untrusted reading, a `chec
 the replay applied a removal. An invalidation is acknowledged behind the store's write of its coverage entry, so
 an entry that stays live for a dropped removal is left out at the conversion and answers a miss. `omitted` at 0
 shows that the replay applied a removal only where the removal stands in the replayed suffix and its entry, with a
-stored deadline, would reach the conversion without it. A later entry that takes the removed one's key, slot or
-units supersedes it ahead of the conversion and hides a dropped removal. Under `segment` with a trusted reading
+stored deadline, would reach the conversion without it. A later entry on the removed one's key supersedes it ahead
+of the conversion and hides a dropped removal. A later entry under another key that takes its slot or its units
+hides one only where it stands in a later suffix than the removed entry, or the removed entry is the checkpoint's.
+Where both stand in one suffix the replay withholds both, the warm install refuses the load, and the restart opens
+no warm tenure and states no `recovery` object. Under `segment` with a trusted reading
 the `check` gives no `RESULT` where `omitted` is above 0 ([The clock's word](#the-clocks-word)).
 
 ## The writes record
