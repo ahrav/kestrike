@@ -261,7 +261,8 @@ enum Filling {
 }
 
 enum Stage<'s, 'a, P: Platform> {
-    Authority(FillAttempt<'s, P>),
+    /// Holds the attempt until the PREPARE takes it out for its claim, by itself and at its own size.
+    Authority(Option<FillAttempt<'s, P>>),
     /// The owner defers the offer when PREPARE encounters the class's global or per-peer limit. Each resent PREPARE retries admission.
     Standing(FillAttempt<'s, P>),
     /// `Claiming` retains the attempt for retry and its last refusal for status reporting. A `PayloadFull` refusal marks the waiter with `admitted.units()`.
@@ -2202,7 +2203,7 @@ impl<'m> PutCore<'m> {
             class: None,
             ahead: Ahead::Unasked,
             grants: false,
-            stage: Some(Stage::Authority(attempt)),
+            stage: Some(Stage::Authority(Some(attempt))),
         };
         let table = requests
             .admit(session.peer, id, || Request::Put(put()))
@@ -2381,7 +2382,7 @@ impl<'m> PutCore<'m> {
                 }
             }
             Err(ReserveRefusal::Class(units)) if self.stands(put, now_us) => {
-                if let Some(Stage::Authority(attempt)) = put.stage.take() {
+                if let Some(Stage::Authority(Some(attempt))) = put.stage.take() {
                     put.stage = Some(Stage::Standing(attempt));
                 }
                 put.ahead = Ahead::Unasked;
@@ -2420,7 +2421,7 @@ impl<'m> PutCore<'m> {
         if let Some(put) = requests.put_mut(table)
             && let Some(Stage::Standing(attempt)) = put.stage.take()
         {
-            put.stage = Some(Stage::Authority(attempt));
+            put.stage = Some(Stage::Authority(Some(attempt)));
             self.report.class_waiters -= 1;
         }
         self.prepare(requests, serve, volume, table, session, header, now_us);
@@ -3262,7 +3263,7 @@ impl<'m> PutCore<'m> {
         }
         self.journal_again |= put.stage.as_ref().is_none_or(Stage::holds_grant);
         match put.stage.take() {
-            Some(Stage::Authority(attempt)) => attempt.abort(),
+            Some(Stage::Authority(attempt)) => drop(attempt),
             Some(Stage::Standing(attempt)) => {
                 self.report.class_waiters -= 1;
                 attempt.abort();
@@ -5009,10 +5010,13 @@ fn reserve<'s, 'a, P: Platform, D: Disk>(
     if expired(ticks, expires_s) {
         return Err(before(Status::Expired));
     }
-    let authority = (put.stage).take_if(|stage| matches!(stage, Stage::Authority(_)));
-    let Some(Stage::Authority(attempt)) = authority else {
+    let Some(Stage::Authority(attempt)) = &mut put.stage else {
         return Err(before(Status::InvalidRequest));
     };
+    let Some(attempt) = attempt.take() else {
+        unreachable!("an attempt leaves its stage with this claim alone");
+    };
+    put.stage = None;
     let extents = admitted.extents();
     // Asked ahead of any claim of the storage, under one try of the capture mutex: a FILL whose widest record
     // would end at or past the tenure's bound ends here, before a payload write. The refused attempt departs its

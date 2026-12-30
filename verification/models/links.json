@@ -304,14 +304,14 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OBegin",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Route::Fresh if header.kind == Kind::PutBegin =>", "digest": "f9c8724f703914d3d5c8b0794929c2b595eff2c3b5d7de3ec82b448d6aa0e057"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "a47f834578b10a6b9dff987bc5aeffbeb1c41ca264c1e4d85be7260630d570dd"}
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "2ff48bd7f069a541b85985fb68528b6e71120105c10574ef20d8997253fa2953"}
       ],
       "note": "`PutCore::take` routes a fresh BEGIN to `begin`, which takes the fill attempt through `begin_fill` and admits the PUT in `Authority`, and the arm answers PUT AUTHORITY. A refused BEGIN answers ERROR, which the model omits. Where `begin_fill` finds no Free record, `begin` runs `Storage::service_fills_of` on the key's shard and calls `begin_fill` once more behind a release; the model holds no fill record. A BEGIN that finds the PUT places of its peer or of the owner full first ends that peer's oldest PUT that waits for a place of its class (`yield_place`), an end the model lacks, since it holds one upload and no class."
     },
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OPrepare",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prepare<'s, 'a, C, P: Platform, D: Disk>(", "digest": "8d9793a14ee00c69937c8182d485856bed2856b8f549557cc0bbb431a142486c"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prepare<'s, 'a, C, P: Platform, D: Disk>(", "digest": "d37c7c7e685fc8e0ce3663a98e4bd823c560e1c8b62e6f1b4fa482e7f1fbb962"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn prime<'s, 'a, C, P: Platform, D: Disk>(", "digest": "972b7cb608a2511ac18012f59379b76b6f475877809ff8142c20632870a43693"}
       ],
       "note": "`prepare` reserves the record's storage and sets the grant to the fragment count or the window, whichever is smaller, the model's `Grant(0)`; `prime` stages the fill and answers PUT READY, or leaves that answer to `flush_acks` for an upload whose hold is open. A PUT whose class holds its count at a PREPARE inside the wait that `stands` admits stays in the model's `authority` stage; a later PREPARE that finds a place is the model's step, and `prepare_again` answers one that finds none with the PUT AUTHORITY, a frame the model's `OBegin` already sent. A PUT whose claim of one extent finds no free run or free units short of the clean reserve, a PUT of one extent whose PREPARE arrives while another PUT waits for a run below the waiter cap, a PUT of one extent whose claim the clean reserve, the retired allowance or a full slot table refuses while a retired slot awaits its return, a PUT of one extent whose PREPARE arrives while such a PUT waits for room, a PUT of one extent whose PREPARE finds the suffix log short of a record's room for each PUT that holds a grant and for itself, a PUT of one extent whose PREPARE arrives while an earlier PUT waits for that room, and a PUT whose placement finds no free run stay in the model's `authority` stage: `claim` or `place` completes the reservation on a progress turn, and `prime` answers then. At `PutConfig::ahead` 1, `prepare` records a first PREPARE's grant of fragment 0 of an upload of one fragment as an open hold, and `prime` then lists the held places for `Owner::settle_ahead` and takes the PUT AUTHORITY that no send took off the peer's ring. `flush_acks` sends PUT READY with `PUT_AHEAD` at the end of the turn in which the client asks again, in which the fragment's check fails, or that reaches 1,500 us behind the PREPARE, and in the grant's own turn for a PREPARE that names the serial; an upload that ends first sends no READY, a run in which the model's READY stays undelivered. The model holds no fragment ahead of READY. While such a PUT waits, or waits in `Priming` for a write command, `live_frame` answers a PREPARE that comes again with the PUT AUTHORITY, a frame the model's `OBegin` already sent."
@@ -371,7 +371,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OFail",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn refuse_with<C, P: Platform>(", "digest": "f6b4f987990ed7e13d3708627457fcf821efc9b05fb834a515c4695fb74fb21c"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "056955957c5ad43fba251a9dddf2c6a210b07caecf1ca5fbec8bb0e230a80d03"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "7d9a0ad354dce001a5f5c05dc1d191549f1dc2f40d75d0c9f500e540ab12c097"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn live_frame<'s, 'a, C, P: Platform, D: Disk>(", "digest": "e5f65d45a5d5cff3a15b7ebea2f52f8e1ab0eaedc9949eb268a9930a1a12698d"}
       ],
       "note": "`refuse_with` sends PUT ERROR and `end` retains the terminal row and moves a priming or ready fill to `Draining`, the model's `Fail`. The causes reach it from PUT CANCEL (`live_frame`), a differing copy (`resent`), a fragment the fill took whose body fails its check (`refuse_place`), a frame its session no longer names at its settle (`settle_place`), a failed write (`progress`, and `fail_refused` for a ready fill whose write set holds a refusal that a flush saved), a revocation (`ReceiveError::Revoked` or `Contended` from `publish`) and a lost volume (`receive_status`). The code fails in the step that observes the cause; the model lets `OFail` wait."
@@ -541,7 +541,7 @@
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "fn settled(&self, at: usize, generation: u64) -> bool", "digest": "7627d2da6b222ebc63b5ce0fa51f6ecdeb5f86c2718e7bfa2e5fc7ad8227fdfb"},
         {"path": "crates/kestrike/src/net/requests.rs", "quote": "pub fn room(&self, peer: PeerId) -> Result<(), RequestPressure>", "digest": "62e7243e38b65604140077cb3355da55d9ec2d02faeb13aab74f9eeccddf4def"},
         {"path": "crates/kestrike/src/net/requests.rs", "quote": "pub(super) fn place(&mut self, peer: PeerId, build: impl FnOnce() -> T) -> RequestId", "digest": "44c188edb0c7ecc6589120b713420b493a14d75dc9452698589778a53b119b73"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "a47f834578b10a6b9dff987bc5aeffbeb1c41ca264c1e4d85be7260630d570dd"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "2ff48bd7f069a541b85985fb68528b6e71120105c10574ef20d8997253fa2953"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn get_backlogged<T>(&self, table: &RequestTable<T>, peer: PeerId) -> bool", "digest": "facd832844fc5d48182d2f3ac2555537b78dea78a6edcb7081b7ddeee471ea4c"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "pub fn get<C: Chunk, F>(", "digest": "ef9b86f1216e0a0a2e14c2097d1d67c35bdcccef9fc0d6feb3ea0488ef761587"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn admit_waiting<C: Chunk, F>(", "digest": "ea5aa83f7511c29188dc4550adfb08beadcbe8b4b058268877dd727a262ba98e"}
@@ -558,7 +558,7 @@
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Route::Fresh if header.kind == Kind::PutBegin =>", "digest": "f9c8724f703914d3d5c8b0794929c2b595eff2c3b5d7de3ec82b448d6aa0e057"},
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "pub fn settle(&mut self, peer: PeerId, wire: RequestId, cached: Option<Cached<T>>)", "digest": "0bf44952b128997648632abb910cf9f3927e96800c16bf03998f16adb819e818"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn settle_begin<C, P: Platform>(", "digest": "dfed897503db059551e1b013c164971132c37b1cbaebd3d009da3640a81b57d8"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "a47f834578b10a6b9dff987bc5aeffbeb1c41ca264c1e4d85be7260630d570dd"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "2ff48bd7f069a541b85985fb68528b6e71120105c10574ef20d8997253fa2953"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "pub fn get<C: Chunk, F>(", "digest": "ef9b86f1216e0a0a2e14c2097d1d67c35bdcccef9fc0d6feb3ea0488ef761587"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn duplicate<C: Chunk, F>(", "digest": "cfac4c2099b741941e3d3b8090da2d1dc2bddc1ceb2406c0605e26a9ec8678dc"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn wait<C: Chunk, F>(&mut self, requests: &Requests<C, F>, ask: &Ask, now_us: u64) -> bool", "digest": "13e8fa53082f85a0544d06333a7d7f39a655d91409dc8f9dd7633cb665358127"}
@@ -568,7 +568,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "End",
       "anchors": [
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "056955957c5ad43fba251a9dddf2c6a210b07caecf1ca5fbec8bb0e230a80d03"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn end<C, P: Platform>(", "digest": "7d9a0ad354dce001a5f5c05dc1d191549f1dc2f40d75d0c9f500e540ab12c097"},
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "pub fn retain(", "digest": "2f323488602bcaacd1fac4d13c59840a13844b5d254c1a81e42b5601d23e7fc6"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn finish<C: Chunk, F>(", "digest": "75f1d92fa1ee1b4a0d6e791a18e46ba6f75491ff646f1f658f1b430c0d76cb52"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn end_silently<C: Chunk, F>(", "digest": "8d25c9736f8365655f381a1c6bd10c72aff4af9a083edf46e24dcbe4519a7c82"},
