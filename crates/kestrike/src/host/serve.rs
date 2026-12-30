@@ -605,6 +605,10 @@ impl Progress {
 }
 
 /// For a volume label other than `Labeled::Shared`, `turn_up` first returns `Rising::Short` with `Exit::Fault` when `records` is `None`, and with `Exit::Held` at the tenure's target when `records` holds no enrolled read that names the tenure.
+///
+/// A turn's one reading of `now_us` dates its renewal read and its poll. The record window that gates `Live` is
+/// judged behind that poll on the authority's own clock reading ([`Owner::record_window_open`]), to which the
+/// turn's sample is only the time its observation is dated at.
 pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     _gate: &HostGate,
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -1026,27 +1030,31 @@ where
     // The counts the attach holds the volume to: the storage's own, or those of the gate's shape, which stand
     // under them where the driver keeps fewer commands than the start asked. The owner's configuration takes
     // the same lower counts in the place of the plan's.
-    let counted = admitted.and_then(|shaped| match shaped {
-        None => Ok((None, Counts::of(storage, depth), (config, tick))),
-        Some(shaped) => {
-            let counts = Counts::under(storage, &shaped.shape)?;
-            let lowered = match shaped.shape.table_depth < depth {
-                true => (
-                    super::plan::lowered(config, &shaped, keys.principals.len()),
-                    super::plan::lowered_tick(tick, &shaped),
-                ),
-                false => (config, tick),
-            };
-            Ok((Some(shaped), counts, lowered))
-        }
+    let shape_words = |refused| format!("attach shape: {refused:?}");
+    let counted = admitted.map_err(shape_words).and_then(|shaped| {
+        let Some(shaped) = shaped else {
+            return Ok((None, Counts::of(storage, depth), (config, tick)));
+        };
+        let counts = Counts::under(storage, &shaped.shape).map_err(shape_words)?;
+        let kept = shaped.shape.table_depth;
+        let lowered = match kept < depth {
+            true => {
+                let clients = keys.principals.len();
+                let config = super::plan::lowered(config, &shaped, clients).map_err(|words| {
+                    format!(
+                        "the driver keeps {kept} of the {depth} commands the plan asked: {words}"
+                    )
+                })?;
+                (config, super::plan::lowered_tick(tick, &shaped))
+            }
+            false => (config, tick),
+        };
+        Ok((Some(shaped), counts, lowered))
     });
     let (shaped, counts, (config, tick)) = match counted {
         Ok(counted) => counted,
-        Err(refused) => {
-            let refused = fault(
-                format!("attach shape: {refused:?}"),
-                Custody::Driver { disk, transport },
-            );
+        Err(words) => {
+            let refused = fault(words, Custody::Driver { disk, transport });
             return Err(unattached((authority, fencing, enrolled, named), refused));
         }
     };
@@ -1088,6 +1096,7 @@ where
     if let Some(shaped) = shaped {
         volume.bound_open_writes(shaped.open_writes);
         volume.bound_gets(shaped.get_bytes);
+        volume.bound_journal_run(grant.states_rates());
     }
     volume.take_terminals_at_close(STOP_WAIT_US);
     let issued = storage
@@ -1203,8 +1212,12 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 ///
 /// The caller owes four things `serve` cannot check. `now` returns microseconds, nondecreasing, on the one
 /// timeline that [`bring_up`], `serve` and [`teardown`] share, the timeline of [`Owner::poll`]: the owner's
-/// suspend-inclusive elapsed clock, on which a planned exit's deadline counts time the host spent suspended. A turn passes its one sample to the poll and the duties, so a decision the duties take in that turn
-/// reads the turn's start time. `duties` runs on the owner's thread inside the turn, so it does bounded work that never blocks: a
+/// suspend-inclusive elapsed clock, on which a planned exit's deadline counts time the host spent suspended. A turn passes its one sample to the poll and the duties, and `serve` reads `now` nowhere else inside a turn. A decision
+/// the duties take on that sample reads the turn's start time and can come one turn late. A decision that must be no
+/// older than its own step, a bound or a stamp a deadline counts from, reads the clock again where the caller's
+/// `duties` share the clock with the loop, as an incarnation's do, which pass it to
+/// [`Duties::turn_reading`](super::Duties::turn_reading).
+/// `duties` runs on the owner's thread inside the turn, so it does bounded work that never blocks: a
 /// record view enters as the result a store lane already holds. `duties` leaves the close to the teardown and ends
 /// a tenure by returning an exit or through `stop`, except that a planned transfer's duties close the owner in their withdrawal turn; while
 /// the submitted transfer is outstanding the loop polls the closed owner and reads `stop`, so the tenure ends at the
@@ -1244,14 +1257,23 @@ where
     T: Datagrams<'a>,
 {
     let mut recorded = false;
+    let mut held = owner.holds_fills();
     // One unwind boundary holds every turn, so a turn that unwinds ends the loop, and a turn that completes
     // crosses no boundary of its own.
     let turns = contain(|| {
         loop {
             let at = now();
+            let unwritten = !recorded;
             let line = (&mut recorded, &mut *record);
             if let Some(exit) = turn(gate, &mut owner, stop, at, &mut duties, line) {
                 break exit;
+            }
+            if held || (unwritten && recorded) {
+                let holds = owner.holds_fills();
+                if held && !holds {
+                    fills_open(&owner, at, &mut *record);
+                }
+                held = holds;
             }
         }
     });
@@ -1358,6 +1380,18 @@ fn record_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         // go through `write_all`, which offers the line again for as long as the sink answers `Interrupted`.
         let _ = record.write(line.as_bytes());
     }
+}
+
+#[cold]
+fn fills_open<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+    at: u64,
+    record: &mut dyn std::io::Write,
+) {
+    let (generation, epoch) = owner.authority_report().tenure;
+    let (g, a) = (generation.get(), epoch.get());
+    let line = format!("fills-open g {g} a {a} at {at}\n");
+    let _ = record.write(line.as_bytes());
 }
 
 /// The exit a serving turn shows, if any. The rows apply in order:

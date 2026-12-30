@@ -1482,7 +1482,7 @@ fn a_limit_at_or_below_the_seconds_of_the_timed_jobs_is_refused_by_its_variable(
     assert_eq!(limit_admitted(u64::MAX, (u64::MAX / 3 - 1, 1)), Ok(()));
 }
 
-/// A refused value is shown with its control characters escaped, whole up to 200 bytes and above that cut to them at a character's start with the two lengths behind the cut, and a value outside UTF-8 is refused with its bytes replaced. The cut and both lengths are of the value as it was handed, ahead of the escapes. The start commit's cell holds none of these words, so its form states them itself, and the case holds each form over its own cell.
+/// A refused value is shown with its control characters escaped and every printable one as it is, an apostrophe and a backslash among them, whole up to 200 bytes and above that cut to them at a character's start with the two lengths behind the cut, and a value outside UTF-8 is refused with its bytes replaced. The cut and both lengths are of the value's UTF-8 text ahead of the escapes; for a value outside UTF-8 that is the text with its bytes already replaced. The start commit's cell holds none of these words, so its form states them itself, and the case holds each form over its own cell.
 #[test]
 fn a_refused_value_is_shown_escaped_and_cut_by_the_cell_s_form() {
     use std::os::unix::ffi::OsStringExt;
@@ -1494,9 +1494,9 @@ fn a_refused_value_is_shown_escaped_and_cut_by_the_cell_s_form() {
     let kept = format!("/{}", "é".repeat(99));
     let cut = format!("KESTRIKE_CELL_FIO: {kept} (the first 199 of 301 bytes): a rule");
     assert_eq!(shown(&format!("/{}", "é".repeat(150))), cut);
-    let kept = format!("\\n\\u{{85}}{}", "a".repeat(197));
-    let both = format!("KESTRIKE_CELL_FIO: {kept} (the first 200 of 203 bytes): a rule");
-    assert_eq!(shown(&format!("\n\u{85}{}", "a".repeat(200))), both);
+    let kept = format!("\\n\\u{{85}}'\\{}", "a".repeat(195));
+    let both = format!("KESTRIKE_CELL_FIO: {kept} (the first 200 of 205 bytes): a rule");
+    assert_eq!(shown(&format!("\n\u{85}'\\{}", "a".repeat(200))), both);
     let bytes = |_: &str| Some(OsString::from_vec(b"/\xff".to_vec()));
     let unread = "KESTRIKE_CELL_FIO: /\u{fffd}: a value in UTF-8";
     assert_eq!(path_of(&bytes, "FIO"), Err(unread.to_owned()));
@@ -2745,7 +2745,11 @@ fn the_characterization_entry_refuses_a_volume_of_another_serial_and_admits_one_
         node_shown(&host);
         let steps = admitted(&|_| None, host, state.path(), "io2");
         let steps = steps.unwrap_or_else(|refused| panic!("{refused}"));
-        let inputs = inputs_admitting(state.path(), false, serial);
+        let inputs = Inputs {
+            class: "characterization".to_owned(),
+            ..inputs_admitting(state.path(), false, serial)
+        };
+        assert_eq!(class_admitted(&inputs.class), Ok(()), "premise: the class");
         let var = |name: &str| -> Option<OsString> {
             (serial.filter(|_| name == "KESTRIKE_CELL_ADMITTED_SERIAL")).map(Into::into)
         };

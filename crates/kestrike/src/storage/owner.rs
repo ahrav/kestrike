@@ -33,6 +33,7 @@
 //! handoff; engine initialization accounts for other components' storage
 //! separately.
 
+use super::area_listing::{HugeShare, huge_shares, listing};
 use super::closing::CloseCursor;
 use super::finalize::{FinalizeCursor, Phase};
 use super::free::{WINDOW, WINDOW_LINES, window_of};
@@ -43,7 +44,7 @@ use super::image::{
 };
 use super::init::{InitFailure, initialize};
 use super::ledger::{EngineBudget, PoolLedger};
-use super::mapping::{Mapping, RetainedMapping};
+use super::mapping::{Mapping, Region, RetainedMapping};
 use super::os::Platform;
 use super::placement::{NodeMask, PlacementConfig};
 use super::policy::PendingMark;
@@ -79,7 +80,7 @@ pub struct PlacementReport {
 
 #[derive(Debug, Default)]
 pub(super) struct LeftOut {
-    pub(super) runs: Vec<(u64, u64)>,
+    pub(super) runs: Vec<Vec<(u64, u64)>>,
     pub(super) units: u64,
 }
 
@@ -103,6 +104,7 @@ pub struct PoolReport {
     /// its completions and are no part of this count.
     pub capture_lost: usize,
     /// The pool counts refused holds on failed-write extents.
+    /// The pool counts a refused hold on each `keep_unreadable` call whose resulting `unreadable_units` exceeds `hold_unit_limit(payload_units)`, including calls that start above the limit.
     pub holds_refused: u64,
     /// Each refused hold of a failed write's extent adds its units, one at least. A nonzero count stops pool fills.
     pub kept_units: u64,
@@ -172,6 +174,8 @@ pub(super) struct Pool {
     pub(super) holds_refused: AtomicU64,
     /// A nonzero count stops fills in the pool.
     pub(super) kept_units: AtomicU64,
+    /// `keep_unreadable` uses the cumulative `unreadable_units` total to decide when to increment `holds_refused`.
+    pub(super) unreadable_units: AtomicU64,
     pub(super) place: super::place::PlaceLists,
 }
 
@@ -186,6 +190,17 @@ impl Pool {
     #[inline(always)]
     pub(super) fn fills_stopped(&self) -> bool {
         self.kept_units.load(Ordering::Relaxed) != 0
+    }
+
+    pub(super) fn keep_unreadable(&self, units: u32) {
+        let kept = self.unreadable_units.load(Ordering::Relaxed);
+        let kept = kept.saturating_add(u64::from(units));
+        self.unreadable_units.store(kept, Ordering::Relaxed);
+        let payload_units = self.descriptor().geometry.payload_units();
+        if kept > super::extent::hold_unit_limit(payload_units) {
+            let refused = self.holds_refused.load(Ordering::Relaxed);
+            (self.holds_refused).store(refused.saturating_add(1), Ordering::Relaxed);
+        }
     }
 
     /// Publishes the gate-held deadline bound for the expiry step's check
@@ -291,6 +306,8 @@ pub struct Storage<P: Platform> {
     pub(super) metadata_commands: u32,
     /// `write_join` limits bytes per joined write command; 0 disables joining.
     pub(super) write_join: u32,
+    /// `write_cut` bounds the bytes of one write command of a record that leaves as lists; 0 leaves the bound at the largest write command.
+    pub(super) write_cut: u32,
     pub(super) hold_full: bool,
     /// Resubmits of a failed metadata write before the volume records `MetadataFailed`.
     pub(super) metadata_retries: u32,
@@ -703,6 +720,18 @@ impl<P: Platform> Storage<P> {
     /// for a drained owner.
     pub fn index_extent(&self) -> Option<usize> {
         Some(self.index()?.mapping.len())
+    }
+
+    pub fn huge_shares(&self) -> Vec<HugeShare> {
+        let Some(pool) = self.live_pool() else {
+            return Vec::new();
+        };
+        let mut tables = vec![(Region::Control, &pool.control)];
+        tables.extend(self.index().map(|index| (Region::Index, &index.mapping)));
+        let range = |(region, table): (Region, &Mapping)| {
+            (region, table.base().as_ptr() as usize, table.len())
+        };
+        huge_shares(listing(), &Vec::from_iter(tables.into_iter().map(range)))
     }
 
     /// The validated index geometry, or `None` without an index or for a

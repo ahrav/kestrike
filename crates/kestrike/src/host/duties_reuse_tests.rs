@@ -281,7 +281,14 @@ fn tenure(
             };
             let pass_us = u128::from(PASS_US);
             let record = (true, Some(floor));
-            if publish_ahead_due(&log, record, MARGIN, pass_us, windows, (moving, false)) {
+            if publish_ahead_due(
+                &log,
+                record,
+                MARGIN,
+                pass_us,
+                windows,
+                (moving, false, None),
+            ) {
                 pass = Some((head, now + PASS_US));
                 pace.pass_starts();
             }
@@ -418,7 +425,16 @@ fn a_tenure_that_published_no_checkpoint_starts_its_pass_at_once_over_a_log_that
     };
     let windows = [(4 * REGION, PASS_US); 3];
     let pass_us = u128::from(PASS_US);
-    let due = |cut| publish_ahead_due(&log, (true, cut), MARGIN, pass_us, windows, (true, false));
+    let due = |cut| {
+        publish_ahead_due(
+            &log,
+            (true, cut),
+            MARGIN,
+            pass_us,
+            windows,
+            (true, false, None),
+        )
+    };
     assert_eq!(
         (due(None), due(Some(1_000))),
         (true, false),
@@ -447,7 +463,7 @@ fn a_moving_log_that_turns_leads_its_capacity_by_half_its_region_while_its_pass_
             MARGIN,
             10_000,
             windows,
-            (moving, half),
+            (moving, half, None),
         )
     };
     let (above, on) = (1_000 + SPAN - SPAN / 2 - 1, 1_000 + SPAN - SPAN / 2);
@@ -485,7 +501,7 @@ fn a_moving_log_that_turns_leads_its_capacity_by_half_its_region_while_its_pass_
             MARGIN,
             10_000,
             windows,
-            (true, half),
+            (true, half, None),
         )
     };
     assert_eq!(
@@ -597,5 +613,41 @@ fn a_pass_measured_beside_no_eviction_counts_one_and_a_half_times_once_evictions
     assert_eq!(
         [evicted_over(0), evicted_over(1), evicted_over(u128::MAX)],
         [0, 2, u128::MAX]
+    );
+}
+
+#[test]
+fn a_graded_pass_leads_its_capacity_by_the_blocks_it_lets_in_and_by_half_the_region_at_the_most() {
+    // A region of 4,096 blocks whose capacity counts the floor 1,000. At 1,000 blocks a second a pass of 1 s lets in
+    // 1,000 blocks, one of 3 s 3,000, over half the region, and one of 5 s 5,000, over the whole.
+    const SPAN: u64 = 4_096;
+    let lead = |pass_us: u128, graded: Option<u64>| {
+        let due = |left: &u64| {
+            let log = Ahead {
+                head: 1_000 + SPAN - left,
+                room: Some((*left, LSN_LIMIT + 1 - (1_000 + SPAN))),
+                turning: Some((1_000, 0)),
+                reach: SPAN / 2,
+            };
+            let windows = [(1_000, 1_000_000); 3];
+            let state = (true, false, graded);
+            publish_ahead_due(&log, (true, Some(1_000)), MARGIN, pass_us, windows, state)
+        };
+        (0..=SPAN).rev().find(due)
+    };
+    let second = 1_000_000;
+    assert_eq!(
+        [1, 3, 5].map(|seconds| lead(seconds * second, Some(0))),
+        [Some(1_000 + MARGIN), Some(SPAN / 2), Some(SPAN / 2)]
+    );
+    assert_eq!(
+        [900, 1_500, 5_000].map(|stepped| lead(second, Some(stepped))),
+        [Some(1_000 + MARGIN), Some(1_500), Some(SPAN / 2)],
+        "the blocks of a pressed pass at the volume's stated rate hold the lead up where they are more"
+    );
+    assert_eq!(
+        [1, 3, 5].map(|seconds| lead(seconds * second, None)),
+        [Some(1_000 + MARGIN), Some(3_000 + MARGIN), Some(MARGIN)],
+        "a pass that runs at the counted pace leads by all it lets in, and by the margin once that is a region"
     );
 }

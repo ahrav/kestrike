@@ -22,6 +22,15 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'_, 'a, '_, P, D, T> {
         self.volume.write_ends()
     }
 
+    pub(crate) fn read_count(&self) -> Option<crate::storage::ReadCount> {
+        self.volume.read_count()
+    }
+
+    pub(crate) fn turn_rewrites_on(&mut self) {
+        let mut budget = crate::storage::EngineBudget::unlimited();
+        assert_eq!(self.volume.rewrite_in_place(true, &mut budget), Ok(true));
+    }
+
     /// Reverses, in place, the order of the held INVALIDATEs on the coverage page of `key`, leaving every other held
     /// entry where it stands, and returns how many it reversed; 0 when no fencing is installed. The coverage keeps each
     /// entry as its hold merged it, so the next write of that page alone merges the page's entries in reversed order.
@@ -29,14 +38,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'_, 'a, '_, P, D, T> {
         let Some(pages) = self.coverage.as_ref().map(|fencing| fencing.pages()) else {
             return 0;
         };
-        let on = page_of(key, pages);
-        let at: Vec<usize> = (0..self.invalidations.len())
-            .filter(|&i| page_of(&self.invalidations[i].0.0, pages) == on)
-            .collect();
-        for (k, &i) in at.iter().enumerate().take(at.len() / 2) {
-            self.invalidations.swap(i, at[at.len() - 1 - k]);
-        }
-        at.len()
+        self.held.reverse(page_of(key, pages))
     }
 }
 

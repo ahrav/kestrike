@@ -29,7 +29,7 @@ use crate::storage::{PoolKind, ReservationCommand};
 pub(super) const CONFIG: SpdkConfig = SpdkConfig {
     queue_depth: 8,
     queue_pairs: 1,
-    timeout_io_us: 1_000_000,
+    timeout_io_us: Some(1_000_000),
     timeout_admin_us: 1_000_000,
     slice: None,
 };
@@ -849,6 +849,38 @@ fn an_attach_holds_a_slice_s_base_to_the_atomic_unit_each_boundary_s_period_and_
                 assert!(order.ends_with(&attached) && held, "{row}");
             }
         }
+    }
+}
+
+#[test]
+fn an_attach_registers_the_timeout_callback_only_where_its_configuration_names_a_threshold() {
+    for (timeout_io_us, registered) in [(Some(1_000_000), 1), (None, 0)] {
+        let recorded = RECORDED[1];
+        let bdf = format!("scripted:report-{registered}");
+        SCRIPT.take();
+        script_recorded(&bdf, &recorded, 1 << 21);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let config = SpdkConfig {
+            timeout_io_us,
+            ..CONFIG
+        };
+        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let disk = configure_binding(
+            &recorded.binding(&bdf, 1 << 30),
+            &mut registration,
+            config,
+            limits,
+        );
+        let disk = disk.expect("the attach stands");
+        let calls = calls();
+        let count = |named| calls.iter().filter(|&&call| call == named).count();
+        assert_eq!(
+            (count(Call::AllocQpair), count(Call::RegisterTimeout)),
+            (1, registered),
+            "{timeout_io_us:?}: {calls:?}"
+        );
+        stop(disk, registration);
     }
 }
 
@@ -3062,6 +3094,7 @@ fn the_scripted_namespace_accessors_take_the_handle_of_the_last_successful_looku
 #[test]
 fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_controller_grants() {
     use crate::storage::QueueGrant;
+    const WHOLE: u32 = 131_072;
     let rows = [
         (
             1,
@@ -3069,6 +3102,7 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
             1024,
             1024,
             896,
+            WHOLE,
             "nvme: 1,024 entries keep 128 of completion headroom",
         ),
         (
@@ -3077,6 +3111,7 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
             1024,
             1024,
             896,
+            WHOLE,
             "nvme: the controller's largest queue is the ask",
         ),
         (
@@ -3085,15 +3120,17 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
             1024,
             256,
             192,
+            WHOLE,
             "nvme: a queue of 256 keeps 64, as without the ask",
         ),
-        (1, 64, 1024, 64, 48, "nvme: a queue of 64 keeps 16"),
+        (1, 64, 1024, 64, 48, WHOLE, "nvme: a queue of 64 keeps 16"),
         (
             0,
             4096,
             256,
             256,
             192,
+            WHOLE,
             "ebs: the connect keeps the layer's default",
         ),
         (
@@ -3102,10 +3139,30 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
             256,
             256,
             192,
-            "hdd: the connect keeps the layer's default",
+            65_536,
+            "hdd: the row's 47 commands of four parts and one long write of four are 192: 256 entries",
+        ),
+        (
+            3,
+            256,
+            256,
+            256,
+            192,
+            65_536,
+            "hdd: a controller that grants 256 entries holds the attach's 7 x 4 + 4 parts and more",
+        ),
+        (
+            3,
+            24,
+            256,
+            24,
+            18,
+            262_144,
+            "hdd: a queue of 24 holds 18, under the 32 parts, so each command stays one transfer",
         ),
     ];
-    for (case, (row, largest, asked, entries, commands, why)) in rows.into_iter().enumerate() {
+    for (case, row) in rows.into_iter().enumerate() {
+        let (row, largest, asked, entries, commands, part, why) = row;
         SCRIPT.take();
         let bdf = format!("0000:ab:16.{case}");
         let setup = recorded_attach(row, Live::Recorded, &bdf);
@@ -3138,9 +3195,13 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
             entries,
             commands,
             pairs: 1,
+            part,
         };
         let stated = disk.attach_facts().unwrap().identify.queue();
         assert_eq!(stated, Some(granted), "{why}");
+        let said = disk.attach_facts().unwrap().part_grant();
+        let owed = (row == 3).then_some((part, commands));
+        assert_eq!(said, owed, "{why}: the kind that sends parts says its part");
         assert_eq!(
             disk.geometry().queue_depth,
             CONFIG.queue_depth,

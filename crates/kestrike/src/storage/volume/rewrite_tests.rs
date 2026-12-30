@@ -13,7 +13,9 @@ use super::super::publish_tests::{TRIES, budget, key};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{Device, arena, settle, step};
 use super::super::writable_tests::bytes;
-use super::read_count_tests::{THREE_UNITS, count, first_byte, publish, storage};
+use super::read_count_tests::{
+    THREE_UNITS, count, first_byte, publish, storage, turn_off, turn_on,
+};
 use super::rewrite::REWRITE_WAIT;
 use super::touches::PAGE_TOUCHES;
 use super::{ReadCount, ReadEvent, ReadOp, ReadStatus};
@@ -174,7 +176,7 @@ fn a_hit_at_its_bar_writes_what_it_read_over_the_same_range_and_the_next_bar_is_
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let start = first_byte(&storage, &lease);
     let laid = media(&dev, start);
@@ -221,7 +223,7 @@ fn a_rewrite_goes_behind_the_open_read_of_its_object_and_a_new_read_goes_behind_
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let payload = bytes(THREE_UNITS, 1);
     primed(&mut dev, &lease);
@@ -270,7 +272,7 @@ fn a_rewrite_that_waits_2_000_ticks_for_an_open_read_is_given_up_and_its_hits_go
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let payload = bytes(THREE_UNITS, 1);
     primed(&mut dev, &lease);
@@ -329,7 +331,7 @@ pub(super) fn faulted(fault: Fault) {
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let other = publish(&storage, &mut dev, 2, THREE_UNITS);
     let extent = held_units(&storage, lease.id());
@@ -387,7 +389,7 @@ fn a_rewrite_with_one_write_slot_left_is_given_up_and_holds_no_hit() {
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     primed(&mut dev, &lease);
     let sent = writes(&dev);
@@ -412,20 +414,21 @@ fn the_switch_turns_the_act_off_and_on_for_a_volume() {
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let fills = writes(&dev);
     read_times(&mut dev, &lease, 2 * BAR);
-    let off = report(&dev);
-    assert_eq!((off.rewrites, off.given_up), (0, 0));
-    assert!(
-        off.due > u64::from(BAR),
-        "premise: past its bar for a bar's readings: {off:?}"
-    );
     assert_eq!(
         writes(&dev),
         fills,
         "a volume starts with the act off and sends no rewrite"
     );
-    dev.volume.rewrite_in_place(true);
-    read_times(&mut dev, &lease, 1);
-    assert_eq!((report(&dev).rewrites, writes(&dev)), (1, fills + 1));
+    assert!(turn_on(&mut dev));
+    read_times(&mut dev, &lease, BAR);
+    assert_eq!(
+        (report(&dev).rewrites, writes(&dev)),
+        (1, fills + 1),
+        "a bar of readings behind the switch holds the object's first bar"
+    );
+    turn_off(&mut dev);
+    read_times(&mut dev, &lease, 2 * BAR);
+    assert_eq!(writes(&dev), fills + 1, "no rewrite behind the switch");
     drop(lease);
     settle(&mut dev.volume, &dev.control);
 }
@@ -443,7 +446,7 @@ fn a_one_page_record_a_two_command_record_and_the_kinds_ebs_and_hdd_are_never_re
         let buffers = arena();
         let _kind = held(kind);
         let mut dev = Device::new(&storage, &buffers);
-        dev.volume.rewrite_in_place(true);
+        assert_eq!(turn_on(&mut dev), kind == DeviceKind::Nvme, "{kind}");
         let lease = publish(&storage, &mut dev, 1, len);
         let fills = writes(&dev);
         for _ in 0..8 * PAGE_TOUCHES {
@@ -454,7 +457,6 @@ fn a_one_page_record_a_two_command_record_and_the_kinds_ebs_and_hdd_are_never_re
             assert_eq!((found.rewrites, found.due), (0, 0), "{kind} {len}");
             assert!(found.past_bar > 0, "{kind} {len}: premise: past its bar");
         }
-        dev.volume.rewrite_in_place(true);
         assert_eq!(dev.read(&lease), bytes(len, 1), "{kind} {len}");
         assert_eq!(writes(&dev), fills, "{kind} {len}");
         drop(lease);
@@ -468,7 +470,7 @@ fn a_slot_invalidated_while_its_rewrite_waits_is_not_written_and_its_held_hit_en
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     let payload = bytes(THREE_UNITS, 1);
     primed(&mut dev, &lease);
@@ -521,7 +523,7 @@ fn a_volume_closed_under_a_waiting_rewrite_ends_its_held_hit_quiesced() {
     let buffers = arena();
     let _kind = held(DeviceKind::Nvme);
     let mut dev = Device::new(&storage, &buffers);
-    dev.volume.rewrite_in_place(true);
+    assert!(turn_on(&mut dev));
     let lease = publish(&storage, &mut dev, 1, THREE_UNITS);
     primed(&mut dev, &lease);
     let first = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
@@ -543,4 +545,83 @@ fn a_volume_closed_under_a_waiting_rewrite_ends_its_held_hit_quiesced() {
     );
     assert_eq!(writes(&dev), fills, "a closed volume sends no rewrite");
     drop(lease);
+}
+
+fn one_reading_short<'s>(dev: &mut Device<'s, '_>, lease: &ExtentLease<'s, TestPlatform>, n: u8) {
+    let payload = bytes(THREE_UNITS, u64::from(n));
+    let before = report(dev).rewrites;
+    let first = (1..=BAR).find(|_| {
+        assert_eq!(dev.read(lease), payload);
+        report(dev).rewrites == before + 1
+    });
+    assert!(
+        first.is_some(),
+        "premise: object {n}'s first bar lies within one bar"
+    );
+    assert_eq!(dev.read(lease), payload);
+    let each = u32::from(count(dev, lease));
+    assert!(
+        (1..=2).contains(&each),
+        "premise: one or two blocks a reading"
+    );
+    while u32::from(count(dev, lease)) + each < BAR {
+        assert_eq!(dev.read(lease), payload);
+    }
+    assert_eq!(
+        report(dev).rewrites,
+        before + 1,
+        "premise: object {n} stands one reading short of its bar"
+    );
+}
+
+#[test]
+fn behind_a_rewrite_that_the_device_failed_no_other_object_is_rewritten_and_none_leaves() {
+    const OBJECTS: u8 = 4;
+    let storage = storage();
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
+    let leases: Vec<_> = (1..=OBJECTS)
+        .map(|n| publish(&storage, &mut dev, n, THREE_UNITS))
+        .collect();
+    for (n, lease) in (1..=OBJECTS).zip(&leases) {
+        one_reading_short(&mut dev, lease, n);
+    }
+    let mut sent_and_failed = 0;
+    for (n, lease) in (1..=OBJECTS).zip(&leases) {
+        dev.control.clear_capture();
+        let sent = writes(&dev);
+        let hit = dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+        let mut ends = Ends::default();
+        for _ in 0..8 {
+            if writes(&dev) > sent || !ends.done.is_empty() {
+                break;
+            }
+            steps(&mut dev, 1, &mut ends);
+        }
+        if writes(&dev) > sent {
+            let rewrite = tokens(&dev, Operation::Write)[0];
+            dev.control.fault(rewrite, Fault::Status(UNRECOVERED));
+            sent_and_failed += 1;
+        }
+        steps(&mut dev, 4, &mut ends);
+        assert!(
+            ends.complete(hit, &bytes(THREE_UNITS, u64::from(n))),
+            "object {n}'s hit is answered whole: {:?}",
+            ends.done
+        );
+    }
+    let after = report(&dev);
+    drop(leases);
+    for _ in 0..8 {
+        let _ = storage.maintain(&mut generous());
+    }
+    let gone = (1..=OBJECTS).filter(|n| missing(&storage, *n)).count();
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(
+        (sent_and_failed, after.failed, gone),
+        (1, 1, 1),
+        "the device failed each rewrite it was sent; every object stood at its bar"
+    );
 }

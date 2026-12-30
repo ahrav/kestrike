@@ -243,7 +243,8 @@ impl<P: Platform> Storage<P> {
             return;
         }
         out.payload_units = pool.descriptor().geometry.payload_units();
-        out.kept_units = pool.kept_units.load(Ordering::Relaxed);
+        out.kept_units =
+            pool.kept_units.load(Ordering::Relaxed) + pool.unreadable_units.load(Ordering::Relaxed);
         let mut tables = access.tables();
         out.slots = tables.state.ledger;
         let extents = tables.extents();
@@ -257,7 +258,7 @@ impl<P: Platform> Storage<P> {
             }));
         let left = (self.left.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
         out.extents
-            .extend(left.runs.iter().map(|&(start, end)| Extent {
+            .extend(left.runs.iter().flatten().map(|&(start, end)| Extent {
                 start,
                 len: end - start,
                 slot: LEFT_OUT,

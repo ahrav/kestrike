@@ -3,14 +3,17 @@
 use std::sync::atomic::Ordering;
 
 use super::super::allocation::AllocationId;
-use super::super::device::{CommandToken, DeviceRange, Disk, Rejected, Terminal};
+use super::super::device::{AttachShape, CommandToken, DeviceRange, Disk, Rejected, Terminal};
 use super::super::extent::ExtentLocator;
+use super::super::failed_writes::ReadFault;
+use super::super::ledger::{EngineBudget, EngineBudgetExceeded};
 use super::super::os::Platform;
 use super::super::owner::Storage;
 use super::super::word;
 use super::attach::{Owner, Volume, map_token};
 use super::read::{ReadOp, ReadRecord, ReadStatus, Stage, Tail};
 use super::tick::{WithdrawOnUnwind, lost};
+use super::touches::Touches;
 
 pub(super) const REWRITES: usize = 2;
 
@@ -100,8 +103,35 @@ pub(super) fn listed<P: Platform>(storage: &Storage<P>, object: AllocationId) ->
 }
 
 impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
-    pub fn rewrite_in_place(&mut self, on: bool) {
-        self.rewrite = on && self.touches.is_some();
+    /// Sets whether the rewrite in place is on and returns the state after the call. Kinds with `read_count` can turn it on.
+    ///
+    /// The first successful enable charges the `Touches` table to `budget`. Disabling rewriting after that drops the table and keeps rewriting off for the rest of the attach.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineBudgetExceeded`] if the table exceeds what `budget` has left; the rewrite stays off.
+    pub fn rewrite_in_place(
+        &mut self,
+        on: bool,
+        budget: &mut EngineBudget,
+    ) -> Result<bool, EngineBudgetExceeded> {
+        let kind = self.table.attach_facts().map(|facts| facts.kind);
+        let counts = kind.is_some_and(|kind| AttachShape::facts(kind).read_count);
+        if !on {
+            self.touches = None;
+        } else if counts && !self.touches_taken {
+            let (slots, volume_bytes) =
+                (self.descriptor.slot_count, self.descriptor.raw_bytes as u64);
+            budget.charge(Touches::bytes(slots, volume_bytes))?;
+            let mut touches = Touches::new(slots, volume_bytes);
+            let read = self.report.reads_done + self.report.reads_failed;
+            if read > 0 || self.recovery.report().warm.installed > 0 {
+                touches.loaded();
+            }
+            self.touches = Some(touches);
+            self.touches_taken = true;
+        }
+        Ok(self.touches.is_some())
     }
 
     pub(super) fn rewrite_due(&self, record: &ReadRecord<'_>) -> bool {
@@ -321,7 +351,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         let serving = crate::failover::serving::Operation::Read;
         if !self.lost && !self.closed && self.admit_authority(serving, authority).is_ok() {
             let failed = &self.storage.pool().failed_writes;
-            failed.record_read(entry.span, entry.object);
+            failed.record_read(entry.span, entry.object, ReadFault::Check, 0);
         }
         let Some(touches) = self.touches.as_mut() else {
             return;

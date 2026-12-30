@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 36 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -73,7 +73,28 @@ that check reads `Held` with `Authorization`
 ([RB-wave](RB-wave.md) step 4). A set and a clear each raise the `directory_version` that the reads of an
 installed wave or rollback, of a `Start` or a `Rollback` with no decision read and of a host's standing move
 are bound to: [RB-rollback](RB-rollback.md) step 2 states the one edit across which
-such a read carries on. The hold
+such a read carries on.
+
+The hold also bounds how far a build comes whose owners end some time behind their start. The gate halts
+`owner-ended` at the second such end that it sees, so a wave that runs on restarts more shards the longer an
+owner lives: in simulated waves of 24 shards at a host cap of one it reached 7 shards at a life of 100 seconds and
+13 at 300. The gate counts ends under the hold as well. With the hold set once the release's first restart
+serves on the target, and kept for twice the life that the rollout wants to have seen, the same builds halted with
+one shard on them
+(`failover::rollout::tests::bad_build::a_zone_hold_of_two_lives_behind_the_first_restart_bounds_a_build_whose_owners_end_to_one_shard`).
+`wave-held` rises at its bound meanwhile and names this hold. Mint the wave's authorization to outlast it.
+
+The same hold bounds a build that, some time behind a host's restart, takes out the owners that the host stands by
+for. The gate stops the wave once such an owner has been out for longer than one observation window, so the build
+stands by then on each host restarted ahead of it: with a fault 300 seconds behind the restart, on four hosts, and at
+three unhealthy owner hosts no standby takes over. With the hold kept 400 seconds behind the first restart it stood on one host in
+each of six simulated zones of 8 to 24 hosts, the shards that it took out were taken over, and a `Rollback` brought
+every host back
+(`failover::zone_loop::tests::bad_build::a_zone_hold_of_40_ticks_behind_the_first_restart_keeps_a_fault_that_shows_at_300_s_to_one_host`).
+Each color goes out by a `Start` of its own: give the next one only once the color before it has
+served as long as a fault should have had to show.
+
+The hold
 takes back
 no copy that left before it: a shard that such a handoff leaves with an owner and no standby waits for its
 standby as step 2 reads the rows that the hold stops. For an enrollment in phase `Recorded` the loop sends no
