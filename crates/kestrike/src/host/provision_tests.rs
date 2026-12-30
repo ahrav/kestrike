@@ -3041,3 +3041,21 @@ fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing
     fs::remove_dir(rig.state.path("soak-store")).unwrap();
     assert_eq!(rig.all(), identities);
 }
+
+/// One provision of the root that `lock` holds and of each owner of `config`, on the sample's host in its zone, with the
+/// configuration and the principal key file in `files`.
+pub(crate) fn init(config: &Config, files: &Path, host: &Host, lock: &OwnerLock) -> String {
+    let path = files.join("owner.conf");
+    crate::bind::authority_tests::private(&path, b"the configuration's place");
+    let mappings = lock.mappings().unwrap();
+    let az = crate::failover::assignment_tests::sample().az;
+    let signs = Signs {
+        instance: &mappings.instance,
+        boot: &mappings.boot,
+        az: &az,
+    };
+    let provision = Provision::admitted(&path, config, host);
+    let provision = provision.unwrap_or_else(|refused| panic!("the places: {refused}"));
+    let (ended, _) = provision.each(lock, signs, draws());
+    ended.unwrap_or_else(|refused| panic!("init: {refused}"))
+}

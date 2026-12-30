@@ -25,6 +25,7 @@ use crate::host::owner_body::Tenure;
 use crate::host::owners::{Over, Owned};
 use crate::host::plan::INTERVALS;
 use crate::host::plan::tests::{cpus, shared_by};
+use crate::host::provision::tests::init;
 use crate::host::range_process::{Finished, Pace, Process, Way, driven};
 use crate::host::several::tests::UNCONTAINED;
 use crate::host::several::{
@@ -166,10 +167,10 @@ impl World {
     }
 
     fn over(slot: u8, contents: [Content; 2]) -> Self {
-        Self::stated(slot, contents, false)
+        Self::stated(slot, Some(contents), false)
     }
 
-    fn stated(slot: u8, contents: [Content; 2], no_iommu: bool) -> Self {
+    fn stated(slot: u8, contents: Option<[Content; 2]>, no_iommu: bool) -> Self {
         let mut setup = rig(NVME, &format!("0000:e8:{slot:02x}.0"), DRIVE);
         let drive = setup.lock.mappings().unwrap();
         let entry = drive.nvme.clone().unwrap();
@@ -178,19 +179,23 @@ impl World {
             principal: 11,
             address: std::net::SocketAddrV4::new(address, port),
         };
+        let files = setup.state.with_file_name("files");
+        made(&files);
         let config = Config {
             state: setup.state.clone(),
             clients: vec![client],
             put: vec![11],
+            keys: files.join("principals.1"),
             no_iommu,
             ..shared_by(OWNERS)
         };
         let cards = [0, 1].map(|owner| record(0x70 + slot, owner));
+        let signed = contents.map_or([None; 2], |contents| contents.map(Some));
         let several = match road(&config, cpus(), &entry) {
             Ok(Road::Ranges(several)) => several,
             other => panic!("two owners plan the ranges of the scripted drive: {other:?}"),
         };
-        for ((card, planned), content) in cards.iter().zip(several.owners()).zip(contents) {
+        for ((card, planned), content) in cards.iter().zip(several.owners()).zip(signed) {
             let state = &planned.config.state;
             made(state);
             let mut function = eni(0);
@@ -202,6 +207,7 @@ impl World {
                 ..drive.clone()
             };
             own.write(&state.join("mappings")).unwrap();
+            let Some(content) = content else { continue };
             let assignment = Assignment {
                 volume: planned.range.clone(),
                 content,
@@ -213,6 +219,12 @@ impl World {
             private(&state.join("assignment"), &signed);
         }
         let host = setup.host();
+        if contents.is_none() {
+            for name in ["host.key", "assignment"] {
+                std::fs::remove_file(setup.state.join(name)).unwrap();
+            }
+            init(&config, &files, host, &setup.lock);
+        }
         std::fs::write(host.proc.join("meminfo"), "MemTotal: 64000000 kB\n").unwrap();
         let pool = "devices/system/node/node0/hugepages/hugepages-2048kB";
         let pool = host.sys.join(pool);
@@ -762,7 +774,7 @@ fn an_owner_starts_again_in_one_process_where_the_host_s_iommu_contains_the_devi
                 vfio_no_iommu: Some(false),
                 movable: None,
             },
-            ..World::stated(11, [Content::Format; 2], true)
+            ..World::stated(11, Some([Content::Format; 2]), true)
         };
         let marked = world.state().join(crate::bind::BOOT_MARK_NAME);
         let asked = Cell::new(false);
@@ -781,5 +793,30 @@ fn an_owner_starts_again_in_one_process_where_the_host_s_iommu_contains_the_devi
         );
         let refused = seen.said.iter().any(|line| line.contains(" is refused"));
         assert!(!refused, "{:#?}", seen.said);
+    });
+}
+
+#[test]
+fn a_first_life_of_both_ranges_passes_the_assignments_that_one_init_of_the_drive_wrote() {
+    let name =
+        "a_first_life_of_both_ranges_passes_the_assignments_that_one_init_of_the_drive_wrote";
+    in_a_child(name, || {
+        let world = World::stated(14, None, false);
+        let seen = run(&world, |now| now.served(0) > 0 && now.served(1) > 0);
+        assert_eq!(
+            (seen.over, &seen.held[..], seen.proven()),
+            (Over::Requested, &[][..], Some(Way::Asked)),
+            "{:#?}",
+            seen.said
+        );
+        for (owner, planned) in world.several.owners().iter().enumerate() {
+            let serves = format!(
+                "owner {owner}: serves range {} as shard {}",
+                planned.range,
+                owner + 1
+            );
+            assert!(seen.said.contains(&serves), "{:#?}", seen.said);
+            assert!(seen.served(owner), "owner {owner}: {:#?}", seen.said);
+        }
     });
 }
