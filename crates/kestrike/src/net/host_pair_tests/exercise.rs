@@ -3,7 +3,7 @@
 //! default and run on the client host as the module's other client cases do, as root with the client's
 //! ENI bound by `kestrike-bind`; each drives the client through the module's helpers, which are generic
 //! over the transport, and the plain cases below run the same code over the module's simulated owner.
-//! The module also holds the exercise's two cases of the owner host, which its last section states, and
+//! The module also holds the exercise's cases of the owner hosts, which its last section states, and
 //! its section on the takeover states the cycle's step `successor` by its words.
 //!
 //! The owner is the lab owner's process under its supervisor, no case of this module. Its configuration
@@ -163,8 +163,9 @@
 //! owner's host and the standby's enrollment on the standby's, and no command, carry or provision copies
 //! a state directory's local record from one host to the other.
 //!
-//! The cycle's step `successor` has three parts, in this order. No case of this module runs it, and its
-//! words on the owner's host have run under no service manager.
+//! The cycle's step `successor` has three parts, in this order. The two cases of the profile
+//! `owner-standby-takeover` run parts 1 and 2, as the module's last section states. Neither has run on a
+//! host, and the words of part 1 have run under no service manager.
 //!
 //! 1. On the owner's host, as root, the hold and then the kill, with `<i>` the unit's instance as `start`
 //!    and `stop` take it from the configuration's file name:
@@ -298,6 +299,28 @@
 //! the kill releases nothing. The lane's gate reads the deployment owner's abrupt-death evidence for a
 //! profile that runs, and a run by hand of the second case reads none, so whoever starts it holds that
 //! evidence first.
+//!
+//! Two more ignored cases run the step `successor` of a takeover's cycle, one on each owner host, as
+//! root: the cases of the profile `owner-standby-takeover`, whose role `standby` starts once the role
+//! `owner` printed its readiness line. Each takes `KESTRIKE_OWNER_BINARY`, `KESTRIKE_OWNER_CONFIG`,
+//! `KESTRIKE_OWNER_BIND` and `KESTRIKE_OWNER_STATE` of its own host as the cases above do, binds inside
+//! itself and prints the bind's and the release's witness lines as they do.
+//!
+//! - The owner's case runs `start`, prints `owner supervised and serving`, serves its time, masks its
+//!   unit for the running boot and has the service manager send `SIGKILL` to the unit's control group,
+//!   part 1 of the step. Once the unit reads `failed` or `inactive` it prints its readiness line,
+//!   `owner killed and its unit held stopped: unit=U state=S`. It then holds the unit masked for
+//!   `KESTRIKE_HOLD_SECONDS`, 1800 where unset, a word of a run by hand as the serve time is; unmasks
+//!   the unit; and releases the binding. It runs no `stop`: no process of the unit is left.
+//! - The standby's case runs `start`, which must name a child that waits (`standby_us`), prints
+//!   `standby supervised and waiting`, runs `nominate` and prints its report line as
+//!   `observe: nominate volume=...`, serves its time, runs `stop` and releases the binding. What
+//!   `nominate` writes to standard error, its premise line among it, goes to the case's own.
+//!
+//! The owner's hold is a time and no reading of the standby: it covers the standby's case where that
+//! case ends inside it. The kill is sent inside the case, outside the lane's kill custody, and what it
+//! leaves on the owner's host is what the section on the takeover states. Neither case has run on a
+//! host.
 
 use std::io::Write as _;
 
@@ -2361,6 +2384,170 @@ fn the_supervised_owner_serves_its_time_and_releases_its_volume() {
 #[ignore = "needs the owner host of a lab pair: root, the supervisor's unit installed, the owner's volume and ENI unbound once scripts/bind-holders.sh showed no process holds the volume, the KESTRIKE_OWNER_* values of the module's text and the deployment owner's abrupt-death evidence"]
 fn the_supervised_owner_restarts_behind_a_kill_and_releases_its_volume() {
     supervised(Beside::Kill);
+}
+
+/// The unit whose supervisor reads the configuration `config`, as the owner program's `start` and `stop`
+/// name it: `kestrike-owner@<i>.service`, `<i>` being the stem of a file `<i>.conf` spelled in letters,
+/// digits, `-`, `_` and `.`. `None` for every other path. The program holds the file to its directory;
+/// this reading holds it to its name alone, behind a `start` of that program that ended at 0.
+fn unit_of(config: &str) -> Option<String> {
+    let file = std::path::Path::new(config);
+    let conf = file.extension() == Some(std::ffi::OsStr::new("conf"));
+    let instance = file.file_stem()?.to_str().filter(|_| conf)?;
+    let spelled = |letter: char| letter.is_ascii_alphanumeric() || "-_.".contains(letter);
+    (!instance.is_empty() && instance.chars().all(spelled))
+        .then(|| format!("kestrike-owner@{instance}.service"))
+}
+
+/// The line of `out`, a `start`'s standard output, that names a child which waits: `start volume=V
+/// incarnation=N standby_us=T`. `None` where `start` named a child that serves or printed no such line.
+fn waiting(out: &str) -> Option<&str> {
+    let named = |line: &&str| line.starts_with("start volume=");
+    let waits = |line: &&str| {
+        line.split_whitespace()
+            .any(|word| word.starts_with("standby_us="))
+    };
+    out.lines().find(named).filter(waits)
+}
+
+/// Which owner host of a takeover's cycle a case runs on.
+#[derive(Clone, Copy)]
+enum Side {
+    /// The cycle's owner: it serves its time, its unit is held and its processes are killed, and behind
+    /// its hold time it releases its volume.
+    Owner,
+    /// The standby: it waits, is nominated, serves its time, stops and releases its volume.
+    Standby,
+}
+
+/// One owner host's part of the step `successor`, as the module's text states it for the two cases of
+/// the profile `owner-standby-takeover`.
+fn succeeded(side: Side) {
+    let word = |name: &str| {
+        std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see the module docs"))
+    };
+    let seconds = |name: &str, unset: u64| {
+        let read = std::env::var(name).map_or(unset, |text| text.parse().unwrap());
+        Duration::from_secs(read)
+    };
+    let (binary, config) = (word("KESTRIKE_OWNER_BINARY"), word("KESTRIKE_OWNER_CONFIG"));
+    let (bind, state) = (word("KESTRIKE_OWNER_BIND"), word("KESTRIKE_OWNER_STATE"));
+    let serve = seconds("KESTRIKE_SERVE_SECONDS", 600);
+    let bind: Vec<&str> = bind.split(' ').collect();
+    let unit = unit_of(&config).unwrap_or_else(|| panic!("{config} names no unit"));
+    let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
+    let absent = || matches!(mappings.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+    assert!(absent(), "a mappings file stands ahead of `start`");
+    let start = [&["start", "--config", &config, "--"][..], &bind[..]].concat();
+    let (status, out) = ran(&binary, &start);
+    assert_eq!(status, Some(0), "start: {out}");
+    assert!(
+        mappings.symlink_metadata().is_ok(),
+        "the bind wrote no mappings file in the stated directory"
+    );
+    eprintln!(
+        "observe: {}",
+        bound(&out).expect("start printed the bind's status 0")
+    );
+    match side {
+        Side::Owner => {
+            let serving = out.lines().find(|line| line.starts_with("start volume="));
+            let serving = serving.filter(|_| waiting(&out).is_none());
+            let serving = serving.expect("start printed the child that serves");
+            eprintln!("owner supervised and serving: {serving}");
+            std::thread::sleep(serve);
+            // The hold stands ahead of the kill, so the service manager starts no process of the unit
+            // behind it.
+            let (status, out) = ran("systemctl", &["mask", "--runtime", &unit]);
+            assert_eq!(status, Some(0), "the mask of {unit}: {out}");
+            let (status, out) = ran("systemctl", &["kill", "--signal=SIGKILL", &unit]);
+            // A signal was sent from here on: a failure releases nothing, and the host is restored as
+            // the profile's text says.
+            assert_eq!(status, Some(0), "the kill of {unit}: {out}");
+            let show = ["show", "--property=ActiveState", "--value", unit.as_str()];
+            let since = Instant::now();
+            let ended = loop {
+                let (status, state) = ran("systemctl", &show);
+                assert_eq!(status, Some(0), "the state of {unit}: {state}");
+                let state = state.trim_end().to_owned();
+                if state == "failed" || state == "inactive" {
+                    break state;
+                }
+                assert!(
+                    since.elapsed() < Duration::from_secs(60),
+                    "{unit} reads {state} a minute behind its kill"
+                );
+                std::thread::sleep(Duration::from_millis(250));
+            };
+            eprintln!("owner killed and its unit held stopped: unit={unit} state={ended}");
+            std::thread::sleep(seconds("KESTRIKE_HOLD_SECONDS", 1800));
+            let (status, out) = ran("systemctl", &["unmask", "--runtime", &unit]);
+            assert_eq!(status, Some(0), "the unmask of {unit}: {out}");
+        }
+        Side::Standby => {
+            let waits = waiting(&out).expect("start printed a child that waits");
+            eprintln!("standby supervised and waiting: {waits}");
+            let (status, out) = ran(&binary, &["nominate", "--config", &config]);
+            assert_eq!(status, Some(0), "nominate: {out}");
+            let nominated = out
+                .lines()
+                .find(|line| line.starts_with("nominate volume="));
+            eprintln!(
+                "observe: {}",
+                nominated.expect("nominate printed the child that serves")
+            );
+            std::thread::sleep(serve);
+            let (status, out) = ran(&binary, &["stop", "--config", &config]);
+            assert_eq!(status, Some(0), "stop: {out}");
+        }
+    }
+    let (status, out) = ran(bind[0], &["--release", "--state-dir", &state]);
+    assert_eq!(status, Some(0), "the release: {out}");
+    assert!(absent(), "the release left the mappings file");
+    eprintln!("observe: release status 0 and no mappings file");
+}
+
+/// The owner's side of the profile `owner-standby-takeover` (the module's text states the inputs and the
+/// lines).
+#[test]
+#[ignore = "needs the owner host of a lab pair of two owner hosts: root, the supervisor's unit installed, the owner's volume and ENI unbound once scripts/bind-holders.sh showed no process holds the volume, the KESTRIKE_OWNER_* values of the module's text and the deployment owner's abrupt-death evidence"]
+fn the_owner_of_a_takeover_serves_is_killed_with_its_unit_held_and_releases_its_volume() {
+    succeeded(Side::Owner);
+}
+
+/// The standby's side of the profile `owner-standby-takeover` (the module's text states the inputs and
+/// the lines).
+#[test]
+#[ignore = "needs the standby host of a lab pair of two owner hosts: root, the supervisor's unit installed, the standby's volume and ENI unbound once scripts/bind-holders.sh showed no process holds the volume, the KESTRIKE_OWNER_* values of the module's text, and the pair's owner killed with its unit held stopped"]
+fn the_standby_of_a_takeover_waits_is_nominated_serves_and_releases_its_volume() {
+    succeeded(Side::Standby);
+}
+
+/// The takeover's cases name their unit by the configuration file's stem alone, and the standby's case
+/// takes its readiness from a `start` line that names a child which waits: a line of a child that
+/// serves, as the owner's `start` prints, is no such line. A reading that took any `start` line for a
+/// waiting child fails the second row, and one that named a unit for a file that is no `<i>.conf` the
+/// last three.
+#[test]
+fn a_takeover_s_cases_name_the_unit_of_a_conf_file_and_read_a_waiting_child_by_its_standby_time() {
+    let unit = unit_of("/etc/kestrike-owner/lab-0.a_b.conf");
+    assert_eq!(unit.as_deref(), Some("kestrike-owner@lab-0.a_b.service"));
+    for file in [
+        "/etc/kestrike-owner/lab",
+        "/etc/kestrike-owner/.conf",
+        "/etc/kestrike-owner/a b.conf",
+    ] {
+        assert_eq!(unit_of(file), None, "{file}");
+    }
+    let bind = "bind status=0 line=bound Mappings { boot: 7 }\n";
+    let waits = format!("{bind}start volume=vol-0a incarnation=2 standby_us=1150\n");
+    assert_eq!(
+        waiting(&waits),
+        Some("start volume=vol-0a incarnation=2 standby_us=1150")
+    );
+    let serves = format!("{bind}start volume=vol-0a incarnation=2 serving_us=1150\n");
+    assert_eq!(waiting(&serves), None);
+    assert_eq!(waiting(bind), None);
 }
 
 /// The owner-side cases take the bind's witness from the first line of `start`'s standard output alone,

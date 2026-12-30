@@ -41,7 +41,8 @@ pub(crate) const MANIFEST: (&str, &str) = (
 
 /// The blob ID of the manifest as the tree holds it: the bytes at [`COMMIT`] with the tracker
 /// numbers in its `owner` and `excluded` texts replaced by names, with the profiles
-/// `ena-failed-start`, `spdk-grant-shape`, `page-pin`, `owner-supervised` and `owner-supervised-sigkill`
+/// `ena-failed-start`, `spdk-grant-shape`, `page-pin`, `owner-supervised`, `owner-supervised-sigkill` and
+/// `owner-standby-takeover`
 /// added, with the input
 /// `KESTRIKE_FIS_EXPECTED_VOLUME` behind the last input of the one case of `fis-read`, of
 /// `fis-write` and of `fis-stop`, with the values of the envelope of the row `x86_64-nitro-ebs`,
@@ -49,7 +50,7 @@ pub(crate) const MANIFEST: (&str, &str) = (
 /// recorded rows read neither text, name no role of an added profile, sum a role's seconds
 /// from no input of a case and from no disposition, and write every field of that envelope
 /// themselves where they read the row as supported, so they replay over these bytes.
-pub(crate) const REPLAYED: &str = "22d4b4a7bd03a09d1e138f6fbc74488a8d0f656d";
+pub(crate) const REPLAYED: &str = "0ac5d987f87886caa978f9bca469600fdd3cb74d";
 
 /// The SHA-256 of the manifest's bytes at [`COMMIT`].
 pub(crate) const MANIFEST_SHA256: &str =
