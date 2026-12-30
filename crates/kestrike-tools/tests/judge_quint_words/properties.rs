@@ -83,8 +83,11 @@ const MODELS: [(&str, &[&str]); 58] = [
         &[
             "CreationReturnsItsOwnRecord",
             "OneAttachForLife",
+            "OneShardPerVolume",
             "PagesBeforeTheShard",
+            "ShardNamesItsVolume",
             "WitnessMeansRecorded",
+            "firstSafety",
             "safety",
         ],
     ),

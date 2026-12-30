@@ -11294,20 +11294,34 @@ implementation is claimed.
 ## Reconciler creation model
 
 [creation.qnt](creation.qnt) models the reconciler's creation steps over the
-store: `Reconciler::create_shard`, `provision` and `record_attach` in
-`crates/kestrike/src/failover/reconcile.rs`, with the store client's
-shard creation, one store request per step. It restates the creation rules
+store: `Reconciler::create_first`, `create_shard`, `provision` and
+`record_attach` in `crates/kestrike/src/failover/reconcile.rs`, with the
+store client's shard creation, one store request per step. It restates the creation rules
 that merged commits `c7e99c60b` and `8862ec7ce` (write-shard-record-volume) and that module's
 documentation state (ACKNOWLEDGED-ONLY, WRITE-ORDER) and claims nothing
 stronger.
 
-The finite instance has one shard record, which is absent or records one of
-two creations, its two coverage pages, one volume record (absent,
-provisioning, or fresh with one host's attach event), two hosts and two
-processes. `begin` starts an operation on an idle process and `request`
+The finite instance has two shard records, each absent or recording one of
+two creations, the two coverage pages of each, one volume record (absent,
+provisioning, or fresh with one host's attach event, and naming the shard
+whose first creation made it), two hosts and two processes. Host `n` owns
+shard `n`. `begin` starts an operation on an idle process and `request`
 performs its next store request:
 
-- `createShard` reads the shard record and returns it when it records the
+- `createFirst` is the first creation of shard 1 or shard 2, each over the
+  one volume, as `Reconciler::create_first` makes it. It reads its shard
+  record and returns it when it records the same creation, or refuses a
+  record of another. Otherwise it creates the volume record in one
+  conditional write: fresh, with its owner's attach event and the shard's
+  name. A refused create ends the operation with the volume recorded and
+  reads no record, so a volume record that stands is never judged as a
+  replay. Behind the acknowledged create it makes the requests of
+  `createShard` on its own shard's record and pages.
+
+- `createShard` is the shard creation of shard 1 behind a witness of a
+  volume that the model does not hold, the requests that
+  `Reconciler::create_shard` makes for a caller that holds its witness. It
+  reads the shard record and returns it when it records the
   same creation, or refuses a record of another. Otherwise it creates page
   0 and page 1, reading a page whose create refused and going on only when
   that page is empty at its first version, creates the shard record, and
@@ -11323,8 +11337,13 @@ performs its next store request:
 A create commits only on an absent record and an exact-version write only at
 its version. `unknown` ends an operation at its next write with no reply:
 the write commits, is lost, or is held, and `release` delivers the one held
-write later. `fence` is the owner's fence of a page once the shard record
-exists.
+write later. `fence` is the owner's fence of a page of shard 1 once its
+record exists.
+
+The model has two schedulers. `step` takes `createShard`, `provision` and
+`attach`, and `first` takes `createFirst` in the place of `createShard`: in
+a history of `first` each shard record is made by its first creation, and
+`ShardNamesItsVolume` and `OneShardPerVolume` speak of such a history.
 
 Abstractions:
 
@@ -11346,7 +11365,9 @@ Abstractions:
 | `WitnessMeansRecorded` | An attach witness exists only for the host whose attach event the fresh volume record holds. |
 | `OneAttachForLife` | The volume record takes the attach event of one host. |
 | `CreationReturnsItsOwnRecord` | A shard creation returns a record only when the stored shard record records its creation. |
-| `PagesBeforeTheShard` | The shard record exists only with both pages. |
+| `PagesBeforeTheShard` | A shard record exists only with both of its pages. |
+| `ShardNamesItsVolume` | In a history of `first`, a shard record exists only over a volume record that is fresh, names that shard and holds its owner's attach event. |
+| `OneShardPerVolume` | In a history of `first`, at most one of the two shard records, which name the one volume, exists. |
 
 [The creation family](../crates/kestrike-tools/src/quint_check/creation.rs) checks `safety`, the conjunction of
 the four, with the free scheduler at `BOUND = 14` steps. Twenty-one
@@ -11396,9 +11417,41 @@ check that accepts any held record (`CreationReturnsItsOwnRecord`); and a
 shard record created before its pages (`PagesBeforeTheShard`). These are
 finite checks at the stated bounds.
 
+Twelve cases hold the first creation. `creation-first-safety` checks
+`firstSafety`, the four properties with `ShardNamesItsVolume` and
+`OneShardPerVolume`, under `first` at `BOUND = 14` steps: 470,503 distinct
+states, in 53 seconds with eight workers on a 32-vCPU Graviton4 (Neoverse V2)
+host with nothing beside it, under Quint 0.33.0 and Apalache 0.62.1 with
+that host's aarch64 builds of Temurin 21.0.12.1 and Node.js v24.22.3. Six
+witnesses under `first`, each a `creation-first-reach-` case, reach a
+first creation of each shard, a first read that finds the creation's own
+record, the second shard refused at the volume create beside the first
+shard's record, a rerun that meets the volume record its own earlier create
+left, and an attach that returns its witness over a volume record that a
+first creation made. `creation-first-run-two-shards-one-volume`, with its
+reach twin, runs the first creation of shard 1 to its end and the first
+creation of shard 2 to its refused volume create. Three mutations each
+break the property named at their recipe's last action:
+
+| Mutant | Breaks |
+|---|---|
+| `refused-volume-create-judged-as-a-replay` | `OneShardPerVolume`: a first creation that goes on behind a refused volume create makes the second shard's record over the first shard's volume. |
+| `shard-creation-ahead-of-its-volume` | `ShardNamesItsVolume`: a first creation that makes the shard creation's requests with no volume create ahead makes a shard record over no volume record. |
+| `first-volume-provisioning` | `ShardNamesItsVolume`: a first creation whose create stores the volume record provisioning, with no attach event, makes a shard record over a volume record that is not fresh. |
+
+What the model does not say of a first creation: `step` and `first` share no
+history, so a shard creation behind a held witness beside a first creation
+of the same shard has no state; the owner fences the pages of shard 1 alone;
+14 steps hold two whole first creations only where the second goes on behind
+its refused create, as the first mutant does; and no trace of `first`
+replays against the reconciler, where the cases of
+`failover::create_first_tests` hold the request order, the rerun and another
+shard's act over the same volume.
+
 `crates/kestrike/src/failover/creation_replay_tests.rs` replays the
-committed traces against `Reconciler::create_shard`, `provision` and
-`record_attach` over the simulated store.
+committed traces, which take the actions of `step`, against
+`Reconciler::create_shard`, `provision` and `record_attach` over the
+simulated store.
 `failover::reconcile_tests::creation_replay::committed_creation_traces_replay_and_reach_every_step_choice`
 compares each request, each result and the stored shard record, pages and
 volume record with the model's at every state. A success takes its model
