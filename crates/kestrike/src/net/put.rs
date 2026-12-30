@@ -635,11 +635,17 @@ struct Lane<'m> {
 pub(super) struct Place {
     table: RequestId,
     index: u32,
+    /// Whether the upload copies its fragments, so the fragment's write waits for its check. A lent fragment is written ahead of it.
+    copied: bool,
 }
 
 impl Place {
     pub(super) fn table(self) -> RequestId {
         self.table
+    }
+
+    pub(super) fn copied(self) -> bool {
+        self.copied
     }
 }
 
@@ -1019,6 +1025,8 @@ pub(super) struct PutCore<'m> {
     acks_pending: u32,
     ends_seen: u64,
     counted_whole: bool,
+    /// The units of the uploads made ready since the owner's last maintenance call.
+    taken_units: u64,
     ahead_floor_us: u64,
     ahead_ready: Vec<Place>,
     /// Validated fragments in validation order.
@@ -1224,6 +1232,7 @@ impl<'m> PutCore<'m> {
             acks_pending: 0,
             ends_seen: 0,
             counted_whole: false,
+            taken_units: 0,
             ahead_floor_us: u64::MAX,
             ahead_ready: Vec::with_capacity(config.puts as usize * usize::from(config.ahead != 0)),
             #[cfg(test)]
@@ -1318,7 +1327,12 @@ impl<'m> PutCore<'m> {
         &mut self,
         requests: &Requests<C, Put<'_, '_, P>>,
     ) -> Option<Place> {
-        while let Some(&Place { table, index }) = self.ahead_ready.last() {
+        while let Some(&Place {
+            table,
+            index,
+            copied,
+        }) = self.ahead_ready.last()
+        {
             let most = match requests.table().get(table) {
                 Some(Request::Put(put)) => u32::from(put.ahead_most),
                 _ => 0,
@@ -1327,6 +1341,7 @@ impl<'m> PutCore<'m> {
                 let place = Place {
                     table,
                     index: *index,
+                    copied,
                 };
                 self.placed(requests, place).is_some()
             };
@@ -1334,7 +1349,11 @@ impl<'m> PutCore<'m> {
                 && let Some(next) = self.ahead_ready.last_mut()
             {
                 next.index = index + 1;
-                return Some(Place { table, index });
+                return Some(Place {
+                    table,
+                    index,
+                    copied,
+                });
             }
             self.ahead_ready.pop();
         }
@@ -1537,6 +1556,14 @@ impl<'m> PutCore<'m> {
 
     pub(super) fn live(&self) -> u32 {
         self.live
+    }
+
+    pub(super) fn taken_units(&self) -> u64 {
+        self.taken_units
+    }
+
+    pub(super) fn maintained(&mut self) {
+        self.taken_units = 0;
     }
 
     pub(super) fn take_released(&mut self) -> bool {
@@ -2882,6 +2909,7 @@ impl<'m> PutCore<'m> {
                         .filter(|&first| {
                             FragmentGeometry::cut_fragments(first, total) <= u64::from(LENT)
                         });
+                    self.taken_units += u64::from(fill.progress(volume).len_units);
                     *filling = Filling::Ready;
                     if put.ahead == Ahead::Unasked
                         && let Some(first) = lent
@@ -2903,7 +2931,11 @@ impl<'m> PutCore<'m> {
                                 self.ahead_floor_us = self.ahead_floor_us.min(answer_us);
                             }
                             if put.held > 0 {
-                                self.ahead_ready.push(Place { table, index: 0 });
+                                self.ahead_ready.push(Place {
+                                    table,
+                                    index: 0,
+                                    copied: !put.lends(),
+                                });
                             }
                         } else {
                             self.report.ahead_returned += u64::from(put.held);
@@ -3062,6 +3094,7 @@ impl<'m> PutCore<'m> {
         let place = Place {
             table,
             index: header.index,
+            copied: !put.lends(),
         };
         let body = put_body_at(lease.bytes())..lease.len();
         let hold = receive.hold_inner(lease, body);
@@ -3116,6 +3149,7 @@ impl<'m> PutCore<'m> {
             _ => put.granted,
         };
         let (window, open) = (self.config.window, put.consumed..granted);
+        let copied = !put.lends();
         let Lane { ring, owed, .. } = &mut self.lanes[usize::from(put.lane)];
         let mut claimed = 0;
         for (received, keep) in run.iter_mut().zip(keep) {
@@ -3139,7 +3173,12 @@ impl<'m> PutCore<'m> {
             debug_assert!(retained.is_ok());
             // `keep` and `slot` are empty here. `forget` lets each write skip the drop code of a hold and a lease.
             debug_assert!(keep.is_none() && slot.is_none());
-            std::mem::forget(keep.replace((Place { table, index }, hold, peer)));
+            let place = Place {
+                table,
+                index,
+                copied,
+            };
+            std::mem::forget(keep.replace((place, hold, peer)));
             std::mem::forget(slot.replace(packet));
             owed[at / 64] |= 1 << (at % 64);
             claimed += 1;
@@ -3317,6 +3356,7 @@ impl<'m> PutCore<'m> {
             let place = Place {
                 table,
                 index: header.index,
+                copied: !put.lends(),
             };
             lane.ring[at] = None;
             let mut lease = lease;
