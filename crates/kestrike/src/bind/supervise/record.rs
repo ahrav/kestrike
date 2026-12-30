@@ -72,9 +72,20 @@
 //!   starter gives a child for the volume's last end and a reader of the record all take a label's word
 //!   from it.
 //!   Each label word matches `[a-z-]+` ([`label_form`]).
+//! - EMPTYING-TOLD: the record keeps the length its own appends left its file at, the length at its open
+//!   and what each write took since, and [`Record::emptied`] reads the file's length through the append
+//!   descriptor and answers once where the file is shorter than that. The record has one writer
+//!   (ONE-SUPERVISOR), so a shorter file is one that another hand cut, and the one code of the tree that
+//!   does is a reset's emptying ([`emptied_in_place`]), behind the store's removals. The length is kept by
+//!   count and not read behind an append, so a line appended behind the emptying hides nothing: the file
+//!   then holds that line alone, short of the count by what was cut. A record that held no byte when it
+//!   was emptied tells nothing, and neither does one that was renamed away or removed under its
+//!   supervisor, which the reset finds under no name. The supervisor's agent asks ahead of each of its
+//!   turns (ERASED-ON-RESET of `agent`); nothing of the answer reaches a start.
 //!
 //! The record is written with no sync: it is what an operator and a starter read of a running supervisor,
-//! and nothing of it is read back into a start. Each `at_us` is a reading of the boot clock of the boot that
+//! and nothing of it is read back into a start: the one thing the supervisor reads of its record is the
+//! file's length (EMPTYING-TOLD). Each `at_us` is a reading of the boot clock of the boot that
 //! wrote its line, and the core numbers a volume's incarnations within a boot. The file outlives a boot and
 //! holds no mark between two boots' lines, so the times and the incarnations of two lines compare only
 //! where both lines are of one boot. The record grows by its lines until a reset of the state directory
@@ -169,6 +180,8 @@ pub(super) struct Record {
     /// Whether the file ends in a part of a line: the last write took a part of its line, or the file
     /// ended in one at the open (LINES-WHOLE).
     torn: bool,
+    /// The length this record's own appends left the file at (EMPTYING-TOLD).
+    end: u64,
 }
 
 impl Record {
@@ -207,13 +220,34 @@ impl Record {
         }
         appending(&file)?;
         let torn = unterminated(&file)?;
+        let end = file.metadata()?.len();
         Ok(Some(Self {
             file,
             state,
             _locked: locked,
             volume,
             torn,
+            end,
         }))
+    }
+
+    /// Whether another hand cut the record's file since the last call, or since the open: the file is
+    /// shorter than this record's own appends left it (EMPTYING-TOLD). The answer is given once: the call
+    /// takes the length it read as what the appends left. A length that cannot be read answers false.
+    pub(super) fn emptied(&mut self) -> bool {
+        let Ok(read) = self.file.metadata() else {
+            return false;
+        };
+        let cut = read.len() < self.end;
+        if cut {
+            self.end = read.len();
+        }
+        cut
+    }
+
+    /// The volume whose supervisor writes the record.
+    pub(super) fn volume(&self) -> VolumeId {
+        self.volume
     }
 
     /// Appends one line of `kind` for `incarnation` at `at_us`, with `fields` behind the three every line
@@ -245,7 +279,10 @@ impl Record {
             byte => *byte,
         }));
         line.push(b'\n');
-        match self.file.write(&line) {
+        let written = self.file.write(&line);
+        // EMPTYING-TOLD: the length is kept by what each write took.
+        self.end += written.as_ref().map_or(0, |taken| *taken as u64);
+        match written {
             Ok(taken) if taken == line.len() => {
                 self.torn = false;
                 Ok(())
@@ -446,7 +483,10 @@ fn appending(file: &File) -> io::Result<()> {
 ///
 /// A reset takes and reads no lock of a supervisor: that lock is the state directory's (ONE-SUPERVISOR),
 /// and a reset runs under the owner lock, which an owner holds for its whole run. So a reset runs with no
-/// supervisor over the directory, or between two children of one that runs.
+/// supervisor over the directory, or between two children of one that runs. Such a supervisor's agent
+/// reads the emptying of the record that these files are opened for as the reset's sign (EMPTYING-TOLD):
+/// a reset that left the record's bytes as they stood would leave that agent sealing the statuses of the
+/// store it erased.
 ///
 /// # Errors
 ///
@@ -503,7 +543,11 @@ pub(crate) fn reset_files(
 /// inode. A supervisor that runs across the reset writes its next line at the record's new end, since its
 /// descriptor appends, and replaces the open file whole at its child's next open line. Where the record
 /// ended in a part of a line ahead of the reset, that supervisor's next line follows a carriage return and a
-/// line feed at the file's start, which a reader passes over (LINES-WHOLE).
+/// line feed at the file's start, which a reader passes over (LINES-WHOLE). The emptying of the record is
+/// the reset's sign to that supervisor's agent, which reads the record's length ahead of each of its turns
+/// and drops the statuses it holds of the volume where the record is shorter than its supervisor's
+/// appends left it (EMPTYING-TOLD, ERASED-ON-RESET of `agent`). A reset empties the record behind the
+/// store's removals, so a turn that reads the sign reads it of a store that is gone.
 ///
 /// # Errors
 ///

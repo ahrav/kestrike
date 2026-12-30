@@ -5797,6 +5797,45 @@ fn a_final_held_status_is_judged_against_the_sync_of_its_own_turn() {
     assert_eq!(agent.latched.len(), 1, "the kept sync supports the status");
 }
 
+/// [`Agent::erased`] drops what the agent holds of the volume it is told and nothing of another. An agent with no
+/// sync takes the final status of a held restart of shard 1's volume and of shard 2's, which it latches, and a
+/// serving status of shard 3's volume with its entry, a fresh row: its first report carries the three entries.
+/// Told that the stores of the first and the third volume were erased, it seals shard 2's entry alone, in the next
+/// report, where the third volume's row would still be fresh, and in each later one. A final held status of an
+/// incarnation below the first volume's newest, taken behind the word, sets no latch, as ahead of it, and the
+/// final held status of a later incarnation latches. An agent that dropped every volume's statuses would seal no
+/// entry of shard 2; one that cleared the latch and kept the row would seal shard 3's entry; and one that forgot
+/// its order of incarnations would latch the late status.
+#[test]
+fn erased_drops_the_row_and_the_latch_of_its_volume_alone_and_keeps_the_order_of_incarnations() {
+    let records = [record(1, OWN, None), record(2, OWN, None)];
+    let (first, second) = (
+        held_final(&records[0], run(7)),
+        held_final(&records[1], run(7)),
+    );
+    let row = reporting_status(3);
+    let mut agent = agent();
+    let shards = |agent: &mut Agent, nth: u64, statuses: &[Status]| {
+        let entries = sealed_entries(agent, nth * REPORT_US, statuses, None);
+        let mut shards: Vec<u32> = entries.iter().map(|entry| entry.shard.get()).collect();
+        shards.sort_unstable();
+        shards
+    };
+    assert_eq!(shards(&mut agent, 0, &[first, second, row]), [1, 2, 3]);
+    agent.erased(first.volume);
+    agent.erased(row.volume);
+    assert!(
+        REPORT_US < STALE_US,
+        "the third volume's row would be fresh"
+    );
+    assert_eq!(shards(&mut agent, 1, &[]), [2]);
+    let late = held_final(&records[0], run(6));
+    assert_eq!(shards(&mut agent, 2, &[late]), [2], "a late status");
+    let later = held_final(&records[0], run(8));
+    assert_eq!(shards(&mut agent, 3, &[later]), [1, 2]);
+    assert_eq!(shards(&mut agent, 4, &[]), [1, 2]);
+}
+
 /// A final held status is judged against the last sync alone. After a sync whose record moved two attempts past the
 /// restart's read and then a lagging sync of a record older than the read, the restart's final held status latches,
 /// since a record older than the read supports a latch. The latch stands on a turn with no sync and clears on the

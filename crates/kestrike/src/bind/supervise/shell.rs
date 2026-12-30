@@ -591,15 +591,16 @@ impl Shell<'_> {
     }
 
     /// One turn of the supervision's agent, where it built one (AGENT-TURN): the cell's statuses, the
-    /// agent's turn at a reading of the clock and the install of a sealed report. What the turn returns as
+    /// agent's question to the record whether a reset emptied it (ERASED-ON-RESET of `agent`), the agent's
+    /// turn at a reading of the clock and the install of a sealed report. What the turn returns as
     /// left undone is said and changes nothing else.
     fn turn(&mut self) {
         if self.sealer.is_none() {
             return;
         }
         let now_us = self.now_us();
-        let (cell, state) = (self.cell, self.record.state());
-        let turned = (self.sealer.as_mut()).map(|sealer| sealer.turn(cell, state, now_us));
+        let (cell, record) = (self.cell, &mut self.record);
+        let turned = (self.sealer.as_mut()).map(|sealer| sealer.turn(cell, record, now_us));
         if let Some(Err(unsealed)) = turned {
             self.say(unsealed);
         }

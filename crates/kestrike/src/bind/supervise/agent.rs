@@ -63,7 +63,8 @@
 //!   holds the status fresh.
 //!   This agent is given no sync, so its latch keeps every final
 //!   held status (HELD-RESTART-LATCH of `host::agent`), and each seal carries that status's entry outside
-//!   the freshness rule: for as long as the agent has no evidence of a later child, and for up to the
+//!   the freshness rule: for as long as the agent has no evidence of a later child and its record does not
+//!   read emptied (ERASED-ON-RESET), and for up to the
 //!   restart grace behind the first such evidence where a later child leaves the latch. That evidence is a
 //!   successor's `Starting` status labelled `held`, or the first frame of a successor that the shell refused
 //!   for its link version: the shell counts and drops each such frame (COUNT-ONCE), builds no status of it,
@@ -77,8 +78,27 @@
 //!   succeeded. The once is counted at the return and not at the line's acceptance: where the shell's
 //!   error stream refuses that line, the failure is said no more until an install has succeeded. A failure
 //!   changes no later turn: the next due seal is made and installed as every other.
-//!   A `reset` of the store beside a running supervisor clears no latch, so a report can carry a final
-//!   held status of a store cycle the reset erased until the next child reports.
+//! - ERASED-ON-RESET: a `reset` runs under the owner lock, which stands free between two children of a
+//!   supervisor that runs, and takes no lock of the supervisor. It erases the store and then empties the
+//!   supervisor's record in place. Each call of [`Sealer::turn`] that gives the agent a turn first asks
+//!   the record whether it reads shorter than the shell's own appends left it (`Record::emptied`,
+//!   EMPTYING-TOLD of `record`), and where it does, the agent drops what it holds of the record's volume
+//!   from the statuses it took: the volume's row, its latch with the grace that runs on it and what it
+//!   kept of an ended incarnation or tenure for a later report (`Agent::erased` of `host::agent`). The
+//!   turn's own takes are then received as every turn's. Every seal is made in such a call, so no report
+//!   that a turn seals behind its reading of an emptied record carries an entry of a status the agent
+//!   took ahead of that reading. What is the writer boot's and the processes' stays: the agent's order of
+//!   incarnations, its baselines and progress totals, its counts of refused frames and the boot's count of
+//!   recovery attempts (ATTEMPTS-SINCE-BOOT). The owner lock orders the rest: a child holds it for its
+//!   whole run and the reset for its whole length, so what a running child publishes of the store is of
+//!   the store behind the reset. Four limits stand. A report that a turn sealed ahead of the emptying
+//!   stays in the file until the next seal, one report period; the reset leaves the report file. A status
+//!   that the shell takes from its child's pipe only behind a whole reset, as a shell that stood still
+//!   from ahead of the child's last frames across the child's end and the reset does, is received as the
+//!   new cycle's and can latch until the next child reports. A record that held no byte at its emptying,
+//!   or that was renamed away or removed under the supervisor, tells nothing, and the agent keeps what it
+//!   holds. And the sign is the record's and not the store's: a hand that cuts the record with no reset
+//!   has the agent drop the volume's statuses as well, until the next status comes.
 //! - ATTEMPTS-SINCE-BOOT: a report counts a volume's recovery attempts since its writer's boot
 //!   (`Recovery::attempts` of `failover::report`), and an owner process counts its own incarnation's. This
 //!   agent's writer lives through the supervision's children, so the sealer sums the highest counts of the
@@ -100,8 +120,8 @@ use std::io;
 use std::num::NonZeroU64;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::super::held_directory::HeldDirectory;
 use super::keyed::Refused;
+use super::record::Record;
 use super::report::install;
 use crate::entropy::{nonce_from, os_entropy};
 use crate::failover::arbiter::{ArbiterBounds, QUORUM_MIN};
@@ -293,9 +313,10 @@ impl Sealer {
 
     /// One turn of the shell for its agent at `now_us`, a reading of the boot clock: the two takes of `cell`
     /// (TWO-TAKES) and, where they gave a status, a notice of [`Sealer::unread`] stands or the agent has work
-    /// due (DUE-TURN), the agent's turn over what they gave, the notice and the cell's count (COUNT-ONCE,
-    /// ATTEMPTS-SINCE-BOOT), and the install of a report the turn sealed as the report file of `state`
-    /// (LATEST-INSTALLED).
+    /// due (DUE-TURN), the question to `record` whether it was emptied, with the agent's drop of the
+    /// volume's statuses where it was (ERASED-ON-RESET), the agent's turn over what the takes gave, the
+    /// notice and the cell's count (COUNT-ONCE, ATTEMPTS-SINCE-BOOT), and the install of a report the turn
+    /// sealed as the report file of the record's state directory (LATEST-INSTALLED).
     ///
     /// # Errors
     ///
@@ -305,13 +326,16 @@ impl Sealer {
     pub(super) fn turn(
         &mut self,
         cell: &StatusCell,
-        state: &HeldDirectory,
+        record: &mut Record,
         now_us: u64,
     ) -> Result<(), Unsealed> {
         let first = cell.take();
         let idle = first.is_none() && self.unread.is_none();
         if idle && self.due_us.is_some_and(|due_us| now_us < due_us) {
             return Ok(());
+        }
+        if record.emptied() {
+            self.agent.erased(record.volume());
         }
         let second = first.and_then(|_| cell.take());
         let taken: Vec<Status> = first.into_iter().chain(second).collect();
@@ -330,7 +354,7 @@ impl Sealer {
         self.due_us = turned.deadline;
         let sealed = match (turned.seal_refused, turned.report) {
             (Some(refused), _) => Err(Unsealed::Seal(refused)),
-            (None, Some(report)) => install(state, &report).map_err(Unsealed::Install),
+            (None, Some(report)) => install(record.state(), &report).map_err(Unsealed::Install),
             (None, None) => return Ok(()),
         };
         let repeated = std::mem::replace(&mut self.failed, sealed.is_err());

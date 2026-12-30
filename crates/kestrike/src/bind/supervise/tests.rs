@@ -4169,7 +4169,7 @@ fn sealed_report(
     for status in statuses {
         assert!(cell.publish(*status), "turn {nth}");
     }
-    let turned = sealer.turn(cell, record.state(), nth * STATUS_US);
+    let turned = sealer.turn(cell, record, nth * STATUS_US);
     assert!(turned.is_ok(), "turn {nth}: {turned:?}");
     assert_eq!(cell.take(), None, "turn {nth} took what the cell held");
     let report = sealed(stage).expect("a report behind each turn");
@@ -4209,7 +4209,7 @@ fn the_boot_s_attempt_count_sums_the_highest_count_the_agent_took_of_each_incarn
         Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
     };
     let stage = Stage::keyed("supervise-attempts-taken");
-    let (mut sealer, record, cell) = sealer_over(&stage);
+    let (mut sealer, mut record, cell) = sealer_over(&stage);
     let (volume, shard) = (stage.volume(), Shard::new(1).unwrap());
     let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
     let counted = |incarnation: u64, count: u32| {
@@ -4307,7 +4307,7 @@ fn the_boot_s_attempt_count_sums_the_highest_count_the_agent_took_of_each_incarn
             sealed_us = now_us;
         }
         assert!(cell.publish(status), "{name}");
-        let turned = sealer.turn(&cell, record.state(), now_us);
+        let turned = sealer.turn(&cell, &mut record, now_us);
         assert!(turned.is_ok(), "{name}: {turned:?}");
         assert_eq!(cell.take(), None, "{name}: the turn took the status");
         let report = sealed(&stage).expect("a report behind the first turn");
@@ -4375,7 +4375,7 @@ fn a_retained_status_s_entry_carries_the_boot_s_attempt_count_and_none_lower_tha
  {
     use crate::failover::report::Captures;
     let stage = Stage::keyed("supervise-attempts-retained");
-    let (mut sealer, record, cell) = sealer_over(&stage);
+    let (mut sealer, mut record, cell) = sealer_over(&stage);
     let (volume, shard) = (stage.volume(), Shard::new(1).unwrap());
     let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
     let tenure = (
@@ -4441,7 +4441,7 @@ fn a_retained_status_s_entry_carries_the_boot_s_attempt_count_and_none_lower_tha
         if let Some(status) = status {
             assert!(cell.publish(status), "{name}");
         }
-        let turned = sealer.turn(&cell, record.state(), sequence * STATUS_US + behind_us);
+        let turned = sealer.turn(&cell, &mut record, sequence * STATUS_US + behind_us);
         assert!(turned.is_ok(), "{name}: {turned:?}");
         let report = sealed(&stage).expect("a report behind the first turn");
         assert_eq!(report.sequence, sequence, "{name}");
@@ -4660,7 +4660,7 @@ fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_
     ];
     for (name, heard, carries) in rows {
         let stage = Stage::keyed("supervise-held-grace");
-        let (mut sealer, record, cell) = sealer_over(&stage);
+        let (mut sealer, mut record, cell) = sealer_over(&stage);
         let held = held_restart(&stage, run(1), 1);
         assert!(cell.publish(held), "{name}");
         for half in 2..=2 * last {
@@ -4678,7 +4678,7 @@ fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_
                     _ => {}
                 }
             }
-            let turned = sealer.turn(&cell, record.state(), half * STATUS_US / 2);
+            let turned = sealer.turn(&cell, &mut record, half * STATUS_US / 2);
             assert!(turned.is_ok(), "{name}, half period {half}: {turned:?}");
             let report = sealed(&stage).expect("a report behind the first turn");
             assert_eq!(report.sequence, half / 2, "{name}, half period {half}");
