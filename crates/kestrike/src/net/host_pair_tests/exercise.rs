@@ -2189,8 +2189,10 @@ const WORDS_CASE: &str =
 
 /// A word that is set and is no text is refused by its name, and never read as unset. A process that
 /// runs this case alone is given the load's count of keys, the serve time of the owner-side cases and
-/// the client's index each as the one byte 0xff, and reads them as the cases do, from its environment.
-/// The load is refused at its count of keys, and the serve time and the index each by name. A reader
+/// the client's index each as the one byte 0xff, and reads them through the cases' own readers: the
+/// load's, the owner-side cases' reader of the serve time ([`serve_seconds`]) and the module's reader of
+/// the client's index. The load is refused at its count of keys, and the two readers each panic with
+/// the refusal by the word's name, which the child catches and reports. A reader
 /// that took a value that is no text as unset would say that the count is not set, and would give the
 /// serve time and the index their values where unset, 600 seconds and client 0.
 #[test]
@@ -2199,9 +2201,16 @@ fn a_word_that_is_set_and_is_no_text_is_refused_by_its_name() {
 
     if exact_child::is_child(WORDS_CASE) {
         exact_child::report(&format!("{:?}", Load::of(&word).err()));
-        for (name, unset) in [("KESTRIKE_SERVE_SECONDS", 600), ("KESTRIKE_CLIENT", 0)] {
-            exact_child::report(&format!("{:?}", counted(&word, name, unset)));
-        }
+        // What a reader gave: the number it read, or the message of the panic it refused with.
+        let said = |read: std::thread::Result<u64>| match read {
+            Ok(number) => format!("read {number}"),
+            Err(refused) => refused
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_default(),
+        };
+        exact_child::report(&said(std::panic::catch_unwind(serve_seconds)));
+        exact_child::report(&said(std::panic::catch_unwind(|| client_index() as u64)));
         return;
     }
     let damaged = std::ffi::OsStr::from_bytes(b"\xff");
@@ -2217,8 +2226,8 @@ fn a_word_that_is_set_and_is_no_text_is_refused_by_its_name() {
     };
     let refused = [
         "Some(\"KESTRIKE_EXERCISE_KEYS=\u{fffd} is no whole number up to 255\")",
-        "Err(\"KESTRIKE_SERVE_SECONDS=\u{fffd} is no whole number\")",
-        "Err(\"KESTRIKE_CLIENT=\u{fffd} is no whole number\")",
+        "KESTRIKE_SERVE_SECONDS=\u{fffd} is no whole number; see the module docs",
+        "KESTRIKE_CLIENT=\u{fffd} is no whole number; see the module docs",
     ];
     assert_eq!(reports[..], refused.map(str::to_owned));
 }
@@ -2324,6 +2333,17 @@ enum Beside {
     Kill,
 }
 
+/// The serve time of an owner-side case in seconds, from `KESTRIKE_SERVE_SECONDS`: 600 where unset.
+///
+/// # Panics
+///
+/// With the refusal's line, by the word's name, where the value is set and is no whole number, one that
+/// is no text among them.
+fn serve_seconds() -> u64 {
+    counted(&word, "KESTRIKE_SERVE_SECONDS", 600)
+        .unwrap_or_else(|refused| panic!("{refused}; see the module docs"))
+}
+
 /// The owner side of an exercise on the owner host, as the module's text states it for the two cases:
 /// the lab build's `start`, the serve time, the unit's stop and the release of the binding, with the act
 /// that `beside` names.
@@ -2332,8 +2352,7 @@ fn supervised(beside: Beside) {
         Beside::Refusal(word) => (Some(word), false),
         Beside::Kill => (None, true),
     };
-    let seconds = counted(&self::word, "KESTRIKE_SERVE_SECONDS", 600)
-        .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
+    let seconds = serve_seconds();
     let word = |name: &str| {
         std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see the module docs"))
     };
