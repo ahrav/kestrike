@@ -1380,9 +1380,13 @@ fn said_with_kind<T>(answer: Result<T, BootMarkRefusal>) -> String {
 /// writer's file and the laid file is back at the name behind that pin, the lay refuses as `Displaced`,
 /// removes the mark it laid by a removal's own steps, and the boot's next start is admitted: a lay that makes
 /// no cleanup behind `Displaced` leaves its mark and fails the row. Where the mark is unlinked behind the
-/// pin, the laid file has no link left at the comparison, the lay refuses as `Displaced`, and its cleanup
-/// finds a name that links nothing: a look that holds no link count answers that the mark stands and fails
-/// the row.
+/// pin, the entry the look pinned is the laid file and that file has no link left at the comparison: the lay
+/// refuses as `Unlinked`, in words that say the laid file has no link left and name no other file, and its
+/// cleanup finds a name that links nothing. A look that holds no link count answers that the mark stands
+/// and fails the row, and so does a lay that tells the two refusals as one, by the words. The row above of
+/// a file renamed onto the name holds the order of the look's two questions: the laid file has lost its
+/// last link there as well, and the lay answers `Displaced`, since another file stands at the name; a look
+/// that reads the link count first answers `Unlinked` and fails it.
 #[test]
 fn a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_sync() {
     use super::held_directory::{MOUNTED, PINNED, UNREAD, UNREPORTED};
@@ -1507,8 +1511,11 @@ fn a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_s
     let (laid, reached) = scripted_run(&[], unlinked, || state.lock.lay_boot_mark(BOOT));
     let left = PINNED.take().is_some();
     assert_eq!(
-        (told(laid).as_str(), left),
-        ("Displaced", false),
+        (said(laid), left),
+        (
+            format!("{MARK}: the file this process laid has no link left at its name"),
+            false
+        ),
         "the answer, and whether the action behind the pin was left"
     );
     assert_eq!(steps(&reached), [&LAY[..], &unlaid[..]].concat());
@@ -1714,14 +1721,20 @@ fn a_lay_whose_file_is_bound_over_its_replaced_name_is_refused_at_its_look() {
 /// REMOVES-ITS-FILE: a lift removes the mark its lay wrote, behind a look, a rename aside, a look there and a
 /// synced unlink, and leaves no entry. Where another writer's file holds the name at the lift, with the same
 /// bytes, the lift refuses as `Displaced` and that file stands; where the name links nothing the lift ends
-/// behind a directory sync; and where an entry stands at the process's name the lift refuses at its rename
+/// behind a directory sync; where the mark is unlinked behind the pin of the lift's first look, the lift
+/// takes the pinned entry for its file, finds nothing to rename and ends behind a directory sync as well,
+/// since a removal's look reads no link count; and where an entry stands at the process's name the lift
+/// refuses at its rename
 /// and both entries stand. Both then refuse the boot's next admission, the mark by the running boot's id and
 /// the entry at the process's name by the bytes of no id it holds, and the admission tells the entry's
 /// refusal, in the entry's name. The case shows which of the two refusals is told, and nothing of the order
 /// of the admission's reads. A lift that tells its mark by the bytes at the name fails it, and so does an
-/// admission that answers for the mark's name where an entry at an aside name refuses too.
+/// admission that answers for the mark's name where an entry at an aside name refuses too. A lift that takes
+/// its own file with no link left for another file fails the row of the pin: it refuses as `Displaced`
+/// over a name that links nothing.
 #[test]
 fn a_lift_removes_the_file_its_lay_wrote_and_leaves_another_writer_s() {
+    use super::held_directory::PINNED;
     let state = State::new();
     let laid = state.lock.lay_boot_mark(BOOT).unwrap();
     let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.lift_boot_mark(laid));
@@ -1757,6 +1770,28 @@ fn a_lift_removes_the_file_its_lay_wrote_and_leaves_another_writer_s() {
         RecordStep::DirectorySync,
     ];
     assert_eq!(steps(&reached), synced);
+
+    // The mark is unlinked behind the pin of the lift's first look: the entry the look pinned is the lift's
+    // file, which has no link left, the rename finds a name that links nothing, and the lift ends behind a
+    // directory sync.
+    let laid = state.lock.lay_boot_mark(BOOT).unwrap();
+    let mark = state.mark();
+    PINNED.set(Some(Box::new(move || fs::remove_file(&mark).unwrap())));
+    let (answer, reached) = scripted_run(&[], |_| {}, || state.lock.lift_boot_mark(laid));
+    let left = PINNED.take().is_some();
+    assert_eq!(
+        (told(answer).as_str(), left),
+        ("ok", false),
+        "a mark unlinked behind the look's pin, and whether the action behind the pin was left"
+    );
+    let gone = [
+        RecordStep::Probe,
+        RecordStep::Rename,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+    ];
+    assert_eq!(steps(&reached), gone);
+    assert_eq!(state.entries(), []);
 
     let laid = state.lock.lay_boot_mark(BOOT).unwrap();
     fs::write(aside(&state), "an entry at the process's name").unwrap();

@@ -103,12 +103,11 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{File, Permissions};
 use std::io::{self, Write};
-use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, PermissionsExt};
 
-use super::behind_open::Opened;
 use super::binder::formed_boot_id;
 use super::canonical_number;
-use super::held_directory::{HeldDirectory, Misplaced};
+use super::held_directory::{HeldDirectory, Misplaced, PlacedLink};
 use super::lock::OwnerLock;
 use super::mappings::Mappings;
 use super::record_step::{RecordStep, StepWriter, step};
@@ -167,8 +166,11 @@ pub enum BootMarkRefusal {
     /// The mark's name links an entry at a lay, which stands as it stood.
     Taken,
     /// The mark's name links another file than the one a removal names or a lay laid; what stands there
-    /// stays. A lay also gives it where the file it laid has no link left at its look's comparison.
+    /// stays.
     Displaced,
+    /// The file a lay laid has no link left at the lay's look behind the directory's sync: the entry that
+    /// the look pinned at the mark's name is that file, and its entry was unlinked behind the pin.
+    Unlinked,
     /// The named step on the mark's entry or on its directory failed.
     Step(&'static str, io::Error),
     /// The entry at the name given, a listed name of the form a removal sets the mark aside to, is refused
@@ -216,6 +218,10 @@ impl BootMarkRefusal {
                 "{entry}: its name links another file than the one this process laid or read, which \
                  stays as it stands"
             ),
+            Self::Unlinked => write!(
+                f,
+                "{entry}: the file this process laid has no link left at its name"
+            ),
             Self::Step(step, error) => write!(f, "{entry}: {step}: {error}"),
         }
     }
@@ -259,26 +265,21 @@ fn at(step: &'static str) -> impl Fn(io::Error) -> BootMarkRefusal {
     move |error| BootMarkRefusal::Step(step, error)
 }
 
-/// Whether the entry of `directory` at `name` is `file`, by device and inode, and `None` where the name links
-/// nothing. The look holds the entry to the directory's mount ([`HeldDirectory::placed`]) and reads no link
-/// count.
+/// Whether the entry of `directory` at `name` is `file`, and `None` where the name links nothing. The look
+/// holds the entry to the directory's mount ([`HeldDirectory::link_placed`]). It answers for the entry it
+/// pinned and reads no link count: a file whose entry was unlinked behind the pin is the file still, and
+/// the step that takes the name next finds what stands there then.
 ///
 /// # Errors
 ///
-/// The error of the name's pin; an error of invalid data that carries [`Misplaced`] and names the entry, for
-/// an entry on another mount than its directory, for one whose mount ID the kernel does not give and for one
-/// whose mount does not read; and the error of either file's metadata read, where a `NotFound` is told as
-/// the read's failure behind its open and not as a name that links nothing.
+/// The errors of [`HeldDirectory::link_placed`] but a `NotFound` of the name's pin: an error of invalid data
+/// that carries [`Misplaced`] and names the entry, for an entry on another mount than its directory, for
+/// one whose mount ID the kernel does not give and for one whose mount does not read; the pin's own error;
+/// and the error of either file's `fstat`, which names its descriptor.
 fn links(directory: &HeldDirectory, name: &OsStr, file: &File) -> io::Result<Option<bool>> {
-    let look = || {
-        let pinned = directory.placed(name)?;
-        let named = Opened::Named(name).read("fstat", || pinned.metadata())?;
-        let own = Opened::Descriptor(file).read("fstat", || file.metadata())?;
-        Ok((named.dev(), named.ino()) == (own.dev(), own.ino()))
-    };
-    match step(RecordStep::Probe, look) {
+    match step(RecordStep::Probe, || directory.link_placed(name, file)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        looked => looked.map(Some),
+        looked => looked.map(|link| Some(link != PlacedLink::Another)),
     }
 }
 
@@ -470,8 +471,9 @@ impl OwnerLock {
     /// name or is gone with its removal not synced, and a mark at either name refuses the boot's later
     /// starts. Behind the directory's sync the lay looks at the name once more and answers with the mark only
     /// where the directory's own entry at the name, on the directory's mount, is the file it laid:
-    /// [`BootMarkRefusal::Displaced`] where the name links another file on that mount, which stays, and where
-    /// the file the lay laid has no link left at the comparison; and `Step` where the name links nothing or
+    /// [`BootMarkRefusal::Displaced`] where the name links another file on that mount, which stays;
+    /// [`BootMarkRefusal::Unlinked`] where the entry the look pinned is the file the lay laid and that file
+    /// has no link left, its entry unlinked behind the pin; and `Step` where the name links nothing or
     /// the look fails. The look fails, with an error of invalid data that names the entry, for an entry that
     /// the directory's mount does not hold: one on another mount, as a file mounted over the name is, also
     /// where that file is the one the lay laid; one whose mount ID the kernel does not give; and one whose
@@ -509,9 +511,10 @@ impl OwnerLock {
         let stood = Mappings::sync_in(directory)
             .map_err(at("directory sync"))
             .and_then(|()| {
-                match step(RecordStep::Probe, || directory.links_placed(name(), &file)) {
-                    Ok(true) => Ok(()),
-                    Ok(false) => Err(BootMarkRefusal::Displaced),
+                match step(RecordStep::Probe, || directory.link_placed(name(), &file)) {
+                    Ok(PlacedLink::Linked) => Ok(()),
+                    Ok(PlacedLink::Unlinked) => Err(BootMarkRefusal::Unlinked),
+                    Ok(PlacedLink::Another) => Err(BootMarkRefusal::Displaced),
                     Err(error) => Err(BootMarkRefusal::Step("look", error)),
                 }
             });

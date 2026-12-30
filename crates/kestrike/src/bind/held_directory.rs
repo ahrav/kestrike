@@ -12,7 +12,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use super::behind_open::Opened;
+use super::behind_open::{BehindOpen, Opened};
 use super::walk::{Directory, RECORDS};
 
 /// [`open`](Self::open) opens the directory with `O_PATH | O_DIRECTORY`, requiring only search permission on
@@ -85,6 +85,18 @@ impl std::fmt::Display for Misplaced {
 }
 
 impl std::error::Error for Misplaced {}
+
+/// What [`HeldDirectory::link_placed`] found at a name, on the directory's own mount, beside a caller's file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlacedLink {
+    /// The entry the look pinned at the name is the caller's file, and the file has a link.
+    Linked,
+    /// The entry the look pinned is the caller's file, and the file has no link left: its entry was unlinked
+    /// behind the pin.
+    Unlinked,
+    /// The entry the look pinned is another file than the caller's.
+    Another,
+}
 
 #[cfg(test)]
 thread_local! {
@@ -638,9 +650,40 @@ impl HeldDirectory {
         Ok((named.dev(), named.ino()) == (own.dev(), own.ino()))
     }
 
+    /// `link_placed` pins `name`, holds the pinned entry to this directory's mount
+    /// ([`placed`](Self::placed)) and compares it with `file`: by device and inode first, and then by the
+    /// link count of `file`. So a name that another file took reads [`PlacedLink::Another`] also where
+    /// `file` has lost its last link. The result applies only to the entry pinned during the lookup.
+    ///
+    /// # Errors
+    ///
+    /// `link_placed` propagates the pin's error, including `NotFound` when `name` links nothing. It returns
+    /// `InvalidData` carrying [`Misplaced::OtherMount`] with both mount IDs when the pinned entry stands on
+    /// another mount than the directory, [`Misplaced::NoMountId`] when [`mounts`](Self::mounts) returns
+    /// `Unsupported`, and [`Misplaced::Unread`] for every other error of [`mounts`](Self::mounts). An
+    /// `fstat` that fails returns an error that carries [`BehindOpen`] with the descriptor it read: `name`
+    /// for the pinned entry, and `file`'s descriptor number for `file`. That error keeps the read's kind,
+    /// except that `NotFound` becomes `Other`, so no caller reads it as a name that links nothing.
+    pub(crate) fn link_placed(&self, name: &OsStr, file: &File) -> io::Result<PlacedLink> {
+        let pinned = self.placed(name)?;
+        let named = stated(Opened::Named(name), &pinned)?;
+        let own = stated(Opened::Descriptor(file), file)?;
+        if (named.dev(), named.ino()) != (own.dev(), own.ino()) {
+            return Ok(PlacedLink::Another);
+        }
+        match own.nlink() {
+            0 => Ok(PlacedLink::Unlinked),
+            _ => Ok(PlacedLink::Linked),
+        }
+    }
+
+    /// Whether [`link_placed`](Self::link_placed) answers [`PlacedLink::Linked`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`link_placed`](Self::link_placed).
     pub(crate) fn links_placed(&self, name: &OsStr, file: &File) -> io::Result<bool> {
-        let (named, own) = (self.placed(name)?.metadata()?, file.metadata()?);
-        Ok(own.nlink() > 0 && (named.dev(), named.ino()) == (own.dev(), own.ino()))
+        Ok(self.link_placed(name, file)? == PlacedLink::Linked)
     }
 
     /// `readable` opens the held directory for reading: a directory sync and a listing need such a descriptor.
@@ -698,6 +741,24 @@ impl HeldDirectory {
         }
         Ok(names)
     }
+}
+
+/// Reads the metadata of `file`, the object `opened` names, by `fstat`. A read that fails returns an error
+/// that carries [`BehindOpen`] with `opened`, so the error names the descriptor it belongs to. The error
+/// keeps the read's kind, except that `NotFound` becomes `Other`, as [`Opened::read`] tells it.
+fn stated(opened: Opened<'_>, file: &File) -> io::Result<Metadata> {
+    let read = opened.read("fstat", || file.metadata());
+    read.map_err(|source| {
+        if (source.get_ref()).is_some_and(|cause| cause.is::<BehindOpen>()) {
+            return source;
+        }
+        let cause = BehindOpen {
+            operation: "fstat",
+            opened: opened.to_string(),
+            source,
+        };
+        io::Error::new(cause.source.kind(), cause)
+    })
 }
 
 /// `past_pin` maps `NotFound` from `step` to `Other` so callers can distinguish a failed step behind a pin from a missing entry.
