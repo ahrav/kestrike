@@ -3609,20 +3609,33 @@ fn a_partial_device_read_serves_nothing_and_the_owners_heal() {
     }
 }
 
-/// Swarm roots 21 to 40 each pass every check and audit and heal every
-/// phase of the member they select, while across them the devices admit
-/// torn writes, refuse torn hits on qualified ranges and apply partial
-/// reads. A zero rate counts zero, among them a zero rate beside an
-/// applied kind of the same operation for each of the four kinds, and a
-/// run over a member whose device rates are all zero counts no device
-/// fault, as does the sound run of
+/// Swarm roots 21 to 40 and the witnesses 72, 124, 249 and 322 each pass
+/// every check and audit and heal every phase of the member they select,
+/// while across them the devices admit torn writes, refuse torn hits on
+/// qualified ranges and apply partial reads. A zero rate counts zero,
+/// among them a zero rate beside an applied kind of the same operation
+/// for each of the four kinds, and a run over a member whose device rates
+/// are all zero counts no device fault, as does the sound run of
 /// `a_torn_device_write_publishes_nothing_and_the_owners_heal`. The three
-/// counts that close the case assert each premise of the range by name.
+/// counts that close the case assert each premise of the set by name.
+///
+/// The four witnesses are chosen. A device refuses a torn hit only where
+/// the draw meets a write of one qualified block, and which run's draw
+/// does moves with the code of the owner and of the simulated device.
+/// Roots 72, 124, 249 and 322 each refuse a torn hit, and the case rests
+/// on at least three roots of the set that do. To choose the witnesses
+/// again, run each swarm root of 1 to 400 on every tree the case must
+/// pass on, read `torn_refused` of each run's applied faults, and take
+/// the roots outside 21 to 40 that count a refusal on every tree, so that
+/// at least three roots of the set do. The refusal itself is held by
+/// construction in
+/// `a_refused_torn_write_fails_its_command_and_the_owners_heal`, whose
+/// every write is one qualified block.
 #[test]
 fn swarm_roots_apply_torn_writes_and_partial_reads_and_pass() {
     let mut applied = super::Applied::default();
     let mut split = [false; 4];
-    for root in 21..41 {
+    for root in (21..41).chain([72, 124, 249, 322]) {
         let member = super::swarm::member(root);
         let ran = healed_run(member, root);
         assert!(ran.judged().counts(), "root {root}: {:?}", ran.judged());
@@ -3658,7 +3671,7 @@ fn swarm_roots_apply_torn_writes_and_partial_reads_and_pass() {
     );
     assert!(
         applied.torn_refused > 0,
-        "the premise: a device refuses a torn hit on a qualified range: {applied:?}"
+        "the premise: a device refuses a torn hit on a qualified range. The witnesses beside roots 21 to 40 are chosen, and this case's documentation says how to choose them again: {applied:?}"
     );
     assert!(
         applied.read_partial > 0,
