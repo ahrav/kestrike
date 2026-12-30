@@ -68,15 +68,13 @@
 //! two reads gave one digest; a writer who changes the log as well as the receipt is not
 //! refused; and the callers of the pass that read no file of a run take the entry's digests.
 //!
-//! The reads hold the role to its end as well. For a role that ran a case and has a run
-//! directory, the lane appends the role's `end` event behind the
-//! last case and behind its write of the receipt, with the code it decided as `status`: 0 for
-//! a role
-//! it credits, and
-//! another status for each cause that leaves nothing in a case's entry, as a signal that the
-//! one check at the role's end sees does. It writes into that event, as `last_exit`, the
-//! `ordinal` of the exit event
-//! that the receipt's last case records, which its observer gave that event under the log's
+//! The reads hold the role to its end as well. Where the lane's `finish` appends a role's `end`
+//! event, the event stands behind every case the role ran and behind the attempt of `finish`
+//! to write the receipt, and holds the code `finish` decided as `status`: 0 for a role it
+//! credits, and another status otherwise, as for a signal that its one check at the role's end
+//! sees and that left nothing in a case's entry. `finish` writes into that event, as
+//! `last_exit`, the `ordinal` of the exit event that the receipt's last case records, where it
+//! records one, which its observer gave that event under the log's
 //! lock: the event names the run it ends. So the first event of kind `end` of the receipt's
 //! episode, profile and role
 //! that stands behind the exit event its last recorded case records must name that exit event,
@@ -133,8 +131,9 @@
 //! takes the credit of
 //! a whole run. Where another run of the role under the same episode appends at the same time,
 //! its start event between a whole run's last exit
-//! event and its `end` event, or its `end` event there whose `last_exit` is absent or another
-//! integer than that exit event's ordinal or whose status is not 0, or its `end` event between
+//! event and its `end` event, or its `end` event that stands first there, where its
+//! `last_exit` is absent or another
+//! integer than that exit event's ordinal or its status is not 0, or its `end` event between
 //! two of the whole run's exit events, or
 //! its start event there, or
 //! its `end` event or its start event of a case between that case's start event and its exit
