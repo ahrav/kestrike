@@ -2452,6 +2452,36 @@ fn a_list_ended_by_a_miscount_draws_no_line_behind_a_receiver_that_is_no_path() 
     }
 }
 
+/// The class passes five texts beside its forms, each written by hand. In the first two
+/// `Command` stands in another type's list with a `,` or a second `>` behind it, and in the
+/// third the call stands behind the parentheses that hold the `new`: a reader that takes every
+/// `Command` of a receiver for the receiver, or a `new` with no call directly behind it for a
+/// start, refuses them. The fourth opens with `#![`, as a Rust attribute does: a reader that
+/// takes every `#!` for a script's refuses the `exec` below it. The fifth holds its `exec` on the
+/// script's first line, a comment to the shell: a reader that searches that line as it searches
+/// the later ones refuses it. Each of these two is a starting line and no line of the class. The
+/// control is a script's text that a start hands to a shell, which draws its line: a reader that
+/// passes whatever goes to another program passes it.
+#[test]
+fn a_start_by_another_type_s_new_and_an_exec_outside_a_script_s_later_lines_pass_the_class() {
+    for line in [
+        r#"    Pair::<Command, u8>::new("python3");"#,
+        r#"    <Factory<Command>>::new("python3");"#,
+        r#"    (<&Command>::new)("python3");"#,
+        r##"    plant("#![tools]\nexec /usr/bin/python3");"##,
+        r##"    plant("#!/bin/sh exec /usr/bin/python3");"##,
+    ] {
+        let source = around(line);
+        let taken = launches(source.as_bytes(), usize::MAX);
+        assert_eq!(taken, Some(Vec::new()), "{line}");
+    }
+    let handed =
+        r##"    Command::new("sh").arg("-c").arg("#!/bin/sh\nexec /usr/bin/python3").status();"##;
+    let source = around(handed);
+    let taken = launches(source.as_bytes(), usize::MAX);
+    assert_eq!(taken, Some(vec![handed.as_bytes()]));
+}
+
 /// The compiler compares two identifiers in their composed form, so a name that ends in U+00C9
 /// and one that ends in U+0045 U+0301 are one name, and the reader holds no table of composed
 /// forms: a name spelled with a byte above 127 leaves open which name it is, and the finding is
