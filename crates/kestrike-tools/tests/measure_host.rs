@@ -33,6 +33,8 @@ const RECORD: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs");
 const INPUTS: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs");
+const JOURNAL: &str =
+    include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/journal.rs");
 const BOUNDED: &str =
     include_str!("../../kestrike/src/storage/device/spdk/hardware_tests/cell/binding/bounded.rs");
 /// The cell's binding file, which holds `queue_noted`: the cell's `device.rs` calls it under the name `queued` where it writes the member `queue`.
@@ -1416,11 +1418,11 @@ fn a_fills_in_flight_of_1_passes() {
 #[test]
 fn every_key_of_the_merge_s_compared_is_refused_where_one_unit_holds_another_value() {
     let (_, behind) = MERGE
-        .split_once("const COMPARED: [&str; 18] = [")
+        .split_once("const COMPARED: [&str; 21] = [")
         .expect("the keys");
     let (keys, _) = behind.split_once("];").expect("the end of the keys");
     let keys: Vec<&str> = keys.split('"').skip(1).step_by(2).collect();
-    assert_eq!(keys.len(), 18, "{keys:?}");
+    assert_eq!(keys.len(), 21, "{keys:?}");
     assert!(MERGE.contains("const BOUND_PPM: u64 = 250_000;"));
     let digest = format!("\"{}\"", sha256::hex(b"another"));
     let shape = SHAPE.replace("\"read_ops\":8", "\"read_ops\":16");
@@ -1450,6 +1452,7 @@ fn every_key_of_the_merge_s_compared_is_refused_where_one_unit_holds_another_val
             "pool_bytes" => ("unlike", "64"),
             "concurrency" => ("unlike", "1"),
             "fills_in_flight" => ("unlike", "3"),
+            "bodies" | "bounds" | "recovery_share" => continue,
             "journal" => ("unlike", "\"open\""),
             _ => ("unlike", digest.as_str()),
         };
@@ -1834,17 +1837,22 @@ fn each_word_that_the_cell_writes_for_compare_and_journal_passes() {
         .split_once("fn journaled(")
         .expect("the words of journal");
     let (journals, _) = journals.split_once(".contains").expect("their end");
-    let (_, written) = RECORD
-        .split_once("pub(crate) const JOURNAL: &str = ")
-        .expect("the word of journal that the cell writes");
-    let (written, _) = written.split_once(';').expect("its end");
+    let (_, written) = JOURNAL.split_once("impl Word {").expect("the word");
+    let (_, written) = written
+        .split_once("pub(crate) fn word(self) -> &'static str {\n        match self {")
+        .expect("the words of journal that the cell writes");
+    let (written, _) = written.split_once("\n        }").expect("their end");
     let words = |text: &str| -> Vec<String> {
         let words = text.split('"').skip(1).step_by(2);
         words.map(|word| format!("\"{word}\"")).collect()
     };
     let (compares, journals) = (words(compares), words(journals));
     assert_eq!((compares.len(), journals.len()), (2, 2));
-    assert!(journals.contains(&written.to_owned()), "{written}");
+    let written = words(written);
+    assert_eq!(written.len(), 2);
+    for word in &written {
+        assert!(journals.contains(word), "{word}");
+    }
     for (key, word) in compares
         .iter()
         .map(|word| ("compare", word))
@@ -2879,5 +2887,159 @@ fn the_extent_is_the_first_begin_and_the_last_end_in_either_order_of_the_units()
         ];
         numbers(&record, &extent);
         case.units.reverse();
+    }
+}
+
+#[test]
+fn share_reads_ten_records_that_judge_wrote_of_a_shape_that_states_best_fit_and_hold_full() {
+    let stated = changed(
+        SHAPE,
+        "\"sha256\"",
+        "\"best_fit\":true,\"hold_full\":true,\"sha256\"",
+    );
+    let long = moved(&samples("ebs"), 5_003_570, 30_000_000);
+    let start = |slot: u64| 1_000_000 + slot * 200_000_000;
+    let slots = |pair: u64| match pair % 2 {
+        0 => (2 * pair, 2 * pair + 1),
+        _ => (2 * pair + 1, 2 * pair),
+    };
+    let judged = (0..10).map(|pair| {
+        let mut case = Case::of("ebs");
+        case.units.truncate(1);
+        case.owners = "1";
+        case.extra = vec!["--burst-bytes", "2097150"];
+        let unit = &mut case.units[0];
+        set(&mut unit.record, "shape", &stated);
+        set(&mut unit.record, "shape_selected", "true");
+        unit.samples = shifted(&long, start(slots(pair).1) + 55_001_000);
+        case.write();
+        let path = case.scratch.0.join("host-record");
+        let (code, _, err) = ended(started(&case.words(&path)));
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        fs::read_to_string(path).expect("the judge's record")
+    });
+    let judged: Vec<String> = judged.collect();
+    let first = parse(judged[0].as_bytes()).expect("the record is one JSON value");
+    numbers(
+        &first,
+        &[
+            ("phases.0.settled.begin_us", 261_001_900),
+            ("phases.0.settled.bytes", 4_202_496),
+            ("phases.0.settled.bytes_per_s", 140_070),
+        ],
+    );
+    for placed in ["shape.best_fit", "shape.hold_full"] {
+        assert_eq!(*at(&first, placed), Value::Bool(true), "{placed}");
+    }
+    let Value::Text(boot) = at(&first, "boot_id") else {
+        panic!("the record states no boot");
+    };
+    let instance = match at(&first, "instance_type") {
+        Value::Text(instance) => instance,
+        _ => "unstated",
+    };
+    let machine = |word: &str| {
+        format!(
+            "\"form\": 1, \"word\": \"{word}\", \"instance_type\": \"{instance}\", \
+             \"boot_id\": \"{boot}\", \"drives\": [{{\"serial\": \"{FIRST}\", \"nsid\": 1, \
+             \"processor_queues\": [[8, 9], [9, 10]], \"write_cache\": \"write through\", \
+             \"span_bytes\": 1073741824}}], \"refusal\": null, \"exit\": 0"
+        )
+    };
+    let series = Scratch::within(scratch_root(), "measure-host-shared");
+    let file = |name: &str, text: &str| {
+        fs::write(series.0.join(name), text).expect("a file of the series");
+        let digest = sha256::hex(text.as_bytes());
+        format!("{{\"file\": \"{name}\", \"sha256\": \"{digest}\"}}")
+    };
+    let ran = workload("ebs");
+    let sizes = changed(
+        &ran,
+        "\"requests_per_second\": 3,",
+        "\"requests_per_second\": 4,",
+    );
+    let split = sha256::hex(sizes.as_bytes());
+    let split = format!("\"split\": {{\"workload_sha256\": \"{split}\"}}");
+    let rung = format!(
+        "\"road\": \"spdk\", \"serial\": \"{FIRST}\", \"depth\": 32, \"queues\": 2, \
+         \"payload_bytes_per_s\": 419430"
+    );
+    let sweep = format!(
+        "{{{}, {split}, \"condition\": {{\"name\": \"fresh\"}}, \"climbs\": [{{\"load\": \
+         \"sequential-write\", \"size\": \"workload\", \"bound\": \"drive\", \"ceiling\": \
+         {{\"payload_bytes_per_s\": 419430}}, \"held_rung\": 0, \"least_in_flight\": 2, \
+         \"rungs\": [{{{rung}, \"load_ahead_s\": 5}}]}}]}}",
+        machine("sweep")
+    );
+    let side = |slot: u64, record: String, more: &str| {
+        let made = start(slot);
+        let state = format!(
+            "{{{}, \"condition\": {{\"name\": \"fresh\"}}, \"conditioned_us\": {made}}}",
+            machine("condition")
+        );
+        let state = file(&format!("state-{slot}"), &state);
+        format!(
+            "{{\"record\": {record}, \"condition\": {state}, \"conditioned_us\": {made}, \
+             \"released_us\": {}, \"first_us\": {}{more}}}",
+            made + 60_000_000,
+            made + 60_000_900
+        )
+    };
+    let busy = ", \"busy\": [\"FILL-BUSY {\\\"phase\\\":\\\"load\\\",\\\"busy_ns\\\":36000000000,\
+                \\\"made_ns\\\":0,\\\"span_us\\\":40000000}\"]";
+    let pairs = judged.iter().zip(0..).map(|(cache, pair)| {
+        let (raw_slot, cache_slot) = slots(pair);
+        let raw = format!(
+            "{{{}, \"condition\": {{\"name\": \"as-found\"}}, {split}, \"fio_start_us\": {}, \
+             \"length\": {{\"bytes\": 6299648}}, \"settled\": {{\"burst_s\": null, \
+             \"burst_bytes\": 2097150, \"begin_us\": 25000000, \"payload_bytes_per_s\": 419430, \
+             \"bytes_per_s\": 419430}}, \"rungs\": [{{{rung}, \"nsid\": 1, \"load\": \
+             \"sequential-write\", \"pacing\": null, \"requests_per_s\": 1, \
+             \"bytes_per_s\": 419430}}]}}",
+            machine("point"),
+            start(raw_slot) + 60_000_900
+        );
+        let raw = side(raw_slot, file(&format!("raw-{pair}"), &raw), "");
+        let cache = side(cache_slot, file(&format!("cache-{pair}"), cache), busy);
+        let first = if pair % 2 == 0 { "raw" } else { "cache" };
+        format!("{{\"first\": \"{first}\", \"raw\": {raw}, \"cache\": {cache}}}")
+    });
+    let pairs = pairs.collect::<Vec<_>>().join(", ");
+    let text = format!(
+        "{{\"form\": 1, \"metric\": \"fill\", \"load\": \"saturation\", \"burst_s\": 5, \
+         \"condition\": \"fresh\", \"build\": {{\"commit\": \"{COMMIT}\", \
+         \"executable_sha256\": \"{}\"}}, \"workload\": {}, \"sizes\": {}, \"ceiling\": \
+         {{\"sweeps\": [{}], \"point\": null}}, \"pairs_set\": 10, \"pairs\": [{pairs}]}}",
+        sha256::hex(b"executable"),
+        file("workload", &ran),
+        file("sizes", &sizes),
+        file("sweep-0", &sweep)
+    );
+    fs::write(series.0.join("series"), text).expect("the series");
+    let record = series.0.join("share-record");
+    let words = ["measure-host", "share", "--series"].map(OsString::from);
+    let named = [
+        series.0.join("series").into(),
+        "--record".into(),
+        record.clone().into(),
+    ];
+    let words: Vec<OsString> = words.into_iter().chain(named).collect();
+    let (code, out, err) = ended(started(&words));
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    let record = fs::read(record).expect("the share's record");
+    let record = parse(&record).expect("the record is one JSON value");
+    let text = |text: &str| Value::Text(text.to_owned());
+    let shape = "(best_fit true, buffer_bytes 16384, hold_full true, metadata_commands 1, \
+                 read_ahead 0, read_commands 4, read_ops 8, table_depth 8)";
+    for (path, value) in [
+        ("series.0.shape", text(shape)),
+        ("rows.0.row", text("fill.saturation.rate")),
+        ("rows.0.builds.0.pairs", Value::Integer(10)),
+        (
+            "rows.0.builds.0.ratio",
+            Value::Decimal("0.333953".to_owned()),
+        ),
+    ] {
+        assert_eq!(*at(&record, path), value, "{path}");
     }
 }

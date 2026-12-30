@@ -13,7 +13,6 @@ use loom::thread;
 use crate::net::auth::{BodyKeys, KeyEntry};
 use crate::net::auth_tests::{CLIENT, ENDPOINT, KEY, OTHER_KEY};
 use crate::net::datagram::PeerId;
-use crate::storage::Crc32c;
 
 use super::checker::Checker;
 use super::checker_tests::{BODY_AT, body, keyed, sealed};
@@ -309,9 +308,7 @@ fn checker_kernel(owner: Owner, rekeys: bool) -> Arc<Counts> {
             }
         };
         assert_eq!((verdict.place, verdict.key_epoch), (7, 1));
-        let frame = verdict
-            .frame(Crc32c::detect(), &packet.datagram)
-            .expect("it parses");
+        let frame = verdict.frame(&packet.datagram).expect("it parses");
         let authenticated = ring.authenticate_checked(&frame, PEER, &verdict).is_ok();
         let counts_it = match owner {
             Owner::CountsByThePassAlone => verdict.passed,

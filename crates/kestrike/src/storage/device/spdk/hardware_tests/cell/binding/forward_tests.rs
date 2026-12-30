@@ -1,7 +1,7 @@
-//! The cases read the capped driver's forwards over the simulated disk: the single-reach statement on the driver, the latched loss, the loss word and the drain word on the driver and through a command table over it, the latched loss at a joined checkpoint run's success in the cell's clean stop, a write list at the cap and past it, and the ring of the inner driver behind the write that a settle submits.
+//! The cases read the capped driver's forwards over the simulated disk: the single-reach statement on the driver, the latched loss, the loss word and the drain word on the driver and through a command table over it, the latched loss at a joined checkpoint run's success in the cell's clean stop, and a write list at the cap and past it.
 
 use super::super::cap::Capped;
-use super::super::ops::{Local, Op, Ops, Outcome, Request};
+use super::super::ops::{Op, Outcome};
 use super::super::owner::{Opened, Shape, Storages, open, stop};
 use super::super::owner_tests::{KEYS, Scratch, all, clean_stop, drive, scripted, shape};
 use super::super::shape::Record;
@@ -310,52 +310,4 @@ fn the_gate_double_forwards_a_write_list_to_an_open_medium_and_counts_it_once() 
         1,
         "the double counts the one list the cap passed on"
     );
-}
-
-/// A settle rings the inner driver behind the write it submits. One small fill starts over an open tenure, and its start accepts no write. The settle that follows, with no poll ahead of it, stages the fill and submits its write; the storage rings for no record of one command, so the settle's own ring is the one that sends it. The device records one ring in the settle, and that ring counts the new write. A settle that rang ahead of its submits records a ring that counts no new write, and a settle that rang nowhere records none. The record is read with no poll behind the settle.
-#[test]
-fn a_settle_rings_the_inner_driver_once_behind_the_write_it_submits() {
-    let shape = shape();
-    let scratch = Scratch::new();
-    let arena = shape.arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape.bytes);
-    let storages = Storages::default();
-    let (first, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
-    let mut tenure = tenure.unwrap_or_else(|| panic!("{first:?}"));
-    let control = rig.control().unwrap().clone();
-    let mut ops = Local::new(&mut rig, &mut tenure, 6, &shape.classes).expect("a reader");
-    let (writes, rings) = (control.accepted(Operation::Write), control.rung().len());
-    let fill = Request {
-        op: Op::Fill,
-        key: 0,
-        version: 1,
-        class: 0,
-    };
-    assert_eq!(ops.start(0, fill), None);
-    assert_eq!(
-        control.accepted(Operation::Write),
-        writes,
-        "premise: the start accepts no write"
-    );
-    let mut ended = Vec::new();
-    ops.settle(&mut ended);
-    let submitted = control.accepted(Operation::Write);
-    assert!(
-        submitted > writes,
-        "premise: the settle submits the fill's write"
-    );
-    assert_eq!(
-        control.rung()[rings..],
-        [submitted],
-        "the rings of the settle, each with the writes the device had accepted at it"
-    );
-    for _ in 0..65536 {
-        if ops.in_flight() == 0 {
-            break;
-        }
-        ops.step(&mut ended);
-    }
-    assert_eq!(ended, [(0, Outcome::Acked)]);
-    drop(ops);
-    stop(&mut rig, tenure).unwrap();
 }

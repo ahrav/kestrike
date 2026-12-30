@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-recovery-history-accounting-inductive-model-a-stage-writes-beside-a-suffix-step",
+  "kind": "contract-change",
+  "changed": "A capture pass stages its unit commands while a suffix step holds the possibly named set. Before this change the pass stood still from the step's submit to its return. Now Duties::step of crates/kestrike/src/host/duties.rs leaves UnitTerms of crates/kestrike/src/storage/checkpoint.rs, a copy of the set's layout, of its reservation and of whether the reserved slot is quarantined, and a unit write is admitted by that copy and by the storage's stray mark as the owner thread reads it. The stage's end, its Publish and the next reservation wait for the set, and a certify leaves no copy. quint/saturation.qnt gains the step as an action that takes the set and leaves the copy, with its three ends, acknowledged, refused and unknown. The invariant of recovery-history-accounting-inductive-model states that the copy equals the set's reservation while the step runs and that the set that returns holds it at each end.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "recovery-history-accounting-inductive-model"
+  }
+}

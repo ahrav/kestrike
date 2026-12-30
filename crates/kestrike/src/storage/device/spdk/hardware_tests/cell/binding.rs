@@ -34,10 +34,17 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::{AttachFacts, Crc32c, PersistenceProfile, ReservationLimits, Storage};
 
 mod kinds;
-pub(crate) use kinds::kinds_subcommand;
+#[cfg_attr(
+    not(test),
+    expect(
+        unused_imports,
+        reason = "the composed measure, a module of the test build, alone calls `by_kind` and `labelled`"
+    )
+)]
+pub(crate) use kinds::{by_kind, kinds_subcommand, labelled};
 
 pub(crate) mod proof;
-pub(crate) use proof::quiet;
+pub(crate) use proof::{claimed, quiet};
 #[cfg(test)]
 mod quiet_tests;
 
@@ -468,8 +475,18 @@ macro_rules! forward_write_list {
             pieces: &[crate::storage::DmaRange],
         ) -> Result<(), crate::storage::SubmitRefusal> {
             self.admit(device)?;
+            #[cfg(test)]
+            if self.unlisted {
+                let reason = crate::storage::RefusalReason::Unsupported;
+                return Err(crate::storage::SubmitRefusal { reason, code: None });
+            }
             // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
-            unsafe { self.disk.submit_write_list(token, device, pieces) }
+            unsafe { self.disk.submit_write_list(token, device, pieces) }?;
+            commanded(1);
+            (self.out).sent(token, device.byte_len(), || {
+                self.disk.geometry().queue_depth
+            });
+            Ok(())
         }
 
         fn ring(&mut self) -> u32 {
@@ -2066,6 +2083,11 @@ impl Record {
         format!("the mappings record of format 3: {key}={value}")
     }
 
+    pub(crate) fn in_format_3(text: &str) -> Option<Option<String>> {
+        let _ = text;
+        None
+    }
+
     pub(crate) fn write_in_the_other_format(&self, state: &Path) {
         let path = bind::mappings_path(state);
         self.0.write(&path).unwrap();
@@ -2167,7 +2189,7 @@ pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
 
 pub(crate) fn attach_budget(kind: &str) -> usize {
     match kind {
-        "nvme" => 1 << 30,
+        "nvme" | "hdd" => 1 << 30,
         _ => super::owner::ENGINE_BUDGET,
     }
 }
@@ -2300,6 +2322,21 @@ pub(crate) fn granted(
     granted_by(kind, rates, limits, crate::host::plan::Plan::starting)
 }
 
+/// The text of a composed workload file less its member `composition` and the attach budget that the member states, where `var` sends the run to the product's owner over the workload's tape.
+///
+/// # Errors
+///
+/// The member's refusal by its key, and a share above 0: that run plays no invalidation and no replace.
+pub(crate) fn composed(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    bytes: &[u8],
+) -> Result<Option<String>, String> {
+    match super::counted::plays(var) {
+        true => super::composition::played(bytes),
+        false => Ok(None),
+    }
+}
+
 /// [`granted`] with `start` as the constructor that decides on the rates.
 ///
 /// # Errors
@@ -2363,6 +2400,11 @@ fn plan_of(
     crate::host::plan::sizing::rated(&mapped, rates, limits, plan)
 }
 
+/// The plan of a start over a device of `kind` whose volume states no rate.
+fn unrated(kind: DeviceKind) -> crate::host::plan::Plan {
+    planned(kind, None).expect("each kind plans with no rate stated")
+}
+
 /// # Errors
 ///
 /// The refusal of [`planned`]. A kind plans with no rate stated.
@@ -2381,10 +2423,7 @@ pub(crate) fn node_of(processor: u32) -> Option<u32> {
 /// The platform of a storage on the memory node `node`: its mappings lie on the node they are bound to. A run
 /// whose processor names no node takes a heap that binds nothing.
 pub(crate) fn platform_on(node: Option<u32>) -> TestPlatform {
-    node.map_or_else(
-        || TestPlatform::heap(4096),
-        |_| TestPlatform::placed_heap(4096),
-    )
+    node.map_or_else(|| TestPlatform::heap(4096), |_| TestPlatform::linux())
 }
 
 /// The storage poll of the host's plan for a volume of `kind`.
@@ -2443,6 +2482,66 @@ pub(crate) fn keeps(kind: &str, rated: Option<&Rated>) -> Result<bool, String> {
 /// # Errors
 ///
 /// The refusal of [`planned`].
+pub(crate) fn gets(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(None);
+    };
+    Ok(Some(planned(kind, rated)?.shaped().gets))
+}
+
+/// The bytes a second of a capture pass of the host's plan for a volume of `kind`.
+pub(crate) fn paced(kind: &str) -> u64 {
+    use crate::storage::AttachShape;
+    let paced = |kind| AttachShape::pass_share(kind).0;
+    DeviceKind::parse(kind).map_or(AttachShape::SHARED_PASS.0, paced)
+}
+
+/// The most delta blocks the host's plan lays out for the journal of a volume of `kind`.
+pub(crate) fn region(kind: &str) -> u64 {
+    use crate::storage::AttachShape;
+    let kind = DeviceKind::parse(kind).unwrap_or(AttachShape::UNMAPPED);
+    AttachShape::delta_region(kind)
+}
+
+/// The parts the host's plan lays the payload of a volume of `kind` in.
+pub(crate) fn parts(kind: &str) -> u32 {
+    DeviceKind::parse(kind).map_or(1, crate::storage::AttachShape::payload_parts)
+}
+
+/// Whether one host alone reaches the devices of `kind`, as each row of the identity table for the kind states.
+fn alone(kind: DeviceKind) -> bool {
+    use crate::failover::records::Reach;
+    let mut rows = bind::identities().filter(|&(row, ..)| row == kind);
+    rows.all(|(kind, _, pci)| bind::identity_reach(kind, pci) != Reach::Shared)
+}
+
+/// One turn of the host's plan for a volume of `kind`: the datagrams it receives, and the bytes it copies into the storage, which the plan sets to that batch and one fragment more.
+pub(crate) fn arrival_turn(kind: &str) -> Option<(u32, usize)> {
+    let batch = unrated(DeviceKind::parse(kind)?).dataplane().batch;
+    let fragment = crate::net::FRAGMENT_LEN as usize;
+    let copy_bytes = batch.checked_add(1)?.checked_mul(fragment)?;
+    Some((u32::try_from(batch).ok()?, copy_bytes))
+}
+
+pub(crate) fn body_checks(kind: &str) -> Option<(u32, bool)> {
+    let plan = unrated(DeviceKind::parse(kind)?);
+    Some((plan.body_checks(), plan.body_check_shortfall().is_some()))
+}
+
+pub(crate) fn share(kind: &str) -> Option<crate::storage::HostShare> {
+    DeviceKind::parse(kind).map(|kind| crate::host::plan::sizing::share(&unrated(kind)))
+}
+
+#[cfg(test)]
+pub(crate) fn stored_share(kind: &str) -> Option<crate::storage::HostShare> {
+    let plan = unrated(DeviceKind::parse(kind)?);
+    let storage = plan.storage(TestPlatform::heap(4096)).ok()?;
+    Some(storage.recovery.io)
+}
+
+/// # Errors
+///
+/// The refusal of [`planned`].
 pub(crate) fn selected(
     kind: &str,
     rated: Option<&Rated>,
@@ -2451,6 +2550,141 @@ pub(crate) fn selected(
         return Ok(None);
     };
     Ok(Some(members_of(&shape_of(kind, rated)?)))
+}
+
+/// The turn of the owner that the host plans over a volume of one kind.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OwnerTurn {
+    /// The work of one maintenance call, in multiples of the storage's least.
+    pub(crate) maintain: u32,
+    /// The microseconds the maintenance stage rests behind a call that found no more work.
+    pub(crate) rest_us: u64,
+    pub(crate) puts: u32,
+    pub(crate) small_puts: u32,
+    pub(crate) run_waiters: u32,
+    pub(crate) run_wait_us: u64,
+    pub(crate) requests: u32,
+    pub(crate) kind: DeviceKind,
+}
+
+/// The turn of the host's plan for a volume of `kind`, or `None` for a kind the plan holds no row of.
+#[cfg(test)]
+pub(crate) fn owner_turn(kind: &str) -> Option<OwnerTurn> {
+    let plan = unrated(DeviceKind::parse(kind)?);
+    let put = plan.owner.put;
+    Some(OwnerTurn {
+        maintain: plan.shaped().maintain,
+        rest_us: crate::net::MAINTAIN_REST_US,
+        puts: put.puts,
+        small_puts: put.small_puts,
+        run_waiters: put.run_waiters,
+        run_wait_us: put.run_wait_us,
+        requests: plan.owner.request_slots,
+        kind: DeviceKind::parse(kind)?,
+    })
+}
+
+/// The turn of the plan of `rated`'s rates for a volume of `kind`, or of no rate.
+#[cfg(test)]
+pub(crate) fn owner_turn_rated(
+    kind: &str,
+    rated: Option<&Rated>,
+) -> Result<Option<OwnerTurn>, String> {
+    let Some(parsed) = DeviceKind::parse(kind) else {
+        return Ok(None);
+    };
+    let plan = planned(parsed, rated)?;
+    let put = plan.owner.put;
+    Ok(Some(OwnerTurn {
+        maintain: plan.shaped().maintain,
+        rest_us: crate::net::MAINTAIN_REST_US,
+        puts: put.puts,
+        small_puts: put.small_puts,
+        run_waiters: put.run_waiters,
+        run_wait_us: put.run_wait_us,
+        requests: plan.owner.request_slots,
+        kind: parsed,
+    }))
+}
+
+/// A fill's claim of its run that keeps the attempt where the storage hands it back, as the owner's claim does.
+pub(crate) fn claim<'s, 'a>(
+    attempt: crate::storage::FillAttempt<'s, TestPlatform>,
+    admitted: crate::storage::Admitted,
+    (metadata, body): (Option<usize>, Option<usize>),
+    tries: usize,
+    budget: &mut crate::storage::WorkBudget,
+) -> Result<
+    crate::storage::WritableFill<'s, 'a, TestPlatform>,
+    (
+        crate::storage::FillReserveError,
+        Option<crate::storage::FillAttempt<'s, TestPlatform>>,
+    ),
+> {
+    attempt.reserve_or_keep(admitted, metadata, body, tries, budget)
+}
+
+/// Whether the pool's run bound proves that no free run holds the units of `admitted`.
+#[cfg(test)]
+pub(crate) fn proves_no_run(
+    storage: &Storage<TestPlatform>,
+    admitted: &crate::storage::Admitted,
+) -> bool {
+    storage.proves_no_run(admitted.units())
+}
+
+/// The work the plan's owner funds one maintenance call over `storage` with.
+#[cfg(test)]
+pub(crate) fn maintain_work(storage: &Storage<TestPlatform>, multiple: u32) -> usize {
+    crate::host::plan::maintain_work(storage, multiple)
+}
+
+/// `config` with the watermarks the host's plan gives an owner of `puts` PUTs and `requests` request slots over
+/// `keys` keys, validated, and those watermarks' members as a record states them.
+#[cfg(test)]
+pub(crate) fn plan_marked(
+    config: crate::storage::StorageConfig,
+    keys: usize,
+    marked: (u32, (u32, u32)),
+    kind: DeviceKind,
+) -> Result<
+    (
+        crate::storage::ValidatedConfig,
+        serde_json::Value,
+        crate::storage::Rest,
+    ),
+    String,
+> {
+    use crate::storage::{AttachShape, Rest};
+    let share = (
+        AttachShape::free_slot_share(kind),
+        AttachShape::suffix_gathered(kind),
+    );
+    let bare = config
+        .validate()
+        .map_err(|error| format!("storage config: {error:?}"))?;
+    let units = bare.geometry().payload_units();
+    let rest = AttachShape::rest(kind, units, bare.volume().slot_count);
+    let rested = crate::host::plan::watermarked(config, (keys, 0), marked, share, rest);
+    let (rest, (_, config)) = match rested {
+        Ok(rested) => (rest, rested),
+        Err(_) => {
+            let bare = crate::host::plan::watermarked(config, (keys, 0), marked, share, Rest::NONE);
+            (Rest::NONE, bare?)
+        }
+    };
+    let stated = config.volume().maintenance.map(|marks| {
+        serde_json::json!({
+            "low_units": marks.low_units,
+            "min_free_slots": marks.min_free_slots,
+            "retired_units": marks.retired_units,
+            "apart_units": marks.apart_units,
+            "read_units": marks.read_units,
+            "spare_rights": marks.spare_rights,
+        })
+    });
+    Ok((config, serde_json::json!(stated), rest))
 }
 
 /// The events one poll of the owner over `volume` may push.
@@ -2687,13 +2921,11 @@ pub(crate) fn read_step<P: crate::storage::Platform, D: crate::storage::Disk>(
     }
 }
 
-#[cfg(test)]
 macro_rules! head_form {
     ($($tokens:tt)*) => {
         $($tokens)*
     };
 }
-#[cfg(test)]
 pub(crate) use head_form;
 
 pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
@@ -2706,6 +2938,9 @@ pub(crate) use held_log::HeldLog;
 
 mod bounded;
 pub(crate) use bounded::{bounded_limits, draw_bounded, serving_member, window_ended};
+
+mod journal;
+pub(crate) use journal::Journal;
 
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
     use std::num::{NonZeroU16, NonZeroU32};
@@ -2800,7 +3035,7 @@ pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held,
 pub(crate) const PARKS: &str =
     "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";
 
-/// The config the bind step is asked at a table of `depth`: the one [`asked_of`] gives for the queue pairs of the recorded NVMe entry's kind, or for no pairs where the lock reads no entry.
+/// The config the bind step is asked at a table of `depth`: the one [`asked_of`] gives for the queue pairs of the recorded NVMe entry's kind, or for no pairs where the lock reads no entry. If `mappings()` returns an error, `asked` uses `CONFIG.queue_pairs`.
 pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {
     use crate::storage::AttachShape;
     let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);
@@ -2850,10 +3085,24 @@ pub(crate) fn lock_program(arena: &crate::storage::BufferArena<TestPlatform>) {
 #[cfg(test)]
 pub(super) use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};
 
-/// The words by which a start refuses `host` where the crate's rule of held frames does not show that the kernel moves no huge page by itself: `registration: Frames:` and each road the rule does not show closed, a reading that failed among them. `None` where the rule holds, and it reads no road unless the host shows no guest IOMMU and VFIO's no-IOMMU mode on.
-pub(crate) fn movable_frames(host: &Host) -> Option<String> {
-    let roads = crate::native::DmaObserved::read(&host.0).movable?;
-    Some(format!("registration: Frames: {roads}"))
+/// The words by which a start refuses `host` for its DMA posture ahead of its environment, by the crate's own admission; `None` where it admits the posture. `early` is the caller's allowance of a start with no IOMMU, which the policy takes. A refusal reads `registration: Frames:` and each road the rule of held frames does not show closed where `early` is set and the reading holds such roads, and `registration: Mode:` and the posture, its roads left out, in every other case.
+pub(crate) fn posture_refused(host: &Host, early: bool) -> Option<String> {
+    use crate::native::{DmaObserved, DmaPolicy};
+    let observed = DmaObserved::read(&host.0);
+    let policy = DmaPolicy {
+        allow_no_iommu: early,
+    };
+    if DmaObserved::admitted(observed, policy) {
+        return None;
+    }
+    let posture = DmaObserved {
+        movable: None,
+        ..observed
+    };
+    Some(match observed.movable.filter(|_| early) {
+        Some(roads) => format!("registration: Frames: {roads}"),
+        None => format!("registration: Mode: {posture:?}"),
+    })
 }
 
 /// The config a bind step is asked at a table of `depth` for `pairs` queue pairs: the queue depth that `queue_depth` of `cell/device.rs` gives, with `pairs`, or the harness's own count of pairs for `None`, and with no report of a slow command registered.
@@ -2874,22 +3123,9 @@ pub(crate) fn waiting_runs<D: crate::storage::Disk>(
     volume.waiting_runs()
 }
 
-/// `volume` rings its driver for the commands it holds submitted and not yet rung.
-#[inline]
-pub(crate) fn ring<D: crate::storage::Disk>(
-    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
-) {
-    volume.ring();
-}
-
 /// Sets the volume's two switches of joined writes, `best_fit` and `hold_full`. Both act under a nonzero `write_join` alone: the volume's placement leaves address order under `best_fit`, and `hold_full` changes when a flush holds the newest open run.
 pub(crate) fn fitted(volume: &mut crate::storage::VolumeConfig, best_fit: bool, hold_full: bool) {
     (volume.best_fit, volume.hold_full) = (best_fit, hold_full);
-}
-
-/// Sets the volume's `write_cut`, the bound on the bytes of one write command of a record that leaves as lists, to `read_buffer`, and to 0, which leaves the bound at the largest write command, where the record states none.
-pub(crate) fn cut(volume: &mut crate::storage::VolumeConfig, read_buffer: Option<u32>) {
-    volume.write_cut = read_buffer.unwrap_or(0);
 }
 
 /// The two switches that the attach shape's row states for `kind`, `best_fit` then `hold_full`, and neither for a word that names no kind.

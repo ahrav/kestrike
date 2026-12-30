@@ -12,7 +12,7 @@ use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::super::super::native::Native;
 use super::super::{CONFIG, PATIENCE, Unreachable, address};
 use super::binding::{
-    DeviceDir, Host, OwnerLock, Recorded, admitted_volume, asked, attach, movable_frames,
+    DeviceDir, Host, OwnerLock, Recorded, admitted_volume, asked, attach, posture_refused,
     private_state_dir, quiet,
 };
 pub(crate) use super::binding::{asked_of, queue_granted as granted, queue_noted as queued};
@@ -332,18 +332,19 @@ pub(crate) fn started(
     initialized(cpus, Environment::initialize)
 }
 
-/// `pooled` holds `start`, an environment's start, behind two checks where `early` is set, which is the caller's allowance of a start with no IOMMU and no reading of the host: the environment starts only where [`hugepages_pooled`] holds and [`movable_frames`] gives no words. A count that the first refuses is the start's refusal by its line, and the words of the second, which open `registration: Frames:` where its form's read does not show that the kernel moves no huge page by itself, are the start's refusal as they stand; either leaves no environment and no mark written. Where `early` is clear it reads nothing and is `start`.
+/// The closure holds the binding claim through `start`. With `early` set, which is the caller's allowance of a start with no IOMMU, it also requires [`hugepages_pooled`] to succeed. It then starts the environment only where [`posture_refused`] gives no words for the host under that allowance. The head form's words are the crate's DMA admission: `registration: Frames:` with the open roads where `early` is set and the reading holds such roads, and `registration: Mode:` with the posture in every other refusal. The start form's words are its own read of the two roads, which it makes where `early` is set alone. Refusals before `start` preserve their diagnostics and leave the environment and stop mark unchanged.
 pub(crate) fn pooled<E>(
     host: &Host,
     early: bool,
     start: impl FnOnce(&Recorded) -> Result<E, Refused>,
 ) -> impl FnOnce(&Recorded) -> Result<E, Refused> {
     move |nvme| {
+        let _claim = super::binding::claimed(host, nvme)?;
         if early {
             hugepages_pooled(host).map_err(Refused::new)?;
-            if let Some(movable) = movable_frames(host) {
-                return Err(Refused::new(movable));
-            }
+        }
+        if let Some(refused) = posture_refused(host, early) {
+            return Err(Refused::new(refused));
         }
         start(nvme)
     }
@@ -709,6 +710,17 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
     fn draw(&mut self, opens: usize) -> Result<(), Cut> {
         self.stopped()?;
         self.sessions.draw(opens)
+    }
+
+    super::binding::head_form! {
+        fn product(
+            &mut self,
+            plan: &super::phases::Plan,
+            tape: &super::tape::Tape,
+            step: Option<&mut super::phases::Step>,
+        ) -> Option<super::phases::Ran> {
+            super::counted::ran(self, (plan, tape, step), &|name| std::env::var_os(name))
+        }
     }
 }
 

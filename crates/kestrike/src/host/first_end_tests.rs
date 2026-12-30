@@ -708,6 +708,7 @@ fn later_start_on(
                 |_, _, _, _| Ok(()),
                 |client| Ok(Lane::inline(client.take().expect("the client"), &storage)),
                 |_| {},
+                |_| false,
             ),
             |_, _, _| Some(Exit::Fault("the later start served".to_owned())),
             |held| match held {

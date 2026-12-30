@@ -17,6 +17,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
+use super::arrival::{self, Arrival, Turn};
 use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 pub(crate) use super::binding::{cleared, stale_step};
 use super::clocked::{Clocks, Provider};
@@ -24,6 +25,7 @@ use super::device::{
     Bound, Lent, bound, cell_arena, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
 };
 use super::inputs::{Base, Inputs, Reader, USAGE, Workload};
+use super::journal::Word;
 use super::ops::{Class, Compare, Pattern, Pool};
 use super::owner::{
     Cpus, ENGINE_BUDGET, Shape, cpus, dir_identity, recover_held_store, recover_store, startable,
@@ -55,7 +57,7 @@ pub(crate) const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
 #[cfg(test)]
 pub(crate) const SHIPPED_INSTALL_RUN: usize = 1 << 20;
-const UNPUBLISHED: &str = "the samples file was not published";
+pub(crate) const UNPUBLISHED: &str = "the samples file was not published";
 
 pub(crate) fn clock_us() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).map(|ticks| ticks / 1_000)
@@ -249,6 +251,45 @@ fn unread(short: &str, path: &Path, error: &io::Error) -> String {
 fn recorded(path: &Path) -> Result<Record, String> {
     let bytes = regular(path).map_err(|error| unread("SHAPE", path, &error))?;
     Record::parse(&bytes)
+}
+
+pub(crate) fn shaped(
+    named: Option<&Path>,
+    kind: &str,
+    (clock, rated): (Provider, Option<&binding::Rated>),
+) -> Result<Option<Record>, String> {
+    let selected = Record::selected(kind, rated)?;
+    match named {
+        Some(path) => recorded(path).map(Some),
+        None => Ok(selected.map(|record| paced(record, kind, clock))),
+    }
+}
+
+/// Lays the journal of `word` into the shape of `plan`, and holds the restart's span to twice the checkpoint that the plan's recovery share writes.
+pub(crate) fn journal_laid(
+    word: Word,
+    plan: &mut Plan,
+    (kind, end): (&str, End),
+) -> Result<(), String> {
+    if word == Word::Closed {
+        return Ok(());
+    }
+    let record = plan.shape.record.take();
+    plan.shape.record = Some(Record::journaled(record, plan.shape.concurrency, kind));
+    let refused = |rule: &str| Reader::refused(Word::VARIABLE, "plan", rule);
+    let share = plan
+        .shape
+        .recovery_share()
+        .map_err(|error| refused(&error))?;
+    let floor = super::journal::restart_floor_s(plan.population, (share.bytes, share.interval));
+    let floor = floor.ok_or_else(|| refused("a recovery share of some bytes"))?;
+    if end == End::Refill && plan.restart_span_s < floor {
+        return Err(refused(&format!(
+            "a workload whose durations.restart_span_s is {floor} or more: twice the checkpoint of {} objects over the plan's recovery share",
+            plan.population
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2462,17 +2503,11 @@ pub(crate) fn sealed_by(
     retire: impl FnOnce(&[File]) -> bool,
     settle: impl Fn(&str),
 ) -> Ended {
-    let line = format!("{}\n", ended.record);
-    let (first, published) = publish(line.as_bytes());
+    let (first, published) = publish(ended.text().as_bytes());
     let Err(error) = published else {
         return ended;
     };
-    ended.exit = 1;
-    ended.measures.clear();
-    ended.record["exit"] = 1.into();
-    ended.record["measures"] = 0.into();
-    ended.record["verdict"] = serde_json::Value::Null;
-    ended.record["unsynced"] = format!("{:?}", error.kind()).into();
+    ended.unsynced(error.kind());
     let replaced = |error: &io::Error| {
         let replaced = state::replaced(error);
         if replaced {
@@ -2484,8 +2519,7 @@ pub(crate) fn sealed_by(
     let (second, settled) = match settled || state::foreign_staging(&error) {
         true => (None, settled),
         false => {
-            let amended = format!("{}\n", ended.record);
-            let (second, published) = publish(amended.as_bytes());
+            let (second, published) = publish(ended.text().as_bytes());
             let Err(again) = published else {
                 return ended;
             };
@@ -2561,7 +2595,10 @@ pub(crate) fn finished(inputs: &Inputs, ended: Ended, locked: bool, out: &mut im
             let (tag, text) = measure.split_once(' ').unwrap_or((measure, ""));
             tagged(out, tag, text)
         })
-        .and_then(|()| tagged(out, "RECORD", &ended.record.to_string()));
+        .and_then(|()| {
+            let mut lines = ended.lines().into_iter();
+            lines.try_for_each(|(tag, line)| tagged(out, tag, &line))
+        });
     match printed {
         Ok(()) => ended.exit,
         Err(error) => {
@@ -2758,7 +2795,7 @@ pub(crate) fn stopped_in(custody: Option<&OwnerLock>, sealed: &Path) -> PathBuf 
 /// `shed` frees the sample text when `ran.samples.whole()` returns true, preserving `cut` and `opens`.
 pub(crate) fn shed(mut ran: Ran) -> Ran {
     if ran.samples.whole() {
-        ran.samples = Samples::bounded(0);
+        ran.samples = ran.samples.shed();
     }
     ran
 }
@@ -2875,8 +2912,11 @@ pub(crate) struct Checked {
     pub(crate) tools: Result<Tools, String>,
     pub(crate) shape: Option<serde_json::Value>,
     pub(crate) compare: Compare,
+    /// The turn and the pace of a run whose fills take their bodies in fragments.
+    pub(crate) arrival: Option<(Turn, u64)>,
     pub(crate) end: End,
     pub(crate) clock: Provider,
+    pub(crate) journal: Word,
     /// The plan's grant for the rates stated of the volume, `None` where none is stated.
     pub(crate) rated: Option<binding::Rated>,
     pub(crate) cpus: Cpus,
@@ -2995,6 +3035,15 @@ pub(crate) fn patched(
     ))
 }
 
+/// The attach budget of `kind`. A run of the product's owner, whose record states the engine bytes, attaches no volume of the
+/// cell's, and the owner's plan budgets its own attach.
+fn budget_of(shape: &Shape, kind: &str) -> usize {
+    match shape.record.as_ref().and_then(Record::budget) {
+        Some(_) => usize::MAX,
+        None => binding::attach_budget(kind),
+    }
+}
+
 pub(crate) fn checked_over(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     arena: Arena,
@@ -3004,7 +3053,12 @@ pub(crate) fn checked_over(
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
-    let (compare, end, clock, fills) = match arena {
+    binding::head_form! {
+        if arena == Arena::Cell {
+            super::counted::owner_worded(var)?;
+        }
+    }
+    let (mut compare, end, clock, fills) = match arena {
         Arena::Cell => (
             Compare::named(var)?,
             End::named(var)?,
@@ -3014,7 +3068,34 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         Arena::Stand => (Compare::Whole, End::Refill, Provider::Scripted, None),
     };
+    let mut budget: Option<usize> = None;
+    binding::head_form! {
+        if matches!(arena, Arena::Cell)
+            && let Some((stated, bytes)) = super::counted::stated(var)?
+        {
+            (compare, budget) = (stated, Some(bytes));
+        }
+    }
+    let gets = match arena {
+        Arena::Cell => gets_named(var)?,
+        #[cfg(test)]
+        Arena::Stand => None,
+    };
+    let journal = match arena {
+        Arena::Cell => Word::named(var)?.beside(clock == Provider::Segment)?,
+        #[cfg(test)]
+        Arena::Stand => Word::Closed,
+    };
+    let bodies = match arena {
+        Arena::Cell => arrival::Word::named(var)?,
+        #[cfg(test)]
+        Arena::Stand => arrival::Word::Whole,
+    };
     if inputs.class != "characterization" {
+        if bodies == arrival::Word::Fragments {
+            let (variable, word) = (arrival::Word::VARIABLE, bodies.word());
+            return Err(Reader::refused(variable, word, arrival::SEALED));
+        }
         if compare == Compare::Edges {
             let word = compare.word();
             return Err(Reader::refused(Compare::VARIABLE, word, SEALED_WHOLE));
@@ -3023,7 +3104,10 @@ pub(crate) fn checked_over(
             return Err(Reader::refused(End::VARIABLE, "saturation", SEALED_FIVE));
         }
         if let Some(fills) = fills {
-            return Err(Reader::refused(FILLS, &fills.to_string(), SEALED_FILLS));
+            return Err(Reader::refused(FILLS, &fills.word(), SEALED_FILLS));
+        }
+        if let Some(gets) = gets {
+            return Err(Reader::refused(GETS, &gets.word(), SEALED_GETS));
         }
     }
     patched(&inputs.class, sets)?;
@@ -3063,8 +3147,10 @@ pub(crate) fn checked_over(
         .ok_or("the clock")?;
     let bytes =
         regular(&inputs.workload).map_err(|error| unread("WORKLOAD", &inputs.workload, &error))?;
-    let workload =
-        Workload::parse(&bytes).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
+    let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
+    let plain = binding::composed(var, &bytes).map_err(named)?;
+    let text = plain.as_deref().map_or(&bytes[..], str::as_bytes);
+    let workload = Workload::parse(text).map_err(named)?;
     let seeded = workload.seeds.contains(&inputs.seed);
     Reader::held(
         "SEED",
@@ -3074,11 +3160,27 @@ pub(crate) fn checked_over(
     )?;
     let mut plan = workload.plan(&inputs.run, inputs.bytes, limit_us);
     plan.shape.cpus = Some(cpus);
+    plan.full = plain.is_some();
     let volume = workload.volume_bytes();
     let rule = format!("the workload's volume size, {volume} bytes");
     Reader::held("BYTES", inputs.bytes, &rule, inputs.bytes == volume)?;
-    (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
+    // The storage of the product's owner takes the bytes that its run states.
+    let budgeted = |record: Option<Record>, concurrency: u32| match budget {
+        Some(bytes) => Some(Record::budgeted(record, concurrency, bytes)),
+        None => record,
+    };
+    plan.shape.record = budgeted(None, plan.shape.concurrency);
+    let stating = match budget {
+        Some(_) => "KESTRIKE_CELL_ENGINE_BYTES, KESTRIKE_CELL_WORKLOAD",
+        None => "KESTRIKE_CELL_WORKLOAD",
+    };
+    (plan.shape.prefix()).map_err(|error| format!("{stating}: {error}"))?;
     workload.held(&plan.shape)?;
+    binding::head_form! {
+        if arena == Arena::Cell {
+            super::counted::owner_planned(var, (&plan, inputs.bytes, &workload.kind))?;
+        }
+    }
     // A stated rate is judged here whether or not a shape record is named, under the reservation limits the
     // command's owner serves under: the plan's refusal of the rate, or of the table it derives, ends the run
     // ahead of the state directory.
@@ -3088,23 +3190,49 @@ pub(crate) fn checked_over(
         Arena::Stand => super::device::limits().map_err(|limits| limits.code)?,
     };
     let rated = granted(&workload.kind, inputs.volume_rates, limits)?;
-    let selected = match arena {
-        Arena::Cell => Record::selected(&workload.kind, rated.as_ref())?,
+    plan.shape.record = match arena {
+        Arena::Cell => shaped(
+            inputs.shape.as_deref(),
+            &workload.kind,
+            (clock, rated.as_ref()),
+        )?,
+        #[cfg(test)]
+        Arena::Stand => inputs.shape.as_deref().map(recorded).transpose()?,
+    };
+    plan.shape.record = budgeted(plan.shape.record.take(), plan.shape.concurrency);
+    journal_laid(journal, &mut plan, (&workload.kind, end))?;
+    let planned = match (inputs.shape.as_deref(), arena) {
+        (None, Arena::Cell) => (
+            binding::gets(&workload.kind, rated.as_ref())?,
+            binding::puts(&workload.kind, rated.as_ref())?,
+        ),
+        _ => (None, None),
+    };
+    apart(&mut plan, (gets, fills), &inputs.class, planned)?;
+    fills_held(&plan)?;
+    let packets = match bodies {
+        arrival::Word::Fragments => arrival::packets(&plan.shape.classes, super::ops::RUN_BYTES),
+        arrival::Word::Whole => None,
+    };
+    if let Some(packets) = packets {
+        let record = plan.shape.record.take();
+        plan.shape.record = Some(Record::lending(record, plan.shape.concurrency, packets));
+    }
+    let sized = plan.storing();
+    super::shape::dry_checked(&sized, budget_of(&sized, &workload.kind), arena)?;
+    let arrival = match arena {
+        Arena::Cell => {
+            let turn = binding::arrival_turn(&workload.kind);
+            let checks = binding::body_checks(&workload.kind);
+            arrival::asked(var, bodies, compare == Compare::Edges, (turn, checks))?
+        }
         #[cfg(test)]
         Arena::Stand => None,
     };
-    plan.shape.record = match inputs.shape.as_deref() {
-        Some(path) => Some(recorded(path)?),
-        None => selected,
-    };
-    let puts = match (inputs.shape.as_deref(), arena) {
-        (None, Arena::Cell) => binding::puts(&workload.kind, rated.as_ref())?,
-        _ => None,
-    };
-    plan.fills = fills_of(fills, &inputs.class, plan.shape.concurrency, puts)?;
-    fills_held(&plan)?;
-    let sized = plan.storing();
-    super::shape::dry_checked(&sized, binding::attach_budget(&workload.kind), arena)?;
+    if arrival.is_some() && plan.shape.values().packets.is_none() {
+        let (variable, word) = (arrival::Word::VARIABLE, bodies.word());
+        return Err(Reader::refused(variable, word, arrival::HELD));
+    }
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
         .map(|targets| {
@@ -3121,6 +3249,7 @@ pub(crate) fn checked_over(
     // The judge is handed the sealed copy's path, so it reads the bytes this preflight read.
     let inputs = Inputs {
         targets: targets.as_ref().map(Pinned::path),
+        composed: plan.full,
         ..inputs
     };
     let executable_sha256 =
@@ -3137,8 +3266,10 @@ pub(crate) fn checked_over(
         tools,
         shape,
         compare,
+        arrival,
         end,
         clock,
+        journal,
         rated,
         cpus,
         step,
@@ -3196,7 +3327,7 @@ pub(crate) fn stepping((go, ready): (OwnedFd, OwnedFd)) -> Result<StepEnds, Stri
 const SIDE: &str = "KESTRIKE_CELL_STEP: a descriptor that is no open pipe end of its side";
 
 /// `taken` uses close-on-exec duplicates for the [`Step`] and leaves `go` and `ready` open.
-fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
+pub(crate) fn taken((go, ready): (i32, i32)) -> Result<Step, String> {
     let copied = |fd: i32| {
         // SAFETY: `F_DUPFD_CLOEXEC` takes only the descriptor, command and lowest-number arguments.
         let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
@@ -3399,12 +3530,49 @@ pub(crate) const SEALED_FIVE: &str = "unset beside the classes candidate, baseli
 
 pub(crate) const FILLS: &str = "FILLS_IN_FLIGHT";
 
-pub(crate) const FILLS_RULE: &str = "a whole number of digits alone, 1 to 1024";
+pub(crate) const GETS: &str = "GETS_IN_FLIGHT";
+
+pub(crate) const FILLS_RULE: &str = "the word plan, or a whole number of digits alone, 1 to 1024";
+
+pub(crate) const SEALED_GETS: &str = "unset beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read from requests under the workload's one count, rates.concurrency";
+
+pub(crate) const PLANNED: &str = "a count beside a shape record or a workload of a kind the product selects no shape for: the word plan reads the host's plan for the workload's kind";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asked {
+    Count(u32),
+    Plan,
+}
+
+impl Asked {
+    pub(crate) fn word(self) -> String {
+        match self {
+            Self::Count(count) => count.to_string(),
+            Self::Plan => "plan".to_owned(),
+        }
+    }
+
+    pub(crate) fn count(self, name: &str, planned: Option<u32>) -> Result<u32, String> {
+        match self {
+            Self::Count(count) => Ok(count),
+            Self::Plan => planned
+                .filter(|&count| count > 0)
+                .ok_or_else(|| Reader::refused(name, "plan", PLANNED)),
+        }
+    }
+}
 
 pub(crate) const SEALED_FILLS: &str = "unset beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read from fills at the workload's rates.concurrency";
 
 pub(crate) const FILLS_SHAPED: &str =
     "a count beside a shape record or a workload of a kind the product selects a shape for";
+
+pub(crate) fn paced(record: Record, kind: &str, clock: Provider) -> Record {
+    match clock {
+        Provider::Segment => record.shared(binding::share(kind)),
+        Provider::Scripted => record,
+    }
+}
 
 pub(crate) fn fills_of(
     word: Option<u32>,
@@ -3429,16 +3597,73 @@ pub(crate) fn fills_of(
 
 pub(crate) fn fills_named(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
-) -> Result<Option<u32>, String> {
-    let Some(word) = Reader(var).set(FILLS)? else {
+) -> Result<Option<Asked>, String> {
+    asked(var, FILLS)
+}
+
+pub(crate) fn gets_named(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<Asked>, String> {
+    asked(var, GETS)
+}
+
+fn asked(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    name: &str,
+) -> Result<Option<Asked>, String> {
+    let Some(word) = Reader(var).set(name)? else {
         return Ok(None);
     };
+    if word == "plan" {
+        return Ok(Some(Asked::Plan));
+    }
     let plain = !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
     let count = plain.then(|| word.parse::<u32>().ok()).flatten();
     let count = count.filter(|count| (1..=super::inputs::CONCURRENCY_MAX).contains(count));
     count
-        .map(Some)
-        .ok_or_else(|| Reader::refused(FILLS, &word, FILLS_RULE))
+        .map(|count| Some(Asked::Count(count)))
+        .ok_or_else(|| Reader::refused(name, &word, FILLS_RULE))
+}
+
+pub(crate) fn apart(
+    plan: &mut Plan,
+    (gets, fills): (Option<Asked>, Option<Asked>),
+    class: &str,
+    (planned_gets, puts): (Option<u32>, Option<u32>),
+) -> Result<(), String> {
+    let slots = plan.shape.concurrency;
+    let stated = fills.map(|fills| fills.count(FILLS, puts)).transpose()?;
+    plan.fills = fills_of(stated, class, slots, puts)?;
+    let asked = gets
+        .map(|gets| gets.count(GETS, planned_gets))
+        .transpose()?;
+    let (name, word) = match (gets, fills) {
+        (None, None) => return Ok(()),
+        (Some(gets), _) => (GETS, gets.word()),
+        (None, Some(fills)) => (FILLS, fills.word()),
+    };
+    let Some(record) = plan.shape.record.as_ref() else {
+        return match gets {
+            Some(gets) => Err(Reader::refused(GETS, &gets.word(), FILLS_SHAPED)),
+            None => Ok(()),
+        };
+    };
+    let (hits, filling) = (asked.unwrap_or(slots), plan.fills.unwrap_or(slots));
+    let read_ops = record.values().read_ops;
+    if asked.is_some() && hits > read_ops {
+        let rule = format!("a count at or below the {read_ops} read operations of the run's shape");
+        return Err(Reader::refused(GETS, &hits.to_string(), &rule));
+    }
+    let limit = super::owner::lease_limit(hits.max(filling) as usize);
+    let held = (hits as usize).saturating_add((filling as usize).saturating_mul(2));
+    if held > limit {
+        let rule = format!(
+            "counts whose requests in flight hold at most the {limit} lease credits of the tenure's storage, twice the larger count and 16: {hits} gets hold one each and {filling} fills two each, {held} together"
+        );
+        return Err(Reader::refused(name, &word, &rule));
+    }
+    plan.shape.record = Some(record.hitting(hits));
+    Ok(())
 }
 
 /// `fills_held` admits a plan whose `fills` is `None`. For `Some(count)` it requires a shape record on the plan, `count` fills of the largest class within `STAGED_LIMIT` bytes, and `Shape::admitted` to pass on the shape [`Plan::storing`] returns.
@@ -3474,6 +3699,23 @@ pub(crate) const POOL_REFUSED: &str = "pool: no memory for the bodies of the edg
 pub(crate) const POOL_UNREAD: &str = "pool: no reading of MemAvailable in /proc/meminfo ahead of the draw of the bodies of the edges compare";
 
 pub(crate) const POOL_SHORT: &str = "pool: the edges compare takes records of 128 bytes or more, a block of the pool and 64 bytes of its run";
+
+/// Runs that supply sealed-row values require a trusted reading from the shipped clock provider before the first device command.
+///
+/// # Errors
+///
+/// If `class` differs from `characterization` and `clocks.ahead()` fails, `clock_ahead` returns a `KESTRIKE_CELL_CLOCK` error with the cause.
+pub(crate) fn clock_ahead(class: &str, clocks: &Clocks) -> Result<(), String> {
+    if class == "characterization" {
+        return Ok(());
+    }
+    clocks.ahead().map_err(|cause| {
+        let rule = format!(
+            "a provider whose reading ahead of the load is trusted, since a run of the class {class} gives a sealed row its values: the reader gave {cause}"
+        );
+        Reader::refused(super::clocked::VARIABLE, "segment", &rule)
+    })
+}
 
 pub(crate) fn clock_held(class: &str, clock: &str, cause: Option<&str>) -> Result<(), String> {
     if class == "characterization" || clock != "segment-untrusted" {
@@ -3606,8 +3848,10 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         tools,
         shape,
         compare,
+        arrival,
         end,
         clock,
+        journal,
         rated,
         cpus,
         mut step,
@@ -3635,6 +3879,9 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         Err(status) => return status,
     };
     let manifest = Manifest::read(&inputs.wc_manifest, 0);
+    if let Err(reason) = clock_ahead(&inputs.class, &clocks) {
+        return usage(&reason);
+    }
     if let Err(reason) = settled(&inputs.state, 0) {
         return usage(&reason);
     }
@@ -3658,7 +3905,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         }
     };
     let mut cycle = Some(cycle);
-    let mut pool_bytes = None;
+    let (mut pool_bytes, mut arrived) = (None, None);
     // Subsequent state-directory operations use the directory held by the admission lock.
     let inputs = Inputs {
         state: lock.0.state_dir().to_owned(),
@@ -3718,13 +3965,16 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
             let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;
-                let budget = binding::attach_budget(&workload.kind);
+                let budget = budget_of(&plan.shape, &workload.kind);
                 super::shape::dry_checked(&plan.storing(), budget, Arena::Cell)
                     .map_err(Untenured::refused)?;
                 fills_held(&plan).map_err(Untenured::refused)?;
                 let pool = pooled(compare, tape.header().seed, &plan, super::ops::RUN_BYTES)
                     .map_err(Untenured::refused)?;
                 pool_bytes = pool.as_ref().map(Pool::run_bytes);
+                let stride = super::owner::BUFFER_BYTES as usize;
+                let pool = arrival::over(pool, &plan.shape.classes, stride, arrival)
+                    .map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,
                     admitted: claim.dir(),
@@ -3756,7 +4006,10 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                     ran
                 };
                 let last = |ran: &Ran| ran.opens.iter().filter_map(|open| open.session).max();
-                tenures(&of, &mut provenance.io, &mut custody, run, last)
+                let ran = tenures(&of, &mut provenance.io, &mut custody, run, last);
+                let arrival = pool.as_ref().and_then(|pool| pool.arrival.as_ref());
+                arrived = arrival.map(Arrival::record);
+                ran
             });
             concluded(ran, || {
                 release(&device.serial, Some(&binding), &*binder, || limit_us)
@@ -3812,6 +4065,13 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
             pool_bytes,
             concurrency: Some(plan.shape.concurrency),
             fills_in_flight: Some(plan.fills.unwrap_or(plan.shape.concurrency)),
+            gets_in_flight: plan.shape.values().gets,
+            journal,
+            bodies: (
+                arrival.map_or(arrival::Word::Whole, |_| arrival::Word::Fragments),
+                arrived,
+            ),
+            recovery_share: plan.shape.recovery_share().ok(),
         },
     );
     let locked = sealing.is_some();
@@ -3842,6 +4102,11 @@ fn measure() {
 
 pub(crate) fn run() -> ! {
     super::said::entered();
+    super::binding::head_form! {
+        if let Err(why) = super::counted::ahead(&|name| std::env::var_os(name)) {
+            std::process::exit(usage(&why));
+        }
+    }
     // SAFETY: If `KESTRIKE_CELL_STEP` is set, the starter transfers sole ownership of the two descriptors it names to this process. `run` calls `command` once and exits.
     let exit = unsafe { command(&|name| std::env::var_os(name), &ebs) };
     std::process::exit(exit);

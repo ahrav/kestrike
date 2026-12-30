@@ -6293,7 +6293,7 @@ fn a_volume_attach_states_its_queue_grant_and_is_short_under_the_pairs_its_row_a
     assert_eq!(QUEUE_SHORT, "queue-pairs");
 }
 
-/// A start under the no-IOMMU allowance reaches its environment only where the host shows that its kernel moves no huge page by itself, in both forms of the binding file. Each row is one state of a host rooted in a scratch directory and reached through that directory's held descriptor. Its expectation is the kernel's meaning of the two files: a contiguous area stands where `CmaTotal` reads above 0, soft offlining is on where `vm.enable_soft_offline` reads 1 or is absent beside `vm.memory_failure_recovery`, and a file or a value that does not read shows no closed road. A refusing row calls the environment's start zero times, in words that open `registration: Frames:` and name its roads alone; a safe row calls it once. A form that refuses no host fails each refusing row. The roads are left unread where the posture rules out a physical address, under a guest IOMMU or with VFIO's mode off, which an absent parameter is. Some rows the two forms answer apart, and such a row states both answers. Under a posture that did not read, the start form reads the roads, since the start commit's registration reads the posture again and holds no such rule, and the head form leaves the start to its registration. Both forms refuse a link at a file's name and at the name of `vm`. A row whose setup cannot remove an entry fails ahead of its start.
+/// A start under the no-IOMMU allowance reaches its environment only where the host shows that its kernel moves no huge page by itself, in both forms of the binding file. Each row is one state of a host rooted in a scratch directory and reached through that directory's held descriptor. Its expectation is the kernel's meaning of the two files: a contiguous area stands where `CmaTotal` reads above 0, soft offlining is on where `vm.enable_soft_offline` reads 1 or is absent beside `vm.memory_failure_recovery`, and a file or a value that does not read shows no closed road. A refusing row calls the environment's start zero times, in words that open `registration: Frames:` and name its roads alone; a safe row calls it once. A form that refuses no host fails each refusing row. The roads are left unread where the posture rules out a physical address, under a guest IOMMU or with VFIO's mode off, which an absent parameter is. Nine rows the two forms answer apart, and such a row states that the crate's rule does not admit its posture: the head form refuses it in words that open `registration: Mode:` and calls the start zero times. Under a posture that did not read, the start form reads the roads, since the start commit's registration reads the posture again and holds no such rule; under a guest IOMMU or with VFIO's mode off it leaves the roads unread and calls the start once. Both forms refuse a link at a file's name and at the name of `vm`. A row whose setup cannot remove an entry fails ahead of its start.
 #[test]
 fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge_page() {
     use std::io::ErrorKind::NotFound;
@@ -6314,7 +6314,7 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
         Unit,
         Unread,
     }
-    /// One state of the host: the files of the two roads, the two inputs of the posture, the roads the refusal names, and the head form's roads where its answer differs.
+    /// One state of the host: the files of the two roads, the two inputs of the posture, the roads the refusal names, and whether the crate's rule admits the posture under the allowance, which is no guest IOMMU with VFIO's mode on, or a guest IOMMU with that mode off.
     #[derive(Clone, Copy)]
     struct Row<'r> {
         stood: &'r str,
@@ -6324,7 +6324,7 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
         class: Class,
         mode: Stood<'r>,
         roads: &'r [&'r str],
-        head: Option<&'r [&'r str]>,
+        admitted: bool,
     }
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     let scratch = Scratch::new();
@@ -6333,6 +6333,13 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
     let host = made_host(&scratch.anchored().join("now"), instance, boot);
     host.mounts("/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n");
     let (held, _) = mappings.standing(Check::Current).unwrap();
+    // The head form's `pooled` claims the recorded function ahead of its checks, so the host shows that function with the record's PCI pair.
+    super::binding::head_form! {
+        let function = host.0.pci(held.bdf());
+        std::fs::create_dir_all(&function).unwrap();
+        std::fs::write(function.join("vendor"), "0x1d0f\n").unwrap();
+        std::fs::write(function.join("device"), "0x8061\n").unwrap();
+    }
     let aside = scratch.anchored().join("aside");
     std::fs::create_dir(&aside).unwrap();
     let module = host.sys().join("module");
@@ -6360,7 +6367,7 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
         class: Class::Absent,
         mode: Stood::Text("Y\n"),
         roads: &[AREA, SWITCH],
-        head: None,
+        admitted: true,
     };
     let closed = Row {
         stood: "both roads closed",
@@ -6409,57 +6416,69 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
             roads: &[SWITCH],
             ..closed
         },
+        // A guest IOMMU beside VFIO's mode on: the rule admits a guest IOMMU with that mode off alone.
         Row {
             stood: "both roads open under a guest IOMMU",
             class: Class::Unit,
             roads: &[],
+            admitted: false,
             ..open
         },
+        // No guest IOMMU and VFIO's mode off: the rule admits no guest IOMMU with that mode on alone.
         Row {
             stood: "both roads open with VFIO's mode off",
             mode: Stood::Text("N\n"),
             roads: &[],
+            admitted: false,
             ..open
         },
+        // An absent parameter is the mode off, so the posture is the row's above.
         Row {
             stood: "both roads open with no parameter of VFIO's mode",
             mode: Stood::Absent,
             roads: &[],
+            admitted: false,
             ..open
         },
+        // The mode gives no reading, and the rule admits no posture whose mode did not read.
         Row {
             stood: "VFIO's parameter gives no byte, both roads open",
             mode: Stood::Text(""),
-            head: Some(&[]),
+            admitted: false,
             ..open
         },
         Row {
             stood: "VFIO's parameter gives no byte, both roads closed",
             mode: Stood::Text(""),
+            admitted: false,
             ..closed
         },
+        // The class gives no reading, and the rule admits nothing under a class that did not read.
         Row {
             stood: "the IOMMU class does not read, both roads open",
             class: Class::Unread,
-            head: Some(&[]),
+            admitted: false,
             ..open
         },
         Row {
             stood: "the IOMMU class does not read, both roads closed",
             class: Class::Unread,
+            admitted: false,
             ..closed
         },
+        // Neither input reads, so the two rows above each rule the posture out.
         Row {
             stood: "neither input of the posture reads, both roads open",
             class: Class::Unread,
             mode: Stood::Text(""),
-            head: Some(&[]),
+            admitted: false,
             ..open
         },
         Row {
             stood: "neither input of the posture reads, both roads closed",
             class: Class::Unread,
             mode: Stood::Text(""),
+            admitted: false,
             ..closed
         },
         Row {
@@ -6539,6 +6558,12 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
         classed(class)?;
         std::io::Result::Ok(begun())
     };
+    // The head form refuses a posture that the crate's rule does not admit, ahead of the roads, in words that open `registration: Mode:`.
+    let unadmitted = |(words, starts): (Option<String>, u32), stood: &str| {
+        let words = words.unwrap_or_default();
+        assert_eq!(starts, 0, "{stood}: {words}");
+        assert!(words.starts_with("registration: Mode:"), "{stood}: {words}");
+    };
     for row in rows {
         let stood = row.stood;
         let files = [
@@ -6549,10 +6574,11 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
         ];
         let began = ran(&files, row.class);
         let (words, starts) = began.unwrap_or_else(|error| panic!("{stood}: its setup: {error}"));
-        let roads = match row.head {
-            Some(head) if head_form => head,
-            _ => row.roads,
-        };
+        if head_form && !row.admitted {
+            unadmitted((words, starts), stood);
+            continue;
+        }
+        let roads = row.roads;
         if roads.is_empty() {
             assert_eq!((words, starts), (None, 1), "{stood}");
             continue;
@@ -6579,7 +6605,7 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
         "a directory handed as a file to remove: {refused:?}"
     );
     assert_eq!(calls.get(), before, "a setup that failed starts nothing");
-    // With no `vfio` under `module` the kernel holds no such module and its mode is off: both forms start over open roads.
+    // With no `vfio` under `module` the kernel holds no such module and its mode is off: the start form starts over open roads, and the head form refuses the posture.
     let open_roads = [
         (&*meminfo, open.meminfo),
         (&*switch, open.switch),
@@ -6589,7 +6615,10 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
     std::fs::remove_dir(&parameters).unwrap();
     std::fs::remove_dir(module.join("vfio")).unwrap();
     let began = ran(&open_roads, Class::Absent).unwrap();
-    assert_eq!(began, (None, 1), "both roads open with no module of VFIO");
+    match head_form {
+        true => unadmitted(began, "both roads open with no module of VFIO"),
+        false => assert_eq!(began, (None, 1), "both roads open with no module of VFIO"),
+    }
     // A covered parameter: `module` is a link to the kernel's own directory of modules, so what the name leads to is not this host's. The start form takes no reading from it and so reads the roads. The head form's answer there is the parameter of the kernel that the case runs on, and the row does not run it.
     std::fs::remove_dir(&module).unwrap();
     symlink("/sys/module", &module).unwrap();
@@ -6631,7 +6660,7 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
         if linked {
             symlink(kernel, &vm).unwrap();
         }
-        let words = super::binding::movable_frames(&host);
+        let words = super::binding::posture_refused(&host, true);
         if head_form && !linked {
             assert_eq!(words, None, "{stood}");
             continue;
@@ -6672,6 +6701,13 @@ fn a_start_with_no_iommu_waits_on_no_fifo_at_a_file_of_its_roads() {
         host.mounts("/dev/root / xfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n");
         let host = std::sync::Arc::new(host);
         let (held, _) = mappings.standing(Check::Current).unwrap();
+        // The head form's `pooled` claims the recorded function ahead of its checks, so the host shows that function with the record's PCI pair.
+        super::binding::head_form! {
+            let function = host.0.pci(held.bdf());
+            std::fs::create_dir_all(&function).unwrap();
+            std::fs::write(function.join("vendor"), "0x1d0f\n").unwrap();
+            std::fs::write(function.join("device"), "0x8061\n").unwrap();
+        }
         let parameters = host.sys().join("module/vfio/parameters");
         std::fs::create_dir_all(&parameters).unwrap();
         let mode = parameters.join("enable_unsafe_noiommu_mode");
@@ -7200,7 +7236,8 @@ fn finish_ends_the_environment_ahead_of_the_arena_s_release_and_names_each_end_t
 fn the_cell_opens_each_source_module_and_each_item_a_sibling_owner_reads() {
     let modules = include_str!("mod.rs");
     let mut sources = 0;
-    for line in modules.lines().filter(|line| line.contains("mod ")) {
+    let lines = modules.lines().map(str::trim_start);
+    for line in lines.filter(|line| line.contains("mod ")) {
         let name = line.rsplit(' ').next().unwrap().trim_end_matches(';');
         if name == "measure_tests" {
             assert_eq!(line, "pub(super) mod measure_tests;", "{line}");

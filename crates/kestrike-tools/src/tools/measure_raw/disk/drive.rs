@@ -184,28 +184,28 @@ pub(super) fn descriptors(
 ) -> Result<Vec<RawFd>, String> {
     let unread = |error: io::Error| format!("{path:?}: its descriptors do not read: {error}");
     let own = pin.metadata().map_err(unread)?;
-    let mut numbers = vec![pin.as_raw_fd(), lock.as_raw_fd()];
+    let known = [pin.as_raw_fd(), lock.as_raw_fd()];
+    let (mut claim, mut count) = (None, known.len() as u64);
     for entry in fs::read_dir("/proc/self/fd").map_err(unread)? {
         let entry = entry.map_err(unread)?;
         let name = entry.file_name();
         let number = name.to_str().and_then(|name| name.parse::<RawFd>().ok());
-        let Some(number) = number.filter(|number| !numbers.contains(number)) else {
+        let Some(number) = number.filter(|number| !known.contains(number)) else {
             continue;
         };
         match named(&entry.path()) {
             Ok(named) if (named.dev(), named.ino()) == (own.dev(), own.ino()) => {
-                numbers.push(number);
+                (claim, count) = (Some(number), count + 1);
             }
             Ok(_) => {}
             Err(error) if error.kind() == NotFound => {}
             Err(error) => return Err(unread(error)),
         }
     }
-    match numbers.len() as u64 == Drive::HELD {
-        true => Ok(numbers),
-        false => Err(format!(
-            "{path:?}: {} descriptors of the command name the drive, and it holds {}",
-            numbers.len(),
+    match claim.filter(|_| count == Drive::HELD) {
+        Some(claim) => Ok(vec![known[0], known[1], claim]),
+        None => Err(format!(
+            "{path:?}: {count} descriptors of the command name the drive, and it holds {}",
             Drive::HELD
         )),
     }
