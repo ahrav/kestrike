@@ -38,8 +38,10 @@
 //! Placement. A claim made for a key takes the lowest free slot of the
 //! key's placement window (`free::window_of` the fingerprint), so the
 //! records of a window's keys share its two cache lines and a lookup that
-//! hints the window finds the record it validates already local; a window
-//! with no free slot yields the first free slot after it, wrapping at the
+//! hints the window finds the record it validates already local. For a
+//! window with no free slot the claim takes the slot returned last, of the
+//! latest [`RETURNED`], and where none of those is
+//! free the first free slot after the window, wrapping at the
 //! slot count. A claim without a key takes the first free slot at or after
 //! the pool's claim cursor and moves the cursor past it, so such claims
 //! visit the slots in index order.
@@ -65,7 +67,7 @@
 //! incarnation is never reset; the claim's checked increment and the
 //! quarantine of an exhausted counter bound its reuse.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::allocation::{AllocationId, ExtentReservation};
 use super::blocks::{Block, BlockArena};
@@ -334,8 +336,8 @@ impl<P: Platform> Storage<P> {
         let window = fingerprint
             .and_then(|fingerprint| window_of(fingerprint, live.descriptor().slot_count));
         if let Some(fingerprint) = fingerprint {
-            if let Some(slot) =
-                window.and_then(|start| placed_slot(&access.tables().free_slots(), start))
+            if let Some(slot) = window
+                .and_then(|start| placed_slot(&self.returned, &access.tables().free_slots(), start))
             {
                 live.prefetch_slot_claim(slot);
             }
@@ -345,6 +347,7 @@ impl<P: Platform> Storage<P> {
         // release store, so from here the hold's drop is a panic of the
         // claim, and that drop poisons the gate also in a reservation made by
         // a thread that was already unwinding.
+        let window = window.map(|start| (start, &self.returned));
         let claimed = claim(&mut access, live, &layout, window, budget);
         if claimed.is_ok() {
             let kept = live.telemetry().kept_run();
@@ -422,7 +425,7 @@ fn claim(
     access: &mut PoolAccess<'_>,
     live: &Pool,
     layout: &AllocationLayout,
-    window: Option<usize>,
+    window: Option<(usize, &ReturnedSlots)>,
     budget: &mut WorkBudget,
 ) -> Result<Claim, ReserveError> {
     let tables = &mut access.tables();
@@ -456,7 +459,7 @@ fn claim(
             budget
                 .debit(WorkKind::Visit)
                 .expect("the take's preflight covered the give-back");
-            restore_slot(tables, window, slot);
+            restore_slot(tables, window.map(|(start, _)| start), slot);
             return Err(match refusal {
                 ExtentRefusal::NoFit { .. } => {
                     // On `NoFit`, the pool has enough claimable units for the request, but the extent search found
@@ -631,14 +634,77 @@ pub(crate) enum RestoreRefusal {
 
 /// Steps one slot take needs affordable before it runs: the take and the give-back that restores the slot when its extent is refused.
 pub(crate) const TAKE_BUNDLE: usize = 2;
+
+/// The slot a claim for the key of the window at `start` takes: the lowest free slot of the window; where the window
+/// has none, as for most keys of a full pool, the slot that service returned last, whose lines its return just wrote;
+/// and where no returned slot is still free, the first free slot behind the window.
 #[inline(always)]
-fn placed_slot(free: &FreeSlots<'_>, start: usize) -> Option<usize> {
+fn placed_slot(returned: &ReturnedSlots, free: &FreeSlots<'_>, start: usize) -> Option<usize> {
     free.first_in_window(start)
+        .or_else(|| returned.newest(free))
         .or_else(|| free.next_from(start))
 }
 
-/// Takes free slots from the set, the lowest free slot of `window` or the
-/// first free slot after it, or the first at or after the claim cursor
+/// How many returned slots [`ReturnedSlots`] names: more than the claims of one turn take.
+const RETURNED: usize = 64;
+
+/// The slots that slot service gave back to the free set last, the newest on top. The free set decides what is
+/// free: a claim takes a slot by its key's window or by the cursor and leaves its name here, so a name counts only
+/// while the set holds its slot. The holder of the pool gate alone reads and writes the names, so each access is
+/// `Relaxed`. They stand in the storage's own struct: in the control mapping or in [`Pool`] they would raise the
+/// engine charge of every sizing.
+#[derive(Debug)]
+pub(crate) struct ReturnedSlots {
+    slots: [AtomicU32; RETURNED],
+    /// The names pushed and not yet passed over, of which the ring keeps the newest [`RETURNED`].
+    top: AtomicU32,
+    held: AtomicU32,
+}
+
+impl ReturnedSlots {
+    pub(super) const fn new() -> Self {
+        Self {
+            slots: [const { AtomicU32::new(0) }; RETURNED],
+            top: AtomicU32::new(0),
+            held: AtomicU32::new(0),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn push(&self, slot: usize) {
+        let (top, held) = (
+            self.top.load(Ordering::Relaxed),
+            self.held.load(Ordering::Relaxed),
+        );
+        self.slots[top as usize % RETURNED].store(slot as u32, Ordering::Relaxed);
+        self.top.store(top.wrapping_add(1), Ordering::Relaxed);
+        self.held
+            .store((held + 1).min(RETURNED as u32), Ordering::Relaxed);
+    }
+
+    /// The newest name whose slot is free. The names above it are dropped.
+    #[inline(always)]
+    fn newest(&self, free: &FreeSlots<'_>) -> Option<usize> {
+        let (mut top, held) = (
+            self.top.load(Ordering::Relaxed),
+            self.held.load(Ordering::Relaxed),
+        );
+        for left in (1..=held).rev() {
+            let slot = self.slots[top.wrapping_sub(1) as usize % RETURNED].load(Ordering::Relaxed);
+            if free.contains(slot as usize) {
+                self.top.store(top, Ordering::Relaxed);
+                self.held.store(left, Ordering::Relaxed);
+                return Some(slot as usize);
+            }
+            top = top.wrapping_sub(1);
+        }
+        self.held.store(0, Ordering::Relaxed);
+        None
+    }
+}
+
+/// Takes free slots from the set, the one [`placed_slot`] names for
+/// `window`, or the first at or after the claim cursor
 /// without a window, until one can advance its incarnation, quarantining
 /// each exhausted one for good, and returns the slot and the incarnation
 /// the claim installs once its extent is reserved. Each inspected free
@@ -660,14 +726,14 @@ fn placed_slot(free: &FreeSlots<'_>, start: usize) -> Option<usize> {
 pub(super) fn take_slot(
     tables: &mut Tables<'_>,
     live: &Pool,
-    window: Option<usize>,
+    window: Option<(usize, &ReturnedSlots)>,
     budget: &mut WorkBudget,
 ) -> Result<(usize, u32), ReserveError> {
     loop {
         let cursor = tables.state.cursor_claim;
         let free = tables.free_slots();
         let found = match window {
-            Some(start) => placed_slot(&free, start),
+            Some((start, returned)) => placed_slot(returned, &free, start),
             None => free.next_from(cursor),
         };
         let Some(slot) = found else {

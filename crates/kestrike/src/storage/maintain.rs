@@ -727,6 +727,25 @@ impl MaintainReport {
             Some(Commit::Absent) | None => {}
         }
     }
+
+    /// Whether turns may pass behind this call without a next one while the volume stands at its marks: the call read
+    /// the domain, no stage ended on its funds or at a busy gate, no expired object, no certificate and no run is
+    /// still to be worked for. What is left is what each fill of a full volume takes, one slot and its units, and what
+    /// waits for the journal.
+    pub(crate) fn lets_turns_pass(&self) -> bool {
+        let stalled = matches!(
+            self.certify_stall,
+            Some(CertifyStall::Busy | CertifyStall::Poisoned | CertifyStall::InProgress)
+        );
+        self.headroom.ran
+            && self.expiry.done
+            && self.expired == 0
+            && !self.budget_exhausted
+            && !self.clock_unavailable
+            && self.contended == 0
+            && !stalled
+            && self.domain.is_some_and(|domain| !domain.runs_short())
+    }
 }
 
 /// An open call's report, or the close service's once admission closed.
