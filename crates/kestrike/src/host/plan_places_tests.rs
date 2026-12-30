@@ -3,8 +3,8 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    Config, DeviceKind, Fetched, LIMITS, Role, Round, SLOTS, Upload, UploadOutcome, Volume,
-    configured, domain, fresh_tests, get, journal_at_rest, numbered, object_key, planned,
+    Config, DeviceKind, ENGINE_BYTES, Fetched, LIMITS, Role, Round, SLOTS, Upload, UploadOutcome,
+    Volume, configured, domain, fresh_tests, get, journal_at_rest, numbered, object_key, planned,
     planned_on, put, rated, tenure, turning_key, volume_record,
 };
 use crate::failover::records::{Layout, VolumeRecord};
@@ -157,6 +157,61 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
             "{volume_iops:?} operations over {keys_max} keys"
         );
     }
+}
+
+/// A fence is known to end 186 open writes on a volume whose driver keeps 192 commands, and every plan of the
+/// three kinds stays under that count: at most 172 open writes, in a table of at most 192. An `ebs` plan of
+/// 32 PUTs at 32,000 stated operations a second or more and every `nvme` plan ask the 192. The greatest count
+/// of open writes is that of the `ebs` plan of 32 PUTs at 64,000 operations and 4,194,304,000 bytes a second:
+/// its 61 write slots and its metadata slot.
+///
+/// A plan whose open writes take every idle read slot, with no bound by its PUTs' commands, lets 189 stand
+/// open, and an `ebs` driver asked for a queue of 256 gives a table of 195.
+#[test]
+fn no_plan_of_a_kind_asks_over_192_commands_or_lets_over_172_writes_stand_open() {
+    const RATES: [u64; 9] = [
+        356, 1_000, 2_834, 16_000, 32_000, 64_000, 172_856, 256_000, 2_000_000,
+    ];
+    const BYTES: [Option<u64>; 4] = [None, Some(131_072_000), Some(4_194_304_000), Some(1 << 40)];
+    let mut stated = vec![(None, None)];
+    stated.extend((RATES.iter()).flat_map(|&rate| BYTES.map(|bytes| (Some(rate), bytes))));
+    let reached = |kind, rates: &[(Option<u64>, Option<u64>)]| {
+        let mut greatest = (0, 0);
+        for &(volume_iops, volume_bytes_per_sec) in rates {
+            for keys_max in [1_024, KEYS, 978_405] {
+                for (object_bytes, deadline_us) in
+                    [(1_024, 100_000), (253_888, 100_000), (253_888, 1_000_000)]
+                {
+                    let limits =
+                        ReservationLimits::new(8, RESERVATION_COMMANDS, deadline_us, 200_000);
+                    let config = Config {
+                        keys_max,
+                        object_bytes,
+                        volume_bytes: 1 << 40,
+                        engine_bytes: 32 * ENGINE_BYTES,
+                        volume_iops,
+                        volume_bytes_per_sec,
+                        limits: limits.expect("the limits validate"),
+                        ..configured()
+                    };
+                    let Ok(plan) = planned_on(&config, kind) else {
+                        continue;
+                    };
+                    let (asked, open) = (plan.spdk().queue_depth, plan.shaped().open_writes);
+                    assert!(
+                        asked <= 192 && open <= 172,
+                        "{kind}: {asked} and {open}: {config:?}"
+                    );
+                    greatest = (greatest.0.max(asked), greatest.1.max(open));
+                }
+            }
+        }
+        greatest
+    };
+    let unstated = &stated[..1];
+    assert_eq!(reached(DeviceKind::Ebs, &stated), (192, 62));
+    assert_eq!(reached(DeviceKind::Nvme, unstated), (192, 24));
+    assert_eq!(reached(DeviceKind::Hdd, unstated), (48, 32));
 }
 
 #[test]
