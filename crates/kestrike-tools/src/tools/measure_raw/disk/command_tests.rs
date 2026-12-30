@@ -2600,6 +2600,20 @@ fn drives_that_counted_for_unlike_times_give_no_joint_rate() {
 }
 
 #[test]
+fn a_drive_whose_sizes_ran_10_and_12_s_gives_no_joint_rate_with_one_of_10_s() {
+    let cell = Cell::new("measure-raw-apart-sizes");
+    cell.write("behavior", "late=([1]=2000)\n");
+    let drives = format!("{} {}", cell.drive(0), cell.drive(1));
+    let shape = "--load mixed-95-5 --depth 2 --queues 1 --rate 20010";
+    let line = format!("{drives} {COMMON} --workload {} {shape}", workload());
+    let refusal = cell
+        .run(Word::Point, &line)
+        .expect_err("rates over 12 s and over 10 s");
+    let cause = "one drive counted 10000 ms and another 12000, so no rate is of them together";
+    assert!(refusal.contains(cause), "{refusal}");
+}
+
+#[test]
 fn a_start_is_read_at_the_spawn_and_one_behind_the_limit_reaches_no_drive() {
     let cell = Cell::new("measure-raw-start");
     let line = format!(

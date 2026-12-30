@@ -646,7 +646,8 @@ gives a queue under the least region of the workload's requests, and one whose w
 the bytes asked by over 1 percent. settled in the record sums the counted rates over the drives and is null where a drive
 counted for under five seconds; length repeats what was asked, and the burst stands inside settled, so a record
 whose settled is null holds no burst. A point whose drives counted for
-unlike times, the shortest under nine tenths of the longest, is refused. A point whose --seconds cannot end
+unlike times, the shortest under nine tenths of the longest, is refused on each road; a drive's time
+is the longest of its sizes and sides, over which its rates are counted. A point whose --seconds cannot end
 inside --limit-s is refused ahead of its condition, counted from --start-at-us where it is given, and so is one
 whose --seconds less --burst-s leave under five seconds of count.
 --start-at-us is an instant of CLOCK_MONOTONIC in microseconds ahead of which fio's load does not start; a

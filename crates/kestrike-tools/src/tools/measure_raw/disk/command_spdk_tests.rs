@@ -303,6 +303,24 @@ fn a_point_on_two_drives_binds_each_in_a_directory_and_under_a_name_of_its_own()
 }
 
 #[test]
+fn drives_through_spdk_that_counted_for_unlike_times_give_no_joint_rate() {
+    for (late, joint) in [(1_000, true), (2_000, false)] {
+        let cell = seated("measure-raw-apart-spdk");
+        cell.write("spdk-behavior", &format!("late=([1]={late})\n"));
+        let line = format!("{} {} {COMMON} {POINT}", cell.drive(0), cell.drive(1));
+        let ran = ran(&cell, Word::Point, "spdk", &line);
+        assert_eq!(ran.is_ok(), joint, "{late}: {ran:?}");
+        if let Err(why) = ran {
+            let cause =
+                "one drive counted 10000 ms and another 12000, so no rate is of them together";
+            assert!(why.contains(cause), "{why}");
+        }
+        let last = lines(&cell, "order").pop();
+        assert_eq!(last.as_deref(), Some("bind release"), "{late}");
+    }
+}
+
+#[test]
 fn an_ebs_volume_is_bound_by_its_id_and_no_serial() {
     let cell = seated("measure-raw-ebs");
     cell.fact(
@@ -2088,6 +2106,7 @@ fn a_road_is_compared_by_the_rung_that_held_and_not_by_a_burst() {
         bytes_per_s,
         payload_bytes_per_s: None,
         ran_ms: 10_000,
+        rates_over_ms: 10_000,
         p99_ns: Some(p99_ns),
         queue_ids: Vec::new(),
         rates: String::new(),
