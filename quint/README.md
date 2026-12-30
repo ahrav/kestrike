@@ -7557,12 +7557,18 @@ generation. Each action is one namespace call:
 - `replace` retires the session: the watermark, the row and the refused
   generation clear and the binding stays.
 - `route` classifies a generation as `Older`, `Same` or `Fresh`.
+- `supersede` is a fresh generation on a slot whose binding a request holds,
+  `Namespace::supersede`: the request ends and its record drains unbound, and
+  the binding frees as `unbind` frees it, behind a replacement as well, where
+  the slot holds no watermark and every generation is fresh.
 
 Abstractions:
 
 - One peer, one wire slot and one operation: bindings across slots and
   peers, table generations and wrong-operation routing are
-  [identity.qnt](identity.qnt)'s.
+  [identity.qnt](identity.qnt)'s. The namespace frees a binding for a fresh
+  generation only where a GET holds it, and the model's one operation stands
+  for that GET: it says nothing of a slot that binds an upload.
 - A row is present or absent; its epoch, expiry and outcome are not modeled.
 - `answered` and `readmitted` are history the invariants read: the
   identities admitted, settled or refused in each session, and whether an
@@ -7582,14 +7588,16 @@ Abstractions:
 The settle cases, which [the settle family](../crates/kestrike-tools/src/quint_check/settle.rs) declares and the tool
 `quint-check` runs from `crates/kestrike-tools/src/quint_check/settle.rs`, check
 `safety`, the conjunction of the
-three, with the free scheduler at `BOUND = 8` steps. Twenty-two reachability
+three, with the free scheduler at `BOUND = 8` steps. Twenty-five reachability
 witnesses, each checked as the inverted invariant `not(witness)`, reach
 every outcome of every action: an admission and each refusal, a stale
 refusal of the generation a freed binding raised from its recorded refusal
 (`witnessStaleAfterRefusal`, which reads `raised`), a settle on a free
 binding with and without a row, a recorded refusal, an ignored settle and
 one below a higher recorded refusal, an end with and without a row, an
-unbind and a release each with and without a raise of the watermark, a
+unbind, a release and a supersede each with and without a raise of the
+watermark, a supersede of a request that a replaced session admitted
+(`witnessSupersededReplaced`, a slot with no watermark), a
 replacement plain and over a recorded refusal, and the three routes. Three
 directed runs are checked with `BOUND` set to the recipe's length, each with
 its reachability case: `settle-run-refused-order` (a higher and then a lower
@@ -7598,17 +7606,20 @@ both are stale once the binding unbinds), `settle-run-free-slot` (a
 settled generation keeps its row, refuses its own admission, and the next
 generation admits) and `settle-run-rowless-settle` (a generation settled
 without a row on a free binding is stale and leaves
-`witnessStaleAfterRefusal` false). Three mutations each break the property
-that names the
-case: an admission that skips the watermark check (`AnsweredOnce`), a settle
-that ignores the recorded refusal and so lowers it
-(`WatermarkCoversAnswered`) and a release that keeps the refused generation
-after the binding frees (`RefusedOnlyWhileBound`). These are finite checks
+`witnessStaleAfterRefusal` false). Four mutations each break the property
+their case names: an admission that skips the watermark check
+(`AnsweredOnce`), a settle that ignores the recorded refusal and so lowers it
+(`WatermarkCoversAnswered`), a release that keeps the refused generation
+after the binding frees (`RefusedOnlyWhileBound`) and, as
+`settle-mutant-supersede-keeps-the-refusal`, a supersede that clears the
+binding and leaves the refused generation recorded, so that the generation
+could be admitted (`RefusedOnlyWhileBound`). These are finite checks
 at the stated bounds; no refinement mapping to the implementation is
-claimed. The 33 cases took 174 seconds at eight workers, one case at a time,
-on a shared 128-core development host.
+claimed. The 43 cases took 183 seconds at eight workers, one case at a time,
+on an aarch64 host of 32 vCPUs, where the 37 cases of the model without
+`supersede` took 154 seconds.
 
-Two more directed runs check the recipes of the committed replay traces
+Three more directed runs check the recipes of the committed replay traces
 that the first two leave out, each with its reachability case, so every
 directed fixture recipe of `net::settle_replay_tests` is also a TLC-checked
 run with a stated end. `settle-run-pressure` fills the table with two
@@ -7618,13 +7629,17 @@ watermark at the second generation and no record. `settle-run-replaced`
 records a refusal, replaces the session, which forgets it, records a lower
 one that the old request's release raises, and ends after the next
 request's unbind raised its own refusal, with five identities answered over
-the two sessions. `settle.qnt` is unchanged, so the fixtures' digests stand.
+the two sessions. `settle-run-superseded` replaces the session under a bound
+request, frees the slot by a fresh generation and admits that generation
+beside the draining record, records a refusal under the new request, frees
+the slot again by a generation below that refusal, which the raised
+watermark then refuses as stale, and releases both records.
 
 ### Replay against `Namespace` with settle
 
-`bash scripts/tool.sh settle_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes eight
-traces with `quint run --mbt`: four directed recipes (`refused_order`,
-`free_slot`, `pressure`, `replaced`) and four traces of 24 steps of the
+`bash scripts/tool.sh settle_fixtures --quint QUINT --output DIR` ([`DIR` and `QUINT`](#writing-replay-traces)) writes nine
+traces with `quint run --mbt`: five directed recipes (`refused_order`,
+`free_slot`, `pressure`, `replaced`, `superseded`) and four traces of 24 steps of the
 model's own `step` under pinned seeds. They are committed under
 `crates/kestrike/src/net/settle_replay_fixtures`, each naming the model's
 sha256, its recipe, its seed and its step count, and
@@ -7639,7 +7654,8 @@ its recipe entry. Each action is the namespace call it names; `settle`
 returns nothing, so its outcome is judged by the state after it. At an `end`
 the replay reads the slot before the call and retains a row exactly when the
 slot holds a watermark, and it requires the recorded result to be `Ended`
-then and `EndedReplaced` otherwise. After every action the replay
+then and `EndedReplaced` otherwise. At a `supersede` the call must return
+the handle of the request that held the binding. After every action the replay
 compares the slot's
 watermark, binding, row and refused generation, each record's draining
 state and the census with the model's state, and it counts admissions
@@ -8339,6 +8355,16 @@ of the model's polls behind the outcome; the owner's
 ladder climbs one rung at most for each such frame, and its last rung ends
 the record; and an ACK reaches the record of the request it names, or none.
 
+It also holds the memory that a caller lends for the body. `Client::poll_into`
+of `crates/kestrike/src/net/client.rs` writes a fragment's body into the
+caller's range of that fragment while it computes the frame's tag, ahead of
+the verdict, and writes zeros there where it drops the frame. The caller's
+rule is the one of the trait `Destinations`: read a range only behind a lease
+that says copied. The model states three rules of that memory: a fragment
+taken as copied has its bound manifest's body in its range and keeps it; no
+frame whose verdict is out stands in such a range; and a frame that fails its
+check, or that the window drops, leaves zeros.
+
 The finite instance is one request of three fragments through a window of
 two, under two manifests, `A` and `B`, of three fragments each, and a third,
 `Big`, above the GET's caps, on one wire slot whose next request is its GET
@@ -8383,6 +8409,22 @@ owner's timers, and its event records what the call shows:
 - `retry` is the client's retry timer, which runs while the request is
   undecided, `deadline` the request's deadline and `endSession` the end of
   its session, which forgets the kept record.
+- `copy` and `verdict` are the two halves of a DATA frame under a caller that
+  lends its memory. `copy` writes the frame's body into the caller's range of
+  its fragment, whether or not the frame will pass: the client lends the
+  range only where the frame fits the window and the fragment's place is
+  empty (`FetchCore::destined`), to one frame a range, and it checks at most
+  two frames together. `verdict` is the frame's check and its dispatch. A
+  frame that passes is taken as `data` takes it, and a fragment that the
+  window then holds keeps its range and is held as copied. A frame that fails
+  its tag or its session's check, and a frame that passes and is dropped,
+  leave zeros in the range. While a verdict is out only frames take steps,
+  since the client writes a body and reads its verdict inside one poll.
+  `data` stays the frame whose body stays in its datagram.
+
+`step` is a caller that lends no memory and holds the fifteen choices it
+held. `stepInto` adds `copy` and `verdict`, and the cases of a lending caller
+search it.
 
 The model keeps the credit rule that decides when a grant raised by releases
 goes out by itself: the highest fragment received, the base and the grant
@@ -8440,6 +8482,15 @@ Abstractions:
 - `foreign` and `ack` are history the invariants read; production keeps
   neither. `ack` holds the request that the last ACK names and the request
   whose record it reached.
+- A body in the caller's memory is one value: the name of the manifest whose
+  fragment a frame that passes carries, or one value for the bytes of a frame
+  that fails. `dest` holds it for each fragment's range, `copied` the
+  fragments that the window took as copied, which a lease then says, and
+  `aimed` the frames whose verdict is out. The model has no byte, so it says
+  nothing of a body written in part, of two ranges that overlap or of the
+  length a caller's sink returns. It has no step in which the caller reads:
+  the three rules state what a range holds, and the caller's rule to read
+  only behind a lease that says copied is a premise.
 
 | Property | Guarantee |
 |---|---|
@@ -8453,9 +8504,12 @@ Abstractions:
 | `RecordEndsInBound` | While no frame was refused, lost or held back, the owner awaits the final ACK for fewer than `QUIET = 2` polls behind the outcome. |
 | `RecordEndsInLadder` | The owner's retries number at most the frames refused, lost or held back and at most `RUNGS`, and a record that the ladder ended lost more than `RUNGS` frames. |
 | `AckNamesItsGet` | An ACK that reached a record reached the record of the request it names. |
+| `CopiedHoldsItsManifest` | A fragment that the window took as copied has its bound manifest's body in the caller's range and keeps it once handed out, so the range that a lease says copied of holds the fragment. |
+| `GoodRangeStays` | No frame whose verdict is out stands in the range of a fragment taken as copied. |
+| `DroppedLeavesZeros` | A range holds bytes only of a fragment taken as copied or of a frame whose verdict is out: a frame that fails its check or that the window drops leaves zeros. |
 
 [The window family](../crates/kestrike-tools/src/quint_check/window.rs) checks `safety`, the conjunction of the
-ten, with the free scheduler at `BOUND = 16` steps. Sixty reachability
+thirteen, with the free scheduler at `BOUND = 16` steps. Sixty reachability
 witnesses, each checked as the inverted invariant `not(witness)` at
 `BOUND = 16`, reach every action and every result an action records, among
 them a first fragment that binds the manifest above the base, a fragment
@@ -8491,8 +8545,30 @@ standing
 (`RecordEndsInBound`), a frame that names the kept record and draws no ACK
 (`RecordEndsInLadder`) and an owner's slot that gives an ACK to the request it
 binds, whichever request the ACK names (`AckNamesItsGet`).
+
+Twelve cases are of a caller that lends its memory. `window-safety-lent`
+checks `safety` under `stepInto` at `BOUND = 14` and holds 4,428,726
+distinct states; one search at `BOUND = 16` held 21,567,216 in 511 seconds at
+eight workers on an aarch64 host of 32 vCPUs beside builds, which is why the
+case stands at 14. Five witnesses under `stepInto` at `BOUND = 16` reach a
+fragment held as copied, a frame that fails and leaves zeros, a frame that
+passes, is dropped and leaves zeros, two frames whose verdicts are out
+together, and a `take` whose lease says copied. `window-run-copied` checks two
+frames together, of which the first binds the manifest and the second fails,
+then a second frame of the failed fragment, and two fragments handed out as
+copied. Four mutations each end in the violation their case names:
+`window-mutant-dropped-frame-leaves-its-bytes`, a failed frame whose range
+is not cleared (`DroppedLeavesZeros`);
+`window-mutant-copied-ahead-of-the-verdict`, a fragment that reads as copied
+from the write on (`CopiedHoldsItsManifest`);
+`window-mutant-range-of-a-held-fragment-lent`, a range lent to a frame while
+the window holds its fragment (`GoodRangeStays`); and
+`window-mutant-one-range-lent-to-two-frames`, two frames checked together
+that both take the range they name (`CopiedHoldsItsManifest`).
+
 These are finite checks at the stated bounds; no refinement mapping to the
-implementation is claimed.
+implementation is claimed, and no trace of the model is replayed against the
+client.
 
 ## Visit model
 

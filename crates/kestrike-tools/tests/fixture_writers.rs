@@ -323,12 +323,13 @@ const WRITERS: [Writer; 32] = [
     Writer {
         tool: "settle_fixtures",
         style: Style::FormatRecord,
-        count: 8,
+        count: 9,
         recipes: &[
             "refused_order",
             "free_slot",
             "pressure",
             "replaced",
+            "superseded",
             "step_5e771e",
             "step_a11ce",
             "step_ddba11",
