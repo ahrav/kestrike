@@ -407,6 +407,40 @@ fn an_answer_of_a_status_other_than_200_carries_its_status_and_every_other_refus
     );
 }
 
+#[test]
+fn silence_and_a_failed_exchange_alone_of_the_untyped_errors_read_as_no_answer() {
+    use super::metadata::fault;
+    use crate::failover::admission::MetadataFault::{NoAnswer, NotUnderstood};
+    let of = |error: &io::Error| crate::failover::admission::IoCause::from(error);
+    for errno in [
+        libc::ETIMEDOUT,
+        libc::ECONNREFUSED,
+        libc::ECONNRESET,
+        libc::EPIPE,
+        libc::EHOSTUNREACH,
+        libc::ENETUNREACH,
+        libc::ENETDOWN,
+        libc::EMFILE,
+    ] {
+        let error = io::Error::from_raw_os_error(errno);
+        assert_eq!(fault(&error), NoAnswer(of(&error)), "{error}");
+    }
+    for kind in [io::ErrorKind::TimedOut, io::ErrorKind::WriteZero] {
+        let error = kind.into();
+        assert_eq!(fault(&error), NoAnswer(of(&error)), "{error}");
+    }
+    for kind in [
+        io::ErrorKind::InvalidData,
+        io::ErrorKind::FileTooLarge,
+        io::ErrorKind::NotFound,
+        io::ErrorKind::InvalidInput,
+        io::ErrorKind::Other,
+    ] {
+        let error = kind.into();
+        assert_eq!(fault(&error), NotUnderstood(of(&error)), "{error}");
+    }
+}
+
 /// The admitted grammar written over bytes alone, for the generated cases:
 /// the version, one space, three digits and a space or the line's end; then
 /// CRLF-ended header lines up to the first blank line, each `name:value`

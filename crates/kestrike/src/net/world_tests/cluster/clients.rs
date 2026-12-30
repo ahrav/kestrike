@@ -315,7 +315,7 @@ mod tests {
     use crate::net::driver::{KEY_NUMBER_BASE, Request};
     use crate::net::geometry::FRAGMENT_LEN;
     use crate::net::owner_tests::{OWNER, PRINCIPALS, key};
-    use crate::net::put_tests::{TWO_CELLS, stands_drawn, two_cells};
+    use crate::net::put_tests::{TWO_CELLS, stands_drawn, two_declared_cells};
     use crate::sim::choice::Chooser;
 
     use super::*;
@@ -343,7 +343,7 @@ mod tests {
     #[test]
     fn a_handle_of_another_clients_driver_reaches_no_driver() {
         let draws = Rc::new(RefCell::new(Chooser::record(1, &[])));
-        let cells = two_cells(&draws);
+        let cells = two_declared_cells(&draws);
         stands_drawn(
             cells,
             (OWNER, &PRINCIPALS),
