@@ -77,6 +77,16 @@ impl Wire {
     }
 }
 
+/// The fills, large and small together, that one session holds at once: the share of uploads that the owner's READY states
+/// and a product client keeps, or the client's PUT places where READY states no share.
+pub(super) fn uploads(config: &OwnerConfig) -> u32 {
+    let places = config.put.peer_puts;
+    match config.put.ahead.saturating_sub(1).min(config.caps.slots) {
+        0 => places,
+        share => share.min(places),
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Event {
     kind: u8,
@@ -303,8 +313,10 @@ impl LaidLines {
 /// When a session of `ahead` sends the PREPARE of a fill of two or more fragments.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Prepares {
-    /// Behind the owner's AUTHORITY.
+    /// As a product client does: with the BEGIN toward an owner whose READY states it, behind AUTHORITY toward another.
     #[default]
+    Stated,
+    /// Behind the owner's AUTHORITY.
     Authority,
     /// With the BEGIN at the instant, flagged, toward an owner whose READY states 1 in both bytes of `put_ahead`.
     Begin,
@@ -313,10 +325,11 @@ pub(crate) enum Prepares {
 }
 
 impl Prepares {
-    pub(crate) const RULE: &str = "authority, begin, window or whole";
+    pub(crate) const RULE: &str = "stated, authority, begin, window or whole";
 
     pub(crate) fn worded(word: &str) -> Option<Self> {
         match word {
+            "stated" => Some(Self::Stated),
             "authority" => Some(Self::Authority),
             "begin" => Some(Self::Begin),
             "window" => Some(Self::Window),
@@ -327,6 +340,7 @@ impl Prepares {
 
     pub(crate) fn word(self) -> &'static str {
         match self {
+            Self::Stated => "stated",
             Self::Authority => "authority",
             Self::Begin => "begin",
             Self::Window => "window",
@@ -1142,6 +1156,7 @@ fn run(
         wire,
         slots,
         bounds,
+        uploads: uploads(&wire.config),
         bodies,
         classes,
         ttl_ms,
@@ -1171,6 +1186,7 @@ struct Turn<'m, 'e> {
     wire: &'e Wire,
     slots: u32,
     bounds: [u32; 3],
+    uploads: u32,
     bodies: &'e [u8],
     classes: &'e [Class],
     ttl_ms: u32,
@@ -1325,7 +1341,8 @@ impl Turn<'_, '_> {
             let at = (send + turn) % self.sessions.len();
             let session = &mut self.sessions[at];
             let held: u32 = session.held.iter().sum();
-            if held >= self.slots || session.held[kind] >= self.bounds[kind] {
+            let full = kind != GETS && session.held[LARGE] + session.held[SMALL] >= self.uploads;
+            if full || held >= self.slots || session.held[kind] >= self.bounds[kind] {
                 continue;
             }
             let client = &mut session.client;
