@@ -378,7 +378,6 @@ fn a_fill_a_hit_and_an_invalidate_cross_the_rings() {
         );
         let report = scene.owner.report();
         scene.drops_repeats_alone();
-        // On a host that stands still for the peer's wait, a fragment goes twice and the owner drops the second.
         assert!(report.dropped <= u64::from(fill.again), "{report:?}");
         assert_eq!(scene.rings.moved(), report.received + report.sent);
     });
@@ -914,7 +913,7 @@ fn a_get_refused_for_want_of_a_place_is_asked_again_and_keeps_its_first_instant(
 }
 
 /// Fills whose fragment `index` the owner loses `times` times, one behind the other, until one gives what `wanted`
-/// takes. A slow host lets the peer's wait pass where the owner had lost nothing, which adds repeats and time.
+/// takes.
 fn lost(
     scene: &mut Scene<'_, '_, '_, '_>,
     (class, index, times): (u8, u32, u32),
