@@ -635,6 +635,8 @@ thread_local! {
     pub(super) static PAIRED_BARE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// PUT DATA frames passed to authentication as a group of three.
     pub(super) static TRIPLED_DATA: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Groups of PUT DATA frames from which `take_run` claimed at least one place.
+    pub(super) static RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// When `HELD_PLACES` is `Some`, `accept_data` queues claimed places for [`Owner::settle_held`].
     pub(super) static HELD_PLACES: std::cell::RefCell<Option<Vec<Place>>> = const { std::cell::RefCell::new(None) };
     /// Planted: a request is released while the device command of its read still holds its response buffers.
@@ -4183,6 +4185,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             &mut self.handing[keep..hand_over_at()],
         );
         if taken > 0 {
+            #[cfg(test)]
+            RUNS.set(RUNS.get() + 1);
             self.handed += taken;
             self.report.handled += taken as u64;
             self.offer_granted(run.table, now_us);
@@ -4423,8 +4427,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         now_us: u64,
     ) {
         let aside = std::mem::take(&mut self.set_aside);
-        for at in 0..aside {
+        let mut at = 0;
+        while at < aside {
+            if *count == 0 && at + DATA_GROUP <= aside {
+                let taken = self.take_run(at, now_us);
+                if taken > 0 {
+                    at += taken;
+                    continue;
+                }
+            }
             group[*count] = self.scratch[at].take().map(|lease| (lease, self.meta[at]));
+            at += 1;
             *count += 1;
             if *count == DATA_GROUP {
                 self.take_group(group, now_us);
