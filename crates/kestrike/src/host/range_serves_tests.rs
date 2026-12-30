@@ -237,7 +237,7 @@ impl World {
         std::fs::write(self.setup.host().proc.join("meminfo"), text).unwrap();
     }
 
-    pub(crate) fn root(&self) -> &Path {
+    pub(crate) fn state(&self) -> &Path {
         &self.setup.state
     }
 
@@ -644,7 +644,7 @@ fn an_owner_whose_store_cycle_is_not_whole_starts_no_more_and_its_neighbour_serv
         let beside = Cell::new(None);
         let seen = run(&world, |now| {
             if now.served(0) > 0 && now.served(1) > 0 && !shut.replace(true) {
-                let none = std::fs::Permissions::from_mode(0);
+                let none = std::fs::Permissions::from_mode(0o0);
                 std::fs::set_permissions(&record, none).unwrap();
             }
             let ended = |line: &String| line.starts_with("owner 1: ended ");

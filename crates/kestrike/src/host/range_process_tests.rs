@@ -137,9 +137,9 @@ fn owners_planned_below_one_root_are_refused_under_the_lock_of_another_ahead_of_
     in_a_child(name, || {
         let (own, same, other) = (World::new(8), World::new(8), World::new(9));
         let permitted: Vec<u32> = (0..12).collect();
-        let below = own.root().join("owner.0").display().to_string();
+        let below = own.state().join("owner.0").display().to_string();
         let entry = "the mappings record another device entry under the owner lock";
-        for (root, named) in [(same.root(), below.as_str()), (other.root(), entry)] {
+        for (root, named) in [(same.state(), below.as_str()), (other.state(), entry)] {
             let Err(Unreadied::Failed(line)) = readying(&own, root, &permitted) else {
                 panic!("{named}: the owners' directories stand below another root");
             };
@@ -150,7 +150,7 @@ fn owners_planned_below_one_root_are_refused_under_the_lock_of_another_ahead_of_
             world.relocked();
         }
         assert!(
-            readying(&own, own.root(), &permitted).is_ok(),
+            readying(&own, own.state(), &permitted).is_ok(),
             "control: the owners' own root"
         );
     });
