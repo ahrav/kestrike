@@ -35,6 +35,14 @@ pub(crate) fn named(var: Var<'_>) -> Result<Option<u64>, String> {
     }
 }
 
+/// The checkpoint's point at which `armed` gives its tenure a ceiling of its own.
+pub(super) fn own(armed: Armed) -> Option<Instant> {
+    match armed {
+        Armed::Pointed(at @ (Instant::CheckpointWrite | Instant::CheckpointLanded)) => Some(at),
+        _ => None,
+    }
+}
+
 /// `apart` holds the word of `var` apart from an arming that gives its tenure a ceiling of its own.
 ///
 /// # Errors
@@ -42,8 +50,8 @@ pub(crate) fn named(var: Var<'_>) -> Result<Option<u64>, String> {
 /// The variable's name with the point's, for the word beside a tenure that arms its hold at a checkpoint's write; and
 /// [`named`]'s.
 pub(super) fn apart(var: Var<'_>, armed: Armed) -> Result<(), String> {
-    match (named(var)?, armed) {
-        (Some(_), Armed::Pointed(at @ (Instant::CheckpointWrite | Instant::CheckpointLanded))) => {
+    match (named(var)?, own(armed)) {
+        (Some(_), Some(at)) => {
             let point = Reader::name(POINT);
             let beside = format!("no word beside a hold that {point} arms at {}", at.name());
             Err(admits(CEILING, &beside))

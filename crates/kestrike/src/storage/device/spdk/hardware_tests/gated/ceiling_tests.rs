@@ -5,15 +5,15 @@ use std::ffi::OsString;
 
 use super::super::cell::binding::{Binder, Host};
 use super::super::cell::commands::{Owner, own_euid};
-use super::super::cell::exercise::USAGE;
+use super::super::cell::exercise::{USAGE, record_name, tenure_record};
 use super::super::cell::owner::Opened;
-use super::super::cell::tools::sha256_of;
-use super::commands::{Cased, admitted, arms, ceiling, owner_under, start_under};
+use super::super::cell::state;
+use super::commands::{Cased, admitted, ceiling, owner_under, start_under};
 use super::commands_tests::Lingering;
 use super::commands_tests::custody::{Cycle, Log};
-use super::hold::{Armed, Header, Writes};
+use super::hold::Armed;
 use super::instant::Instant;
-use super::instant_tests::heard;
+use super::instant_tests::{heard, read_by};
 use super::instants::Given;
 use super::owner_tests::{Doubled, Run, record, rig, shape, tenured_by};
 use crate::bind::authority_tests::owner_setup;
@@ -112,6 +112,10 @@ fn beside(point: &str) -> String {
 /// namespace, so the rows of the second kind run there alone.
 #[test]
 fn another_word_and_the_word_beside_a_checkpoint_s_point_refuse_the_start_with_the_usage_text() {
+    let ruled = Host::system().in_initial_pid_namespace().ok() == Some(true);
+    if !ruled {
+        eprintln!("skipped: the rows beside an armed point need the host's PID namespace");
+    }
     crate::exact_child::run(
         "storage::device::spdk::hardware_tests::gated::ceiling_tests::another_word_and_the_word_beside_a_checkpoint_s_point_refuse_the_start_with_the_usage_text",
         std::time::Duration::from_secs(120),
@@ -130,7 +134,7 @@ fn another_word_and_the_word_beside_a_checkpoint_s_point_refuse_the_start_with_t
                 (Some("60000000000"), None, unknown.to_owned()),
                 (Some("60000000000"), Some(written), unknown.to_owned()),
             ];
-            if host.in_initial_pid_namespace().ok() == Some(true) {
+            if ruled {
                 rows.push((Some("plan"), Some(written), beside(written)));
                 rows.push((Some("plan"), Some(landed), beside(landed)));
             }
@@ -171,48 +175,45 @@ fn another_word_and_the_word_beside_a_checkpoint_s_point_refuse_the_start_with_t
 
 /// The start's binder and the owner's admission each refuse `plan` where the cycle's first tenure arms its hold at a
 /// checkpoint's write, and admit it at every other point. A later tenure of the cycle names the same point beside the
-/// first one's writes record and arms nothing: the word is admitted at each point, and the tenure takes the plan's
-/// ceiling. A start hands its owner's unit the point and the word together.
+/// first one's writes record and arms nothing: both admit the word at each point, the start hands its owner's unit the
+/// point and the word together, and the tenure takes the plan's ceiling.
 #[test]
 fn the_word_is_refused_beside_the_arming_of_a_checkpoint_s_point_and_admitted_for_a_later_tenure() {
     for point in Instant::POINTS {
         let mut cycle = Cycle::new();
         cycle.started(1);
-        let (own, base, name) = (
-            worded(Some("plan"), Some(point.name())),
-            cycle.base(),
-            point.name(),
-        );
-        let cycled = cycle.var();
-        let var = |name: &str| own(name).or_else(|| cycled(name));
+        let (base, name) = (cycle.base(), point.name());
         let given = read(Some("plan"), Some(name)).unwrap();
-        let both = [
-            ("KESTRIKE_CELL_POINT", name),
-            ("KESTRIKE_CELL_CEILING", "plan"),
-        ];
-        assert_eq!(
-            given.passed(),
-            both.map(|(name, word)| (name.to_owned(), word.to_owned()))
-        );
-        let binder = Cased(Binder::new(cycle.host.clone(), cycle.state.clone()), given);
-        let start = super::commands::worded(&var, binder).map(drop);
-        let owner = admitted(&var, &base, 1);
+        let admissions = |cycle: &Cycle, ordinal: u64| {
+            let (own, cycled) = (worded(Some("plan"), Some(name)), cycle.var());
+            let var = |name: &str| own(name).or_else(|| cycled(name));
+            let binder = Cased(Binder::new(cycle.host.clone(), cycle.state.clone()), given);
+            let start = super::commands::worded(&var, binder).map(|owner| owner.passed());
+            (start, admitted(&var, &base, ordinal))
+        };
+        let (start, owner) = admissions(&cycle, 1);
         let refused = name.starts_with("checkpoint").then(|| beside(name));
         assert_eq!(start.err(), refused, "the start: {name}");
         let armed = refused.map_or(Ok(Armed::Pointed(point)), Err);
         assert_eq!(owner, armed, "the owner: {name}");
 
-        let first = Header {
-            run: base.run.clone(),
-            cycle: base.cycle,
-            ordinal: 1,
-            started: sha256_of(b"the record of the start 1"),
-            instant: point,
-        };
-        drop(Writes::begin(&cycle.state, &first).unwrap());
-        let later = arms(&var, &cycle.state, (&base.run, base.cycle));
-        assert_eq!(later, Ok(Armed::Later(point, 1)), "{name}");
-        let ceiling_ns = ceiling(Armed::Later(point, 1), given.ceiling_ns, 160);
-        assert_eq!(ceiling_ns, 60_000_000_000, "{name}");
+        drop(super::commands::recorded(&base, 1, Armed::Pointed(point)).unwrap());
+        let entered = tenure_record(&base, 1);
+        let tenure = record_name("tenure", 1);
+        state::publish(&cycle.state, &tenure, entered.as_bytes()).unwrap();
+        read_by(&mut cycle, 2);
+        let (start, owner) = admissions(&cycle, 2);
+        let passed = start.unwrap();
+        for (name, word) in [("POINT", name), ("CEILING", "plan")] {
+            let pair = (format!("KESTRIKE_CELL_{name}"), word.to_owned());
+            assert!(passed.contains(&pair), "{pair:?}: {passed:?}");
+        }
+        let later = owner.unwrap();
+        assert_eq!(later, Armed::Later(point, 1), "{name}");
+        assert_eq!(
+            ceiling(later, given.ceiling_ns, 160),
+            60_000_000_000,
+            "{name}"
+        );
     }
 }

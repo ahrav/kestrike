@@ -1168,11 +1168,9 @@ pub(super) fn handed(shape: &Shape, (pattern, width): (Pattern, u32)) -> (Wide<'
 /// sixteenth of the limit at an armed checkpoint's write, else `planned`, the plan's where the start's word names it,
 /// and [`TIME_CEILING_NS`] where the word is unset.
 pub(super) fn ceiling(armed: hold::Armed, planned: Option<u64>, limit_s: u64) -> u64 {
-    match armed {
-        hold::Armed::Pointed(Instant::CheckpointWrite | Instant::CheckpointLanded) => {
-            limit_s.saturating_mul(1_000_000_000 / 16)
-        }
-        _ => planned.unwrap_or(TIME_CEILING_NS),
+    match super::ceiling::own(armed) {
+        Some(_) => limit_s.saturating_mul(1_000_000_000 / 16),
+        None => planned.unwrap_or(TIME_CEILING_NS),
     }
 }
 
@@ -1752,14 +1750,14 @@ pub(super) fn hosted_over<U>(
 /// Under the word of the capture ceiling ([`super::ceiling`]) the owner it launches captures on the ceiling of the
 /// product's plan, 60 seconds. Each start reads the word for its own tenure. The owner opens its channel, and its
 /// ready record stands, only behind its tenure's first committed Publish. A tenure that opens cold owes that Publish
-/// from its open, whatever the ceiling; where the pass that served it wrote a unit and committed none, the retry
-/// starts one ceiling behind that pass's start. A restart that opens warm owes none, and its first pass starts at the
-/// first of two: one ceiling behind its open, or its open itself, where the journal that the store records behind the
-/// named cut, whichever tenure reserved it, is longer than the margin of the tenure's bounds ([`Wide`]). A tenure
-/// reserves one step of those bounds, twice the margin, when it opens its journal, so as a rule a restart behind it
-/// starts its pass at its open. A restart waits the 60 seconds, inside the start's limit, where that record is no
-/// longer than the margin, as behind a first tenure that was ended ahead of its journal's opening: this is read from
-/// the code, and no case runs it.
+/// from its open, whatever the ceiling; where the pass that served it staged a unit write and committed none, the
+/// retry is due one ceiling behind that pass's start. A restart that opens warm owes none for its open alone, and its
+/// first pass is due at the first of two: about one ceiling behind its open, or its open itself, where the journal
+/// that the store records behind the named cut, whichever tenure reserved it, is longer than the margin of the
+/// tenure's bounds ([`Wide`]), or where its load or that journal asks for a Publish on other grounds. A tenure asks
+/// for one step of those bounds, twice the margin, when it opens its journal, so as a rule the first pass of a
+/// restart behind it is due at its open. Where nothing asks for one, a restart waits the 60 seconds, inside the
+/// start's limit, as behind a first tenure that was ended ahead of its journal's opening.
 /// Its owner object is
 /// [`worded`]'s, which reads the start's words of the writes record and hands the owner's unit what `var` names.
 /// Behind the launch it exits as [`behind_launch`] does.

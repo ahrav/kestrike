@@ -1,12 +1,14 @@
 //! A tenure under the plan's capture ceiling is ended behind its acts as a kill ends it, and the restart takes the
 //! acts from the journal.
 
+use std::os::fd::AsFd;
+
 use super::super::ceiling_tests::read;
 use super::super::owner::VETTING;
 use super::super::owner_tests::{record, shard_read, shard_record};
 use super::*;
-use crate::failover::records::{Record as _, ShardRecord};
-use crate::storage::store::Key;
+use crate::failover::records::{Ancestry, Record as _, ShardRecord};
+use crate::storage::store::{FileLog, Key, Version};
 use crate::storage::{DELTA_REPLAY_PLANT, DeltaReplayPlant};
 
 /// The restart behind a kill under the plan's ceiling: its start's record, the acts of the pattern, and the keys that
@@ -39,6 +41,7 @@ fn restarted<G>(ahead: impl FnOnce(&Cycle) -> G) -> Restarted {
     });
     assert_eq!(first.open, Opened::Cold, "{first:?}");
     assert_ne!(first.stopped, Stopped::Clean, "no kill: {first:?}");
+    assert_eq!(first.ended, None, "it ended ahead of the kill: {first:?}");
     assert_eq!(filled, (0, String::new()));
     let acts = cycle.acts.steps().count() as u64;
     let asked = cycle.record(1).expect("the record behind the fill's asks");
@@ -61,7 +64,6 @@ fn restarted<G>(ahead: impl FnOnce(&Cycle) -> G) -> Restarted {
     drop(held);
     assert_eq!(second.open, Opened::Warm, "{second:?}");
     let start = record(&cycle.setup, "cell-gated.2");
-    assert_eq!(start["checkpoint_named"], true, "{start}");
     let result = tagged(&out, "RESULT").expect("a result");
     assert_eq!((exit, &result["ok"]), (0, &json!(true)), "{out}");
     let filled = refilled(&cycle.acts);
@@ -82,6 +84,7 @@ fn restarted<G>(ahead: impl FnOnce(&Cycle) -> G) -> Restarted {
 #[test]
 fn a_restart_behind_a_kill_under_the_plan_s_ceiling_takes_every_act_from_the_journal() {
     let ran = restarted(|_| ());
+    assert_eq!(ran.start["checkpoint_named"], true, "{}", ran.start);
     let expected = json!({"installed": ran.filled, "omitted": 0, "replayed": ran.acts});
     assert_eq!(ran.start["recovery"], expected);
 }
@@ -106,9 +109,9 @@ fn a_replay_that_drops_the_removals_passes_the_check_and_states_the_entries_it_o
     assert_eq!(ran.start["recovery"], expected);
 }
 
-/// The restart's sequence reads the shard record again behind the vetting step, and its load takes its cut from that
-/// read. The record that the vetting step reads names a cut behind every act, and the one the sequence reads the cut
-/// that stood at the kill: the count holds each act.
+/// The restart's sequence reads the shard record again behind the vetting step, and its load follows that read. Here
+/// the vetting step reads the record as it stood ahead of the interrupted tenure's first Publish, which names no
+/// checkpoint and no journal, and the sequence the one that stood at the kill: the count holds each act.
 #[test]
 fn the_count_follows_the_record_that_the_load_took_and_not_the_one_that_was_vetted() {
     struct Unhooked;
@@ -118,27 +121,34 @@ fn the_count_follows_the_record_that_the_load_took_and_not_the_one_that_was_vett
         }
     }
     let ran = restarted(|cycle| {
-        let (lock, path) = (
-            &cycle.setup.lock,
-            cycle.dir().join(crate::soak::STORE_DIR).join("shard-1"),
-        );
+        let store = cycle.dir().join(crate::soak::STORE_DIR);
+        let path = store.join("shard-1");
         let stood = shard_read(&cycle.setup);
         let record = *stood.value();
-        let end = record.ancestry.as_slice().last().expect("a journal").end;
         let vetted = ShardRecord {
-            cut: end - 1,
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::default(),
             ..record
         };
-        let written = |record: &ShardRecord| {
-            let expect = shard_read(&cycle.setup).version();
-            crate::soak::planted(lock, Key::Shard(record.shard), expect, record.encode());
+        assert_eq!(record.succeeds(&vetted), Ok(()), "premise");
+        let written = |record: &ShardRecord, expect: Version| {
+            let key = Key::Shard(record.shard);
+            crate::soak::planted(&cycle.setup.lock, key, expect, record.encode());
             std::fs::read(&path).unwrap()
         };
-        let (first, second) = (written(&vetted), written(&record));
+        let first = written(&vetted, stood.version());
+        let second = written(&record, stood.version().next().unwrap());
         std::fs::write(&path, first).unwrap();
+        // The watermark holds the named record's mark, which a read of the earlier record would break.
+        std::fs::remove_file(store.join("watermark")).unwrap();
+        let held = std::fs::File::open(&store).unwrap();
+        let mut log = FileLog::in_dir(held.as_fd(), "watermark").unwrap();
+        log.seed().unwrap();
         let hook = Box::new(move || std::fs::write(&path, &second).unwrap());
         VETTING.with(|at| *at.borrow_mut() = Some(hook));
         Unhooked
     });
+    assert_eq!(ran.start["checkpoint_named"], false, "{}", ran.start);
     assert_eq!(ran.start["recovery"]["replayed"], ran.acts);
 }

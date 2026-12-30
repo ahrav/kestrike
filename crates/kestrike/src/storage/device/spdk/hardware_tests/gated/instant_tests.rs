@@ -721,7 +721,7 @@ fn held_to_its_start(cycle: &Cycle, hold: &dyn Fn() -> Result<(), String>) {
 /// Publishes in the cycle's state directory the start record of the start `ordinal` and a report of that
 /// start through the kernel's node, which states that record's digest and a record that did not replay:
 /// what a start that made its reading at its bind step leaves ahead of its owner.
-fn read_by(cycle: &mut Cycle, ordinal: u64) {
+pub(super) fn read_by(cycle: &mut Cycle, ordinal: u64) {
     cycle.started(ordinal);
     let (base, dir) = (cycle.base(), cycle.state.as_path());
     let report = Report {

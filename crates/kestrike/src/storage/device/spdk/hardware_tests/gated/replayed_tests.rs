@@ -2,6 +2,8 @@ use super::replayed::Replayed;
 use crate::failover::records::{
     Ancestry, FIRST_SLOT_UNIT, Layout, NamedCheckpoint, ShardRecord, Suffix,
 };
+use crate::storage::device::BlockWrite;
+use crate::storage::record::Crc32c;
 use crate::storage::recovery::delta::{Block, Cause, Record};
 use crate::storage::recovery::delta_tests::{
     SESSION, block, packed_as, packed_at, packed_sectored, remove, shard, wide,
@@ -13,6 +15,13 @@ type Row<'u> = (&'static str, u64, Vec<Suffix>, Vec<(u64, &'u Unit)>, u64);
 
 /// The blocks of the journal's region.
 const REGION: u64 = 4;
+/// Three checkpoint slots of two units stand ahead of the journal's region.
+const LAYOUT: Layout = Layout {
+    units: FIRST_SLOT_UNIT + 6 + REGION,
+    slots: 3,
+    slot_units: 2,
+    entries: 41,
+};
 /// A session behind [`SESSION`] in its generation.
 const LATER: u64 = SESSION + 2;
 
@@ -43,20 +52,19 @@ pub(super) fn loaded(cut: u64, suffixes: &[Suffix]) -> ShardRecord {
 
 /// The device's range of the journal's block `lsn`.
 pub(super) fn at(lsn: u64) -> DeviceRange {
-    let unit = FIRST_SLOT_UNIT + lsn % REGION;
+    let unit = FIRST_SLOT_UNIT + 6 + lsn % REGION;
     DeviceRange::new(unit * IO_UNIT as u64, IO_UNIT as u32).unwrap()
 }
 
-pub(super) fn begun(record: &ShardRecord) -> Replayed {
+pub(super) fn begun() -> Replayed {
     let replayed = Replayed::default();
-    let layout = Layout {
-        units: FIRST_SLOT_UNIT + REGION,
-        slots: 0,
-        slot_units: 0,
-        entries: 0,
-    };
-    replayed.begun(record, &layout);
+    replayed.begun(&LAYOUT);
     replayed
+}
+
+/// The count over the suffixes of `record`, in blocks of the atomic encoding.
+pub(super) fn counted(replayed: &Replayed, record: &ShardRecord) -> Option<u64> {
+    replayed.counted((record, &LAYOUT), (Crc32c::detect(), BlockWrite::Atomic))
 }
 
 /// The block `lsn` of `session` with two fills.
@@ -157,35 +165,42 @@ fn the_count_holds_each_whole_record_behind_the_cut_and_ahead_of_its_suffix_s_fi
     ];
     for (name, cut, suffixes, blocks, expected) in rows {
         let record = loaded(cut, &suffixes);
-        let replayed = begun(&record);
+        let replayed = begun();
         for (lsn, unit) in blocks.iter().chain(&blocks) {
             assert!(replayed.takes(at(*lsn)), "{name}");
             replayed.read(at(*lsn), &unit[..]);
         }
-        assert_eq!(replayed.counted(&record), Some(expected), "{name}");
+        let write = match name {
+            "a sealed block" => BlockWrite::Sealed,
+            _ => BlockWrite::Atomic,
+        };
+        let count = replayed.counted((&record, &LAYOUT), (Crc32c::detect(), write));
+        assert_eq!(count, Some(expected), "{name}");
         assert!(!replayed.takes(at(0)), "{name}: the count has ended");
     }
 }
 
-/// A count states no figure for a block that no read returned, takes no read ahead of the journal's region or past
-/// it, and is begun by no restart whose record names no checkpoint, so the survey of a cold open is copied nowhere.
+/// A count takes the reads of the journal's region alone, from its first block behind the checkpoint slots to its
+/// last. It states no figure for a block that no read returned, and none for a load of another layout, whose blocks
+/// stand at other addresses.
 #[test]
-fn a_block_that_no_read_returned_and_a_record_with_no_checkpoint_give_no_count() {
+fn a_block_that_no_read_returned_and_a_load_of_another_layout_give_no_count() {
     let record = loaded(0, &[suffix(SESSION, 0, 2, 2)]);
-    let replayed = begun(&record);
+    let replayed = begun();
     let (first, last) = (at(0), at(REGION - 1));
-    let ahead = DeviceRange::new(first.start() - IO_UNIT as u64, IO_UNIT as u32).unwrap();
+    let slot = DeviceRange::new(first.start() - IO_UNIT as u64, IO_UNIT as u32).unwrap();
     let past = DeviceRange::new(last.end(), IO_UNIT as u32).unwrap();
-    let taken = [ahead, first, last, past].map(|device| replayed.takes(device));
+    let taken = [slot, first, last, past].map(|device| replayed.takes(device));
     assert_eq!(taken, [false, true, true, false]);
     replayed.read(at(0), &two_fills(SESSION, 0)[..]);
-    assert_eq!(replayed.counted(&record), None);
+    assert_eq!(counted(&replayed, &record), None);
 
-    let unnamed = ShardRecord {
-        checkpoint: None,
-        ..loaded(0, &[])
-    };
-    let replayed = begun(&unnamed);
-    assert!((0..REGION).all(|lsn| !replayed.takes(at(lsn))));
-    assert_eq!(replayed.counted(&unnamed), None);
+    let moved = Layout { slots: 4, ..LAYOUT };
+    let record = loaded(0, &[suffix(SESSION, 0, 1, 1)]);
+    for (layout, expected) in [(LAYOUT, Some(2)), (moved, None)] {
+        let replayed = begun();
+        replayed.read(at(0), &two_fills(SESSION, 0)[..]);
+        let count = replayed.counted((&record, &layout), (Crc32c::detect(), BlockWrite::Atomic));
+        assert_eq!(count, expected, "{layout:?}");
+    }
 }

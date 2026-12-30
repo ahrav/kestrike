@@ -5558,6 +5558,10 @@ fn a_checkpoint_s_point_alone_lengthens_the_capture_s_ceiling_to_a_sixteenth_of_
     ] {
         assert_eq!(planned(armed), plan, "{armed:?} under the plan's word");
     }
+    for point in [Instant::CheckpointWrite, Instant::CheckpointLanded] {
+        let own = planned(Armed::Pointed(point));
+        assert_eq!(own, 10_000_000_000, "{} keeps its own", point.name());
+    }
     let source = include_str!("commands.rs");
     let body = &source[source.find("\nfn tenure(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];

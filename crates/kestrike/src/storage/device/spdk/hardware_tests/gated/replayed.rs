@@ -11,8 +11,8 @@
 //! - NO-COMMAND: The count submits no device command and holds none back. A read's bytes are copied at the read's
 //!   completion, ahead of that completion's hand-over to the cache.
 //! - RESTART-ALONE: Reads are taken from [`Replayed::begun`], which a restart's vetting step calls, until the first
-//!   serving turn behind the open ends the count. Every other read passes unseen, and so does each read of a restart
-//!   whose record names no checkpoint, which opens cold and replays nothing.
+//!   serving turn behind the open ends the count. Every other read passes unseen. A restart begins the count whatever
+//!   its vetted record names, since its load follows a later read of the record.
 //! - AHEAD-OF-A-HOLE: The count holds each record that decodes whole ahead of its suffix's first hole. Behind an
 //!   open that installed the load, those are the records that the replay had to apply.
 
@@ -40,12 +40,11 @@ struct Journal {
 }
 
 impl Replayed {
-    pub(crate) fn begun(&self, record: &ShardRecord, layout: &Layout) {
-        let journal = record.checkpoint.map(|_| Journal {
+    pub(crate) fn begun(&self, layout: &Layout) {
+        *self.0.borrow_mut() = Some(Journal {
             layout: *layout,
             blocks: BTreeMap::new(),
         });
-        *self.0.borrow_mut() = journal;
     }
 
     /// Whether the count takes the bytes of a read of `device`: a read inside the delta region of a begun count.
@@ -65,12 +64,19 @@ impl Replayed {
     }
 
     /// Ends the count and returns it over the suffixes of `loaded`, the record that the load took its cut and its
-    /// suffixes from. The vetting step's record can be an earlier one. It returns `None` where no count was begun and
-    /// where no read returned a block of those suffixes that the walk came to.
-    pub(crate) fn counted(&self, loaded: &ShardRecord) -> Option<u64> {
-        self.0.take()?.records(loaded)
+    /// suffixes from, in blocks of the encoding `seal`, the attach's own. The vetting step's record can be an earlier
+    /// one. It returns `None` where no count stands, where `layout`, the load's, is another than the one the count was
+    /// begun with, and where no read returned a block that the walk came to.
+    pub(crate) fn counted(
+        &self,
+        (loaded, layout): (&ShardRecord, &Layout),
+        seal: (Crc32c, BlockWrite),
+    ) -> Option<u64> {
+        let journal = self.0.take().filter(|journal| journal.layout == *layout)?;
+        journal.records(loaded, seal)
     }
 
+    /// Ends the count with no figure.
     pub(crate) fn ended(&self) {
         self.0.take();
     }
@@ -82,37 +88,34 @@ impl Journal {
         self.layout.units - delta_blocks(&self.layout)
     }
 
-    fn records(&self, loaded: &ShardRecord) -> Option<u64> {
+    fn records(&self, loaded: &ShardRecord, seal: (Crc32c, BlockWrite)) -> Option<u64> {
         let ancestry = loaded.ancestry.as_slice();
         let ranges = replayed(ancestry, loaded.cut, &self.layout);
         let sessions = ancestry.iter().map(|suffix| suffix.session);
-        let whole = |(session, lsns)| self.whole((loaded.shard, session), lsns);
+        let whole = |(session, lsns)| self.whole((loaded.shard, session), lsns, seal);
         sessions.zip(ranges).map(whole).sum()
     }
 
     /// The records of the suffix of `session` that decode whole in the blocks `lsns`, ahead of the first block
     /// or record that does not. `None` where no read returned a block ahead of that one.
-    fn whole(&self, (shard, session): (Shard, u64), lsns: std::ops::Range<u64>) -> Option<u64> {
-        let crc = Crc32c::detect();
+    fn whole(
+        &self,
+        (shard, session): (Shard, u64),
+        lsns: std::ops::Range<u64>,
+        (crc, write): (Crc32c, BlockWrite),
+    ) -> Option<u64> {
         let (first, region) = (self.first(), delta_blocks(&self.layout));
         let (mut assembler, mut count) = (Assembler::default(), 0);
         for lsn in lsns {
-            let block = self.blocks.get(&(first + lsn % region))?;
+            let mut unit = self.blocks.get(&(first + lsn % region))?.clone();
             let expected = Block {
                 shard,
                 session,
                 lsn,
             };
-            let verified =
-                |write: &BlockWrite| delta::verifies(crc, *write, expected, session, block);
-            let mut unit = block.clone();
-            let parts = ([BlockWrite::Atomic, BlockWrite::Sealed]
-                .into_iter()
-                .find(verified))
-            .and_then(|write| {
-                delta::open(crc, write, expected, session, &mut unit, Vec::new()).ok()
-            })
-            .filter(|parts| assembler.admit(parts).is_ok());
+            let parts = delta::open(crc, write, expected, session, &mut unit, Vec::new())
+                .ok()
+                .filter(|parts| assembler.admit(parts).is_ok());
             let Some(parts) = parts else {
                 return Some(count);
             };

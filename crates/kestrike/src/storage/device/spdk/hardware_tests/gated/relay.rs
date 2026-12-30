@@ -1,5 +1,5 @@
-//! `Sampled` and `Relayed` share a loss cell for the gated owner's driver. `Sampled` also hands the count of a
-//! restart's replayed records ([`Replayed`]) the bytes that the recovery's reads of the journal returned.
+//! `Sampled` and `Relayed` share a loss cell for the gated owner's driver. `Sampled` also hands [`Replayed`], the
+//! count of the suffix records that a restart's recovery read whole, the bytes that its reads of the journal returned.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -20,8 +20,8 @@ pub(crate) struct Sampled<D> {
     /// A configured `tap` receives every reservation report, including reports the inner driver rejects.
     tap: Option<Tap>,
     unwound: Rc<Cell<bool>>,
-    /// Polls reuse the buffer so the armed cut's ring, and the count of the replayed records while a read it takes
-    /// is outstanding, can observe completions before the caller receives them.
+    /// Polls reuse the buffer so the armed cut's ring, and `replayed` while a read it takes is outstanding, can
+    /// observe completions before the caller receives them.
     picked: Vec<Completion>,
     ring: Option<Rc<Ring>>,
     replayed: Rc<Replayed>,
@@ -177,8 +177,9 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
             self.sample();
             return;
         }
-        // An inner pick or an observer that unwinds leaves no ring and none of the outstanding reads: the ring looks
-        // at no later poll of the driver, and no later completion under a token of theirs is taken as one of them.
+        // An inner pick or an observer that unwinds leaves no ring, none of the outstanding reads and no count: the
+        // ring looks at no later poll of the driver, and a completion whose bytes went unseen can be of a block that
+        // the count holds from an earlier read.
         let (ring, mut reads) = (self.ring.take(), std::mem::take(&mut self.reads));
         let mut picked = std::mem::take(&mut self.picked);
         picked.clear();
@@ -201,6 +202,7 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
         }
         self.picked = picked;
         if let Err(payload) = looked {
+            self.replayed.ended();
             std::panic::resume_unwind(payload);
         }
         (self.ring, self.reads) = (ring, reads);

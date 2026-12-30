@@ -1918,7 +1918,7 @@ where
             });
             restarting.set(matches!(read, Role::Restart).then_some(record.reach));
             if matches!(read, Role::Restart) {
-                replayed.begun(record, &volume.layout);
+                replayed.begun(&volume.layout);
             }
             let outdated = match (read, sized_as_owner) {
                 // `vet` requires owner sizing only for `Fresh` and `Restart` reads.
@@ -2427,7 +2427,11 @@ where
                         let recovery = match (open, restarting.get()) {
                             (Opened::Warm, Some(_)) => {
                                 let loaded = crate::host::serve::tests::loaded_record(owner);
-                                let counted = loaded.and_then(|loaded| replayed.counted(&loaded));
+                                let loaded = loaded.zip(owner.warm_layout());
+                                let seal = super::super::cell::binding::seal(storage);
+                                let counted = (loaded.zip(seal)).and_then(|(loaded, seal)| {
+                                    replayed.counted((&loaded.0, &loaded.1), seal)
+                                });
                                 let Some(counted) = counted else {
                                     return Some(Exit::Fault("replayed records".to_owned()));
                                 };
