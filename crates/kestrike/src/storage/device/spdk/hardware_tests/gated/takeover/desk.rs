@@ -115,7 +115,9 @@ pub(super) fn laid(armed: Armed) -> (Shared, Worker) {
 }
 
 impl Desk {
-    /// `confirms` is whether each record so far was confirmed and the worker still serves, as far as its answers show.
+    /// `confirms` is whether each record so far was confirmed and the worker still serves, as far as its answers show. It
+    /// reads the worker's last answer, so one refill can still go out behind the worker's end, and that refill stands in no
+    /// record.
     pub(super) fn confirms(&self) -> bool {
         !self.unconfirmed && !self.exchange.gone
     }

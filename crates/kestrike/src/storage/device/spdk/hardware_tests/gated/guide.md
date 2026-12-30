@@ -341,9 +341,9 @@ ledger row.
 
 ## The takeover's word
 
-`KESTRIKE_CELL_TAKEOVER` arms the exercise in which a former keeps writes of known bytes in flight up to its end
-and a
-successor preempts its registration. It names the form of the takeover. The exercise of the section "The takeover's cases" is another one: there the
+`KESTRIKE_CELL_TAKEOVER` arms the exercise in which a former runs a stream of writes of known bytes and a successor
+preempts its registration. The stream aims at writes in flight up to the former's end, and no record shows that it kept
+them so. The word names the form of the takeover. The exercise of the section "The takeover's cases" is another one: there the
 provider detaches the former's volume ahead of the successor's start.
 
 | Word | Form |
@@ -497,8 +497,9 @@ another one.
 `pending` runs behind the fill, on the host of the former, with the fill's `KESTRIKE_CELL_KEYS`. It waits until the
 owner's record shows the journal idle: certified and
 persisted to its end, with every acknowledged act owed and no act in flight. A checkpoint's capture or publication
-can still run or start behind that, so the line shows no quiet store: in the forms `foreign` and `refused` the three
-listings above void a cycle whose store moved. Then `pending` asks the disk to keep one
+can still run or start behind that, so the line shows no quiet store: in the forms `foreign` and `refused` the caller
+discards a cycle whose three listings above differ or are missing, and equal ones do not show that nothing moved
+between them. Then `pending` asks the disk to keep one
 write submitted for each named extent, and prints `PENDING <record>` once four writes that the driver took are out
 together, behind a pick that offered them to the device. It exits 1 with
 no line where the journal or the record does not come inside `KESTRIKE_CELL_LIMIT_S`, which bounds each of the two
@@ -3010,10 +3011,10 @@ same names and bytes.
   open record, or the open is not `warm`. The unit stays active behind that exit until `stop` ends it.
 - **`successor_owner`** admits the carried store, plays the zone loop's acts and takes the volume over.
   Ahead of its first store call it reads every entry of the carried `soak-store` and keeps each file's name
-  and SHA-256, which the record states as `carried`: no store call of B stands ahead of the read, so the
-  digests are those of the files as the caller copied them, and the caller compares them with the digests
-  it took on A. A `soak-store` that is a link, a directory with more than 4,096 entries or whose rows take more
-  than half of a record file, an entry that is no regular file and a file above
+  and SHA-256, which the record states as `carried`: the digests of the files that the start listed there,
+  ahead of any store call of B. The caller compares them with the digests
+  it took on A. A `soak-store` that is a link, a directory with more than 4,096 entries, an entry that is no
+  regular file and a file above
   1 MiB are refused there.
   Ahead of every store write and device step it refuses, with the code `carried`, a state directory with no
   `soak-store`, a store with no shard record, no record of the bound volume or a missing coverage page, a
@@ -3061,7 +3062,7 @@ hexadecimal) and `rows` (each registrant's `cntlid`, `holder`, `key` and `host_i
 also holds `former` (A's side in the same members, as the carried records state it), `detached_us`,
 `settle_us`, `listings`, `acts` (each act that ran, in order, with `at_us` and `outcome`: `ok` or the
 product's error), `carried` and three sentences: `zone_loop`, `waits` and `writers`. `carried` is an array
-with one object for each file of the carried store, `{"name": <file name>, "sha256": <64 lowercase
+with one object for each file that the start listed in the carried store, `{"name": <file name>, "sha256": <64 lowercase
 hexadecimal digits>}`, in the byte order of the names, or null where the store directory was not read
 whole. A restart's record also holds `behind`, `{"boot_id", "ordinal", "session"}` of the takeover's start
 as its start record and its `cell-successor` state them, `boot_id`, the boot its own start record
@@ -3071,7 +3072,10 @@ host's Unix time in microseconds. The three sentences are fixed text that every 
 refused one among them. `zone_loop` has one text for a start with no form, a played mark behind the provider's
 detach, and another for a start armed `foreign` or `refused`, a made mark with no detach of the former behind it, and
 `writers` has a second text for such a start as well, which says that the former's directory was copied while the
-former served. The record of such a start alone holds one member more, `detach`, whose one value is `none`. The
+former served. The text of a start with no form names that detach by the caller's word alone, since no command can tell
+made words from the provider's: behind the cut's `takeover`, the one exception that gives such a start made words, it is
+no evidence of a detach, and a cycle that gave made words to another start with no form is no result. The record of a start
+armed `foreign` or `refused` alone holds one member more, `detach`, whose one value is `none`. The
 record's reader takes the member and those two sentences together or none of the three, and `successor_start` exits 1
 where the record states another mark than
 the start's word gives. The record's reader refuses a member that is missing or unknown in the record, in
