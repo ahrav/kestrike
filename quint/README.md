@@ -5291,7 +5291,9 @@ that tombstone with the tail and brings its entry back the same way.
 `RecoveredIntact` names those two exceptions. The model's `recover` computes its load whatever the
 damage and installs none of it over a damaged history, and the Rust `SuffixReport::installable` is false for a load with a
 damage hole, so `Retained` and the `RecoveredIntact` exception describe the
-entries a replay computes.
+entries a replay computes. That is the first exception, over a damaged
+history. The second needs a load that reports no damage, and it excuses
+entries that the load installs.
 
 ### The ring of a tenure of single reach
 
