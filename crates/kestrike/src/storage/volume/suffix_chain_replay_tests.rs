@@ -32,6 +32,7 @@ use crate::storage::lookup_tests::lookup;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::delta::{self, Cause, Record, identity_of};
 use crate::storage::recovery::delta_tests::{packed_at, renamed};
+use crate::storage::recovery::suffix::SuffixLog;
 use crate::storage::recovery::{Capture, CaptureEntry, CaptureEpoch, SideCap};
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store::{Key, Read, Refusal, StoreError};
@@ -420,8 +421,8 @@ impl World {
     }
 
     /// The store lane's open over a record that names no checkpoint: it asks the store nothing and leaves the log
-    /// closed. The model gives the tenure its range at once. The slot that the drop left unnamed and the intact blocks
-    /// stand on the medium behind it.
+    /// closed and unplaced. The model gives the tenure its range at once. The slot that the drop left unnamed and the
+    /// intact blocks stand on the medium behind it.
     fn unopened(
         &self,
         storage: &Storage<TestPlatform>,
@@ -434,9 +435,17 @@ impl World {
         let held = (read.clone(), own);
         let opened = open_loaded(&mut client, &mut possible, held, (storage, ends), bounds).0;
         let unread = self.records.0.borrow().asked() == asked;
-        let closed = storage.with_suffix(|log| !log.is_open()) == Ok(true);
-        if !unread || !closed || opened != Ok((read, false)) {
+        if !unread || opened != Ok((read, false)) {
             return Err(format!("open of an unnamed record {opened:?}"));
+        }
+        // A log that took no place holds an empty range at 0, where the code starts the tenure's first suffix.
+        let range = |log: &mut SuffixLog| {
+            let own = log.recorded();
+            (log.is_open(), own.start, own.end)
+        };
+        let log = storage.with_suffix(range);
+        if log != Ok((false, 0, 0)) {
+            return Err(format!("log behind a cold open {log:?}"));
         }
         let dropped = self.dropped.as_ref().expect("premise: a drop");
         if (st.start, st.reserved) != (dropped.end, dropped.end + RESERVE) {
