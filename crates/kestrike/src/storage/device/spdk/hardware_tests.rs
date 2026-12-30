@@ -45,8 +45,9 @@
 //! the scripted driver, with its failed-stop, early-drain and partial-drain
 //! controls and a
 //! control for each further way a witness pick can lack a healthy native
-//! poll: a loss ahead of the pick, an output without room, a loss behind the
-//! pick and a driver that a stop call has reached; one more control holds a
+//! poll: a loss ahead of the pick, an output without room, a table that
+//! holds no command, a loss behind the pick and a driver that a stop call
+//! has reached; one more control holds a
 //! loss that the table alone records, behind a healthy poll.
 //!
 //! The module `pair` holds the two sides of the observation on a pair of
