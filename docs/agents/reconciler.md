@@ -987,10 +987,10 @@ how it meets each:
   every host's answer of that tick with it. For a zone that lists no host
   the loop calls it with an empty list.
 - It carries the reports of a whole zone on each tick. A report is at most
-  89,579 bytes (`MAX_LEN` in `crates/kestrike/src/failover/report.rs`) and
+  93,163 bytes (`MAX_LEN` in `crates/kestrike/src/failover/report.rs`) and
   the directory lists at most 4,096 hosts (`MAX_HOSTS` in
   `crates/kestrike/src/failover/zone_loop/directory.rs`), so the reports
-  of one call can hold 367 MB (4,096 x 89,579 bytes), which the loop holds
+  of one call can hold 382 MB (4,096 x 93,163 bytes), which the loop holds
   in memory until it has read them. The figure counts the reports' bytes
   alone, and nothing that a source or the loop allocates around them.
 - Its requests for a whole zone end inside the tick beside the zone's
@@ -5152,7 +5152,10 @@ kestrike-reconciler: tick 9: report of host 12: this tick's read of it refused n
   also where the host seals a new report for every tick. The names are
   those of `ReportError` in `crates/kestrike/src/failover/report.rs`:
   `Length`, `Magic`, `Schema { found: <n> }`, `Writer`, `Tag`, `Flag`,
-  `Field` and `Duplicate`.
+  `Field`, `SecondOwner(<rule>)` and `Duplicate`. `SecondOwner` refuses
+  the part of a volume's second owner behind the entries: its place
+  (`Entry`, `Order`), the count of its volume's ranges (`Ranges`), its own
+  range (`Index`) or its shard (`Shard`).
 - The second line prints on the first tick whose read of that host's
   report the source answered and the loop did not refuse: the loop
   accepted a report, read the last report it accepted once more, or the
@@ -5163,8 +5166,9 @@ kestrike-reconciler: tick 9: report of host 12: this tick's read of it refused n
   `Schema`, `Writer` and `Tag` refuse the bytes at or ahead of the tag's
   check, and the line reads `not verified`: such bytes show nothing of who
   sealed them, so the line names the directory's host whose read returned
-  them and no sender. `Flag`, `Field` and `Duplicate` refuse bytes whose
-  tag verified under that host's key, and the line reads `verified`.
+  them and no sender. `Flag`, `Field`, `SecondOwner` and `Duplicate` refuse
+  bytes whose tag verified under that host's key, and the line reads
+  `verified`.
 - `Duplicate` is a report the loop cannot order behind the ones it
   accepted from the host: its sequence stands at or below the highest the
   loop accepted from its boot, as a source that serves an earlier report
@@ -5174,8 +5178,8 @@ kestrike-reconciler: tick 9: report of host 12: this tick's read of it refused n
   seals such reports from its next boot on, until its clock passes that
   time. A read that returns the last accepted report once more is no
   refusal. No count of the status holds a `Duplicate`,
-  `zones.events.refused` counts every other name, so this line is its
-  record.
+  `zones.events.refused` counts every other name, `SecondOwner` under
+  `field`, so this line is its record.
 - The run holds one refusal for each host of the zone that the directory
   it last admitted lists. A host that a later directory lists no longer
   leaves that set with no line; no directory the loop admits drops a
