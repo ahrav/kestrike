@@ -2453,8 +2453,9 @@ when the step's test selection or the nightly pin changes.
   case-seconds at eight workers, in a run of the family's 541 TLC cases
   four at a time that took 19,521, on a 32-vCPU Graviton4
   (Neoverse V2) host under those builds, beside builds and tests, and with
-  which the restart schedule's six searches stand at 9,827,428 distinct
-  states,
+  which the restart schedule's six searches stood at 9,827,428 distinct
+  states, where the step of a further ask of a throttled bump leaves them at
+  9,841,869,
   the two tenure cases that read the takeover fence from the attach entries,
   which took 389 case-seconds one case at a time at eight workers on that
   host under those builds, beside a build: 383 in the search and 6 in its
@@ -2516,15 +2517,20 @@ when the step's test selection or the nightly pin changes.
   614 case-seconds at eight workers one case at a time on that host under the
   same versions, `join-coverage-replacement-safety` 449 seconds for 11,265,567
   distinct states,
-  the 112 payload cases, which took 2,727 case-seconds at eight workers, three
+  the 121 payload cases, of which 112 took 2,727 case-seconds at eight workers, three
   cases at a time beside builds, on a 32-vCPU share of a Graviton4 host under the
   same versions, `payload-safety` 1,008 seconds for 19,733,651 distinct states and
   `payload-beside-safety` 520 for 10,684,597,
-  the 74 rewrite cases, which took 1,513 case-seconds at eight workers on eight
+  the 58 coverage cases beside their replay, which took 1,535 case-seconds at eight
+  workers, two cases at a time beside builds, on that host, each of the seven
+  safety searches 152 to 185 seconds for 11,093,232 distinct states,
+  the 114 rewrite cases, of which 74 took 1,513 case-seconds at eight workers on eight
   CPUs, one case at a time beside three such runs on the other CPUs of a 32-vCPU
   share of a Graviton4 host under the same versions,
   `rewrite-broad-third-tenure-safety` 465 seconds for 26,869,142 distinct states
-  and `rewrite-broad-both-keys-safety` 220 for 13,295,532,
+  and `rewrite-broad-both-keys-safety` 220 for 13,295,532, and the 40 of a record in
+  two commands and of the hit that asked took 631 there, four cases at a time,
+  `rewrite-two-commands-fill-safety` 130 for 6,232,836,
   the 118 tail cases, which took 4,116 case-seconds at eight workers on eight CPUs,
   one case at a time beside three such runs on the other CPUs of a 32-vCPU share
   of a Graviton4 host under the same versions,
@@ -2544,6 +2550,13 @@ when the step's test selection or the nightly pin changes.
   the 96 put, identity and settle cases, which took 726 seconds at eight
   workers on a shared 128-core development host, the two `put-beside-`
   cases, which took 5 seconds each there,
+  the six settle cases of `supersede`, which took 26 case-seconds at eight
+  workers one case at a time on a 32-vCPU share of a Graviton4 host under the
+  same versions,
+  the twelve window cases of a caller that lends its memory, which took 176
+  case-seconds at eight workers one case at a time beside builds on that host
+  under the same versions, `window-safety-lent` 108 seconds for 4,428,726
+  distinct states,
   and the 207 gate, grace, visit, extent, lookup and escrow cases, which took
   707 seconds at eight workers on an 18-core Apple silicon workstation, under
   macOS builds of Node.js v24.22.0 and the pinned JDK version. The runner has
@@ -3001,10 +3014,12 @@ output, so the step reads the run's reports under `evidence/tsan/tsan-run/`
 and the control's under `evidence/tsan/tsan-control/`.
 
 Four things the runtime does at a process's start, at a thread's start and
-at a process's exit change what a test reads, and the tests carry their fit
-to it, with no skip added beside the filters. The entry of 2026-12-24 on
-the cases that ThreadSanitizer's runtime ended, failed or reported on, under
-"Tests" in `docs/DECISIONS.md` gives each reason.
+at a process's exit, and two calls it answers itself, change what a test
+reads, and the tests carry their fit to it, with no skip added beside the
+filters. The entry of 2026-12-24 on
+the cases that ThreadSanitizer's runtime ended, failed or reported on, and
+the entry of 2026-12-30 on the two calls, under
+"Tests" in `docs/DECISIONS.md` give each reason.
 
 - At each thread's start the runtime reads the thread's attributes with
   `pthread_getattr_np` and ends the process where that read fails. A test
@@ -3026,11 +3041,25 @@ the cases that ThreadSanitizer's runtime ended, failed or reported on, under
   cases prints `not run` and starts no such thread, so its three cases of
   `cell::commands_tests` and one of `cell::channel_tests` read nothing
   there; the cases that run such a thread alone in a child keep it.
-- At a process's exit the runtime reports each thread that has ended and
-  is neither joined nor detached, as a thread leak, and exits 66. A
+- At a process's exit the runtime can report each thread that has ended and
+  is neither joined nor detached, as a thread leak, and exit 66. The run and
+  the control set `report_thread_leaks=0`, since a contained hosted client
+  gives up its polling thread's handle on purpose, `unjoined` of
+  `crates/kestrike/src/native/hosted/runtime.rs`; the option leaves every
+  report of a race. A
   one-case child started through `crate::exact_child::run` waits up to two
   seconds at the end of its case for the soak's output threads and joins
   the finished ones.
+- The runtime's allocator serves `realloc`, and it moves an allocation that
+  shrinks. Under `cfg(kestrike_tsan)`, as under `cfg(kestrike_asan)`,
+  `a_move_releases_the_draining_slots_where_they_stand` of
+  `crates/kestrike/src/storage/cache/coverage/tests.rs` takes the slots'
+  address again behind their release.
+- The runtime answers `mlock` with 0 and locks nothing. Under that cfg
+  `the_linux_platform_locks_this_program_or_names_the_limit_it_read` of
+  `crates/kestrike/src/storage/os/program_tests.rs` requires that the
+  program's own range reads unlocked, and leaves the count of locked bytes
+  unread.
 
 One case reads nothing in the step for a reason that is none of the four:
 the runtime's allocator stands in the C library's place, so `mallinfo2`
@@ -5152,9 +5181,12 @@ attempt, of which its table of declined attempts names one in `host/link.rs`, on
 `program::each_value_the_programs_state_again_stands_once_in_its_rust_source_and_once_in_c` of
 `crates/kestrike-c/tests/c_client.rs`, which `cargo test -p kestrike-c --test c_client` runs, asserts
 one whole line of `host/keys.rs`, the declaration of `EPOCH`, and one of `host/config.rs`, the
-declaration of `FILE_BYTES`;
+declaration of `FILE_BYTES`, and the case
+`unit::the_unit_file_holds_the_supervisor_s_settings_and_no_limit_on_its_starts` of
+`crates/kestrike-aws/tests/owner_service.rs`, which `cargo test -p kestrike-aws --test owner_service` runs,
+reads one line of `host/plan.rs`, the release bound `teardown: Duration::from_secs(60),` of `Plan::dataplane`;
 each path here that opens with `host/` stands under `crates/kestrike/src/`,
-and the crate of every case but the last is `kestrike`.
+and the crate of every case but the last two is `kestrike`.
 
 ## The test inventory and the obligation catalog
 
@@ -6201,7 +6233,7 @@ require:
   Admission and its census run from that image; the build stays in the pushing checkout. On a host
   without `/proc`, macOS among them, the hook refuses the push, so the admission runs, and the push
   is made, on Linux at the same tip.
-  Admission compares invariant text only when the command names a base;
+  Admission compares invariant text and the schemas of the two operator contracts only when the command names a base;
 - the Verus reconciliation, `bash scripts/tool.sh judge-verus reconcile`, for a
   change under `verification/verus/` or to a source its inventory names. The
   row is the pushing checkout's tool on the tip's tree: it starts the image the
@@ -8681,6 +8713,18 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   commit the push started from; on the schedule and a manual run
   `origin/main`. `admit` compares no rule text, model or cited item with a
   base: a reviewer reports one of those changed without its row.
+- `bash scripts/tool.sh verify-receipts admit --base REF` also holds the two
+  operator contracts, `crates/kestrike/src/failover/report/contract.json` and
+  `crates/kestrike/src/failover/report/status_contract.json`, to their numbers.
+  It refuses, under the code `contract-schema`, a contract whose labels, first
+  codes or wire rows differ from the merge base's while its `schema` is no
+  number above the merge base's. The refusal names the file, both numbers and
+  each differing row with its place in its table. A change of a sentence alone
+  passes, and so does a contract that the merge base lacks. The `order` and the
+  `encodings` of `wire` are sentences: an encoding that changes needs a new
+  number as well, and no check reads it against the base. The pre-push hook
+  starts no admission for a change to one of the two files alone, so run the
+  command with `--base origin/main` after such a change.
 
 ## Mutation runs on kestrike changes
 

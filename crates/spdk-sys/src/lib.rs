@@ -96,12 +96,6 @@
 //! regardless of the result. [`ENA_START_MARKED`] records whether the
 //! archive contains the mark.
 //!
-//! It reads nothing for `0011-eal-hold-each-page-ahead-of-its-frame-read.patch`
-//! and refuses no install for it. The shim reaches the setter that patch
-//! adds to the EAL through a weak reference, so an install without the
-//! patch links, and [`spdk_sys_page_hold_set`] answers `-ENOSYS` there. The
-//! main crate's start refuses on that answer on a host with no IOMMU.
-//!
 //! The build accepts a mismatch between `INSTALL_PATCHES` and
 //! `COMMIT_PATCHES` when all seven patch checks pass.
 //!
@@ -352,6 +346,8 @@ pub type spdk_nvme_req_next_sge_cb = Option<
 /// `spdk/nvme.h` defines the corresponding C enumerator of `spdk_nvme_ctrlr_flags`.
 pub const SPDK_NVME_CTRLR_SGL_SUPPORTED: u64 = 1 << 0;
 
+pub const SPDK_MALLOC_DMA: u32 = 1;
+
 unsafe extern "C" {
     pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
 
@@ -389,6 +385,18 @@ unsafe extern "C" {
 
     pub fn rte_thread_unregister();
 
+    pub fn spdk_nvme_ctrlr_get_numa_id(ctrlr: *mut spdk_nvme_ctrlr) -> i32;
+
+    pub fn spdk_zmalloc(
+        size: usize,
+        align: usize,
+        unused: *mut u64,
+        numa_id: c_int,
+        flags: u32,
+    ) -> *mut c_void;
+
+    pub fn spdk_free(buf: *mut c_void);
+
     pub fn spdk_sys_page_hold_set(
         hold: Option<unsafe extern "C" fn(addr: *mut c_void, len: usize) -> c_int>,
         release: Option<unsafe extern "C" fn(addr: *mut c_void, len: usize)>,
@@ -400,6 +408,8 @@ unsafe extern "C" {
     pub fn spdk_sys_eth_register_read(port_id: u16, offset: u64, value: *mut u32) -> c_int;
 
     pub fn spdk_sys_eth_register_write(port_id: u16, offset: u64, value: u32) -> c_int;
+
+    pub fn spdk_sys_eth_receive_completions(port_id: u16, len: usize) -> *mut c_void;
 
     pub safe fn spdk_sys_keep_pages() -> c_int;
 }

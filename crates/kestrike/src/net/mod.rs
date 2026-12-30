@@ -145,6 +145,8 @@ mod client_route_full_table_tests;
 #[cfg(test)]
 test_module! { mod closed_put_drain_tests; }
 #[cfg(test)]
+mod common_gets_tests;
+#[cfg(test)]
 test_module! { mod composed_custody_tests; }
 #[cfg(test)]
 test_module! { mod composed_down_link_tests; }
@@ -275,7 +277,7 @@ mod observe;
 #[cfg(test)]
 test_module! { mod orphan_lease_tests; }
 #[cfg(test)]
-test_module! { mod owner_purge_tests; }
+mod owner_purge_tests;
 #[cfg(test)]
 test_module! { mod owner_put_begin_unavailable_tests; }
 #[cfg(test)]
@@ -375,6 +377,8 @@ test_module! { mod poll_time_tests; }
 test_module! { mod prepare_ttl_tests; }
 mod put;
 #[cfg(test)]
+mod put_ack_opens_tests;
+#[cfg(test)]
 mod put_ahead_tests;
 #[cfg(test)]
 test_module! { mod put_at_get_row_tests; }
@@ -432,6 +436,8 @@ pub(crate) mod put_tests;
 pub(crate) mod put_turn_tests;
 #[cfg(test)]
 mod put_waiter_bound_tests;
+#[cfg(test)]
+mod put_window_tests;
 #[cfg(test)]
 mod read_answer_tests;
 #[cfg(test)]
@@ -607,6 +613,8 @@ pub use datagram::{
     DatagramError, Datagrams, FRAME_OVERHEAD, HEADER_LEN, HEADER_TAG_LEN, MAX_DATAGRAM,
     MAX_PACKED_GETS, MAX_PAYLOAD_SLICES, MAX_PEERS, Outgoing, Payload, PeerId, Received,
 };
+#[cfg(test)]
+pub(crate) use fetch::GAP_WAIT_US;
 pub use fetch::{
     Ask, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError,
     FetchLadderError, FetchLimits, FetchPressure, FetchReport, FragmentLease, Outcome,
@@ -630,6 +638,8 @@ pub use geometry::{
 pub(crate) use geometry::{FLOWS, GET_WINDOW};
 #[cfg(test)]
 pub(crate) use geometry::{gets_backed, read_backed};
+#[cfg(test)]
+pub(crate) use hit_walk::LEAVES_HITS;
 pub use memory::{
     EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, ValidEndpointConfig,
     sources, sources_charge,
@@ -638,14 +648,14 @@ pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,
 };
 pub(crate) use owner::INVALIDATIONS;
-#[cfg(test)]
-pub(crate) use owner::MAINTAIN_REST_US;
 pub(crate) use owner::events as tick_events;
 pub use owner::{
     Blockers, Bundle, DrainStage, DropReason, Handoff, Keys, Owner, OwnerCharges, OwnerConfig,
     OwnerError, OwnerRekeyError, OwnerReport, POLL_GAP_BUCKETS, Refused, RetainedCensus, Shutdown,
-    TurnSources,
+    Tail, TurnSources,
 };
+#[cfg(test)]
+pub(crate) use owner::{HOLD_VERDICTS, MAINTAIN_REST_US, VERDICT_HELD};
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use owner::{MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US};
 pub use pace::Pacer;
@@ -664,8 +674,8 @@ pub use requests::{
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use serve::header as frame_header;
 pub use serve::{
-    Chunk, ChunkInput, GetOutcome, GetRow, Manifest, Out, PressureRefusals, ReadEnd, Retained,
-    Serve, ServeConfig, ServeCore, ServeReport,
+    Chunk, ChunkInput, Fragment, Frames, GetOutcome, GetRow, Manifest, Out, PressureRefusals,
+    ReadEnd, Retained, Serve, ServeConfig, ServeCore, ServeReport,
 };
 pub use served::{Outcome as OwnerOutcome, Request as OwnerRequest, Requests as OwnerRequests};
 pub use session::{
@@ -675,3 +685,5 @@ pub use session::{
 pub use upload::{
     PrepareRefused, SourceSlot, SupplyRefused, Upload, UploadConfig, UploadCore, UploadOutcome,
 };
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use upload::{formed_ahead, sends_ahead};

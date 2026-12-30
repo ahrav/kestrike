@@ -489,7 +489,7 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
     let executable_sha256 =
         built().map_err(|error| format!("the test executable: {:?}", error.kind()))?;
     let pools = Arena::Cell.pools(&plan.shape);
-    let hugepages = hugepaged(inputs.hugepages, pools, free_pages)?;
+    let hugepages = hugepaged(inputs.hugepages, (pools, (0, 0)), free_pages)?;
     let step = inputs.step.map(taken).transpose()?;
     Ok(Checked {
         inputs,
