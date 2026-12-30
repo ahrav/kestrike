@@ -18,6 +18,7 @@ use super::budget::{BudgetDimension, BudgetShort, WorkBudget};
 use super::claim_exit_tests::{
     FREE, PARKED, PARKED_RESIDENT, RETIRED, conserved_after_service, conserved_at,
 };
+use super::claims_ahead::{AHEAD, ClaimsAhead};
 use super::config::StorageConfig;
 use super::device::sim::{Event, Fault, QuiesceMode, SimControl, Unwind};
 use super::device::{
@@ -1703,6 +1704,377 @@ fn received_records_read_back_equal_at_unit_window_and_buffer_boundaries() {
             retire_all(&storage, &[k]);
         }
     }
+}
+
+/// A pool of 64 slots over `units` payload units, with 16 fill records.
+fn pool_of(units: usize) -> Storage<TestPlatform> {
+    pool_holding(units, 3 * BUFFER as usize, 0)
+}
+
+/// [`pool_of`] for bodies of `body_cap` bytes, with `block_roots` blocks for objects of several extents.
+fn pool_holding(units: usize, body_cap: usize, block_roots: usize) -> Storage<TestPlatform> {
+    let mut volume = crate::storage::test_volume(units * IO_UNIT, 64);
+    volume.block_roots = block_roots;
+    let config = StorageConfig {
+        body_cap,
+        volume,
+        ..wide_config(8, units)
+    };
+    let index = IndexConfig {
+        fills: &[16],
+        ..index_config(&[64], (1, 1), 1)
+    };
+    let storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    storage.platform.ticks(&[Some(1)]);
+    storage
+}
+
+/// Takes every free slot of the window that places `key`, each with one page, as a full table leaves the window.
+pub(crate) fn window_taken<'s>(
+    storage: &'s Storage<TestPlatform>,
+    key: &Key,
+) -> Vec<ExtentReservation<'s, TestPlatform>> {
+    let attempt = begin(storage, key).unwrap();
+    let (live, root) = storage.live().unwrap();
+    let start =
+        super::free::window_of(attempt.fingerprint(), live.descriptor().slot_count).unwrap();
+    let window = start..start + super::free::WINDOW;
+    let caps = (root.metadata_cap, root.body_cap);
+    let layout =
+        super::layout::AllocationLayout::new(Some(0), Some(1), caps.0, caps.1, &storage.record);
+    let mut held = Vec::new();
+    while window
+        .clone()
+        .any(|slot| storage.slot_state(SlotIndex(slot)).unwrap().0 == SlotState::Free)
+    {
+        let fingerprint = Some(attempt.fingerprint());
+        let claim = storage.reserve_layout(live, layout.unwrap(), fingerprint, &mut budget());
+        held.push(claim.unwrap().0);
+    }
+    attempt.abort();
+    service(storage);
+    held
+}
+
+/// Reserves for an object of `metadata` and `body` bytes under `key` from the claims of `ahead`, which takes more
+/// where it holds none.
+fn reserve_from<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    (ahead, more): (&mut ClaimsAhead<'s, TestPlatform>, bool),
+    key: &Key,
+    lengths: (usize, usize),
+) -> Result<WritableFill<'s, 'a, TestPlatform>, FillReserveError> {
+    reserve_within(storage, (ahead, more), key, lengths, &mut budget())
+}
+
+/// [`reserve_from`] on `budget`.
+fn reserve_within<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    (ahead, more): (&mut ClaimsAhead<'s, TestPlatform>, bool),
+    key: &Key,
+    (metadata, body): (usize, usize),
+    budget: &mut WorkBudget,
+) -> Result<WritableFill<'s, 'a, TestPlatform>, FillReserveError> {
+    let admitted = admit(storage, metadata, body);
+    (begin(storage, key).unwrap())
+        .reserve_from(
+            Some((ahead, more)),
+            admitted,
+            Some(metadata),
+            Some(body),
+            TRIES,
+            budget,
+        )
+        .map_err(|(refusal, _)| refusal)
+}
+
+fn filling(storage: &Storage<TestPlatform>) -> usize {
+    partition(storage).1.filling
+}
+
+/// The first upload whose window is full takes eight claims in its hold of the pool gate. The next uploads reserve
+/// while another holder keeps that gate, so a form that takes a hold for each of them is refused `Contended`. Each
+/// writes a record of another length into a claimed page, among them an empty one and one that fills its page to the
+/// last byte. The ledger names each payload byte once it is published, each object reads back as it was sent, and
+/// behind the last removal and the claims' return the pool stands as it stood.
+#[test]
+fn uploads_of_one_page_take_claims_that_an_earlier_hold_took_ahead_and_store_records_of_their_own_length()
+ {
+    let storage = pool_of(128);
+    let buffers = arena_with(4, 17);
+    let mut dev = Device::new(&storage, &buffers);
+    let fits = (0..IO_UNIT as u64)
+        .rev()
+        .find(|&payload| header_bytes(payload, CHUNK) + payload == IO_UNIT as u64);
+    let page = fits.expect("a payload that fills one page") as usize;
+    let lengths = [
+        (4, 20),
+        (0, 0),
+        (16, 200),
+        (0, page),
+        (64, 1_000),
+        (0, 1),
+        (8, 3_000),
+        (0, 513),
+    ];
+    let keys: Vec<Key> = (1..=lengths.len() as u8).map(key).collect();
+    let held: Vec<_> = keys
+        .iter()
+        .flat_map(|key| window_taken(&storage, key))
+        .collect();
+    let before = partition(&storage);
+    let mut ahead = ClaimsAhead::new();
+    let mut fills = vec![reserve_from(&storage, (&mut ahead, true), &keys[0], lengths[0]).unwrap()];
+    assert_eq!(
+        filling(&storage),
+        held.len() + AHEAD,
+        "one hold took eight claims"
+    );
+    let gate = storage.live_pool().unwrap().lock().unwrap();
+    for (key, &lengths) in keys.iter().zip(&lengths).skip(1) {
+        fills.push(
+            reserve_from(&storage, (&mut ahead, true), key, lengths).expect("a claim taken ahead"),
+        );
+    }
+    drop(gate);
+    assert_eq!(filling(&storage), held.len() + AHEAD);
+    let mut resident = 0;
+    for (n, (mut fill, (metadata, body))) in fills.into_iter().zip(lengths).enumerate() {
+        let payload = bytes(metadata + body, n as u64);
+        let slot = fill.id().slot_index();
+        super::volume_fixture::receive_all(
+            &mut fill,
+            &mut dev.volume,
+            &dev.control,
+            &payload,
+            1 << 20,
+        );
+        settle(&mut dev.volume, &dev.control);
+        let lease = fill
+            .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .unwrap();
+        resident += payload.len();
+        assert_eq!(
+            partition(&storage).0.resident,
+            resident,
+            "{metadata} and {body} bytes"
+        );
+        conserved_at(&storage, slot, (SlotState::Resident, false));
+        let record = header_bytes(payload.len() as u64, CHUNK) + payload.len() as u64;
+        let end = storage.live_pool().unwrap().records()[slot]
+            .locator()
+            .record_end();
+        assert_eq!(
+            end,
+            record.next_multiple_of(512),
+            "a read ends with the record's last sector"
+        );
+        assert_eq!(dev.read(&lease), payload, "{metadata} and {body} bytes");
+    }
+    retire_all(&storage, &keys);
+    assert_eq!(partition(&storage), before);
+}
+
+/// A claim whose window holds a free slot takes that slot and none ahead, so the order of a table with room stays.
+/// An upload of two pages, one that asks for none ahead and one beside a standing promise take none.
+#[test]
+fn a_claim_takes_none_ahead_from_a_window_with_a_free_slot_for_two_pages_or_beside_a_promise() {
+    let storage = pool_of(128);
+    let mut ahead = ClaimsAhead::new();
+    let fill = reserve_from(&storage, (&mut ahead, true), &key(1), (4, 20)).unwrap();
+    assert_eq!(
+        (filling(&storage), ahead.is_empty()),
+        (1, true),
+        "a free slot in the window"
+    );
+    fill.abort();
+    let held = window_taken(&storage, &key(2));
+    let two = reserve_from(&storage, (&mut ahead, true), &key(2), (0, IO_UNIT)).unwrap();
+    assert_eq!(
+        (filling(&storage), ahead.is_empty()),
+        (held.len() + 1, true),
+        "two pages"
+    );
+    two.abort();
+    service(&storage);
+    let one = reserve_from(&storage, (&mut ahead, false), &key(2), (4, 20)).unwrap();
+    assert_eq!(
+        (filling(&storage), ahead.is_empty()),
+        (held.len() + 1, true),
+        "more is unset"
+    );
+    one.abort();
+    service(&storage);
+    let first = reserve_from(&storage, (&mut ahead, true), &key(2), (4, 20)).unwrap();
+    assert_eq!(filling(&storage), held.len() + AHEAD);
+    ahead.give_back();
+    assert_eq!(
+        filling(&storage),
+        held.len() + 1,
+        "each claim that waited is free again"
+    );
+    first.abort();
+
+    let storage = pool_holding(256, TWO_EXTENT_BODY, 1);
+    let held = window_taken(&storage, &key(2));
+    let mut ahead = ClaimsAhead::new();
+    let promise = storage.promise(Some(0), Some(TWO_EXTENT_BODY), &mut budget());
+    let promise = promise.expect("premise: a promise of two extents");
+    let beside = reserve_from(&storage, (&mut ahead, true), &key(2), (4, 20)).unwrap();
+    assert_eq!(
+        (filling(&storage), ahead.is_empty()),
+        (held.len() + 2, true),
+        "a promise stands"
+    );
+    beside.abort();
+    drop(promise);
+}
+
+/// Claims that wait hold every free page but one, and an upload of two pages finds no room. They go back and the
+/// upload gets its pages in the same call, on the least work that such an upload takes from a pool with room. The form
+/// that keeps the claims refuses it for as long as no upload of one page comes, and the form that funds both claims
+/// from one budget ends it `BudgetExhausted`.
+#[test]
+fn a_claim_refused_for_room_gives_the_waiting_claims_back_and_asks_once_more() {
+    let roomy = pool_of(128);
+    let taken = |work: &usize| {
+        let none = (&mut ClaimsAhead::new(), true);
+        let budget = &mut WorkBudget::new(*work);
+        let two = reserve_within(&roomy, none, &key(2), (0, IO_UNIT), budget);
+        service(&roomy);
+        two.is_ok()
+    };
+    let least = (1..1_024)
+        .find(taken)
+        .expect("premise: an upload of two pages");
+    let storage = pool_of(128);
+    let mut held = window_taken(&storage, &key(1));
+    let mut ahead = ClaimsAhead::new();
+    let small = reserve_from(&storage, (&mut ahead, true), &key(1), (4, 20)).unwrap();
+    held.extend(reserve_until_refused(&storage).0);
+    let budget = &mut WorkBudget::new(least);
+    let two = reserve_within(&storage, (&mut ahead, true), &key(2), (0, IO_UNIT), budget);
+    let two = two.expect("the pages of the waiting claims");
+    assert!(ahead.is_empty());
+    two.abort();
+    small.abort();
+}
+
+/// The claims of an earlier lineage serve no upload: they all go back, and a new hold takes eight. A withdrawal that
+/// falls between the hand-over of a claim and its shard hold refuses the upload `Closed` and returns the claim, where
+/// the form that skips that reading, as a claim of its own hold may, grants it.
+#[test]
+fn a_waiting_claim_is_judged_again_at_its_hand_over() {
+    use crate::failover::serving::State;
+    thread_local! {
+        static WITHDRAWS: Cell<Option<&'static Storage<TestPlatform>>> = const { Cell::new(None) };
+    }
+    let storage = pool_of(128);
+    let buffers = arena_with(4, 17);
+    let dev = Device::new(&storage, &buffers);
+    let keys = [1, 2, 3].map(key);
+    let held: Vec<_> = (keys.iter())
+        .flat_map(|key| window_taken(&storage, key))
+        .collect();
+    let mut ahead = ClaimsAhead::new();
+    let mut take = |n: usize| reserve_from(&storage, (&mut ahead, true), &keys[n], (4, 20));
+    let first = take(0).unwrap();
+    let lineage = storage.readiness.lineage();
+    storage.readiness.set_authority(State::Serving, lineage + 1);
+    let second = take(1).unwrap();
+    assert_eq!(
+        filling(&storage),
+        held.len() + 1 + AHEAD,
+        "the claims of the earlier lineage went back, and a new hold took eight"
+    );
+    // SAFETY: the storage outlives the hook's one run, inside the reservation below.
+    let lent: &'static Storage<TestPlatform> = unsafe { &*std::ptr::from_ref(&storage) };
+    WITHDRAWS.with(|cell| cell.set(Some(lent)));
+    INTERPOSE_BEFORE_REVALIDATION.with(|hook| {
+        hook.set(Some(|_| {
+            let _ = WITHDRAWS.with(Cell::take).unwrap().withdraw();
+        }));
+    });
+    assert_eq!(take(2).err(), Some(FillReserveError::Closed));
+    assert_eq!(
+        filling(&storage),
+        held.len() + AHEAD,
+        "the refused upload's claim went back"
+    );
+    first.abort();
+    second.abort();
+    drop(dev);
+}
+
+/// A clock that shows one suspend and then runs on.
+struct Woken(Cell<bool>, Cell<u64>);
+
+impl crate::storage::ServingClock for Woken {
+    fn now_us(&self) -> Option<u64> {
+        self.1.set(self.1.get() + 1);
+        (!self.0.get()).then(|| self.1.get())
+    }
+
+    fn clear_suspend(&mut self) {
+        self.0.set(false);
+    }
+
+    fn suspended(&self) -> bool {
+        self.0.get()
+    }
+}
+
+/// A withdrawal, a wake from a suspend and a lost device each end the use of the claims that wait. The volume's turn
+/// that sees one gives them all back, so no slot and no page stays with an owner that takes no upload.
+#[test]
+fn the_turn_that_sees_the_end_of_a_tenure_gives_the_waiting_claims_back() {
+    for end in ["withdrawal", "wake", "lost device"] {
+        let storage = pool_of(128);
+        let buffers = arena_with(4, 17);
+        let mut dev = Device::new(&storage, &buffers);
+        let held = window_taken(&storage, &key(1));
+        let (_, ahead) = dev.volume.storage_and_claims();
+        let fill = reserve_from(&storage, (ahead, true), &key(1), (4, 20)).unwrap();
+        let mut out = Vec::with_capacity(16);
+        step(&mut dev.volume, &dev.control, &mut out);
+        assert_eq!(
+            filling(&storage),
+            held.len() + AHEAD,
+            "{end}: a turn that serves keeps them"
+        );
+        match end {
+            "withdrawal" => {
+                let _ = storage.withdraw();
+            }
+            "wake" => {
+                let clock = Woken(Cell::new(true), Cell::new(1 << 40));
+                dev.volume.set_serving_clock(Box::new(clock));
+            }
+            _ => dev.lose(),
+        }
+        step(&mut dev.volume, &dev.control, &mut out);
+        assert_eq!(
+            filling(&storage),
+            held.len() + 1,
+            "{end}: the upload's own claim alone stays"
+        );
+        fill.abort();
+    }
+}
+
+/// The volume's close gives the waiting claims back, so nothing of them holds the storage's finalization.
+#[test]
+fn a_close_gives_the_claims_taken_ahead_back() {
+    let storage = pool_of(128);
+    let buffers = arena_with(4, 17);
+    let mut dev = Device::new(&storage, &buffers);
+    let held = window_taken(&storage, &key(1));
+    let (_, ahead) = dev.volume.storage_and_claims();
+    let fill = reserve_from(&storage, (ahead, true), &key(1), (4, 20)).unwrap();
+    assert_eq!(filling(&storage), held.len() + AHEAD, "premise");
+    fill.abort();
+    let _ = dev.volume.close();
+    assert_eq!(filling(&storage), held.len());
 }
 
 /// The payload offset where the first chunk of a `len`-byte payload ends: the first record window less the header.

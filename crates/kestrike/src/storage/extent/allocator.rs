@@ -1186,6 +1186,21 @@ impl<'t> ExtentAllocator<'t> {
         Ok(())
     }
 
+    /// Leaves a reserved extent of one unit, whose payload was taken as `charged` bytes, reserved for `payload` bytes.
+    ///
+    /// # Errors
+    ///
+    /// `LedgerOverflow` when a length exceeds the unit or a term holds fewer bytes than the extent names; the ledger is unchanged.
+    pub(crate) fn settle_length(
+        &mut self,
+        charged: usize,
+        payload: usize,
+    ) -> Result<(), LedgerOverflow> {
+        let unreserved = (self.root.ledger).release(HeldPhase::Reserved, IO_UNIT, charged)?;
+        self.root.ledger = unreserved.reserve(IO_UNIT, payload)?;
+        Ok(())
+    }
+
     /// Moves `payload` bytes of a resident extent to retired, when its record retires.
     ///
     /// # Errors
@@ -1206,7 +1221,7 @@ impl<'t> ExtentAllocator<'t> {
     /// The index descent for the extent's own key runs before the held check, so its loads and the check's read of the extent's bitmap words are in flight together; an extent with a taken unit on each side hangs its entry at the position found while the index has a spare entry.
     ///
     /// The held check reads the extent's bits: it refuses an extent with a free unit, which catches a second return and a locator past any held extent's end.
-    /// The check proves every unit is held and takes slot ownership from the locator, so a locator naming units another slot holds passes it; the slot record's locator is written under the gate by the claim, or by a restored install from a validated, pairwise-disjoint held set whose extents the allocator holds before any restored slot publishes, retires or returns (the warm hold rebuilds the allocator before its installs), and device reads and writes trust the same locator.
+    /// The check proves every unit is held and takes slot ownership from the locator, so a locator naming units another slot holds passes it; the slot record's locator is written under the gate by the claim, by the bind of a claim that was taken ahead of its record, which changes the record's end in it alone, or by a restored install from a validated, pairwise-disjoint held set whose extents the allocator holds before any restored slot publishes, retires or returns (the warm hold rebuilds the allocator before its installs), and device reads and writes trust the same locator.
     ///
     /// # Errors
     ///

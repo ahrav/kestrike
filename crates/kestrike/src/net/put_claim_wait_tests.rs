@@ -17,6 +17,7 @@ use super::put_waiter_bound_tests::settle;
 use super::upload::UploadOutcome;
 use crate::failover::records::{Layout, Suffix};
 use crate::storage::checkpoint::SuffixLimits;
+use crate::storage::owner_fixture::window_taken;
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
@@ -1500,6 +1501,113 @@ fn a_waiter_three_eighths_into_its_span_leaves_a_later_fill_its_free_hole() {
 }
 
 const NAMED: u8 = 10;
+
+/// The claims that wait behind a PUT of one page hold seven pages of a volume whose claimable units are one short of
+/// an object of three extents. That object's PREPARE gets its promise and is refused nothing, as where no claim
+/// waits: the claims go back ahead of it. The form that keeps them ends the PUT for storage pressure.
+#[test]
+fn a_prepare_of_several_extents_finds_the_pages_of_the_claims_that_wait() {
+    let free = |scene: &Scene<'_, '_>| scene.storage.domain_report().unwrap().claimable_units;
+    let charge = std::cell::Cell::new(0);
+    run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+        let before = free(&scene);
+        let serial = scene.begin(0, request(1, 1), 11);
+        let header = scene.frame(
+            0,
+            Kind::PutPrepare,
+            request(1, 1),
+            11,
+            three_extents(serial),
+        );
+        scene.inject(0, &header);
+        scene.polls(4);
+        assert_eq!(answers(&mut scene, 0), [(Kind::PutReady, None)], "premise");
+        charge.set(before - free(&scene));
+    });
+    run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+        let mut pins = window_taken(scene.storage, &key(10));
+        let serial = scene.begin(1, request(1, 1), 10);
+        let header = scene.frame(
+            1,
+            Kind::PutPrepare,
+            request(1, 1),
+            10,
+            prepare(serial, 0, 60_000),
+        );
+        scene.inject(1, &header);
+        scene.polls(1);
+        assert_eq!(
+            held(&scene).1,
+            pins.len() + 8,
+            "premise: the PUT's own claim and seven that wait"
+        );
+        let serial = scene.begin(0, request(1, 1), 11);
+        while let units @ 1.. = free(&scene) + 1 - charge.get() {
+            let len = units.min(40) as usize * IO_UNIT - 2048;
+            let pin = (scene.storage).reserve(Some(len), Some(0), &mut WorkBudget::new(1 << 20));
+            pins.push(pin.expect("premise: a pin of the free units"));
+        }
+        let before = refusals(&scene.owner.put_report());
+        let header = scene.frame(
+            0,
+            Kind::PutPrepare,
+            request(1, 1),
+            11,
+            three_extents(serial),
+        );
+        assert_eq!(free(&scene), charge.get() - 1, "premise: one unit short");
+        scene.inject(0, &header);
+        scene.polls(4);
+        assert_eq!(refusals(&scene.owner.put_report()), before);
+        assert_eq!(answers(&mut scene, 0), [(Kind::PutReady, None)]);
+    });
+}
+
+/// A PUT of 50 units waits for a run and fills the line of run waiters, so a later PREPARE of one page claims at once.
+/// It takes its own claim alone: the pages that seven more would hold are parts of the runs that the waiter waits for.
+#[test]
+fn a_prepare_beside_a_full_line_of_run_waiters_takes_no_claim_ahead() {
+    let one = OwnerConfig {
+        put: PutConfig {
+            run_waiters: 1,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    run_wait_scene(fragmentable_storage(), one, |mut scene| {
+        let mut pins = window_taken(scene.storage, &key(10));
+        pins.extend(pin_holes(scene.storage, 8));
+        settle(&mut scene);
+        let serial = scene.begin(1, request(1, 1), 11);
+        let header = scene.frame(
+            1,
+            Kind::PutPrepare,
+            request(1, 1),
+            11,
+            one_extent(serial, UNITS),
+        );
+        scene.inject(1, &header);
+        scene.polls(1);
+        assert_eq!(
+            scene.owner.put_report().run_waiters,
+            1,
+            "premise: the line is full"
+        );
+        let filling = held(&scene).1;
+        let serial = scene.begin(0, request(1, 1), 10);
+        let header = scene.frame(
+            0,
+            Kind::PutPrepare,
+            request(1, 1),
+            10,
+            prepare(serial, 0, 60_000),
+        );
+        scene.inject(0, &header);
+        scene.polls(1);
+        assert_eq!(held(&scene).1, filling + 1);
+        assert_eq!(answers(&mut scene, 0), [(Kind::PutReady, None)]);
+    });
+}
 
 fn body_at(version: u64) -> Vec<u8> {
     super::owner_tests::payload(100, 40 + version)

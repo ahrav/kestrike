@@ -118,6 +118,8 @@ pub struct ExtentReservation<'s, P: Platform> {
     id: AllocationId,
     locator: ExtentLocator,
     layout: AllocationLayout,
+    /// The tables hold the slot as a record that fills its page, and the bind stores the record's own length.
+    whole: bool,
     /// Set once the first write of the extent was submitted. From then on
     /// `cancel` refuses and drop abandons the extent to service, which waits
     /// for the slot's count.
@@ -147,9 +149,19 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
             id,
             locator,
             layout,
+            whole: false,
             written: false,
             lineage,
         }
+    }
+
+    /// This claim of a whole page for a record of `layout`, which one page holds.
+    #[inline(always)]
+    pub(super) fn for_record(mut self, layout: AllocationLayout) -> Self {
+        self.whole = true;
+        self.layout = layout;
+        self.locator = self.locator.ending_at(layout.held_len());
+        self
     }
 
     /// The slot's word still describes this owner: same incarnation, still
@@ -451,6 +463,11 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
         tables.bind_naming(slot, key, expiry, naming);
         if tables.state.note_deadline(expires_at_s) {
             pool.publish_deadline_bound(tables.state.earliest_deadline);
+        }
+        if self.whole {
+            let (charged, _) = pool.held_charge(&mut tables, slot);
+            record.set_locator(self.locator);
+            tables.settle_length(slot, self.layout.tail(), (charged, self.layout.payload()));
         }
         // The whole object's payload, which the slot's extents hold together.
         tables.publish_payload(self.layout.held_payload());

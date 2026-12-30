@@ -326,7 +326,7 @@ pub(crate) const DECLINED: [Candidate; 62] = [
         disposition: Disposition::Declined(CALLS_CATALOGED),
     },
     Candidate {
-        function: "Storage::reserve_layout",
+        function: "Storage::reserve_layout_ahead",
         file: "storage/reserve.rs",
         kind: Attempt::TryLock,
         outcome: "`ReserveError::Gate`",

@@ -667,6 +667,26 @@ impl Tables<'_> {
         }
     }
 
+    /// Stores `tail` as the record tail of `slot`, whose one page is reserved for a payload of `charged` bytes, and
+    /// leaves the page reserved for one of `payload` bytes.
+    ///
+    /// # Panics
+    ///
+    /// If the ledger holds fewer reserved or waste bytes than the page names, which only corruption produces; the panic
+    /// poisons the gate the caller holds.
+    #[inline(always)]
+    pub(crate) fn settle_length(
+        &mut self,
+        slot: usize,
+        tail: u16,
+        (charged, payload): (usize, usize),
+    ) {
+        self.tails[slot] = tail;
+        if self.extents().settle_length(charged, payload).is_err() {
+            panic!("the raw-byte ledger holds less than the page of a filling slot names");
+        }
+    }
+
     /// Counts the record of `slot` in, at the slot's completion or at the
     /// retirement of a filling slot, whose write can still stand at the
     /// device: a slot of one extent was counted out in the part of that

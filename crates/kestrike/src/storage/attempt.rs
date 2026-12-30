@@ -189,6 +189,13 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         self.record.fingerprint
     }
 
+    /// Hints the bucket whose place the reservation claims, for an owner that reserves in a later step.
+    #[inline(always)]
+    pub(crate) fn hint_place(&self) {
+        self.storage()
+            .prefetch_bucket(self.record.fingerprint, true);
+    }
+
     /// Ends the attempt: departs its record and consumes the owner. Nothing
     /// is waited for and no gate is taken; the record frees through service.
     pub fn abort(self) {

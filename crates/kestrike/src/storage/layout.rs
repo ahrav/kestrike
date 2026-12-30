@@ -277,6 +277,15 @@ impl AllocationLayout {
         }
     }
 
+    /// The layout of a record that fills one page, for a claim whose record is not known yet.
+    pub(crate) fn whole_page(record: &ValidRecordConfig) -> Option<Self> {
+        let payload = record.payload_of(IO_UNIT as u64)?;
+        Some(Self {
+            record: record.layout(0, payload as u32),
+            units: 1,
+        })
+    }
+
     /// The record layout: header bytes, lengths and chunks.
     pub(crate) fn record(&self) -> &RecordLayout {
         &self.record

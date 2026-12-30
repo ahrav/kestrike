@@ -72,9 +72,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use super::allocation::{AllocationId, ExtentReservation};
 use super::blocks::{Block, BlockArena};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
+use super::claims_ahead::{ClaimsAhead, WAITING};
 use super::extent::{ExtentAllocator, ExtentLocator, ExtentRefusal, HeldPhase};
 use super::failed_writes::ReadFault;
-use super::free::{FreeSlots, window_of};
+use super::free::{FreeSlots, WINDOW, window_of};
 use super::gate::GateError;
 use super::held::Held;
 use super::layout::{AllocationLayout, IO_UNIT, LayoutError};
@@ -309,6 +310,24 @@ impl<P: Platform> Storage<P> {
         fingerprint: Option<u64>,
         budget: &mut WorkBudget,
     ) -> Result<(ExtentReservation<'_, P>, Option<TailPromise<'_>>), ReserveError> {
+        self.reserve_layout_ahead(live, layout, fingerprint, None, budget)
+    }
+
+    /// [`reserve_layout`](Self::reserve_layout), whose hold takes the claims of `ahead` as well where `ahead` is `Some`
+    /// and holds none, and three conditions meet:
+    ///
+    /// - The record has one page of its own.
+    /// - The key's window holds no free slot, as on a full table. Elsewhere each claim takes a slot of its own key's window.
+    /// - No promise stands, so an object of several extents finds the runs that its placements look for.
+    #[inline(always)]
+    pub(super) fn reserve_layout_ahead<'s>(
+        &'s self,
+        live: &Pool,
+        layout: AllocationLayout,
+        fingerprint: Option<u64>,
+        ahead: Option<&mut ClaimsAhead<'s, P>>,
+        budget: &mut WorkBudget,
+    ) -> Result<(ExtentReservation<'s, P>, Option<TailPromise<'s>>), ReserveError> {
         #[cfg(test)]
         if let Ok(Some(interpose)) = INTERPOSE_AFTER_OPEN_READ.try_with(|hook| hook.take()) {
             interpose(self.closed());
@@ -355,6 +374,15 @@ impl<P: Platform> Storage<P> {
             let kept = live.telemetry().kept_run();
             self.maintain.take_runs(kept, layout.units() as u64, 1);
         }
+        if let (Some(ahead), Ok(claim)) = (ahead, &claimed)
+            && ahead.is_empty()
+            && layout.units() == 1
+            && !layout.is_member()
+            && window.is_some_and(|(start, _)| claim.slot.wrapping_sub(start) >= WINDOW)
+            && live.telemetry().escrow() == 0
+        {
+            self.claim_ahead(&mut access, live, (window, lineage), ahead);
+        }
         // A claim refused for room while a slot is retired asks the store for a certified end, and says that a
         // slot awaits its return.
         if matches!(
@@ -397,6 +425,47 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn take_return_visits() -> usize {
     RETURN_VISITS.with(|total| total.replace(0))
+}
+
+/// The work of one reservation: its gate try, its update, and its slot take and extent search with the give-back.
+pub(super) fn one_claim(live: &Pool) -> WorkBudget {
+    WorkBudget::new(2 + TAKE_BUNDLE + live.image.extent_bound + 1)
+}
+
+impl<P: Platform> Storage<P> {
+    /// Takes the claims of `ahead` in the hold of `access`, each on its own terms, and stops at the first refusal.
+    #[inline(never)]
+    fn claim_ahead<'s>(
+        &'s self,
+        access: &mut PoolAccess<'_>,
+        live: &Pool,
+        (window, lineage): (Option<(usize, &ReturnedSlots)>, u32),
+        ahead: &mut ClaimsAhead<'s, P>,
+    ) {
+        let Some(page) = AllocationLayout::whole_page(&self.record) else {
+            return;
+        };
+        let mut more = [const { None }; WAITING];
+        let mut taken = 0;
+        for place in &mut more {
+            let mut budget = one_claim(live);
+            let Ok(claim) = claim(access, live, &page, window, &mut budget) else {
+                break;
+            };
+            let id = AllocationId::new(SlotIndex(claim.slot), claim.incarnation);
+            *place = Some(ExtentReservation::new(
+                self,
+                id,
+                claim.locator,
+                page,
+                lineage,
+            ));
+            taken += 1;
+        }
+        let kept = live.telemetry().kept_run();
+        self.maintain.take_runs(kept, 1, taken);
+        ahead.store(more.into_iter().flatten());
+    }
 }
 
 /// Checks the clean reserve, then claims a slot, from `window` when it is

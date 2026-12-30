@@ -6430,10 +6430,11 @@ fn a_full_owner_publishes_two_fills_for_each_journal_block_at_a_pause_of_five_an
     on_threads([5, 6], |pause| {
         assert_eq!(
             fills_a_tenure(pause, 2),
-            [2 * 16_350; 2],
+            [2 * 16_350, 2 * 16_349],
             "a pause of {pause} rounds between a publication and the next PUT: the owner is full inside the \
              first tenure, the REMOVE and the INSERT of two later fills share one of the 16,387 blocks, and the last \
-             37 blocks take no PUT"
+             37 blocks take no PUT. The second tenure starts full, and its first claim takes seven more ahead, so \
+             REMOVE records leave ahead of the first INSERT in a block that no fill shares"
         );
     });
 }
@@ -12537,8 +12538,11 @@ fn rested_behind(fill: &[u32], requests: BehindRest) -> Vec<Rested> {
 }
 
 fn one_window_a_restart(fill: &[u32]) {
-    let rests = rested(fill);
-    let [first, second] = rests[..] else {
+    one_window(&rested(fill));
+}
+
+fn one_window(rests: &[Rested]) {
+    let [first, second] = rests else {
         panic!("two tenures with no request: {rests:?}");
     };
     assert!(
@@ -12573,9 +12577,19 @@ fn a_restart_with_no_request_evicts_one_window_behind_thirty_four_objects_of_twe
 #[test]
 fn a_restart_with_no_request_evicts_one_window_behind_a_hundred_and_thirty_six_objects_of_five_units()
  {
-    let mut fill = vec![63; 5];
-    fill.extend([5; 136]);
-    one_window_a_restart(&fill);
+    // Objects of twenty units go beside them until the load that follows finds no run of the 63 units it keeps.
+    let rests = (0..16).map(|twenties| {
+        let mut fill = vec![63; 5];
+        fill.extend(vec![20; twenties]);
+        fill.extend([5; 136]);
+        rested(&fill)
+    });
+    let apart = |rests: &Vec<Rested>| rests[0].longest < 63;
+    one_window(
+        &{ rests }
+            .find(apart)
+            .expect("premise: a load over free units apart"),
+    );
 }
 
 #[test]
@@ -12811,7 +12825,7 @@ fn behind_warm_restarts_the_objects_that_leave_for_400_puts_are_the_oldest_of_th
     let bodies = [1024; 400];
     let ((pool, _, refusals, found, _), stands) = pool_behind_its_fills(&bodies, 0, true);
     assert!(
-        pool >= 7_176 && refusals == 0 && found.iter().all(|found| *found),
+        pool >= 7_169 && refusals == 0 && found.iter().all(|found| *found),
         "premise: 400 PUTs behind a restart over a pool of {pool} objects are found: {refusals} refusals"
     );
     let gone: Vec<_> = (0..stands.len()).filter(|&at| !stands[at]).collect();
@@ -12835,7 +12849,7 @@ fn a_fill_at_the_cap_over_a_pool_of_one_unit_objects_takes_two_runs_of_residents
          of the window that makes its run again: {each:?} of {pool}, {refusals} refusals"
     );
     assert!(
-        pool >= 7_176 && each.len() == 22,
+        pool >= 7_169 && each.len() == 22,
         "premise: twenty-two fills at the cap in a warm tenure over a pool of {pool} one-unit objects, whose \
          1,016 free units hold sixteen of them: {each:?}"
     );
@@ -13277,7 +13291,7 @@ fn five_hundred_small_fills_behind_a_full_pool_leave_the_low_unit_mark_met_while
     bodies.extend([16_384; 500]);
     let (pool, _, refusals, found, shortest) = fills_behind_the_pool(&bodies, 0);
     assert!(
-        pool >= 7_176 && found.len() == 517 && refusals == 0,
+        pool >= 7_169 && found.len() == 517 && refusals == 0,
         "premise: seventeen fills at the cap and 500 of five units over a pool of {pool} one-unit objects: \
          {} read back, {refusals} refusals",
         found.len()
@@ -13297,7 +13311,7 @@ fn ninety_nine_in_a_hundred_fills_of_five_units_taken_from_the_kept_run_are_foun
     bodies.extend([16_384; 100]);
     let (pool, each, refusals, found, _) = fills_behind_the_pool(&bodies, 0);
     assert!(
-        pool >= 7_176 && found.len() == 117,
+        pool >= 7_169 && found.len() == 117,
         "premise: seventeen fills at the cap, which take the free run beside the mark, and 100 of five units in a \
          warm tenure over a pool of {pool} one-unit objects: {} read back, {refusals} refusals",
         found.len()
@@ -13338,7 +13352,7 @@ fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_s
     let mut costs = Vec::new();
     for (seed, (pool, each, refusals, found, _)) in (1..=10_u64).zip(runs) {
         assert!(
-            pool >= 7_176 && found.len() == 117,
+            pool >= 7_169 && found.len() == 117,
             "premise, set {seed}: seventeen fills at the cap and 100 of five units in a warm tenure over a pool \
              of {pool} one-unit objects: {} read back, {refusals} refusals",
             found.len()
@@ -13656,7 +13670,7 @@ fn two_clients_with_two_fills_each_at_the_cap_publish_every_fill_over_a_pool_of_
     let (exit, _) = tenure(&plan, config.volume_bytes, warm, (2, true), script);
     assert_eq!(exit, Exit::Stopped);
     assert!(
-        pool >= 7_116 && made.1 - made.0 >= 63 * (4 * FILLS as u64 - 17),
+        pool >= 7_109 && made.1 - made.0 >= 63 * (4 * FILLS as u64 - 17),
         "premise: a pool of {pool} one-unit objects, whose free units hold sixteen fills at the cap at the \
          most, so the window makes the run of each fill behind them: {made:?} units evicted"
     );

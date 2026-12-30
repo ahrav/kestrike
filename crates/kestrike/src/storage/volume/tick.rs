@@ -254,6 +254,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 .readiness
                 .apply(super::super::readiness::Event::Withdraw);
         }
+        // Behind the withdrawals of this turn, so no claim outlasts the turn that ends its use.
+        if !self.claims_ahead.is_empty() && !self.claims_ahead.serves(self.storage) {
+            self.claims_ahead.give_back();
+        }
         self.observe_recovery();
         report
     }

@@ -515,6 +515,8 @@ test_module! { mod claim_preflight_tests; }
 mod config;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod coverage_rejected_write_tests; }
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod claims_ahead;
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod credit;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
