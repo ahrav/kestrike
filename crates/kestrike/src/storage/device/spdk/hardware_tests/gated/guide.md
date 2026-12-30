@@ -257,7 +257,7 @@ the cache's own owner.
 | Variable | Value |
 | --- | --- |
 | `KESTRIKE_CELL_ARM` | `event`, or unset: the gated `start` and its owner read `KESTRIKE_CELL_INSTANT` for a state of the write path. `control`: they read no such state, whatever that word holds, and the tenure runs unrecorded. The arm is the writes record's alone: the crash exercise's reader knows none, so a crash's instant arms its hold under either arm, and a word of neither list exits 2 under either. |
-| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`, `walk-done`, `unit-written`, `units-verified`, `publish-submitted`, `publish-committed`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Of the near pair, `suffix-write` is a state of the write path, read under the event arm alone, and `suffix-write-outstanding` is a crash's instant, read under either arm. Another word exits 2 through one refusal: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming, walk-done, unit-written, units-verified, publish-submitted, publish-committed`, and the gated module's text of the two words beside it, which lists the nine; at the `check`, which calls the reader of the nine alone, under `event`, with that text. The `check` reads no crash: under `event` it also exits 2, with that text, for a word of a crash's instant, which names no state for it to judge by. That `check` is `gated::commands::check`. A crash exercise's cycle is judged by `gated::crash::check`, which reads no instant's word and takes each interrupted start's instant from its `cell-armed.<ordinal>` record under either arm. |
+| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`, `walk-done`, `unit-written`, `units-verified`, `publish-submitted`, `publish-committed`, `late`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Of the near pair, `suffix-write` is a state of the write path, read under the event arm alone, and `suffix-write-outstanding` is a crash's instant, read under either arm. Another word exits 2 through one refusal: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming, walk-done, unit-written, units-verified, publish-submitted, publish-committed, late`, and the gated module's text of the two words beside it, which lists the nine; at the `check`, which calls the reader of the nine alone, under `event`, with that text. The `check` reads no crash: under `event` it also exits 2, with that text, for a word of a crash's instant, which names no state for it to judge by. That `check` is `gated::commands::check`. A crash exercise's cycle is judged by `gated::crash::check`, which reads no instant's word and takes each interrupted start's instant from its `cell-armed.<ordinal>` record under either arm. |
 
 The nine names are `activation-write`, `root-slot-write`, `root-slot-landed`, `segment-write`, `segment-landed`,
 `header-write`, `header-landed`, `suffix-write` and `suffix-landed`. `root-slot-landed` names the completion of a
@@ -270,7 +270,15 @@ the value with a word of the nine read as absent, so it names
 no crash; the reader of the nine reads an empty word and a word of the crash's list as no state. The two
 lists share no word, and a case walks both as they stand and holds each word to exactly one reader. So a
 command arms the writes record or a crash's hold, never both, hands its owner's unit the settings of that one
-reader alone, and ends at that first read for a word of neither list, with the one refusal the table states.
+reader alone, and ends at that first read for a word of neither list, with the one refusal the table states;
+a timeout given beside a word or a point that arms the writes record, or beside a takeover's form, is refused:
+a `start` that is given
+`KESTRIKE_FIS_TIMEOUT_US` and either, under `event`, a word of the nine that this kind takes or, under either
+arm, a point of `KESTRIKE_CELL_POINT` exits 2 ahead of its
+bind, with a line that names the timeout's variable and the word or the point, since the read at a hold is
+specified with no bound. So does a `start` that is given the timeout and a form of `KESTRIKE_CELL_TAKEOVER`,
+with a line that names both variables: the takeover's tenure runs over its recording disk, for which no
+tenure under the timeout is specified, and the owner refuses that pair as well.
 A command that calls the crash exercise's reader by itself, with no such routing ahead of it, refuses a word
 of the nine with that reader's line.
 
@@ -1955,6 +1963,58 @@ rounds over the pattern of 32 keys passes that count, and `start` exits 2 for it
 cycle of `streaming` sets the rounds so that the pattern's acts and the rounds times the refilled keys
 stay at or below the count.
 
+### `settle` and `quiet`
+
+A cycle whose starts carry the instant `late` runs two more cases, `settle` and `quiet` of
+`storage::device::spdk::hardware_tests::gated::late_completion`. One cycle is `wipe`, `prepare`, `start`,
+`fill`, the cell's delay on the volume, `reuse`, `settle`, `kill`, `start`, `reuse`, `quiet`, `check` and
+`stop`. Both starts take `KESTRIKE_FIS_TIMEOUT_US`, the driver's I/O timeout in microseconds, from 200,000 to
+30,000,000, the report threshold of the hardware tests' standing configuration; `late` with no timeout
+exits 2. The late rig registers the driver's timeout report, at that timeout for I/O commands and at the
+standing 30 s for admin commands, where the standing rig registers none, and it changes nothing else of the
+start.
+
+The delay is the cell's act. It writes one line, `DELAY {"start": "<instant>", "latency_ms": N, "end":
+"<instant>"}`, into `cell-delay.<run>.<cycle>` of the state directory, each instant as UTC text
+`YYYY-MM-DDTHH:MM:SS` with an optional fraction of one to nine digits and `Z`. The two cases read those
+instants against the host's wall clock, and one limit on the cell's clock, the command's, bounds their waits.
+Neither sends a fill, a get or an invalidation to the owner's channel, or a command to the device. Each holds
+the state directory once, ahead of its first read, and exits 2 where the directory cannot be held or its
+identity record states another run, cycle or byte count, or a serial that the directory's mappings record
+does not name.
+
+`settle` is started behind the first tenure's `reuse`. `KESTRIKE_CELL_SETTLE` gives it the cycle's form,
+`settled` or `killed`; an unset variable and another word exit 2. It asks the owner of the last start for its
+record, through `cell-ask.<ordinal>`, and publishes `cell-settle.<ordinal>`: the form, the number of the ask
+it took and the SHA-256 of the record that answered it, to which `check` holds the owner's record.
+
+| Form | What `settle` does |
+| --- | --- |
+| `settled` | reads the delay's record, waits until the wall clock reads at or past the delay's end, and then asks for the owner's record, again at most every 100 ms, until one names no command outstanding. It prints `SETTLED <record>` |
+| `killed` | asks once and prints `ASKED <record>`, whatever the record names outstanding, so that `kill`, a later command, lands inside the delay. It reads no delay record and no wall clock, and no record of the cycle shows where the signal landed |
+
+`settle` exits 2 as well where the state directory lacks the entries it reserves, where the last start was not
+armed with `late` and, in the form `settled`, where the delay's record is refused. It exits 1 with no line
+where the last start's open record names no session, where no record answers its ask inside the limit or one
+answers under another session, where the record it took holds no counts of `late` or names a range, and where
+its record or its line cannot be written. In the form `settled` it exits 1 too where the wall clock reads
+short of the delay's end at the limit and where a command stays outstanding there. It exits 0 behind its
+line.
+
+`quiet` is started behind the second tenure's `reuse`, ahead of `check`. It reads the delay's record, returns
+once the wall clock reads at or past the delay's end plus its latency, and prints `QUIET` with the record's
+`end_us` and `latency_ms` and with `at_us`, the reading it returned at. It writes no record. It exits 2 where
+the delay's record is refused, 1 where a clock cannot be read or the wall clock reads short of that instant at
+the limit, and 0 behind its line. Nothing holds the host's clock to the delaying service's, and `quiet`
+observes no completion: its return shows the end of no held command.
+
+Behind a start that was armed with `late`, a read that the owner refuses at its integrity check is judged at
+its first read: the owner answers it in a form that `reuse` and `check` read as a hit with other bytes, so
+`reuse` ends its round there and names the key under `other`, and `check` fails the cycle with `check:1`.
+Behind the volume's own second read the object is evicted, and a later get of the key is a miss, which the
+rule on a filled key that misses judges. So a key under `missed` in a round behind a round or a check that
+named it is that evicted object and no second loss.
+
 ## The instants of a capture pass
 
 Five words of `KESTRIKE_CELL_INSTANT` name an instant of a capture pass or of its Publish:
@@ -2239,7 +2299,9 @@ One cycle is `wipe`, `prepare`, `start`, `fill`, `kill`, the host's restart wher
 `start`, `reuse`, `check` and `stop`. The crash's word is one of the three instants of
 `KESTRIKE_CELL_INSTANT` that `fill` relays or a point of `KESTRIKE_CELL_POINT`, set as "The crash exercise's cases" and "The
 point of a crash exercise's kill" state; `start` takes the five of "The instants of a capture pass" too, which
-states how the check rules such a cycle. A word of a state of the write path exits 2 at `start` and at
+states how the check rules such a cycle. The ninth instant, `late`, runs on no such disk: it counts against
+`KESTRIKE_FIS_TIMEOUT_US`, and a start under that timeout is refused there with `io-timeout`, since the cache's
+own connect starts the driver of a disk that one host reaches. A word of a state of the write path exits 2 at `start` and at
 `owner`: those states are read on the network disk alone.
 
 **A start behind a stop.** `stop` gives the disk back to the kernel's driver, which makes the disk's block

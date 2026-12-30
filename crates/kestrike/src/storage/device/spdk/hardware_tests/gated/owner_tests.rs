@@ -1658,21 +1658,22 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     }
     assert_eq!(
         (freshes, inner_freshes),
-        (7, 5),
-        "the fresh start: the trait's, the device adapter's, and the five adapters that hand on their inner \
-         adapter's"
+        (9, 6),
+        "the fresh start: the trait's, the device adapter's, the timed start's refusal, and the six adapters \
+         that hand on their inner adapter's"
     );
     assert_eq!(
         (restarts, inner_restarts),
-        (7, 5),
-        "the restart's start: the trait's, the device adapter's, and the five adapters that hand on their \
-         inner adapter's"
+        (9, 6),
+        "the restart's start: the trait's, the device adapter's, the timed start's refusal, and the six \
+         adapters that hand on their inner adapter's"
     );
     assert_eq!(
         (starts, forwards),
-        (7, 5),
-        "the trait's method, the device adapter's, and the recording, the reading, the returned owner's, \
-         the held history's and the takeover's adapters', which hand on their inner adapter's"
+        (9, 6),
+        "the trait's method, the device adapter's, the late start's own start of a tenure under a timeout, \
+         and the recording, the reading, the returned owner's, the held history's, the takeover's and the \
+         counting adapters', which hand on their inner adapter's"
     );
     let direct = body(
         owner,
@@ -2044,7 +2045,7 @@ fn the_admission_takes_the_whole_pair_of_the_fencing_proof_and_refuses_any_other
     assert_eq!(admitted(&key_only, keyed), refused);
 }
 
-fn copied(setup: &Setup) -> DeviceLock {
+pub(super) fn copied(setup: &Setup) -> DeviceLock {
     let dir = crate::scratch::own_dir(&setup.state, "copy", 0o700);
     for entry in std::fs::read_dir(&setup.state).unwrap() {
         let entry = entry.unwrap();
@@ -2067,7 +2068,7 @@ fn locked_new(dir: &std::path::Path) -> io::Result<DeviceLock> {
     }
 }
 
-fn device<'a, 'l>(
+pub(super) fn device<'a, 'l>(
     lock: &'l DeviceLock,
     env: &'a crate::native::Environment,
     arena: &'a BufferArena<TestPlatform>,
