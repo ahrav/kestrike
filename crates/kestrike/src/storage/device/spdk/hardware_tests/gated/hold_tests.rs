@@ -428,6 +428,53 @@ fn the_wrapper_changes_no_geometry_refusal_status_or_order() {
     }
 }
 
+/// A write that the device ends with the status `unsent` has a completion's line as any other write has: the
+/// wrapper states the status in its third form, `{"unsent": true}`, with `ok` false, since that status is
+/// no whole transfer of a write of any length. Three writes of one unit over the simulated disk, the second
+/// ended so: the record's file states that completion, and the record replays, with the two whole writes as
+/// the pieces a reading compares and the failed write's unit as one it reads and judges by nothing.
+#[test]
+fn a_write_the_device_ends_as_unsent_is_stated_with_ok_false_and_its_record_replays() {
+    let arena = arena();
+    let buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let (disk, control) = attached(config_for(31));
+    let scratch = Scratch::new();
+    let writes = Writes::begin(scratch.path(), &header()).unwrap();
+    let mut held = HoldAt::new(disk, Rc::new(RefCell::new(writes)));
+    for (at, buffer) in (0_u64..).zip(&buffers) {
+        let memory = buffer.range(UNIT as u32).unwrap();
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the case proves.
+        unsafe { held.submit_write(token(at + 1), units(40 + at, 1), memory) }.unwrap();
+    }
+    control.fault(token(2), Fault::Status(DeviceStatus::Unsent));
+    control.tick(64);
+    let mut picked = Vec::with_capacity(4);
+    held.pick_completions(&mut CompletionSink::new(&mut picked, 4));
+    let mut ended: Vec<_> = (picked.iter())
+        .map(|done| (done.token.raw(), done.status == DeviceStatus::Unsent))
+        .collect();
+    ended.sort_unstable();
+    assert_eq!(ended, [(1, false), (2, true), (3, false)], "{picked:?}");
+    let lines = filed(scratch.path());
+    let failure = json!({ "completed": 1, "status": { "unsent": true }, "ok": false });
+    let of_the_write: Vec<&Value> = (lines.iter())
+        .filter(|line| line["completed"] == json!(1))
+        .collect();
+    assert_eq!(of_the_write, [&failure], "{lines:?}");
+    let record = std::fs::read(scratch.path().join(WRITES)).unwrap();
+    let replayed = super::reading::replay(&record).map(|replay| {
+        let units = |pieces: &[super::reading::Judged]| -> Vec<u64> {
+            pieces.iter().map(|piece| piece.start / UNIT).collect()
+        };
+        (units(replay.judged()), units(replay.touched()))
+    });
+    assert_eq!(replayed, Ok((vec![40, 42], vec![41])));
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+}
+
 #[test]
 fn a_recorded_attach_of_twelve_members_reads_as_ebs_and_one_of_thirteen_by_its_kind() {
     use crate::bind::DeviceKind;

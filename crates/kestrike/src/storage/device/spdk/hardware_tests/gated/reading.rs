@@ -402,8 +402,9 @@ fn ranged(stated: &serde_json::Map<String, Value>) -> Option<DeviceRange> {
 /// object of the record's table, for a line of the record's arming of another form than
 /// [`armed_by`] takes, for a write out of the tenure's numbering or of a range the device cannot
 /// take, for a refusal by no name of the driver's, for a `completed` line whose status is none of the
-/// device's or whose `ok` is not what that status
-/// states for its write's length, for a `completed` or `refused` line [`fated`] refuses, for a hold's line
+/// device's three forms ([`status_stated`]) or whose `ok` is not what that status
+/// states for its write's length, a failure at every length for the status `unsent`, for a `completed` or
+/// `refused` line [`fated`] refuses, for a hold's line
 /// of another form than a hold's ([`parked`]), for an `unheld` line that names no instant, states no
 /// reason or states a range the device cannot take, and for an attach's
 /// line out of the record's numbering of its attaches, whose facts are not of the form
@@ -507,14 +508,21 @@ fn lined(
     None
 }
 
-/// `status_stated` is the device's status that a line states in one of its two forms: `None` for another.
+/// `status_stated` is the device's status that a line states in one of its three forms, an object of the one
+/// member `nvme`, `kernel` or `unsent`, the last with the value `true`: `None` for another.
 fn status_stated(status: &Value) -> Option<DeviceStatus> {
     let status = status.as_object()?;
-    match (status.get("nvme"), status.get("kernel"), status.len()) {
-        (Some(raw), None, 1) => Some(DeviceStatus::Nvme(u16::try_from(raw.as_u64()?).ok()?)),
-        (None, Some(result), 1) => {
+    match (
+        status.get("nvme"),
+        status.get("kernel"),
+        status.get("unsent"),
+        status.len(),
+    ) {
+        (Some(raw), None, None, 1) => Some(DeviceStatus::Nvme(u16::try_from(raw.as_u64()?).ok()?)),
+        (None, Some(result), None, 1) => {
             Some(DeviceStatus::Kernel(i32::try_from(result.as_i64()?).ok()?))
         }
+        (None, None, Some(Value::Bool(true)), 1) => Some(DeviceStatus::Unsent),
         _ => None,
     }
 }
@@ -747,7 +755,9 @@ fn folded(writes: &[Stated]) -> (BTreeMap<u64, Stood>, BTreeSet<u64>) {
 /// profile of its attach gives it as one unit that lands whole or not at all. Both are unresolved. Any other
 /// write with such a
 /// completion opens the pieces it covers at their full extent: the record says nothing of which of those
-/// bytes the device holds, and an open piece is read, judged by nothing and counted as unjudged.
+/// bytes the device holds, and an open piece is read, judged by nothing and counted as unjudged. A
+/// completion states such an outcome by a status of any of the three forms, and the status `unsent` states
+/// one for every length: its write is a completed write that failed, as one with a failed `nvme` status is.
 ///
 /// An unresolved qualified write that covers a settled piece is judged as one unit with
 /// all of its pieces, those no completed write stands under among them. Unresolved qualified writes that
@@ -1392,7 +1402,8 @@ fn stood_under(ahead: &[Stated], held: &Stated) -> Vec<Beneath> {
 /// tenure, `of`, names its write under them, or a write of `ahead`, the writes the record states ahead
 /// of it, is one that the state names ahead of that write. It is the selection rule of the wrapper's
 /// hold, applied
-/// in the record's order to the writes a driver took for sure. A write the driver refused is none of
+/// in the record's order to the writes a driver took for sure: those with a completion's line, whole or
+/// failed, a failure that the status `unsent` states among them. A write the driver refused is none of
 /// them, and neither is a write with no terminal. For a kept hold, whose write has no line,
 /// `ahead` is every write of the record; for a landed one, the writes ahead of the held write's line.
 fn preempted(of: &Header, regions: (u64, u64), hold: &Parked, ahead: &[Stated]) -> bool {

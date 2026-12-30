@@ -63,6 +63,24 @@ fn the_nine_states_parse_from_their_names_and_from_no_other_word() {
     }
 }
 
+/// The gated module's text of the two words names the three forms in which a completion's line of the writes
+/// record states the device's status, and says what the third states: the sentence stands there once. The
+/// cell's own usage text names no writes record, and holds neither that sentence nor the word `unsent`.
+#[test]
+fn the_gated_words_name_the_three_forms_of_a_completion_s_status_and_the_cell_s_usage_none() {
+    let forms = "A completion's line states the device's status as {\"nvme\": n}, {\"kernel\": n} or \
+                 {\"unsent\": true}; the last is of a write the device took only a prefix of, and reads \
+                 as a failed completion.";
+    // The text breaks its lines where it stands, so the sentence is read over single spaces.
+    let spaced = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(spaced(WORDS).matches(forms).count(), 1, "{WORDS}");
+    let usage = spaced(super::super::cell::exercise::USAGE);
+    assert!(
+        !usage.contains(forms) && !usage.contains("unsent"),
+        "{usage}"
+    );
+}
+
 fn words<'w>(arm: Option<&'w str>, instant: Option<&'w str>) -> impl Fn(&str) -> Option<OsString> {
     move |name: &str| match name {
         "KESTRIKE_CELL_ARM" => arm.map(OsString::from),

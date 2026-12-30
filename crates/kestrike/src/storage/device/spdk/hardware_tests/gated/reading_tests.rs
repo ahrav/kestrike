@@ -165,6 +165,12 @@ fn refused(number: u64) -> Value {
     json!({ "refused": number, "reason": "QueueFull" })
 }
 
+/// The line of the completion of the write numbered `number` that the device ended as unsent: the status in
+/// its third form, which states a failure for a write of every length.
+fn left_unsent(number: u64) -> Value {
+    json!({ "completed": number, "status": { "unsent": true }, "ok": false })
+}
+
 fn piece(fill: u8) -> Vec<u8> {
     vec![fill; PIECE]
 }
@@ -432,7 +438,11 @@ fn the_replay_settles_a_piece_by_the_last_write_that_completed_whole_over_it() {
 
 /// A whole line that is no line of the record's table refuses the replay, and so does a line that states a
 /// write out of the tenure's numbering or a second fate of one write, and a completion whose `ok` is not what
-/// its status states for its write's length. A first line that is no header does too.
+/// its status states for its write's length. A status of the third form is the one member `unsent` with the
+/// value `true`: with another value, or beside a second member, it is none of the device's. That status
+/// states a failure for every length, so a completion that states it with `ok` true is no line of the
+/// record, and neither is a landed hold's line that states it, where a withheld completion states a whole
+/// transfer. A first line that is no header does too.
 #[test]
 fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
     let stated = write(0, 0, &piece(7));
@@ -527,6 +537,44 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
             vec![
                 stated.clone(),
                 json!({ "completed": 0, "status": { "kernel": -(1_i64 << 31) - 1 }, "ok": false }),
+            ],
+        ),
+        (
+            "an unsent status stated as false",
+            vec![
+                stated.clone(),
+                json!({ "completed": 0, "status": { "unsent": false }, "ok": false }),
+            ],
+        ),
+        (
+            "an unsent status stated by a number",
+            vec![
+                stated.clone(),
+                json!({ "completed": 0, "status": { "unsent": 1 }, "ok": false }),
+            ],
+        ),
+        (
+            "an unsent status beside a second member",
+            vec![
+                stated.clone(),
+                json!({ "completed": 0, "status": { "unsent": true, "nvme": 2 }, "ok": false }),
+            ],
+        ),
+        (
+            "an unsent status stated as whole",
+            vec![
+                stated.clone(),
+                json!({ "completed": 0, "status": { "unsent": true }, "ok": true }),
+            ],
+        ),
+        (
+            "an unsent status on a landed hold's line",
+            vec![
+                stated.clone(),
+                json!({ "held": {
+                    "instant": HELD.name(), "kept": false, "start": 0, "len": PIECE,
+                    "status": { "unsent": true },
+                } }),
             ],
         ),
         (
@@ -688,6 +736,139 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
     for headless in ["", "{}\n", line.trim_end()] {
         let refused = replayed(headless.as_bytes()).unwrap_err();
         assert!(refused.contains("no header"), "{headless:?}: {refused}");
+    }
+}
+
+/// A completion whose status is `unsent` is a completed write that failed, as one with a failed `nvme`
+/// status is, and no rule reads the status' form. One record is stated twice, with its one failed
+/// completion as `{"nvme": 2}` and as `{"unsent": true}`. Over a write of three pieces that the profile
+/// does not qualify and over a write of one piece that it qualifies, each over a completed piece, the two
+/// replays give one plan and the same counts. Where the failed write is one the state names ahead of the
+/// hold, a payload write at the held place ahead of a landed segment, both records are refused, for one
+/// reason. A replay that took the `unsent` line and left its write with no terminal would differ in two
+/// of the three: it would compare the piece under the unqualified write, which the failure opens, and it
+/// would take the landed hold, behind a write that no completion shows a driver took. The qualified pair
+/// alone does not tell the two apart: a qualified write that failed and one with no terminal are judged
+/// alike.
+#[test]
+fn a_completion_stated_as_unsent_replays_as_a_failed_nvme_completion_in_its_place_does() {
+    let (at, landed) = (FILL, Instant::SegmentLanded);
+    let wide = write(1, 0, &pieces_of(0x20, 3));
+    let unit = write(1, at, &piece(0x30));
+    assert_eq!(
+        (&wide["qualified"], &unit["qualified"]),
+        (&json!(false), &json!(true)),
+        "premise: a write outside the profile's units and one of them"
+    );
+    // What a replay keeps of a record: its plan and its three counts.
+    let kept = |lines: &[Value]| {
+        replay(&record(lines)).map(|replay| {
+            let counts = (replay.compared, replay.unjudged, replay.overlapped);
+            (replay.plan, counts)
+        })
+    };
+    let rows = [
+        ("not qualified", write(0, 0, &piece(3)), wide),
+        ("qualified", write(0, at, &piece(3)), unit),
+    ];
+    for (what, under, over) in rows {
+        let stated =
+            |failure: Value| kept(&[under.clone(), completed(0, true), over.clone(), failure]);
+        let (failed, unsent) = (stated(completed(1, false)), stated(left_unsent(1)));
+        assert!(failed.is_ok(), "{what}: {failed:?}");
+        assert_eq!(unsent, failed, "{what}");
+    }
+    // The failed write was the tenure's first payload write, ahead of the landed one at its place.
+    let refused = |failure: Value| {
+        let held = json!({ "held": {
+            "instant": HELD.name(), "kept": false, "start": at, "len": PIECE,
+            "status": { "kernel": PIECE },
+        } });
+        let lines = [
+            write(0, at, &piece(5)),
+            failure,
+            write(1, at, &piece(7)),
+            held,
+        ];
+        let text = String::from_utf8(record_under(PAYLOAD_AT_FILL, &lines)).unwrap();
+        replay(text.replace(HELD.name(), landed.name()).as_bytes()).err()
+    };
+    let (failed, unsent) = (refused(completed(0, false)), refused(left_unsent(0)));
+    assert!(
+        failed.is_some(),
+        "a landed hold behind a failed first payload write"
+    );
+    assert_eq!(unsent, failed);
+}
+
+/// A record with one completion of the status `unsent` among whole ones replays to its end, and the write
+/// of that line is a completed write that failed. The record states a whole write of one piece at byte 0,
+/// a write of three pieces there that the profile does not qualify and the device left unsent, and a whole
+/// write of one piece at unit 9. The failure opens the three pieces: the plan holds them with no image
+/// behind the one compared piece, where a write with no terminal would leave the first of them compared.
+/// The write has its fate, so a second completion of it refuses the record. The same completion stated
+/// with `ok` true is no line of the record. Beside a kept hold of unit 10 and its trip record, over a
+/// medium that holds the unit as it stood and the three pieces as the unsent write's, the cycle with
+/// `ok` false passes, and with `ok` true the reading states no unit and that reason and the check reads
+/// `check:reading`: taken as a whole transfer, the line would settle the three pieces and pass.
+#[test]
+fn a_record_with_one_unsent_completion_among_whole_ones_replays_and_counts_it_as_failed() {
+    let (first, wide, last) = (piece(3), pieces_of(0x20, 3), piece(4));
+    let lines = [
+        write(0, 0, &first),
+        completed(0, true),
+        write(1, 0, &wide),
+        left_unsent(1),
+        write(2, FILL, &last),
+        completed(2, true),
+    ];
+    assert_eq!(lines[2]["qualified"], json!(false), "premise");
+    let replayed = replay(&record(&lines)).map(|replay| {
+        let counts = (replay.compared, replay.unjudged, replay.overlapped);
+        (replay.plan, counts)
+    });
+    let open = |unit: u64| Judged {
+        start: unit * UNIT,
+        settled: None,
+        later: Vec::new(),
+        whole: false,
+        unqualified: false,
+        due: Some(PIECE as u32),
+        named: PIECE as u32,
+        held: None,
+    };
+    let plan = vec![settled_as(2, FILL, &last), open(0), open(1), open(2)];
+    assert_eq!(replayed, Ok((plan, (1, 3, 0))));
+    let twice = [&lines[..], &[completed(1, true)]].concat();
+    let refused = replay(&record(&twice)).err().unwrap_or_default();
+    let ninth = format!("line 9 of {WRITES} is no line of the record");
+    assert!(refused.contains(&ninth), "a second completion: {refused}");
+    // The cycle: the delta region from unit 9 and the payload from unit 10, so the kept segment of unit
+    // 10 is the tenure's first payload write.
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    tenured(dir, 1);
+    started(dir, 2);
+    let (at, old, new) = (FILL + UNIT, piece(5), piece(7));
+    let medium = medium_with(&wide, FILL, &[&last[..], &old[..]].concat());
+    let seventh = format!("line 7 of {WRITES} is no line of the record");
+    for ok in [false, true] {
+        let mut stated = lines.clone();
+        stated[3]["ok"] = json!(ok);
+        held_within(
+            dir,
+            HELD,
+            record_under((FILL, at), &stated),
+            (at, &old, &new),
+        );
+        let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+        let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+        let (result, _) = checked(dir, None, &passing_cell());
+        let why = report.observed.unread.clone();
+        let read = if ok { (false, UNREAD) } else { (true, "Warm") };
+        assert_eq!(verdict(&result), read, "ok {ok}: {why:?}");
+        assert_eq!(report.held.is_some(), !ok, "ok {ok}: {why:?}");
+        assert_eq!(why, ok.then(|| seventh.clone()), "ok {ok}");
     }
 }
 

@@ -63,7 +63,9 @@ line behind each driver's attach that states the attach's facts and the persiste
 derives from them, a
 synced line ahead of each write it passes to the device and of each write completion it hands to the cache, a
 line ahead of each read of the cache's that starts in the root area and a line behind each write the device
-refused. The gated attach makes no read of its own ahead of the cache, so each such read has a line. A
+refused. A completion's line states the device's status as {\"nvme\": n}, {\"kernel\": n} or
+{\"unsent\": true}; the last is of a write the device took only a prefix of, and reads as a failed
+completion. The gated attach makes no read of its own ahead of the cache, so each such read has a line. A
 cell-writes of another run, cycle or instant, one that opens with no header and one that states a start whose
 start record or tenure record does not stand, or whose start record is not the one its header states by its
 digest, exit 2; so does, at the owner, one that states the owner's own
