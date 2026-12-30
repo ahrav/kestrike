@@ -42,6 +42,7 @@ impl Wire {
     }
 
     /// The wire as the peers of one of several owners on `seats` ask it. One thread that serves both clients gives their receipts by turns, so when it asks anew more ended gets than [`SPARE_GETS`] can still hold their places. Each of its clients then asks its own places alone, and the common ones stay for what still waits for a receipt.
+    #[cfg(any(test, kestrike_lab))]
     pub(super) fn asked_from(mut self, seats: &super::shipped::Seats) -> Self {
         if seats.watch.clients(seats.form, &seats.peers) > 1 {
             self.config.common_gets = 0;
