@@ -9,10 +9,12 @@ use super::super::device::Disk;
 use super::super::os::Platform;
 use super::super::portable::ClockReason;
 use super::super::readiness::{State, Word};
+use super::super::record::HeaderMismatch;
 use super::super::recovery::LoadCause;
 use super::super::recovery::checkpoint::{ReadEnd, UnitDamage};
 use super::super::recovery::delta::BlockHole;
 use super::attach::Volume;
+use crate::failover::records::MAX_CHAIN;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -94,6 +96,7 @@ pub struct WarmReport {
     /// Suffixes whose first hole is damage, and suffixes whose first hole ends their unflushed tail.
     pub suffix_damage: u32,
     pub suffix_tails: u32,
+    pub suffix_ends: SuffixEnds,
     /// `suffix_closed` counts suffixes whose first hole is classified as closed.
     pub suffix_closed: u32,
     pub suffix_behind: u64,
@@ -172,6 +175,48 @@ impl fmt::Display for FailedReads {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SuffixEnd {
+    #[default]
+    None,
+    /// The block's record magic read zero.
+    Blank,
+    Header,
+    Chunk,
+    Content,
+    Unread,
+}
+
+impl SuffixEnd {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::None => "-",
+            Self::Blank => "blank",
+            Self::Header => "header",
+            Self::Chunk => "chunk",
+            Self::Content => "content",
+            Self::Unread => "unread",
+        }
+    }
+}
+
+/// `ends` records up to `MAX_CHAIN` tail-hole classifications in `tails` order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SuffixEnds {
+    pub ends: [SuffixEnd; MAX_CHAIN],
+}
+
+impl fmt::Display for SuffixEnds {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut ends = self.ends.iter().filter(|end| **end != SuffixEnd::None);
+        match ends.next() {
+            Some(end) => f.write_str(end.word())?,
+            None => return f.write_str(SuffixEnd::None.word()),
+        }
+        ends.try_for_each(|end| write!(f, ",{}", end.word()))
+    }
+}
+
 impl RecoveryReport {
     /// `phase` is `phase`'s span and counts.
     pub fn phase(&self, phase: RecoveryPhase) -> PhaseReport {
@@ -241,6 +286,7 @@ struct Record {
     cause: Option<LoadCause>,
     reason: Option<ClockReason>,
     cold_root: bool,
+    suffix_ends: SuffixEnds,
     warm: WarmRecord,
 }
 
@@ -351,6 +397,19 @@ impl Recorder {
         let closed = tails.filter(|hole| hole.cause == BlockHole::Closed);
         warm.suffix_closed = closed.count() as u32;
         warm.suffix_tails = load.suffix.tails.len() as u32 - warm.suffix_closed;
+        let ended = |hole: &super::super::recovery::delta_replay::Hole| match hole.cause {
+            BlockHole::Closed => None,
+            BlockHole::Header(HeaderMismatch::Magic { found: 0 }) => Some(SuffixEnd::Blank),
+            BlockHole::Header(_) => Some(SuffixEnd::Header),
+            BlockHole::Chunk => Some(SuffixEnd::Chunk),
+            BlockHole::Content => Some(SuffixEnd::Content),
+            BlockHole::Unread => Some(SuffixEnd::Unread),
+        };
+        let ends = load.suffix.tails.iter().filter_map(ended);
+        let mut named = SuffixEnds::default();
+        for (place, end) in named.ends.iter_mut().zip(ends) {
+            *place = end;
+        }
         let behind = load.suffix.behind.iter();
         warm.suffix_behind = behind.fold(0, |sum, (_, count)| sum.saturating_add(*count));
         warm.suffix_dropped = load.suffix.dropped;
@@ -366,6 +425,7 @@ impl Recorder {
         warm.slot_version = load.version;
         self.report.suffix_missed = load.suffix.missed;
         self.report.suffix_overlong = load.suffix.overlong;
+        self.report.suffix_ends = named;
     }
 
     pub(super) fn warm_failed_reads(&mut self, failed: bool, alone: &[u32]) {
@@ -434,6 +494,7 @@ impl Recorder {
             cause,
             reason,
             cold_root,
+            suffix_ends,
             warm,
         } = self.report;
         RecoveryReport {
@@ -453,6 +514,7 @@ impl Recorder {
                 first_damage: warm.first_damage,
                 suffix_damage: warm.suffix_damage,
                 suffix_tails: warm.suffix_tails,
+                suffix_ends,
                 suffix_closed: warm.suffix_closed,
                 suffix_behind: warm.suffix_behind,
                 suffix_dropped: warm.suffix_dropped,

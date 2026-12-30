@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::tests::{
     Wire, attachment, content, custody_reading, endpoint_on, host_over, inline, release_from,
-    warm_volume,
+    warm_volume, warm_volume_holding,
 };
 use super::{Attachment, Served, Teardown, Unbrought, bring_up, recovery_line, serve, teardown};
 use crate::failover::fresh::tests::registrant;
@@ -36,10 +36,10 @@ use crate::storage::store::Key;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store_tests::{client as store_client, shard};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{object_key, storage};
+use crate::storage::warm_sim::{block_unit, object_key, region, storage};
 use crate::storage::{
-    Bomb, BufferArena, DeviceStatus, Dropped, EngineBudget, MetadataOutcome, RecoveryPhase,
-    RecoveryReport, Storage,
+    Bomb, BufferArena, DeviceStatus, Dropped, EngineBudget, IO_UNIT, MetadataOutcome,
+    RecoveryPhase, RecoveryReport, Storage,
 };
 
 /// The microseconds one round lasts.
@@ -1059,15 +1059,69 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             "vol-0123456789abcdef0",
         ]
         .map(str::to_owned);
-        let expected: Vec<String> = counts
-            .iter()
-            .flat_map(|(label, count)| [(*label).to_owned(), count.to_string()])
+        let ends = ["suffix-ends", "-"].map(str::to_owned);
+        let pair = |(label, count): &(&str, u64)| [(*label).to_owned(), count.to_string()];
+        let expected: Vec<String> = (counts[..7].iter().flat_map(pair))
+            .chain(ends)
+            .chain(counts[7..].iter().flat_map(pair))
             .chain(failed)
             .chain(waits)
             .collect();
         assert_eq!(fields[HEAD + PHASE * phases.len()..], expected[..]);
         assert_eq!((warm.installed, warm.omitted), (4, 0));
     });
+}
+
+/// `suffix-ends` prints one word for each tail hole: what its block held. An unwritten block and a written block
+/// that was zeroed both print `blank`.
+#[test]
+fn the_recovery_line_names_what_the_block_held_where_each_log_ended() {
+    let start = region();
+    let volume = |damaged: bool| {
+        let (store, media, _) = warm_volume_holding((0, 2), damaged, |replace, _| vec![replace]);
+        (store, media)
+    };
+    let zeroed = volume(false);
+    let at = block_unit(start) as usize * IO_UNIT;
+    zeroed.1.borrow_mut()[at..at + IO_UNIT].fill(0);
+    let rows = [
+        (volume(false), "blank"),
+        (volume(true), "header"),
+        (zeroed, "blank"),
+    ];
+    for (volume, ends) in rows {
+        let lines = staged_over(volume, |mut stage| {
+            let mut get: Option<(RequestId, Vec<u8>)> = None;
+            let served = stage.serve(
+                |rounds, _, stop| {
+                    let active = rounds.client.borrow().state() == SessionState::Active;
+                    let (id, bytes) = match &mut get {
+                        Some(get) => get,
+                        None if active => get.insert((rounds.get(1), Vec::new())),
+                        None => return,
+                    };
+                    if let Some(outcome) = rounds.fetched(*id, bytes) {
+                        assert_eq!(outcome, Fetched::Complete);
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |_, _| {},
+            );
+            assert_eq!(served.exit, Exit::Stopped, "{ends}");
+            stage.rounds.lines()
+        });
+        let [line] = &lines[..] else {
+            panic!("{ends}: one line a tenure: {lines:?}");
+        };
+        let fields: Vec<&str> = line.split(' ').collect();
+        let tails = fields.iter().position(|field| *field == "suffix-tails");
+        let tails = tails.expect("the count of tails");
+        assert_eq!(
+            fields[tails..tails + 4],
+            ["suffix-tails", "1", "suffix-ends", ends],
+            "{line}"
+        );
+    }
 }
 
 #[test]
