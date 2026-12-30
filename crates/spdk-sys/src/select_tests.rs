@@ -10375,7 +10375,10 @@ fn the_header_digest_compiles_where_the_shim_compiles_and_refuses_a_forced_inclu
 /// directory, which the listing names as any other file outside the include root: a script that
 /// read `-include` alone printed the digest of the install's one header for it. The word
 /// `--include-directory=`, a search directory under a long name that opens as the forced
-/// include's does, forces no file in and gives that digest.
+/// include's does, forces no file in and gives that digest. A stand-in `cc` leaves a mark where
+/// it is started for a listing, with `-M`, and hands each start to the host's compiler: no mark
+/// stands behind a refused spelling, so the refusal comes ahead of the listing, and one stands
+/// behind the allowed word.
 #[test]
 fn the_header_digest_refuses_a_flag_that_forces_a_file_in_by_a_spelling_it_does_not_read() {
     let tree = Tree::new("header-digest-spellings");
@@ -10388,6 +10391,13 @@ fn the_header_digest_refuses_a_flag_that_forces_a_file_in_by_a_spelling_it_does_
     std::fs::write(krate.join("forced.h"), "#define FORCED 2\n").unwrap();
     std::fs::write(krate.join("flags.rsp"), "-include forced.h\n").unwrap();
     let flag = std::format!("-I{}", include.display());
+    let listed = stub.join("listed");
+    executable(
+        &stub,
+        "cc",
+        "case \" $* \" in *' -M '*) : > \"${0%/*}/listed\" ;; esac\n\
+         PATH=${PATH#*:} exec cc \"$@\"\n",
+    );
     let spellings: [&[&str]; 9] = [
         &["--include", "forced.h"],
         &["--include=forced.h"],
@@ -10416,6 +10426,7 @@ fn the_header_digest_refuses_a_flag_that_forces_a_file_in_by_a_spelling_it_does_
             what,
             "{spelling:?}"
         );
+        assert!(!listed.exists(), "{spelling:?}: the listing call ran");
     }
     let directory = std::format!("--include-directory={}", include.display());
     let searched = listing_digest(
@@ -10428,6 +10439,10 @@ fn the_header_digest_refuses_a_flag_that_forces_a_file_in_by_a_spelling_it_does_
     assert_eq!(
         String::from_utf8(searched.stdout).unwrap(),
         stream_digest(root, b"own.h\0int own;\n")
+    );
+    assert!(
+        listed.exists(),
+        "the allowed search directory reached no listing call"
     );
 }
 
