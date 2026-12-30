@@ -1663,7 +1663,7 @@ impl LabProvision {
         lock: &OwnerLock,
         (instance, boot): (&str, &str),
         az: &str,
-    ) -> (Result<String, String>, Vec<(PathBuf, Vec<KeptStaging>)>) {
+    ) -> (Result<String, String>, Swept) {
         let signs = Signs { instance, boot, az };
         self.0.each(lock, signs, crate::entropy::os_entropy)
     }
@@ -1705,10 +1705,7 @@ impl LabProvision {
     /// record file of the supervisor that is no regular
     /// file with one link, or is a kept file under another name, with nothing removed; then
     /// the failures of [`emptied_with`], and behind them a record file that did not empty.
-    pub fn reset(
-        self,
-        lock: &mut OwnerLock,
-    ) -> (Result<usize, String>, Vec<(PathBuf, Vec<KeptStaging>)>) {
+    pub fn reset(self, lock: &mut OwnerLock) -> (Result<usize, String>, Swept) {
         let mut swept = Vec::new();
         (self.0.reset_swept(lock, &mut swept), swept)
     }
