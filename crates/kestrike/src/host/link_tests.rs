@@ -242,7 +242,7 @@ fn unknown_labels_and_bytes_outside_their_encoding_refuse() {
     odd[TENURE_AT + 8..TENURE_AT + 12].copy_from_slice(&3u32.to_be_bytes());
     assert_eq!(decode(&odd), Err(LinkError::Field), "odd epoch");
     let mut entry = status.clone();
-    entry[STATUS_LEN - 15] ^= 0xff;
+    entry[STATUS_LEN - 43] ^= 0xff;
     assert!(
         matches!(decode(&entry), Err(LinkError::Entry(_))),
         "{:?}",
@@ -623,7 +623,7 @@ fn each_message_encodes_its_stored_bytes() {
         until_us: 0x4142_4344_4546_4748,
     }));
     let stored = [
-        &[0, 16, 2][..],
+        &[0, 17, 2][..],
         &[0x01, 0x02, 0x03, 0x04],
         &target_bytes,
         &[0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48],
@@ -637,7 +637,7 @@ fn each_message_encodes_its_stored_bytes() {
         read_at: Some(0x5152_5354_5556_5758),
     });
     let stored = [
-        &[0, 16, 3, 1][..],
+        &[0, 17, 3, 1][..],
         &[0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58],
     ]
     .concat();
@@ -670,7 +670,7 @@ fn each_message_encodes_its_stored_bytes() {
         )
     }));
     let stored = [
-        &[0, 16, 1][..],
+        &[0, 17, 1][..],
         &[5, 0x2f, 2],
         &[0x01, 0x02, 0x03, 0x04],
         &[0x0a, 0x0b, 0x0c, 0x0d],
@@ -733,7 +733,7 @@ fn a_version_11_status_decodes_the_end_labels_of_schema_10_and_refuses_an_ended_
     let status = full(Phase::Serving, Some(Ended::Rerun));
     let entry = status.entry.unwrap();
     let sealed = encoded(&Message::Status(Box::new(status)));
-    assert_eq!(sealed[..2], 16_u16.to_be_bytes());
+    assert_eq!(sealed[..2], 17_u16.to_be_bytes());
     let head = sealed.len() - ENTRY_LEN - 8;
     let earlier = |version: u16, entry: &[u8]| {
         let mut bytes = sealed[..head].to_vec();
@@ -826,13 +826,14 @@ fn an_inbound_message_is_written_under_each_version_the_link_reads_and_under_no_
     twelve[..2].copy_from_slice(&12_u16.to_be_bytes());
     twelve.extend(status.entry.unwrap().encode_as::<ENTRY_11>().unwrap());
     twelve.extend(&sealed[sealed.len() - 8..]);
-    assert_eq!(twelve.len() + 25 + 38 + 86, sealed.len());
+    assert_eq!(twelve.len() + 25 + 38 + 86 + 28, sealed.len());
     assert_eq!(decode(&twelve), Ok(Message::Status(Box::new(status))));
     let last = sealed.len() - 8;
-    let mut seventeen = [&sealed[..last], &[255; 28], &sealed[last..]].concat();
-    seventeen[..2].copy_from_slice(&17_u16.to_be_bytes());
-    assert_eq!(seventeen.len(), super::STATUS_MOST);
-    assert_eq!(decode(&seventeen), Ok(Message::Status(Box::new(status))));
+    assert_eq!(sealed.len(), super::STATUS_MOST);
+    assert_eq!(sealed[last - 28..last], [255; 28]);
+    let mut sixteen = [&sealed[..last - 28], &sealed[last..]].concat();
+    sixteen[..2].copy_from_slice(&16_u16.to_be_bytes());
+    assert_eq!(decode(&sixteen), Ok(Message::Status(Box::new(status))));
     let entry = status.entry.unwrap();
     assert_eq!((entry.read_errors, entry.write_errors), (None, None));
     assert_eq!(sealed[head + 571..head + 573], [255, 255]);
@@ -847,7 +848,7 @@ fn an_inbound_message_is_written_under_each_version_the_link_reads_and_under_no_
     }
     assert_eq!(
         [
-            &earlier, &eleven, &twelve, &fourteen, &fifteen, &sealed, &seventeen
+            &earlier, &eleven, &twelve, &fourteen, &fifteen, &sixteen, &sealed
         ]
         .map(|bytes| version_of(bytes)),
         [Ok(10), Ok(11), Ok(12), Ok(14), Ok(15), Ok(16), Ok(17)]
@@ -909,7 +910,7 @@ fn the_link_s_label_tables_and_status_length_change_only_with_its_version() {
                   Stopped Rerun Held Deposed Retire Refused Retired Fault RoleChanged Takeover";
     assert_eq!(
         (VERSION, STATUS_LEN, labels.join(" ").as_str()),
-        (16, 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 7 * 8 + 697, pinned),
+        (17, 3 + 3 + 4 + 4 + 8 + 22 + 12 + 20 + 7 * 8 + 725, pinned),
         "a label table or the status length of the link changed: the link's version moves with it, and this pin \
          moves with the version"
     );
@@ -949,7 +950,7 @@ fn the_version_10_writer_s_status_frame_decodes_to_the_status_that_writer_encode
     assert_eq!(super::version_of(&frame), Ok(10));
     assert_eq!(decode(&frame), Ok(Message::Status(Box::new(stated))));
     let again = encoded(&Message::Status(Box::new(stated)));
-    assert_eq!(again[..3], [0, 16, 1]);
+    assert_eq!(again[..3], [0, 17, 1]);
     assert_eq!(
         again.len() - frame.len(),
         crate::failover::report::ENTRY_LEN - crate::failover::report::ENTRY_9 + 8
@@ -990,7 +991,7 @@ fn the_version_11_writer_s_status_frame_decodes_to_the_status_that_writer_encode
     assert_eq!(super::version_of(&frame), Ok(11));
     assert_eq!(decode(&frame), Ok(Message::Status(Box::new(stated))));
     let again = encoded(&Message::Status(Box::new(stated)));
-    assert_eq!(again[..3], [0, 16, 1]);
+    assert_eq!(again[..3], [0, 17, 1]);
     assert_eq!(
         again.len() - frame.len(),
         crate::failover::report::ENTRY_LEN - crate::failover::report::ENTRY_10 + 8
