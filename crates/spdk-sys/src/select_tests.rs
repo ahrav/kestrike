@@ -10560,6 +10560,49 @@ fn the_header_digest_refuses_a_listed_file_of_the_crate_other_than_its_two_heade
     assert_eq!(String::from_utf8(shim.stdout).unwrap(), both);
 }
 
+/// Row L7 passes the crate's own two headers by their names, and the script refuses an include
+/// root that holds an entry of either name. The digest's compiler searches `native/` ahead of
+/// the install's flags and the regeneration's passes search it behind them: under the host's
+/// `cc`, an install header that includes `<shim.h>` over an include root with a `shim.h` of its
+/// own is listed with `native/shim.h`, the crate's file, where the regeneration reads the
+/// include root's. A script that passed the name alone printed one digest for that install
+/// whatever its `shim.h` holds. The script refuses the include root by the name and the row
+/// ahead of the compiler, and one that holds a `bindings.h`, and gives the digest of the
+/// install's one header once neither stands there.
+#[test]
+fn the_header_digest_refuses_an_include_root_that_holds_a_name_of_the_crate_s_two_headers() {
+    let tree = Tree::new("header-digest-own-names");
+    let root = &tree.0;
+    let (krate, stub, include) = listing_tree(root);
+    std::fs::write(krate.join("native/bindings.h"), "#include <a.h>\n").unwrap();
+    std::fs::write(krate.join("native/shim.h"), "#define CRATE 1\n").unwrap();
+    std::fs::write(include.join("a.h"), "#include <shim.h>\nint a;\n").unwrap();
+    let flag = std::format!("-I{}", include.display());
+    let words = [include.as_os_str(), OsStr::new(&flag)];
+    for own in ["shim.h", "bindings.h"] {
+        std::fs::write(include.join(own), "#define INSTALL 1\n").unwrap();
+        let refused = listing_digest(&krate, &stub, &words);
+        assert_eq!(refused.status.code(), Some(1), "{own}");
+        assert!(refused.stdout.is_empty(), "{own}: a digest");
+        let what = std::format!(
+            "header-digest.sh: the include root {} holds {own}, the name of a header of the \
+             crate, which an install header would read from native/ in this listing and from \
+             the include root in the regeneration{}",
+            include.display(),
+            listing_row("L7")
+        );
+        assert_eq!(String::from_utf8_lossy(&refused.stderr), what, "{own}");
+        std::fs::remove_file(include.join(own)).unwrap();
+    }
+    let own = listing_digest(&krate, &stub, &words);
+    let stderr = String::from_utf8_lossy(&own.stderr);
+    assert!(own.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8(own.stdout).unwrap(),
+        stream_digest(root, b"a.h\0#include <shim.h>\nint a;\n")
+    );
+}
+
 /// The header digest is the SHA-256 of one stream, each header's name, a NUL byte and the
 /// header's bytes in byte order of the names, and the stream holds no length of a header. Two
 /// sets of headers whose streams are equal so digest alike: two headers apart, and one header
