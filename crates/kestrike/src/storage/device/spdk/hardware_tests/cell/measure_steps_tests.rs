@@ -1354,10 +1354,11 @@ fn a_seal_whose_publications_fail_ahead_of_their_renames_removes_the_earlier_rec
 /// Behind a first publication that failed at its directory sync, the seal holds the file that publication
 /// wrote, and behind a failed amended publication its removal takes that file only while the record's name
 /// holds it. A file that another writer
-/// renamed over the first record stays with its inode and its bytes: the seal takes no identity from a look
-/// at the record's name behind the failure. A regular file that the other writer puts at the staging name
-/// behind the first rename refuses the amended publication as a staging conflict and keeps its inode and its
-/// bytes: neither form of the writer unlinks the staging name behind its rename.
+/// renamed over the first record stays with its inode and its bytes: the publication's look behind the failed
+/// sync tells it from the written file by device and inode, and no amended record is published over it. A
+/// regular file that the other writer puts at the staging name behind the first rename keeps its inode and its
+/// bytes: neither form of the writer unlinks the staging name behind its rename, and no amended publication
+/// reaches that name.
 #[test]
 fn a_seal_whose_first_record_was_renamed_over_leaves_the_other_writer_s_file_behind_a_failed_amended_publication()
  {
@@ -1369,7 +1370,7 @@ fn a_seal_whose_first_record_was_renamed_over_leaves_the_other_writer_s_file_beh
     let other = b"another writer's record\n";
     // At the first publication's directory sync, which fails, another writer renames its file over the
     // record that the publication installed, and a regular file of another writer takes the staging
-    // name, so a staging conflict refuses the amended publication.
+    // name, where a staging conflict would refuse an amended publication.
     let (planted, conflict) = (Planted::default(), Planted::default());
     let (seen, took) = (std::rc::Rc::clone(&planted), std::rc::Rc::clone(&conflict));
     let (renamed, staged, mut pending) = (named.clone(), staging.clone(), true);
@@ -1384,8 +1385,8 @@ fn a_seal_whose_first_record_was_renamed_over_leaves_the_other_writer_s_file_beh
     let (refused, reached) = sealed_under(dir, end, unsynced, observe);
     assert_eq!(
         (publications(&reached), refused.exit),
-        (1 + refused_creates(), 1),
-        "one publication passes its create, and the end reads exit 1"
+        (1, 1),
+        "one publication, and the end reads exit 1"
     );
     assert_failure_record(&refused);
     let planted = planted
@@ -1662,11 +1663,14 @@ fn a_seal_whose_first_record_returned_to_the_name_over_its_amended_record_leaves
             assert_eq!(
                 behind_sync(&reached, 2),
                 [
+                    RecordStep::DirectoryOpen,
+                    RecordStep::DirectorySync,
                     RecordStep::Unlink,
                     RecordStep::DirectoryOpen,
                     RecordStep::DirectorySync
                 ],
-                "the seal unlinks the first record and syncs the state directory: {reached:?}"
+                "the seal syncs the state directory behind the replaced publication, and then unlinks the \
+                 first record and syncs the directory: {reached:?}"
             );
             assert_eq!(entries(dir), [""; 0], "no record of exit 0 stays");
         } else {
@@ -1902,8 +1906,9 @@ fn a_seal_whose_amended_rename_installed_a_link_of_the_earlier_record_leaves_no_
 
 /// The seal whose retirement removes nothing: the first publication fails at its directory sync, behind
 /// its rename, and the amended publication fails ahead of its rename, so the seal holds the first
-/// publication's file alone. At the first publication's sync another writer puts its file at the record's
-/// name, with `planted`, or removes the name. `outcomes` follow the script of the two publications.
+/// publication's file alone. With `planted`, another writer puts its file at the record's name at the amended
+/// publication's file sync, the step at which that publication fails; without it, the name is removed at the
+/// first publication's directory sync. `outcomes` follow the script of the two publications.
 /// Returns the state directory, the steps reached behind the amended publication's failed step, and the
 /// other writer's entry.
 fn sealed_behind_a_changed_name(
@@ -1916,13 +1921,14 @@ fn sealed_behind_a_changed_name(
     let held = Scratch::new();
     let dir = held.path();
     let took = Planted::default();
-    let (seen, renamed, mut pending) = (std::rc::Rc::clone(&took), dir.join(RECORD), true);
+    let (seen, renamed, mut before) = (std::rc::Rc::clone(&took), dir.join(RECORD), Vec::new());
     let observe = Box::new(move |step| {
-        if step == RecordStep::DirectorySync && std::mem::take(&mut pending) {
-            match planted {
-                true => seen.set(Some(renamed_onto(&renamed, other))),
-                false => std::fs::remove_file(&renamed).unwrap(),
-            }
+        let earlier = before.iter().filter(|reached| **reached == step).count();
+        before.push(step);
+        match (planted, step, earlier) {
+            (true, RecordStep::FileSync, 1) => seen.set(Some(renamed_onto(&renamed, other))),
+            (false, RecordStep::DirectorySync, 0) => std::fs::remove_file(&renamed).unwrap(),
+            _ => {}
         }
     });
     let mut script = vec![
@@ -2266,6 +2272,134 @@ fn a_seal_whose_publication_was_replaced_leaves_the_entry_at_the_record_s_name_w
         (identity_of(&named), std::fs::read(&named).unwrap()),
         (planted, other.to_vec()),
         "the other writer's entry stands at the record's name with its inode and its bytes"
+    );
+}
+
+/// `published_at_a_failed_sync` publishes `line` at the record's name of an empty directory through
+/// [`state::published`]. The publication's directory sync fails, and `change`, given the record's path, makes the
+/// observer that takes the name from the written file at that sync. Returns the publication's error, beside which
+/// the publication hands back the file it wrote.
+fn published_at_a_failed_sync(
+    line: &[u8],
+    change: impl FnOnce(PathBuf) -> Box<dyn FnMut(super::binding::RecordStep)>,
+) -> io::Error {
+    let held = Scratch::new();
+    let dir = held.path();
+    let sync = super::binding::RecordStep::DirectorySync;
+    let unsynced = vec![(sync, super::binding::eio_on(dir))];
+    let publish = || state::published(dir, RECORD, line);
+    let observe = change(dir.join(RECORD));
+    let ((written, published), _) = super::owner_tests::scripted(unsynced, observe, publish);
+    let written = written.expect("the written file is handed back beside the error");
+    assert_eq!(
+        written.metadata().unwrap().nlink(),
+        0,
+        "the file handed back is the written one, which the name no longer links"
+    );
+    published.expect_err("the directory sync fails")
+}
+
+/// The seal of a first publication whose directory sync fails while a file of another writer takes the record's
+/// name, behind the record writer's look at it. `other` makes that file's bytes from the record's. The
+/// publication's own look reads a replacement, so the seal publishes no amended record: it syncs the state
+/// directory once behind that publication, its retirement removes nothing, since the name holds no file of the
+/// seal, and the other writer's entry keeps its inode and its bytes. The end's `unsynced` word is the
+/// replacement's kind and not the failed sync's.
+fn sealed_over_a_file_put_at_the_failed_sync(other: fn(&[u8]) -> Vec<u8>) {
+    use super::binding::RecordStep;
+    let end = passing_end(&Scratch::new());
+    let line = end.text().into_bytes();
+    let other = other(&line);
+    let held = Scratch::new();
+    let dir = held.path();
+    let named = dir.join(RECORD);
+    let (observe, planted) = replaced_at_a_sync_by(named.clone(), other.clone());
+    let unsynced = vec![(RecordStep::DirectorySync, super::binding::eio_on(dir))];
+    let (refused, reached) = sealed_under(dir, end, unsynced, observe);
+    assert_eq!(
+        (publications(&reached), refused.exit),
+        (1, 1),
+        "one publication, and the end reads exit 1: {reached:?}"
+    );
+    assert_failure_record(&refused);
+    assert_eq!(refused.record["unsynced"], "Other", "{}", refused.record);
+    assert_eq!(
+        behind_sync(&reached, 1),
+        [RecordStep::DirectoryOpen, RecordStep::DirectorySync],
+        "behind the publication the seal syncs the state directory once, and writes, renames and unlinks \
+         nothing: {reached:?}"
+    );
+    let planted = planted
+        .get()
+        .expect("the other writer's file took the name");
+    assert_eq!(
+        (identity_of(&named), std::fs::read(&named).unwrap()),
+        (planted, other.clone()),
+        "the other writer's entry stands at the record's name with its inode and its bytes"
+    );
+    assert_eq!(
+        entries(dir),
+        [RECORD],
+        "nothing is staged, and nothing is aside"
+    );
+    let refused = published_at_a_failed_sync(&line, |named| replaced_at_a_sync_by(named, other).0);
+    assert!(state::replaced(&refused), "{refused}");
+}
+
+/// Another writer's file that takes the record's name at the first publication's failed directory sync is
+/// neither written over by the seal's amended record nor removed.
+#[test]
+fn a_seal_writes_nothing_over_a_file_that_took_the_name_at_its_failed_directory_sync() {
+    sealed_over_a_file_put_at_the_failed_sync(|_| b"another writer's record\n".to_vec());
+}
+
+/// The publication tells a replacement by device and inode: another writer's file that holds the seal's own
+/// bytes under another inode stays, as a file of other bytes does.
+#[test]
+fn a_seal_writes_nothing_over_a_file_of_its_own_bytes_that_took_the_name_at_its_failed_directory_sync()
+ {
+    sealed_over_a_file_put_at_the_failed_sync(<[u8]>::to_vec);
+}
+
+/// An absent name is no replacement. Where the record's name is removed at the first publication's failed
+/// directory sync, behind the record writer's look, the publication returns the writer's error and not that of
+/// its own look, and the seal publishes its amended record, which writes over nobody's file at the vacant name:
+/// the record of exit 1 stands there, and the seal removes nothing.
+#[test]
+fn a_seal_whose_record_was_removed_at_its_failed_directory_sync_leaves_its_amended_record() {
+    use super::binding::RecordStep;
+    let removed = |named: PathBuf| -> Box<dyn FnMut(RecordStep)> {
+        let mut pending = true;
+        Box::new(move |step| {
+            if step == RecordStep::DirectorySync && std::mem::take(&mut pending) {
+                std::fs::remove_file(&named).unwrap();
+            }
+        })
+    };
+    let end = passing_end(&Scratch::new());
+    let held = Scratch::new();
+    let dir = held.path();
+    let unsynced = vec![(RecordStep::DirectorySync, super::binding::eio_on(dir))];
+    let (amended, reached) = sealed_under(dir, end, unsynced, removed(dir.join(RECORD)));
+    assert_eq!(
+        (publications(&reached), amended.exit),
+        (2, 1),
+        "two publications, and the end reads exit 1: {reached:?}"
+    );
+    assert_failure_record(&amended);
+    let eio = io::Error::from_raw_os_error(libc::EIO).kind();
+    assert_eq!(amended.record["unsynced"], format!("{eio:?}"));
+    assert!(!reached.contains(&RecordStep::Unlink), "{reached:?}");
+    assert_eq!(
+        state::read(dir, RECORD).unwrap(),
+        Some(format!("{}\n", amended.record)),
+        "the amended record stands at the record's name"
+    );
+    let refused = published_at_a_failed_sync(b"a record\n", removed);
+    assert_eq!(
+        (refused.kind(), state::replaced(&refused)),
+        (eio, false),
+        "the failed sync's error, and no replacement: {refused}"
     );
 }
 

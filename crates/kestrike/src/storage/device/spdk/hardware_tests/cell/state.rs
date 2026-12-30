@@ -26,9 +26,10 @@ pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
 /// `publish` replaces a regular file in full and returns `AlreadyExists` for any other existing entry. A `NotFound` lookup result allows creation; `publish` propagates all other lookup errors before writing.
 /// It reports success only where the entry at `dir/name` after the rename has the device and inode of the file
 /// it wrote. On a device or inode mismatch, seen by the writer behind its rename or by `publish` behind the
-/// writer's return, `publish` returns an error and leaves the target entry in place. Callers use `replaced` to
-/// distinguish that mismatch from other `publish` errors. Behind every other error that `foreign_staging` reads
-/// false for, the writer of the entry at `dir/name` is unknown: the rename may or may not have run.
+/// writer's return, also where the writer's directory sync failed, `publish` returns an error and leaves the
+/// target entry in place. Callers use `replaced` to distinguish that mismatch from other `publish` errors.
+/// Behind every other error that `foreign_staging` reads false for, the writer of the entry at `dir/name` is
+/// unknown: the rename may or may not have run.
 ///
 /// A failed write leaves no staging file of this call. Where the writer refuses because the staging name links
 /// another file than the one it wrote, that file stays; `foreign_staging` names this refusal.
@@ -38,12 +39,16 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 
 /// `published` is the write of [`publish`] with the written file returned beside its result. The file is the
 /// one this call wrote, returned where the writer handed it back: beside success, beside an error of this
-/// call's own look behind the writer's successful return, and beside an error of the writer that follows its
-/// rename. It is `None` behind an error ahead of a completed rename. An error that [`replaced`] reads true for
-/// says that one look at `dir/name` behind the rename, the writer's or this call's own, read another device
-/// or inode than the returned file's; it says nothing of the entry at `dir/name` when the call returns. Where
-/// the writer's look itself fails, the file is returned beside the look's error, or beside the directory
-/// sync's where that failed as well.
+/// call's own look behind the writer's return, and beside an error of the writer that follows its rename. It is
+/// `None` behind an error ahead of a completed rename. An error that [`replaced`] reads true for says that one
+/// look at `dir/name` behind the rename, the writer's or this call's own, read another device or inode than the
+/// returned file's; it says nothing of the entry at `dir/name` when the call returns.
+///
+/// This call looks at `dir/name` wherever the writer handed the file back. Behind an error of the writer that
+/// follows its rename, a failed directory sync's among them, a mismatch is returned in that error's place, so
+/// the caller does not learn of the writer's error. An absent name and a look that fails are no mismatch: the
+/// writer's error is returned behind them. Where the writer's look itself failed, that error is the look's, or
+/// the directory sync's where that failed as well.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
@@ -74,7 +79,11 @@ pub(crate) fn published(
     };
     match binding::written(&target, bytes) {
         Err(error) => (None, Err(refused(error))),
-        Ok((written, Err(error))) => (Some(written), Err(refused(error))),
+        Ok((written, Err(error))) => {
+            let another = installed(&target, &written).err().filter(replaced);
+            let error = another.unwrap_or_else(|| refused(error));
+            (Some(written), Err(error))
+        }
         Ok((written, Ok(()))) => {
             let installed = installed(&target, &written);
             (Some(written), installed)

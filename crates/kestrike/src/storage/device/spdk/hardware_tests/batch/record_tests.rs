@@ -360,7 +360,7 @@ fn theirs(dir: &Path) -> (std::path::PathBuf, u64) {
     (path, file)
 }
 
-/// The rollback of a failed publication removes the file that publication installed, and no file another writer put at the name. The publication's rename installs the record and its directory sync fails; as that sync is reached, another writer renames a file of its own to the name. The rollback finds a file there whose bytes are not the record's line: the file stays as the inode it was, the rollback reaches no unlink, and the checker finds no record of the run.
+/// A failed publication removes no file that another writer put at the name. The publication's rename installs the record and its directory sync fails; as that sync is reached, another writer renames a file of its own to the name. The publication's look behind that sync reads another file there and reports a replacement, behind which no rollback runs: the file stays as the inode it was, no unlink is reached, and the checker finds no record of the run.
 #[test]
 fn a_file_another_writer_renames_to_the_name_at_the_failed_sync_stays() {
     let scratch = Scratch::new();
