@@ -441,23 +441,26 @@ fn a_report_that_leaves_a_rolling_owner_out_gives_its_roll_no_second_time() {
 fn returned() -> (Gate, World) {
     let (mut gate, mut world) = (patient(), World::new());
     let mut commands = vec![super::handed::rollback(A, release(2, OLD))];
-    for _ in 0..12 {
+    let mut last = (State::Idle, None);
+    for _ in 0..80 {
         let read = tick(&mut gate, &mut world, std::mem::take(&mut commands));
-        if read.state == State::Done {
+        last = (read.state, read.reason);
+        if last == (State::Done, None) {
             return (gate, world);
         }
-        read.admitted
-            .iter()
-            .for_each(|action| world.complete(action));
+        for action in &read.admitted {
+            world.complete(action);
+            world.hosts.get_mut(&action.host).unwrap().digest = Some(OLD);
+        }
         world.later(20);
     }
-    panic!("the rollback stands {:?}", gate.halt());
+    panic!("the rollback stands {last:?}");
 }
 
 fn asked(gate: &Gate, world: &mut World, at: u32) -> (Gate, Decision) {
     let mut gate = gate.clone();
     let command = handoff(world, at, 7);
-    let decision = tick(&mut gate, world, vec![command]).decisions[0];
+    let decision = gate.tick(&world.observation(), vec![command]).decisions[0];
     (gate, decision)
 }
 
@@ -488,13 +491,14 @@ fn a_rollback_opens_an_owner_past_its_roll_to_its_own_restarts_and_to_no_handoff
 fn behind_a_rollback_a_roll_past_its_time_takes_a_place_against_a_handoff_of_another_host() {
     let (mut gate, mut world) = returned();
     roll(&mut world, 2);
-    for (later_us, capped) in [(20, false), (LONGEST_ROLL_US + 1, true)] {
-        world.later(later_us);
-        gate.tick(&world.observation(), Vec::new());
-        let (_, decision) = asked(&gate, &mut world, 1);
-        let refused = decision == Decision::Refused(Reason::HostCap);
-        assert_eq!(refused, capped, "{later_us} on: {decision:?}");
-    }
+    world.later(20);
+    gate.tick(&world.observation(), Vec::new());
+    let (_, inside) = asked(&gate, &mut world, 1);
+    assert!(matches!(inside, Decision::Admitted(_)), "{inside:?}");
+    world.later(LONGEST_ROLL_US + 1);
+    gate.tick(&world.observation(), Vec::new());
+    let (_, past) = asked(&gate, &mut world, 1);
+    assert_eq!(past, Decision::Refused(Reason::HostCap));
 }
 
 #[test]
