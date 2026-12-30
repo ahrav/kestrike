@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 123 |
+| Revision | 124 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked short of `Live` with a request, of either origin: an authority that stands over a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)), or an authority that withdrew with a flip request ahead of `Live`, whose entry reads `entries.flip` true beside `entries.serving` `withdrawn`. Read the second origin by `entries.flip` true, and infer no cause from a label the entry does not carry. A fresh acquisition's request and a bring-up's are read from the entry their park publishes, and so is the request of a restart that went on to finish an interrupted first acquisition, which is a fresh acquisition's. The request of a restart's own sequence is read from no report entry: its incarnation hands the request to the caller of the driver ahead of its park, and the read of a kept handover is `TBD - BLOCKS EXECUTION` (step 1). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume for the shard's next tenure ([RB-blocker](RB-blocker.md#a-tenure-withdrawn-with-no-flip-request-and-no-hold) reads how it ends), and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` executes; `{approver}` observes steps 4, 5, 6, 7 and F2. `{oncall}` runs step 7's release, and `{approver}` observes it. |
 | Verification | Exit A: the owner entry reads `serving` on the same volume and `entries.flip` reads false. Exit B: the shard record names the spare active and the displaced volume reads retired. A stopped fence (step F1): the attachment listing omits the blocking instance, and the zone loop ends and detaches the entry of the owner and of every other displaced host of the volume record: the owner's then reads ended behind its mark, and another host's reads so too, or gone where it held no recorded pair. This shard's own records and listing decide: the counts of `fence-foreign` and `fence-overdue` are the zone's and can rise for another shard. A stale request (step 1): the shard record names a later tenure than the request's, and the shard row does not read `RetirementRequested`. A kept handover that a later run of the volume superseded (step 1) confirms no request: verify it as a request parked before service without an owner entry. A request that stands, at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry still reads the request, and the escalation is acknowledged. For a request parked before service without an owner entry, keep the evidence in hand and verify instead that any records read are unchanged and the escalation is acknowledged. |
 | Escalation | `{escalation_owner}`; `{escalation_provider}` for the zone's diagnosis of a lost active volume (step 3), for a detach the listing keeps (steps 7 and F2) and for a volume whose own row stays unreadable (step F1); `{escalation_store}` for a fresh acquisition whose store client withdrew and whose host reports no entry that reads `entries.watermark` (step 3). |
-| Entry points | `retirement-requested` (page); `retirement-parked-fresh` (ticket, this slug); `fence-foreign` and `fence-overdue` (page), which open step F1; the blocker `RetirementRequested`; an owner entry that reads `entries.metadata` `foreign-format` while `entries.serving` reads a state other than `withdrawn` or `closed`, which no alarm row reads and which opens [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) first, since its steps M1 and M2 come ahead of exit B (step 2); `entries.recovery.next` `flip` with `entries.ended` `retire`, which the ticket row `shard-blocked` counts only at `E > 0`, while the owner's report is fresh and while the entry carries the shard record's tenure, `entries.tenure` `(g, 2E)` ([RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard)). A separately reported owner entry with `entries.recovery.next` `flip` and `entries.ended` `retire` opens step 1 even if its tenure is null or differs from the shard record's. In that case the entry joins no shard. Where the shard reads class `silent`, the ticket row `shard-silent` reads the zone count that includes it. Without an entry, open the same read-only check on a captured `Exit::Retire` or parked status labelled `retire` for this volume and incarnation. At `E = 0`, open step 1 on the ticket from a separate owner entry even when the shard reads class `fresh` and neither `retirement-requested` nor `shard-blocked` fires: `retirement-parked-fresh` reads that entry, `entries.ended` `retire` beside role `owner`, kind `fresh`, `next` `flip` and `entries.flip` false, on one report. It reads `next` `flip` so that the successor of the parked incarnation, which carries the label `retire` on its own entry, raises nothing once it acquires its tenure and requests nothing. The row reads the entry the report contract carries: the park of a fresh acquisition that ends with the request offers the status that carries that entry ahead of each of its waits, and a report carries the entry only while the host agent's last receipt of that status is within `STALE_US`, no later status of the volume has replaced it and the entry fits under the cap of 128 entries; a report without the entry does not show that the park ended. No production binary runs an owner process or a host agent on this tree, so the row fires in no deployment until a shipped build runs both ([reading a host report](README.md#reading-a-host-report)). A restart whose own sequence parks with the request publishes no entry, so no row reads it: a kept handover of its request for this volume and incarnation opens the same read-only check, and the command that reads one is `TBD - BLOCKS EXECUTION` (step 1). |
+| Entry points | `retirement-requested` (page); `retirement-parked-fresh` (ticket, this slug); `fence-foreign` and `fence-overdue` (page), which open step F1; the blocker `RetirementRequested`; an owner entry that reads `entries.metadata` `foreign-format` while `entries.serving` reads a state other than `withdrawn` or `closed`, which no alarm row reads and which opens [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) first, since its steps M1 and M2 come ahead of exit B (step 2); a separately reported owner entry with `entries.recovery.next` `flip` and `entries.ended` `retire`. The ticket row `shard-blocked` reads the zone count `zones.classes.blocked`, not those two fields. For the shard to count by the entry's `parked` phase, the shard's state must fix no class, the loop must not read the owner lost, and the recorded owner's fresh report must carry the entry for this shard and active volume at `E > 0` with `entries.tenure` equal to the record's `(g, 2E)` ([RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard)). A separately reported owner entry with `entries.recovery.next` `flip` and `entries.ended` `retire` opens step 1 even if its tenure is null or differs from the shard record's. In that case the entry joins no shard. Where the shard reads class `silent`, the ticket row `shard-silent` reads the zone count that includes it. Without an entry, open the same read-only check on a captured `Exit::Retire` or parked status labelled `retire` for this volume and incarnation. At `E = 0`, open step 1 on the ticket from a separate owner entry even when the shard reads class `fresh` and neither `retirement-requested` nor `shard-blocked` fires: `retirement-parked-fresh` reads that entry, `entries.ended` `retire` beside role `owner`, kind `fresh`, `next` `flip` and `entries.flip` false, on one report. A parked status labelled `retire` with no owner entry gives this ticket nothing to read. The ticket alone establishes neither `E = 0` nor a match to the shard record's tenure. It reads `next` `flip` so that the successor of the parked incarnation, which carries the label `retire` on its own entry, raises nothing once it acquires its tenure and requests nothing. The row reads the entry the report contract carries: the park of a fresh acquisition that ends with the request offers the status that carries that entry ahead of each of its waits, and a report carries the entry only while the host agent's last receipt of that status is within `STALE_US`, no later status of the volume has replaced it and the entry fits under the cap of 128 entries; a report without the entry does not show that the park ended. No production binary runs an owner process or a host agent on this tree, so the row fires in no deployment until a shipped build runs both ([reading a host report](README.md#reading-a-host-report)). A restart whose own sequence parks with the request publishes no entry, so no row reads it: a kept handover of its request for this volume and incarnation opens the same read-only check, and the command that reads one is `TBD - BLOCKS EXECUTION` (step 1). |
 | Evidence | The report entry where the request has one, the shard and volume records and the approvals, in `{evidence_store}`. For a request with no entry, the capture or the kept handover that stood in for it, and a note of each of these that does not exist. |
 
 ## What the code does
@@ -316,9 +316,12 @@ later record that closed either. With no such record, or where one of the reads 
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry and the record; where a target source of the Action's list stood in for the entry (a
   captured `Exit::Retire`, the target of a captured parked status or a kept handover), that capture or handover and
-  the source that ties it to this owner, boot, volume and incarnation. For the admission: the baseline, with the
-  count of `date -u +%s` beside its time in UTC, each `status.json` document read behind it, whole, with the
-  unit's reply read with it, and both readings of the record with their `ver:` lines.
+  the source that ties it to this owner, boot, volume and incarnation. Where step 1 confirmed the target without an
+  owner entry, keep the shard record used for the comparison with that capture and its source. If that record was at
+  `E + 1`, keep also the capture and source of the refused `open` line that passed the Action's line check and showed
+  one of the two recovering cases. For the admission: the baseline, with the count of `date -u +%s` beside its time in
+  UTC, each `status.json` document read behind it, whole, with the unit's reply read with it, and both readings of the
+  record with their `ver:` lines.
 
 ### Step 2: Read the cause
 
@@ -533,10 +536,18 @@ later record that closed either. With no such record, or where one of the reads 
     cause.
 - **Expected invariant:** one cause per request.
 - **Timeout:** none.
-- **Deviation:** no label explains the request: escalate to `{escalation_owner}`.
+- **Deviation:** if step 1 confirmed the target without an owner entry, the captured `Exit::Retire` gives the target,
+  not the cause. Do not wait for labels. In that case follow the Action where evidence in hand identifies this
+  request's cause; use a refused `open` line only if it passes step 1's line check for this request. If the cause is
+  unread or no label explains a reported request here, take neither exit, retain the volume and escalate to
+  `{escalation_owner}` with the evidence in hand.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the labels.
+- **Evidence:** the labels on this request's owner entry, if present. If step 1 confirmed the target without an owner
+  entry, record that fact and keep the shard record, this incarnation's captured `Exit::Retire` and the source that
+  ties it to this owner, boot, volume and incarnation. Include any separately captured parked status tied to the same
+  run. Keep a refused `open` line here only if it passes step 1's line check for this request. Record what identified
+  the cause, or that the cause was unread.
 
 ### Step 3: Choose the exit
 
@@ -886,9 +897,13 @@ later record that closed either. With no such record, or where one of the reads 
 - **Timeout:** none.
 - **Deviation:** neither applies, as for a store cause that no operator act removes and for a registrant cause:
   the request stands and the volume stays retained; escalate, for a registrant cause to `{escalation_owner}` with
-  step 2's labels and the owner entry, and with the Action's registrant case where those reads show it. They do
-  not always show it, and the escalation then carries the label alone. A registration under an ended key waits
-  for a serving owner. Where the reads of step 5's Precondition hold for it, which puts the table at or below
+  the evidence for this request. With no owner entry for this request, send the shard record, this incarnation's
+  captured `Exit::Retire` with its source and the evidence step 2 used to identify the registrant cause. Include a
+  refused `open` line only if it passes step 1's line check for this request. Give the Action's registrant case if
+  those reads show it; otherwise record that the case is unread. With an owner entry for this request, escalate with
+  step 2's labels and that entry, and with the Action's registrant case where those reads show it. They do not always
+  show it, and the escalation then carries the label alone. A registration under an ended key waits for a serving
+  owner. Where the reads of step 5's Precondition hold for it, which puts the table at or below
   `owner.registrant_max`, go to [step 5](#step-5-exit-a-restart-the-owner-unit): its restart starts the
   requester's next tenure, the issuer of the removal (step 4's Action). Above that count, and until those reads
   exist, the request stands here. Every other registrant cause, one whose case the reads do not show included,
@@ -910,7 +925,10 @@ later record that closed either. With no such record, or where one of the reads 
   process that runs now. A request parked before service with no owner entry stops at
   the Precondition, so this reread is made for a reported request alone. An attachment whose instance the volume
   record lists in no entry is step 2's unbound attachment: return to step 3 and take exit B. If no fresh read
-  confirms the cause, remove nothing, retain the volume and escalate to `{escalation_owner}`.
+  confirms the cause, remove nothing, retain the volume and escalate to `{escalation_owner}`. For a reported request,
+  reread the shard record right before removal. Compare its generation, owner, active volume and attempt with the
+  values on the record step 1 used to confirm this request. If any differs or cannot be read, remove nothing and
+  return to step 1's target check.
 - **Action:** by cause, each `TBD - BLOCKS EXECUTION` on this tree (no production command reaches a device's
   registrants or sends `DetachVolume`). A registrant, whether a registration under an ended key or a foreign
   registrant, is not removed while the request stands, and this step removes nothing for it. Step 3 sends a
@@ -1016,7 +1034,12 @@ later record that closed either. With no such record, or where one of the reads 
   its incarnation, bits 31 to 0 (`Exhid::new` and `Key::decode` in `failover/identity.rs`).
   That Report's read is `TBD - BLOCKS EXECUTION` (step F1): until it exists the second
   case does not start, and the request stands at step 3's escalation. `{approver}`, who approved step 4 or
-  checked those two reads, agrees to the restart.
+  checked those two reads, agrees to the restart. Before that agreement, use the scan in
+  [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records) to its last page and
+  read each `shard#` record. List every other shard whose record names this host owner and a standby on another host;
+  keep each listed record with its `ver`. The health bit is host-wide: if it turns false, those standbys can receive
+  nominations. The scan is not a snapshot of the roles at the restart. Do not restart on an incomplete list or an
+  unread record.
 - **Target proof:** for a reported request, a shard-record read and a host report, both issued right before the
   restart, show the host named owner and an entry of this request. The two reads identify the request and not the
   process that runs now: a sealed parked entry shows only that the host's agent received the parked status, and
@@ -1032,7 +1055,9 @@ later record that closed either. With no such record, or where one of the reads 
   tree); without it, make no restart on the two reads. For a request parked before service without an owner entry, a
   restart's among them, do not wait for
   one or restart on an earlier capture or handover; retain the volume and escalate to `{escalation_owner}` with the
-  evidence in hand.
+  evidence in hand. For the reported request, compare the generation, owner, active volume and attempt on that
+  shard-record read with the values on the record step 1 used to confirm this request. If any differs or cannot be
+  read, do not restart; return to step 1's target check.
 - **Action:** restart the owner unit on that host: `TBD - BLOCKS EXECUTION` (no owner process or supervisor ships
   on this tree). The mark stands until a supervisor conditions the stop on the run under check (Target proof). A stop
   ends the parked process; the next incarnation reads its role from the shard and volume
@@ -1044,7 +1069,19 @@ later record that closed either. With no such record, or where one of the reads 
   removal is the serving owner's own and no act of this step.
 - **Expected invariant:** the restart reads the same volume active; no volume is created. After a restart on
   step F1's classification the owner entry reads `serving` at the next `E`, and its `entries.registrants` reads
-  `ended-registrant` until its polls removed every registration under an ended key.
+  `ended-registrant` until its polls removed every registration under an ended key. After the restart, reread the
+  shard record of each other shard listed before it and keep both reads. An unchanged `(g, owner, E)` shows no
+  takeover between the reads even if `ver` rose. A takeover of the listed tenure keeps the generation and active
+  volume, names as owner at `E + 1` the standby on the record it read and clears the standby. A planned transfer
+  writes those same fields but needs a named checkpoint and room for two attempts. If `ver` rose by one and the
+  records show just that change where the first record ruled out a transfer, the takeover committed. A fresh report of
+  the named owner identifies a takeover between the reads if its owner entry for that shard and active volume matches
+  the reread's tenure, that tenure is later than the first read's, and the entry reads `entries.recovery.kind`
+  `takeover` and `entries.recovery.outcome` `completed`. At the listed generation and active volume, one attempt above
+  the listed tenure, this shows direct succession; a later takeover does not identify the write out of the listed
+  tenure. Otherwise identify a takeover only on separate evidence of its write between the reads. If the reads cannot
+  be compared or the evidence does not decide the change, record what was read and leave the takeover unconfirmed. The
+  host's `health` does not decide it.
 - **Timeout:** `{restart_wait}`.
 - **Deviation:** if the next incarnation asks for retirement again or shows a retained refusal, return to step 1's
   target check. Do the same once at `{restart_wait}` if `Starting` is all you have from this incarnation or nothing in
@@ -1066,12 +1103,13 @@ later record that closed either. With no such record, or where one of the reads 
   replaced it and the entry fits under the cap of 128 entries, so a report without it does not show that the park
   ended. The host report carries that entry and not the status's target. If you already have a separate
   capture for this volume and incarnation, take it
-  to step 1. For a known retained refusal, read step 3's rule. `local` with `next` `flip` on restart describes the
-  refusal when the sequence reaches it, not a field its park supplies: the restart's handover carries that check.
-  `persist` with `next` `flip` on fresh acquisition reads on the parked entry of that acquisition. Neither an
-  `unheld` nor an `unobserved` restart refusal renews the earlier process's flip request. An
-  `unobserved` refusal that ends held seals its entry and pages `hold-device` once. An `unheld` refusal ends in one of two
-  ways, and `entries.phase` with `entries.ended` tells them apart ahead of RB-blocker's steps U1 and U2. `starting` with
+  to step 1. Apply step 3's retained-refusal rule only if step 1 confirmed the target of the new incarnation's request
+  and the cause step 2 identified for that same request is one step 3 lists as retained. `local` with `next` `flip` on
+  restart describes the refusal when the sequence reaches it, not a field its park supplies: the restart's handover
+  carries that check. `persist` with `next` `flip` on fresh acquisition reads on the parked entry of that acquisition.
+  Neither an `unheld` nor an `unobserved` restart refusal renews the earlier process's flip request. An `unobserved`
+  refusal that ends held seals its entry and pages `hold-device` once. An `unheld` refusal ends in one of two ways,
+  and `entries.phase` with `entries.ended` tells them apart ahead of RB-blocker's steps U1 and U2. `starting` with
   `rerun` is no park, and the next start follows by itself. `parked` with `refused` is the park: it
   publishes a parked status with one owner entry whose recovery part reads outcome `refused`, check `unheld` and
   next `hold` (`unheld_status` in `host/recover.rs`). A host report can carry that entry only while the agent's last
@@ -1103,7 +1141,11 @@ later record that closed either. With no such record, or where one of the reads 
 - **Evidence:** both persons, and what the restart left: its report entries where it published any, and its kept
   handover where it parked on a request of its own and a keeper holds one (the read of a kept handover is
   `TBD - BLOCKS EXECUTION`, step 1). Record which of the two does not exist. An entry kept from the earlier request
-  is that request's, and is recorded as such.
+  is that request's, and is recorded as such. If no owner entry for the new incarnation was read, keep any report in
+  hand or note that no report was in hand. At `{restart_wait}`, record if `Starting` was all that was in hand or
+  nothing identified the outcome. Keep the shard record if read and any separate capture of this run's `Exit::Retire`
+  or parked status labelled `retire` whose source ties it to this owner, boot, volume and incarnation. Include a
+  refused `open` line only if it passes step 1's line check for this run.
 
 ### Step 6 (exit B): Declare the loss
 
@@ -1201,7 +1243,12 @@ later record that closed either. With no such record, or where one of the reads 
   alone (`Client::flip` in `storage/store/client.rs`). A replace step that reads a receipt at `Open`, which
   `fence` does not write, behind the comparison and ahead of the shard write still moves it to `Issued`, and the
   flip commits over it. The plan gives a `RetirementRequested` row no work (`assess` in
-  `failover/zone_loop/plan.rs`), so such a step comes from a plan made before the request appeared. Over a
+  `failover/zone_loop/plan.rs`), so such a step comes from a plan made before the request appeared. Here the request
+  appears to the plan in the recorded owner's requesting entry for the active volume at the record's tenure. The
+  conclusion about older plans applies only while successive plans see that entry: it puts the request ahead of the
+  pending receipt and leaves this row with no replace step. Without that entry a plan made after the process asked can
+  still follow an unheld pending receipt at `Open`; its replace step can move the receipt to `Issued` if the other
+  replacement checks pass. Waiting out older plans does not exclude that write. Over a
   receipt `fence` wrote, one at `Created` with the volume the flip displaces, no such step stands: `create_at`
   writes no `Issued` over a receipt at `Created`, and a later replacement, which finds that volume named in the
   shard record, writes the shard record by an exact-version write ahead of its receipt (`replacement` in
