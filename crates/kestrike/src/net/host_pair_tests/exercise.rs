@@ -77,8 +77,11 @@
 //! pass and the load's last PUT. The handler's path stands behind every timed part: no figure is taken
 //! between the signal and the exit.
 //!
-//! These are the ends of a load whose session opened. Where none opens, the case takes its transport
-//! back, stops its port and fails with the closing line of a fill that opened no session. The words of
+//! These are the ends of a load whose session opened. Where none opens, the client's initialization
+//! refused or no session inside the patience, the case takes its transport
+//! back, stops its port and fails with the closing line of a fill that opened no session, which names
+//! the cause of a refused initialization; `check` ends there with `check:session` and writes the same
+//! words, behind its port's stop as its other lines. The words of
 //! the load, the client's index, the key file, the mappings file and the owner's address, and for
 //! `check` the open file, are read ahead of the bring-up: one that is refused fails the case as the
 //! module's other client cases fail theirs, with no port to stop. The key file and the open file are
@@ -242,6 +245,7 @@ use std::io::Write as _;
 
 use serde_json::{Value, json};
 
+use super::super::client::ClientError;
 use super::*;
 use crate::exact_child;
 use crate::host::incarnation::OPEN;
@@ -838,7 +842,8 @@ fn open_line_at(path: &std::path::Path) -> Option<OpenLine> {
 }
 
 /// A client of the lab owner with an active session, for the principal and the key `who` that the
-/// carried key file named; or the transport back where no session opened.
+/// carried key file named; or the transport back where no session opened, with the cause of a refused
+/// initialization.
 fn carried_client<'m, D: Datagrams<'m>>(
     (principal, key): (u32, [u8; crate::net::KEY_LEN]),
     view: &'m PacketPool<'m>,
@@ -846,7 +851,7 @@ fn carried_client<'m, D: Datagrams<'m>>(
     sources: Box<[SourceSlot<'m>]>,
     transport: D,
     pump: &mut impl Pump<'m, D>,
-) -> Result<Client<'m, D>, Box<D>> {
+) -> Result<Client<'m, D>, (Box<D>, Option<ClientError>)> {
     let config = ClientConfig {
         principal,
         ..client_config(0)
@@ -863,6 +868,18 @@ fn carried_client<'m, D: Datagrams<'m>>(
         transport,
         pump,
     )
+}
+
+/// What a client case's line says of a session that did not open: with `cause`, that the client's
+/// initialization was refused and why; with none, that no session opened, which is one that did not
+/// open inside the patience.
+fn unopened(cause: Option<ClientError>) -> String {
+    match cause {
+        Some(cause) => {
+            format!("no session opened: the client's initialization was refused: {cause:?}")
+        }
+        None => "no session opened".to_owned(),
+    }
 }
 
 /// Writes the keys of the module's text through the lab owner (the module's text states the inputs, the
@@ -947,10 +964,11 @@ fn fill_the_keys<'e>(
             kept.push(report);
             closing
         }
-        // No session opened: the transport comes back, and the port is stopped as at a load's end.
-        Err(burst) => {
-            let unopened = Err("fill: no session opened".to_owned());
-            closed(&unopened, Serving::asked(), stop(*burst))
+        // No session opened: the transport comes back, and the port is stopped as at a load's end. The
+        // line names the cause of a refused initialization, and the case writes it behind that stop.
+        Err((burst, cause)) => {
+            let none = Err(format!("fill: {}", unopened(cause)));
+            closed(&none, Serving::asked(), stop(*burst))
         }
     };
     (stopped.expect("the port, behind its stop"), closing)
@@ -1056,10 +1074,13 @@ fn check_the_keys<'e>(
                 kept.push(format!("close {report:?}"));
                 (found, burst)
             }
-            Err(burst) => (
-                Checked::failed(Some(open.0.open()), "session", None),
-                *burst,
-            ),
+            Err((burst, cause)) => {
+                kept.push(format!("check: {}", unopened(cause)));
+                (
+                    Checked::failed(Some(open.0.open()), "session", None),
+                    *burst,
+                )
+            }
         },
     };
     let mut port = burst.into_port();
@@ -1129,6 +1150,29 @@ fn simulated_over(
 
 /// The simulated wait a plain case gives a load behind its last PUT, far above the time its PUTs take.
 const SIM_SETTLE_US: u64 = 2_000_000;
+
+/// A client whose initialization is refused, here for a batch of 0, hands its transport back with the
+/// cause, as one whose session did not open hands its transport back with none: a client case then
+/// stops its port, and its line names the cause. A client that unwrapped the refusal would panic there
+/// with the port up, and one that dropped the cause would leave the line of a session that did not
+/// open inside the patience.
+#[test]
+fn a_refused_initialization_hands_its_transport_back_with_its_cause() {
+    let pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (end, _owner, _net) = network(64, 8400, SESSION, [Faults::default(); 2]);
+    let config = ClientConfig {
+        batch: 0,
+        ..client_config(1)
+    };
+    let who = (config, entries()[1], 1);
+    let refused = client_as(who, &pool, &releases, Box::default(), end, &mut Wall::new());
+    let cause = refused.err().expect("a batch of 0 is refused").1;
+    assert_eq!(cause, Some(ClientError::Batch));
+    let line = "no session opened: the client's initialization was refused: Batch";
+    assert_eq!(unopened(cause), line);
+    assert_eq!(unopened(None), "no session opened");
+}
 
 /// A read states a metadata cap of 0. The owner's volume holds key 9 with the bytes of the load's own
 /// object, of which the first sixteen are metadata: the read ends otherwise than complete. A read under

@@ -897,11 +897,13 @@ fn client<'m, D: Datagrams<'m>>(
     pump: &mut impl Pump<'m, D>,
 ) -> Result<Client<'m, D>, Box<D>> {
     let fixture = (client_config(index), entries()[index], 1);
-    client_as(fixture, view, releases, sources, transport, pump)
+    client_as(fixture, view, releases, sources, transport, pump).map_err(|(transport, _)| transport)
 }
 
 /// A client of `who`, its configuration, its one key and that key's epoch, with an active session; or the
-/// transport back where no session opened inside [`PATIENCE`].
+/// transport back, with the cause where the client's initialization is refused and with none where no
+/// session opened inside [`PATIENCE`]. `client_as` writes nothing: a caller that holds a port behind the
+/// transport stops it in both, and says the cause behind that stop.
 fn client_as<'m, D: Datagrams<'m>>(
     who: (ClientConfig, KeyEntry<'_>, u32),
     view: &'m PacketPool<'m>,
@@ -909,7 +911,7 @@ fn client_as<'m, D: Datagrams<'m>>(
     sources: Box<[SourceSlot<'m>]>,
     transport: D,
     pump: &mut impl Pump<'m, D>,
-) -> Result<Client<'m, D>, Box<D>> {
+) -> Result<Client<'m, D>, (Box<D>, Option<super::client::ClientError>)> {
     let (config, key, epoch) = who;
     let memory = ClientMemory {
         receive: view,
@@ -919,13 +921,16 @@ fn client_as<'m, D: Datagrams<'m>>(
         routes: super::client_tests::routes(),
     };
     let mut budget = EngineBudget::new(1 << 24);
-    let mut client =
-        Client::initialize(config, memory, transport, &[key], epoch, &mut budget).unwrap();
+    let mut client = match Client::initialize(config, memory, transport, &[key], epoch, &mut budget)
+    {
+        Ok(client) => client,
+        Err(refusal) => return Err((Box::new(refusal.transport), Some(refusal.error))),
+    };
     let opening = pump.now_us();
     client.session(opening);
     while client.state() != SessionState::Active {
         if pump.now_us() - opening > PATIENCE_US {
-            return Err(Box::new(client.close(pump.now_us()).1));
+            return Err((Box::new(client.close(pump.now_us()).1), None));
         }
         pump.turn(&mut client);
     }
