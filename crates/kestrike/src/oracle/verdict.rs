@@ -190,13 +190,15 @@ pub(crate) enum Inconclusive {
     /// witness or none, an acknowledged publication with the witness
     /// stands below an activated tenure that uses or restores its label; a
     /// restore or a use of the activated tenure stands on no publication
-    /// that the cut can hold, beside one that it cannot; or damage excuses
-    /// the missing restore of a label that the tenure uses all the same,
-    /// beside a witnessed publication behind the capture that no load
-    /// holds. The key model lands a label once and the joint order is asked
-    /// inside one activation, so no one legal order says which publication
-    /// a row of the label names, and the key's captured entries are neither
-    /// required nor live-only.
+    /// that the cut can hold, beside one that it cannot; or what excuses
+    /// the missing restore of a label supplies no use of it, beside a
+    /// witnessed publication behind the capture that no load holds: damage
+    /// excuses a required entry, the capture names no publication, or
+    /// visibility ends or an eviction behind the tenure's first restore
+    /// alone name the label. The key model lands a label once and the joint
+    /// order is asked inside one activation, so no one legal order says
+    /// which publication a row of the label names, and the key's captured
+    /// entries are neither required nor live-only.
     Republished {
         op: OpId,
     },

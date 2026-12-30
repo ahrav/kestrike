@@ -1044,8 +1044,10 @@ enum Due {
     /// acknowledged publication with the witness stands below an activated
     /// tenure that uses or restores its label; a row of the activated
     /// tenure stands on no publication that the cut can hold, beside one
-    /// that it cannot; or damage excuses the missing restore of a label
-    /// that the tenure uses all the same.
+    /// that it cannot; or what excuses the missing restore of a label
+    /// supplies no use of it, where damage excuses a required entry, the
+    /// capture names no publication, or ends or an eviction behind the
+    /// tenure's first restore alone name the label.
     Undecided,
 }
 
@@ -3378,21 +3380,28 @@ fn a_key_whose_label_is_read_twice_beside_a_witness_is_undecided() {
 /// acknowledged, and with no second publication, the key's own rule fails
 /// the restore. Where T0 makes the second publication behind the capture
 /// without the witness, a recovery can hold it by the certified suffix and
-/// the restore passes; with the witness no recovery can.
+/// the restore passes. With the witness no recovery can, and the restore
+/// fails where that publication timed out: version one is covered for
+/// certain and every later publication carries the witness. Acknowledged,
+/// it leaves the key undecided ahead of that, and so does an attempt
+/// without the witness behind it.
 ///
 /// Two labels: T0 attempts A at version three, the cut captures A, T0
 /// acknowledges an unversioned invalidation, attempts A at version five
 /// with the witness and acknowledges B, and the cut captures B. T1 restores
-/// and hits both. Without the invalidation version three lands and the
-/// history passes.
+/// and hits both, and the restore of A fails in the same way; where T1
+/// restores B alone and hits both, the hit of A fails. Without the
+/// invalidation version three lands and the history passes.
 ///
 /// The use: T0 covers version three behind the capture, T1 attempts A at
 /// version five with the witness, and T2 activates from the same cut and
 /// hits A. No load of T2 holds T1's attempt. Acknowledged, the attempt
 /// leaves the key undecided as well. Without the witness it may have landed
 /// and explains the hit. Made by T0 behind the capture, with one
-/// activation, it explains nothing and the omission is a loss, and with no
-/// attempt at all the key's own rule fails the hit.
+/// activation, nothing but it explains the hit, and no load holds it: the
+/// hit fails as a use of a live-only entry, also where B's acknowledged
+/// publication takes the entry out. Acknowledged there, it leaves the key
+/// undecided, and with no attempt at all the key's own rule fails the hit.
 ///
 /// Two activations beside a witness: the cut captures A at version three
 /// and B at version two with the witness. T1 times out a cover of versions
@@ -3451,17 +3460,68 @@ fn a_key_whose_label_is_read_twice_beside_a_witness_is_undecided() {
 /// attempt of A the second history fails at T1's end of B, and with both
 /// labels in one cut and one activation so does the third.
 ///
-/// Damage excuses a missing restore and supplies no use: T0 attempts A at
+/// What excuses a missing restore supplies no use: T0 attempts A at
 /// version three, the cut captures A, T0 acknowledges an invalidation with
-/// no version and attempts A at version five with the witness, and A's row
-/// unit is damaged. T1 hits A and restores nothing. No load holds version
-/// five. Without the damage the omission is a loss, with version three
-/// acknowledged the key's own rule fails the hit, and with no hit, with
-/// the attempt without the witness, or behind an attempt of T1's own the
-/// history passes.
+/// no version and attempts A at version five with the witness. T1 hits A
+/// and restores nothing. No load holds version five and nothing else
+/// explains the hit, so it fails as a use of a live-only entry: with A's
+/// row unit damaged, with no damage, behind B's acknowledged or timed-out
+/// publication, behind both, and behind an end of A by a grace in T0. With
+/// version three acknowledged the key's own rule fails the hit, and with no
+/// hit or behind an attempt of T1's own the history passes. With the
+/// attempt without the witness it passes too. There the capture shows
+/// that the label had landed, so by one reading the attempt can only be
+/// refused and a failure is due; the module's list names it. With no
+/// invalidation version three lands and damage excuses its restore: a hit
+/// is then undecided, and with no use the history passes.
+///
+/// Other rows of T1 behind T0's cover of version three, B's acknowledged
+/// publication and the witnessed attempt. A recorded expiry fails as the
+/// hit does. An eviction is the recovery's refusal where T1 restores
+/// nothing: it records nothing beside the witnessed attempt, and the
+/// history passes, with B's publication and without it. Behind T1's
+/// restore of another key's entry the eviction shows the entry held, and
+/// the key is undecided. With no attempt behind the capture the key's own
+/// rule fails the eviction. Where the capture names no publication, the hit
+/// fails behind a cover with no version, which takes out whatever the cut
+/// captured, and is undecided behind a cover of versions. A publication
+/// without the witness can supply the hit, and the history passes: T0's
+/// own behind the witnessed attempt, or T1's where T2 hits A. With no
+/// cover version three lands: T1's restore and hit of it pass, and so does
+/// an eviction with no restore where damage excuses the entry. With no
+/// witnessed attempt an eviction behind a timed-out cover of version three
+/// stays the stale refusal of a required entry.
+///
+/// A timed-out cover behind the witnessed attempt, with T1's eviction. A
+/// cover of version three leaves the attempt to explain the eviction, and
+/// the history passes. A cover that reaches both, by versions three to
+/// five or with no version, took no hold, and the eviction is the stale
+/// refusal of a required entry: T0's cover, or T1's own ahead of the
+/// eviction. Behind the eviction T1's cover shows nothing of it, and the
+/// history passes beside T0's acknowledged cover of version three. A plain
+/// attempt of T0 that an acknowledged
+/// cover of versions three to five takes out supplies nothing: behind it
+/// and a witnessed attempt at version six, a hit or a restore by T1 fails,
+/// with B's acknowledged publication, with damage and with neither. Under
+/// a cover of version three alone, or one of versions three to five that
+/// timed out, the plain attempt can supply the hit.
+///
+/// Rows of a later tenure. T2 activates from the same cut and evicts A,
+/// where T1 names A nowhere or evicts it too: each eviction can be its
+/// recovery's refusal, and the history passes. Or T1 attempts A at version
+/// seven, a second cut captures A behind that, and T2 activates from it
+/// and restores A: the restore is that attempt's, T1 owed nothing, and the
+/// history passes, with T0's witnessed attempt and without it. With the
+/// witness on T1's attempt the restore fails. Where the first cut captures
+/// A once more behind T1's attempt and T2 restores from it, the restore is
+/// the attempt's as well, and the key is undecided: T2's restore stands on
+/// nothing that the cut's first capture can hold. Where the cut that T2
+/// restores from captured A ahead of the attempt alone, the first cut or a
+/// second one, it holds the covered version, and T1's omission fails as a
+/// loss.
 #[test]
 fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided() {
-    use super::outcome::VisibilityCause::Expiry;
+    use super::outcome::VisibilityCause::{Expiry, GraceEnd};
     use super::tenure_golden::{CUT, T1, T2};
     // A publication of `label` at `version`, with the witness where
     // `witnessed`.
@@ -3517,13 +3577,38 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
         }
         let case = format!("covered, published again by T0 with the witness ({outcome:?})");
         let history = restored(TIMED_OUT, Some((false, true, outcome)), false);
-        judges(&case, &history, Due::Undecided);
+        // No load holds the witnessed publication, and the cut's own is
+        // covered for certain: the restore fails, unless the publication is
+        // acknowledged, which leaves the key undecided ahead of it.
+        let due = if outcome == ACK {
+            Due::Undecided
+        } else {
+            Due::LiveOnly(ActionKind::Restore)
+        };
+        judges(&case, &history, due);
         let case = format!("covered, published again by T0 without the witness ({outcome:?})");
         let history = restored(TIMED_OUT, Some((false, false, outcome)), false);
         judges(&case, &history, Due::Passes);
     }
-    // Two labels, with T0's unversioned invalidation where `covered`.
-    let two_labels = |covered: bool| {
+    // Behind the witnessed publication T0 attempts A once more without the
+    // witness. The certified suffix can hold that attempt, so by one
+    // reading it stands under the restore, and the key is undecided.
+    let mut s = Script::new();
+    publishes(&mut s, A, 3, false, TIMED_OUT);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    covers(&mut s, Some((3, 3)), ACK);
+    publishes(&mut s, A, 5, true, TIMED_OUT);
+    publishes(&mut s, A, 6, false, TIMED_OUT);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.restore(K, A, CUT);
+    judges(
+        "covered, published again by T0 with the witness and without it",
+        &s.finish(),
+        Due::Undecided,
+    );
+    // Two labels, with T0's unversioned invalidation where `covered` and
+    // T1's restore of A where `restored`.
+    let two_labels = |covered: bool, restored: bool| {
         let mut s = Script::new();
         attempt(&mut s, 3, None);
         s.captured(RECOVERED, (K, A), CUT, (0, 1));
@@ -3535,24 +3620,41 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
         s.captured(RECOVERED, (K, B), CUT, (0, 2));
         s.activate(RECOVERED, Some(T1), Some(CUT));
         s.restore(K, B, CUT);
-        s.restore(K, A, CUT);
+        if restored {
+            s.restore(K, A, CUT);
+        }
         hit(&mut s, K, B);
         hit(&mut s, K, A);
         s.finish()
     };
-    judges("two labels, invalidated", &two_labels(true), Due::Undecided);
-    judges(
-        "two labels, no invalidation",
-        &two_labels(false),
-        Due::Passes,
-    );
-    // The use: an attempt of A at version five `(by T1, witnessed,
-    // outcome)`, and T2's activation where `twice`.
-    let used = |later: Option<(bool, bool, Outcome)>, twice: bool| {
+    for (case, covered, restored, due) in [
+        (
+            "two labels, invalidated",
+            true,
+            true,
+            Due::LiveOnly(ActionKind::Restore),
+        ),
+        ("two labels, no invalidation", false, true, Due::Passes),
+        (
+            "two labels, invalidated, A not restored",
+            true,
+            false,
+            Due::LiveOnly(ActionKind::Lookup),
+        ),
+    ] {
+        judges(case, &two_labels(covered, restored), due);
+    }
+    // The use: T0's acknowledged publication of B at version four behind
+    // the cover where `superseded`, an attempt of A at version five `(by
+    // T1, witnessed, outcome)`, and T2's activation where `twice`.
+    let used = |superseded: bool, later: Option<(bool, bool, Outcome)>, twice: bool| {
         let mut s = Script::new();
         attempt(&mut s, 3, None);
         s.captured(RECOVERED, (K, A), CUT, (0, 1));
         covers(&mut s, Some((3, 3)), ACK);
+        if superseded {
+            publishes(&mut s, B, 4, false, ACK);
+        }
         if let Some((false, witnessed, outcome)) = later {
             publishes(&mut s, A, 5, witnessed, outcome);
         }
@@ -3566,33 +3668,51 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
         hit_at(&mut s, 1);
         s.finish()
     };
-    for (case, later, twice, due) in [
+    for (case, superseded, later, twice, due) in [
         (
             "T1's attempt with the witness, a hit by T2",
+            false,
             Some((true, true, TIMED_OUT)),
             true,
             Due::Undecided,
         ),
         (
             "the same, acknowledged",
+            false,
             Some((true, true, ACK)),
             true,
             Due::Undecided,
         ),
         (
             "T1's attempt without the witness, a hit by T2",
+            false,
             Some((true, false, TIMED_OUT)),
             true,
             Due::Passes,
         ),
         (
             "T0's attempt with the witness behind the capture, a hit by T1",
+            false,
             Some((false, true, TIMED_OUT)),
             false,
-            Due::Lost,
+            Due::LiveOnly(ActionKind::Lookup),
+        ),
+        (
+            "the same behind B's acknowledged publication",
+            true,
+            Some((false, true, TIMED_OUT)),
+            false,
+            Due::LiveOnly(ActionKind::Lookup),
+        ),
+        (
+            "the same, T0's attempt acknowledged",
+            true,
+            Some((false, true, ACK)),
+            false,
+            Due::Undecided,
         ),
     ] {
-        judges(case, &used(later, twice), due);
+        judges(case, &used(superseded, later, twice), due);
     }
     // Two activations beside the witness of B: A at version one with the
     // witness where `first`, T1's attempt of A at version five where
@@ -3796,39 +3916,84 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
         &restored_twice,
         Due::Passes,
     );
-    // Damage to A's row unit where `damage`. T0 publishes A at version
-    // three as `first` and acknowledges an invalidation with no version
-    // behind the capture, or times the publication out with no
-    // invalidation where `first` is `None`. It attempts A at version five
-    // behind that, with the witness where `witnessed`. T1 attempts A
-    // itself where `own` and hits A where `read`.
-    let damaged = |damage: bool, first: Option<Outcome>, witnessed: bool, own: bool, read: bool| {
-        let mut s = Script::new();
-        publishes(&mut s, A, 3, false, first.unwrap_or(TIMED_OUT));
-        s.captured(RECOVERED, (K, A), CUT, (0, 1));
-        if first.is_some() {
-            covers(&mut s, None, ACK);
-        }
-        publishes(&mut s, A, 5, witnessed, TIMED_OUT);
-        if damage {
-            s.damaged(RECOVERED, Some(0));
-        }
-        s.activate(RECOVERED, Some(T1), Some(CUT));
-        if own {
-            attempt(&mut s, 7, None);
-        }
-        if read {
-            hit(&mut s, K, A);
-        }
-        s.finish()
-    };
-    for (case, damage, witnessed, own, read, due) in [
-        ("damage, a hit", true, true, false, true, Due::Undecided),
-        ("no damage, a hit", false, true, false, true, Due::Lost),
-        ("damage, no hit", true, true, false, false, Due::Passes),
+    // What stands behind T0's attempt of A at version five: nothing,
+    // damage to A's row unit, a publication of B at version two, an
+    // acknowledged one with the damage, or an end of A by a grace in T0.
+    #[derive(Clone, Copy)]
+    enum Behind {
+        Nothing,
+        Damage,
+        Other(Outcome),
+        OtherAndDamage,
+        Ended,
+    }
+    // T0 publishes A at version three as `first` and acknowledges an
+    // invalidation with no version behind the capture, or times the
+    // publication out with no invalidation where `first` is `None`. It
+    // attempts A at version five behind that, with the witness where
+    // `witnessed`, and `behind` follows. T1 attempts A itself where `own`
+    // and hits A where `read`.
+    let damaged =
+        |behind: Behind, first: Option<Outcome>, witnessed: bool, own: bool, read: bool| {
+            let mut s = Script::new();
+            publishes(&mut s, A, 3, false, first.unwrap_or(TIMED_OUT));
+            s.captured(RECOVERED, (K, A), CUT, (0, 1));
+            if first.is_some() {
+                covers(&mut s, None, ACK);
+            }
+            publishes(&mut s, A, 5, witnessed, TIMED_OUT);
+            match behind {
+                Behind::Nothing => {}
+                Behind::Damage => {
+                    s.damaged(RECOVERED, Some(0));
+                }
+                Behind::Other(outcome) => publishes(&mut s, B, 2, false, outcome),
+                Behind::OtherAndDamage => {
+                    publishes(&mut s, B, 2, false, ACK);
+                    s.damaged(RECOVERED, Some(0));
+                }
+                Behind::Ended => {
+                    s.ended(K, A, GraceEnd);
+                }
+            }
+            s.activate(RECOVERED, Some(T1), Some(CUT));
+            if own {
+                attempt(&mut s, 7, None);
+            }
+            if read {
+                hit(&mut s, K, A);
+            }
+            s.finish()
+        };
+    let read_live_only = Due::LiveOnly(ActionKind::Lookup);
+    for (case, behind, witnessed, own, read, due) in [
+        (
+            "damage, a hit",
+            Behind::Damage,
+            true,
+            false,
+            true,
+            read_live_only,
+        ),
+        (
+            "no damage, a hit",
+            Behind::Nothing,
+            true,
+            false,
+            true,
+            read_live_only,
+        ),
+        (
+            "damage, no hit",
+            Behind::Damage,
+            true,
+            false,
+            false,
+            Due::Passes,
+        ),
         (
             "damage, the attempt without the witness, a hit",
-            true,
+            Behind::Damage,
             false,
             false,
             true,
@@ -3836,23 +4001,384 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
         ),
         (
             "damage, T1's own attempt, a hit",
-            true,
+            Behind::Damage,
             true,
             true,
             true,
             Due::Passes,
         ),
+        (
+            "B acknowledged behind the attempt, a hit",
+            Behind::Other(ACK),
+            true,
+            false,
+            true,
+            read_live_only,
+        ),
+        (
+            "B acknowledged and damage, a hit",
+            Behind::OtherAndDamage,
+            true,
+            false,
+            true,
+            read_live_only,
+        ),
+        (
+            "B timed out behind the attempt, a hit",
+            Behind::Other(TIMED_OUT),
+            true,
+            false,
+            true,
+            read_live_only,
+        ),
+        (
+            "B acknowledged, the attempt without the witness, a hit",
+            Behind::Other(ACK),
+            false,
+            false,
+            true,
+            Due::Passes,
+        ),
+        (
+            "B acknowledged, T1's own attempt, a hit",
+            Behind::Other(ACK),
+            true,
+            true,
+            true,
+            Due::Passes,
+        ),
+        (
+            "an end of A by a grace in T0, a hit",
+            Behind::Ended,
+            true,
+            false,
+            true,
+            read_live_only,
+        ),
+        (
+            "an end of A by a grace in T0, no hit",
+            Behind::Ended,
+            true,
+            false,
+            false,
+            Due::Passes,
+        ),
     ] {
-        let history = damaged(damage, Some(TIMED_OUT), witnessed, own, read);
+        let history = damaged(behind, Some(TIMED_OUT), witnessed, own, read);
         judges(case, &history, due);
     }
     // With no invalidation the entry is retained, and damage excuses its
-    // omission where T1 uses the label nowhere.
+    // omission where T1 uses the label nowhere. Where T1 hits it, damage
+    // supplies no use: version three lands and is damaged, and no load
+    // holds the attempt at five.
     judges(
         "damage, no invalidation, no use",
-        &damaged(true, None, true, false, false),
+        &damaged(Behind::Damage, None, true, false, false),
         Due::Passes,
     );
+    judges(
+        "damage, no invalidation, a hit",
+        &damaged(Behind::Damage, None, true, false, true),
+        Due::Undecided,
+    );
+    // Behind the capture, T0's cover as `cover` gives it, B's acknowledged
+    // publication where `other`, and T0's attempt of A at version five
+    // with the witness and a deadline where `again`. The capture names A's
+    // attempt at version three where `named`. T1 restores C of the other
+    // key first where `restores`, and `row` follows.
+    type Beside = (bool, Option<(u64, u64)>, bool, bool, bool);
+    let superseded = |(named, cover, other, again, restores): Beside, row: Rows| {
+        let mut s = Script::new();
+        if restores {
+            s.publish(J, C, BODY);
+        }
+        if named {
+            attempt(&mut s, 3, None);
+        }
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        if restores {
+            s.captured(RECOVERED, (J, C), CUT, (0, 2));
+        }
+        covers(&mut s, cover, ACK);
+        if other {
+            publishes(&mut s, B, 4, false, ACK);
+        }
+        if again {
+            s.untrusted_next(K);
+            let mut attempt = s.begin_publish(K, A, BODY, Some(5));
+            attempt.set_version(5);
+            s.close_custody(attempt, TIMED_OUT);
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if restores {
+            s.restore(J, C, CUT);
+            hit(&mut s, J, C);
+        }
+        row(&mut s);
+        s.finish()
+    };
+    let third = Some((3, 3));
+    let shows: [(&str, Beside, Rows, Due); 6] = [
+        (
+            "a recorded expiry by T1",
+            (true, third, true, true, false),
+            |s| s.expire(K, A, 5),
+            Due::LiveOnly(ActionKind::Expire),
+        ),
+        (
+            "an eviction by T1, which restores nothing",
+            (true, third, true, true, false),
+            |s| s.evict(K, A),
+            Due::Passes,
+        ),
+        (
+            "the same with no publication of B",
+            (true, third, false, true, false),
+            |s| s.evict(K, A),
+            Due::Passes,
+        ),
+        (
+            "an eviction by T1 behind its restore of another key's entry",
+            (true, third, true, true, true),
+            |s| s.evict(K, A),
+            Due::Undecided,
+        ),
+        (
+            "the capture names no publication, a cover with no version, a hit by T1",
+            (false, None, true, true, false),
+            |s| hit_at(s, 1),
+            Due::LiveOnly(ActionKind::Lookup),
+        ),
+        (
+            "the capture names no publication, a cover of versions, a hit by T1",
+            (false, third, true, true, false),
+            |s| hit_at(s, 1),
+            Due::Undecided,
+        ),
+    ];
+    for (case, beside, row, due) in shows {
+        judges(case, &superseded(beside, row), due);
+    }
+    // A publication without the witness can supply the hit: T0's own behind
+    // the witnessed attempt, which the certified suffix can hold, or T1's
+    // where T2 activates from the same cut and hits A.
+    for (case, by_t1) in [
+        (
+            "a plain attempt of T0 behind the witnessed one, a hit",
+            false,
+        ),
+        ("a plain attempt of T1, a hit by T2", true),
+    ] {
+        let mut s = Script::new();
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        covers(&mut s, third, ACK);
+        publishes(&mut s, B, 4, false, ACK);
+        publishes(&mut s, A, 5, true, TIMED_OUT);
+        if !by_t1 {
+            publishes(&mut s, A, 6, false, TIMED_OUT);
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if by_t1 {
+            publishes(&mut s, A, 6, false, TIMED_OUT);
+            s.activate(RECOVERED, Some(T2), Some(CUT));
+        }
+        hit_at(&mut s, 1);
+        judges(case, &s.finish(), Due::Passes);
+    }
+    // An eviction selects an uncovered label. A cover times out behind the
+    // witnessed attempt, T0's or, with `own`, T1's ahead of its eviction.
+    // T1 restores nothing and evicts A. Where a cover ahead of the eviction
+    // reaches version three and the attempt alike, it took no hold, and
+    // the attempt explains nothing that version three does not.
+    let uncovered = |cover: Option<(u64, u64)>, own: bool| {
+        let mut s = Script::new();
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        publishes(&mut s, A, 5, true, TIMED_OUT);
+        if !own {
+            covers(&mut s, cover, TIMED_OUT);
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if own {
+            covers(&mut s, cover, TIMED_OUT);
+        }
+        s.evict(K, A);
+        s.finish()
+    };
+    judges(
+        "a timed-out cover of version three behind the witnessed attempt, an eviction",
+        &uncovered(third, false),
+        Due::Passes,
+    );
+    // Behind the eviction a cover shows nothing of it: T0 acknowledges the
+    // cover of version three, and T1 evicts A and times out a cover of
+    // versions three to five.
+    judges(
+        "T1's timed-out cover of three to five behind its eviction",
+        &superseded((true, third, false, true, false), |s| {
+            s.evict(K, A);
+            covers(s, Some((3, 5)), TIMED_OUT);
+        }),
+        Due::Passes,
+    );
+    // A plain attempt that an acknowledged cover takes out for certain
+    // supplies nothing. T0 attempts A at version five, closes a cover of
+    // `cover` as `outcome` and attempts A at version six with the witness;
+    // `behind` follows, and T1 hits A or, where `restores`, restores it.
+    type Closed = ((u64, u64), Outcome);
+    let covered_attempt = |(cover, outcome): Closed, behind: Behind, restores: bool| {
+        let mut s = Script::new();
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        attempt(&mut s, 5, None);
+        covers(&mut s, Some(cover), outcome);
+        publishes(&mut s, A, 6, true, TIMED_OUT);
+        match behind {
+            Behind::Damage => {
+                s.damaged(RECOVERED, Some(0));
+            }
+            Behind::Other(outcome) => publishes(&mut s, B, 7, false, outcome),
+            _ => {}
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if restores {
+            s.restore(K, A, CUT);
+        } else {
+            hit_at(&mut s, 1);
+        }
+        s.finish()
+    };
+    for (follows, behind) in [
+        ("B acknowledged", Behind::Other(ACK)),
+        ("damage", Behind::Damage),
+        ("nothing", Behind::Nothing),
+    ] {
+        let case = format!("a plain attempt under a cover of three to five, {follows}, a hit");
+        judges(
+            &case,
+            &covered_attempt(((3, 5), ACK), behind, false),
+            read_live_only,
+        );
+        let case = format!("a plain attempt under a cover of three to five, {follows}, restored");
+        let due = Due::LiveOnly(ActionKind::Restore);
+        judges(&case, &covered_attempt(((3, 5), ACK), behind, true), due);
+    }
+    for (case, cover) in [
+        (
+            "a plain attempt behind a cover of version three, B acknowledged, a hit",
+            ((3, 3), ACK),
+        ),
+        (
+            "a plain attempt under a timed-out cover of three to five, B acknowledged, a hit",
+            ((3, 5), TIMED_OUT),
+        ),
+    ] {
+        let history = covered_attempt(cover, Behind::Other(ACK), false);
+        judges(case, &history, Due::Passes);
+    }
+    // A refusal by a later tenure. T1 names A nowhere, or evicts it where
+    // `first`, and T2 activates from the same cut and evicts A. Neither
+    // restores anything, so each eviction can be its recovery's refusal.
+    for first in [false, true] {
+        let mut s = Script::new();
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        covers(&mut s, third, ACK);
+        publishes(&mut s, A, 5, true, TIMED_OUT);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if first {
+            s.evict(K, A);
+        }
+        s.activate(RECOVERED, Some(T2), Some(CUT));
+        s.evict(K, A);
+        let case = format!("an eviction by T2 from the same cut, one by T1 {first}");
+        judges(&case, &s.finish(), Due::Passes);
+    }
+    // A later tenure's restore from another cut. T1 names A nowhere and
+    // attempts A at version seven; a second cut captures A behind that,
+    // and T2 activates from it and restores A. The restore is the
+    // attempt's, so T1 owed nothing, with T0's witnessed attempt where
+    // `again` and without it. With the witness on T1's attempt no load
+    // holds it, and T2's restore fails.
+    let recaptured = |again: bool, witnessed: bool| {
+        let mut s = Script::new();
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        covers(&mut s, third, ACK);
+        if again {
+            publishes(&mut s, A, 5, true, TIMED_OUT);
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        publishes(&mut s, A, 7, witnessed, TIMED_OUT);
+        s.captured(RECOVERED, (K, A), second, (0, 1));
+        s.activate(RECOVERED, Some(T2), Some(second));
+        s.restore(K, A, second);
+        s.finish()
+    };
+    for again in [true, false] {
+        let case = format!("restored by T2 from a cut behind T1's attempt, T0's {again}");
+        judges(&case, &recaptured(again, false), Due::Passes);
+    }
+    judges(
+        "restored by T2 from a cut behind T1's witnessed attempt",
+        &recaptured(true, true),
+        Due::LiveOnly(ActionKind::Restore),
+    );
+    // The cut that T2 restores from, and where it captured A beside T1's
+    // attempt at version seven: the first cut once more behind the attempt
+    // (`Some(true)`), the first cut with no capture more (`None`), or a
+    // second cut ahead of the attempt (`Some(false)`).
+    let restored_from = |again: Option<bool>| {
+        let mut s = Script::new();
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        covers(&mut s, third, ACK);
+        publishes(&mut s, A, 5, true, TIMED_OUT);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if again == Some(false) {
+            s.captured(RECOVERED, (K, A), second, (0, 1));
+        }
+        publishes(&mut s, A, 7, false, TIMED_OUT);
+        if again == Some(true) {
+            s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        }
+        let from = if again == Some(false) { second } else { CUT };
+        s.activate(RECOVERED, Some(T2), Some(from));
+        s.restore(K, A, from);
+        s.finish()
+    };
+    // The first cut captured A again behind the attempt, so the restore
+    // is the attempt's whichever cut it names. T2's own restore then
+    // stands on nothing that the cut's first capture can hold.
+    judges(
+        "restored by T2 from the first cut, which captured A again behind T1's attempt",
+        &restored_from(Some(true)),
+        Due::Undecided,
+    );
+    // With no cover the cut's version three lands. T1's restore and hit of
+    // it stand beside the witnessed attempt, and so does an eviction that
+    // can be the recovery's refusal where damage excuses the restore.
+    for (case, damage) in [
+        ("no invalidation, A restored and hit", false),
+        ("no invalidation, damage, an eviction by T1", true),
+    ] {
+        let mut s = Script::new();
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        publishes(&mut s, A, 5, true, TIMED_OUT);
+        if damage {
+            s.damaged(RECOVERED, Some(0));
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if damage {
+            s.evict(K, A);
+        } else {
+            s.restore(K, A, CUT);
+            hit_at(&mut s, 1);
+        }
+        judges(case, &s.finish(), Due::Passes);
+    }
     // Something of the key is open: a second attempt of A, or a timed-out
     // cover, beside T1's restore of A and T2's activation. Where `acked`,
     // T0 acknowledges A ahead of its attempt of B.
@@ -3995,7 +4521,42 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
     let covered_hit = "a hit of a version an acknowledged invalidation covered";
     let live_only = "a recovery restored a live-only entry";
     let lost = "a retained entry outside every damage set was lost on host loss";
+    let selected = "a removal selected a label an invalidation covered";
+    let stale = "a recovery-time stale refusal stood in for a recorded eviction";
     let fails = [
+        (
+            "an eviction by T1 with no attempt of T0 behind the capture",
+            superseded((true, third, false, false, false), |s| s.evict(K, A)),
+            (selected, ActionKind::Evict, A),
+        ),
+        (
+            "the same behind a timed-out cover of version three",
+            {
+                let mut s = Script::new();
+                attempt(&mut s, 3, None);
+                s.captured(RECOVERED, (K, A), CUT, (0, 1));
+                covers(&mut s, third, TIMED_OUT);
+                s.activate(RECOVERED, Some(T1), Some(CUT));
+                s.evict(K, A);
+                s.finish()
+            },
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "a timed-out cover of three to five behind the witnessed attempt, an eviction",
+            uncovered(Some((3, 5)), false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "a timed-out cover with no version behind the witnessed attempt, an eviction",
+            uncovered(None, false),
+            (stale, ActionKind::Captured, A),
+        ),
+        (
+            "T1's timed-out cover of three to five ahead of its eviction",
+            uncovered(Some((3, 5)), true),
+            (stale, ActionKind::Captured, A),
+        ),
         (
             "covered, acknowledged, published again by T1",
             restored(ACK, Some((true, false, TIMED_OUT)), false),
@@ -4008,7 +4569,7 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
         ),
         (
             "no attempt, a hit by T2",
-            used(None, true),
+            used(false, None, true),
             (covered_hit, ActionKind::Lookup, A),
         ),
         (
@@ -4043,7 +4604,7 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
         ),
         (
             "damage, an acknowledged version three, a hit",
-            damaged(true, Some(ACK), true, false, true),
+            damaged(Behind::Damage, Some(ACK), true, false, true),
             (covered_hit, ActionKind::Lookup, A),
         ),
         (
@@ -4097,6 +4658,24 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
             "{case}, the account"
         );
     }
+    // A cut that captured A ahead of T1's attempt alone holds version
+    // three, which the cover took out: the restore stays the member's, and
+    // T1's omission fails as a loss at the first capture.
+    for again in [None, Some(false)] {
+        let history = restored_from(again);
+        let first = (history.rows().iter())
+            .find(|row| row.kind == ActionKind::Captured && row.label == Some(A));
+        let due = (lost, first.expect("a capture of A").op);
+        let failed = match check(&history) {
+            Verdict::Violation(failed) => Some((failed.rule.text(), failed.op)),
+            _ => None,
+        };
+        assert_eq!(
+            failed,
+            Some(due),
+            "restored by T2 from a cut that captured A ahead of T1's attempt, {again:?}"
+        );
+    }
 }
 
 /// Histories that pass where a failure is due, each beside the nearest
@@ -4134,7 +4713,9 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
 /// the restore. The arm `AheadOfTheServedCapture` of
 /// `an_unversioned_invalidation_above_the_landing_tenure_leaves_the_capture_unvouched`
 /// ([`super::drop_tests`]) holds the same rows as a pass, with an
-/// unversioned invalidation for the cover.
+/// unversioned invalidation for the cover. Where T0 attempts A at version
+/// three as well ahead of the capture, the cover leaves that attempt
+/// alone, it may be the one that landed, and the pass is due.
 ///
 /// In the fourth history T0 attempts B at version eight and A at version
 /// one, the cut captures both, and T0 attempts B at version nine behind the
@@ -4152,7 +4733,8 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
 /// the witness, the cut captures A, T0 acknowledges a cover of version one
 /// and T1 omits A. An order in which the cut captured version one bears the
 /// omission out. The check reports a loss, since version three may have
-/// landed. With version one alone the omission passes.
+/// landed, and so it does behind a cover of version three alone. With
+/// version one alone the omission passes.
 ///
 /// In the last history no publication carries the witness. T0 acknowledges
 /// B at version four and the cut captures B; T0 then attempts A at version
@@ -4161,10 +4743,36 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
 /// landed, behind B, and superseded it, so the omission of B may be due a
 /// pass. The reading of B refuses version three beside the acknowledged
 /// version five, nothing has then removed B, and the omission is a loss.
+///
+/// Three histories of two activations pass where a loss is due, each with
+/// an unknown exclusion for its account. With no witness, T1 times out an
+/// attempt of A and a cover of versions two and three and restores A, and
+/// T2 from the same cut ends B: the restore needs the cover refused and
+/// the end needs it landed. In the other two the earlier tenure restores,
+/// uses and ends nothing of the key. T1 from the first cut times out an
+/// attempt of A, a cover of versions three and four and an attempt of B
+/// with the witness, a second cut captures both labels, and T2 from it
+/// ends B. And T1 from the first cut attempts B with the witness and
+/// without it and times out a cover of versions three and four, a second
+/// cut captures B alone, and T2 from it restores and hits B: nothing joins
+/// T1's omission of A with T2's restore. Without the witnessed attempt of
+/// B that omission is a loss.
+///
+/// In the last of all the cut captures A alone, behind T0's acknowledged
+/// publication of B with the witness. T1 restores A and hits both labels.
+/// No load holds B, and the check asks nothing of a label that the cut did
+/// not capture, so the history passes.
+///
+/// An eviction behind a later tenure's own first restore: T0 acknowledges
+/// B, the cut captures both labels, and T0 acknowledges a cover of A's
+/// version and attempts A with the witness. T1 and T2 activate from the
+/// cut and restore B, and T2 then evicts A. T2's eviction counts as a use,
+/// and T1's omission fails as a loss. With the eviction in T1 and no T2
+/// the key is undecided.
 #[test]
 fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
     use super::preservation::preserved;
-    use super::tenure_golden::{CUT, T1};
+    use super::tenure_golden::{CUT, T1, T2};
     // The first history with T1's attempt of B where `retry`, and behind it
     // a timed-out cover of version three to `cover`. T0 attempts A ahead of
     // B without the cover, and behind it with one.
@@ -4223,10 +4831,14 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
         assert_eq!(account, told(check(history)), "the account");
         account
     };
-    // The third history, with T1's attempt of A where `retry`.
-    let covered_by_the_tenure = |retry: bool| {
+    // The third history, with T1's attempt of A where `retry` and T0's
+    // attempt at version three ahead of the capture where `uncovered`.
+    let covered_by_the_tenure = |retry: bool, uncovered: bool| {
         let mut s = Script::new();
         attempt(&mut s, 1, None);
+        if uncovered {
+            attempt(&mut s, 3, None);
+        }
         s.captured(RECOVERED, (K, A), CUT, (0, 1));
         s.activate(RECOVERED, Some(T1), Some(CUT));
         invalidate_version(&mut s, 1, ACK);
@@ -4260,15 +4872,16 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
         }
         s.finish()
     };
-    // The sixth history, with T0's attempt at version three where `second`.
-    let first_covered = |second: bool| {
+    // The sixth history, with T0's attempt at version three where `second`
+    // and its cover of version `covered`.
+    let one_covered = |second: bool, covered: u64| {
         let mut s = Script::new();
         attempt(&mut s, 1, None);
         if second {
             attempt(&mut s, 3, None);
         }
         s.captured(RECOVERED, (K, A), CUT, (0, 1));
-        invalidate_version(&mut s, 1, ACK);
+        invalidate_version(&mut s, covered, ACK);
         s.activate(RECOVERED, Some(T1), Some(CUT));
         s.finish()
     };
@@ -4285,7 +4898,12 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
         ),
         (
             "a cover and an attempt of the activated tenure ahead of its restore",
-            covered_by_the_tenure(true),
+            covered_by_the_tenure(true, false),
+        ),
+        // Due: the attempt at version three may be the one that landed.
+        (
+            "the same with a second attempt ahead of the capture that stays uncovered",
+            covered_by_the_tenure(true, true),
         ),
         (
             "an attempt at B behind its capture, A omitted",
@@ -4295,7 +4913,7 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
             "two attempts at B ahead of the captures, A omitted, the account",
             other_label(Some(false), true),
         ),
-        ("one attempt, covered, A omitted", first_covered(false)),
+        ("one attempt, covered, A omitted", one_covered(false, 1)),
     ];
     for (case, history) in &passes {
         assert_eq!(shown(history), None, "{case}");
@@ -4309,7 +4927,11 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
         ),
         (
             "two attempts, the first covered, A omitted",
-            first_covered(true),
+            one_covered(true, 1),
+        ),
+        (
+            "two attempts, the second covered, A omitted",
+            one_covered(true, 3),
         ),
     ] {
         let capture = (history.rows().iter())
@@ -4317,7 +4939,7 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
         let due = (lost, capture.expect("the capture of A").op);
         assert_eq!(shown(&history), Some(due), "{case}");
     }
-    let bare = covered_by_the_tenure(false);
+    let bare = covered_by_the_tenure(false, false);
     let restore = (bare.rows().iter()).rfind(|row| row.kind == ActionKind::Restore);
     let due = (
         "a recorded restore of a covered version",
@@ -4364,6 +4986,140 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
     s.restore(K, A, CUT);
     let lost = "a retained entry outside every damage set was lost on host loss";
     assert_eq!(shown(&s.finish()), Some((lost, superseded)));
+
+    // Two activations, and a label that the cut did not capture. `check`
+    // passes each of the first three, where a loss is due, and their
+    // account is an unknown exclusion.
+    let second = CutId(CUT.0 + 1);
+    let unknown = |history: &History| {
+        let passed = check(history);
+        assert!(matches!(passed, Verdict::Pass(_)), "{passed:?}");
+        let account = preserved(history).map(|_| ());
+        matches!(
+            account,
+            Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { .. }))
+        )
+    };
+    // T1 times out an attempt of A and a cover of versions two and three
+    // and restores A, and T2 from the same cut ends B.
+    let mut s = Script::new();
+    attempt(&mut s, 3, None);
+    attempt_of_b(&mut s, 2, None);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, B), CUT, (0, 2));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    attempt(&mut s, 5, None);
+    let mut cover = s.begin_invalidate(K);
+    cover.set_covers(Cover::Range { lo: 2, hi: 3 });
+    s.close_custody(cover, TIMED_OUT);
+    s.restore(K, A, CUT);
+    s.activate(RECOVERED, Some(T2), Some(CUT));
+    s.ended(K, B, super::outcome::VisibilityCause::Expiry);
+    assert!(unknown(&s.finish()), "one cut, T1 restores A and T2 ends B");
+    // T1 from the first cut times out an attempt of A, a cover of versions
+    // three and four and an attempt of B with the witness, a second cut
+    // captures both labels, and T2 from it ends B.
+    let mut s = Script::new();
+    attempt(&mut s, 3, None);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    attempt(&mut s, 5, None);
+    let mut cover = s.begin_invalidate(K);
+    cover.set_covers(Cover::Range { lo: 3, hi: 4 });
+    s.close_custody(cover, TIMED_OUT);
+    s.untrusted_next(K);
+    attempt_of_b(&mut s, 4, None);
+    s.captured(RECOVERED, (K, A), second, (0, 1));
+    s.captured(RECOVERED, (K, B), second, (0, 2));
+    s.activate(RECOVERED, Some(T2), Some(second));
+    s.ended(K, B, super::outcome::VisibilityCause::Expiry);
+    assert!(unknown(&s.finish()), "two cuts, T2 ends B");
+    // O: T1 from the first cut names A nowhere, attempts B with the witness
+    // where `witnessed` and without it, and times out a cover of versions
+    // three and four; a second cut captures B alone, and T2 from it
+    // restores and hits B.
+    let omitted_below = |witnessed: bool| {
+        let mut s = Script::new();
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if witnessed {
+            s.untrusted_next(K);
+            attempt_of_b(&mut s, 2, None);
+        }
+        attempt_of_b(&mut s, 4, None);
+        let mut cover = s.begin_invalidate(K);
+        cover.set_covers(Cover::Range { lo: 3, hi: 4 });
+        s.close_custody(cover, TIMED_OUT);
+        s.captured(RECOVERED, (K, B), second, (0, 2));
+        s.activate(RECOVERED, Some(T2), Some(second));
+        s.restore(K, B, second);
+        hit(&mut s, K, B);
+        s.finish()
+    };
+    assert!(unknown(&omitted_below(true)), "T1 names A nowhere");
+    let control = omitted_below(false);
+    let capture = (control.rows().iter())
+        .find(|row| row.kind == ActionKind::Captured && row.label == Some(A));
+    let due = (lost, capture.expect("the capture of A").op);
+    assert_eq!(shown(&control), Some(due), "no attempt with the witness");
+    // A label that the cut did not capture: T0 acknowledges B with the
+    // witness, the cut captures A alone, and T1 restores A and hits both.
+    let mut s = Script::new();
+    s.untrusted_next(K);
+    let mut publication = s.begin_publish(K, B, BODY, None);
+    publication.set_version(2);
+    s.close(publication, Some(ACK));
+    let mut publication = s.begin_publish(K, A, BODY, None);
+    publication.set_version(3);
+    s.close(publication, Some(ACK));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.restore(K, A, CUT);
+    hit(&mut s, K, A);
+    hit(&mut s, K, B);
+    assert_eq!(shown(&s.finish()), None, "a hit of a label outside the cut");
+    // An eviction behind a later tenure's own first restore. T0
+    // acknowledges B, the cut captures A and B, and T0 acknowledges a cover
+    // of A's version and attempts A with the witness. T1 restores B, and
+    // where `later` T2 activates from the same cut and restores B; the
+    // last tenure then evicts A. T2's eviction counts as a use, and T1's
+    // omission fails as a loss, where the same rows in T1 read undecided.
+    let evicted_behind = |later: bool| {
+        let mut s = Script::new();
+        let mut publication = s.begin_publish(K, B, BODY, None);
+        publication.set_version(2);
+        s.close(publication, Some(ACK));
+        attempt(&mut s, 3, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.captured(RECOVERED, (K, B), CUT, (0, 2));
+        let mut cover = s.begin_invalidate(K);
+        cover.set_covers(Cover::Range { lo: 3, hi: 3 });
+        s.close(cover, Some(ACK));
+        s.untrusted_next(K);
+        attempt(&mut s, 5, None);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.restore(K, B, CUT);
+        if later {
+            s.activate(RECOVERED, Some(T2), Some(CUT));
+            s.restore(K, B, CUT);
+        }
+        s.evict(K, A);
+        s.finish()
+    };
+    let history = evicted_behind(true);
+    let capture = (history.rows().iter())
+        .find(|row| row.kind == ActionKind::Captured && row.label == Some(A));
+    let due = (lost, capture.expect("the capture of A").op);
+    assert_eq!(shown(&history), Some(due), "T2 evicts A behind its restore");
+    let undecided = check(&evicted_behind(false));
+    assert!(
+        matches!(
+            undecided,
+            Verdict::Inconclusive(Inconclusive::Republished { .. })
+        ),
+        "T1 evicts A behind its restore: {undecided:?}"
+    );
 }
 
 /// A removal of a live-only entry's label in T1, which restores nothing of
