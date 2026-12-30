@@ -46,7 +46,7 @@ use std::io::{self, Read as _, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use super::client::Bound;
@@ -79,7 +79,8 @@ const NO_ASK: &str = "page_command took no ask";
 /// No answer: the command had not ended as the clock read the wait behind the ask's line.
 const PASSED: &str = "page_command passed its wait";
 
-/// No answer: the command ended with a status above 0 or by a signal.
+/// No answer: the command ended with a status above 0 or by a signal, or the system holds no
+/// status of it, which is not shown to be 0.
 const STATUS: &str = "page_command ended with another status than 0";
 
 /// No answer: the command's bytes are no reading of the edge in the form, more than
@@ -177,11 +178,41 @@ fn look(from: &mut UnixStream, answer: &mut Vec<u8>) -> bool {
     true
 }
 
+/// What one wait that does not block makes of an ask.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Waited {
+    /// Whether the system holds the child no more: the wait reaped it or found none. Its
+    /// number may name another process from here on, so it is sent no signal.
+    pub(super) reaped: bool,
+    /// The ask's end by the command's status: none while the command runs, `Ok` behind an
+    /// end with status 0, whose bytes are then read as the answer, and otherwise the reason
+    /// of no answer.
+    pub(super) ended: Option<Result<(), &'static str>>,
+}
+
+/// What `answer`, the answer of a child's wait that does not block, makes of an ask. A child
+/// that the system no longer holds has ended, and its status, which nothing gives, is not
+/// shown to be 0: the system reaps a child by itself where the program was started with
+/// `SIGCHLD` ignored, and the wait then answers that no child stands. Every other status
+/// that is not read is none, and the command counts as running.
+pub(super) fn waited(answer: io::Result<Option<ExitStatus>>) -> Waited {
+    let (reaped, ended) = match answer {
+        Ok(None) => (false, None),
+        Ok(Some(status)) if status.success() => (true, Some(Ok(()))),
+        Ok(Some(_)) => (true, Some(Err(STATUS))),
+        Err(error) if error.raw_os_error() == Some(libc::ECHILD) => (true, Some(Err(STATUS))),
+        Err(_) => (false, None),
+    };
+    Waited { reaped, ended }
+}
+
 /// One child, from its start to its end: the shell that waits, with the pipe of its ask as
 /// its standard input, and this program's end of the socket pair that the child writes into.
 struct Edge {
     child: Child,
     answer: UnixStream,
+    /// Whether a wait reaped the child or found none, as [`Waited::reaped`] states it.
+    reaped: bool,
 }
 
 impl Edge {
@@ -193,7 +224,11 @@ impl Edge {
         shell.args(["-c", WAITS]).arg(command).args([word, run]);
         shell.stdin(Stdio::piped()).stderr(Stdio::null());
         let child = shell.stdout(OwnedFd::from(written)).spawn()?;
-        Ok(Edge { child, answer })
+        Ok(Edge {
+            child,
+            answer,
+            reaped: false,
+        })
     }
 
     /// A BOUNDED ASK: writes the ask's line, closes the pipe and looks at the child until the
@@ -201,7 +236,8 @@ impl Edge {
     ///
     /// # Errors
     ///
-    /// The reason of no answer. The child is then killed and reaped as the call returns.
+    /// The reason of no answer. The child is then killed, where a wait finds it running, and
+    /// reaped as the call returns.
     fn asked(
         mut self,
         bound: Bound,
@@ -216,12 +252,13 @@ impl Edge {
         let (began_us, mut answer) = (now_us(), Vec::new());
         loop {
             // The status is read ahead of the socket, so the look that finds the command
-            // ended holds every byte the command wrote. A status that is not read is none.
-            let ended = self.child.try_wait().ok().flatten();
+            // ended holds every byte the command wrote.
+            let Waited { reaped, ended } = waited(self.child.try_wait());
+            self.reaped = reaped;
             let read = look(&mut self.answer, &mut answer);
             match ended {
-                Some(status) if !status.success() => return Err(STATUS),
-                Some(_) => return formed(&answer, bound).filter(|_| read).ok_or(FORM),
+                Some(Err(reason)) => return Err(reason),
+                Some(Ok(())) => return formed(&answer, bound).filter(|_| read).ok_or(FORM),
                 None if !read || answer.len() > ANSWER_MAX => return Err(FORM),
                 None => {}
             }
@@ -234,12 +271,15 @@ impl Edge {
 }
 
 impl Drop for Edge {
-    /// NO CHILD OUTLIVES ITS RUN: closes the pipe where it is open, kills the child where it
-    /// has not been reaped and reaps it.
+    /// NO CHILD OUTLIVES ITS RUN: closes the pipe where it is open, and kills and reaps the
+    /// child where a wait finds it running. A child that a wait reaped or found gone is sent
+    /// no signal: the system may have given its number to another process.
     fn drop(&mut self) {
         drop(self.child.stdin.take());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if !self.reaped && !waited(self.child.try_wait()).reaped {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 

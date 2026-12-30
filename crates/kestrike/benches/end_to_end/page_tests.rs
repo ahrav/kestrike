@@ -7,13 +7,15 @@
 
 use std::cell::Cell;
 use std::fs::{self, Permissions};
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use super::client::Bound;
-use super::page::{Children, WAIT_US, formed};
+use super::page::{Children, WAIT_US, Waited, formed, waited};
 use super::program_tests::scratch;
 
 /// A reading that returned a page, as its three lines, and one that gave none, as its one:
@@ -292,6 +294,37 @@ fn an_ask_with_no_answer_gives_one_of_four_reasons_and_its_child_has_ended() {
         assert!(gone(&close), "{does}: {close:?}");
         assert_eq!(children.ask(Bound::End, clock()), unasked, "{does}");
         assert_eq!(runs(&command), "open run-1\n", "{does}");
+    }
+}
+
+/// A BOUNDED ASK, by the wait's answer alone: a child that the system no longer holds, which
+/// is the wait's answer in a program started with `SIGCHLD` ignored, ends the ask at once
+/// with the reason of another status than 0 and counts as reaped, so it is sent no signal.
+/// A command that ended is reaped as well: with status 0 its bytes are read, and with status
+/// 3 or by a signal the reason stands. A child that runs is none of these, and neither is a
+/// status that is not read for another cause. The case hands the function the system's own
+/// answers and sets no signal's disposition, which is the whole process's. A mapping that
+/// read the child that is gone as a command that has not ended, as it reads another error,
+/// waits the whole wait out, reports a timely end as a passed wait and leaves the drop a
+/// number to kill that may name another process.
+#[test]
+fn a_wait_that_finds_no_child_ends_the_ask_at_once_with_no_number_left_to_kill() {
+    let status = Some(Err("page_command ended with another status than 0"));
+    // The system's numbers of a wait with no child, ECHILD, and of an interrupted call,
+    // EINTR. A wait status holds an exit status in its second byte and a signal in its low
+    // seven bits.
+    let failed = |number| Err(io::Error::from_raw_os_error(number));
+    let ended = |raw| Ok(Some(ExitStatus::from_raw(raw)));
+    let rows = [
+        (failed(10), true, status),
+        (failed(4), false, None),
+        (Ok(None), false, None),
+        (ended(0), true, Some(Ok(()))),
+        (ended(3 << 8), true, status),
+        (ended(9), true, status),
+    ];
+    for (row, (answer, reaped, ended)) in rows.into_iter().enumerate() {
+        assert_eq!(waited(answer), Waited { reaped, ended }, "row {row}");
     }
 }
 
