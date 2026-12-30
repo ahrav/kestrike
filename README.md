@@ -121,9 +121,10 @@ the revision.
 Build the C library with its own command, the first above, as
 `crates/kestrike-c/src/lib.rs` says: a build of the whole workspace can give
 another artifact. `kestrike-measure` is built only with the feature `measure`,
-so none of the commands above builds it; the command below does. Its
-subcommands are the device measurement harness: run none of them against a
-volume you keep.
+so none of the commands above builds it; the command below does. A host that
+measures no device needs no such build, and neither first result of the next
+section reads the program. Its subcommands are the device measurement
+harness: run none of them against a volume you keep.
 
 ```sh
 cargo build --locked --release -p kestrike --features measure --bin kestrike-measure  # target/release/kestrike-measure
