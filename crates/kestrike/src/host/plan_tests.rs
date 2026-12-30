@@ -8775,11 +8775,18 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
 }
 
 /// The shard's pages, each full to the record's page cap, as encoded pages: the counted keys in their order, each on
-/// the page of its key. A cap that holds no entry gives empty pages with no key drawn. The keys are bounded at
+/// the page of its key. The premise, asserted first: the cap is the encoded empty page and a whole number of
+/// entries, since a page under any other cap ends short of it and is not full to the cap. A cap that holds no entry
+/// gives empty pages with no key drawn. The keys are bounded at
 /// sixteen times the entries the pages hold and 2^20 more, far past the draws that fill the last page at the sizes
 /// the cases use, so a page function that leaves a page short fails the case and does not hold it.
 fn full_pages(record: &ShardRecord) -> Vec<Vec<u8>> {
     let cap = usize::try_from(record.page_cap.get()).unwrap();
+    assert_eq!(
+        (cap - page_len(0)) % ENTRY_LEN,
+        0,
+        "a cap of {cap} bytes is not the empty page and a whole number of entries"
+    );
     let full = (cap - page_len(0)) / ENTRY_LEN * ENTRY_LEN;
     let count = usize::from(record.pages.get());
     let mut pages: Vec<Vec<u8>> = (0..count).map(|_| Vec::with_capacity(full)).collect();
