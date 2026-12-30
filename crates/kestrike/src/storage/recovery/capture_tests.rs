@@ -809,6 +809,46 @@ fn an_overflow_of_a_side_list_that_holds_its_region_s_removals_leaves_the_mark_c
     assert_eq!(overflowed(true, (55, 54)), (abandoned, Ok(true)));
     assert_eq!(overflowed(false, (55, 55)), (abandoned, Ok(true)));
 }
+/// On a live storage of sixty members whose suffix opened over a region of one block, a pass whose side list holds
+/// 55 entries, the removals that region records, saves every removal the log takes: the block takes the REMOVE
+/// records of 54 removals, the log refuses the 55th before it removes its member, and the pass stands with 54
+/// saved entries, its mark clear and no member lost unrecorded.
+#[test]
+fn a_live_pass_saves_no_more_removals_than_its_log_records() {
+    let s = storage(64, &index_config(&[64], (1, 1), 2));
+    let ids: Vec<_> = (0..60)
+        .map(|n| completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap())
+        .collect();
+    let limits = super::suffix::SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: u64::MAX,
+        uncertified: 1 << 20,
+        rest_ns: 50_000_000,
+    };
+    s.pool().capture_lock().unwrap().suffix = super::suffix_tests::opened((limits, 1), (0, 1), 0);
+    // Each removal's record is appended at a sample of the storage clock.
+    s.platform.ticks(&[Some(1)]);
+    let counter = s.start_capture(64, true, 55).unwrap();
+    let removed: Vec<_> = (0..60)
+        .map(|n| {
+            s.remove(&key(n), ids[n as usize], TRIES, &mut budget())
+                .err()
+        })
+        .collect();
+    let refused = removed.iter().position(Option::is_some);
+    assert_eq!(refused, Some(54), "the block takes 54 REMOVE records");
+    assert!(
+        removed[54..]
+            .iter()
+            .all(|refusal| *refusal == Some(super::super::remove::RemoveError::History)),
+        "{:?}",
+        &removed[54..]
+    );
+    assert_eq!(s.capture_side_len(counter), Ok(54));
+    assert_eq!(s.capture_side_overflowed(counter), Ok(false));
+    assert_eq!(s.members(), 6, "each refused removal leaves its member");
+}
 /// A policy covers a pass's removals with a side-list entry for each member of the snapshot, or, once it states its
 /// tenure's region, with one for each removal that region records, 55 a block: 1,191 blocks record 65,505 and
 /// 1,192 record 65,560.
