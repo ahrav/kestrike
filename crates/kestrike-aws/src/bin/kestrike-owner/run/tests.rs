@@ -562,7 +562,7 @@ pub(crate) fn removed(dirs: [PathBuf; 2]) {
 /// The lines a run of these cases ends with behind its plan and the mark's rule. The first names the clock
 /// source the start loaded, the fixture's, since a case's configuration holds no `clock` line. The second
 /// is cut behind its head: the state directory of a case holds no host key, so the assignment's read ends
-/// the start ahead of the gates, the store and the dataplane.
+/// the start ahead of the gates, the store session and the dataplane.
 const UNSTARTED: &str = concat!(
     "kestrike-owner: run: store_call_us=0: each request of the store session takes at least that long\n",
     "kestrike-owner: run: the clock source this start loaded: fixture\n",

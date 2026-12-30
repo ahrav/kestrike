@@ -1581,7 +1581,7 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
     std::fs::remove_file(&staged).expect("the link's removal");
     let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
     assert_eq!(status, Some(DONE));
-    // A first reset makes the store directory, as every open of the store does.
+    // A first reset makes the file store's directory where none stands, and empties it.
     let (status, ..) = invoked(&["reset", "--config", config], Some(INSTANCE));
     assert_eq!(status, Some(DONE));
     std::fs::write(state.join("authority"), b"a local record").expect("the local record");
