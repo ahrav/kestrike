@@ -849,6 +849,27 @@ impl<'a, 'l> Spdk<'a, 'l> {
         )
     }
 
+    /// `start_gated_by` starts a driver as [`Spdk::start_gated`] does, under the rig's `pair` and `Medium::Gate`, through the caller's `register` and `bind` steps.
+    #[cfg(test)]
+    pub(crate) fn start_gated_by(
+        &mut self,
+        register: impl FnOnce(
+            &'a Environment,
+            &'a BufferArena<TestPlatform>,
+            DmaPolicy,
+        ) -> Result<ArenaRegistration<'a>, RegistrationError>,
+        bind: impl FnOnce(
+            &Host,
+            &'l OwnerLock,
+            &mut ArenaRegistration<'_>,
+            SpdkConfig,
+            Pair,
+            ReservationLimits,
+        ) -> Result<SpdkDisk<'l>, SpdkAttachError>,
+    ) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        self.start_by((self.pair, Medium::Gate), register, bind)
+    }
+
     pub(super) fn start_under(
         &mut self,
         authority: &ServingAuthority,
