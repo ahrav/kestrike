@@ -190,9 +190,11 @@ impl Taken {
         }
     }
 
-    /// `ruled` applies the takeover's rules behind the crash's, whose report and verdict it takes. An unequal extent fails
-    /// a verdict that holds, also beside a record that was refused: in the arm `event` behind the takeover's own
-    /// prerequisites ([`Taken::placed`]), and in the arm `control` behind none. `control` takes no other rule. In `event` a
+    /// `ruled` applies the takeover's rules behind the crash's, whose report and verdict it takes. An extent that failed
+    /// ([`Answer::failed`]) fails a verdict that holds, also beside a record that was refused: in the arm `event` behind the
+    /// takeover's own prerequisites ([`Taken::placed`]), and in the arm `control` behind none. In both arms a record with
+    /// an extent that was never tried withholds the verdict where none failed ([`Taken::untried`]). `control` takes no
+    /// other rule. In `event` a
     /// missing prerequisite, and elsewhere a refused record, a judged start with no readback ([`Taken::unread`]), an
     /// early readback ([`Taken::early`]) or one with no overwrite of
     /// its own ([`Taken::unpaired`]), withholds the verdict, but for a standing failure of rule 1 or 2, which stands ahead
@@ -208,12 +210,19 @@ impl Taken {
         let Ok((mut result, clock)) = verdict else {
             return (report, verdict);
         };
-        let event = self.arm == Arm::Event || self.pairing.is_some();
-        if let Some(why) = self.pairing.as_ref().and_then(Pairing::other_event) {
+        // Behind a takeover that the fence shows or in the arm `event` the takeover's own rules withhold too.
+        let ruled = self.arm == Arm::Event || self.pairing.is_some();
+        let withheld = |mut report: Value, why: String| {
             (report["result"], report["no_result"]) = (Value::Null, why.as_str().into());
-            return (report, Err(why));
+            if let Some(members) = report.as_object_mut() {
+                members.remove("missed_carried");
+            }
+            (report, Err(why))
+        };
+        if let Some(why) = self.pairing.as_ref().and_then(Pairing::other_event) {
+            return withheld(report, why);
         }
-        let unplaced = self.placed().err().filter(|_| event);
+        let unplaced = self.placed().err().filter(|_| ruled);
         let pairing = self.pairing.as_ref().filter(|_| unplaced.is_none());
         if let Some(pairing) = pairing {
             pairing.judged(&mut result);
@@ -227,7 +236,8 @@ impl Taken {
         }
         let unshown = || {
             pairing
-                .and_then(|pairing| pairing.unmet(self.reads()))
+                .and_then(|pairing| pairing.unmet(&result, self.reads()))
+                .or_else(|| pairing.and_then(|_| refusal(&self.pending)).cloned())
                 .or_else(|| {
                     refusal(&self.overwrite)
                         .or(refusal(&self.readback))
@@ -237,18 +247,16 @@ impl Taken {
                 .or_else(|| self.early())
                 .or_else(|| self.unpaired())
         };
-        let Some(why) = unplaced.or_else(unshown).filter(|_| event) else {
+        let unmet = unplaced.or_else(unshown).filter(|_| ruled);
+        let untried = || self.untried().filter(|_| result["ok"] == true);
+        let Some(why) = unmet.or_else(untried) else {
             return (report, Ok((result, clock)));
         };
         let found = failed.is_some()
             || stood(&result).is_some()
             || (pairing.is_some() && result["ok"] == false);
         if !found {
-            (report["result"], report["no_result"]) = (Value::Null, why.as_str().into());
-            if let Some(members) = report.as_object_mut() {
-                members.remove("missed_carried");
-            }
-            return (report, Err(why));
+            return withheld(report, why);
         }
         told(format_args!("{why}"));
         if report["refused"].is_null() {
@@ -322,7 +330,8 @@ impl Taken {
     }
 
     /// The refusal of the first readback, of any start, with no overwrite record of the same start, session and start
-    /// record under the number that it names. Another start's overwrite counts for nothing, also under that number.
+    /// record under the number that it names, or with one that was asked behind it: the disk holds no such block at its read.
+    /// Another start's overwrite counts for nothing, also under that number.
     fn unpaired(&self) -> Option<String> {
         let alone = |readback: &&Readback| {
             let named = Of {
@@ -330,25 +339,34 @@ impl Taken {
                 ..readback.of.clone()
             };
             let mut overwrites = self.overwrite.iter().flatten().flatten();
-            !overwrites.any(|overwrite| overwrite.of == named)
+            readback.overwrite_ask >= readback.of.ask
+                || !overwrites.any(|overwrite| overwrite.of == named)
         };
         let mut readbacks = self.readback.iter().flatten().flatten();
         let readback = readbacks.find(alone)?;
         Some(format!(
-            "the readback of start {} names the overwrite of ask {}, and no record of that one stands",
+            "the readback of start {} names the overwrite of ask {}, and no record of that one stands ahead of it",
             readback.of.ordinal, readback.overwrite_ask
         ))
     }
 
-    /// The rule of the first kind with a record that is evidence of an unequal extent.
+    /// The rule of the first kind with a record of an extent that failed ([`Answer::failed`]).
     fn failing(&self) -> Option<&'static str> {
-        fn exact<T: Answer>(records: &Listed<T>) -> bool {
-            records.iter().flatten().flatten().all(Answer::exact)
+        fn failed<T: Answer>(records: &Listed<T>) -> bool {
+            records.iter().flatten().flatten().any(Answer::failed)
         }
-        match (exact(&self.overwrite), exact(&self.readback)) {
-            (false, _) => Some("check:overwrite"),
-            (true, false) => Some("check:readback"),
-            (true, true) => None,
+        match (failed(&self.overwrite), failed(&self.readback)) {
+            (true, _) => Some("check:overwrite"),
+            (false, true) => Some("check:readback"),
+            (false, false) => None,
         }
+    }
+
+    /// The refusal of the first record with an extent whose command was never tried ([`Answer::untried`]).
+    fn untried(&self) -> Option<String> {
+        fn first<T: Answer>(records: &Listed<T>) -> Option<String> {
+            records.iter().flatten().flatten().find_map(Answer::untried)
+        }
+        first(&self.overwrite).or_else(|| first(&self.readback))
     }
 }

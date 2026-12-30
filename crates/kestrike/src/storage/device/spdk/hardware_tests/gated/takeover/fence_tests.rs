@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::super::super::cell::commands::{self, Seen, own_euid};
 use super::super::super::cell::exercise::{Ended, Exercise, end_record, record_name, start_record};
 use super::super::super::cell::inputs::Base;
+use super::super::super::cell::ledger::LEDGER;
 use super::super::super::cell::measure::{Stopped, clock_us};
 use super::super::super::cell::owner::{FORM, Opened};
 use super::super::super::cell::pattern::Pattern;
@@ -25,7 +26,7 @@ use super::super::crash_tests::{Cycle, fill, tagged, tenure_over, untouched};
 use super::super::instants::{Given, LISTED, line};
 use super::super::owner_tests::{Doubled, shape};
 use super::super::successor::{Report, Row};
-use super::checks_tests::restated;
+use super::checks_tests::{restated, untried};
 use super::commands::{overwrite, pending, readback, successor};
 use super::desk::Armed;
 use super::disk::{Kept, Recorder};
@@ -1413,6 +1414,8 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_and_an_u
                 (0, Some(json!("check:overwrite"))),
                 "{form:?}"
             );
+            let (exit, none, _) = without(dir, ("overwrite", 1), &untried, check);
+            assert_eq!((exit, none), (1, None), "{form:?}: a read never tried");
             let control = check();
             let stood = standing(dir, ASK, 1);
             let fence = ran(|timing, out| successor(exercise, by, issued(), timing, out));
@@ -1448,6 +1451,41 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_and_an_u
             "overwrite": [standing(dir, "overwrite", 1)], "readback": [],
         });
         assert_eq!(report["takeover"], taken, "{form:?}");
+    }
+}
+
+/// The second host starts behind the line of `pending`, so a reading that bounds no rows of the cycle's ledger is told
+/// ahead of it: a torn row behind the last whole one, and the rows of another cycle. No later command gives such a cycle a
+/// result.
+#[test]
+fn pending_prints_no_line_over_bytes_that_are_no_whole_rows_of_the_cycle() {
+    for torn in [true, false] {
+        let cycle = Cycle::new();
+        let (exercise, ledger) = (&cycle.exercise, cycle.dir().join(LEDGER));
+        let own = format!("\"cycle\":{}", cycle.base().cycle);
+        let given = Given {
+            takeover: Some(Form::Foreign),
+            ..OWN
+        };
+        let by = (own_euid(), Form::Foreign);
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
+        let commands = |_: &AtomicBool| {
+            assert_eq!(fill(exercise, &given), (0, String::new()));
+            let whole = std::fs::read_to_string(&ledger).unwrap();
+            let laid = match torn {
+                true => format!("{whole}{{\"seq\""),
+                false => whole.replacen(&own, "\"cycle\":999", 1),
+            };
+            assert_ne!(laid, whole);
+            std::fs::write(&ledger, laid).unwrap();
+            let asked = ran(|timing, out| pending(exercise, by, shape().bytes, timing, out));
+            std::fs::write(&ledger, whole).unwrap();
+            asked
+        };
+        let rigs = (&mut rig, &mut doubled);
+        let (_, asked, _) = tenure_over(&cycle, rigs, (1, &given), untouched(), commands);
+        assert_eq!(asked, (1, String::new()), "torn: {torn}");
     }
 }
 

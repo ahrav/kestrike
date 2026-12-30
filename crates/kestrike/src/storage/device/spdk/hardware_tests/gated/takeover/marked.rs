@@ -13,30 +13,25 @@ use std::io::Write;
 use super::super::super::cell::boundary::preempt::{Beside, Preempt, rows_of};
 use super::super::super::cell::boundary::{Excluded, Record};
 use super::super::super::cell::commands::{Var, last_open};
-use super::super::super::cell::exercise::{Exercise, last_start, record_name};
+use super::super::super::cell::exercise::{Exercise, record_name};
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::ledger::LEDGER;
 use super::super::super::cell::measure::inside;
 use super::super::super::cell::said::Deferred;
 use super::super::boundary::{
-    ASKED, DETACHED, LISTED, Listening, accepted, acknowledged, cells, failed, former_end, held,
+    ASKED, DETACHED, LISTED, Listening, accepted, acknowledged, cells, former_end, held,
     invalidations, locked, lodged,
 };
 use super::super::commands::usage;
-use super::super::crash::{Timing, WATCH, window};
+use super::super::crash::{Timing, WATCH, filled, window};
+use super::super::reading::launched;
+use super::commands::{Cut, cut, unmet};
 use super::desk::PATIENCE_US;
 use super::form::{Form, TAKEOVER, matched};
 use super::late::Late;
 use super::records::{Answer, Pending};
 use super::verdict::taken;
 use crate::failover::evidence::Pair;
-
-/// How `mark` ends with no record: the exit and the reason.
-type Cut = (i32, String);
-
-fn unmet(why: String) -> Cut {
-    (1, why)
-}
 
 /// `worded` refuses a form that has no second host, and each word of a detach: this form's cycle has none.
 fn worded(var: Var<'_>, form: Form) -> Result<(String, String), String> {
@@ -74,59 +69,112 @@ pub(in super::super) fn mark(
     };
     let base = &exercise.base;
     let _said = Deferred::begin();
-    let waited = match awaited(base, timing) {
+    // The rules on the start itself decide ahead of the wait, which can take the command's whole limit.
+    let waited = start(&exercise, form).and_then(|waited| {
+        awaited(base, waited.ordinal, timing).map_err(unmet)?;
+        Ok(waited)
+    });
+    let waited = match waited {
         Ok(waited) => waited,
-        Err(why) => return failed(&why),
+        Err(why) => return cut(why),
     };
     let lock = match locked(base, "mark") {
         Ok(lock) => lock,
         Err(exit) => return exit,
     };
-    match marked(&exercise, waited, (form, own, bound), cells, listening) {
-        Ok((record, book)) => lodged(&base.state, waited, &record, (book, lock, hold), out),
-        Err((2, why)) => usage(&why),
-        Err((_, why)) => failed(&why),
+    match marked(&exercise, &waited, (form, own, bound), cells, listening) {
+        Ok((record, book)) => lodged(
+            &base.state,
+            waited.ordinal,
+            &record,
+            (book, lock, hold),
+            out,
+        ),
+        Err(why) => cut(why),
     }
 }
 
-/// `awaited` is the last start, behind its end record or the command's limit.
-fn awaited(base: &Base, (clock, pause): Timing<'_>) -> Result<u64, String> {
-    let last = last_start(&base.state);
-    let last = last.map_err(|error| format!("the start history: {:?}", error.kind()))?;
-    let limit_us = window(clock, base.limit_s)?;
-    while former_end(&base.state, last, base)?.is_none() && inside(clock(), limit_us) {
-        pause(WATCH);
-    }
-    Ok(last)
+/// The start that `mark` waits for: its number, the digest of its record and its open's session. A wipe and a launch behind
+/// it can repeat the number and the session, and the digest parts the two.
+#[derive(PartialEq, Eq)]
+struct Start {
+    ordinal: u64,
+    started: String,
+    session: u64,
 }
 
-/// `marked` is the record of the start `last`, with the ledger's lock that it was read under.
+/// `start` is the last start, of the form `form` and with an accepted open.
 ///
 /// # Errors
 ///
-/// 2 for a start behind `last`, another form and a ledger that another writer holds. 1 for a refused open; for a pending
+/// 2 for no such start and for another form, 1 for a refused open and for a start record that does not read.
+fn start(exercise: &Exercise, form: Form) -> Result<Start, Cut> {
+    let refused = |why: String| (2, why);
+    let workload = exercise.snapshot().map_err(refused)?;
+    let (ordinal, opening) = last_open(exercise, &workload).map_err(refused)?;
+    matched(&exercise.base, ordinal, Some(form)).map_err(refused)?;
+    let session = accepted(ordinal, &opening).map_err(unmet)?;
+    let started = launched(&exercise.base.state, ordinal);
+    let started = started.ok_or_else(|| unmet(format!("the record of start {ordinal}")))?;
+    Ok(Start {
+        ordinal,
+        started,
+        session,
+    })
+}
+
+/// `awaited` returns behind the end record of the start `last` or at the command's limit.
+fn awaited(base: &Base, last: u64, (clock, pause): Timing<'_>) -> Result<(), String> {
+    let limit_us = window(clock, base.limit_s)?;
+    while ended(base, last)?.is_none() && inside(clock(), limit_us) {
+        pause(WATCH);
+    }
+    Ok(())
+}
+
+/// `ended` is [`former_end`] of the start `last`, with an error for an entry at the end record's name that is none of that
+/// start: read as no end it would leave a boundary that no second `mark` mends.
+fn ended(base: &Base, last: u64) -> Result<Option<(Option<String>, String)>, String> {
+    let end = || former_end(&base.state, last, base);
+    let name = record_name("end", last);
+    if let Some(end) = end()? {
+        return Ok(Some(end));
+    }
+    match std::fs::symlink_metadata(base.state.join(&name)) {
+        // The record can have come behind the first read.
+        Ok(_) => end()?
+            .map(Some)
+            .ok_or_else(|| format!("{name} is no end record of start {last}")),
+        Err(_) => Ok(None),
+    }
+}
+
+/// `marked` is the record of the start `waited`, with the ledger's lock that it was read under.
+///
+/// # Errors
+///
+/// 2 for a start that began behind the wait, another form and a ledger that another writer holds. 1 for a refused open; for a pending
 /// record that is no evidence of the start, that states no one reading of the ledger, no end of its stream or no four
 /// writes out together, or whose stream ended with no write on its way ([`Pending::in_flight`]); in the form `refused` for
 /// a late record that is absent or no late attempt, or in which the device accepted a command, which `late` tells; and
-/// for a ledger that does not open with the reading.
+/// for a ledger that does not open with the reading or holds no fill inside it, for which `probe` could ask.
 fn marked<'e>(
     exercise: &'e Exercise,
-    last: u64,
+    waited: &Start,
     (form, own, bound): (Form, Pair, u64),
     (former, successor): (String, String),
     listening: Listening<'_>,
 ) -> Result<(Record, impl Sized + use<'e>), Cut> {
     let refused = |why: String| (2, why);
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let workload = exercise.snapshot().map_err(refused)?;
-    let (stands, opening) = last_open(exercise, &workload).map_err(refused)?;
-    if stands != last {
+    let last = waited.ordinal;
+    let stands = start(exercise, form)?;
+    if stands != *waited {
         return Err(refused(format!(
-            "start {stands} began behind the wait for the end of start {last}"
+            "start {} began behind the wait for the end of start {last}",
+            stands.ordinal
         )));
     }
-    matched(base, last, Some(form)).map_err(refused)?;
-    let session = accepted(last, &opening).map_err(unmet)?;
     let listened = listening(dir).map_err(unmet)?;
 
     let absent = |kind: &str| unmet(format!("{} does not stand", record_name(kind, last)));
@@ -159,10 +207,9 @@ fn marked<'e>(
 
     let (whole, _, book) = acknowledged(dir, exercise).map_err(refused)?;
     let reading = pending.reading().ok_or_else(|| absent(LEDGER))?;
-    let rows = rows_of(&dir.join(LEDGER), &reading);
-    let rows = rows.map_err(|error| unmet(format!("the ledger: {:?}", error.kind())))?;
-    let read = rows.and_then(|rows| {
-        let mut ledger = book.as_ref().map(|(ledger, _)| ledger.clone())?;
+    let read = book.as_ref().and_then(|(ledger, _)| {
+        let rows = rows_of(ledger, &reading)?;
+        let mut ledger = ledger.clone();
         ledger.lines.truncate(usize::try_from(rows).ok()?);
         Some(ledger)
     });
@@ -171,6 +218,12 @@ fn marked<'e>(
             "the ledger does not open with the reading that the stream's record states".to_owned(),
         )
     })?;
+    if filled(&ledger).is_empty() {
+        return Err(unmet(
+            "the ledger holds no fill ahead of the pending answer, so probe has no key to ask for"
+                .to_owned(),
+        ));
+    }
     let last_acknowledged = (whole.zip(ledger.lines.last())).map(|(mut last, line)| {
         (last.seq, last.key) = (line.seq, line.key);
         last
@@ -178,14 +231,15 @@ fn marked<'e>(
     let record = Record {
         run: base.run.clone(),
         cycle: base.cycle,
-        former: (former, session),
+        former: (former, waited.session),
         successor: (successor, None),
         last_acknowledged,
         invalidated: invalidations(&ledger),
         excluded: Excluded::Preempt(Preempt {
             form: form.word().to_owned(),
             ordinal: last,
-            started: pending.of.started,
+            started: pending.of.started.clone(),
+            stream: pending.digest(),
             pending: reading,
             listened,
             ledger: None,
@@ -193,7 +247,7 @@ fn marked<'e>(
         }),
         replies: Vec::new(),
         silent: None,
-        former_end: former_end(dir, last, base).map_err(unmet)?,
+        former_end: ended(base, last).map_err(unmet)?,
     };
     Ok((record, book))
 }

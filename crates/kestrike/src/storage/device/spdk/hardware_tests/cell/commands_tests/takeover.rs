@@ -975,6 +975,7 @@ fn a_preempt_s_record_judges_no_start_that_was_given_no_form() {
             form: "foreign".to_owned(),
             ordinal: 1,
             started: "0".repeat(64),
+            stream: "0".repeat(64),
             pending: reading.clone(),
             listened: false,
             ledger: Some(reading),

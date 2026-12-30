@@ -834,6 +834,16 @@ fn the_record_s_reader_refuses_a_missing_act_another_tenure_and_a_member_out_of_
     let twice = text.replacen("{\"acts\":", "{\"form\":1,\"acts\":", 1);
     assert!(Record::parse(&twice).is_err(), "a member stated twice");
     assert!(Record::parse(text.trim_end()).is_err(), "no line feed");
+    let named = |id: serde_json::Value| {
+        let text = altered(&|value| value["former"]["instance"] = id.clone());
+        Record::parse(&text).map(|record| record.former_instance)
+    };
+    assert_eq!(named(serde_json::Value::Null), Ok(None));
+    for id in ["7", "\"\"", "\"the first host\""] {
+        let id: serde_json::Value = serde_json::from_str(id).unwrap();
+        let refused = named(id.clone()).unwrap_err();
+        assert_eq!(refused, "the former's instance is no instance ID", "{id}");
+    }
 }
 
 #[test]

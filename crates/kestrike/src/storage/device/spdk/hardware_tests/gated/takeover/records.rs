@@ -6,10 +6,12 @@ use serde::{Deserialize, Serialize};
 
 use super::super::super::cell::exercise::record_name;
 use super::super::super::cell::tools::sha256_of;
-use super::block::{Block, Differs, Ranges, Tag};
+use super::super::instants::line;
+use super::block::{Block, Differs, Ranges, Tag, start_of};
 use super::form::{EXTENTS, Form, UNIT};
 use super::store::{Listing, given, stated};
 use super::stream::LedgerRead;
+use crate::failover::evidence::RESERVATION_CONFLICT;
 use crate::storage::{Classification, DeviceStatus};
 
 /// The kind of the ask's name: `cell-takeover-ask.<ordinal>`.
@@ -108,12 +110,12 @@ impl Raw {
         }
     }
 
-    /// Whether this status is an error of the device or the kernel for a transfer: a count of bytes is none, and neither
-    /// is a command that was not sent.
+    /// Whether this status says that a reservation refused the command: the device's Reservation Conflict, or the error
+    /// that the kernel gives for one. Another error does not say that the holder kept the command off.
     pub(super) fn denied(self) -> bool {
         match self {
-            Self::Nvme(_) => !self.accepted(),
-            Self::Kernel(result) => result < 0,
+            Self::Nvme(_) => DeviceStatus::from(self).generic_code() == Some(RESERVATION_CONFLICT),
+            Self::Kernel(result) => result == -libc::EBADE,
             Self::Unsent => false,
         }
     }
@@ -190,9 +192,34 @@ impl Pending {
     /// a preempt ends with a reservation conflict as well, so in the forms of a made mark a stream of conflicts alone
     /// leaves that open.
     pub(super) fn in_flight(&self) -> bool {
-        let deposed = |terminal: &Terminals| DeviceStatus::from(terminal.status).deposes();
-        let open = |ended: &Ended| ended.outstanding > 0 || ended.terminals.iter().any(deposed);
+        let open = |ended: &Ended| ended.outstanding > 0 || self.deposed();
         self.ended.as_ref().is_none_or(open)
+    }
+
+    /// Whether a write of the stream ended with a status that deposes the owner.
+    pub(super) fn deposed(&self) -> bool {
+        let deposed = |terminal: &Terminals| DeviceStatus::from(terminal.status).deposes();
+        (self.ended.as_ref()).is_some_and(|ended| ended.terminals.iter().any(deposed))
+    }
+
+    /// The digest of the record in its own rendering.
+    pub(super) fn digest(&self) -> String {
+        sha256_of(line(self).as_bytes())
+    }
+
+    /// Whether the record does not contradict itself: the number of its first block is not 0, and an end that it states adds
+    /// up. Each status there has a write, no more writes have no terminal than the extents hold, and the two together are as
+    /// many as were submitted.
+    pub(super) fn sound(&self) -> bool {
+        let adds = |ended: &Ended| {
+            let landed = ended.terminals.iter().try_fold(0_u64, |sum, terminal| {
+                sum.checked_add(terminal.count)
+                    .filter(|_| terminal.count > 0)
+            });
+            let all = landed.and_then(|landed| landed.checked_add(ended.outstanding));
+            ended.outstanding <= EXTENTS as u64 && all == Some(ended.submitted)
+        };
+        self.first > 0 && self.ended.as_ref().is_none_or(adds)
     }
 }
 
@@ -284,8 +311,7 @@ pub(super) trait Answer: Serialize + DeserializeOwned {
     }
 
     /// Whether the record states each of the named extents `ranges` in its order and no row contradicts itself; the
-    /// stream's states the number of its first block too, which is never 0. One that does not is no evidence of an extent,
-    /// equal or not.
+    /// stream's is [`Pending::sound`] too. One that does not is no evidence of an extent, equal or not.
     fn states(&self, _ranges: &Ranges) -> bool {
         true
     }
@@ -298,6 +324,20 @@ pub(super) trait Answer: Serialize + DeserializeOwned {
     /// Whether each of those reads is equal to its extent's verified block.
     fn exact(&self) -> bool {
         self.reads().all(|read| read.equal)
+    }
+
+    /// Whether an extent failed: a command on it ended without success, or its read found another byte. One with a command
+    /// that was never tried, as behind a deposed owner or a lost driver, is not exact and failed nothing.
+    fn failed(&self) -> bool {
+        self.reads().any(|read| read.read.is_some() && !read.equal)
+    }
+
+    /// `untried` is why a record that is not exact shows no failure either: a command of an extent was never tried.
+    fn untried(&self) -> Option<String> {
+        let name = record_name(Self::KIND, self.of().ordinal);
+        (!self.exact() && !self.failed()).then(|| {
+            format!("{name} states an extent with a command that was never tried and none that failed: no result")
+        })
     }
 }
 
@@ -314,7 +354,7 @@ impl Answer for Pending {
     }
 
     fn states(&self, ranges: &Ranges) -> bool {
-        self.first > 0 && self.extents == ranges
+        self.extents == ranges && self.sound()
     }
 }
 
@@ -326,8 +366,8 @@ impl Answer for Overwrite {
         &self.of
     }
 
-    /// A row's digest is the one of the verified block that its session, its extent and its sequence number give. One
-    /// overwrite numbers its blocks one behind the other in the order of the extents.
+    /// A row's digest is the one of the verified block that its session, its start, its extent and its sequence number
+    /// give. One overwrite numbers its blocks one behind the other in the order of the extents.
     fn states(&self, ranges: &Ranges) -> bool {
         let first = self.extents[0].sequence;
         let stated = |(extent, (row, range)): (u64, (&Written, &[u64; 2]))| {
@@ -336,6 +376,7 @@ impl Answer for Overwrite {
                 session: self.of.session,
                 extent,
                 sequence: row.sequence,
+                start: start_of(&self.of.started),
             };
             let numbered = first > 0 && first.checked_add(extent) == Some(row.sequence);
             let named = numbered && row.sha256 == sha256_of(&block.bytes());
@@ -347,6 +388,13 @@ impl Answer for Overwrite {
 
     fn reads(&self) -> impl Iterator<Item = &Reread> {
         self.extents.iter().map(|extent| &extent.read)
+    }
+
+    fn failed(&self) -> bool {
+        let failed = |status: Raw| !status.whole();
+        let unread = |row: &Written| row.write.is_some_and(failed);
+        let read = |row: &Written| row.read.read.is_some() && !row.read.equal;
+        self.extents.iter().any(|row| unread(row) || read(row))
     }
 }
 

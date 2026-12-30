@@ -23,6 +23,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::super::super::cell::binding::Host;
+use super::super::super::cell::boundary::preempt::rows_of;
 use super::super::super::cell::commands::{self, Var, last_open, own_euid, stated_as, told};
 use super::super::super::cell::exercise::{Exercise, preceding, record_name, reserved};
 use super::super::super::cell::inputs::{Base, Reader};
@@ -43,6 +44,7 @@ use super::desk::PATIENCE_US;
 use super::fence::{Fence, Issuer};
 use super::form::{Form, TAKEOVER, matched};
 use super::late::Late;
+use super::pairing::own_ledger;
 use super::records::{ASK, Act, Answer, Ask, Of, Overwrite, Pending, Readback};
 use crate::failover::evidence::Pair;
 
@@ -55,9 +57,9 @@ const DEFAULT_READBACK_MS: u64 = 2_000;
 const RESERVE: usize = 8;
 
 /// How a command ends short of its line: the exit and the reason.
-type Cut = (i32, String);
+pub(super) type Cut = (i32, String);
 
-fn unmet(why: String) -> Cut {
+pub(super) fn unmet(why: String) -> Cut {
     (1, why)
 }
 
@@ -325,7 +327,7 @@ impl Asked {
     }
 }
 
-fn cut((exit, why): Cut) -> i32 {
+pub(super) fn cut((exit, why): Cut) -> i32 {
     if exit == 2 {
         return usage(&why);
     }
@@ -350,9 +352,13 @@ fn whole<T: Answer>(record: T, ranges: &Ranges) -> Result<T, Cut> {
 }
 
 /// `answered` prints the record a command asked for as its one line. Its exit is 1 with the line where the record is
-/// not exact.
+/// not exact, and 1 with no line where nothing failed and a command was never tried ([`Answer::untried`]): that record
+/// stands and is no result.
 fn answered<T: Answer>(asked: Result<T, Cut>, out: &mut impl Write) -> i32 {
     let printed = asked.and_then(|record| {
+        if let Some(why) = record.untried() {
+            return Err(unmet(why));
+        }
         let printed = tagged(out, T::TAG, line(&record).trim_end());
         let printed = printed.map(|()| i32::from(!record.exact()));
         printed.map_err(|error| unprinted(&error))
@@ -397,7 +403,8 @@ pub(super) fn overtaken(
 /// `pending` asks the disk of the last start for its stream over the four named extents below `bound`, the owner's byte
 /// bound, and prints the record of one that runs. A stream's record that stands and is no such tenure's is refused ahead
 /// of both asks. In the forms of a made mark the record states the store as well, whole, and in no other
-/// ([`Pending::listed`]): behind one that was not read whole a further ask gets a listing of its own.
+/// ([`Pending::listed`]): behind one that was not read whole a further ask gets a listing of its own. It states a reading
+/// of the ledger there too, which a further ask repairs for no stream that lost it.
 pub(super) fn pending(
     exercise: &Exercise,
     by: (u32, Form),
@@ -410,7 +417,13 @@ pub(super) fn pending(
         asked.stands::<Pending>(&ranges)?;
         asked.quiet((&mut *clock, &mut *pause))?;
         let record = whole(asked.ask::<Pending>(Act::Pending, (clock, pause))?, &ranges)?;
-        record.listed(by.1).map_err(unmet).map(|()| record)
+        record.listed(by.1).map_err(unmet)?;
+        // The second host starts behind this line, so a reading that bounds no rows of the cycle's ledger is told ahead of it.
+        if let Some(reading) = record.reading() {
+            let rows = own_ledger(exercise).and_then(|ledger| rows_of(&ledger, &reading));
+            rows.ok_or_else(|| unmet("the bytes of the ledger that the record states are no whole rows of this cycle's".to_owned()))?;
+        }
+        Ok(record)
     });
     answered(asked, out)
 }

@@ -37,10 +37,7 @@ pub(crate) const PRODUCT_REFUSAL: &str = "SingleReach";
 pub(crate) const UNMARKED: &str = "KESTRIKE_CELL_BOUNDARY: unset: a successor under the gated owner is judged by its takeover boundary";
 /// `left` requires the gated owner's end-record `cause` to match the full string, including `DeviceRequest`, to recognize device loss.
 pub(crate) const LOST_DEVICE: &str = "Exit::Rerun(ControllerEvent): DeviceRequest";
-/// The end record's `cause` of a gated owner whose Report showed another host holding its reservation, a holder that its own records do not name. `withdrawn` of `host/serve.rs` gives the exit, by its row on a flip request, and names the owner's tenure in it: `{g}`, `{h}` and `{a}` stand for its generation, its host and its attempts ([`preempt::deposed`]). The kind of a controller event can stand behind it.
-pub(crate) const DEPOSED: &str =
-    "Exit::Retire(Target { generation: ShardGeneration({g}), owner: Host({h}), attempts: {a} })";
-/// The cause where a command of the owner's cache met the device's refusal ahead of such a Report: the status withdraws the authority with no flip request, and the last row of the same function names the exit. A store client that withdrew gives it too.
+/// The cause of a gated owner whose cache met the device's refusal of a command ahead of a Report that showed another holder: the status withdraws the authority with no flip request, and the last row of `withdrawn` of `host/serve.rs` names the exit. A store client that withdrew gives it too.
 pub(crate) const WITHDRAWN: &str = "Exit::Rerun(Withdrawn)";
 const MEMBERS: usize = 18;
 const REFUSED_MEMBERS: usize = 12;
@@ -71,7 +68,7 @@ impl Silent {
     }
 }
 
-/// `former` and `successor` pair each cell's instance ID with its open's session. The successor's session is `None` until `probe` records it. `asked` and `detached` are the instants at which the detach was asked and at which its call returned, and `at` holds the instants of the two listings. `former_end` is the cause and the modification time of the former's end record, which `probe` states where nobody listened at the former's socket and an end record of the last start stands.
+/// `former` and `successor` pair each cell's instance ID with its open's session. The successor's session is `None` until `probe` records it. `asked` and `detached` are the instants at which the detach was asked and at which its call returned, and `at` holds the instants of the two listings. `former_end` is the cause and the modification time of the former's end record. In the record of a listing `probe` states it where nobody listened at the former's socket and an end record of the last start stands. In a preempt's `mark` states it once it is known, and else `probe`, whoever answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Record {
     pub(crate) run: String,
@@ -652,7 +649,7 @@ impl Record {
             let (cause, at) = self.former_end.as_ref()?;
             let unheard = self.silent == Some(Silent::Ended) && self.replies.is_empty();
             let session = beside.session.unwrap_or(self.former.1);
-            let deposed = |cause: &&str| preempt::deposed(cause, session, beside);
+            let deposed = |cause: &&str| preempt::deposed(cause, session);
             let cause = cause.as_deref().filter(deposed)?;
             return (unheard && !listened).then_some((cause, at.as_str()));
         }
@@ -694,7 +691,7 @@ impl Record {
         })
     }
 
-    fn stated(&self, former: &Ledger) -> Result<(), String> {
+    pub(crate) fn stated(&self, former: &Ledger) -> Result<(), String> {
         let Some(last) = &self.last_acknowledged else {
             return Ok(());
         };
@@ -741,10 +738,7 @@ pub(crate) fn given(
 /// `text_at` is the text of the record file at `path`, or `None` for one that does not read, that passes a record file's size or that is no text.
 pub(crate) fn text_at(path: &std::path::Path) -> Option<String> {
     let (dir, file) = path.parent().zip(path.file_name()?.to_str())?;
-    let limit = state::TEXT_LIMIT;
-    let bytes = state::read_bounded(dir, file, limit).ok()??;
-    let whole = Some(bytes).filter(|bytes| bytes.len() <= limit)?;
-    String::from_utf8(whole).ok()
+    state::read(dir, file).ok()?
 }
 
 pub(crate) fn read(exercise: &Exercise) -> Result<Option<Record>, String> {
@@ -760,19 +754,28 @@ pub(crate) fn read(exercise: &Exercise) -> Result<Option<Record>, String> {
             "{name}: the boundary record names another run or cycle than this cell's"
         ));
     }
-    if let (Excluded::Preempt(preempt), Some((open, ledger))) =
-        (&mut record.excluded, &exercise.peer)
-    {
+    if let (Excluded::Preempt(preempt), Some((open, _))) = (&mut record.excluded, &exercise.peer) {
+        // One read of the peer's ledger is held to both digests: two reads could each fit the one of another file.
+        let read = super::commands::peer(exercise)?;
+        let ((_, ledger), whole) = read.ok_or_else(|| format!("{name}: no peer's ledger"))?;
         let last = record.last_acknowledged.as_ref();
         let marked = last.map_or(Some(0), |last| last.seq.checked_add(1));
-        let rows = preempt::rows_of(ledger, &preempt.pending);
-        let rows = rows.map_err(|error| format!("the peer's ledger: {:?}", error.kind()))?;
+        let rows = preempt::rows_of(&ledger, &preempt.pending);
         if rows.is_none() || rows != marked {
             return Err(format!(
                 "{name}: pending: the peer's ledger does not open with those bytes, or last_seq is not their last row"
             ));
         }
-        preempt.beside = preempt::Beside::of(open, (&base.run, base.cycle));
+        if preempt
+            .ledger
+            .as_ref()
+            .is_some_and(|closed| *closed != whole)
+        {
+            return Err(format!(
+                "{name}: ledger: the peer's ledger is another file than the one the former's probe closed"
+            ));
+        }
+        preempt.beside = preempt::Beside::of(open);
     }
     match (record.taken_over(), exercise.peer.is_some()) {
         (true, true) | (false, false) => Ok(Some(record)),
@@ -803,15 +806,25 @@ fn reopened(base: &Base, last: u64, taken: u64) -> Result<bool, String> {
     Ok(false)
 }
 
+/// `closed` is the length of the ledger at `path` and the SHA-256 of that many of its first bytes. A row that a writer appends behind the look at the length is no part of the reading.
+///
+/// # Errors
+///
+/// The failure of the open or of a read, an entry that is no regular file, a file past a ledger's size and one that is cut short below the length.
 #[cfg(test)]
 pub(crate) fn closed(path: &std::path::Path) -> std::io::Result<(u64, String)> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
-    let bytes = file.metadata()?.len();
-    Ok((bytes, super::tools::sha256_through(&file)?))
+    let meta = file.metadata()?;
+    let bytes = meta.len();
+    if !meta.is_file() || bytes > super::ledger::MAX_LEDGER {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let read = |block: &mut [u8], at: u64| file.read_at(block, at);
+    Ok((bytes, super::tools::sha256_read_at(read, bytes)?))
 }
 
 pub(crate) fn boundary<'r>(

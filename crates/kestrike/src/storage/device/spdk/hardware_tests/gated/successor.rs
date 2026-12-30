@@ -1171,7 +1171,11 @@ impl Record {
             let former = members(&object["former"], &TENURE, "former")?;
             record.former = optional(&former["session"], "the former's session")?;
             record.hosts.0 = host_id(&object["former"]);
-            record.former_instance = former["instance"].as_str().map(str::to_owned);
+            record.former_instance = match &former["instance"] {
+                Value::Null => None,
+                Value::String(id) if InstanceId::new(id).is_some() => Some(id.clone()),
+                _ => return Err("the former's instance is no instance ID".to_owned()),
+            };
         }
         let listings = (object["listings"].as_array()).filter(|listings| listings.len() == 2);
         for listing in listings.ok_or("listings holds other than two listings")? {

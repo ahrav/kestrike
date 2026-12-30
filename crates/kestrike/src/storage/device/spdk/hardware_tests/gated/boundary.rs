@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::cell::binding::{Host, OwnerLock};
+use super::super::cell::boundary::preempt::rows_of;
 use super::super::cell::boundary::{
     self, BOUNDARY, Excluded, Last, PROVIDER_CODE, Probe, Record, Silent, celled, instant,
 };
@@ -15,7 +16,7 @@ use super::super::cell::commands::{
 use super::super::cell::exercise::{Exercise, ended, record_name};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{Book, LEDGER, Ledger};
-use super::super::cell::measure::{clock_us, tagged};
+use super::super::cell::measure::{clock_us, persisted_by, tagged};
 use super::super::cell::ops::{Op, Outcome, Request};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::Pattern;
@@ -23,8 +24,10 @@ use super::super::cell::rules::{Composition, Opening};
 use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::Printed;
+use super::authority::holder_synced;
 use super::commands::{demanded, usage};
 use super::crash::{Timing, filled, sessioned};
+use super::reading::launched;
 use super::takeover::{self, Form};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
@@ -134,7 +137,9 @@ pub(super) fn words(var: Var<'_>) -> Result<Words, String> {
 pub(super) fn held(exercise: &Exercise, owner: u32) -> Result<(Exercise, std::fs::File), String> {
     let input = [("WORKLOAD", exercise.workload.as_path())];
     outside_state(&exercise.base.state, &input)?;
-    let hold = commands::state_held(&exercise.base.state, owner)?;
+    let hold = commands::state_opened(&exercise.base.state, owner)?;
+    let synced = persisted_by(&exercise.base.state, &mut holder_synced);
+    synced.map_err(|error| format!("{}: {:?}", Reader::name("STATE"), error.kind()))?;
     let mut pinned = exercise.clone();
     pinned.base.state = commands::pinned(&hold);
     outside_state(&pinned.base.state, &input)?;
@@ -746,6 +751,21 @@ pub(crate) fn probe_command(var: Var<'_>) -> i32 {
 
 pub(super) type Listening<'l> = &'l dyn Fn(&Path) -> Result<bool, String>;
 
+/// `of_start` holds the boundary record to the cycle of `base` and to its last start `last`, which was given `form`: a
+/// record that an earlier launch left under one ordinal and one session with it is of another start.
+fn of_start(record: &Record, base: &Base, last: u64, form: Option<Form>) -> bool {
+    let cycle = (record.run.as_str(), record.cycle) == (base.run.as_str(), base.cycle);
+    let start = match &record.excluded {
+        Excluded::Preempt(preempt) => {
+            let started = launched(&base.state, last);
+            form.is_some_and(|form| form.word() == preempt.form)
+                && (preempt.ordinal, Some(&preempt.started)) == (last, started.as_ref())
+        }
+        Excluded::Listing { .. } | Excluded::Refused { .. } => form.is_none(),
+    };
+    cycle && start
+}
+
 fn unprobed(record: Record, session: u64, opened: u64) -> Result<Record, String> {
     let own = boundary::instance().is_some_and(|cell| cell == record.former.0);
     let why = if !record.taken_over() {
@@ -797,6 +817,11 @@ pub(super) fn probing<C: Call>(
         let read = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()));
         let text = read?.ok_or_else(|| format!("{name} does not stand: mark has not run"))?;
         let record = Record::parse(&text).map_err(|why| format!("{name}: {why}"))?;
+        if !of_start(&record, base, last, form) {
+            return Err(format!(
+                "{name} is of another cycle or start than start {last}"
+            ));
+        }
         let record = unprobed(record, session, accepted(last, &opening)?)?;
         Ok((pattern, last, opening, record, session))
     });
@@ -809,6 +834,17 @@ pub(super) fn probing<C: Call>(
         Err(why) => return usage(&why),
     };
     let marked = record.last_acknowledged.as_ref().map(|last| last.seq);
+    if let (Excluded::Preempt(preempt), Some((ledger, _))) = (&record.excluded, &ledger) {
+        let rows = rows_of(ledger, &preempt.pending);
+        if rows != marked.map_or(Some(0), |last| last.checked_add(1)) {
+            return usage(
+                "the ledger does not open with the reading that the boundary record states",
+            );
+        }
+        if let Err(why) = record.stated(ledger) {
+            return usage(&why);
+        }
+    }
     let key = ledger.as_ref().and_then(|(ledger, _)| {
         let mut ahead = ledger.clone();
         ahead
@@ -841,7 +877,11 @@ pub(super) fn probing<C: Call>(
         }
         let line = probed.line();
         let publish = || state::publish(dir, &name, line.as_bytes());
-        let published = publish().or_else(|_| publish());
+        // An entry that another writer put at the name stays: a second rename would take it away.
+        let published = publish().or_else(|error| match state::replaced(&error) {
+            true => Err(error),
+            false => publish(),
+        });
         published
             .map(|()| line)
             .map_err(|error| format!("{name}: {:?}", error.kind()))
@@ -872,12 +912,16 @@ pub(super) fn probing<C: Call>(
         Err(why) => return failed(&why),
     };
     let looked = silent.then(|| listening(dir));
+    // An owner that `probe` connected to and that then left an ask unanswered did not end ahead of the ask: whether the
+    // ask took effect is open, so a preempt's record does not state that silence as an end.
+    let left = pending && matches!(record.excluded, Excluded::Preempt(_));
     // When the second look fails after the pending publication, the final record keeps `Silent::Unanswered` and
     // includes the received replies. `probing` reports the look's failure if `publish` succeeds and the
     // publication failure otherwise.
     let (silent, unseen) = match looked {
         None => (None, None),
         Some(Ok(true)) => (Some(Silent::Unanswered), None),
+        Some(Ok(false)) if left => (Some(Silent::Unanswered), None),
         Some(Ok(false)) => (Some(Silent::Ended), None),
         Some(Err(why)) if pending => (Some(Silent::Unanswered), Some(why)),
         Some(Err(why)) => return failed(&why),
@@ -891,13 +935,16 @@ pub(super) fn probing<C: Call>(
         }
         _ => Ok(None),
     };
-    let former_end = match former_end {
-        Ok(former_end) => former_end,
+    // A read of the end that fails behind the pending publication keeps the replies that came: they are published with no
+    // end, and the failure is told behind them.
+    let (former_end, unread) = match former_end {
+        Ok(former_end) => (former_end, None),
+        Err(why) if pending => (None, Some(why)),
         Err(why) => return failed(&why),
     };
     let published = publish(replies, silent, former_end);
     drop((ledger, admitted, hold));
-    match (published, unseen) {
+    match (published, unseen.or(unread)) {
         (Ok(line), None) => printed(out, &line),
         (Ok(_), Some(why)) | (Err(why), _) => failed(&why),
     }
@@ -929,6 +976,8 @@ type Judge<'j> = &'j mut dyn FnMut(Op, &Reply) -> Result<Outcome, String>;
 fn recorded(op: Op, replied: &Replied) -> Outcome {
     match (op, replied) {
         (Op::Get, Replied::Acked) => Outcome::Acked,
+        // A hit with no bytes is a get that the owner served, and its bytes are of no version.
+        (Op::Get, Replied::Hit { bytes, .. }) if bytes.is_empty() => Outcome::Mismatched,
         (
             Op::Fill,
             Replied::Hit {

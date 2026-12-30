@@ -350,7 +350,7 @@ impl Step {
     }
 
     /// The comparison of the step's three listings of the store.
-    fn unchanged(&self) -> Result<(), String> {
+    pub(super) fn unchanged(&self) -> Result<(), String> {
         let running = tagged(&self.lines[0].1, "PENDING").expect("the line of pending");
         let closing = standing(self.hosts[0].dir(), "pending", 1).expect("the stream's record");
         assert!(!closing["ended"].is_null(), "{closing}");
@@ -581,7 +581,7 @@ fn the_displaced_former_of_the_form_refused_tries_each_extent_once_more_behind_i
             let ended = ["write", "read"].map(|kind| row[kind]["terminal"].clone());
             assert_eq!(ended, [terminal.clone(), terminal.clone()], "{record}");
             assert_eq!(&block[..8], tag, "{plant:?}: extent {extent}");
-            assert_eq!(*block, block[..32].repeat(128), "{plant:?}: {extent}");
+            assert_eq!(*block, block[..64].repeat(64), "{plant:?}: {extent}");
         }
         assert_eq!(step.unchanged(), Ok(()), "{plant:?}");
     }

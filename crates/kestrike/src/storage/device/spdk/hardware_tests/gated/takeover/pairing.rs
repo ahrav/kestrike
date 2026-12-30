@@ -16,16 +16,18 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::super::super::cell::boundary::preempt::Preempt;
-use super::super::super::cell::boundary::{self, Excluded, Record};
-use super::super::super::cell::commands::{peer, told};
+use super::super::super::cell::boundary::preempt::{Preempt, deposed, rows_of};
+use super::super::super::cell::boundary::{self, Excluded, Record, Silent, WITHDRAWN};
+use super::super::super::cell::commands::{PATTERN, peer, told};
 use super::super::super::cell::exercise::{Exercise, opening, record_name};
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::ledger::{BOUNDS, LEDGER, Ledger, streamed};
 use super::super::super::cell::ops::{Op, Outcome};
+use super::super::super::cell::owner::FORM;
 use super::super::super::cell::rules::{Arm, Event};
 use super::super::super::cell::state;
 use super::super::check::failed_as;
+use super::super::commands::STOP_REQUESTED;
 use super::super::crash::filled;
 use super::super::instants::line;
 use super::super::successor as overtaking;
@@ -39,6 +41,10 @@ const FORMER: &str = "check:former";
 const MISSED_FILL: &str = "check:missed-fill";
 /// The standing rule on an acknowledgment of the former behind the boundary.
 const LATE: &str = "check:6";
+/// The standing rule on a former that fell silent and whose end shows no loss of its registration.
+const SILENT: &str = "check:6-silent";
+/// The standing rule on a key of the carried store that did not answer.
+const UNKEPT: &str = "check:3";
 
 /// The former's records as they stand on this host. `pending` stands beside its open record.
 struct Carried {
@@ -49,25 +55,28 @@ struct Carried {
 }
 
 /// What the check of the start `ordinal` holds of its former. `arm` and `event` are the words that the check was given.
-/// `overtaken` is the former's pair with the whole record of that start's takeover, and `own` the ledger of that start's
-/// cycle, where it reads.
+/// `overtaken` is the former's pair with the whole record of that start's takeover. `own` is the ledger of that start's
+/// cycle, where one stands, and `connected` whether a fill of that cycle connected to the owner: it leaves the cycle's
+/// pattern record ahead of its first request.
 pub(super) struct Pairing {
     form: Form,
     arm: Arm,
     event: Event,
     overtaken: Result<(Issuer, overtaking::Record), String>,
     own: Option<Ledger>,
+    connected: bool,
     carried: Result<Carried, String>,
 }
 
-/// `stream_of` reads the former's pending record at `path`, which is of the cycle of `base` and stands in its own
-/// rendering.
+/// `stream_of` reads the former's pending record at `path`, which is of the format and the cycle of `base`, stands in its
+/// own rendering and is no contradiction in itself ([`Pending::sound`]).
 fn stream_of(path: &Path, base: &Base) -> Result<Pending, String> {
     let name = path.file_name().unwrap_or_default().display();
     let named = |what: &str| format!("the former's {name} beside its open record {what}");
     let text = boundary::text_at(path).ok_or_else(|| named("does not read"))?;
     let record = serde_json::from_str::<Pending>(&text).ok();
-    let record = record.filter(|record| line(record) == text);
+    let sound = |record: &Pending| record.of.form == FORM && record.sound();
+    let record = record.filter(|record| line(record) == text && sound(record));
     let record = record.ok_or_else(|| named("is no pending record"))?;
     match (record.of.run.as_str(), record.of.cycle) == (base.run.as_str(), base.cycle) {
         true => Ok(record),
@@ -75,8 +84,8 @@ fn stream_of(path: &Path, base: &Base) -> Result<Pending, String> {
     }
 }
 
-/// `own_ledger` reads the ledger of the judged cycle beside the check that holds its lock.
-fn own_ledger(exercise: &Exercise) -> Option<Ledger> {
+/// `own_ledger` reads the ledger of the cycle of `exercise` with no lock.
+pub(super) fn own_ledger(exercise: &Exercise) -> Option<Ledger> {
     let file = state::unfollowed(&exercise.base.state, LEDGER).ok()??;
     let header = exercise.header();
     let read = streamed(BufReader::new(file), Some(&header), BOUNDS, &mut Vec::new());
@@ -91,7 +100,15 @@ impl Carried {
             return Err("the boundary record names no preempt".to_owned());
         };
         let (open, _) = exercise.peer.as_ref().ok_or_else(|| absent("PEER_OPEN"))?;
-        let ((_, ledger), _) = peer(exercise)?.ok_or_else(|| absent("PEER_LEDGER"))?;
+        let ((_, ledger), whole) = peer(exercise)?.ok_or_else(|| absent("PEER_LEDGER"))?;
+        // The rules here judge this one read of the ledger, so it is held to the record's two digests by itself.
+        let last = boundary.last_acknowledged.as_ref();
+        let marked = last.map_or(Some(0), |last| last.seq.checked_add(1));
+        if rows_of(&ledger, &preempt.pending) != marked || preempt.ledger != Some(whole) {
+            return Err(
+                "the peer's ledger is another file than the boundary record states".to_owned(),
+            );
+        }
         let stream = (preempt.beside.stream(open))
             .ok_or_else(|| "the peer's open record states no ordinal".to_owned());
         Ok(Self {
@@ -113,12 +130,57 @@ impl Carried {
     /// `late` is whether the former acknowledged an act behind the boundary: by a row of its ledger, or by a reply to `probe`.
     fn late(&self) -> bool {
         let acknowledged = |(_, outcome): &(Op, Outcome)| {
-            matches!(
-                outcome,
-                Outcome::Acked | Outcome::Hit | Outcome::Mismatched
-            )
+            matches!(outcome, Outcome::Acked | Outcome::Hit | Outcome::Mismatched)
         };
         self.inside() != self.ledger || self.boundary.replies.iter().any(acknowledged)
+    }
+
+    /// `undecided` is why the silence of the former decides nothing. `mark` and `probe` found no end, or one that states a
+    /// stop, which ends a tenure whatever became of its registration. Or its end is one that the loss of its registration
+    /// gives, and it did not come ahead of all asks: an ask that the former left unanswered can have taken effect, and an
+    /// owner that still listened when `mark` looked ended later. An end by another cause is no loss of the registration, and
+    /// the standing rule on it is a finding.
+    fn undecided(&self) -> Option<String> {
+        let silent = self.boundary.silent?;
+        let what = match &self.boundary.former_end {
+            None => "no end of the former, and an owner that still runs can still answer",
+            Some((None, _)) => "an end of the former with no cause, as a clean stop leaves",
+            Some((Some(cause), _)) if cause.ends_with(STOP_REQUESTED) => {
+                "an end of the former behind a requested stop"
+            }
+            Some((Some(cause), _)) if !deposed(cause, self.boundary.former.1) => return None,
+            Some(_) if silent != Silent::Ended || !self.boundary.replies.is_empty() => {
+                "an ask of probe that the former left unanswered"
+            }
+            Some(_) if self.preempt.listened => "an owner that still listened when mark looked",
+            Some(_) => return None,
+        };
+        Some(format!(
+            "the boundary record states {what}: the former's silence decides nothing"
+        ))
+    }
+
+    /// `withdrew` is whether the former is judged by an end that reads [`WITHDRAWN`], which counts only beside a refused
+    /// write of its stream.
+    fn withdrew(&self) -> bool {
+        let cause = self
+            .boundary
+            .former_end
+            .as_ref()
+            .and_then(|(cause, _)| cause.as_deref());
+        self.boundary.silent.is_some() && cause.is_some_and(|cause| cause.starts_with(WITHDRAWN))
+    }
+
+    /// `unrefused` is whether the former withdrew and its stream ended whole with no refused write, as behind a store client
+    /// that withdrew. A write with no terminal can have been refused.
+    fn unrefused(&self) -> bool {
+        let ended = self
+            .pending
+            .as_ref()
+            .ok()
+            .filter(|stream| !stream.deposed());
+        let ended = ended.and_then(|stream| stream.ended.as_ref());
+        self.withdrew() && ended.is_some_and(|ended| ended.outstanding == 0)
     }
 
     /// `rests` is whether the boundary rests on `key`: it is the key of the last row inside it, or the one that `probe`
@@ -145,6 +207,10 @@ impl Pairing {
             event: exercise.event,
             overtaken,
             own: own_ledger(exercise),
+            connected: match std::fs::symlink_metadata(base.state.join(PATTERN)) {
+                Ok(_) => true,
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            },
             carried: Carried::read(exercise),
         }
     }
@@ -175,6 +241,9 @@ impl Pairing {
     /// `other_start` names the record that states another former than the boundary does. Each states one start of one host:
     /// the successor's record its host and session, the open record its session and ordinal, and the pending record both of
     /// these with the digest of the start's record, which parts two launches of one ordinal and session.
+    ///
+    /// Limit: the successor's record holds no such digest. A whole set of the former's files from another launch of that
+    /// ordinal and session, as a wipe that left copies behind can give one, agrees with itself and is not told.
     fn other_start(&self, carried: &Carried) -> Option<String> {
         let (cell, session) = &carried.boundary.former;
         let Preempt {
@@ -205,50 +274,88 @@ impl Pairing {
         ))
     }
 
-    /// `missed` is the first key of `result` whose miss fails the cycle: a filled key of the former that missed, or one that
-    /// the standing rules excused and the boundary rests on. The standing rules excuse one key at the most, that of the
-    /// first act of the pattern that the former's ledger lacks. No named extent holds a key.
-    fn missed(carried: &Carried, result: &Value) -> Option<u64> {
-        let keys = |list: &str| {
-            let keys = result["inherited"][list].as_array().into_iter().flatten();
-            keys.filter_map(Value::as_u64)
-        };
-        let excused = keys("excused").find(|key| carried.rests(*key));
-        keys("missed").next().or(excused)
+    /// `missed` is the first filled key of the former that `result` lists as missed.
+    fn missed(result: &Value) -> Option<u64> {
+        result["inherited"]["missed"].as_array()?.first()?.as_u64()
+    }
+
+    /// `excused` is the key that the standing rules excuse, where the boundary rests on it: the key of the first act of the
+    /// pattern that the former's ledger lacks. That act can have taken effect with no acknowledgment, so its miss shows no
+    /// lost fill, and it shows none that was kept. No named extent holds a key.
+    fn excused(carried: &Carried, result: &Value) -> Option<u64> {
+        let keys = result["inherited"]["excused"].as_array()?.iter();
+        keys.filter_map(Value::as_u64)
+            .find(|key| carried.rests(*key))
     }
 
     /// `judged` puts the former's rules into `result`, the standing verdict behind a fence that [`fenced`](Self::fenced)
-    /// takes, with the word on the stream as its member `at_preempt`. A miss of a filled key reads `check:missed-fill` in
-    /// the place of the standing rule on it, or `check:6` where the former acknowledged an act behind the boundary: a late
-    /// invalidation of that key gives both, and the miss alone would hide it. A boundary of another start fails a verdict
-    /// that holds as `check:former`. Every other standing failure stays.
+    /// takes, with the word on the stream as its member `at_preempt`. Each rule stands ahead of the ones behind it:
+    ///
+    /// - A boundary of another start is `check:former`, in the place of a verdict that holds and of each standing failure that
+    ///   rests on the former's records. A hit of wrong bytes, `check:1` and `check:2`, stays.
+    /// - A miss of a filled key is `check:missed-fill` in the place of the standing rule on it, or `check:6` where the former
+    ///   acknowledged an act behind the boundary and the arm asks for that: a late invalidation of the key gives both, and
+    ///   the miss alone would hide it.
+    /// - `check:6-silent` stays where the former's end states a cause that is no loss of its registration, and comes for a
+    ///   withdrawn one whose stream ended whole with no refused write. A silence that decides nothing
+    ///   ([`Carried::undecided`]) is no finding, and [`unmet`](Self::unmet) withholds its pass.
+    ///
+    /// Every other standing failure stays.
     pub(super) fn judged(&self, result: &mut Value) {
         let Ok(carried) = &self.carried else {
             return;
         };
-        let missed = Self::missed(carried, result);
-        let holds = result["ok"] == true;
-        if let Some(key) = missed.filter(|_| holds || result["reason_code"] == "check:3") {
-            told(format_args!(
-                "key {key}, whose last row inside the boundary is a fill, did not answer a hit"
-            ));
-            failed_as(result, if carried.late() { LATE } else { MISSED_FILL });
-        } else if let Some(why) = self.other_start(carried).filter(|_| holds) {
-            told(format_args!("{why}"));
-            failed_as(result, FORMER);
-        }
         if let Ok(stream) = &carried.pending {
             result["at_preempt"] = json!(stream.at_preempt());
         }
+        let code = result["reason_code"].clone();
+        let holds = result["ok"] == true;
+        if let Some(why) = self.other_start(carried)
+            && (holds || [UNKEPT, LATE, SILENT].iter().any(|rule| code == *rule))
+        {
+            let beside = if holds {
+                String::new()
+            } else {
+                format!(", beside {code}")
+            };
+            told(format_args!("{why}{beside}"));
+            return failed_as(result, FORMER);
+        }
+        if code == SILENT && carried.undecided().is_some() {
+            (result["ok"], result["reason_code"]) = (true.into(), Value::Null);
+        }
+        let holds = result["ok"] == true;
+        if let Some(key) = Self::missed(result).filter(|_| holds || code == UNKEPT) {
+            told(format_args!(
+                "key {key}, whose last row inside the boundary is a fill, did not answer a hit"
+            ));
+            let late = self.arm == Arm::Event && carried.late();
+            failed_as(result, if late { LATE } else { MISSED_FILL });
+        } else if holds && carried.unrefused() {
+            told(format_args!(
+                "the former ended withdrawn, and no write of its stream was refused or left out"
+            ));
+            failed_as(result, SILENT);
+            // The member states a former that rule 6 judged by its end, and this one is not.
+            if let Some(members) = result.as_object_mut() {
+                members.remove("former");
+            }
+        }
     }
 
-    /// `unmet` is why the former's records give no pass, where they do not: they do not read, the pending record states no
-    /// one reading of the ledger or another one than the boundary, its stream has no end on record or ended with no sign
-    /// that the preempt met it ([`Pending::in_flight`]), or it names other extents than `reads`, the rows of the judged
-    /// host's records with [`EXTENTS`] for each. The arm `control` gives none either: the standing rules ask the former
-    /// for nothing there. Nor does a ledger of the second host that names a key which the former had filled: a fill there
-    /// put its own value in the place of the former's, and the standing rules owe the former's nothing for that key.
-    pub(super) fn unmet<'r>(&self, reads: impl Iterator<Item = &'r Reread>) -> Option<String> {
+    /// `unmet` is why the former's records give no pass, where they do not. The arm `control` gives none: the standing rules
+    /// ask the former for nothing there. Nor do records that do not read, a silence that decides nothing, and a pending
+    /// record that states no one reading of the ledger or another one than the boundary, that has no end on record, that is
+    /// another one than `mark` read, whose end shows no sign that the preempt met the stream ([`Pending::in_flight`]), or
+    /// that names other extents than `reads`, the rows of the judged host's records with [`EXTENTS`] for each. Last, no
+    /// pass comes where no fill of the former is shown: its ledger holds none inside the boundary, a key of `result` that
+    /// the boundary rests on is excused, or a `fill` ran on the second host, which can have put its own value in the place
+    /// of the former's also where its row is not on record.
+    pub(super) fn unmet<'r>(
+        &self,
+        result: &Value,
+        reads: impl Iterator<Item = &'r Reread>,
+    ) -> Option<String> {
         if self.arm == Arm::Control {
             let (name, form) = (Reader::name("ARM"), self.form.word());
             return Some(format!(
@@ -264,39 +371,66 @@ impl Pairing {
             Ok(read) => read,
             Err(why) => return Some(why),
         };
+        if let Some(why) = carried.undecided() {
+            return Some(why);
+        }
         if let Err(why) = stream.listed(self.form) {
             return Some(format!("the former's {why}"));
         }
-        if stream.reading().as_ref() != Some(&carried.preempt.pending) {
-            return Some(
-                "the former's pending record states another reading of its ledger than the boundary"
-                    .to_owned(),
-            );
-        }
-        if stream.ended.is_none() {
-            return Some("the former's pending record states no end of its stream".to_owned());
-        }
-        if !stream.together || !stream.in_flight() {
-            return Some(
-                "the former's stream ended with no write out and none that a status deposed: no preempt met it"
-                    .to_owned(),
-            );
-        }
         let named = |at: usize| stream.extents.get(at % EXTENTS);
-        let same = reads
-            .enumerate()
-            .all(|(at, read)| named(at) == Some(&read.range));
-        if !same || stream.extents.len() != EXTENTS {
-            return Some("the two hosts' records name other extents than one another".to_owned());
+        let same = (reads.enumerate()).all(|(at, read)| named(at) == Some(&read.range));
+        let inside = filled(&carried.inside());
+        let rules = [
+            (
+                stream.reading().as_ref() != Some(&carried.preempt.pending),
+                "the former's pending record states another reading of its ledger than the boundary",
+            ),
+            (
+                stream.ended.is_none(),
+                "the former's pending record states no end of its stream",
+            ),
+            (
+                stream.digest() != carried.preempt.stream,
+                "the former's pending record is another one than mark read",
+            ),
+            (
+                !stream.together || !stream.in_flight(),
+                "the former's stream ended with no write out and none that a status deposed: no preempt met it",
+            ),
+            (
+                carried.withdrew() && !stream.deposed(),
+                "the former ended withdrawn, and a write of its stream has no terminal: nothing shows a refused one",
+            ),
+            (
+                !same || stream.extents.len() != EXTENTS,
+                "the two hosts' records name other extents than one another",
+            ),
+            (
+                inside.is_empty(),
+                "the former's ledger holds no fill inside the boundary, so the cycle shows none that was kept",
+            ),
+        ];
+        if let Some((_, why)) = rules.into_iter().find(|(unmet, _)| *unmet) {
+            return Some(why.to_owned());
+        }
+        if let Some(key) = Self::excused(carried, result) {
+            return Some(format!(
+                "key {key}, on which the boundary rests, missed, and the first act that the former's ledger lacks is one of it: neither a lost fill nor a kept one is shown"
+            ));
         }
         let Some(own) = &self.own else {
             return Some("the second host's ledger does not read".to_owned());
         };
         let wrote = |key: &u64| own.lines.iter().any(|line| line.key == *key);
-        let mut keys = filled(&carried.inside()).into_iter().map(|(key, _)| key);
-        keys.find(wrote).map(|key| {
-            format!(
+        let mut keys = inside.into_iter().map(|(key, _)| key);
+        if let Some(key) = keys.find(wrote) {
+            return Some(format!(
                 "the second host wrote key {key} ahead of this check, a key that the former had filled: no fill of the former is shown there"
+            ));
+        }
+        self.connected.then(|| {
+            format!(
+                "{PATTERN} stands on the second host: a fill connected there, and it can have written a key with no row on record"
             )
         })
     }
