@@ -4192,6 +4192,8 @@ fn a_path_the_check_cannot_resolve_beside_the_keepers_of_net_refuses_them() {
             vec![
                 unread("client"),
                 unread("owner"),
+                // One for each of the two keepers below that module.
+                unread("takeover_history_tests"),
                 unread("takeover_history_tests"),
                 LEFT_OUT.to_owned(),
             ],

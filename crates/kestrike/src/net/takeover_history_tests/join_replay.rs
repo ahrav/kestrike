@@ -431,6 +431,7 @@ fn revoked(serving: &mut Serving<'_>, n: u8) -> Result<bool, String> {
     let received = (serving.owner).receive_fill(&mut fill, &content(n, first(n)), &mut budget);
     fill.abort();
     match received {
+        Ok(0) => Err("a fill that takes no byte".into()),
         Ok(_) => Ok(false),
         Err(ReceiveError::Revoked) => Ok(true),
         Err(error) => Err(format!("fill {error:?}")),
