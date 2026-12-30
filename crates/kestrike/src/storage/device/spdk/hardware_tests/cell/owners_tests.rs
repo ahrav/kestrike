@@ -169,6 +169,10 @@ impl Holding for Lender {
         }
     }
 
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        self.turn(now_us)
+    }
+
     fn close(&mut self, _: u64) {
         if !std::mem::replace(&mut self.closing, true) {
             self.held.say("close".to_owned());

@@ -862,7 +862,7 @@ Remove neither: a soak lifts no mark of an earlier start. Run the soak on a
 host that serves nothing else. Behind a kill, and behind a park once SIGKILL
 has ended the process, start once the owner whose
 configuration names the state directory: it proves each recorded device
-quiet and lifts the mark, and its line ends `the next start goes on`. That
+quiet and lifts the mark, and its line holds `the next start goes on`. That
 owner can then end `ended rerun: Rerun(Records)` over what the soak wrote,
 which is no fault; stop it ahead of the next soak. Where no owner's
 configuration names the directory, and where the proof is refused,
