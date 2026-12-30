@@ -4616,7 +4616,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         })
     }
 
-    /// `accept_data` returns each datagram's outcome at its index in `group`, with `None` for an absent datagram. Header verification precedes [`PutCore::claim_place`]; [`settle_data`](Self::settle_data) checks the frame tags for claimed and resent packets.
+    /// `accept_data` returns outcomes at the corresponding indices in `group`, with `None` for absent datagrams. Header verification precedes [`PutCore::claim_place`]; [`settle_data`](Self::settle_data) checks frame tags for claimed and resent packets. A single-fragment upload qualifies for [`PutCore::claim_lone`] only after both tags, the body CRC, and session admission pass.
     #[inline(never)]
     fn accept_data(
         &mut self,
@@ -4624,6 +4624,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         now_us: u64,
     ) -> [Option<Result<(), DropReason>>; DATA_GROUP] {
         let mut opened: [Option<Result<Opened, DropReason>>; DATA_GROUP] = [None; DATA_GROUP];
+        let mut lone: [Option<Place>; DATA_GROUP] = [None; DATA_GROUP];
         {
             let mut parsed: [Option<(Frame<'_>, PeerId)>; DATA_GROUP] = [None; DATA_GROUP];
             for (at, received) in group.iter().enumerate() {
@@ -4647,11 +4648,21 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     opened[at] = Some(self.open_put_data(verdict));
                 }
             }
+            self.pass_lone(&mut parsed, &opened, &mut lone);
         }
         let mut outcomes = [None; DATA_GROUP];
         let mut places = [None; DATA_GROUP];
         let mut unsettled = false;
         for (at, received) in group.iter_mut().enumerate() {
+            if let Some(place) = lone[at] {
+                let taken = self.put.claim_lone(&mut self.requests, place, received);
+                if taken {
+                    self.count_run(place.table(), now_us);
+                }
+                *received = None;
+                outcomes[at] = Some(declined(taken));
+                continue;
+            }
             let (Some((lease, meta)), Some(opened)) = (&*received, opened[at]) else {
                 continue;
             };
@@ -4708,6 +4719,45 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.settle_data(places, std::mem::take(group), &mut outcomes, now_us);
         }
         outcomes
+    }
+
+    /// Within a group, only the first candidate for a given [`Place`] reaches frame-tag verification. `pass_lone` keeps its `lone` entry only if the frame tag, body CRC, and session admission pass.
+    #[inline]
+    fn pass_lone(
+        &mut self,
+        parsed: &mut [Option<(Frame<'_>, PeerId)>; DATA_GROUP],
+        opened: &[Option<Result<Opened, DropReason>>; DATA_GROUP],
+        lone: &mut [Option<Place>; DATA_GROUP],
+    ) {
+        #[cfg(test)]
+        if HELD_PLACES.with_borrow(Option::is_some) {
+            return;
+        }
+        if self.volume.is_lost() {
+            return;
+        }
+        for at in 0..DATA_GROUP {
+            let place = match (&parsed[at], opened[at]) {
+                (Some((frame, _)), Some(Ok(opened))) => {
+                    (self.put).lone_place(&mut self.requests, opened, &frame.header())
+                }
+                _ => None,
+            };
+            let place = place.filter(|place| !lone[..at].contains(&Some(*place)));
+            lone[at] = place;
+            if place.is_none() {
+                parsed[at] = None;
+            }
+        }
+        let pass = BodyPass(&self.ring, self.config.endpoint);
+        for (at, verdict) in in_groups(&pass, parsed).into_iter().enumerate() {
+            let passed = verdict.and_then(Result::ok).is_some_and(|frame| {
+                frame.check_body(self.crc).is_ok() && self.sessions.admit_checked(&frame).is_ok()
+            });
+            if !passed {
+                lone[at] = None;
+            }
+        }
     }
 
     /// When `handing` reaches the handover threshold, `next_handed` hands it over before returning the next free index.

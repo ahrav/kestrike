@@ -3131,6 +3131,52 @@ impl<'m> PutCore<'m> {
         put.takes(opened.epoch, header).then_some(table)
     }
 
+    /// After header-tag and session verification, `lone_place` returns a [`Place`] for an accepted single-fragment PUT with `held == 0`, `consumed == 0` and `lends() == false`. On `None`, the caller uses [`claim_place`](Self::claim_place).
+    #[inline]
+    pub(super) fn lone_place<C, P: Platform>(
+        &self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        opened: Opened,
+        header: &Header,
+    ) -> Option<Place> {
+        if header.count != 1 {
+            return None;
+        }
+        let table = self.taking(requests, opened, header)?;
+        let put = requests.put_mut(table)?;
+        (put.held == 0 && put.consumed == 0 && !put.lends()).then_some(Place {
+            table,
+            index: header.index,
+            copied: true,
+        })
+    }
+
+    /// The caller supplies the [`Place`] that [`lone_place`](Self::lone_place) returned for the same frame. On success, `claim_lone` moves the packet into the lane and marks the place checked. Otherwise it returns `false` and leaves `received` with the caller.
+    #[inline]
+    pub(super) fn claim_lone<C, P: Platform>(
+        &mut self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        place: Place,
+        received: &mut Option<(PacketLease<'m>, Received)>,
+    ) -> bool {
+        let Some((lease, _)) = received else {
+            return false;
+        };
+        if lease.retain_as_data().is_err() && !self.retained_after_release(requests, lease) {
+            return false;
+        }
+        let Some(put) = requests.put_mut(place.table) else {
+            return false;
+        };
+        debug_assert!(put.held == 0 && put.consumed == 0, "the place is free");
+        self.lanes[usize::from(put.lane)].keep(place.index as usize, received);
+        put.held += 1;
+        #[cfg(test)]
+        OFFERS.with_borrow_mut(|offers| offers.iter_mut().for_each(|offers| offers.claimed += 1));
+        self.pass_place(put, place);
+        true
+    }
+
     #[inline(never)]
     pub(super) fn claim_run<'a, C, P: Platform>(
         &mut self,
