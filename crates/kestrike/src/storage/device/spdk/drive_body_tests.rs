@@ -837,9 +837,6 @@ impl crate::host::owners::Holding for Losing<'_> {
 /// The bound of a wait for an owner's line, in the host's time.
 const SAID: Duration = Duration::from_secs(5);
 
-/// `BEHIND` sets the minimum sleep per turn after the held owner's line.
-const BEHIND: Duration = Duration::from_micros(50);
-
 /// `since` carries the wait's start across polls; the first empty poll sets it if absent. An empty poll sleeps
 /// 50 microseconds and returns `None` while less than [`SAID`] has elapsed since that start, and panics
 /// otherwise.
@@ -1111,8 +1108,6 @@ fn an_owner_whose_ending_is_held_starts_no_more_and_the_stop_of_all_keeps_the_dr
                 "the line is said at the held end, ahead of the stop of all"
             );
         }
-        // When `ending.lost` is true, the held owner can report its line before it records the lost port.
-        std::thread::sleep(BEHIND);
         stop.store(behind > 200, Ordering::Release);
     });
     assert_eq!(
