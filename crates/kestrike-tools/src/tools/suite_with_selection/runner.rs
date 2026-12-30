@@ -183,13 +183,15 @@ pub(super) fn leaf_refusal(
 /// names to the device and inode of `found`. Only then it opens the entry for appending, with
 /// `O_NONBLOCK`, so the open waits for no reader, and holds the opened file to that device and
 /// inode again. It takes `O_NONBLOCK` off the opened file, which is the program's standard error.
-/// The open asks for `O_LARGEFILE` by name, as the standard library's own opens do. Whether an
+/// The open asks for `O_LARGEFILE` by name. The standard library's own opens name no such flag: on
+/// Linux they go through the C library's call for file offsets of 64 bits. Whether an
 /// open takes a file of 2 GiB or more rests on the file offsets the open is made for, and not on
 /// the kernel's width. An open of a 64-bit process takes such a file with the flag or without
 /// it, and so does an open that the C library makes for file offsets of 64 bits. An open that a
 /// 32-bit process makes through a call for file offsets of 32 bits, which a 64-bit kernel
 /// serves as a 32-bit one does, takes it only with the flag among the call's words: without the
-/// flag it refuses a file of 2 GiB or more and fails a write that would pass that size.
+/// flag it refuses a file of 2 GiB or more, a write through it moves no byte past the 2 GiB less
+/// one that such offsets reach, and a write that starts there fails.
 ///
 /// # Errors
 ///
@@ -266,6 +268,12 @@ pub(super) fn appended_within(
 /// this of its file's last bytes. The tool's reader of the markers asks it of each two or three
 /// bytes of the file that could be the form of a longer line break, and takes a line break of
 /// one byte from the same `text::is_line_break`, so the two end a line at the same line breaks.
+///
+/// The tool ends an open last line of a text by another rule, between two streams' texts and between
+/// two calls of one file: there a line feed alone ends a line. That text goes to standard output as
+/// well, whose reader can end a line at a line feed alone, and the judge reads a carriage return and
+/// the line feed behind it as one line break. The entry's file is read for its markers, by the line
+/// breaks of the judge's reader, so the entry writes no line feed behind any of them.
 pub(super) fn ends_line(tail: &[u8]) -> bool {
     (1..=tail.len().min(3)).any(|bytes| {
         std::str::from_utf8(&tail[tail.len() - bytes..]).is_ok_and(|end| {

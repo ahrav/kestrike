@@ -2735,7 +2735,8 @@ fn guarded(
 
 /// [`guarded`] refuses a misdirected word before any write. This case gives it a file of the case's
 /// own, which holds no byte, beside a sentinel file, and a word misdirected one way at a time: its
-/// file is the sentinel; its binary is another program; its top level is another directory; it
+/// file is the sentinel, or the expected file by a spelling that ends in a separator or in a separator
+/// and a dot; its binary is another program; its top level is another directory; it
 /// holds four words, or six; its third and
 /// fourth words are no entry of the tool. Each is refused with its reason, and the sentinel holds
 /// its bytes at its modification time, the case's file holds no byte, and the directory holds the
@@ -4885,7 +4886,7 @@ fn a_write_past_the_file_size_limit_ends_the_tool_1_with_its_directory_removed()
 /// A write to the judge's text that fails is a fault: the tool ends 1 behind the error's line and
 /// starts no listing and no judge. The tool runs under a soft file size limit, with standard
 /// output a pipe that the case reads, so no write to it fails; each stream's own file and the
-/// stand-in's record stay under the limit. In the first run the three streams' texts hold 30,000
+/// stand-in's record pass the limit in none of the runs. In the first run the three streams' texts hold 30,000
 /// bytes each: the judge's text, which takes each piece behind the write that prints it, passes
 /// the limit in the last stream's. In the second the three texts hold 64,000 bytes together,
 /// under the limit, and a test program of the first stream wrote one cancel marker of some 2,000
@@ -5306,7 +5307,8 @@ fn recorder_ran(command: Command) -> (ExitStatus, String, String) {
 /// file holds a byte and its last ends no line, the entry appends a line feed ahead of the start. The
 /// stream's file takes every test program of its stream, and a marker that a program writes first,
 /// such as `Terminated`, is a marker only as a whole line. This case starts a program through the
-/// entry six times over one file. The first leaves `.` with no line end; the second writes
+/// entry eight times over one file, six times with SIGXFSZ at its default action and then twice with
+/// it ignored. The first leaves `.` with no line end; the second writes
 /// `Terminated` and its line end, which then stands on a line of its own; the third writes a line
 /// behind that line end, and the fourth nothing behind the third's, and neither gains a byte. The
 /// fifth leaves a line that a carriage return ends, at which the judge's reader ends a line as at

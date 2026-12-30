@@ -1330,12 +1330,13 @@ further test program, but for
 `no-python`'s; where the build step failed, no stream ran, and the listings
 run all the same: each listing call has Cargo build what Cargo finds unbuilt
 or stale of its selection when that call starts, which the tool does not
-check. The first listing's calls find unbuilt what the build step left so;
+check. The first listing's first call finds unbuilt what the build step left
+so, and its second call what those two left so;
 the second listing's calls build what they still find unbuilt, which is
 nothing where Cargo finds the first listing's units fresh. A call whose build
-fails again ends above 0 and leaves unbuilt what Cargo had not built by then. rustdoc compiles a
-selection's doc tests each
-time it lists them. The tool prints the build step's output and then each
+fails again ends above 0 and leaves unbuilt what Cargo had not built by then. Each
+time it lists a selection's doc tests, rustdoc compiles those that it merges
+into one program and none of the others, a `compile_fail` block among them. The tool prints the build step's output and then each
 stream's output whole in the table's order, the first stream's as it is
 written, and runs the judge over the joined listings, the streams' output as
 it printed it, in
@@ -1401,7 +1402,8 @@ judge reads a run's text: a carriage return ends a line and a control
 sequence of the form that reader takes out, the form of Cargo's colors, is
 taken out ahead of the parser, so a marker inside a color sequence
 is found, and it stands in the judged text as a whole line of its own without
-the sequence. Other terminal formatting stays in the line, for the tool and
+the sequence, and with the replacement character in the place of each escape
+character that the reader leaves. Other terminal formatting stays in the line, for the tool and
 for the judge alike: it hides a marker that has to start its line or to be
 the whole line, as `##[error]`, `Killed` and `Terminated` have to, and a line
 that holds `(signal: N, SIGKILL` or `(signal: N, SIGTERM` behind it is still

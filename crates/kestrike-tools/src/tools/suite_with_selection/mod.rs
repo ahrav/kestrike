@@ -43,12 +43,12 @@
 //!    `no-python`'s as above; where the
 //!    build step failed, no stream ran, and the listings run all the same: each listing call has
 //!    Cargo build what Cargo finds unbuilt or stale of its selection when that call starts, which the
-//!    tool does not check. The first listing's calls find unbuilt what the build step left so; the
+//!    tool does not check. The first listing's first call finds unbuilt what the build step left so,
+//!    and its second call what those two left so; the
 //!    second listing's calls build what they still find unbuilt, which is nothing where Cargo finds
 //!    the first listing's units fresh. A call whose build fails again ends above 0 and leaves unbuilt
-//!    what Cargo had not built by then. rustdoc
-//!    compiles a
-//!    selection's doc tests each time it lists
+//!    what Cargo had not built by then. Each time it lists a selection's doc tests, rustdoc compiles
+//!    those that it merges into one program and none of the others, a `compile_fail` block among
 //!    them. A listing gets none of the caller's words behind `--`: a filter on the run is then no
 //!    filter on the listing, and the judge refuses the run for the tests it filtered out. A test filter
 //!    ahead of `--` filters the listings as it filters the run, and the judge refuses that run too: each
@@ -467,7 +467,8 @@ mod linux {
     /// fault's SIGTERM is a send of its own, made whatever went to the call ahead of it. The tool
     /// waits for the call as it does behind a send that the kernel took. The line is written while
     /// calls run, and the write ends nothing of the tool's reading of the stop record: the next
-    /// pass or the fault's wait reads the record again. The record keeps the first stop signal
+    /// pass, or the fault's wait where a call still runs, reads the record again. The record keeps
+    /// the first stop signal
     /// alone, so a stop signal that arrives during the write is read there only where it is the
     /// first that the tool records. It can be that during the line of a refused SIGTERM of the
     /// fault. The line of a refused stop signal is written behind the stop it names, and a stop
@@ -894,10 +895,10 @@ mod linux {
     /// A byte sequence that is no UTF-8 text is
     /// read as the replacement character. The tool holds one line of a standard-error file at a time
     /// for this, and each marker it has found, and a line holds no more bytes than the selector's
-    /// reader takes of an input. What the tool holds for a line is more than a small multiple of the
-    /// line's bytes in two cases, and the tool gives no bound on their sum: the selector's parser
-    /// builds the text of its refusal for a line it refuses as a summary; and a kept marker holds
-    /// three bytes in the place of each escape character the pass left. A line of more
+    /// reader takes of an input. The tool gives no bound on the sum of what it holds for a line: the
+    /// selector's reader and parser copy the line, and a kept marker holds
+    /// three bytes in the place of each escape character the pass left. The parser's refusal of a line,
+    /// as a summary or as a marker, quotes a bounded count of the line's characters. A line of more
     /// bytes is a fault ahead of the piece that would pass the bound, so what the tool holds does not
     /// grow with a file that holds no line end. A line that passes the bound once it is decoded
     /// is a fault as well, ahead of the decoded copy. Neither is ever read as a line with
@@ -994,7 +995,7 @@ mod linux {
         }
 
         /// Reads the bytes behind the last line end as a line, at a line end and at a file's end, and
-        /// holds them no longer. Bytes that stand apart are bytes of that line by then, held to
+        /// holds them no longer. Bytes that stand apart are the last bytes of that line by then, held to
         /// the bound as every other: at a file's end no byte follows that could make a line break
         /// of them. A line that is UTF-8 text goes to the selector's reader as the
         /// buffer that held it, with no copy. A line that is none is decoded with the replacement
