@@ -7419,7 +7419,6 @@ fn the_label_tables_and_the_wire_table_change_only_with_the_schema() {
     );
 }
 
-/// `HELD` pins each contract label table in eight columns, one per schema from 9 through 16.
 /// A pin holds the table's label count and the first eight bytes of the SHA-256 of its label names in code order.
 /// In the SHA-256 input, one line feed follows each name.
 #[rustfmt::skip]

@@ -6,7 +6,8 @@
 //! version, a decoder that accepts exactly the encodings its encoder produces, and errors that name the first
 //! failed check. A 48-byte header (`HRPT`, schema, writer host, boot nonce, sequence, seal time, entry count, a zero
 //! byte) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s format, and a
-//! 32-byte tag.
+//! 32-byte tag. At schema 16 the header's last byte counts the second owners, whose parts stand between the entries
+//! and the tag ([`SecondOwner`]).
 //!
 //! [`SCHEMA`] fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
 //! units, rate windows and counter reset points below. A production build's first sealed report freezes them. After
@@ -191,6 +192,7 @@ const UPLOAD_COUNTS: usize = 9 * 4;
 const DEVICE_COUNTS: usize = 5 * 8 + 1;
 const UNANSWERED: usize = 4;
 const GET_COUNTS: usize = 6 * 4;
+const SECOND_LEN: usize = 3 + ENTRY_16 - VOLUME;
 /// Volume, shard, role, `(g, a)`, the volume-state, serving, flags, withdrawal, refusal, enumeration and watermark
 /// bytes, the flagged Report age (9), the flagged own-record count (5), the flagged checkpoint, the flagged
 /// checkpoint age and capture counts (3 × 9), the exit code and operation (17) and four pressure gauges.
@@ -325,6 +327,7 @@ const _: () = assert!(
         && HOST_12 == 274
         && HOST_LEN == 283
         && MAX_LEN == 93_163
+        && SECOND_LEN == 706
 );
 const _: () = assert!(
     MAX_LEN <= 94_208
@@ -357,7 +360,6 @@ pub struct WriterId {
     pub boot: [u8; 16],
 }
 
-/// One decoded report: its writer metadata, the host part, one entry per volume and the second owners' readings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostReport {
     pub schema: u16,
@@ -367,21 +369,15 @@ pub struct HostReport {
     /// when the wall clock fell below it, so stamps are nondecreasing within a boot.
     pub sealed_at_us: u64,
     pub host: HostState,
-    /// One entry per volume: of a volume of two owners, the reading of the owner of range 0.
     pub entries: Vec<VolumeEntry>,
     pub second_owners: Vec<SecondOwner>,
 }
 
-/// The reading of a volume's other owner, beside the entry of the owner of range 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SecondOwner {
-    /// The position in [`HostReport::entries`] of the volume's entry.
     pub entry: u8,
-    /// The count of the volume's ranges.
     pub ranges: u8,
-    /// The range this owner serves.
     pub index: u8,
-    /// The owner's reading, whose volume is the one the entry names.
     pub reading: VolumeEntry,
 }
 
@@ -1302,9 +1298,19 @@ pub enum ReportError {
     /// A present value that breaks its field's rule in the `unavailable` section of
     /// `failover/report/contract.json`, or two entries that name one volume.
     Field,
+    SecondOwner(SecondOwnerRefusal),
     /// The sequence is at or below the writer's accepted high-water, or [`BOOTS`] boots of the host are kept, the
     /// report's boot is not among them and its seal time is at or below the lowest kept seal time.
     Duplicate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecondOwnerRefusal {
+    Entry,
+    Order,
+    Ranges,
+    Index,
+    Shard,
 }
 
 /// A failed report or status seal preserves the writer's state. `status::StatusWriter::seal` lists the status
@@ -1809,12 +1815,16 @@ impl<const N: usize> Wire<'_, N> {
     }
 }
 
-/// The entry count in the header of `bytes`, which hold that many entries and `trailer` more bytes.
 fn layout(bytes: &[u8], trailer: usize) -> Result<usize, ReportError> {
     let count = usize::from(*bytes.get(HEADER_LEN - 2).ok_or(ReportError::Length)?);
     let found = schema_of(bytes)?;
     let len = report_len(count, found).ok_or(ReportError::Schema { found })?;
-    (count <= MAX_ENTRIES && bytes.len() == len - TAG_LEN + trailer)
+    let seconds = match found {
+        ..16 => 0,
+        _ => usize::from(*bytes.get(HEADER_LEN - 1).ok_or(ReportError::Length)?),
+    };
+    let len = len + seconds * SECOND_LEN;
+    (count + seconds <= MAX_ENTRIES && bytes.len() == len - TAG_LEN + trailer)
         .then_some(count)
         .ok_or(ReportError::Length)
 }
@@ -2516,7 +2526,7 @@ const WRITER_END: usize = 4 + 2 + 8 + 16;
 ///
 /// The first failing check in layout order.
 fn decode(body: &[u8], entries: &mut impl Entries) -> Result<HostReport, ReportError> {
-    layout(body, 0)?;
+    let count = layout(body, 0)?;
     let schema = schema_of(body)?;
     let mut r = Bytes::open(body, MAGIC, schema)?;
     let writer = take_writer(&mut r)?;
@@ -2548,7 +2558,14 @@ fn decode(body: &[u8], entries: &mut impl Entries) -> Result<HostReport, ReportE
                             report.host.unstarted_owners = take_count(bytes)?;
                             match schema {
                                 15 => take_entries::<ENTRY_15, 15>(rest.as_chunks().0, entries)?,
-                                _ => take_entries::<ENTRY_16, 16>(rest.as_chunks().0, entries)?,
+                                _ => {
+                                    let (own, seconds) = (rest.split_at_checked(count * ENTRY_16))
+                                        .ok_or(ReportError::Length)?;
+                                    let own = own.as_chunks().0;
+                                    take_entries::<ENTRY_16, 16>(own, entries)?;
+                                    let seconds = seconds.as_chunks().0;
+                                    report.second_owners = take_second_owners(seconds, own)?;
+                                }
                             }
                         }
                     }
@@ -2582,8 +2599,8 @@ fn take_host(
     let sequence = f.u64();
     field(sequence >= 1)?;
     let sealed_at_us = f.u64();
-    let [_, zero] = f.bytes();
-    flag(zero == 0)?;
+    let [_, seconds] = f.bytes();
+    flag(schema >= 16 || seconds == 0)?;
     let build = BuildIdentity {
         era: f.u32(),
         digest: flagged(f.u8(), f.bytes())?,
@@ -2656,6 +2673,40 @@ fn take_entries<const N: usize, const S: u16>(
         }
     }
     Ok(())
+}
+
+#[inline(never)]
+fn take_second_owners(
+    chunks: &[[u8; SECOND_LEN]],
+    own: &[[u8; ENTRY_16]],
+) -> Result<Vec<SecondOwner>, ReportError> {
+    let hold = |held: bool, refusal| (held.then_some(())).ok_or(ReportError::SecondOwner(refusal));
+    let mut owners: Vec<SecondOwner> = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        let [entry, ranges, index] = field_at(chunk, 0);
+        let beside = (own.get(usize::from(entry)))
+            .ok_or(ReportError::SecondOwner(SecondOwnerRefusal::Entry))?;
+        hold(
+            owners.last().is_none_or(|last| last.entry < entry),
+            SecondOwnerRefusal::Order,
+        )?;
+        hold(ranges == 2, SecondOwnerRefusal::Ranges)?;
+        hold(index == 1, SecondOwnerRefusal::Index)?;
+        let mut bytes = [0; ENTRY_16];
+        bytes[..VOLUME].copy_from_slice(&beside[..VOLUME]);
+        bytes[VOLUME..].copy_from_slice(&chunk[3..]);
+        let shard = u32_at(&bytes, VOLUME);
+        let taken = own.iter().any(|entry| u32_at(entry, VOLUME) == shard)
+            || (owners.iter()).any(|earlier| earlier.reading.shard.get() == shard);
+        hold(!taken, SecondOwnerRefusal::Shard)?;
+        owners.push(SecondOwner {
+            entry,
+            ranges,
+            index,
+            reading: VolumeEntry::decode_in(&bytes, const { tables(16) })?,
+        });
+    }
+    Ok(owners)
 }
 
 /// Records the volume field of `entries[at]` in `slots`, or returns false when an earlier entry holds the same
