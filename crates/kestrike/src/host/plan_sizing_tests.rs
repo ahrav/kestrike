@@ -71,6 +71,14 @@ fn sized(volume: u64, keys: u64, object: u64) -> Sizing {
     standing_sizing(volume, keys, object).expect("the sizing plans")
 }
 
+fn new_volume(volume: u64, keys: u64, object: u64) -> Result<Sizing, Refused> {
+    Sizing::of(volume, keys, object, ENGINE_BYTES, None)
+}
+
+fn new_plan(config: &Config) -> Plan {
+    Plan::starting(config, CpuSet::empty(), None).expect("the configuration plans a new volume")
+}
+
 const RATES: Option<(u64, u64)> = Some((64_000, 4_000_000_000));
 
 fn client(host: u8) -> Client {
@@ -264,7 +272,7 @@ fn largest(admitted: impl Fn(u64) -> bool, from: u64, past: u64) -> u64 {
 
 fn most_keys(volume: u64, object: u64) -> u64 {
     largest(
-        |keys| standing_sizing(volume, keys, object).is_ok(),
+        |keys| new_volume(volume, keys, object).is_ok(),
         1024,
         1 << 32,
     )
@@ -447,13 +455,35 @@ fn the_sizing_page_states_the_plan_s_figures() {
         let (keys, rests) = (counts[0], &counts[1..]);
         for (object, stated) in objects.iter().zip(rests) {
             assert_eq!(most_keys(*volume, *object), keys, "{volume} {object}");
-            let sizing = sized(*volume, keys, *object);
+            let sizing = new_volume(*volume, keys, *object).expect("the table's sizing plans");
             assert_eq!(sizing.rest, *stated, "{volume} {object}");
-            assert!(sizing.rest <= keys && sizing.delta_blocks == delta);
-            let above = standing_sizing(*volume, keys + 1, *object).unwrap_err();
+            assert!(sizing.rest <= keys);
+            let above = new_volume(*volume, keys + 1, *object).unwrap_err();
             assert!(above.refusal.contains("EngineBudgetExceeded"), "{above}");
         }
     }
+    let laid = |blocks: u64| {
+        let rows = volumes.iter().filter(move |(volume, counts)| {
+            new_volume(*volume, counts[0], 4096).unwrap().delta_blocks == blocks
+        });
+        rows.map(|(volume, _)| volume / GIB).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        (laid(delta), laid(65_539)),
+        (vec![4, 1024], vec![16, 20, 64, 256])
+    );
+    page.states(&format!(
+        "Each row is of a new volume, whose delta region follows its keys: at these counts a volume of 16 GiB \
+         to 256 GiB lays out 65,539 delta blocks, and one of 4 GiB or of 1 TiB {}.",
+        grouped(delta)
+    ));
+    page.states(&format!(
+        "Every other table and figure of this page for an EBS volume is of a volume of {} blocks, but for those \
+         of a new volume at the most keys of its size: the table of the objects that rest, the table of a \
+         start's allowance, and the figures of an owner of {} keys on 64 GiB.",
+        grouped(delta),
+        grouped(most_keys(64 * GIB, 20_000))
+    ));
     let keys: Vec<u64> = volumes.iter().map(|(_, counts)| counts[0]).collect();
     assert!(keys[0] < 2_000_000 && keys.is_sorted_by(|small, large| small > large));
     page.states(
@@ -566,7 +596,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(marks.retired_units - 1_638)
     ));
 
-    let example = sized(64 * GIB, most_keys(64 * GIB, 20_000), 20_000);
+    let example = new_volume(64 * GIB, most_keys(64 * GIB, 20_000), 20_000).unwrap();
     page.states(&format!(
         "kestrike-inspect plan --volume-bytes {} --keys-max {} --object-bytes 20000",
         64 * GIB,
@@ -633,7 +663,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         (128 * GIB, 20_000_000, 4 * GIB),
     ];
     let taken = taken.map(|(volume, keys, engine)| {
-        let plan = planned(&configured(volume, keys, 1024, engine).unwrap());
+        let plan = new_plan(&configured(volume, keys, 1024, engine).unwrap());
         let layout = plan.layout();
         let (copy, side) = pass(layout.entries as usize);
         let stage = layout.slot_units as usize * crate::storage::checkpoint::PER_UNIT;
@@ -880,7 +910,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(unit)
     ));
     let most = most_keys(drive, 1024);
-    let crowded = sized(drive, most, 1024);
+    let crowded = new_volume(drive, most, 1024).expect("the drive's most keys plan");
     assert!(crowded.allowance > BUDGET, "the guard lifts the allowance");
     page.states(&format!(
         "On that drive the absent key admits {} keys of 1,024 bytes, and the start's allowance there passes {} \
@@ -2090,7 +2120,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     const PASS: u64 = crate::storage::WINDOW_PASS as u64;
     use crate::storage::{OWED_PART, READ_ROW};
     assert_eq!(put.run_waiters, put.puts);
-    let widest = sized(4 * GIB, most_keys(4 * GIB, 4096), 4096);
+    let widest = new_volume(4 * GIB, most_keys(4 * GIB, 4096), 4096).expect("the most keys plan");
     let slots = u64::from(widest.layout.entries);
     page.states(&format!(
         "A put that finds no free run for its object waits for one, {} ms at the most, and each of the owner's \
@@ -2655,11 +2685,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let starts = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(start_rests);
     page.states(&format!(
         "At 1,831,821 keys on 16 GiB with objects of 1,000 bytes {} rest on `ebs` with no stated rate, {} on \
-         `nvme` and {} on `hdd`, where the table's plan rests {}.",
+         `nvme` and {} on `hdd`, where the table's plan rests {} at those keys.",
         grouped(starts[0]),
         grouped(starts[1]),
         grouped(starts[2]),
-        grouped(sized(16 * GIB, 1_831_821, 1_000).rest)
+        grouped(new_volume(16 * GIB, 1_831_821, 1_000).unwrap().rest)
     ));
     let threads = AttachShape::body_checkers(DeviceKind::Nvme, None);
     let zone = |owners: u64, volume: u64, keys: u64, engine: u64| {
@@ -2911,7 +2941,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let left = |volume: u64| {
         let most = configured(volume, most_keys(volume, 4096), 4096, ENGINE_BYTES);
-        planned(&most.unwrap()).shaped().small_puts
+        new_plan(&most.unwrap()).shaped().small_puts
     };
     assert_eq!(left(16 * GIB), left(1024 * GIB));
     page.states(&format!(
@@ -2951,13 +2981,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
         CpuSet::empty(),
         None,
         super::super::Form {
-            most: 16_384,
+            most: super::super::AskedRegion::of(&most, None).region,
             top: false,
         },
         None,
     );
     let bare = rest(&bare.expect("the plan with no small put").storage);
-    let fewer = bare.unwrap() - rest(&planned(&most).storage).unwrap();
+    let fewer = bare.unwrap() - rest(&new_plan(&most).storage).unwrap();
     page.states(&format!(
         "The low-unit mark of a plan with small puts stands higher by their units and their retired \
          allowance, so a volume that such a plan opens again rests a few objects fewer than it held, \
@@ -3531,32 +3561,40 @@ fn the_sizing_page_states_the_plan_s_figures() {
          bytes of it an extent, {taken} a publication and 57 a removal, and adds 192 bytes a block and {} bytes.",
         grouped(fixed)
     ));
-    let lifted = |keys: u64, kind: Option<DeviceKind>| {
+    let third = 262_147;
+    let kinds = [None, Some(DeviceKind::Nvme), Some(DeviceKind::Hdd)];
+    let started = |keys: u64, kind: Option<DeviceKind>| {
         let config = configured(64 * GIB, keys, 1_024, 1 << 30).expect("the sizing configures");
-        let form = super::super::Form {
-            most: longer - 3,
-            top: true,
-        };
-        let plan = match kind.map(crate::host::recover_reach_tests::mapped) {
-            Some(mapped) => Plan::regioned(&config, CpuSet::empty(), Some(&mapped), form),
-            None => standing(&config),
-        };
+        let mapped = kind.map(crate::host::recover_reach_tests::mapped);
+        let plan = Plan::starting(&config, CpuSet::empty(), mapped.as_ref());
         plan.expect("the sizing plans")
     };
     for keys in [few_keys, many_keys] {
-        let asked = [None, Some(DeviceKind::Nvme), Some(DeviceKind::Hdd)];
-        let asked = asked.map(|kind| grouped(on_aarch64(lifted(keys, kind).allowance()) as u64));
-        let held = u64::from(lifted(keys, None).layout().entries);
+        let asked = kinds.map(|kind| grouped(on_aarch64(started(keys, kind).allowance()) as u64));
+        let held = u64::from(started(keys, None).layout().entries);
         page.states(&format!(
-            "| {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} |",
             grouped(keys),
             asked[0],
             asked[1],
             asked[2],
             grouped(replayed(delta, held)),
-            grouped(replayed(longer, held))
+            grouped(replayed(longer, held)),
+            grouped(replayed(third, held))
         ));
     }
+    let regions = [few_keys, many_keys].map(|keys| {
+        kinds.map(|kind| crate::failover::records::delta_blocks(&started(keys, kind).layout()))
+    });
+    assert_eq!(
+        regions,
+        [[delta, third, longer], [longer, third, longer]],
+        "the region that a new volume of each kind lays out at the table's two counts"
+    );
+    page.states(
+        "Each cell is of a new volume. The `ebs` column is of the first region at 480,000 keys and of the second \
+         at 1,834,944, the `nvme` column is of the third and the `hdd` column of the second.",
+    );
     let share = BUDGET as u64 / 5;
     page.states(&format!(
         "A full delta region in four suffixes is {} bytes of a warm start's charges at 1,000,000 keys, and the \
@@ -3565,7 +3603,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(share)
     ));
     let flat = BUDGET as u64;
-    let allowed = |keys: u64| on_aarch64(sized(64 * GIB, keys, 1024).allowance) as u64;
+    let allowed =
+        |keys: u64| on_aarch64(new_volume(64 * GIB, keys, 1024).unwrap().allowance) as u64;
     let most = most_keys(64 * GIB, 1024);
     assert_eq!([allowed(4_096), allowed(1_000_000)], [flat; 2]);
     page.states(&format!(
@@ -4343,7 +4382,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let role = example.budgets;
     let example_keys = most_keys(64 * GIB, 20_000);
-    let example_plan = planned(&configured(64 * GIB, example_keys, 20_000, ENGINE_BYTES).unwrap());
+    let example_plan = new_plan(&configured(64 * GIB, example_keys, 20_000, ENGINE_BYTES).unwrap());
     let example_arena = example_plan.dataplane().arena.validate();
     let example_backing = example_arena.expect("the arena validates").backing_len() as u64;
     page.states(&format!(
@@ -4388,7 +4427,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(example.rest.div_ceil(delta - margin)),
         grouped(margin)
     ));
-    let four = 4 * sized(1024 * GIB, most_keys(1024 * GIB, 20_000), 20_000).rest;
+    let four = 4 * new_volume(1024 * GIB, most_keys(1024 * GIB, 20_000), 20_000)
+        .unwrap()
+        .rest;
     page.states(&format!(
         "4 volumes of 1 TiB rest {} objects, under {} percent of the workload.",
         grouped(four),
@@ -5008,7 +5049,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
 
     let (session, feature) = ((50_000_000_u64, 5_000_u64), (400_000_000_u64, 2_000_u64));
     let small = most_keys(16 * GIB, 4096);
-    let rests = [2_048, 200].map(|object| sized(16 * GIB, small, object).rest);
+    let rests = [2_048, 200].map(|object| new_volume(16 * GIB, small, object).unwrap().rest);
     let resting = rests[0];
     assert_eq!(
         (rests, small - resting),
