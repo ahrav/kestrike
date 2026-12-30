@@ -840,8 +840,8 @@ For the shard of each role, the named host:
    Where that record reads `Active` or later, or holds a further event, or its one event no longer reads as an
    attach, count one debt against each host this
    proof covers, for `debt_max_us` at the most. No survey sets a debt by such a record, so a debt that an
-   attach record write of the loop started stays on that write's host, and where that write was lost no record
-   names that host. The loop starts no debt of the volume behind a read that shows such a record, since a state
+   attach record write of the loop started stays on that write's host, which the record need not name.
+   The loop starts no debt of the volume behind a read that shows such a record, since a state
    never moves back, an event stays, and an entry that reads ended never reads as an attach again; and it ends
    each debt `debt_max_us` after its start at the latest. So count nothing for the volume once a document that
    counts reads an `observed_us` of `debt_max_us` or more above that of an earlier document of the same run,
