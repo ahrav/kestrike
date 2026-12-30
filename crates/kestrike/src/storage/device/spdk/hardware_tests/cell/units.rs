@@ -303,6 +303,26 @@ pub(crate) fn census(
     Ok(live)
 }
 
+/// The rows that the service manager shows of a unit whose owner did not end at a stop, under a launch with no
+/// stop timeout and no kill. Its stop job stays pending and the unit stays deactivating, and while the job stands
+/// the unit's row carries the job's word as a fifth field, ahead of the description.
+/// `outlived` reads them through [`census`], as every command reads the cycle's units.
+#[cfg(test)]
+pub(crate) fn outlived(unit: &str) -> Vec<Live> {
+    let (cycle, _) = unit
+        .rsplit_once('-')
+        .expect("a unit's name ends in its ordinal");
+    let jobs = format!("4711 {unit}.service stop running\n");
+    let rows = format!("{unit}.service loaded deactivating stop-sigterm stop /opt/kestrike-test\n");
+    let listed = |_: &str, words: &[String]| {
+        Ok(match words[0].as_str() {
+            "list-jobs" => jobs.clone(),
+            _ => rows.clone(),
+        })
+    };
+    census(&format!("{cycle}-"), listed).expect("both listings read")
+}
+
 pub(crate) fn list_words(prefix: &str) -> Vec<String> {
     let words = [
         "list-units",
@@ -449,32 +469,24 @@ pub(crate) fn stop_words(unit: &str) -> Vec<String> {
     ]
 }
 
+/// Half the command's limit, in milliseconds: the time inside which the owner plans its own stop. The owner's
+/// parting ends ahead of it, and the owner's asks to the service manager name it.
 pub(crate) fn stop_timeout_ms(limit_s: u64) -> u64 {
     limit_s.saturating_mul(500)
 }
 
 #[cfg(test)]
-pub(crate) fn run_words(
-    unit: &str,
-    limit_s: u64,
-    env: &[(String, String)],
-    executable: &str,
-) -> Vec<String> {
-    cased_words(
-        unit,
-        limit_s,
-        (env, &[]),
-        executable,
-        (OWNER_CASE, Started::Case),
-    )
-    .expect("a case's process launches every case")
+pub(crate) fn run_words(unit: &str, env: &[(String, String)], executable: &str) -> Vec<String> {
+    cased_words(unit, (env, &[]), executable, (OWNER_CASE, Started::Case))
+        .expect("a case's process launches every case")
 }
 
-/// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
-/// `NotifyAccess=main` makes systemd accept the owner's requests to extend that wait.
+/// The unit has no stop timeout, and `SendSIGKILL=no` keeps the service manager from SIGKILL behind every timeout
+/// of its stop procedure: a stop of the unit sends the owner the stop signal once, and the unit stays
+/// deactivating, with its stop job, for as long as the owner runs. `NotifyAccess=main` makes systemd accept the
+/// owner's datagrams on the unit's notify socket.
 pub(crate) fn cased_words(
     unit: &str,
-    limit_s: u64,
     (env, unset): (&[(String, String)], &[String]),
     executable: &str,
     (case, started): (&str, Started),
@@ -485,7 +497,8 @@ pub(crate) fn cased_words(
         "--collect".to_owned(),
         "--quiet".to_owned(),
         "--property=LimitMEMLOCK=infinity".to_owned(),
-        format!("--property=TimeoutStopSec={}ms", stop_timeout_ms(limit_s)),
+        "--property=TimeoutStopSec=infinity".to_owned(),
+        "--property=SendSIGKILL=no".to_owned(),
         "--property=NotifyAccess=main".to_owned(),
     ];
     words.extend(
@@ -946,22 +959,51 @@ pub(crate) fn awaited_by(
     }
 }
 
-/// `ended` sends a stop request to each listed unit that [`Units::launched_over`] accepts for `state`, the device
-/// and inode of the state directory whose lifecycle lock the caller holds. It polls until the listing holds none
-/// of those units. `ended` records the unit name and reason when [`Units::launched_over`] returns `Err`.
-///
-/// After each listing, `ended` keeps a recorded unit and its reason if a row of that listing names the unit or
-/// names no unit ([`Live::may_be`]). `ended` applies the same rule to each name whose stop request returned
-/// [`Stopped::Ended`].
-///
-/// `ended` returns `Ok(true)` when a stop request of the call returned [`Stopped::Ended`] and `Ok(false)` when none
-/// did.
+/// The reading of a unit that the listing still shows when the limit has passed.
+pub(crate) const LISTED_PAST: &str = "the unit stayed listed past the limit";
+/// The reading of a unit whose stop request returned and whose row was still listed when another request failed.
+const UNSEEN: &str = "its end was not seen behind its stop request";
+
+/// A unit that [`quiesced`] took as launched over its state directory and did not see ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Alive {
+    pub(crate) unit: String,
+    /// The reading that leaves the unit unended: the failure of its stop request, [`LISTED_PAST`], or the words of
+    /// a unit whose end was not seen behind its request.
+    pub(crate) cause: String,
+    /// Whether the limit had passed at that reading.
+    pub(crate) late: bool,
+}
+
+/// What [`quiesced`] leaves where it fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unended {
+    /// The whole failure as one line: each reason, then each unit that was set aside.
+    pub(crate) why: String,
+    /// Each unit of the caller's state directory that was not seen ended.
+    pub(crate) alive: Vec<Alive>,
+    /// The reading that left the end of a unit of the cycle unread: a listing that failed, or a row that names no
+    /// unit.
+    pub(crate) unread: Option<String>,
+    /// Each unit that `quiesced` set aside because [`Units::launched_over`] refused it, with its reason: the last
+    /// part of `why`.
+    pub(crate) aside: Vec<String>,
+}
+
+impl Unended {
+    /// Whether an owner of the caller's state directory may still run: a unit was not seen ended, or the end of
+    /// a unit was not read.
+    pub(crate) fn may_run(&self) -> bool {
+        !self.alive.is_empty() || self.unread.is_some()
+    }
+}
+
+/// `ended` is [`quiesced`] with its failure as words alone, for the gated `kill` and the cases.
 ///
 /// # Errors
 ///
-/// `ended` returns an error if [`Units::active`] or [`Units::stop`] fails, or if a row names no unit of the cycle.
-/// `ended` also returns an error if the clock reading after a listing is missing or at least `limit_us`.
-/// Each error names each recorded unit that the last listing may still show, with its reason.
+/// `ended` returns [`Unended::why`] where [`quiesced`] fails.
+#[cfg(test)]
 pub(crate) fn ended(
     base: &Base,
     state: (u64, u64),
@@ -971,13 +1013,53 @@ pub(crate) fn ended(
     ended_by(base, state, units, clock, &mut std::thread::sleep)
 }
 
+#[cfg(test)]
 pub(crate) fn ended_by(
+    base: &Base,
+    state: (u64, u64),
+    units: &mut dyn Units,
+    clock: Clock<'_>,
+    pause: &mut dyn FnMut(Duration),
+) -> Result<bool, String> {
+    quiesced_by(base, state, units, clock, pause).map_err(|unended| unended.why)
+}
+
+/// `quiesced` sends a stop request to each listed unit that [`Units::launched_over`] accepts for `state`, the
+/// device and inode of the state directory whose lifecycle lock the caller holds. It polls until the listing holds
+/// none of those units. `quiesced` records the unit name and reason when [`Units::launched_over`] returns `Err`.
+/// It asks each unit once, and sends no unit a signal of its own.
+///
+/// After each listing, `quiesced` keeps a recorded unit and its reason if a row of that listing names the unit or
+/// names no unit ([`Live::may_be`]). `quiesced` applies the same rule to each name whose stop request returned
+/// [`Stopped::Ended`].
+///
+/// `quiesced` returns `Ok(true)` when a stop request of the call returned [`Stopped::Ended`] and `Ok(false)` when
+/// none did.
+///
+/// # Errors
+///
+/// `quiesced` returns an error if [`Units::active`] or [`Units::stop`] fails, or if a row names no unit of the
+/// cycle. `quiesced` also returns an error if the clock reading after a listing is missing or at least `limit_us`.
+/// [`Unended::why`] names each recorded unit that the last listing may still show, with its reason.
+/// [`Unended::alive`] holds each unit whose stop request failed, each unit asked ahead of that failure whose row
+/// was still listed, and each unit that the listing shows at that late reading. [`Unended::unread`] holds the
+/// failed listing or the first row that names no unit.
+pub(crate) fn quiesced(
+    base: &Base,
+    state: (u64, u64),
+    units: &mut dyn Units,
+    clock: Clock<'_>,
+) -> Result<bool, Unended> {
+    quiesced_by(base, state, units, clock, &mut std::thread::sleep)
+}
+
+pub(crate) fn quiesced_by(
     base: &Base,
     state: (u64, u64),
     units: &mut dyn Units,
     (clock, limit_us): Clock<'_>,
     pause: &mut dyn FnMut(Duration),
-) -> Result<bool, String> {
+) -> Result<bool, Unended> {
     let (mut ended_now, mut asked) = (false, Vec::new());
     let mut left: Vec<(String, String)> = Vec::new();
     let named = |left: &[(String, String)]| {
@@ -990,10 +1072,21 @@ pub(crate) fn ended_by(
         let all: Vec<String> = std::iter::once(why).chain(named(left)).collect();
         all.join("; ")
     };
+    let unnamed = |row: &str| {
+        format!("the units' listing holds a row that names no unit of the cycle: {row}")
+    };
     loop {
-        let listed = units
-            .active(&prefix(base), limit_us)
-            .map_err(|error| beside(error, &left))?;
+        let listed = match units.active(&prefix(base), limit_us) {
+            Ok(listed) => listed,
+            Err(error) => {
+                return Err(Unended {
+                    why: beside(error.clone(), &left),
+                    alive: Vec::new(),
+                    unread: Some(error),
+                    aside: named(&left),
+                });
+            }
+        };
         let shown = |unit: &String| listed.iter().any(|live| live.may_be(unit));
         left.retain(|(unit, _)| shown(unit));
         asked.retain(shown);
@@ -1004,21 +1097,36 @@ pub(crate) fn ended_by(
                 true => "the cycle's units were listed at or past the limit",
                 false => "a unit of the cycle stayed active past the limit",
             };
-            return Err(beside(late.to_owned(), &left));
+            let alive = live.iter().filter(|live| live.named).map(|live| Alive {
+                unit: live.unit.clone(),
+                cause: LISTED_PAST.to_owned(),
+                late: true,
+            });
+            let unread = live.iter().find(|live| !live.named);
+            return Err(Unended {
+                why: beside(late.to_owned(), &left),
+                alive: alive.collect(),
+                unread: unread.map(|live| unnamed(&live.unit)),
+                aside: named(&left),
+            });
         }
         if live.is_empty() {
             return match left.is_empty() {
                 true => Ok(ended_now),
-                false => Err(named(&left).join("; ")),
+                false => Err(Unended {
+                    why: named(&left).join("; "),
+                    alive: Vec::new(),
+                    unread: None,
+                    aside: named(&left),
+                }),
             };
         }
-        let mut refused = Vec::new();
+        let (mut refused, mut alive, mut unread) = (Vec::new(), Vec::new(), None);
         for live in live {
             if !live.named {
-                refused.push(format!(
-                    "the units' listing holds a row that names no unit of the cycle: {}",
-                    live.unit
-                ));
+                let row = unnamed(&live.unit);
+                unread.get_or_insert_with(|| row.clone());
+                refused.push(row);
                 continue;
             }
             if asked.contains(&live.unit) {
@@ -1034,11 +1142,30 @@ pub(crate) fn ended_by(
                     asked.push(live.unit);
                 }
                 Ok(Stopped::Absent) => {}
-                Err(error) => refused.push(error),
+                Err(error) => {
+                    let late = !clock().is_some_and(|now| now < limit_us);
+                    alive.push(Alive {
+                        unit: live.unit,
+                        cause: error.clone(),
+                        late,
+                    });
+                    refused.push(error);
+                }
             }
         }
         if !refused.is_empty() {
-            return Err(beside(refused.join("; "), &left));
+            let unseen = asked.iter().map(|unit| Alive {
+                unit: unit.clone(),
+                cause: UNSEEN.to_owned(),
+                late: false,
+            });
+            alive.extend(unseen);
+            return Err(Unended {
+                why: beside(refused.join("; "), &left),
+                alive,
+                unread,
+                aside: named(&left),
+            });
         }
         pause(POLL);
     }

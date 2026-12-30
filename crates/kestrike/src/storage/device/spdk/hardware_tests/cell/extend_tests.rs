@@ -178,8 +178,15 @@ const CASE: &str = concat!(
     "an_owner_held_behind_an_unwritten_mark_outlives_a_failed_start_s_unwind_and_keeps_its_device",
 );
 
-/// `Manager` launches `CASE` as the unit's main process. The owner's standard output and error are pipes of the
-/// manager's own, so the owner writes to no stream of the harness.
+/// `Manager` launches a case of this file as the unit's main process: `CASE`, or the case its caller names. The
+/// owner's standard output and error are pipes of the manager's own, so the owner writes to no stream of the
+/// harness.
+///
+/// The manager does at a stop what the launch's words say, as the service manager's pages state them. Under
+/// `TimeoutStopSec=infinity` beside `SendSIGKILL=no` it sends the stop signal once, waits for the owner with no
+/// bound of its own and sends no kill. Under a finite stop timeout with no `SendSIGKILL=no` it sends SIGKILL at
+/// that timeout, which each ask of the owner moves where the launch says `NotifyAccess=main`. It models no other
+/// pair of the two words.
 ///
 /// During a panic's unwinding, the manager's drop reports the owner's captured error stream with the failed case.
 struct Manager {
@@ -188,9 +195,12 @@ struct Manager {
     said: Listing,
     erred: Listing,
     socket: UnixDatagram,
-    timeout: Duration,
+    /// The unit's stop timeout, behind which the manager kills: `None` where the launch states none.
+    timeout: Option<Duration>,
     notified: bool,
     killed: bool,
+    /// The stop requests that reached the manager.
+    stops: u32,
 }
 
 type Reader<'r> = &'r mut dyn FnMut(Box<dyn std::io::Read + Send>) -> std::io::Result<Listing>;
@@ -307,14 +317,35 @@ impl Manager {
         root: &Path,
         read: Reader<'_>,
     ) -> Result<Self, (Owner, String)> {
-        let timeout = property(words, "TimeoutStopSec").unwrap();
-        let timeout = timeout.strip_suffix("ms").unwrap().parse().unwrap();
+        Self::launched_as(CASE, unit, words, root, read)
+    }
+
+    fn launched_as(
+        case: &str,
+        unit: String,
+        words: &[String],
+        root: &Path,
+        read: Reader<'_>,
+    ) -> Result<Self, (Owner, String)> {
+        let timeout = match property(words, "TimeoutStopSec").unwrap() {
+            "infinity" => None,
+            finite => {
+                let millis = finite.strip_suffix("ms").unwrap().parse().unwrap();
+                Some(Duration::from_millis(millis))
+            }
+        };
+        let kills = property(words, "SendSIGKILL") != Some("no");
+        assert_eq!(
+            timeout.is_some(),
+            kills,
+            "the stand-in models a finite stop timeout with its kill, or neither: {words:?}"
+        );
         let notified = property(words, "NotifyAccess") == Some("main");
         let path = root.join("notify");
         let socket = UnixDatagram::bind(&path).unwrap();
         socket.set_nonblocking(true).unwrap();
         let mut owner = Command::new(std::env::current_exe().unwrap());
-        owner.args(["--exact", CASE, "--nocapture", "--test-threads=1"]);
+        owner.args(["--exact", case, "--nocapture", "--test-threads=1"]);
         owner.env(ROOT, root).env_remove(NOTIFY_SOCKET);
         if notified {
             owner.env(NOTIFY_SOCKET, &path);
@@ -341,9 +372,10 @@ impl Manager {
             said,
             erred,
             socket,
-            timeout: Duration::from_millis(timeout),
+            timeout,
             notified,
             killed: false,
+            stops: 0,
         })
     }
 
@@ -390,9 +422,13 @@ impl Drop for Manager {
 
 impl Units for Manager {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        let state = match self.stops {
+            0 => "active",
+            _ => "deactivating",
+        };
         let live = Live {
             unit: self.unit.clone(),
-            state: Some("active".to_owned()),
+            state: Some(state.to_owned()),
             named: true,
         };
         Ok(self.running().then_some(live).into_iter().collect())
@@ -400,6 +436,7 @@ impl Units for Manager {
 
     fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
         assert_eq!(unit, self.unit);
+        self.stops += 1;
         while self.extension().is_some() {}
         if !self.running() {
             return Ok(Stopped::Ended);
@@ -407,17 +444,17 @@ impl Units for Manager {
         let main = libc::pid_t::try_from(self.main.id()).unwrap();
         // SAFETY: `running()` returned true, so the child remains unreaped and `main` still identifies it.
         assert_eq!(unsafe { libc::kill(main, libc::SIGTERM) }, 0);
-        let mut kill_at = Instant::now() + self.timeout;
+        let mut kill_at = self.timeout.map(|timeout| Instant::now() + timeout);
         loop {
             while let Some(extension) = self.extension() {
                 if self.notified {
-                    kill_at = kill_at.max(Instant::now() + extension);
+                    kill_at = kill_at.map(|at| at.max(Instant::now() + extension));
                 }
             }
             if !self.running() {
                 return Ok(Stopped::Ended);
             }
-            if Instant::now() >= kill_at {
+            if kill_at.is_some_and(|at| Instant::now() >= at) {
                 self.main.kill().unwrap();
                 self.main.wait().unwrap();
                 self.killed = true;
@@ -580,7 +617,6 @@ fn held_through_a_stop_of_its_unit(by: By) {
     let unit = unit_name(&base, 1);
     let words = cased_words(
         &unit,
-        base.limit_s,
         (&[], &[]),
         "/opt/kestrike-test",
         (CASE, super::subcommands::Started::Case),
@@ -699,6 +735,209 @@ fn an_owner_held_behind_an_unwritten_mark_outlives_the_stop_command_and_keeps_it
     held_through_a_stop_of_its_unit(By::Stop);
 }
 
+const TOOK: &str = "TOOK-THE-STOP-SIGNAL";
+const STOPPING: &str = "KESTRIKE_CELL_CASE_STOP_AT_ITS_LIMIT";
+const UNENDED_BY_STOP: &str = concat!(
+    "storage::device::spdk::hardware_tests::cell::extend_tests::",
+    "a_stop_at_its_limit_leaves_a_live_owner_unkilled_and_unreleased_and_says_so",
+);
+const UNENDED_BY_START: &str = concat!(
+    "storage::device::spdk::hardware_tests::cell::extend_tests::",
+    "a_failed_start_s_stop_at_its_limit_leaves_a_live_owner_unkilled_and_unreleased_and_says_so",
+);
+
+static STOP_SIGNALS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+extern "C" fn stop_signal_counted(_: libc::c_int) {
+    STOP_SIGNALS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The stand-in owner of a stop at its limit. It counts each SIGTERM and does not end at one, asks the service
+/// manager for no time and takes no lock. It ends once its input closes, and then tells the count.
+fn owner_unended() {
+    use std::io::{Read, Write};
+    let counted = stop_signal_counted as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: the handler makes one atomic add, which is async-signal-safe, and `signal` changes the disposition
+    // of SIGTERM alone.
+    let installed = unsafe { libc::signal(libc::SIGTERM, counted) };
+    assert_ne!(installed, libc::SIG_ERR, "the stand-in counts SIGTERM");
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "\n{HELD} {}", std::process::id())
+        .and_then(|()| out.flush())
+        .unwrap();
+    loop {
+        match std::io::stdin().read(&mut [0u8; 1]) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            _ => break,
+        }
+    }
+    let took = STOP_SIGNALS.load(std::sync::atomic::Ordering::SeqCst);
+    writeln!(out, "\n{TOOK} {took}")
+        .and_then(|()| out.flush())
+        .unwrap();
+}
+
+/// What a stop of the stand-in owner's unit left, read behind the command's return and the stand-in's own end.
+struct Unended {
+    /// The exit of `stop`, or the refusal of a failed start's unwind.
+    outcome: Result<i32, String>,
+    /// How long the command took.
+    took: Duration,
+    /// The calls of the release.
+    released: u32,
+    /// The stop requests that reached the manager.
+    stops: u32,
+    /// The count of SIGTERM that the stand-in told at its end.
+    signals: Option<u32>,
+}
+
+/// `unended_through_a_stop_of_its_unit` launches the stand-in owner under the launch's own words, stops its unit
+/// by `by` with a release that counts its calls and frees nothing, and holds what the stop must leave: the same
+/// process alive behind the command, no kill by the manager, and a free owner lock, so that no lock held the
+/// release back. It then closes the stand-in's input and holds that the stand-in ends with status 0, which no
+/// signal's end gives.
+fn unended_through_a_stop_of_its_unit(by: By, case: &str) -> Unended {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let (bound, base) = started_on_record();
+    let (state, boot) = (bound.state.as_path(), bound.mappings.pair().1);
+    let unit = unit_name(&base, 1);
+    let lane = (case, super::subcommands::Started::Case);
+    let words = cased_words(&unit, (&[], &[]), "/opt/kestrike-test", lane).unwrap();
+    let root = state.parent().unwrap();
+    let launched = Manager::launched_as(case, unit, &words, root, &mut read_over);
+    let mut manager = launched.unwrap_or_else(|(_, refused)| panic!("{refused}"));
+    let ready = |manager: &mut Manager| owner_told(&manager.said.text).is_some();
+    manager.awaited(ready, "the stand-in owner counts the stop signal");
+    let owner = owner_told(&manager.said.text);
+    let released = std::cell::Cell::new(0_u32);
+    let began = Instant::now();
+    let outcome = match by {
+        By::Start => {
+            let release = |_| {
+                released.set(released.get() + 1);
+                true
+            };
+            let unwound = unwound(
+                Ok(Unit::Own),
+                (&mut manager, &base, 1),
+                &mut clock_us,
+                release,
+            );
+            unwound.map(|()| 0)
+        }
+        By::Stop => {
+            let dir = std::fs::File::open(state).unwrap();
+            let release = |_: &str, _: u64| {
+                released.set(released.get() + 1);
+                (true, None)
+            };
+            let custody = (Some(boot), false);
+            Ok(stop_run(
+                &base,
+                &dir,
+                &mut manager,
+                &mut clock_us,
+                || Ok(release),
+                custody,
+            ))
+        }
+    };
+    let took = began.elapsed();
+    assert!(!manager.killed, "{by:?}: the manager killed the owner");
+    assert!(manager.running(), "{by:?}: the owner ended");
+    assert_eq!(
+        Some(manager.main.id()),
+        owner,
+        "{by:?}: the process that runs is the one that was launched"
+    );
+    let free = OwnerLock::acquire(state).map(drop);
+    let free = free.map_err(|error| error.kind());
+    assert_eq!(free, Ok(()), "{by:?}: no owner lock held the release back");
+    drop(manager.main.stdin.take());
+    manager.awaited(
+        |manager| !manager.running(),
+        "the stand-in ends once its input closes",
+    );
+    let ended = manager.main.wait().unwrap();
+    assert!(ended.success(), "{by:?}: a signal ended the owner: {ended}");
+    manager.awaited(|manager| manager.said.ended, "the stand-in's last line");
+    let said = String::from_utf8_lossy(&manager.said.text).into_owned();
+    let signals = said
+        .split_once(TOOK)
+        .and_then(|(_, told)| told.split_whitespace().next()?.parse().ok());
+    Unended {
+        outcome,
+        took,
+        released: released.get(),
+        stops: manager.stops,
+        signals,
+    }
+}
+
+/// A stop that reaches its limit over an owner that takes the stop signal and does not end exits 1 inside that
+/// limit. It asks the manager once, the manager sends the one stop signal and no kill, and the release is not
+/// called though the owner lock is free. The line of the command names the unit and says that the owner did not
+/// end, that stop sent it no kill and that it released nothing.
+///
+/// The case runs three ways: as the stand-in owner where `ROOT` is set, as the stop itself where `STOPPING` is
+/// set, and else as the reader of that stop's error stream.
+#[test]
+fn a_stop_at_its_limit_leaves_a_live_owner_unkilled_and_unreleased_and_says_so() {
+    if std::env::var_os(ROOT).is_some() {
+        return owner_unended();
+    }
+    let limit = Duration::from_secs(LIMIT_S);
+    if std::env::var_os(STOPPING).is_some() {
+        let left = unended_through_a_stop_of_its_unit(By::Stop, UNENDED_BY_STOP);
+        assert_eq!(left.outcome, Ok(1), "stop's exit");
+        assert_eq!(left.released, 0, "stop called the release");
+        assert_eq!(left.stops, 1, "stop asked the manager once");
+        assert_eq!(
+            left.signals,
+            Some(1),
+            "the stop signal reached the owner once"
+        );
+        let inside = limit <= left.took && left.took < limit * 2;
+        assert!(inside, "stop returns at its limit: {:?}", left.took);
+        return;
+    }
+    let scratch = state_scratch();
+    let said = scratch.path().join("stderr");
+    let mut child = super::tools_tests::launcher(UNENDED_BY_STOP, &said);
+    child.env(STOPPING, "1").env_remove("RUST_TEST_NOCAPTURE");
+    let ran = super::commands_tests::ran_as_a_child(UNENDED_BY_STOP, child, true, clock_us);
+    let said = super::tools_tests::error_stream(&said);
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+    assert!(status.success(), "{status:?}\n{printed}\n{said}");
+    let line = "cell: the owner of the unit made-run-1-4-1 did not end inside stop's limit \
+                (systemctl stop made-run-1-4-1: systemctl: unfinished at the limit): stop sent it no kill, \
+                asked no second stop and released nothing\n";
+    assert!(said.contains(line), "{said}");
+}
+
+/// The unwind of a failed start that stops its own unit says the same over that owner, and releases nothing.
+#[test]
+fn a_failed_start_s_stop_at_its_limit_leaves_a_live_owner_unkilled_and_unreleased_and_says_so() {
+    if std::env::var_os(ROOT).is_some() {
+        return owner_unended();
+    }
+    let limit = Duration::from_secs(LIMIT_S);
+    let left = unended_through_a_stop_of_its_unit(By::Start, UNENDED_BY_START);
+    let words = "the owner of the unit made-run-1-4-1 did not end inside the limit of start's stop \
+                 (systemctl stop made-run-1-4-1: systemctl: unfinished at the limit): start sent it no kill \
+                 and asked no second stop: start releases nothing while the unit made-run-1-4-1 may run";
+    assert_eq!(left.outcome, Err(words.to_owned()));
+    assert_eq!(left.released, 0, "the unwind called the release");
+    assert_eq!(left.stops, 1, "the unwind asked the manager once");
+    assert_eq!(
+        left.signals,
+        Some(1),
+        "the stop signal reached the owner once"
+    );
+    let inside = limit <= left.took && left.took < limit * 2;
+    assert!(inside, "the unwind returns at its limit: {:?}", left.took);
+}
+
 const ENDED: &str = "KESTRIKE_CELL_CASE_ENDED_OWNER_ROOT";
 const OVER: &str = "the case fails over its ended owner";
 
@@ -712,7 +951,6 @@ fn a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stre
     if let Some(root) = std::env::var_os(ENDED) {
         let words = cased_words(
             "unit",
-            LIMIT_S,
             (&[], &[]),
             "/opt/kestrike-test",
             (CASE, super::subcommands::Started::Case),
@@ -747,7 +985,6 @@ fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
     let unit = unit_name(&base, 1);
     let words = cased_words(
         &unit,
-        base.limit_s,
         (&[], &[]),
         "/opt/kestrike-test",
         (CASE, super::subcommands::Started::Case),
@@ -817,7 +1054,6 @@ fn a_reader_that_panics_inside_the_launch_leaves_the_owner_killed_and_reaped() {
     let unit = unit_name(&base, 1);
     let words = cased_words(
         &unit,
-        base.limit_s,
         (&[], &[]),
         "/opt/kestrike-test",
         (CASE, super::subcommands::Started::Case),

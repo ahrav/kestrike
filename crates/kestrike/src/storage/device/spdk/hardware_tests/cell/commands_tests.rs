@@ -6610,28 +6610,203 @@ fn stop_releases_only_a_binding_of_this_boot_and_reads_the_node_behind_any_other
     assert_eq!(refused, Settle::Refuse("the mappings file: Io".to_owned()));
 }
 
+/// `Outliving` shows the rows of an owner that did not end at its stop, as [`super::units::outlived`] reads
+/// them, and leaves each stop request unfinished at the limit, as that unit's pending stop job does.
+struct Outliving(Vec<String>);
+
+impl Units for Outliving {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        Ok(super::units::outlived(UNIT))
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        self.0.push(unit.to_owned());
+        Err(format!(
+            "systemctl stop {unit}: systemctl: unfinished at the limit"
+        ))
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Nothing is released under an owner that may still run. A unit whose stop request is unfinished at the limit,
+/// and a unit that stays listed past the limit behind a request that returned, each leave `stopped` with the
+/// words of a stop at its limit: they name the unit and say that the owner did not end and that stop sent it no
+/// kill. A request that the manager refuses inside the limit keeps its own words. None of the three calls the
+/// release, and each unit is asked once. Behind a unit that ended, the release is called once, in a window of
+/// its own.
 #[test]
-fn stop_releases_in_a_window_of_its_own_behind_a_unit_that_outlives_its_wait() {
+fn stop_releases_nothing_behind_a_unit_that_outlives_its_wait_and_in_a_window_of_its_own_behind_one_that_ended()
+ {
     let scratch = Scratch::new();
     let base = base(scratch.path());
-    let mut units = Fake {
-        live: vec!["made-run-1-4-1".to_owned()],
+    let state = held_id(&base.state);
+    let released = std::cell::Cell::new(Vec::new());
+    let release = |limit| {
+        let mut limits = released.take();
+        limits.push(limit);
+        released.set(limits);
+        (true, None)
+    };
+    let did_not_end = |cause: &str| {
+        Err(format!(
+            "the owner of the unit {UNIT} did not end inside stop's limit ({cause}): stop sent it no \
+             kill, asked no second stop and released nothing"
+        ))
+    };
+
+    let mut listed = Fake {
+        live: vec![UNIT.to_owned()],
         stopped: Vec::new(),
         lingering: u32::MAX,
     };
-    let mut now = 0_u64;
-    let mut clock = || {
-        now += 30_000_000;
-        Some(now)
+    let stopped_past = stopped(
+        &base,
+        state,
+        &mut listed,
+        &mut stepping(30_000_000),
+        release,
+    );
+    assert_eq!(
+        stopped_past,
+        did_not_end("the unit stayed listed past the limit")
+    );
+    assert_eq!(listed.stopped, [UNIT], "one stop request");
+
+    let mut outliving = Outliving(Vec::new());
+    let unfinished = stopped(
+        &base,
+        state,
+        &mut outliving,
+        &mut stepping(30_000_000),
+        release,
+    );
+    let cause = format!("systemctl stop {UNIT}: systemctl: unfinished at the limit");
+    assert_eq!(unfinished, did_not_end(&cause));
+    assert_eq!(outliving.0, [UNIT], "one stop request");
+
+    let mut stuck = Stuck(Vec::new());
+    let refused = stopped(&base, state, &mut stuck, &mut stepping(1_000), release);
+    let kept = format!(
+        "systemctl stop {UNIT}: exit status: 1: stop releases nothing while the unit {UNIT} may run"
+    );
+    assert_eq!(refused, Err(kept));
+    assert_eq!(stuck.0, [UNIT], "one stop request");
+    assert_eq!(
+        released.take(),
+        Vec::<u64>::new(),
+        "stop released under an owner that may still run"
+    );
+
+    let mut ended = Fake {
+        live: vec![UNIT.to_owned()],
+        stopped: Vec::new(),
+        lingering: 0,
     };
-    let mut asked = None;
-    let release = |limit| {
-        asked = Some(limit);
+    let exit = stopped(&base, state, &mut ended, &mut stepping(1_000), release);
+    assert_eq!(exit, Ok(1), "stop ended a unit now");
+    assert_eq!(
+        released.take(),
+        [60_005_000],
+        "the release's window opens behind the wait's, which ended at 60_001_000"
+    );
+}
+
+/// Where the end of the state directory's units is unread, stop releases nothing and says that the end was not
+/// read: behind a listing that fails, and behind a row that names no unit, which may be the owner's.
+#[test]
+fn stop_releases_nothing_where_the_end_of_its_units_is_unread() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let state = held_id(&base.state);
+    let released = std::cell::Cell::new(0_u32);
+    let release = |_| {
+        released.set(released.get() + 1);
         (true, None)
     };
-    let stopped = stopped(&base, held_id(&base.state), &mut units, &mut clock, release);
-    assert!(stopped.is_err_and(|why| why.contains("past the limit")));
-    assert_eq!(asked, Some(180_000_000));
+    let unread = |cause: &str| {
+        Err(format!(
+            "the end of this state directory's units was not read ({cause}): stop released nothing"
+        ))
+    };
+
+    let mut unlisted = Unlisted::behind(0, &[]);
+    let failed = stopped(&base, state, &mut unlisted, &mut stepping(1_000), release);
+    assert_eq!(failed, unread("systemctl list-units: exit status: 1"));
+    assert_eq!(released.get(), 0, "stop released behind a failed listing");
+
+    let row = Live {
+        unit: "loaded active running".to_owned(),
+        state: None,
+        named: false,
+    };
+    let mut unnamed = Listed(vec![row], Vec::new());
+    let unplaced = stopped(&base, state, &mut unnamed, &mut stepping(1_000), release);
+    let cause =
+        "the units' listing holds a row that names no unit of the cycle: loaded active running";
+    assert_eq!(unplaced, unread(cause));
+    assert!(unnamed.1.is_empty(), "{:?}", unnamed.1);
+    assert_eq!(
+        released.get(),
+        0,
+        "stop released behind a row that names no unit"
+    );
+
+    let unclocked = stopped(&base, state, &mut unnamed, &mut || None::<u64>, release);
+    assert_eq!(unclocked, unread("the clock"));
+    assert_eq!(released.get(), 0, "stop released with no clock");
+}
+
+/// The next start over a state directory whose owner did not end at its stop reads that owner as running, by its
+/// unit's row and its stop job: under the lifecycle lock it exits 2, asks no unit to stop and writes no record.
+/// The case takes no owner lock, so the lock holds nothing back.
+#[test]
+fn a_start_over_an_owner_that_outlived_its_stop_reads_it_as_running_and_launches_nothing() {
+    use super::commands::idle_with_room;
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let cycle = lifecycle(dir).unwrap();
+    let mut units = Outliving(Vec::new());
+    let idle = idle_with_room(cycle, &mut units, &base);
+    assert_eq!(idle.map(drop), Err(2), "start took the owner as gone");
+    assert!(units.0.is_empty(), "start asked a stop: {:?}", units.0);
+    let records = ["cell-start.1", super::record::IDENTITY];
+    let written = records.iter().filter(|name| dir.join(name).exists());
+    assert_eq!(written.count(), 0, "start wrote a record");
+}
+
+/// `fill` and `check` read no unit. Over an owner that outlived its stop they go by the owner's socket while no
+/// end record stands, and by the end record once the owner wrote one: each then exits 1 ahead of the socket.
+#[test]
+fn a_fill_and_a_check_over_an_owner_that_outlived_its_stop_go_by_its_socket_and_its_end_record() {
+    let cell = Cell::new(Opened::Warm);
+    let mut mem = Mem::new();
+    mem.pattern = cell.exercise.loaded().unwrap().0;
+    assert_eq!(cell.fill(&mut mem), 0, "a fill over the running owner");
+    assert_eq!(
+        cell.connects.get(),
+        1,
+        "the fill reached the owner's socket"
+    );
+    let asked = mem.asked;
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "a check over the running owner: {out}");
+    assert!(mem.asked > asked, "the check asked the owner");
+    let (connects, asked) = (cell.connects.get(), mem.asked);
+    let end = end_record(&cell.exercise.base, 1, Ended::Failed);
+    std::fs::write(cell.dir().join(record_name("end", 1)), &end).unwrap();
+    assert_eq!(cell.fill(&mut mem), 1, "a fill behind the end record");
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(
+        (exit, out.as_str()),
+        (1, ""),
+        "a check behind the end record"
+    );
+    assert_eq!(cell.connects.get(), connects, "a command connected");
+    assert_eq!(mem.asked, asked, "a command asked the ended owner");
 }
 
 #[test]
@@ -9465,7 +9640,6 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
         let launch = (&[][..], &[][..]);
         let words = super::units::cased_words(
             "unit",
-            1,
             launch,
             executable.to_str().unwrap(),
             (case, super::subcommands::Started::Case),
@@ -15496,6 +15670,9 @@ fn start_refuses_each_input_ahead_of_its_units_and_launches_behind_an_idle_cycle
         lingering: 0,
     };
     assert_eq!(started_as(&admitted, &host, live), (2, 1, 0), "a live unit");
+    let outliving = Outliving(Vec::new());
+    let refused = started_as(&admitted, &host, outliving);
+    assert_eq!(refused, (2, 1, 0), "an owner that outlived its stop");
     let unlisted = Unlisted::behind(0, &[]);
     let failed = started_as(&admitted, &host, unlisted);
     assert_eq!(failed, (1, 1, 0), "a failed listing");
@@ -16950,7 +17127,9 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
     let stated = format!("--setenv=KESTRIKE_CELL_STATE={}", bound.state.display());
     assert_eq!(count(&stated), 1, "{ahead:?}");
     assert_eq!(named("--property=TimeoutStopSec="), 1, "{ahead:?}");
-    assert_eq!(count("--property=TimeoutStopSec=1000ms"), 1, "{ahead:?}");
+    assert_eq!(count("--property=TimeoutStopSec=infinity"), 1, "{ahead:?}");
+    assert_eq!(named("--property=SendSIGKILL="), 1, "{ahead:?}");
+    assert_eq!(count("--property=SendSIGKILL=no"), 1, "{ahead:?}");
     let shown = [(LAUNCHED.to_owned(), bound.state.clone(), 1)];
     assert_eq!(units.shown, shown, "shows names the submitted unit");
     assert_eq!(

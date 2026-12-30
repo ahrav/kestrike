@@ -1058,7 +1058,8 @@ fn a_loop_beside_a_live_owner_is_refused_ahead_of_the_store_s_open() {
         named: true,
     };
     let identity = Some(cycle.host.clone());
-    for (units, held) in [(vec![live], false), (Vec::new(), true)] {
+    let outlived = super::super::cell::units::outlived(&format!("{RUN}-1-1"));
+    for (units, held) in [(vec![live], false), (outlived, false), (Vec::new(), true)] {
         let exit = cycle.commanded(&[], |var, disks| {
             let owner = held.then(|| crate::bind::OwnerLock::acquire(&state).unwrap());
             let seams = Seams {

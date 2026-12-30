@@ -124,7 +124,7 @@ use super::super::cell::rules::{Opening, follows, unwritten};
 use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed, hex};
-use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
+use super::super::cell::units::{Live, Stopped, Systemd, Unended, Units, ended};
 use super::commands::usage;
 use super::hold::Removed;
 use super::instant::Instant as State;
@@ -3751,7 +3751,12 @@ where
                         *freed.borrow_mut() = Some(answer);
                         (answered, held)
                     };
-                    let stopped = commands::stopped(base, state, &mut killing, clock, noting);
+                    // `kill` signals each unit itself, so the wait's failure keeps its own words here, where the
+                    // standing stop says that it sent no kill. The stop's rule on the release holds: nothing is
+                    // released while a unit of the state directory may run.
+                    let told = |unended: &Unended| unended.why.clone();
+                    let stopped =
+                        commands::stopped_by(base, state, &mut killing, clock, noting, &told);
                     (Some(cycle), stopped.err())
                 }
                 None => {

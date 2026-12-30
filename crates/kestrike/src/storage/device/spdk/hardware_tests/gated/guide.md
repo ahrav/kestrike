@@ -52,7 +52,12 @@ the cache's own owner.
   unit's end and keeps the mappings record for its next run, and a wipe there would remove the record of a
   device the host still holds bound. The cell then runs `stop` again, and where a custody mark of this boot
   holds `stop` at 1 it first reboots the host, or runs a `start` whose owner makes that proof, as the cell's
-  own text for that mark orders. `stop`'s handback
+  own text for that mark orders. A `stop` that reaches its limit over an owner that has not ended is another
+  case. The unit has no stop timeout and the service manager sends the owner the stop signal once and no kill,
+  so that `stop` ends with 1, releases nothing, and names the unit in a line that says that the owner did not
+  end and that `stop` sent it no kill. The owner runs on with its device, and `start`, `replace`, the loop's
+  steps and `wipe` read its unit as active. The cell leaves the state directory and the device as they are,
+  watches the owner, and runs `stop` again once the owner has ended. `stop`'s handback
   of the device is another act than `release`, the cycle's last step, which gives up the reservation that the
   cache's owner left on the volume; the end of a `release` says nothing of the handback. A wipe beside a held
   owner lock removes the lock's name, `bind.lock`, under its holder, and the next command then locks a new
@@ -140,7 +145,8 @@ the cache's own owner.
   That is the whole condition of the step `wipe`, which states its
   grounds. An exit of 1 for an owner lock the case cannot take, which prints
   `the owner lock: WouldBlock`, shows a command or an owner that holds the directory: the cell waits for that
-  command, or ends that owner with the cell's `stop`, and wipes nothing while it holds.
+  command, or asks that owner to end with the cell's `stop`, which sends the stop signal and no kill, and
+  wipes nothing while it holds.
 
   A record does not read back in two cases. A retained refusal of the cache for the same words, an entry
   `authority-refused-*`, outlived the wipe, which removes every entry of the state directory, the cache's own
@@ -631,7 +637,9 @@ the piece's length. A `-write` state then keeps the
 write from the device. A `-landed` state passes it on behind its `write` line, picks its completion and
 withholds it from the cache where it states a whole transfer. Once the hold stands the wrapper appends the
 `held` line, publishes `cell-trip` as a record whose publish is confirmed, and parks: the owner's
-unit stays at the hold until the interruption or a `stop` ends it. The publish is three steps in their
+unit stays at the hold until the interruption ends it. A `stop` does not end it: the parked owner takes the
+stop signal and stays, the service manager sends no kill, and the `stop` reaches its limit, ends with 1 and
+releases nothing. The publish is three steps in their
 order. The wrapper makes the entry `cell-trip-pending` durable, its file and its directory's entry: one
 line that states the tenure as the trip record does, installed only where no entry stands at its name. It
 replaces `cell-trip` in one synced act, the cell's publish of a record. And it takes `cell-trip-pending`
@@ -1150,10 +1158,14 @@ road reads. A road that reads behind the gate pass and ahead of the cache's firs
 
 Further limits of the reading. Where the attached driver takes a read and never reports its completion, the
 read holds the owner, and nothing in the owner ends it. The start that launched the owner waits
-`KESTRIKE_CELL_LIMIT_S` for the owner's open record and then stops the owner's unit, and the service manager
-ends an owner that has not exited inside the unit's stop timeout, half the limit. So the start's limit
-bounds the start's wait, and it is the unit's stop that ends the read; an owner whose start is no longer
-there to stop it stays until `stop` or `kill`. The reader holds a record of up to 256 MiB
+`KESTRIKE_CELL_LIMIT_S` for the owner's open record and then asks the owner's unit to stop. The unit has no
+stop timeout and the service manager sends the owner no kill, so that stop reaches its limit over such an
+owner: the start says that the owner did not end and that it sent no kill, and releases nothing. So the
+start's limit bounds the start's wait and its stop, and nothing of the cell ends the read: the owner stays
+until a `kill` that an order sends, or until the operator holds the host and boots it. A plain reboot waits
+on the unit's stop, by the reboot target's own job timeout. `systemctl reboot --force` does not wait and
+kills every process on its way down; on a host with no IOMMU that kill is the event that the boot which
+follows covers. How a held host is booted is the deployment's own procedure. The reader holds a record of up to 256 MiB
 as its decoded lines, inside the replay's budget of write lines, of their pieces and of attaches. The record, the report and the start
 and tenure records are the cell's own files in a state directory of mode 0700 that the command's user owns:
 the reading and the check hold them to each other, and claim nothing against an actor who writes that
@@ -1860,9 +1872,11 @@ readiness step that failed.
 
 A connect that leaves a controller attached parks its thread inside the cache's connect and does not
 return. The owner then writes no open record. The start waits `KESTRIKE_CELL_LIMIT_S`, seconds of
-`CLOCK_MONOTONIC` that it counts from its launch of the owner's unit, ends as a failed start and stops the
-unit. With no IOMMU the device stays bound under the stop mark of its boot, as behind a `kill` on such a
-host; with one, the start releases it behind the unit's end.
+`CLOCK_MONOTONIC` that it counts from its launch of the owner's unit, ends as a failed start and asks the
+unit to stop. The parked owner takes the stop signal and stays, and the service manager sends no kill, so
+that stop reaches its limit and the start releases nothing, with an IOMMU and with none. The owner stays
+until a `kill` or a boot of its host. Behind a `kill`, with no IOMMU the device stays bound under the stop
+mark of its boot; with one, the `kill` releases it behind the unit's end.
 
 **The shape's check.** The rig keeps the fixture gate, which the test build alone compiles, and runs the
 cache's public check itself: behind either connect it calls `AttachShape::admit_granted` over the tenure's
@@ -2504,7 +2518,8 @@ same names and bytes.
   with the next ordinal, the one its launch made: behind a launch that opened, it exits 1 where the
   directory's last start is another ordinal. It then reads `cell-successor.<ordinal>` beside the open
   record and exits 1 where the record does not read, is a restart's, states another tenure or open than the
-  open record, or the open is not `warm`. The unit stays active behind that exit until `stop` ends it.
+  open record, or the open is not `warm`. The unit stays active behind that exit until `stop` ends it; a
+  `stop` sends the stop signal and no kill, so it ends an owner that answers that signal.
 - **`successor_owner`** admits the carried store, plays the zone loop's acts and takes the volume over.
   Ahead of its first store call it reads every entry of the carried `soak-store` and keeps each file's name
   and SHA-256, which the record states as `carried`: no store call of B stands ahead of the read, so the

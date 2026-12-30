@@ -1477,7 +1477,7 @@ fn the_usage_text_says_a_failed_open_write_exits_one() {
     assert!(USAGE.contains("start exits 1 if writing or flushing its OPEN line fails."));
     let unwrapped = USAGE.replace('\n', " ");
     assert!(unwrapped.contains(
-        "start waits one limit for standard output to take that line, and a line that standard output has not taken at that limit is a failed write: start ends its unit and releases the device as behind a failed wait, and waits one limit as well for that release's RELEASE line."
+        "start waits one limit for standard output to take that line, and a line that standard output has not taken at that limit is a failed write: start asks its unit to stop and releases the device as behind a failed wait, and waits one limit as well for that release's RELEASE line."
     ));
 }
 
@@ -1516,9 +1516,14 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "and while any mark stands where the boot id is unreadable",
         "behind an unproven driver stop, a registration that failed with its error retained or a registration's undo that failed, on every host, and a proven stop of the cycle's last start removes it behind its read of the start history and its removal of its took record",
         "Where the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and writes the mark again each second, and ending it there is a killed owner",
-        "From an unproven stop until its mark stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each second, or each quarter of that timeout where that is shorter.",
-        "While the manager takes the asks, a stop of the unit by stop or by a failed start reaches that command's limit with the owner running: the command releases nothing and exits 1.",
-        "A reload of the service manager during that stop can end the owner at its unit's own stop timeout, which is a killed owner.",
+        "From an unproven stop until its mark stands, the owner asks the service manager for more time, once at the stop and again each second, or each eighth of the limit where that is shorter, each ask naming half the limit.",
+        "The unit has no stop timeout for an ask to move, so the asks change nothing at a service manager that holds the launch's words.",
+        "A stop of the unit by stop or by a failed start reaches that command's limit with the owner running: the command releases nothing and exits 1.",
+        "stop asks each of its units to stop once and sends no unit a signal of its own, and the service manager sends the owner the stop signal and no kill.",
+        "Where a unit's owner has not ended at stop's limit, stop exits 1 and its line names the unit and says that the owner did not end inside stop's limit, that stop sent it no kill, asked no second stop and released nothing.",
+        "The owner then runs on and keeps its device, and start and every other command that reads the cycle's units take it as running.",
+        "Leave the state directory and the device as they are, watch the owner, and run stop again once it has ended. Where it never ends, hold the host and boot it.",
+        "stop releases nothing either where the end of a unit was not read, behind a listing of the units that fails or a row of it that names no unit, and its line then says that the end was not read.",
         "Over a state directory of another identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's end failed or it left a unit running, and 2 where it ended none and no custody mark holds it at 1",
         "The measure command takes that lock ahead of its admission and keeps it until its tenure holds the owner lock, or until it has handed the device back where no tenure does.",
         "A stop beside it ends no unit and releases nothing while the measure command keeps the lock, and its release is refused at the owner lock while the tenure runs.",
@@ -1577,13 +1582,15 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "its path spelled as its components, with no parent step, no final link",
         "/var/run as spelled and as resolved",
         "An input file (the workload, the manifest, the peer's two files, the boundary record) whose path lies in the state directory or passes through an entry of it is refused with exit 2 by each command that reads it",
-        "Behind a failed launch or wait, start releases the device only where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and stop ends the unit and releases",
+        "Behind a failed launch or wait, start asks its unit to stop once and releases the device only where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1.",
+        "Where the unit's owner has not ended at the limit of that stop, start's line says that the owner did not end and that start sent it no kill; the owner runs on, and a later stop releases once the owner has ended.",
         "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took, ready or endings record above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
         "check exits 2 too behind a warm or cold open with no pattern record, which it reads ahead of the end record",
         "start exits 1 where the test executable's path is unreadable or not UTF-8.",
         "start's wait for the open record fails where the owner's confirmed ready record holds another digest than the SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.",
         "fill and check exit 2 too where the pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count",
-        "The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit, which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole limit for the unit's end",
+        "The owner plans its stop inside half of KESTRIKE_CELL_LIMIT_S: it drains for at most a quarter of the limit, which leaves it a quarter for its clean stop, and stop waits one whole limit for the unit's end.",
+        "The unit has no stop timeout and takes no kill from the service manager: a stop of the unit sends the owner the stop signal once, however long the owner then takes.",
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");
     }

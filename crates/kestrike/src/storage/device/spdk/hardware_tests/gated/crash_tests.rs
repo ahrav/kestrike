@@ -13129,6 +13129,59 @@ fn answered(dir: &Path, released: bool) -> (Result<(), String>, Option<(u64, u64
     released_in(dir, released.then_some(()).ok_or(refused))
 }
 
+/// `Outlived` shows its units as the service manager shows an owner that did not end at a stop: deactivating,
+/// with a pending stop job.
+struct Outlived(Signalled);
+
+impl Units for Outlived {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        let rows = |unit: &String| super::super::cell::units::outlived(unit);
+        Ok(self.0.0.iter().flat_map(rows).collect())
+    }
+
+    fn stop(
+        &mut self,
+        unit: &str,
+        limit: u64,
+    ) -> Result<super::super::cell::units::Stopped, String> {
+        self.0.stop(unit, limit)
+    }
+
+    fn launched_over(&mut self, unit: &str, state: (u64, u64), limit: u64) -> Result<(), String> {
+        self.0.launched_over(unit, state, limit)
+    }
+}
+
+impl Signals for Outlived {
+    fn kill(&mut self, unit: &str, limit: u64) -> Result<(), String> {
+        self.0.kill(unit, limit)
+    }
+}
+
+/// A `kill` over an owner that did not end at its stop reads that unit as live, signals it as it signals any
+/// live unit, and releases behind its end.
+#[test]
+fn kill_signals_an_owner_that_outlived_its_stop_and_releases_behind_its_end() {
+    let cycle = Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.dir());
+    let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    let unit = super::super::cell::units::unit_name(base, 1);
+    let (held, launched) = opened(dir);
+    let units = Outlived(Signalled(vec![unit.clone()], true, launched));
+    let mut out = Vec::new();
+    let release = |_: &str, _: u64, _: &mut Vec<u8>| answered(dir, true);
+    let own = || Ok(release);
+    let custody = (Some(FIRST_BOOT), false);
+    let exit = kill_run(base, &held, units, &mut clock_us, own, custody, &mut out);
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(exit, 0, "{out}");
+    assert_eq!(
+        tagged(&out, "KILL"),
+        Some(json!({"unit": unit, "signal": "SIGKILL"}))
+    );
+}
+
 #[test]
 fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_release_or_a_mark() {
     let cycle = Cycle::new();
@@ -13180,7 +13233,7 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
     assert_eq!(
         run(lingering, (true, false), &mut stepped).0,
         1,
-        "a unit that stays listed behind the signal, with the device released"
+        "a unit that stays listed behind the signal: the release does not run"
     );
     taken(dir, 1, FIRST_BOOT, true).unwrap();
     assert_eq!(

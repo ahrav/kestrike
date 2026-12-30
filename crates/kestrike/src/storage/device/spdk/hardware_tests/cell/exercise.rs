@@ -207,11 +207,12 @@ open record reads accepted. A stale hit by the successor, at a version that the 
 invalidated, fails rule 1 in both arms where that last fill stands at a later version or where the former's
 fills are not credited; elsewhere an intact hit fails rule 2 in both arms behind a boundary record, and with
 no boundary record it is rule 6's to find, and the control arm leaves it unjudged.
-The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
-which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
-limit for the unit's end. The owner's release of the device behind its stop has no deadline of its own: it
-starts once the driver has stopped, whatever that timeout leaves. The owner's parting behind its stop has an
-end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the
+The owner plans its stop inside half of KESTRIKE_CELL_LIMIT_S: it drains for at most a quarter of the limit,
+which leaves it a quarter for its clean stop, and stop waits one whole limit for the unit's end. The unit has
+no stop timeout and takes no kill from the service manager: a stop of the unit sends the owner the stop signal
+once, however long the owner then takes. The owner's release of the device behind its stop has no deadline of
+its own: it starts once the driver has stopped, whatever that half leaves. The owner's parting behind its stop
+has an end one sixteenth of the limit ahead of that half, counted from the owner's first reading of the
 stop request while it serves. The end has no time left where the owner reads the stop request first ahead of
 its serve or behind it, and is unread where the clock cannot be read. Behind its release the owner reads the
 returned block node until that end. The owner attempts to publish status 1 and exits 1 where the clock is
@@ -221,7 +222,7 @@ the owner past that end. An open or read still held by the kernel stays on a thr
 stops waiting at the end and attempts to publish status 1. An owner that fails ahead of its serve
 hands the device back by the same release. The hand-back opens a node-read window of one whole limit
 when release returns and requires a whole read inside it. A resolution already in flight can delay
-hand-back past the window. If the service manager ends the owner before it publishes, no end record
+hand-back past the window. If the owner is ended before it publishes, no end record
 is written. A release the owner left undone is the stop case's,
 storage::device::spdk::hardware_tests::cell::commands::stop.
 Required variables:
@@ -529,8 +530,9 @@ fails behind the link of the ledger's name, its outcome is unknown: check exits 
 may stand. Ahead of a refusal fill may have repaired a torn tail of a standing ledger, and each may have
 created the lock file.
 start exits 1 if writing or flushing its OPEN line fails. start waits one limit for standard output to take
-that line, and a line that standard output has not taken at that limit is a failed write: start ends its unit
-and releases the device as behind a failed wait, and waits one limit as well for that release's RELEASE line.
+that line, and a line that standard output has not taken at that limit is a failed write: start asks its unit
+to stop and releases the device as behind a failed wait, and waits one limit as well for that release's
+RELEASE line.
 start exits 1 too where the units' listing,
 the start record, the bind, the custody check, the launch or the wait for the
 open record fails, where an identity record that start wrote stays behind a failed sync of the state
@@ -554,9 +556,11 @@ entries; the mark and the entry stay until the operator on the rig at rest remov
 start exits 1 where the test executable's path is unreadable or not UTF-8.
 start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
 SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
-Behind a failed launch or wait, start releases the device only
-where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and
-stop ends the unit and releases. start refuses a state directory that does not exist with exit 2
+Behind a failed launch or wait, start asks its unit to stop once and releases the device only
+where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1. Where
+the unit's owner has not ended at the limit of that stop, start's line says that the owner did not end and
+that start sent it no kill; the owner runs on, and a later stop releases once the owner has ended.
+start refuses a state directory that does not exist with exit 2
 and creates none. fill exits 0 at the pattern's end, 2 where the ledger already holds an
 act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), and 1 where the owner
 refuses, answers under another session than its open record's, the channel ends, or a ledger or a pattern
@@ -598,11 +602,11 @@ the stop mark cannot be written behind an unproven stop, the owner does not end:
 writes the mark again each second, and ending it there is a killed owner. Where a start's attach refuses with
 its controller still attached, the owner does not end either: its thread parks behind the attach's refusal,
 and ending it there is a killed owner. From an unproven stop until its mark
-stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each
-second, or each quarter of that timeout where that is shorter. While the manager takes the asks, a stop of the
+stands, the owner asks the service manager for more time, once at the stop and again each second, or each
+eighth of the limit where that is shorter, each ask naming half the limit. The unit has no stop timeout for
+an ask to move, so the asks change nothing at a service manager that holds the launch's words. A stop of the
 unit by stop or by a failed start reaches that command's limit with the owner running: the command releases
-nothing and exits 1. A reload of the service manager during that stop can end the owner at its unit's own stop
-timeout, which is a killed owner. The owner's queue holds each Rust
+nothing and exits 1. The owner's queue holds each Rust
 line sent through `said` until the mark stands. The owner and the measure command hold the lines that SPDK
 and DPDK log in a buffer of 65536 bytes until the queue is written, and write them behind it with the count
 of the lines a full buffer refused; where the mark's write fails, a thread of its own writes the lines held
@@ -643,6 +647,14 @@ its reason, makes its release where the state directory's identity admits one, a
 a stop over its own state directory, or by its name through the service manager. stop's read of a unit and its
 stop request are two calls: a unit that ends between them, and whose name a start over another state
 directory takes in that interval, receives the request.
+stop asks each of its units to stop once and sends no unit a signal of its own, and the service manager sends
+the owner the stop signal and no kill. Where a unit's owner has not ended at stop's limit, stop exits 1 and its
+line names the unit and says that the owner did not end inside stop's limit, that stop sent it no kill, asked
+no second stop and released nothing. The owner then runs on and keeps its device, and start and every other
+command that reads the cycle's units take it as running. Leave the state directory and the device as
+they are, watch the owner, and run stop again once it has ended. Where it never ends, hold the host and boot
+it. stop releases nothing either where the end of a unit was not read, behind a listing of the units that
+fails or a row of it that names no unit, and its line then says that the end was not read.
 stop waits one limit for standard output to take its RELEASE line, and start does so for the RELEASE line of
 a release ahead of its unit's launch: a line that standard output has not taken at that limit is a failed
 write, and the command exits 1.

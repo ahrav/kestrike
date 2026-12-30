@@ -49,9 +49,9 @@ use super::tools::{
     Clock, Printed, PrintedWithin, children_awaited, limits_as_errors, sha256_of, window,
 };
 use super::units::{
-    OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
-    digest_formed, ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit,
-    stop_timeout_ms, unit_name,
+    LISTED_PAST, OWNER_CASE, POLL, Runner, Systemd, Unended, Units, Unlaunched, awaited,
+    beside_refused, cased_words, digest_formed, loaded_another, none_above, prefix, quiesced,
+    ready_name, ready_record, stop_exit, stop_timeout_ms, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -255,8 +255,21 @@ fn commanded(
     }
 }
 
+/// `outlived` words an owner that a stop of its unit did not end inside `limit`, with the reading `cause` that
+/// says so.
+fn outlived(unit: &str, limit: &str, cause: &str) -> String {
+    format!("the owner of the unit {unit} did not end inside {limit} ({cause})")
+}
+
 /// `ceased` starts the `base.limit_s` window before it stops the unit of `ordinal` alone, and succeeds when the active
-/// listing omits that unit.
+/// listing omits that unit. It asks the unit to stop once and sends it no signal of its own.
+///
+/// # Errors
+///
+/// Where the stop request is unfinished at the limit, or a row still names the unit when the limit has passed,
+/// `ceased` says that the owner did not end and that start sent it no kill. A request that fails inside the limit
+/// and a listing that fails keep their own words, and a late reading that shows no row of the unit says that the
+/// unit was not seen ended inside the limit.
 pub(crate) fn ceased(
     units: &mut dyn Units,
     base: &Base,
@@ -265,15 +278,31 @@ pub(crate) fn ceased(
 ) -> Result<(), String> {
     let unit = unit_name(base, ordinal);
     let limit = window(clock, base.limit_s).ok_or("the clock")?;
-    units.stop(&unit, limit)?;
+    let outliving = |cause: &str| {
+        let outlived = outlived(&unit, "the limit of start's stop", cause);
+        format!("{outlived}: start sent it no kill and asked no second stop")
+    };
+    if let Err(error) = units.stop(&unit, limit) {
+        return Err(match clock().is_some_and(|now| now < limit) {
+            true => error,
+            false => outliving(&error),
+        });
+    }
     loop {
         let live = units.active(&prefix(base), limit)?;
+        let listed = live.iter().any(|live| live.named && live.unit == unit);
+        let shown = live.iter().any(|live| live.may_be(&unit));
         if !clock().is_some_and(|now| now < limit) {
-            return Err(format!(
-                "the unit {unit} was not seen ended inside the limit"
-            ));
+            return Err(match (listed, shown) {
+                (true, _) => outliving(LISTED_PAST),
+                (false, true) => format!(
+                    "the end of the unit {unit} was not read inside the limit: a row of the units' listing \
+                     names no unit"
+                ),
+                (false, false) => format!("the unit {unit} was not seen ended inside the limit"),
+            });
         }
-        if !live.iter().any(|live| live.may_be(&unit)) {
+        if !shown {
             return Ok(());
         }
         std::thread::sleep(POLL);
@@ -1077,12 +1106,12 @@ pub(crate) fn returned(
     last.is_ok()
 }
 
-/// The owner's parting ends this long ahead of the unit's stop timeout, for the signal's way to the owner's first
-/// reading and the end record behind the parting: one sixteenth of the limit.
+/// The owner's parting ends this long ahead of the time the owner plans for its stop ([`stop_timeout_ms`]), for the
+/// signal's way to the owner's first reading and the end record behind the parting: one sixteenth of the limit.
 const PARTING_RESERVE_US_PER_LIMIT_S: u64 = 62_500;
 
-/// `parting_end` is the reading at which a parting that follows a stop request read at `asked` ends: the unit's stop
-/// timeout behind `asked`, less the parting's reserve.
+/// `parting_end` is the reading at which a parting that follows a stop request read at `asked` ends: the time the
+/// owner plans for its stop behind `asked`, less the parting's reserve.
 pub(crate) fn parting_end(asked: Option<u64>, limit_s: u64) -> Option<u64> {
     let timeout_us = stop_timeout_ms(limit_s).checked_mul(1_000)?;
     let reserve_us = limit_s.checked_mul(PARTING_RESERVE_US_PER_LIMIT_S)?;
@@ -1142,9 +1171,9 @@ impl Hand<'_> {
 
     /// `whole` carries the admission record when the owner has one. The hand-back holds no reading of a stop
     /// request. Its release's wait behind its own bind takes no time where the stop is already requested when the
-    /// wait opens, and the span of a parting otherwise, which a stop timeout that starts behind the wait's opening
-    /// outlasts. The node wait's window of one whole limit opens at the clock's first reading after `release_under`
-    /// returns.
+    /// wait opens, and the span of a parting otherwise, which the time the owner plans for its stop, counted from
+    /// behind the wait's opening, outlasts. The node wait's window of one whole limit opens at the clock's first
+    /// reading after `release_under` returns.
     pub(crate) fn back(&self, lock: OwnerLock, whole: Option<&Recorded>, took: bool) {
         self.back_with(lock, whole, took, |error| told(format_args!("{error}")));
     }
@@ -1328,7 +1357,9 @@ impl Hand<'_> {
 }
 
 /// Behind an unproven driver stop, this process's owner lock holds custody of the device until the stop mark
-/// stands. `extending` requests more time for the process to write the stop mark before the unit sends SIGKILL.
+/// stands. `extending` sends the service manager the owner's asks for that stretch, each naming the time the
+/// owner plans for its stop. The unit has no stop timeout and takes no SIGKILL from the manager's stop, so the
+/// asks move nothing there: they are a second guard against a manager that holds a finite stop timeout.
 fn extending(limit_s: u64) -> std::io::Result<Extending> {
     let timeout = Duration::from_millis(stop_timeout_ms(limit_s));
     let socket = std::env::var_os(super::extend::NOTIFY_SOCKET);
@@ -2712,7 +2743,7 @@ pub(crate) fn submitted(
     let lane = (binder.case(), super::subcommands::started());
     let words = (image.map(drop))
         .and_then(|()| passable(&env))
-        .and_then(|()| cased_words(&unit, base.limit_s, launch, executable, lane));
+        .and_then(|()| cased_words(&unit, launch, executable, lane));
     let ran = words
         .map_err(Unlaunched::Unstarted)
         .and_then(|words| units.run(&words));
@@ -2872,12 +2903,12 @@ fn unidentified(
     reason: &str,
 ) -> i32 {
     let ended = window(clock, base.limit_s)
-        .ok_or_else(|| "the clock".to_owned())
-        .and_then(|limit| ended(base, state, units, (&mut *clock, limit)));
+        .ok_or_else(unclocked)
+        .and_then(|limit| quiesced(base, state, units, (&mut *clock, limit)));
     match ended {
         Ok(false) => usage(reason),
         Ok(true) => failed(&format!("{reason}: stop ended a unit and released nothing")),
-        Err(error) => failed(&format!("{reason}; {error}")),
+        Err(unended) => failed(&format!("{reason}; {}", kept_by_stop(&unended))),
     }
 }
 
@@ -2914,11 +2945,49 @@ pub(crate) fn alone(
     }
 }
 
-/// `stopped` propagates errors from `ended` and `stop_exit`. On success, it returns `stop_exit`'s status if `release`
-/// freed the device, or `1` otherwise. `stopped` calls `release(limit)` exactly when the second `window` call returns
-/// `Some(limit)`, even if `ended` is `Err`. `state` is the device and inode that stop expects for `base.state`.
-/// `stopped` returns an error if the device or inode of the directory admitted by `release`'s settle step differs
-/// from the corresponding value in `state`.
+/// `unclocked` is the failure of a stop whose clock gave no window: no unit was listed, so the end of the state
+/// directory's units is unread.
+fn unclocked() -> Unended {
+    let why = "the clock".to_owned();
+    Unended {
+        why: why.clone(),
+        alive: Vec::new(),
+        unread: Some(why),
+        aside: Vec::new(),
+    }
+}
+
+/// `kept_by_stop` words the failure of a stop's wait for its units. Where an owner of the state directory may
+/// still run, the words name each unit that was not seen ended and say that stop sent it no kill, and they say
+/// apart that a unit's end was not read; in both cases stop releases nothing. Every other failure keeps the
+/// wait's own line, [`Unended::why`].
+pub(crate) fn kept_by_stop(unended: &Unended) -> String {
+    if !unended.may_run() {
+        return unended.why.clone();
+    }
+    let alive = unended.alive.iter().map(|alive| match alive.late {
+        true => format!(
+            "{}: stop sent it no kill, asked no second stop and released nothing",
+            outlived(&alive.unit, "stop's limit", &alive.cause)
+        ),
+        false => format!(
+            "{}: stop releases nothing while the unit {} may run",
+            alive.cause, alive.unit
+        ),
+    });
+    let unread = unended.unread.iter().map(|cause| {
+        format!(
+            "the end of this state directory's units was not read ({cause}): stop released nothing"
+        )
+    });
+    let said: Vec<String> = alive
+        .chain(unread)
+        .chain(unended.aside.iter().cloned())
+        .collect();
+    said.join("; ")
+}
+
+/// `stopped` is [`stopped_by`] with the words of the cell's `stop`, [`kept_by_stop`].
 pub(crate) fn stopped(
     base: &Base,
     state: (u64, u64),
@@ -2926,11 +2995,40 @@ pub(crate) fn stopped(
     clock: &mut dyn FnMut() -> Option<u64>,
     release: impl FnOnce(u64) -> Freed,
 ) -> Result<i32, String> {
+    stopped_by(base, state, units, clock, release, &kept_by_stop)
+}
+
+/// `stopped_by` propagates errors from `quiesced`, in the words of `told`, and from `stop_exit`. On success, it
+/// returns `stop_exit`'s status if `release` freed the device, or `1` otherwise. `state` is the device and inode
+/// that stop expects for `base.state`. `stopped_by` returns an error if the device or inode of the directory
+/// admitted by `release`'s settle step differs from the corresponding value in `state`.
+///
+/// `stopped_by` releases nothing under an owner that may still run. It calls `release(limit)` exactly when the
+/// second `window` call returns `Some(limit)` and `quiesced` either succeeded or failed with no unit of the state
+/// directory left unended and no end unread ([`Unended::may_run`]): behind units that were set aside as another
+/// directory's, and behind a listing that came late and held no unit. It makes no call of `release` where a unit
+/// was not seen ended, where a listing failed, where a row named no unit, or where the clock gave no window for
+/// the wait. The unit's row decides, and the owner lock alone never does: an owner runs without that lock ahead
+/// of its take and behind its own release.
+pub(crate) fn stopped_by(
+    base: &Base,
+    state: (u64, u64),
+    units: &mut dyn Units,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    release: impl FnOnce(u64) -> Freed,
+    told: &dyn Fn(&Unended) -> String,
+) -> Result<i32, String> {
     let ended = window(clock, base.limit_s)
-        .ok_or_else(|| "the clock".to_owned())
-        .and_then(|limit| ended(base, state, units, (&mut *clock, limit)));
-    let (freed, held) = window(clock, base.limit_s).map_or((false, None), release);
-    let exit = ended.and_then(|ended_now| stop_exit(&base.state, base, ended_now))?;
+        .ok_or_else(unclocked)
+        .and_then(|limit| quiesced(base, state, units, (&mut *clock, limit)));
+    let due = !ended.as_ref().is_err_and(Unended::may_run);
+    let (freed, held) = match due {
+        true => window(clock, base.limit_s).map_or((false, None), release),
+        false => (false, None),
+    };
+    let exit = ended
+        .map_err(|unended| told(&unended))
+        .and_then(|ended_now| stop_exit(&base.state, base, ended_now))?;
     if held.is_some_and(|held| held != state) {
         return Err(
             "state-directory: the settle step's owner lock holds another directory than stop's"

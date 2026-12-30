@@ -19,7 +19,7 @@ use super::tools::Watched;
 use super::units::{
     LISTING_BYTES, Listing, Live, OWNER_CASE, POLL, Ran, Runner, Stopped, Systemd, TOOL_PATH,
     Units, Unlaunched, Waited, awaited, awaited_by, census, closed, ended, ended_by, jobs_words,
-    launched, list_words, live_units, named, none_above, over_budget, own_unit,
+    launched, list_words, live_units, named, none_above, outlived, over_budget, own_unit,
     pending_ready_record, queued_units, ran, ready_digest, ready_record, reaped, run_words,
     show_words, stated_over, stop_exit, stop_exit_by, stop_status, stop_timeout_ms, stop_words,
     system_tool, unit_name, waited,
@@ -1530,7 +1530,7 @@ other-4-1.service loaded active running other
         ["stop", "--", "-dash-1-4-1.service"]
     );
     let env = [("KESTRIKE_CELL_RUN".to_owned(), "made-run-1".to_owned())];
-    let words = run_words("made-run-1-4-1", 60, &env, "/opt/kestrike-test");
+    let words = run_words("made-run-1-4-1", &env, "/opt/kestrike-test");
     assert_eq!(
         words,
         [
@@ -1538,7 +1538,8 @@ other-4-1.service loaded active running other
             "--collect",
             "--quiet",
             "--property=LimitMEMLOCK=infinity",
-            "--property=TimeoutStopSec=30000ms",
+            "--property=TimeoutStopSec=infinity",
+            "--property=SendSIGKILL=no",
             "--property=NotifyAccess=main",
             "--setenv=KESTRIKE_CELL_RUN=made-run-1",
             "/opt/kestrike-test",
@@ -1609,6 +1610,61 @@ fn the_census_keeps_a_unit_whose_start_job_runs_between_its_two_readings() {
     assert_eq!(units, ["made-run-1-4-1", unit]);
     let mut refused = |name: &str, _: &[String]| Err(format!("{name}: exit status: 1"));
     assert!(census("made-run-1-4-", &mut refused).is_err());
+}
+
+/// An owner that did not end at its stop reads as live: by its unit's row, by its stop job, and by both. The row
+/// of a unit under a stop job carries the job's word as a fifth field ahead of the description, and the row of a
+/// unit with no job carries none: the census reads the first four fields of each. A unit that did end, failed or
+/// dead and with no job, reads as ended.
+#[test]
+fn the_census_reads_an_owner_that_outlived_its_stop_as_live_and_an_ended_unit_as_ended() {
+    let unit = "made-run-1-4-1";
+    let live = |state: &str| Live {
+        unit: unit.to_owned(),
+        state: Some(state.to_owned()),
+        named: true,
+    };
+    assert_eq!(
+        outlived(unit),
+        [live("deactivating")],
+        "the row and the job"
+    );
+    let under_a_job =
+        format!("{unit}.service loaded deactivating stop-sigterm stop /opt/kestrike-test\n");
+    let with_no_job = format!("{unit}.service loaded active running /opt/kestrike-test\n");
+    let job = format!("4711 {unit}.service stop running\n");
+    let read = |jobs: &str, rows: &str| {
+        let mut listed = |_: &str, words: &[String]| {
+            Ok(match words[0].as_str() {
+                "list-jobs" => jobs.to_owned(),
+                _ => rows.to_owned(),
+            })
+        };
+        census("made-run-1-4-", &mut listed).unwrap()
+    };
+    assert_eq!(
+        read("", &under_a_job),
+        [live("deactivating")],
+        "the row of a unit under a stop job, alone"
+    );
+    assert_eq!(
+        read("", &with_no_job),
+        [live("active")],
+        "the row of a unit with no job"
+    );
+    assert_eq!(
+        read(&job, ""),
+        [live("stop running job")],
+        "the stop job alone"
+    );
+    for ended in ["failed failed", "inactive dead"] {
+        let row = format!("{unit}.service loaded {ended} /opt/kestrike-test\n");
+        assert_eq!(
+            read("", &row),
+            Vec::<Live>::new(),
+            "a unit that ended: {ended}"
+        );
+    }
 }
 
 #[test]
@@ -2977,10 +3033,9 @@ fn the_unit_s_words_name_the_owner_case_they_are_given() {
     use super::units::cased_words;
     let env = [("KESTRIKE_CELL_RUN".to_owned(), "made-run-1".to_owned())];
     let executable = "/opt/kestrike-test";
-    let words = run_words("made-run-1-4-1", 60, &env, executable);
+    let words = run_words("made-run-1-4-1", &env, executable);
     let ebs = cased_words(
         "made-run-1-4-1",
-        60,
         (&env, &[]),
         executable,
         (OWNER_CASE, super::subcommands::Started::Case),
@@ -2990,7 +3045,6 @@ fn the_unit_s_words_name_the_owner_case_they_are_given() {
     let unset = ["KESTRIKE_CELL_KEYS", "KESTRIKE_CELL_EVENT"].map(str::to_owned);
     let mut unsetting = cased_words(
         "made-run-1-4-1",
-        60,
         (&env, &unset),
         executable,
         (OWNER_CASE, super::subcommands::Started::Case),
@@ -3013,7 +3067,6 @@ fn the_unit_s_words_name_the_owner_case_they_are_given() {
     let case = "storage::device::spdk::hardware_tests::cell::binding::kinds::owner";
     let mut other = cased_words(
         "made-run-1-4-1",
-        60,
         (&env, &[]),
         executable,
         (case, super::subcommands::Started::Case),
@@ -3879,10 +3932,140 @@ fn the_units_of_systemd_read_a_unit_s_launch_from_the_environment_systemctl_show
     assert_eq!(tokens(raw), body);
     let literals: Vec<&str> = raw.split('"').skip(1).step_by(2).collect();
     assert_eq!(literals, ["systemctl", "systemctl show {unit}: {status}"]);
-    let ended = &source[source.find("\npub(crate) fn ended_by(").unwrap()..];
+    let ended = &source[source.find("\npub(crate) fn quiesced_by(").unwrap()..];
     let ended = &ended[..ended.find("\n}\n").unwrap()];
     let read = ended.find("units.launched_over(&live.unit, state, limit_us)");
     let request = ended.find("units.stop(&live.unit, limit_us)");
     assert!(read.is_some() && read < request, "{ended}");
     assert_eq!(ended.matches("units.stop(").count(), 1, "{ended}");
+}
+
+/// The first premise of the case under the service manager that this process does not meet, or `None`.
+fn unmanaged() -> Option<String> {
+    if super::commands::own_euid() != 0 {
+        return Some(
+            "the case needs root, since the cell's units are the system manager's".to_owned(),
+        );
+    }
+    let host = super::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        return Some("the case needs the host's PID namespace".to_owned());
+    }
+    for tool in ["systemd-run", "systemctl"] {
+        if let Err(absent) = system_tool(tool) {
+            return Some(format!("the case needs {tool}: {absent}"));
+        }
+    }
+    let asked = super::units::shown_words("-", "Version");
+    match Systemd::new(10).ran("systemctl", &asked[..3], (true, u64::MAX)) {
+        Ok((status, _)) if status.success() => None,
+        Ok((status, _)) => Some(format!("the system's manager does not answer: {status}")),
+        Err(unasked) => Some(format!("the system's manager does not answer: {unasked}")),
+    }
+}
+
+/// Under the system's service manager, a stop of a unit that was launched under the launch's own words reaches
+/// the command's limit over a main process that takes the stop signal and does not end. The stop fails inside
+/// that limit with the words of a stop at its limit and calls no release. The process took the stop signal once,
+/// is the unit's main process as before and runs, so no signal ended it. The census reads the unit as live,
+/// deactivating. The case then ends its own stand-in by the process ID it read and waits for the unit's row to
+/// go.
+///
+/// The stand-in is a shell under the unit name of a run that this process alone names. Where a premise is not
+/// met, the case prints one `skipped:` line that names it and shows nothing.
+#[test]
+fn a_stop_at_its_limit_under_the_service_manager_sends_the_owner_no_kill_and_keeps_its_unit_listed()
+{
+    use std::os::unix::fs::MetadataExt;
+    if let Some(premise) = unmanaged() {
+        eprintln!("skipped: {premise}");
+        return;
+    }
+    const PATIENCE: Duration = Duration::from_secs(60);
+    let scratch = Scratch::new();
+    let mut base = base(scratch.path());
+    base.run = format!("stop-limit-case-{}", std::process::id());
+    base.limit_s = 3;
+    let (unit, cycle) = (unit_name(&base, 1), super::units::prefix(&base));
+    let meta = std::fs::metadata(&base.state).unwrap();
+    let state = (meta.dev(), meta.ino());
+    let signals = scratch.path().join("signals");
+    let stated = format!("{}:{}", state.0, state.1);
+    let env = [(super::inputs::Reader::name("STATE_ID"), stated)];
+    let lane = (OWNER_CASE, super::subcommands::Started::Case);
+    let launch = super::units::cased_words(&unit, (&env, &[]), "/bin/sh", lane).unwrap();
+    let mut words: Vec<String> = launch
+        .into_iter()
+        .take_while(|word| word.starts_with("--"))
+        .collect();
+    let counting = "trap 'echo TERM >> \"$1\"' TERM; echo ready >> \"$1\"; \
+                    while :; do sleep 0.1 & wait $!; done";
+    let shell = ["/bin/sh", "-c", counting, "sh", signals.to_str().unwrap()];
+    words.extend(shell.map(str::to_owned));
+    let mut units = Systemd::new(base.limit_s);
+    assert_eq!(units.run(&words), Ok(()), "the launch: {words:?}");
+    let told = || std::fs::read_to_string(&signals).unwrap_or_default();
+    let began = Instant::now();
+    while !told().contains("ready") {
+        assert!(began.elapsed() < PATIENCE, "the stand-in counts no signal");
+        std::thread::sleep(POLL);
+    }
+    let main = |units: &mut Systemd| {
+        let asked = super::units::shown_words(&unit, "MainPID");
+        let (status, text) = units.ran("systemctl", &asked, (true, u64::MAX)).unwrap();
+        assert!(status.success(), "systemctl show {unit}: {status}");
+        text.trim().parse::<libc::pid_t>().unwrap()
+    };
+    let owner = main(&mut units);
+    assert!(owner > 0, "the unit's main process: {owner}");
+    let released = Cell::new(0_u32);
+    let release = |_| {
+        released.set(released.get() + 1);
+        (true, None)
+    };
+    let began = Instant::now();
+    let stopped = super::commands::stopped(&base, state, &mut units, &mut clock_us, release);
+    let took = began.elapsed();
+    let live = units.active(&cycle, u64::MAX);
+    let (still, taken) = (main(&mut units), told());
+    // SAFETY: signal 0 sends nothing: the call reads whether a process of this ID exists.
+    let runs = unsafe { libc::kill(owner, 0) } == 0;
+    // SAFETY: `owner` is the main process that the unit of this case's own name showed, a shell that this case
+    // launched.
+    let ended = unsafe { libc::kill(owner, libc::SIGKILL) };
+    let began = Instant::now();
+    let gone = loop {
+        match units.active(&cycle, u64::MAX) {
+            Ok(listed) if listed.is_empty() => break Ok(()),
+            listed if began.elapsed() >= PATIENCE => break Err(listed),
+            _ => std::thread::sleep(POLL),
+        }
+    };
+    let words = format!(
+        "the owner of the unit {unit} did not end inside stop's limit (systemctl stop {unit}: systemctl: \
+         unfinished at the limit): stop sent it no kill, asked no second stop and released nothing"
+    );
+    assert_eq!(stopped, Err(words));
+    let limit = Duration::from_secs(base.limit_s);
+    assert!(limit <= took && took < limit * 2, "stop's time: {took:?}");
+    assert_eq!(released.get(), 0, "stop called the release");
+    assert_eq!(
+        taken.matches("TERM").count(),
+        1,
+        "the stop signals: {taken:?}"
+    );
+    assert!(runs, "the stand-in ended at the stop");
+    assert_eq!(still, owner, "the unit's main process behind the stop");
+    let deactivating = Live {
+        unit: unit.clone(),
+        state: Some("deactivating".to_owned()),
+        named: true,
+    };
+    assert_eq!(
+        live,
+        Ok(vec![deactivating]),
+        "the unit's row behind the stop"
+    );
+    assert_eq!(ended, 0, "the case ended its own stand-in");
+    assert_eq!(gone, Ok(()), "the unit's row behind the stand-in's end");
 }
