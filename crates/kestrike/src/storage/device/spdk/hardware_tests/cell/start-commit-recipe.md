@@ -72,6 +72,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `window_ended`, `serving_member` | the look a rig makes each turn at the serving window on the Report basis, which returns `window-closed` or `serving-withdrawn` where the run ends by it, and the record's member `serving` from what the looks observed | `None` from both: the start form's authority reads a clock that stays at 0 inside a window of `u64::MAX` microseconds, and its record holds no `serving` |
 | `serving` | the owner's SIGTERM guard, installed with no write, and the banner the owner queues through `said` | the start commit's `Serving::start`, which writes the banner at once, and no banner to queue |
 | `forward_single_reach!` | the capped driver's forwards of the single-reach statement, the drain word, the latched loss and the loss word | expands to nothing |
+| `forward_reaping_pick!` | the capped driver's forward of the reaping pick, `pick_arrived`, which reaps the device's completions and releases no submission | expands to nothing |
 | `cold_authority` | the authority a cold open attaches under, carrying the shape's layout: the head's attach binds that layout and admits the tenure's checkpoint units and suffix blocks under it alone | the authority as given: the start commit's cold attach admits a layout by its count of metadata units |
 | `membership` | `capture_membership_guard`, the pool's one try of the capture mutex for a membership change, which settles a poisoned mutex and returns the guard | the start commit's `capture_membership_lock`, the same try, which settles a poisoned mutex itself and returns the guard alone, where the head's method of that name returns an `Unsettled`, which yields the guard through `settle` alone |
 | `generation_wait` | the time the authority waits for its generation, `generation_wait_us`, which a cold open's wait takes out of the time it holds against the rig's patience | no time: the start commit's authority holds no wait of a generation |
@@ -227,9 +228,10 @@ other `.rs` file of this directory beside the two binding files, `cell/binding.r
 and the files under `cell/binding/`, which the case's walk reads and leaves out of its count.
 The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
-and the loss word, and `forward_write_list!` alone for its forwards of the longest write, the longest read, a write list, the
+and the loss word, `forward_write_list!` alone for its forwards of the longest write, the longest read, a write list, the
 service's wait, the statistics handle, the ring
-and the write lane. Their bodies stand in the binding file, as the next paragraph states, and the cases of the
+and the write lane, and `forward_reaping_pick!` alone for its forward of the reaping pick. Their bodies stand
+in the binding file, as the next two paragraphs state, and the cases of the
 first four and of the write list stand in `cell/binding/forward_tests.rs`.
 
 The binding file also holds the macro `forward_single_reach!`, which `cell/cap.rs` expands inside the capped
@@ -306,6 +308,18 @@ line, so the run gives no stop time, and RECORD's `cut` keeps the stop's cut, wi
 line. A run on the head form therefore
 makes those reads of the inner driver, and the table of the start commit makes none of them.
 
+The binding file also holds the macro `forward_reaping_pick!`, which `cell/cap.rs` expands inside the same
+impl. In `cell/binding.rs` it expands to one method, `pick_arrived`, which returns the inner driver's answer
+unchanged: the pick that reaps the device's completions and releases no submission. In `cell/binding_start.rs`
+it expands to an empty item list, since the `Disk` trait of the start commit holds no such method, so the
+forward adds no method to the capped driver's impl that the start tree's trait lacks. The case
+`binding_tests::the_capped_driver_defines_each_method_of_the_tree_s_disk_trait` holds that the impl does not
+name `pick_arrived` itself, and that its own methods with the methods of the three macros' arms are the methods of
+the tree's trait, each once. The head's command table calls `pick_arrived` in its
+reaping poll alone, `CommandTable::poll_arrived`, which `Volume::take_arrived` makes for the soak's deadline
+collection. No line of this directory makes that poll or calls `take_arrived`, so no step of the cell reaches
+the forward, inside a timed span or outside one.
+
 The binding file also holds `HeldLog`, which `cell/commands.rs` opens around the owner's run, `cell/measure.rs`
 around the measure command, and whose `aside` the stop mark's hold calls. `cell/binding/held_log.rs` and its
 cases' file `cell/binding/held_log_tests.rs` are the two files of the executor that name a log function of the
@@ -334,7 +348,8 @@ block-write verdict the storage holds, and the area is built under the verdict o
 each with its case. In `cell/binding_start.rs` the seal is the CRC kernel and the area is built from the
 profile and the units, which are the arguments the checkpoint and the metadata area of the start commit take.
 In the binding file's calls for the seal, the area and the driver's teardown, apart from the capped driver's
-forwards that the paragraph on `forward_single_reach!` lists, a baseline on the start form and a run on the head
+forwards that the paragraphs on `forward_single_reach!` and on `forward_reaping_pick!` list, a baseline on the
+start form and a run on the head
 form differ by the verdict's read at those two places and by the detach's form at the driver's teardown, and
 neither read stands inside a
 timed span: a clean stop's checkpoint and a zeroing each end ahead of the next span's first clock reading. The
