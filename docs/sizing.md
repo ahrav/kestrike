@@ -1023,7 +1023,8 @@ of this tree checks a host's owners against its instance's limits:
 reports behind the fact what was held back: `entries.exceeded` of its host
 report holds four times in microseconds, two for the volume's limits and two
 for the instance's, each counted from the volume's attachment. The
-difference between two reports of one tenure is the time that I/O was held
+difference between two reports of one tenure that stand two seconds or more
+apart is the time that I/O was held
 back between them. No alarm row reads it.
 
 By that rule an owner of the session store's 28
