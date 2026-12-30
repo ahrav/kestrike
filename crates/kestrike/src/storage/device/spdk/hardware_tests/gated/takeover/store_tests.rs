@@ -97,6 +97,11 @@ fn stream(setup: &Setup) -> (String, Value) {
     (text, value)
 }
 
+/// `ABC` and `LONG_SHA256` are reference digests for the standard's `abc` and 56-byte test messages, respectively.
+const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+const LONG: &str = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+const LONG_SHA256: &str = "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1";
+
 /// On a made mark the stream's record states the store as it stands ahead of each publication: at the answer to an ask,
 /// at a further ask's, and at the first record of the stream's end, whose listing the later records of that end repeat. A
 /// store that does not read whole is null there and holds up no record. In the form `self` no record has the member.
@@ -111,13 +116,16 @@ fn the_stream_s_records_list_the_store_at_each_answer_and_once_at_the_stream_s_e
             ..arms(&setup, 0)
         });
         let mut disk = Recorder::new(inner.clone(), own(), desk, &arena, Kept::default());
-        let states = |listing: &Value, ended: bool, what: &str| {
+        let ledger = setup.state.join("ledger");
+        let states = |listing: &Value, read: &Value, ended: bool, what: &str| {
             let (text, record) = stream(&setup);
             assert_eq!(record["ended"].is_null(), !ended, "{form:?} {what}: {text}");
             let expected = form.made().then_some(listing);
             assert_eq!(record.get("store_files"), expected, "{form:?} {what}");
+            let expected = form.made().then_some(read);
+            assert_eq!(record.get("ledger"), expected, "{form:?} {what}");
             let record: Pending = serde_json::from_str(&text).unwrap();
-            let whole = !form.made() || !listing.is_null();
+            let whole = !form.made() || !(listing.is_null() || read.is_null());
             assert_eq!(
                 record.clone().listed(form).is_ok(),
                 whole,
@@ -130,30 +138,43 @@ fn the_stream_s_records_list_the_store_at_each_answer_and_once_at_the_stream_s_e
             };
             assert!(record.listed(other).is_err(), "{form:?} {what}");
         };
+        let (short, long) = (
+            json!({"bytes": 3, "sha256": ABC}),
+            json!({"bytes": 56, "sha256": LONG_SHA256}),
+        );
         let first = laid(&setup, &[("page-1-0", "a"), ("shard-1", "b")]);
+        std::fs::write(&ledger, "abc").unwrap();
         asks(&setup.state, 1, Act::Pending);
         passed(&mut disk);
         turned(&mut disk, 8);
-        states(&first, false, "the answer");
+        states(&first, &short, false, "the answer");
         std::fs::remove_dir_all(setup.state.join(crate::soak::STORE_DIR)).unwrap();
+        std::fs::write(&ledger, LONG).unwrap();
         asks(&setup.state, 2, Act::Pending);
         turned(&mut disk, 8);
-        states(&Value::Null, false, "no store directory");
+        states(&Value::Null, &long, false, "no store directory");
         let second = laid(&setup, &[("page-1-0", "a"), ("shard-1", "c")]);
+        std::fs::remove_file(&ledger).unwrap();
         asks(&setup.state, 3, Act::Pending);
         turned(&mut disk, 8);
-        states(&second, false, "a further answer");
+        states(&second, &Value::Null, false, "no ledger");
+        std::fs::write(&ledger, "abc").unwrap();
+        asks(&setup.state, 4, Act::Pending);
+        turned(&mut disk, 8);
+        states(&second, &short, false, "a further answer");
         let third = laid(&setup, &[("shard-1", "d")]);
+        std::fs::write(&ledger, LONG).unwrap();
         let tokens = inner.own(0);
         inner.ends(tokens[0], CONFLICT);
         turned(&mut disk, 8);
-        states(&third, true, "the stream's end");
+        states(&third, &short, true, "the stream's end");
         laid(&setup, &[("shard-1", "e")]);
+        std::fs::remove_file(&ledger).unwrap();
         for token in &tokens[1..] {
             inner.ends(*token, LANDED);
         }
         turned(&mut disk, 8);
-        states(&third, true, "behind the last terminal");
+        states(&third, &short, true, "behind the last terminal");
         assert_eq!(stream(&setup).1["ended"]["outstanding"], 0);
     }
 }

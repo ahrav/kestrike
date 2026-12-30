@@ -23,7 +23,7 @@ use super::super::instants::{self, recorded};
 use super::super::reading::launched;
 use super::form::Form;
 use super::records::{ASK, Answer, Ask, Pending};
-use super::store::{Listing, listed};
+use super::store::{Closed, Listing, ledger, listed};
 
 /// What the owner's thread hands the worker: a look for an ask whose number is above `answered`, or a record's line.
 pub(super) enum Piece {
@@ -100,6 +100,7 @@ pub(super) struct Worker {
     started: Option<String>,
     lists: bool,
     closing: Option<(u64, Listing)>,
+    answered: Option<(u64, Option<Closed>)>,
     pieces: Receiver<Piece>,
     done: SyncSender<Done>,
     ahead: Option<Ahead>,
@@ -123,6 +124,7 @@ impl Worker {
             ordinal,
             lists: form.made(),
             closing: None,
+            answered: None,
             pieces: handed,
             done: answers,
             ahead: AHEAD.take(),
@@ -195,7 +197,20 @@ impl Worker {
             self.closing = Some((record.first, listing.clone()));
         }
         record.store_files = Some(listing);
-        (instants::line(&record), unlisted)
+        let (read, unread) = match self.answered.take() {
+            Some((first, read)) if record.ended.is_some() && first == record.first => (read, None),
+            _ if record.ended.is_some() => (None, None),
+            _ => ledger(&self.dir),
+        };
+        self.answered = Some((record.first, read.clone()));
+        record.ledger = Some(read);
+        let untold = [
+            unlisted.map(|why| format!("the listing of the store: {why}")),
+            unread.map(|why| format!("the reading of the ledger: {why}")),
+        ];
+        let untold: Vec<String> = untold.into_iter().flatten().collect();
+        let untold = (!untold.is_empty()).then(|| untold.join("; "));
+        (instants::line(&record), untold)
     }
 
     /// `publish` writes `line` under the name of the start's record of `kind`, with its syncs.

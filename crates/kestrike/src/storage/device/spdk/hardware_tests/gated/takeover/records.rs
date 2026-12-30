@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::super::super::cell::exercise::record_name;
 use super::block::{Differs, Ranges};
 use super::form::{EXTENTS, Form, UNIT};
-use super::store::{Listing, stated};
+use super::store::{Closed, Listing, stated};
 use crate::storage::{Classification, DeviceStatus};
 
 /// The kind of the ask's name: `cell-takeover-ask.<ordinal>`.
@@ -124,21 +124,42 @@ pub(super) struct Pending {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) store_files: Option<Listing>,
+    #[serde(
+        default,
+        deserialize_with = "stated",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) ledger: Option<Option<Closed>>,
+}
+
+fn unstated<T>(
+    stated: &Option<Option<T>>,
+    made: bool,
+    (member, unread): (&str, &str),
+) -> Option<String> {
+    match (stated, made) {
+        (Some(Some(_)), true) | (None, false) => None,
+        (Some(None), true) => Some(unread.to_owned()),
+        (None, true) => Some(format!("no {member} beside a word that takes a made mark")),
+        (Some(_), false) => Some(format!("{member} beside a word that takes no made mark")),
+    }
 }
 
 impl Pending {
-    /// `listed` passes a record of a running stream that states its store as a start of the form `form` does: whole on a
-    /// made mark, and not at all elsewhere.
+    /// `listed` requires both `store_files` and `ledger` to be `Some(Some(_))` when `form.made()` is true and `None` when
+    /// it is false.
     ///
     /// # Errors
     ///
     /// The record's name with what it states.
     pub(super) fn listed(self, form: Form) -> Result<Self, String> {
-        let what = match (&self.store_files, form.made()) {
-            (Some(Some(_)), true) | (None, false) => return Ok(self),
-            (Some(None), true) => "no whole listing of the store",
-            (None, true) => "no store_files beside a word that takes a made mark",
-            (Some(_), false) => "store_files beside a word that takes no made mark",
+        let made = form.made();
+        let store = ("store_files", "no whole listing of the store");
+        let ledger = ("ledger", "no reading of the ledger");
+        let what = unstated(&self.store_files, made, store)
+            .or_else(|| unstated(&self.ledger, made, ledger));
+        let Some(what) = what else {
+            return Ok(self);
         };
         let name = record_name(Self::KIND, self.of.ordinal);
         Err(format!("{name} states {what}"))

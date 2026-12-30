@@ -167,7 +167,7 @@ impl Desk {
             }
             Done::Record(Ok(unlisted)) => {
                 if let Some(why) = unlisted {
-                    told(format_args!("the listing of the store: {why}"));
+                    told(format_args!("{why}"));
                 }
             }
             Done::Record(Err(why)) => {

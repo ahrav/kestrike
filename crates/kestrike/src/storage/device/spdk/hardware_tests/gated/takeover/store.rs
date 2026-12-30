@@ -10,6 +10,8 @@ use std::path::Path;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use super::super::super::cell::boundary::closed;
+use super::super::super::cell::ledger::LEDGER;
 use super::super::successor::digests;
 
 /// One file of a store directory as a record lists it: its name, and the SHA-256 of its bytes as 64 lowercase
@@ -34,10 +36,28 @@ pub(super) fn listed(dir: &Path) -> (Listing, Option<String>) {
     }
 }
 
-/// `stated` reads a member that holds a listing, null for one that was not read whole, so an absent member alone reads
-/// as none.
-pub(super) fn stated<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Listing>, D::Error> {
-    Listing::deserialize(from).map(Some)
+/// A record identifies the state directory's ledger by byte length and SHA-256 digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Closed {
+    pub(super) bytes: u64,
+    pub(super) sha256: String,
+}
+
+pub(super) fn ledger(dir: &Path) -> (Option<Closed>, Option<String>) {
+    match closed(&dir.join(LEDGER)) {
+        Ok((bytes, sha256)) => (Some(Closed { bytes, sha256 }), None),
+        Err(error) => (None, Some(format!("{:?}", error.kind()))),
+    }
+}
+
+/// `stated` maps explicit `null` to `Some(None)`, distinguishing it from the default `None` for a missing field.
+pub(super) fn stated<'de, D, T>(from: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(from).map(Some)
 }
 
 /// `unchanged` holds the store to one content at three instants: `running` and `closing` are the member `store_files` of
