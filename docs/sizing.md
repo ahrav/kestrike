@@ -1753,6 +1753,15 @@ at nine tenths 3 and 25 in 100 were. A drive under a stated load of a half keeps
 room for such a time. INVALIDATEs wait for no drive: each of 115,274 sent inside
 a stop was answered inside it.
 
+An owner on `ebs` holds fewer INVALIDATEs through a stop. Its journal keeps 8
+sealed blocks that wait for a write command where the volume states one of its
+two rates or none, and 32 where it states both. While the volume takes no write
+the INVALIDATEs fill those blocks, and one past them gets no answer. In runs on a
+simulated volume, at 425 INVALIDATEs a second, the owner answered 395 to 398 in a
+stop with 8 blocks, the first 0.9 s of it, and 1,978 to 2,002 with 32, the first
+4.6 s. With 8, each that was asked again behind the stop was answered then. State
+both rates of a volume whose service purges.
+
 Each of the 23 puts has a waiting place for a free run of units, as each of
 the 4 puts has on `ebs`.
 
