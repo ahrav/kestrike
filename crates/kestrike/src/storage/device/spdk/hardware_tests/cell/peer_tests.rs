@@ -738,22 +738,32 @@ fn a_fragment_that_the_owner_loses_goes_again_alone_and_the_fill_ends() {
     });
 }
 
-/// Five fragments went. Each step is a receipt's base and mask, its instant in milliseconds, and the fragments that the
-/// peer then owes again. Its last one lies 3 ms behind the first receipt that asked for fragment 1.
+/// Twelve fragments went. Each step is an instant in microseconds, the receipt of base 1 that arrives then, if one does, and the fragments that the peer then owes again. A fragment left out goes again 500 us behind the first receipt that left it out, alone, and one that a later receipt names does not go. One that went again waits 3 ms for the next. Fragment 9 lies in the flow of fragment 1, so a receipt that names it shows fragment 1 lost.
 #[test]
-fn a_fragment_that_receipts_leave_out_is_asked_for_once_in_three_milliseconds() {
-    let mut put = Put::new((Step::Ready, 5), FRAGMENT_LEN, None);
-    let steps: [((u32, u64), u64, &[u32]); 6] = [
-        ((1, 0), 10, &[]),
-        ((1, 0b1), 11, &[1]),
-        ((1, 0b11), 12, &[]),
-        ((1, 0b101), 13, &[3]),
-        ((0, 0b111), 13, &[]),
-        ((1, 0b101), 14, &[1]),
+fn a_fragment_that_a_receipt_leaves_out_goes_again_alone_behind_the_client_s_gap_wait() {
+    let mut put = Put::new((Step::Ready, 12), FRAGMENT_LEN, None);
+    let steps: [(u64, Option<u64>, &[u32]); 14] = [
+        (9_000, Some(0), &[]),
+        (10_000, Some(0b1), &[]),
+        (10_300, Some(0b11), &[]),
+        (10_499, None, &[]),
+        (10_500, None, &[1]),
+        (11_000, Some(0b11), &[]),
+        (13_400, Some(0b1011), &[]),
+        (13_600, Some(0b1111), &[]),
+        (13_900, None, &[]),
+        (14_100, None, &[1]),
+        (17_000, Some(0b1000_1111), &[]),
+        (17_100, Some(0b1000_1111), &[1]),
+        (17_499, None, &[]),
+        (17_500, None, &[6, 7, 8]),
     ];
-    for (at, (receipt, ms, owed)) in steps.into_iter().enumerate() {
-        put.receipt(receipt, ms * 1_000_000);
-        assert_eq!(std::mem::take(&mut put.again), owed, "step {at}");
+    for (step, (us, mask, owed)) in steps.into_iter().enumerate() {
+        match mask {
+            Some(mask) => put.receipt((1, mask), us * 1_000),
+            None => assert_eq!(put.gap_ends(us * 1_000), !owed.is_empty(), "step {step}"),
+        }
+        assert_eq!(std::mem::take(&mut put.again), owed, "step {step}");
     }
 }
 

@@ -9,10 +9,10 @@ use super::memory::{Inside, Port, Posted};
 use super::ops::{Class, Compare, Op};
 use super::peer::{Form, GETS, LARGE, LaidLines, NEAR_NS, Phase, READY, SMALL, Shared, Wire, seat};
 use crate::net::{
-    Bootstrap, Caps, Direction, FRAGMENT_LEN, FragmentGeometry, HEADER_LEN, HEADER_TAG_LEN, Header,
-    KeyEntry, KeyRing, Kind, MAX_DATAGRAM, MAX_PACKED_GETS, PeerId, Role, Sessions, Status, encode,
-    encode_with_body_crc, frame_header, mac_input_for, parse, parse_apart, put_offset, put_pad,
-    seal,
+    Bootstrap, Caps, Direction, FLOWS, FRAGMENT_LEN, FragmentGeometry, HEADER_LEN, HEADER_TAG_LEN,
+    Header, KeyEntry, KeyRing, Kind, MAX_DATAGRAM, MAX_PACKED_GETS, PeerId, Role, Sessions, Status,
+    encode, encode_with_body_crc, frame_header, mac_input_for, parse, parse_apart, put_offset,
+    put_pad, seal,
 };
 use crate::storage::{Crc32c, EngineBudget};
 
@@ -20,6 +20,8 @@ const OWNER: PeerId = PeerId(0);
 const GROUP: usize = 4;
 const TAKES: usize = 4;
 const RETRY_NS: u64 = 3_000_000;
+/// The product's client waits this long for a fragment that a receipt leaves out before it sends it again.
+const GAP_NS: u64 = 500_000;
 const WAIT_NS: u64 = 10_000_000_000;
 /// The wait for the answer of an INVALIDATE, which is sent once.
 const ONCE_NS: u64 = 1_000_000_000;
@@ -76,6 +78,14 @@ struct Get {
     bits: u64,
 }
 
+struct Hole {
+    index: u32,
+    /// Ahead of this instant a receipt that leaves the fragment out asks for it in vain.
+    until: u64,
+    /// Whether `until` ends the wait of a gap, behind which the fragment goes again.
+    gap: bool,
+}
+
 pub(super) struct Put {
     step: Step,
     serial: u64,
@@ -87,8 +97,10 @@ pub(super) struct Put {
     copied: bool,
     /// The fragments to hand over once more, lowest first: each was handed over, and no receipt has passed it.
     pub(super) again: Vec<u32>,
-    /// Fragments that a mask asked for, each with the instant ahead of which another mask asks for it in vain.
-    guards: Vec<(u32, u64)>,
+    /// The fragments that a receipt left out and none has passed.
+    holes: Vec<Hole>,
+    /// The least end of a gap's wait among the holes of the last receipt, or `u64::MAX`.
+    gap: u64,
     /// The instant at which the fill's last control frame is due again.
     retry: u64,
 }
@@ -105,14 +117,17 @@ impl Put {
             laid,
             copied: false,
             again: Vec::new(),
-            guards: Vec::new(),
+            holes: Vec::new(),
+            gap: u64::MAX,
             retry: u64::MAX,
         }
     }
 
     /// Takes a receipt of `base` and `mask` at `now`, by the rule of the product's upload: bit `i` of the mask names
-    /// fragment `base + 1 + i`. Below the highest fragment named, each one left out is asked for again, and once in
-    /// `RETRY_NS`. The base is always left out.
+    /// fragment `base + 1 + i`. Each fragment left out below the highest one named waits `GAP_NS` from the first
+    /// receipt that left it out, and a receipt that names it ends the wait. A later fragment of its own flow shows a
+    /// loss, and the fragment goes again at once. One that went again is asked for once in `RETRY_NS`. The base is
+    /// always left out.
     pub(super) fn receipt(&mut self, (base, mask): (u32, u64), now: u64) {
         if base > self.sent {
             return;
@@ -120,26 +135,73 @@ impl Put {
         if base > self.base {
             self.retry = now + RETRY_NS;
         }
-        let named = match base >= self.base {
-            true => u64::BITS - mask.leading_zeros(),
-            false => 0,
-        };
+        let stands = base >= self.base;
         self.base = self.base.max(base);
         self.again.retain(|index| *index >= self.base);
+        self.holes.retain(|hole| hole.index >= self.base);
+        if !stands {
+            return;
+        }
+        self.gap = u64::MAX;
+        let named = u64::BITS - mask.leading_zeros();
         if named == 0 {
             return;
         }
         for index in base..(base + named + 1).min(self.sent) {
-            let left_out = index == base || mask & 1 << (index - base - 1) == 0;
-            let guarded = (self.guards.iter()).any(|&(of, until)| of == index && now < until);
-            if left_out && !guarded {
-                self.guards.retain(|&(of, _)| of != index);
-                self.guards.push((index, now + RETRY_NS));
-                if let Err(at) = self.again.binary_search(&index) {
-                    self.again.insert(at, index);
-                }
+            let above = index - base;
+            if above > 0 && mask & 1 << (above - 1) != 0 {
+                self.holes.retain(|hole| hole.index != index || !hole.gap);
+                continue;
+            }
+            let later = mask.checked_shr(above + FLOWS - 1).unwrap_or(0);
+            let lost = (0..u64::BITS)
+                .step_by(FLOWS as usize)
+                .any(|bit| later & 1 << bit != 0);
+            let known = self.holes.iter().position(|hole| hole.index == index);
+            let at = known.unwrap_or_else(|| {
+                self.holes.push(Hole {
+                    index,
+                    until: 0,
+                    gap: false,
+                });
+                self.holes.len() - 1
+            });
+            let hole = &mut self.holes[at];
+            if !lost && !hole.gap && now >= hole.until {
+                (hole.gap, hole.until) = (true, now + GAP_NS);
+            }
+            if now >= hole.until || (lost && hole.gap) {
+                self.repeat(at, now);
+            } else if hole.gap {
+                self.gap = self.gap.min(hole.until);
             }
         }
+    }
+
+    /// Owes the fragment of `holes[at]` again.
+    fn repeat(&mut self, at: usize, now: u64) {
+        let hole = &mut self.holes[at];
+        (hole.gap, hole.until) = (false, now + RETRY_NS);
+        if let Err(place) = self.again.binary_search(&hole.index) {
+            self.again.insert(place, hole.index);
+        }
+    }
+
+    /// Owes again each hole of the last receipt whose wait ended by `now`, and returns whether one did.
+    pub(super) fn gap_ends(&mut self, now: u64) -> bool {
+        if now < self.gap {
+            return false;
+        }
+        self.gap = u64::MAX;
+        for at in 0..self.holes.len() {
+            let Hole { until, gap, .. } = self.holes[at];
+            if gap && now >= until {
+                self.repeat(at, now);
+            } else if gap {
+                self.gap = self.gap.min(until);
+            }
+        }
+        !self.again.is_empty()
     }
 
     /// Whether the last control frame is due again at `now`. A granted fill then hands over each fragment that no
@@ -151,6 +213,8 @@ impl Put {
         self.retry = now + RETRY_NS;
         if self.step == Step::Ready {
             self.again = (self.base..self.sent).collect();
+            self.holes.retain(|hole| !hole.gap);
+            self.gap = u64::MAX;
         }
         true
     }
@@ -208,6 +272,8 @@ pub(super) struct Ahead<'e> {
     due: VecDeque<u16>,
     data: VecDeque<u16>,
     sealing: VecDeque<u16>,
+    /// At most the least end of a gap's wait among the fills in flight.
+    gap: u64,
     sequence: u64,
     generation: u64,
     spare: Vec<Posted>,
@@ -277,6 +343,7 @@ impl<'e> Ahead<'e> {
             due: VecDeque::new(),
             data: VecDeque::new(),
             sealing: VecDeque::new(),
+            gap: u64::MAX,
             sequence: 0,
             generation: 0,
             spare: Vec::new(),
@@ -935,6 +1002,7 @@ impl<'e> Ahead<'e> {
             (Work::Put(put), Kind::PutAck) if put.step == Step::Ready => {
                 put.grant = put.grant.max(header.grant);
                 put.receipt((header.index, header.offset), took);
+                self.gap = self.gap.min(put.gap);
                 flight.due = false;
                 self.data.push_back(slot);
             }
@@ -1331,6 +1399,26 @@ impl<'e> Ahead<'e> {
         made
     }
 
+    /// Queues each fill whose gap's wait ended by `now` to hand over its holes again.
+    pub(super) fn gaps(&mut self, now: u64) {
+        if now < self.gap {
+            return;
+        }
+        self.gap = u64::MAX;
+        for (slot, flight) in self.flights.iter_mut().enumerate() {
+            if let Some(Flight {
+                work: Work::Put(put),
+                ..
+            }) = flight
+            {
+                if put.gap_ends(now) {
+                    self.data.push_back(slot as u16);
+                }
+                self.gap = self.gap.min(put.gap);
+            }
+        }
+    }
+
     /// Ends each flight past its bound, `ONCE_NS` for an INVALIDATE and `WAIT_NS` for the others, and makes the frames
     /// due again that went unanswered. An INVALIDATE and a GET with no DATA go once: the owner answers a GET that
     /// repeats one queued behind its peer's own ended GET with `RequestPressure`. A fill asks again as the product's
@@ -1414,6 +1502,7 @@ pub(super) fn run(
             }
             continue;
         }
+        sessions.iter_mut().for_each(|session| session.gaps(now));
         if steps.is_multiple_of(1024) {
             sessions.iter_mut().for_each(|session| session.retry(now));
         }
