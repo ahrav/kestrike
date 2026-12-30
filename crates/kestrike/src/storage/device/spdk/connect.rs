@@ -160,7 +160,11 @@ pub fn connect_single_restart<'l, N: Native>(
         SpdkDisk::attach_single_restart(host, lock, registration, config, held, limits)
     })
     .map_err(ConnectError::Attach)?;
-    readied(disk, registration).map(|(disk, pair)| (disk, pair, Compared(())))
+    compared(readied(disk, registration))
+}
+
+pub(super) fn compared<D>(connected: Connected<D>) -> SingleConnected<D> {
+    connected.map(|(disk, pair)| (disk, pair, Compared(())))
 }
 
 pub struct FreshAdmission {
@@ -175,6 +179,10 @@ impl FreshAdmission {
 
     pub(crate) fn pair(&self) -> crate::failover::evidence::Pair {
         self.authority.pair()
+    }
+
+    pub(super) fn opened(self) -> (crate::bind::AttachAuthority, SpdkConfig) {
+        (self.authority, self.config)
     }
 
     #[cfg(test)]
@@ -208,6 +216,16 @@ pub fn admit_fresh(
     config: SpdkConfig,
     reach: crate::failover::records::Reach,
 ) -> Result<FreshAdmission, SpdkAttachError> {
+    admitted_over(host, lock, metadata, (config, reach), None)
+}
+
+pub(super) fn admitted_over(
+    host: &Host,
+    lock: &OwnerLock,
+    metadata: &dyn Metadata,
+    (config, reach): (SpdkConfig, crate::failover::records::Reach),
+    withheld: Option<&crate::bind::NvmeBinding>,
+) -> Result<FreshAdmission, SpdkAttachError> {
     use crate::failover::admission::AdmissionError;
     if !config.is_valid() {
         return Err(SpdkAttachError::Config);
@@ -224,9 +242,7 @@ pub fn admit_fresh(
     if !super::checks::recorded_geometry(mapped) {
         return Err(SpdkAttachError::Authority(AdmissionError::Unattached));
     }
-    if super::disk::address_attached(&mapped.bdf) {
-        return Err(SpdkAttachError::AlreadyAttached);
-    }
+    super::disk::unattached(mapped, withheld)?;
     if host.driver(&mapped.bdf).as_deref() != Some(crate::bind::VFIO) {
         return Err(SpdkAttachError::KernelBinding);
     }
@@ -242,13 +258,13 @@ pub fn connect_single_fresh<'l, N: Native>(
     reach: crate::failover::records::Reach,
     limits: ReservationLimits,
 ) -> SingleConnected<SpdkDisk<'l, N>> {
-    let FreshAdmission { authority, config } = admitted;
+    let (authority, config) = admitted.opened();
     let disk = attach_or_hold(registration, |registration| {
         let admitted = (authority, reach);
         SpdkDisk::attach_single_fresh(host, lock, metadata, registration, config, admitted, limits)
     })
     .map_err(ConnectError::Attach)?;
-    readied(disk, registration).map(|(disk, pair)| (disk, pair, Compared(())))
+    compared(readied(disk, registration))
 }
 
 /// [`admit_fresh`] for a range that this process's holder lends as `entry`. The holder's attach checked the device's

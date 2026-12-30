@@ -2191,7 +2191,7 @@ pub(crate) fn reconciler_client(
 }
 
 /// What a lab client's requests name: the store's one shard, its owner's host and its namespace.
-#[cfg(kestrike_lab)]
+#[cfg(any(test, kestrike_lab))]
 type Named = (Shard, Host, Namespace);
 
 /// The file store's client for a lab owner, over the store directory of the locked state directory, with the
@@ -2262,10 +2262,6 @@ type Named = (Shard, Host, Namespace);
 /// In order, each as the text its caller prints to its operator, since no incarnation has begun and no open
 /// line names it:
 ///
-/// 1. A mapping of reach `Instance` or `Attached`, since a lab owner fences through
-///    reservations alone. The reach is the one the mapping's device kind and PCI identity state: the single
-///    reach of a kind that has one, and `Shared` for every other. A `Shared` reach does not say that the
-///    driver attaches the mapping.
 /// 2. A mapping the driver does not attach, with the text of the bound soak's own open, so a record whose
 ///    kind and identity state no ownership mechanism yields no client. Of a mapping that breaks several of
 ///    these, the refusal returned is the first of: a kind the driver does not attach; a volume ID that is
@@ -2295,14 +2291,28 @@ pub fn lab_client<'l>(
     ),
     String,
 > {
+    owner_client(lock, nvme)
+}
+
+#[cfg(any(test, kestrike_lab))]
+fn owner_client<'l>(
+    lock: &'l mut OwnerLock,
+    nvme: &NvmeBinding,
+) -> Result<
+    (
+        &'l OwnerLock,
+        Client<impl Store + Send + use<'l>, impl WatermarkLog + Send + use<'l>>,
+        Named,
+    ),
+    String,
+> {
     let lock: &'l OwnerLock = lock;
     let single = reach(nvme);
-    if single != Reach::Shared {
-        let check = crate::failover::single_reach::SingleReachCheck::Reach(single);
+    if single != Reach::Shared && !crate::storage::device::serves_kind(nvme.kind, nvme.pci) {
+        let check = OpenReason::SingleReach(SingleReachCheck::Unsupplied);
         return Err(format!(
-            "the mappings record kind {} on reach {single:?}, which a lab owner does not open since it fences through reservations: {}",
-            nvme.kind,
-            crate::storage::OpenReason::SingleReach(check)
+            "the mappings record kind {} on reach {single:?}, which this build's device acceptance does not serve: {check}",
+            nvme.kind
         ));
     }
     attachable(nvme)?;

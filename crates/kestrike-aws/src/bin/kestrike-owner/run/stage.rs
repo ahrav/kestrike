@@ -27,11 +27,16 @@
 use std::cell::Cell;
 use std::time::Duration;
 
-use kestrike::bind::{Host, Mappings, OwnerLock};
+use kestrike::bind::{Host, Mappings, Metadata, OwnerLock};
+use kestrike::failover::admission::AdmissionError;
+use kestrike::failover::records::Reach;
 use kestrike::host::lab::{LabHanded, LabPending, LabStopped, lab_withheld_attach};
 use kestrike::native::{ArenaRegistration, CallerStage, DeviceStopped, Unregistered, marked_eni};
 use kestrike::storage::device::BoundClaim;
-use kestrike::storage::{BufferArena, LinuxPlatform, ReservationLimits, SpdkConfig};
+use kestrike::storage::device::connect::FreshAdmission;
+use kestrike::storage::{
+    BufferArena, LinuxPlatform, ReservationLimits, SpdkAttachError, SpdkConfig,
+};
 
 /// How long a stop of the controller keeps polling for its proof.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -77,6 +82,19 @@ impl<'l> Stage<'l> {
     /// controller no connect took. `None` once either took it.
     pub(crate) fn take(&self) -> Option<LabPending<'l>> {
         self.pending.take()
+    }
+
+    pub(crate) fn admit(
+        &self,
+        metadata: &dyn Metadata,
+        reach: Reach,
+    ) -> Result<FreshAdmission, SpdkAttachError> {
+        let Some(pending) = self.pending.take() else {
+            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+        };
+        let admitted = pending.admit(metadata, reach);
+        self.pending.set(Some(pending));
+        admitted
     }
 
     /// Stops what `handed` holds to its proven stop and keeps the stopped controller for the release.
