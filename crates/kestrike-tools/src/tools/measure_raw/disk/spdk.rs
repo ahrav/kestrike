@@ -33,7 +33,7 @@ mod kind;
 mod local_fs;
 
 const ENTRIES_MAX: u64 = 256;
-const VOLUME_DIGITS: usize = 16;
+const VOLUME_DIGITS: usize = 14;
 const PAGE_MIB: u64 = 2;
 const MEMORY_SPARE_MIB: u64 = 512;
 const PAGE_SIZES: &str = "sys/kernel/mm/hugepages";

@@ -240,7 +240,7 @@ fn state_dirs(cell: &Cell) -> usize {
 }
 
 fn volume(serial: &str) -> String {
-    format!("vol-{}", &sha256::hex(serial.as_bytes())[..16])
+    format!("vol-{}", &sha256::hex(serial.as_bytes())[..14])
 }
 
 #[test]
@@ -249,12 +249,14 @@ fn a_drive_is_named_as_no_range_of_a_split_drive_whatever_its_serial_s_digest() 
     let stated = format!("pub(crate) const NVME_OWNERS: u8 = {most};");
     let shape = source("kestrike/src/storage/device/shape.rs");
     assert!(shape.contains(&stated), "{stated}");
+    let range = 4 + binder_names::DRIVE_DIGITS + 2;
+    let mut ranges = 0;
     for (serial, digest) in [
         ("SERIAL2", "6f251da0476a8e642"),
         ("SERIAL23", "8717f4c9b17736131"),
     ] {
-        let ranged = format!("vol-{digest}");
-        assert!(binder_names::Split::of(&ranged).is_some(), "{ranged}");
+        let whole = format!("vol-{digest}");
+        ranges += usize::from(binder_names::Split::of(&whole[..range]).is_some());
         let cell = seated("measure-raw-named");
         cell.fact(0, "device/serial", &format!("{serial}\n"));
         cell.write("sys/class/nvme/nvme0/serial", &format!("{serial}\n"));
@@ -266,31 +268,9 @@ fn a_drive_is_named_as_no_range_of_a_split_drive_whatever_its_serial_s_digest() 
         let named = named.nth(1).expect("a volume");
         assert!(binder_names::is_volume(named), "{named}");
         assert_eq!(binder_names::Split::of(named), None, "{named}");
-        assert!(ranged.starts_with(named), "{named} is of another serial");
+        assert_eq!(named, &whole[..4 + 14], "{serial}");
     }
-}
-
-#[test]
-fn the_name_made_for_a_local_drive_is_no_range_of_a_split_drive() {
-    let range = |name: &str| match name.as_bytes() {
-        [.., count @ b'2'..=b'4', index @ b'0'..=b'3'] => name.len() == 21 && index < count,
-        _ => false,
-    };
-    let digest = sha256::hex(b"SERIAL23");
-    assert_eq!(&digest[..17], "8717f4c9b17736131");
-    assert!(range(&format!("vol-{}", &digest[..17])));
-    let cell = seated("measure-raw-named");
-    cell.fact(0, "device/serial", "SERIAL23\n");
-    cell.write("sys/class/nvme/nvme0/serial", "SERIAL23\n");
-    let drive = cell.drive(0).replace("SERIAL0", "SERIAL23");
-    let line = format!("{drive} {COMMON} {POINT}");
-    ran(&cell, Word::Point, "spdk", &line).expect("the point is taken");
-    let binds = lines(&cell, "binds");
-    let words: Vec<&str> = binds[0].split(' ').collect();
-    let named = words.iter().position(|word| *word == "--volume");
-    let name = words[named.expect("a volume") + 1];
-    assert_eq!(name, "vol-8717f4c9b1773613");
-    assert!(!range(name), "{name}");
+    assert!(ranges > 0, "no serial gives a range at {range} characters");
 }
 
 #[test]
