@@ -677,40 +677,43 @@ struct PeerGets {
     waiting: u32,
 }
 
+/// Each entry stores the indices of its prior and next entries. Each list uses a sentinel entry after the member entries.
 #[cfg_attr(test, derive(Clone, Debug))]
-struct Rested(Box<[[u32; 2]]>);
+struct Lists(Box<[[u32; 2]]>);
 
-impl Rested {
-    fn charge(slots: u32) -> usize {
-        (slots as usize + 1) * size_of::<[u32; 2]>()
+impl Lists {
+    fn charge(members: usize, lists: usize) -> usize {
+        (members + lists) * size_of::<[u32; 2]>()
     }
 
-    fn new(slots: u32) -> Self {
-        Self((0..=slots).map(|slot| [slot; 2]).collect())
-    }
-
-    #[inline]
-    fn push(&mut self, slot: u16) {
-        let end = self.0.len() - 1;
-        let [newest, _] = self.0[end];
-        self.0[usize::from(slot)] = [newest, end as u32];
-        self.0[newest as usize][1] = u32::from(slot);
-        self.0[end][0] = u32::from(slot);
+    fn new(members: usize, lists: usize) -> Self {
+        Self((0..(members + lists) as u32).map(|at| [at; 2]).collect())
     }
 
     #[inline]
-    fn unlink(&mut self, slot: u16) {
-        let [older, newer] = self.0[usize::from(slot)];
-        self.0[older as usize][1] = newer;
-        self.0[newer as usize][0] = older;
-        self.0[usize::from(slot)] = [u32::from(slot); 2];
+    fn insert(&mut self, at: u32, next: u32) {
+        let [prior, _] = self.0[next as usize];
+        self.0[at as usize] = [prior, next];
+        self.0[prior as usize][1] = at;
+        self.0[next as usize][0] = at;
     }
 
-    /// `Rested::by_age` yields slots oldest first.
-    fn by_age(&self) -> impl Iterator<Item = u32> {
-        let end = self.0.len() as u32 - 1;
-        let newer = move |slot: u32| Some(self.0[slot as usize][1]).filter(|slot| *slot != end);
-        std::iter::successors(newer(end), move |slot| newer(*slot))
+    #[inline]
+    fn unlink(&mut self, at: u32) {
+        let [prior, next] = self.0[at as usize];
+        self.0[prior as usize][1] = next;
+        self.0[next as usize][0] = prior;
+        self.0[at as usize] = [at; 2];
+    }
+
+    fn forward(&self, end: u32) -> impl Iterator<Item = u32> {
+        let next = move |at: u32| Some(self.0[at as usize][1]).filter(|at| *at != end);
+        std::iter::successors(next(end), move |at| next(*at))
+    }
+
+    fn backward(&self, end: u32) -> impl Iterator<Item = u32> {
+        let prior = move |at: u32| Some(self.0[at as usize][0]).filter(|at| *at != end);
+        std::iter::successors(prior(end), move |at| prior(*at))
     }
 }
 
@@ -889,11 +892,10 @@ pub struct ServeCore {
     common_held: u32,
     /// Each wire slot has one cell for a fresh GET waiting for a place. Peer `p`'s cells start at `p * config.slots`.
     waiting: Box<[Option<Ask>]>,
-    /// One bit per cell of `waiting`, set exactly while the cell is occupied.
-    waiting_set: Box<[u64]>,
+    waits: Lists,
     /// The occupied cells of `waiting`.
     waiters: u32,
-    rested: Rested,
+    rested: Lists,
     /// One bit per table slot, set while the slot holds a record that a release admitted from the wait and that [`take_woken`](Self::take_woken) has not handed to the caller.
     woken: Box<[u64]>,
     /// `unsent` counts DATA wire bytes awaiting first transmission across unended requests. Each request contributes its admitted bound until its manifest binds, then the wire bytes from fragment `next` onward.
@@ -952,13 +954,16 @@ impl ServeCore {
             .checked_add(Self::ready_words(u32::from(peers)) * size_of::<u64>())?
             .checked_add(6 * Self::ready_words(request_slots) * size_of::<u64>())?
             .checked_add((request_slots as usize) * size_of::<u64>())?
-            .checked_add(Rested::charge(request_slots))?
+            .checked_add(Lists::charge(request_slots as usize, 1))?
             .checked_add(
                 (config.slots as usize)
                     .checked_mul(usize::from(peers))?
                     .checked_mul(size_of::<Option<Ask>>())?,
             )?
-            .checked_add(Self::waiting_words(config.slots, peers) * size_of::<u64>())?
+            .checked_add(Lists::charge(
+                config.slots as usize * usize::from(peers),
+                usize::from(peers),
+            ))?
             .checked_add((batch as usize).checked_mul(size_of::<Staged>())?)
     }
 
@@ -997,10 +1002,6 @@ impl ServeCore {
     /// Words of a one-bit-per-slot set over `request_slots` table slots.
     fn ready_words(request_slots: u32) -> usize {
         (request_slots as usize).div_ceil(u64::BITS as usize)
-    }
-
-    fn waiting_words(slots: u32, peers: u16) -> usize {
-        (slots as usize * usize::from(peers)).div_ceil(u64::BITS as usize)
     }
 
     /// Callers must use one namespace throughout the core's lifetime.
@@ -1083,9 +1084,12 @@ impl ServeCore {
             common_gets,
             common_held: 0,
             waiting: vec![None; config.slots as usize * usize::from(peers)].into_boxed_slice(),
-            waiting_set: vec![0; Self::waiting_words(config.slots, peers)].into_boxed_slice(),
+            waits: Lists::new(
+                config.slots as usize * usize::from(peers),
+                usize::from(peers),
+            ),
             waiters: 0,
-            rested: Rested::new(request_slots),
+            rested: Lists::new(request_slots as usize, 1),
             woken: vec![0; words].into_boxed_slice(),
             unsent: 0,
             unsent_short: (0, 0),
@@ -1496,7 +1500,7 @@ impl ServeCore {
             let mut chunks = serve.chunks.iter().flatten();
             gives(serve.peer, gets) && !chunks.any(|held| held.chunk.device_held())
         };
-        let oldest = (self.rested.by_age())
+        let oldest = (self.rested.forward(self.due.len() as u32))
             .filter_map(|slot| requests.table().live_id(slot))
             .find(|id| requests.serve(*id).is_some_and(gives));
         let Some((id, serve)) = oldest.and_then(|id| Some((id, requests.serve(id)?))) else {
@@ -1533,17 +1537,24 @@ impl ServeCore {
 
     fn take_waiting(&mut self, at: usize) {
         self.waiting[at] = None;
-        self.waiting_set[at / 64] &= !(1 << (at % 64));
+        self.waits.unlink(at as u32);
         self.waiters -= 1;
         self.peer_gets[at / self.config.slots as usize].waiting -= 1;
     }
 
-    fn waiting_in(&self, cells: std::ops::Range<usize>) -> impl Iterator<Item = (usize, &Ask)> {
-        let words = &self.waiting_set[..cells.end.div_ceil(64)];
-        let next = move |from: usize| next_set(words, from as u32).map(|at| at as usize);
-        std::iter::successors(next(cells.start), move |at| next(at + 1))
-            .take_while(move |at| *at < cells.end)
-            .filter_map(|at| Some((at, self.waiting[at].as_ref()?)))
+    fn waits_end(&self, peer: PeerId) -> u32 {
+        self.waiting.len() as u32 + u32::from(peer.0)
+    }
+
+    fn enlist(&mut self, at: usize, ask: &Ask) {
+        let end = self.waits_end(ask.session.peer);
+        let behind = |kept: &u32| {
+            let kept_at = *kept as usize;
+            let due = self.waiting[kept_at].map(|kept| kept.deadline_us);
+            (due, kept_at) > (Some(ask.deadline_us), at)
+        };
+        let next = self.waits.backward(end).take_while(behind).last();
+        self.waits.insert(at as u32, next.unwrap_or(end));
     }
 
     fn walked<C: Chunk, F>(&self, requests: &Requests<C, F>, peer: PeerId) -> PeerGets {
@@ -1587,8 +1598,8 @@ impl ServeCore {
             return false;
         }
         gets.waiting += 1;
+        self.enlist(at, ask);
         self.waiting[at] = Some(*ask);
-        self.waiting_set[at / 64] |= 1 << (at % 64);
         self.waiters += 1;
         self.report.waited += 1;
         true
@@ -1596,19 +1607,16 @@ impl ServeCore {
 
     /// Among eligible GETs, `next_waiting` prefers `peer`'s GETs, then the earliest deadline, then the lowest cell index. Expired GETs are eligible regardless of capacity; other GETs are eligible when `gets < read_backed` and their peer has a place.
     fn next_waiting(&self, peer: PeerId, now_us: u64) -> Option<(usize, Ask)> {
-        let takes = |ask: &Ask| {
-            let places = self.gets < self.read_backed && self.has_place(ask.session.peer);
-            places || ask.deadline_us <= now_us
+        let first = |peer: PeerId| {
+            let at = self.waits.forward(self.waits_end(peer)).next()? as usize;
+            let ask = self.waiting[at]?;
+            let places = self.gets < self.read_backed && self.has_place(peer);
+            (places || ask.deadline_us <= now_us).then_some((at, ask))
         };
-        let first = |cells| {
-            (self.waiting_in(cells))
-                .filter(|(_, ask)| takes(ask))
-                .min_by_key(|&(at, ask)| (ask.deadline_us, at))
-                .map(|(at, ask)| (at, *ask))
-        };
-        let row = self.cell(peer, 0)?;
-        let own = row..row + self.config.slots as usize;
-        first(own).or_else(|| first(0..self.waiting.len()))
+        first(peer).or_else(|| {
+            let peers = (0..self.peer_gets.len() as u16).map(PeerId);
+            (peers.filter_map(first)).min_by_key(|&(at, ask)| (ask.deadline_us, at))
+        })
     }
 
     fn admit_waiting<C: Chunk, F>(
@@ -2562,7 +2570,7 @@ impl ServeCore {
         let slot = usize::from(id.slot());
         // An ended request's due time is `u64::MAX`, so timer scans pass over it.
         self.due[slot] = u64::MAX;
-        self.rested.unlink(id.slot());
+        self.rested.unlink(u32::from(id.slot()));
         self.ended[slot / 64] |= 1 << (slot % 64);
         self.set_holding(usize::from(id.slot()), holding);
     }
@@ -2658,18 +2666,17 @@ impl ServeCore {
         now_us: u64,
         mut drained: impl FnMut(RequestId) -> bool,
     ) -> u32 {
-        let mut released = self.release_ended(requests, now_us, &mut drained);
-        while self.waiters != 0 {
-            let waiters = self.waiters;
-            if !self.give_up_for_waiting(requests, now_us) {
-                break;
+        let mut released = 0;
+        let mut waiters = 0;
+        loop {
+            if requests.census().draining != 0 {
+                released += self.release_ended(requests, now_us, &mut drained);
             }
-            released += self.release_ended(requests, now_us, &mut drained);
-            if self.waiters == waiters {
-                break;
+            if self.waiters == waiters || !self.give_up_for_waiting(requests, now_us) {
+                return released;
             }
+            waiters = self.waiters;
         }
-        released
     }
 
     #[inline(never)]
@@ -2684,15 +2691,13 @@ impl ServeCore {
         })
     }
 
+    #[inline]
     fn release_ended<C: Chunk, F>(
         &mut self,
         requests: &mut Requests<C, F>,
         now_us: u64,
         drained: &mut impl FnMut(RequestId) -> bool,
     ) -> u32 {
-        if requests.census().draining == 0 {
-            return 0;
-        }
         let mut released = 0;
         let mut from = 0;
         while let Some(slot) = next_clear_of(&self.ended, &self.holding, from) {
@@ -3157,7 +3162,8 @@ impl ServeCore {
                     {
                         self.open_wait(id, serve, now_us);
                         if serve.rests() {
-                            self.rested.push(id.slot());
+                            let end = self.due.len() as u32;
+                            self.rested.insert(u32::from(id.slot()), end);
                         }
                     }
                 }
@@ -3638,7 +3644,7 @@ impl Clone for ServeCore {
             common_gets,
             common_held,
             waiting,
-            waiting_set,
+            waits,
             waiters,
             rested,
             woken,
@@ -3695,7 +3701,7 @@ impl Clone for ServeCore {
             common_gets: *common_gets,
             common_held: *common_held,
             waiting: waiting.clone(),
-            waiting_set: waiting_set.clone(),
+            waits: waits.clone(),
             waiters: *waiters,
             rested: rested.clone(),
             woken: woken.clone(),
@@ -3752,7 +3758,7 @@ impl std::fmt::Debug for ServeCore {
             common_gets,
             common_held,
             waiting,
-            waiting_set,
+            waits,
             waiters,
             rested,
             woken,
@@ -3807,7 +3813,7 @@ impl std::fmt::Debug for ServeCore {
             .field("common_gets", common_gets)
             .field("common_held", common_held)
             .field("waiting", waiting)
-            .field("waiting_set", waiting_set)
+            .field("waits", waits)
             .field("waiters", waiters)
             .field("rested", rested)
             .field("woken", woken)
@@ -3994,7 +4000,7 @@ impl ServeCore {
                 "peer {peer}'s ring holds an entry outside its queued count"
             );
         }
-        let mut rested: Vec<u32> = self.rested.by_age().collect();
+        let mut rested: Vec<u32> = self.rested.forward(self.due.len() as u32).collect();
         rested.sort_unstable();
         let resting = |slot: &u32| {
             let id = requests.table().live_id(*slot);
@@ -4034,9 +4040,18 @@ impl ServeCore {
             "the count of waiting GETs matches the occupied cells"
         );
         assert!(
-            (self.waiting.iter().enumerate())
-                .all(|(at, cell)| cell.is_some() == bit(&self.waiting_set, at)),
-            "each waiting cell's bit is set exactly while the cell is occupied"
+            (0..self.peer_gets.len() as u16).map(PeerId).all(|peer| {
+                let cells = self.waiting.iter().enumerate();
+                let of_peer = cells.filter_map(|(at, cell)| {
+                    let ask = cell.filter(|ask| ask.session.peer == peer)?;
+                    Some((ask.deadline_us, at as u32))
+                });
+                let mut asks: Vec<_> = of_peer.collect();
+                asks.sort_unstable();
+                let listed = self.waits.forward(self.waits_end(peer));
+                asks.into_iter().map(|(_, at)| at).eq(listed)
+            }),
+            "each peer's list holds its waiting cells by deadline and cell"
         );
         assert_eq!(
             self.unsent, unsent,
