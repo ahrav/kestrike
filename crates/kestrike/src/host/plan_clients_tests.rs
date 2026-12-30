@@ -706,7 +706,7 @@ fn fast(clients: u8, volume_iops: u64, volume_bytes_per_sec: u64) -> (Config, Pl
 fn a_session_of_an_ebs_volume_that_outruns_its_owner_holds_a_share_of_64_uploads_beside_its_gets() {
     const BYTES: u64 = 884_736_000;
     let rows = [
-        (1, 64 + 64, 128),
+        (1, 128 + 64, 128),
         (2, 96 + 32, 128),
         (5, 76 + 12, 50),
         (8, 72 + 8, 32),
