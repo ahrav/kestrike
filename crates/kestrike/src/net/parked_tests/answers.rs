@@ -536,6 +536,31 @@ fn sent_at(scene: &mut Scene<'_, '_>, turns: u64) -> Vec<(u64, Header)> {
     sent
 }
 
+/// Up to `turns` turns, each behind the frames that `inject` hands the
+/// scene, to the first turn behind which `parked` requests stand parked.
+/// Returns the answers that the owner queued or shared for the frames of
+/// that turn, the frames it sent in that turn, and the frames it sent in
+/// the turns ahead of it; none where no turn of the bound ends so.
+fn until_parked(
+    scene: &mut Scene<'_, '_>,
+    turns: u64,
+    parked_to: u32,
+    mut inject: impl FnMut(&mut Scene<'_, '_>),
+) -> Option<(u64, Vec<Header>, Vec<Header>)> {
+    let mut ahead = Vec::new();
+    for _ in 0..turns {
+        let before = scene.owner.report();
+        inject(scene);
+        let sent = sent_in(scene, 1);
+        if parked(scene) == parked_to {
+            let (queued, shared, ..) = counts(scene, &before);
+            return Some((queued + shared, sent, ahead));
+        }
+        ahead.extend(sent);
+    }
+    None
+}
+
 /// The GET frames here are the test's own, injected on client 1's link
 /// under its session, so each frame the owner takes is counted, under a
 /// reply ring of two entries.
@@ -1327,19 +1352,11 @@ fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake(
         scene.inject(1, &cancel);
         let _ = sent_in(&mut scene, 30);
         finish_upload(&mut scene, put, &object);
-        let mut woke = None;
-        for _ in 0..400 {
-            let before = scene.owner.report();
+        let woke = until_parked(&mut scene, 400, 0, |scene| {
             let duplicate = scene.get(1, at, NAME);
             scene.inject(1, &duplicate);
-            let sent = sent_in(&mut scene, 1);
-            if parked(&scene) == 0 {
-                let (queued, shared, ..) = counts(&scene, &before);
-                woke = Some((queued + shared, sent));
-                break;
-            }
-        }
-        let (held, mut sent) = woke.expect("premise: the fill published and woke the GET");
+        });
+        let (held, mut sent, _) = woke.expect("premise: the fill published and woke the GET");
         sent.extend(sent_in(&mut scene, TWO_REFILLS));
         assert!(
             held == 1
@@ -1889,19 +1906,8 @@ fn a_requests_wake_leaves_the_queued_answer_of_its_peers_other_parked_request() 
             "premise: both requests stand parked, and an answer of the first left behind one of the second: {named:?}"
         );
         finish_upload(&mut scene, put, &object);
-        let (mut between, mut woke) = (Vec::new(), None);
-        for _ in 0..REFILL_TURNS {
-            let before = scene.owner.report();
-            frames(&mut scene);
-            let sent = sent_in(&mut scene, 1);
-            if parked(&scene) == 1 {
-                let (queued, shared, ..) = counts(&scene, &before);
-                woke = Some((queued + shared, sent));
-                break;
-            }
-            between.extend(sent);
-        }
-        let (held, mut sent) =
+        let woke = until_parked(&mut scene, REFILL_TURNS, 1, frames);
+        let (held, mut sent, between) =
             woke.expect("premise: the fill published and woke the first request inside one refill");
         assert!(
             held == 2 && between.is_empty(),
@@ -1958,19 +1964,11 @@ fn a_producers_failure_under_the_one_token_pacer_leaves_the_requests_error_and_n
             sent.len() == 1 && answers(&sent[0], at) && parked(&scene) == 1,
             "premise: the GET parked and drew its answer: {sent:?}"
         );
-        let mut ended = None;
-        for _ in 0..1_200 {
-            let before = scene.owner.report();
+        let ended = until_parked(&mut scene, 1_200, 0, |scene| {
             let duplicate = scene.get(1, at, NAME);
             scene.inject(1, &duplicate);
-            let sent = sent_in(&mut scene, 1);
-            if parked(&scene) == 0 {
-                let (queued, shared, ..) = counts(&scene, &before);
-                ended = Some((queued + shared, sent));
-                break;
-            }
-        }
-        let (held, mut sent) = ended.expect("premise: the upload's deadline ended its fill");
+        });
+        let (held, mut sent, _) = ended.expect("premise: the upload's deadline ended its fill");
         sent.extend(sent_in(&mut scene, TWO_REFILLS));
         let named: Vec<_> = (sent.iter())
             .map(|sent| (sent.kind, sent.request, sent.status))
