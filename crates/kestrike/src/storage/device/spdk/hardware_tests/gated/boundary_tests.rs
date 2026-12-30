@@ -146,7 +146,8 @@ impl Former {
         let now = UNIX_EPOCH + Duration::from_secs(MARKED);
         let listening = |_: &Path| Ok(listened);
         let seen = (now, &listening as Listening<'_>);
-        let exit = marking(&var, &self.exercise, own_euid(), seen, &mut out);
+        let by = (own_euid(), self.exercise.base.bytes);
+        let exit = marking(&var, &self.exercise, by, seen, &mut out);
         (exit, String::from_utf8(out).unwrap())
     }
 }

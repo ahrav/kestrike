@@ -746,7 +746,7 @@ pub(super) fn without<T>(
 }
 
 /// `unequal` is the record `text` with its first equal extent stated as unequal.
-fn unequal(text: &str) -> Option<String> {
+pub(super) fn unequal(text: &str) -> Option<String> {
     Some(text.replacen("\"equal\":true", "\"equal\":false", 1))
 }
 

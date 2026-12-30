@@ -110,6 +110,8 @@ pub(super) struct Terminals {
 /// (LIVE-ANSWER of `disk.rs`), and says nothing of a write that is still out. `ended` is null while the stream may still
 /// submit. `store_files` stands in a start on a made mark alone: the listing of this state directory's store that the
 /// disk's worker took directly ahead of the record, or, in a later record of the stream's end, ahead of the first one.
+/// `ledger` stands beside it: the worker's reading of the state directory's ledger ahead of the last record that
+/// answered an ask, which a record of the stream's end repeats.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Pending {
     #[serde(flatten)]
@@ -132,6 +134,8 @@ pub(super) struct Pending {
     pub(super) ledger: Option<Option<Closed>>,
 }
 
+/// What is wrong with a member that a record states on a made mark alone: absent or null there, or stated elsewhere.
+/// `unread` words the null.
 fn unstated<T>(
     stated: &Option<Option<T>>,
     made: bool,
@@ -146,8 +150,8 @@ fn unstated<T>(
 }
 
 impl Pending {
-    /// `listed` requires both `store_files` and `ledger` to be `Some(Some(_))` when `form.made()` is true and `None` when
-    /// it is false.
+    /// `listed` passes a record of a running stream that states its store and its ledger as a start of the form `form`
+    /// does: each read whole on a made mark, and not at all elsewhere.
     ///
     /// # Errors
     ///

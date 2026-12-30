@@ -9,9 +9,9 @@
 //! that record is of another session or start record, or does not state the four named extents. The two checks end so
 //! behind either of their records, and behind one of this tenure that a named extent failed; a readback where it has no
 //! overwrite to stand behind or came ahead of its wait; `pending` in a form of a made mark whose record states no whole
-//! listing of the store; and `successor` where the restart took no interrupted start over, the second host's record states
-//! no takeover on a made mark, or the fence shows no takeover. A command exits 1 with its line where a named extent is not
-//! equal to its verified block, by a failed command or by another byte.
+//! listing of the store or no reading of the ledger; and `successor` where the restart took no interrupted start over, the
+//! second host's record states no takeover on a made mark, or the fence shows no takeover. A command exits 1 with its
+//! line where a named extent is not equal to its verified block, by a failed command or by another byte.
 
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -292,13 +292,14 @@ impl Asked {
     }
 }
 
-/// `overtaken` returns `Ok(Some(issuer))` for the `Issuer` from which start `ordinal` took over the volume. A missing
-/// successor record yields `Ok(None)`.
+/// `overtaken` is the pair of the former that the start `ordinal` took the volume over from on a made mark, by the
+/// start's successor record beside its open record `open`. It is `None` where no such record stands, as on a host whose
+/// start took nothing over.
 ///
 /// # Errors
 ///
-/// Read and parse errors identify the successor record by name. A parsed record must match `open` and `ordinal` and
-/// state a made mark.
+/// The record's name where it does not read or does not hold beside `open`, and where it is of another start, states a
+/// played mark or states no pair of the former.
 pub(super) fn overtaken(
     base: &Base,
     (ordinal, open): (u64, &Opening),
@@ -560,13 +561,13 @@ pub(crate) fn first_host(form: Option<Form>) -> Result<(), String> {
     }
 }
 
-/// `paired` returns `Ok(())` when `form` has no made mark. With a made mark and a successor record for start
-/// `ordinal`, `paired` requires `Event::Successor`.
+/// `paired` holds the check of a takeover on a made mark to the successor's host and to the event `successor`, whose
+/// rules read the former's records. A check of another form passes.
 ///
 /// # Errors
 ///
-/// For a made mark with a missing successor record, `paired` returns the result of `first_host(form)`. A read error
-/// names the record. An event mismatch names the `EVENT` variable.
+/// [`first_host`]'s refusal where the start `ordinal` left no successor record: this host's start took nothing over.
+/// That record's name where it does not read, and the event's variable for another event.
 pub(crate) fn paired(exercise: &Exercise, ordinal: u64, form: Option<Form>) -> Result<(), String> {
     if !form.is_some_and(Form::made) {
         return Ok(());

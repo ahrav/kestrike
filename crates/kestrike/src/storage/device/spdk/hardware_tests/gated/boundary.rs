@@ -1,4 +1,8 @@
 //! `mark` records the takeover boundary on the former owner's host; `probe` queries the former owner.
+//!
+//! `KESTRIKE_CELL_TAKEOVER` gives both the form of the former's start. With `foreign` or `refused` the former stayed
+//! attached: the boundary is the last ledger line at the former's answer to `pending`, by that record's length and
+//! SHA-256, and no instant of a detach is taken. With no word it is the ledger's last line behind the provider's detach.
 
 use std::io::Write;
 use std::path::Path;
@@ -78,18 +82,25 @@ pub(super) fn dated(time: SystemTime) -> Option<String> {
     instant(&text).then_some(text)
 }
 
+/// What `mark` is given: the two cells, and the detach's instants, which a preempt has none of.
 pub(super) struct Words {
     former: String,
     successor: String,
     detach: Option<Detach>,
 }
 
+/// A detach's ask and return, and the instants of the two listings behind it.
 type Detach = (String, String, [String; 2]);
 
 fn named(short: &str, holds: bool) -> Result<(), String> {
     holds.then_some(()).ok_or_else(|| Reader::name(short))
 }
 
+/// `preempting` is the form of a takeover on a made mark that `var` names, or `None` for a takeover behind a detach.
+///
+/// # Errors
+///
+/// [`Form::read`]'s, and the variable for `self`, whose cycle has one host and no boundary between two.
 fn preempting(var: Var<'_>) -> Result<Option<Form>, String> {
     let rule = "the successor of this form is the former's own host, and the two share one state directory";
     match Form::read(var)? {
@@ -172,7 +183,7 @@ pub(crate) fn mark_command(var: Var<'_>) -> i32 {
     match stated_as(var, caller) {
         Ok(exercise) => {
             let seen = (SystemTime::now(), &answering as Listening<'_>);
-            marking(var, &exercise, 0, seen, &mut Printed)
+            marking(var, &exercise, (0, exercise.base.bytes), seen, &mut Printed)
         }
         Err(why) => usage(&why),
     }
@@ -181,7 +192,7 @@ pub(crate) fn mark_command(var: Var<'_>) -> i32 {
 pub(super) fn marking(
     var: Var<'_>,
     exercise: &Exercise,
-    owner: u32,
+    (owner, bound): (u32, u64),
     (now, listening): (SystemTime, Listening<'_>),
     out: &mut impl Write,
 ) -> i32 {
@@ -229,7 +240,7 @@ pub(super) fn marking(
                 Ok((read, excluded))
             })
         }
-        None => begun(read, dir, (base, last)).and_then(|(read, pending, ledger)| {
+        None => begun(read, dir, (base, last, bound)).and_then(|(read, pending, ledger)| {
             let listened = listening(dir)?;
             let excluded = Excluded::Preempt {
                 listened,
@@ -276,12 +287,19 @@ type Acknowledged = (Option<Last>, Vec<(u64, u64)>, Option<(Ledger, Book)>);
 
 type Closed = (u64, String);
 
+/// `begun` cuts what `mark` read of the ledger to the lines that stood when the pending record of the start `last`
+/// answered its last ask. It returns that reading with the length and SHA-256 of those lines and of the whole file.
+/// `bound` is the owner's byte bound, below which that record's extents lie.
+///
+/// # Errors
+///
+/// [`takeover::answered`]'s and [`boundary::begun`]'s, no ledger, and a file whose bytes are not the rendered rows.
 fn begun(
     (marked, _, book): Acknowledged,
     dir: &Path,
-    (base, last): (&Base, u64),
+    (base, last, bound): (&Base, u64, u64),
 ) -> Result<(Acknowledged, Closed, Closed), String> {
-    let pending = takeover::answered(base, last, base.bytes)?;
+    let pending = takeover::answered(base, last, bound)?;
     let (ledger, book) = book.ok_or("the cycle holds no ledger")?;
     let (line, whole) = boundary::begun(&ledger, &pending)?;
     let read = boundary::closed(&dir.join(LEDGER));

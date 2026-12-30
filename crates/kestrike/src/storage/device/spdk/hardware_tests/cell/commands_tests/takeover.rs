@@ -359,6 +359,18 @@ fn a_boundary_of_another_run_cycle_session_or_pair_of_cells_is_refused_ahead_of_
     refused(&cell, &mut mem, "a third cell");
     INSTANCE.set(Some(B.to_owned()));
 
+    let closed = (record.clone().ledger_mut().take()).expect("the closed ledger");
+    let preempt = Record {
+        excluded: Excluded::Preempt {
+            listened: true,
+            pending: closed.clone(),
+            ledger: closed,
+        },
+        ..record.clone()
+    };
+    given(&mut cell, &preempt);
+    refused(&cell, &mut mem, "a preempt beside a start of no form");
+
     let path = given(&mut cell, &record);
     let whole = record.line();
     let unworded = whole.replacen(r#"[["fill","refused"],["get","miss"]]"#, "[]", 1);

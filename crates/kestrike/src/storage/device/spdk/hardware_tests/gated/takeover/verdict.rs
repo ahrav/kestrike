@@ -1,12 +1,20 @@
 //! What a takeover's records add to the gated check of an armed cycle. The check publishes one report, and the
 //! records stand in it under `takeover`.
 //!
-//! In the arm `event` no verdict that holds is given unless the judged start's fence record shows an own
-//! Preempt-and-Abort that succeeded between two Reports of the own hold, that start stands behind an interrupted one,
-//! and that interrupted one left a pending record of four writes that were out together, with one still on its way at
-//! the stream's end ([`Pending::in_flight`]): a stream that ended with every write landed shows no write that the
-//! takeover met. The failures `check:1` and `check:2` are told without them: each is a finding of wrong bytes. Behind
-//! the three, a record of any start of the cycle with a named extent that is not equal to its verified block, by a
+//! In the form `self` and the arm `event` no verdict that holds is given unless the judged start's fence record shows an
+//! own Preempt-and-Abort that succeeded between two Reports of the own hold, that start stands behind an interrupted
+//! one, and that interrupted one left a pending record of four writes that were out together, with one still on its way
+//! at the stream's end ([`Pending::in_flight`]): a stream that ended with every write landed shows no write that the
+//! takeover met.
+//!
+//! In the forms `foreign` and `refused` the check runs on the successor's host, and one prerequisite takes the place of
+//! the three: the judged start's fence record shows that it took the volume from the former whose pair the start's
+//! successor record states ([`Fence::took`]). The former's own records stand on its host, whose boundary record the
+//! standing rules read. A key that the former filled and the successor lost, which those rules read as `check:3`, reads
+//! `check:missed-fill` there, as a carried miss does behind an own restart. The rules below hold in the three forms.
+//!
+//! The failures `check:1` and `check:2` are told without the prerequisites: each is a finding of wrong bytes. Behind
+//! them, a record of any start of the cycle with a named extent that is not equal to its verified block, by a
 //! failed command or by another byte, fails a verdict that holds, as `check:overwrite` or `check:readback`. Where none
 //! does, the judged start must have left a readback record of its own, or the verdict is withheld by that record's
 //! name: the standing rules judge the keys, and with no readback nothing shows that the named extents were read again.
@@ -25,7 +33,7 @@
 //! accepted open states, states the digest of this start's own record and states the four named extents. A record that
 //! is none, or that left its name behind the listing, is refused by name: it proves no extent equal. It hides no
 //! unequal extent that another record of the kinds `overwrite` and `readback` proves. In the arm `event` that holds
-//! behind the three prerequisites alone ([`Taken::placed`]): ahead of them the verdict is withheld whatever a record
+//! behind the form's prerequisites alone ([`Taken::placed`]): ahead of them the verdict is withheld whatever a record
 //! proves.
 
 use serde::Serialize;
@@ -162,12 +170,12 @@ fn absent(kind: &str, ordinal: u64, step: &str) -> String {
     format!("{name} does not stand: the step {step} asks for it")
 }
 
-/// `answered` returns the length and SHA-256 of the ledger from the stream's record of the start `ordinal`.
+/// `answered` is the length and the SHA-256 of the former's ledger as the pending record of its start `ordinal` states
+/// them: the lines that stood when that record answered its last ask. `bound` is the owner's byte bound.
 ///
 /// # Errors
 ///
-/// `answered` propagates errors from [`taken`]. If the record is absent or its `ledger` is absent or null, the error
-/// names the record.
+/// [`taken`]'s, and the record's name where it does not stand or states no reading of the ledger.
 pub(crate) fn answered(base: &Base, ordinal: u64, bound: u64) -> Result<(u64, String), String> {
     let record = taken::<Pending>(base, ordinal, bound)?;
     let record = record.ok_or_else(|| absent(Pending::KIND, ordinal, "pending"))?;
@@ -180,6 +188,7 @@ pub(crate) fn answered(base: &Base, ordinal: u64, bound: u64) -> Result<(u64, St
     }
 }
 
+/// Whether the standing rules failed the start by a key that the former filled and the successor lost.
 fn missed(result: &Value) -> bool {
     let keys = result["inherited"]["missed"].as_array();
     result["reason_code"] == "check:3" && keys.is_some_and(|keys| !keys.is_empty())
@@ -228,7 +237,8 @@ impl Taken {
     /// of a refusal here as it does ahead of the crash's own. The report states the refusal beside a verdict under
     /// `refused`, where the crash's rules stated none. A
     /// report whose verdict is withheld here loses the member `missed_carried`, which counts for a verdict alone, and keeps
-    /// a `refused` of the crash's.
+    /// a `refused` of the crash's. In a form on a made mark a verdict that fails by a key of the former that the successor
+    /// lost takes the word `check:missed-fill` ahead of these rules.
     pub(crate) fn ruled(&self, mut report: Value, verdict: Verdict) -> (Value, Verdict) {
         self.stated(&mut report);
         let Ok((mut result, clock)) = verdict else {
@@ -271,15 +281,16 @@ impl Taken {
         (report, Ok((result, clock)))
     }
 
-    /// Whether the records show the takeover that the exercise is about. A pending record of the former counts only where
-    /// its stream had an accepted write out on each named extent together at one pick, and a write on its way at its
-    /// end ([`Pending::in_flight`]): the disk leaves a closing record for a stream that never had the first as well, and
-    /// one for a stream that its own tenure's `overwrite` ended with every write landed.
+    /// Whether the records show the takeover that the exercise is about. On a made mark the fence alone shows it: it took
+    /// the volume from the former of the start's successor record. In the form `self` a pending record of the former
+    /// counts only where its stream had an accepted write out on each named extent together at one pick, and a write on
+    /// its way at its end ([`Pending::in_flight`]): the disk leaves a closing record for a stream that never had the
+    /// first as well, and one for a stream that its own tenure's `overwrite` ended with every write landed.
     ///
     /// # Errors
     ///
-    /// The refusal of the fence or of a pending record, [`Fence::preempted`]'s error, the record that does not stand,
-    /// and [`former`]'s error.
+    /// The refusal of the fence or of a pending record, the error of [`Fence::preempted`] or of [`Fence::took`], the
+    /// record that does not stand, and the error of [`former`] or of [`overtaken`].
     fn placed(&self) -> Result<(), String> {
         let ordinal = self.ordinal;
         let fence = self.fence.as_ref().map_err(String::clone)?;

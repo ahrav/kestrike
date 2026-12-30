@@ -129,6 +129,12 @@ fn stated(base: &Base, ordinal: u64) -> Result<Option<Form>, String> {
     ))
 }
 
+/// `made_at` is whether the start `ordinal` took over on a made mark, by its form record. A start with no such record is
+/// one of no form.
+///
+/// # Errors
+///
+/// As [`stated`].
 pub(crate) fn made_at(base: &Base, ordinal: u64) -> Result<bool, String> {
     Ok(stated(base, ordinal)?.is_some_and(Form::made))
 }

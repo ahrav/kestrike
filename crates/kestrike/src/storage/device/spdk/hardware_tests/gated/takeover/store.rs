@@ -1,7 +1,9 @@
-//! The listings of the former's store in a takeover on a made mark. The former serves up to the fence, so nothing holds
-//! its store quiet, while the successor reads a copy of it. The former's side lists the store directory twice, at the
-//! pending record that answers an ask and at the first record of that stream's end, and the successor lists its copy
-//! ahead of its first store call. [`unchanged`] compares the three.
+//! What the former's side of a takeover on a made mark reads of its state directory: the listings of the store, and the
+//! ledger's length and SHA-256. The former serves up to the fence, so nothing holds its store quiet, while the
+//! successor reads a copy of it. The former's side lists the store directory twice, at the pending record that answers
+//! an ask and at the first record of that stream's end, and the successor lists its copy ahead of its first store call.
+//! [`unchanged`] compares the three. The ledger is read at the answers alone, so a line behind that length is one that
+//! the former acknowledged behind the answer.
 //!
 //! Limit: equal listings show the same names and bytes at those three instants and no more.
 
@@ -36,7 +38,8 @@ pub(super) fn listed(dir: &Path) -> (Listing, Option<String>) {
     }
 }
 
-/// A record identifies the state directory's ledger by byte length and SHA-256 digest.
+/// The state directory's ledger as a record states it: the length of its file and the SHA-256 of those bytes, as 64
+/// lowercase hexadecimal digits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Closed {
@@ -44,6 +47,8 @@ pub(super) struct Closed {
     pub(super) sha256: String,
 }
 
+/// `ledger` reads the ledger of the state directory `dir`, or gives the reason why it did not read. It takes no lock: a
+/// line that is being written can be cut, and no row then ends at the length.
 pub(super) fn ledger(dir: &Path) -> (Option<Closed>, Option<String>) {
     match closed(&dir.join(LEDGER)) {
         Ok((bytes, sha256)) => (Some(Closed { bytes, sha256 }), None),
@@ -51,7 +56,7 @@ pub(super) fn ledger(dir: &Path) -> (Option<Closed>, Option<String>) {
     }
 }
 
-/// `stated` maps explicit `null` to `Some(None)`, distinguishing it from the default `None` for a missing field.
+/// `stated` reads a member that can be null for a reading that failed, so an absent member alone reads as none.
 pub(super) fn stated<'de, D, T>(from: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: Deserializer<'de>,

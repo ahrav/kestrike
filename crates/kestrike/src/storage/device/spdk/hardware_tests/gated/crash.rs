@@ -3362,7 +3362,9 @@ thread_local! {
 /// input that lies inside it and for a start history it cannot read ahead of the standing check. It exits 2 as well
 /// for a word that the cycle does not take ([`takeover::judges`]), both ahead of the standing check and for the
 /// start that the check turns out to judge, whose owner can state its form behind the first look; and in the arm `event`
-/// for a form whose successor runs on the second host. None of these publishes a report or prints a line. The standing
+/// for a form whose successor runs on the second host where this host's start left no successor record, or where the
+/// check is given another event than `successor` ([`takeover::paired`]). None of these publishes a report or prints a
+/// line. The standing
 /// check requests its connection while its [`Book`] holds the ledger's lock. For a warm or cold open,
 /// `checking` reads the ledger with [`scanned`]. When [`unended`] returns a refusal reason, the standing check
 /// reports the reason and the usage text, and `checking` exits 2. The standing check sends a refill before

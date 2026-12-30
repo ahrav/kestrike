@@ -56,6 +56,7 @@ pub(crate) const PRODUCT_REFUSAL: &str = "SingleReach";
 pub(crate) const UNMARKED: &str = "KESTRIKE_CELL_BOUNDARY: unset: a successor under the gated owner is judged by its takeover boundary";
 /// `left` requires the gated owner's end-record `cause` to match the full string, including `DeviceRequest`, to recognize device loss.
 pub(crate) const LOST_DEVICE: &str = "Exit::Rerun(ControllerEvent): DeviceRequest";
+/// The end record's cause of a former that a preempt deposed. The tenure retires with the target that its shard record names: generation 1, owner 1 and attempt 1, the one of a cycle's first start. A former that started again names a later attempt and is not recognized. `left` holds the whole string.
 pub(crate) const DEPOSED: &str =
     "Exit::Retire(Target { generation: ShardGeneration(1), owner: Host(1), attempts: 1 })";
 const MEMBERS: usize = 18;
@@ -103,6 +104,9 @@ pub(crate) struct Record {
     pub(crate) former_end: Option<(Option<String>, String)>,
 }
 
+/// What excluded the former, with what each form of the record states beside it.
+///
+/// `Listing` is a detach that two listings of the provider confirm. `Preempt` is the second host's preempt of a former that stays attached: `pending` is the length and SHA-256 of the former's ledger as its pending record states them, `ledger` that of the ledger as `mark` read it, and each line of `pending` stands ahead of the preempt. The record holds nothing of the second host, whose fence record the check reads where it stands. `Refused` is a successor that the provider kept off the volume.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Excluded {
     Listing {
@@ -223,6 +227,7 @@ impl Kind {
     }
 }
 
+/// `crossed` names the member or the word of `limits` that belongs to the other takeover form than `excluded_by` states.
 fn crossed(
     object: &serde_json::Map<String, Value>,
     excluded_by: Option<&str>,
@@ -606,6 +611,7 @@ impl Record {
         }
     }
 
+    /// Whether the record is one of a successor that took the volume over, behind a detach or by a preempt.
     pub(crate) fn taken_over(&self) -> bool {
         !matches!(self.excluded, Excluded::Refused { .. })
     }
@@ -662,6 +668,7 @@ impl Record {
         ))
     }
 
+    /// `timely` is the last line that counts as one ahead of the boundary. In a listing's record the last acknowledgment's instant is held to the second listing's. A preempt's record needs no instant: `last_seq` is the last line of `pending`.
     fn timely(&self) -> Option<u64> {
         let last = self.last_acknowledged.as_ref()?;
         let late = match &self.excluded {
@@ -674,7 +681,7 @@ impl Record {
         }
     }
 
-    /// `left` returns the former's end cause and instant `at` when `silent` is `Some(Silent::Ended)` and `listened` is false. `Listing` requires `LOST_DEVICE`, a last acknowledgment with `last_acknowledged.at <= at`, and `asked <= at < listings[1]`. `Preempt` requires `DEPOSED`.
+    /// `left` is the former's own end, its cause and its instant, where nobody listened at `mark` and at `probe` and the end record's cause is the one of the record's form. Behind a detach that is [`LOST_DEVICE`], with an instant at or behind the last acknowledgment's and the ask's and ahead of the second listing's; a record with no acknowledged line shows no such end. Behind a preempt it is [`DEPOSED`], and no instant is compared: the two hosts share no clock.
     fn left(&self) -> Option<(&str, &str)> {
         let (cause, at) = self.former_end.as_ref()?;
         let ended = self.silent == Some(Silent::Ended);
@@ -862,6 +869,11 @@ pub(crate) fn begun(
     Ok((row.checked_sub(1), (bytes, whole)))
 }
 
+/// `boundary` is the boundary that the rules take from `record`, on the host whose start `last` is judged with the open record `open`. `peer` is the former's ledger as it was carried, with the length and SHA-256 of its file.
+///
+/// # Errors
+///
+/// `boundary` returns `Err` where the record's form is another than the start's, which takes a preempt's record behind a made mark and a listing's behind none; where the peer's ledger is another file than the record's `ledger`, or holds another line or other bytes at the end of `pending` than the record states; where the successor session is of no open of this cell; and as [`Record::stated`] and [`Takeover::boundary`] do.
 pub(crate) fn boundary<'r>(
     record: &'r Record,
     base: &Base,

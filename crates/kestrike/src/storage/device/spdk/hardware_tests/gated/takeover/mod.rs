@@ -37,6 +37,10 @@
 //! - STORE-LISTED: nothing holds the former's store quiet in those two forms, and the successor reads a copy of it. So
 //!   each record of the former's stream states that store, at the answer to an ask and at the stream's end, beside the
 //!   listing of the copy in the successor's record. Three equal listings show one content at three instants alone.
+//! - LEDGER-AHEAD: in those two forms each record of the former's stream states the length and the SHA-256 of that state
+//!   directory's ledger as it stood at the last answer to an ask. The exercise starts its successor behind the line of
+//!   that answer, so each ledger line up to that length stands ahead of the preempt, by the exercise's own order and
+//!   with no time of two hosts compared. A line behind it counts as one behind the preempt.
 
 mod adapter;
 mod adapter_tests;

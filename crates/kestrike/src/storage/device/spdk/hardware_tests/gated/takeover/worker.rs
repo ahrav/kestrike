@@ -10,6 +10,9 @@
 //!   confirm: the entry at the record's name can then be another writer's.
 //! - STORE-LISTED: in the forms of a made mark each record of a stream states the store of this state directory, listed
 //!   on this thread directly ahead of the publication. The later records of one stream's end repeat the first one's.
+//! - LEDGER-AHEAD: in the same forms each record of a stream states the ledger as this thread read it directly ahead of
+//!   the record that answers an ask. A record of the stream's end replaces that record under its name, so it repeats the
+//!   last answer's reading: a reading at the end would take in lines acknowledged behind the preempt.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -32,8 +35,8 @@ pub(super) enum Piece {
 }
 
 /// What the worker gives back for a piece: the ask that a look found, or whether the record is confirmed. An error is
-/// the text that the owner's thread tells, and so is the text beside a confirmed record: why the store's listing in it
-/// was not read whole.
+/// the text that the owner's thread tells, and so is the text beside a confirmed record: why the store's listing or the
+/// ledger's reading in it is null.
 pub(super) enum Done {
     Look(Result<Option<Ask>, String>),
     Record(Result<Option<String>, String>),
@@ -91,8 +94,9 @@ thread_local! {
 
 /// The worker's side, with the state directory and the start whose records it reads and writes. `started` is the digest of
 /// that start's record as it stood at the tenure's entry, or `None` where it did not read then. `lists` is whether the
-/// stream's records state the store ([`Form::made`]), and `closing` is the listing that the first record of a stream's
-/// end stated, under the number of that stream's first block.
+/// stream's records state the store and the ledger ([`Form::made`]), and `closing` is the listing that the first record
+/// of a stream's end stated, under the number of that stream's first block. `answered` is the ledger's reading in the
+/// last record of a stream, under the same number.
 pub(super) struct Worker {
     dir: PathBuf,
     base: Base,
@@ -176,10 +180,12 @@ impl Worker {
         Ok(Some(ask))
     }
 
-    /// `listing` puts the store's listing into a record of the stream, in a start whose records state it, and leaves every
-    /// other record as it came. It lists the store directly ahead of the publication: for each record of a stream that
-    /// runs, and for the first one of a stream's end, whose listing each later one of that end repeats. So the second
-    /// listing is as near to the stream's end as this thread comes. A look for an ask waits behind a listing.
+    /// `listing` puts the store's listing and the ledger's reading into a record of the stream, in a start whose records
+    /// state them, and leaves every other record as it came. It lists the store directly ahead of the publication: for
+    /// each record of a stream that runs, and for the first one of a stream's end, whose listing each later one of that
+    /// end repeats. So the second listing is as near to the stream's end as this thread comes. It reads the ledger for
+    /// each record of a stream that runs alone: a stream that ended ahead of any answer states null. A look for an ask
+    /// waits behind both.
     fn listing(&mut self, kind: &str, line: String) -> (String, Option<String>) {
         if !self.lists || kind != Pending::KIND {
             return (line, None);
