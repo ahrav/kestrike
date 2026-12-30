@@ -20,6 +20,7 @@ const OWNER: PeerId = PeerId(0);
 const GROUP: usize = 4;
 const TAKES: usize = 4;
 const RETRY_NS: u64 = 3_000_000;
+const GREET_NS: u64 = 1_000_000_000;
 const WAIT_NS: u64 = 10_000_000_000;
 /// The wait for the answer of an INVALIDATE, which is sent once.
 const ONCE_NS: u64 = 1_000_000_000;
@@ -323,7 +324,7 @@ impl<'e> Ahead<'e> {
     }
 
     pub(super) fn greet(&mut self, now: u64) {
-        if self.active() || now.saturating_sub(self.greeted) < 5_000_000 {
+        if self.active() || now.saturating_sub(self.greeted) < GREET_NS {
             return;
         }
         self.greeted = now;
