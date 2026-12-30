@@ -1150,6 +1150,9 @@ impl Start<'_> {
                         |dataplane, stage| {
                             ran.set(true);
                             lines.say(ahead.fall(&NodePages::read(host)));
+                            if let Some(line) = dataplane.startup.short_ring() {
+                                lines.say(line);
+                            }
                             incarnation(parts, dataplane, stage)
                         },
                     );
