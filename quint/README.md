@@ -6577,8 +6577,9 @@ unchanged `captureSuffix`, 82 steps together, one for each of
 holds and carries its recipe, its step count and the SHA-256 of `joins.qnt`,
 `capture.qnt` and `suffix.qnt`. `witnessAbandonedRecovered` has no trace: it is
 reached only over the capture text reduced to a side list of one entry. Each
-trace is of the projection's own module text, with its bound set to the
-recipe's length and the recipe behind it. `joins_fixtures` writes the traces.
+trace is of the projection's own module text with its recipe behind it.
+`joins_fixtures` writes it, with `BOUND` set to the step count: 25 for
+`witnessReuseAfterDurable`, where the registered search has 24.
 
 The replay is a simulation result: it shows agreement on these five schedules
 at the compared observations and is exhaustive over no bound of the models or
@@ -6604,8 +6605,8 @@ also one outside the projection's module, fails it.
 
 ### What the joins establish
 
-The join cases ahead of the replay are exhaustive finite-bound checks of each
-projection at the stated constants, bounds and reductions. None is an
+The joins' safety searches are exhaustive behind the first steps that a
+projection fixes, at the stated constants, bounds and reductions. None is an
 inductive, parameterized or refinement proof, and none checks the Rust
 implementation or the EBS contract. The saturation inductive cases check
 finite typed domains and establish no closure for arbitrary slot counts,
