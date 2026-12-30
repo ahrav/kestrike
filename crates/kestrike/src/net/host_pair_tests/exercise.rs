@@ -146,9 +146,10 @@
 //!
 //! The session's READY carries caps, a shard and a tenure and names no volume, and no input names one, so
 //! the case holds the carried line to the session by its tenure alone. The value of `ok` fails no case:
-//! `check` passes where it printed its line and stopped its port. The line stands ahead of that stop and
-//! of the runner's release of the dataplane, each of which can still fail the case, so its reader takes
-//! it together with the case's own end. A read whose request gives no outcome inside the module's patience
+//! `check` passes where it printed its line and its port's stop was proven. The line is written behind
+//! that stop and behind the runner's return, also where the stop was not proven or the runner unwound
+//! behind the body, at its release of the dataplane; either fails the case behind the line, so its
+//! reader takes it together with the case's own end. A read whose request gives no outcome inside the module's patience
 //! fails the case, and one whose request does not retire holds it to its caller's deadline: in both no
 //! `RESULT` line is printed, which a reader takes as no result.
 //!
