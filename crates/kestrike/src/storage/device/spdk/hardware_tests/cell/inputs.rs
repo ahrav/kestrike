@@ -417,7 +417,8 @@ PLAYS=sealed:<gets> it reads whole where it is unset, and edges is refused. The 
                                     requires it
     KESTRIKE_CELL_TTL_S             the life of each object that the peers put, in seconds, 1 to 4294967 and 3600 where
                                     unset. A run that reads its keys for longer names a longer one
-    KESTRIKE_CELL_ENGINE_BYTES      the owner's engine memory, 268435456 where unset
+    KESTRIKE_CELL_ENGINE_BYTES      the owner's engine memory. Unset, 268435456, and on nvme and hdd the tables of
+                                    shared tail pages on top of it, as for a file with no engine_bytes
     KESTRIKE_CELL_PEER              ahead, which an unset variable reads, where the peer lays each body ahead of
                                     its fill, or client, where it runs the product's client
     KESTRIKE_CELL_WATCH             who hands each datagram of the peers over at its instant: none, which an unset

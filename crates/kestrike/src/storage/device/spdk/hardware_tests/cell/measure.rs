@@ -3068,7 +3068,7 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         Arena::Stand => (Compare::Whole, End::Refill, Provider::Scripted, None),
     };
-    let mut budget: Option<usize> = None;
+    let mut budget: Option<Option<usize>> = None;
     binding::head_form! {
         if matches!(arena, Arena::Cell)
             && let Some((stated, bytes)) = super::counted::stated(var)?
@@ -3164,7 +3164,12 @@ pub(crate) fn checked_over(
     let volume = workload.volume_bytes();
     let rule = format!("the workload's volume size, {volume} bytes");
     Reader::held("BYTES", inputs.bytes, &rule, inputs.bytes == volume)?;
-    // The storage of the product's owner takes the bytes that its run states.
+    // The storage of the product's owner takes the bytes that its run states, or those of its plan where none does.
+    let budget = budget.map(|stated| {
+        let largest = plan.shape.classes.iter().map(|class| class.body).max();
+        let sizes = (inputs.bytes, plan.shape.keys, largest.unwrap_or(0) as u64);
+        stated.unwrap_or_else(|| super::counted::unstated_budget(&workload.kind, sizes))
+    });
     let budgeted = |record: Option<Record>, concurrency: u32| match budget {
         Some(bytes) => Some(Record::budgeted(record, concurrency, bytes)),
         None => record,
