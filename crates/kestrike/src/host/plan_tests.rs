@@ -11484,6 +11484,9 @@ mod lay;
 #[path = "plan_age_tests.rs"]
 mod age;
 
+#[path = "plan_first_pass_tests.rs"]
+mod first_pass;
+
 #[path = "plan_pace_tests.rs"]
 mod pace;
 

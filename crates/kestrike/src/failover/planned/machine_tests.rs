@@ -2997,9 +2997,13 @@ fn a_requested_exit_over_a_publication_of_its_session_captures_nothing_and_withd
         let captures = [Step::StopFills, Step::Capture];
         let mut planned = machine(kind).standing();
         let over_earlier = [&[Input::Record(earlier)][..], &inputs(&[TICK])[..]].concat();
+        let taken = match kind {
+            ExitKind::Restart => [Step::StopFills, Step::StopMutations],
+            _ => captures,
+        };
         assert_eq!(
             run(&mut planned, &over_earlier),
-            captures,
+            taken,
             "{kind:?}: a publication of an earlier tenure"
         );
         let mut planned = machine(kind);
