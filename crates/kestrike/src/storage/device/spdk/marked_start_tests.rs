@@ -651,9 +651,9 @@ fn only_a_mark_that_holds_a_well_formed_running_boot_s_id_reads_as_current() {
     );
 }
 
-const GONE: &str = "cell-unstopped held this boot's id before this start took its memory and is gone under the \
-                    owner lock: a lift removed it behind that memory, so this start ends here; the next start \
-                    goes on";
+const GONE: &str = "cell-unstopped held this boot's id before this start took its memory, and no mark of this \
+                    boot was read under the owner lock: this start ends here; the next start reads the mark \
+                    again";
 
 #[test]
 fn a_start_that_read_the_mark_before_its_memory_ends_where_the_mark_is_gone_under_the_lock() {
