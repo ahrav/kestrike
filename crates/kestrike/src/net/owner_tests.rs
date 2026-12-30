@@ -9944,7 +9944,7 @@ fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
 }
 
 #[test]
-fn a_whole_read_draws_no_grant_visit() {
+fn a_whole_read_draws_no_grant_visit_and_a_quiet_turn_begins_no_reply_round() {
     let object = payload(900, 31);
     let storage = crate::storage::owner_fixture::storage_reading_ahead(8);
     let buffers = arena(12);
@@ -9991,6 +9991,17 @@ fn a_whole_read_draws_no_grant_visit() {
             20,
             |_| false,
         );
+        let rounds = owner.reply_rounds();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            20,
+            |_| false,
+        );
+        assert_eq!(owner.reply_rounds(), rounds, "20 quiet turns");
     }
     assert_eq!(owner.pass_visits().1, 0, "each read's one command holds it");
 }

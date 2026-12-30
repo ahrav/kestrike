@@ -2463,6 +2463,14 @@ impl ServeCore {
         }
     }
 
+    /// When `queued` and `ready_count` are both zero, `quiet` returns `true` and gives replies priority on the next poll.
+    #[inline]
+    pub(super) fn quiet(&mut self) -> bool {
+        let quiet = self.queued == 0 && self.ready_count == 0;
+        self.replies_first |= quiet;
+        quiet
+    }
+
     /// Sends one batch through `send` at `now_us`, capped by `budget` and the batch size. A round stages at most one reply per ready peer and up to `DATA_BURST` frames per visited request, and a request's pending ERROR stages ahead of its next DATA fragment. Replies stage first unless the previous poll left requests waiting, which holds when the shaper refused its data round before the round staged a frame, or when its replies-first batch filled `budget` while a request was marked ready; requests then stage first, replies spending only the bytes above a refused frame's need, and the poll after them returns to replies first unless the shaper refused their round. A `budget` of 0 stages nothing and keeps the staging order.
     /// For a nonempty batch, the poll calls `send` once. `send` returns the length of the accepted prefix. The poll restores the remaining frames for the next poll and returns that length.
     pub fn poll<'a, C, F>(

@@ -911,6 +911,9 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// `pass_visits` counts read visits over the owner's lifetime: `.0` for the ended pass and `.1` for the grant pass.
     #[cfg(test)]
     pass_visits: (u64, u64),
+    /// `reply_rounds` counts calls to `send_replies` over the owner's lifetime.
+    #[cfg(test)]
+    reply_rounds: u64,
     /// `staged_digests` marks the DATA frames the send batches pulled, one bit for each fragment index below 64: `.0` for a frame that carried a body digest and `.1` for a frame that carried none.
     #[cfg(test)]
     staged_digests: (u64, u64),
@@ -2142,6 +2145,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             #[cfg(test)]
             pass_visits: (0, 0),
             #[cfg(test)]
+            reply_rounds: 0,
+            #[cfg(test)]
             staged_digests: (0, 0),
             reaped_at,
             regrant: true,
@@ -2491,6 +2496,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(crate) fn pass_visits(&self) -> (u64, u64) {
         self.pass_visits
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reply_rounds(&self) -> u64 {
+        self.reply_rounds
     }
 
     /// `staged_digests()` returns the fragment-index marks of the DATA frames the send batches pulled: `.0` for frames that carried a body digest and `.1` for frames that carried none.
@@ -5623,6 +5633,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// `send_replies` counts the `spent` ownership replies against both send limits and returns what the round left the batch. A reply whose send takes no frame and reports no error stays in its slot and costs its visit as a sent one does, and one refused as recovery due stays in its slot and ends the batch.
     fn send_replies(&mut self, spent: usize) -> ReplyRound {
+        #[cfg(test)]
+        {
+            self.reply_rounds += 1;
+        }
         // A precheck at the latest deadline sample; each reply below and each send of the transfer core is admitted on its own reading.
         let Some(token) = self.volume.serving_token().filter(|token| {
             self.volume
@@ -5895,6 +5909,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let sent = self.report.sent;
         // Ownership and bootstrap replies share the control half of the batch; alternating precedence gives each class first access every other turn.
         self.ownership_leads ^= !data_leads;
+        if self.waiting == 0 && self.ownership_waiting == 0 && self.serve.quiet() {
+            return;
+        }
         let mut control = 0;
         if self.ownership_leads && !data_leads {
             control = match self.send_ownership(now_us) {
