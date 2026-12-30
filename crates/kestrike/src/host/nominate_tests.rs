@@ -5,7 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use super::{Beside, Standby, Unnominated, ZONE, nominate};
+use super::{Beside, Standby, Unnominated, nominate};
 use crate::bind::supervise::WITNESS_US;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{InstanceId, Peer};
@@ -21,7 +21,7 @@ use crate::failover::restart::tests::{
 };
 use crate::failover::retire::Target;
 use crate::failover::standbys::tests::listing;
-use crate::failover::standbys::{Census, Entry, Refusal};
+use crate::failover::standbys::{Census, Entry, Refusal, Zone};
 use crate::failover::takeover::tests::{
     c_host, d_host, fence_page_zero, holder_of, instance_of, successor_record, volume_now,
 };
@@ -29,6 +29,10 @@ use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::store::sim::{MemLog, Point, Recorder, Request, Shared, hooked};
 use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
 use crate::storage::store_tests::{client, shard};
+
+/// The zone whose census a lab cell's nomination writes, written out: zone 1. The cases read and write
+/// the census under this literal, so a nomination that reserved in another zone fails them.
+const ZONE: Zone = Zone(1);
 
 /// The attempt counter of the cases' owner: its shard record holds `E = 4`.
 const ATTEMPTS: u32 = 4;
