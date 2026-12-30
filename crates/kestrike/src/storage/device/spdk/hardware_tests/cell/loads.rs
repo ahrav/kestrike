@@ -1091,10 +1091,15 @@ impl Stated {
                 Some(get) => get.end_kind.missed().then_some(get.end),
                 None => due,
             };
+            // A frame leaves between `wrote` and `sent`: a thread that stands still between the two marks `sent` behind an owner that has the frame already and asks for the body.
+            let left = match answer.wrote {
+                0 => answer.sent,
+                wrote => wrote.min(answer.sent),
+            };
             let said = match answer.end_kind {
                 End::Unanswered | End::Refused(_) => true,
                 End::Hit | End::Miss | End::Unlike => !fill,
-                End::Stored => fill && (answer.sent..=answer.end).contains(&answer.first_data),
+                End::Stored => fill && (left..=answer.end).contains(&answer.first_data),
                 End::Unsent => false,
             };
             let timely = answer.end_kind == End::Unanswered || began && answer.end >= answer.sent;
