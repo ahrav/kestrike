@@ -953,10 +953,15 @@ write commands of 65,536 bytes on this volume, each once its own fragments are
 in and checked, and the one with the record's header leaves last. A body of
 253,888 bytes arrives in 32 fragments, 8 to a command: its first write leaves
 with fragment 16 and its last with fragment 32, where its one write would
-leave. While a get waits for a read command, or fewer write commands stand
-free than such a record has parts, its parts wait in the owner and leave one
-behind another with its last fragment. A put that finds no free write buffer
-for its next part sends the parts it holds at once. So each command of
+leave. That order keeps a body that is refused while it arrives from having
+its header on the volume, and it protects nothing at a power cut, since open
+commands land in any order. While a get waits for a read command, or half or
+more of the write commands are taken, or fewer stand free than such a record
+has parts, its parts wait in the owner. They leave once the record is whole
+and checked and a write command is free for each, one behind another, and no
+other put takes a command meanwhile. A put that
+finds no free write buffer for its next part sends the parts it holds at
+once. So each command of
 a get lies inside one write command. The writes
 take no read slot, and a turn of the owner submits at most 16 of them where
 one command carries a whole record and a turn submits 8.
@@ -1569,9 +1574,9 @@ device at once, under the 39 write slots and the metadata slot. Its arena holds 
 of 2 MiB. Each maintenance buffer holds 1,048,576 bytes, the 256 blocks of
 one journal command, where it held 262,144: the arena of an owner on `hdd`
 grows by 12,582,912 bytes, 6 pages of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
-volume of 1 GiB, an owner on `hdd` charges 95,125,292 bytes inside its
+volume of 1 GiB, an owner on `hdd` charges 95,125,936 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,720,684;
+stages and the capture's side list, where one on `ebs` charges 58,720,880;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and

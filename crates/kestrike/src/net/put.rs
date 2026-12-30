@@ -333,6 +333,8 @@ pub struct Put<'s, 'a, P: Platform> {
     /// waits staged for the next receive. A receive that returns `Ok` with no refused submit submitted it and
     /// clears this.
     staged: bool,
+    /// Whether the upload waits, first of all, for a write command for each part of its whole record (WHOLE-RECORD).
+    whole: bool,
     recording: bool,
     told: bool,
     /// Stores the `SuffixShort` reported at PREPARE or at the latest claim check. `None` means the check admitted the PUT, including when the capture mutex was busy.
@@ -937,6 +939,9 @@ pub(super) struct PutCore<'m> {
     stalled: u32,
     /// `stalled_of` counts each peer's stalled PUTs.
     stalled_of: Box<[u32]>,
+    /// WHOLE-RECORD: the slot of the upload for which the volume's or the turn's commands gather, and for each peer the slot of the one for which the peer's share gathers. An entry stands while that upload's own mark does.
+    whole: Option<u16>,
+    whole_of: Box<[Option<u16>]>,
     next_rank: u32,
     turn: WorkBudget,
     /// The number of turns begun, so a PUT tells the turn of its PREPARE apart from later turns at the same `now_us`.
@@ -1049,7 +1054,8 @@ impl<'m> PutCore<'m> {
                 3 * size_of::<u32>()
                     + size_of::<u64>()
                     + size_of::<(u64, usize)>()
-                    + size_of::<[u32; 2]>(),
+                    + size_of::<[u32; 2]>()
+                    + size_of::<Option<u16>>(),
             )?)?
             .checked_add((config.puts as usize).checked_mul(size_of::<(PeerId, u16)>())?)?
             .checked_add((config.puts as usize).div_ceil(u64::BITS as usize) * size_of::<u64>())?
@@ -1141,6 +1147,8 @@ impl<'m> PutCore<'m> {
             revoked: false,
             stalled: 0,
             stalled_of: vec![0; usize::from(peers)].into_boxed_slice(),
+            whole: None,
+            whole_of: vec![None; usize::from(peers)].into_boxed_slice(),
             next_rank: 0,
             turn: WorkBudget::new(0),
             turn_number: 0,
@@ -2175,6 +2183,7 @@ impl<'m> PutCore<'m> {
             commands: 0,
             quiet: 0,
             staged: false,
+            whole: false,
             recording: false,
             told: true,
             journal: None,
@@ -3879,6 +3888,36 @@ impl<'m> PutCore<'m> {
             .saturating_sub(u64::from(self.commands[usize::from(peer.0)]))
     }
 
+    /// WHOLE-RECORD: the most write commands one call of an upload can bring in this turn, so the most that a whole record's parts wait for: those of a turn, and the peer's share in a turn that lends nothing.
+    fn whole_bound(&self) -> usize {
+        let share = match self.lending {
+            true => self.write_cap,
+            false => self.peer_share(),
+        };
+        self.config.commands.min(share.max(1) as usize)
+    }
+
+    /// WHOLE-RECORD: whether another upload than the one in `slot` of `peer` waits for a command for each part of its whole record, where `peer`'s uploads would take one of those commands. They take none meanwhile, so the commands that end gather for that upload, and it waits for no more than the terminals of the commands that stand open.
+    fn behind_whole<C, P: Platform>(
+        &mut self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        (slot, peer): (u16, PeerId),
+    ) -> bool {
+        let mut waits = |whole: &mut Option<u16>| {
+            let Some(at) = whole.filter(|at| *at != slot) else {
+                return false;
+            };
+            let waits = (requests.live_put(u32::from(at))).is_some_and(|(_, put)| {
+                put.whole && matches!(put.stage, Some(Stage::Filling(Filling::Ready, _)))
+            });
+            if !waits {
+                *whole = None;
+            }
+            waits
+        };
+        waits(&mut self.whole) || waits(&mut self.whole_of[usize::from(peer.0)])
+    }
+
     /// Each peer's share of the write cap: the cap divided by the peer count, rounded down.
     pub(super) fn peer_share(&self) -> u64 {
         self.write_cap / self.peers.len().max(1) as u64
@@ -4033,7 +4072,7 @@ impl<'m> PutCore<'m> {
             let Some(put) = requests.put_mut(table) else {
                 return;
             };
-            let Some(Stage::Filling(Filling::Ready, _)) = &put.stage else {
+            let Some(Stage::Filling(Filling::Ready, fill)) = &put.stage else {
                 return;
             };
             let at = (put.consumed % window) as usize;
@@ -4047,20 +4086,29 @@ impl<'m> PutCore<'m> {
                 break;
             }
             let peer = put.peer;
-            let (put, commands) = match self.commands_counted(peer, volume) {
-                Some(commands) => (put, commands),
-                None => {
-                    let commands = self.commands_observed(requests, volume, peer);
-                    let Some(put) = requests.put_mut(table) else {
-                        return;
-                    };
-                    (put, commands)
-                }
+            let most = self.whole_bound();
+            let due = fill.parts_due(volume).min(most);
+            let behind = self.behind_whole(requests, (table.slot(), peer));
+            let open = self
+                .free_commands(volume)
+                .min(self.turn.operations_remaining() as u64);
+            let commands = match self.commands_counted(peer, volume) {
+                _ if behind => 0,
+                Some(commands) if commands >= due => commands,
+                _ => self.commands_observed(requests, volume, peer),
             };
+            let Some(put) = requests.put_mut(table) else {
+                return;
+            };
+            if let Some(Stage::Filling(Filling::Ready, fill)) = &mut put.stage {
+                fill.bound_parts(most, commands == 0);
+            }
             let Some(Stage::Filling(Filling::Ready, fill)) = &put.stage else {
                 return;
             };
-            if commands == 0 {
+            // A lending PUT can consume fragments with zero commands allocated to it when the fill can park full parts.
+            let parks = commands == 0 && put.lends() && fill.parks(volume);
+            if commands < due.max(1) && !parks {
                 let held = put.consumed < put.base || ahead;
                 if held {
                     self.report.command_waits += 1;
@@ -4070,6 +4118,13 @@ impl<'m> PutCore<'m> {
                     || (put.consumed == put.count() && (!moved || fill.holds_staged(volume)))
                 {
                     let peer = put.peer;
+                    if due > 1 && !behind {
+                        put.whole = true;
+                        match (open as usize) < due {
+                            true => self.whole = Some(table.slot()),
+                            false => self.whole_of[usize::from(peer.0)] = Some(table.slot()),
+                        }
+                    }
                     self.wait_for(requests, volume, peer, Wait::Command);
                     if volume.write_room() == 0 {
                         self.stall(table.slot(), peer);
@@ -4082,6 +4137,7 @@ impl<'m> PutCore<'m> {
                 }
                 break;
             }
+            put.whole = false;
             if ahead && put.consumed > 0 {
                 let (index, count) = (put.consumed, put.count());
                 // The lane lends its ring to the offer, and the packets stay in their places until the fill took them.
@@ -4147,6 +4203,9 @@ impl<'m> PutCore<'m> {
                 None
             };
             let Some(mut held) = held else {
+                if parks {
+                    break;
+                }
                 // A segment a refused submit left staged is retried before the next fragment arrives, so the PUT does not wait on its client for a write it holds.
                 if (put.staged || put.consumed == put.count()) && fill.holds_staged(volume) {
                     match self.receive(put, volume, commands, Piece::Copied(&[], None)) {

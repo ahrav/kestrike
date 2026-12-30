@@ -427,6 +427,7 @@ fn a_small_record_s_run_leaves_ahead_of_the_next_part_of_a_large_one() {
         owed.push((at + index * u64::from(PART), len));
         assert_eq!(write_ranges(&dev.control), owed);
         joined.push((k, fill));
+        settle(&mut dev.volume, &dev.control);
     }
     body.arrive(&mut dev, &mut large, 32);
     settle(&mut dev.volume, &dev.control);
@@ -510,10 +511,15 @@ fn two_bodies_whose_fragments_come_by_turns_each_leave_side_by_side_while_comman
                 body.arrive(&mut dev, fill, count);
             }
         }
+        for (_, fill, body) in &mut bodies {
+            assert_eq!(body.lend(&mut dev, fill), Ok(()), "ahead {ahead}");
+            let short = body.check(&mut dev, fill);
+            assert_eq!(short, Err(ReceiveError::TableFull), "ahead {ahead}");
+        }
         assert_eq!(write_ranges(&dev.control), [], "ahead {ahead}");
         standing.end(&mut dev);
-        for (_, fill, body) in &mut bodies {
-            body.arrive(&mut dev, fill, 32);
+        for (_, fill, _) in &mut bodies {
+            assert_eq!(fill.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
             settle(&mut dev.volume, &dev.control);
         }
         let owed: Vec<_> = bodies.iter().flat_map(|(at, ..)| parts_of(*at)).collect();
@@ -662,5 +668,56 @@ fn each_read_command_ends_where_a_write_command_of_its_record_does_at_every_buff
             drop((lease, packets));
             retire_all(&storage, &[k]);
         }
+    }
+}
+
+/// A whole and checked record that finds fewer commands than it has parts sends none of them, so an invalidation still refuses it with nothing of it on the volume, its header among it. Once the caller states that no call can bring more than two, it leaves in twos.
+#[test]
+fn a_whole_record_waits_for_a_command_for_each_part_or_for_as_many_as_one_call_can_bring() {
+    for revoked in [true, false] {
+        let (storage, _) = parted(PART);
+        let buffers = pools(72, PART, 8);
+        let mut dev = Device::granting(&storage, &buffers, (JOIN, 16));
+        let standing = Standing::on(&storage, &buffers, &mut dev);
+        let k = key(1);
+        let mut fill = reserve(&storage, &k, 0, LARGE).unwrap();
+        let mut body = Arrivals::of(&dev, &buffers, &fill, &bytes(LARGE, 92));
+        let owed = parts_of(start_of(&storage, &fill));
+        body.arrive(&mut dev, &mut fill, 31);
+        standing.end(&mut dev);
+        let commands = |commands| WorkBudget::with_io(0, commands, usize::MAX);
+        let (piece, checksum) = body.pieces.next().expect("the last fragment");
+        let lent = fill.lend(&mut dev.volume, piece, checksum, &mut commands(3));
+        assert!(lent.is_ok());
+        body.next += 1;
+        let (place, checksum) = body.fragments[31];
+        assert!(fill.verified(place, checksum));
+        assert_eq!(fill.parts_due(&dev.volume), 4);
+        assert_eq!(
+            fill.receive(&mut dev.volume, &[], &mut commands(3)),
+            Err(ReceiveError::TableFull)
+        );
+        assert_eq!(
+            write_ranges(&dev.control),
+            [],
+            "three commands for four parts"
+        );
+        if revoked {
+            assert!(invalidate(&storage, &k).unwrap().revoked.is_some());
+            let refused = fill.receive(&mut dev.volume, &[], &mut commands(4));
+            assert_eq!(refused, Err(ReceiveError::Revoked));
+            assert_eq!(write_ranges(&dev.control), []);
+            fill.abort();
+            continue;
+        }
+        fill.bound_parts(2, false);
+        let _ = fill.receive(&mut dev.volume, &[], &mut commands(2));
+        assert_eq!(write_ranges(&dev.control), owed[..2]);
+        settle(&mut dev.volume, &dev.control);
+        assert_eq!(fill.receive(&mut dev.volume, &[], &mut commands(2)), Ok(0));
+        assert_eq!(write_ranges(&dev.control), owed);
+        settle(&mut dev.volume, &dev.control);
+        assert!(fill.is_ready(&dev.volume));
+        fill.abort();
     }
 }

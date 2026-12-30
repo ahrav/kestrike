@@ -10,6 +10,7 @@ use super::{
 use crate::host::Exit;
 use crate::net::RequestId;
 use crate::net::owner_tests::OWNER;
+use crate::storage::device::sim::Captured;
 use crate::storage::{Operation, PoolKind};
 
 fn stated(operations: u64, bytes: u64) -> Config {
@@ -264,7 +265,7 @@ fn uploads_at_once(config: &Config, each: usize) -> (Vec<(u32, usize)>, usize) {
     (writes, published.count())
 }
 
-/// A record of 63 units is three commands of 65,536 bytes and one of 61,440 where the stated rates afford four, and one of 258,048 where they afford one. The 61 write slots and the one metadata slot hold every part, so 62 of the 64 parts of 16 uploads stand at the device and the 128 read slots stay with the hits.
+/// A record of 63 units is three commands of 65,536 bytes and one of 61,440 where the stated rates afford four, and one of 258,048 where they afford one. The 61 write slots and the one metadata slot hold the parts of 15 whole records, so 60 of the 64 parts of 16 uploads stand at the device: the sixteenth record waits for a command for each of its parts. The 128 read slots stay with the hits.
 #[test]
 fn uploads_of_the_largest_object_stand_at_the_device_in_the_commands_the_stated_rates_afford() {
     let four = stated(256_000, 4_000_000_000);
@@ -274,7 +275,134 @@ fn uploads_of_the_largest_object_stand_at_the_device_in_the_commands_the_stated_
     );
     let (writes, published) = uploads_at_once(&four, 8);
     let commands: usize = writes.iter().map(|(_, count)| count).sum();
-    assert_eq!((commands, published), (62, 16), "{writes:?}");
+    assert_eq!((commands, published), (60, 16), "{writes:?}");
     let one = stated(16_000, 4_000_000_000);
     assert_eq!(uploads_at_once(&one, 4), (vec![(258_048, 8)], 8));
+}
+
+/// How the records of a load left: `runs[n]` counts the ones whose four parts stand in the queue in `n` runs with other records' parts between, and `ended` the uploads that were published.
+#[derive(Debug, Default)]
+struct Left {
+    runs: [usize; 5],
+    ended: usize,
+    charged: f64,
+}
+
+/// Each of two clients keeps sixteen uploads of the `LARGE` object in flight for 6,000 rounds, over a device that charges as an `io2` volume at its limit was read to: a command is one operation, and a write of 16,384 bytes or more is 0.06 where the last such write ahead of it in the queue is another part of its record. The device ends `rate` operations a round, oldest first, and no command ahead of the fifth round behind its submit.
+fn uploads_at_the_limit(rate: f64) -> Left {
+    const ROUNDS: u64 = 6_000;
+    const EACH: usize = 16;
+    let config = Config {
+        keys_max: 1024,
+        volume_bytes: 1 << 29,
+        ..stated(64_000, 4_194_304_000)
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    SLOTS.set(Some(EACH as u32 + 1));
+    LIMITS.set(Some(config.limits));
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0xC3_u8; LARGE];
+    // Each lane's upload, whether one is under way, and the number of the next.
+    let mut lanes: [Vec<(Upload, bool, usize)>; 2] =
+        std::array::from_fn(|_| (0..EACH).map(|_| (None, false, 0)).collect());
+    let (mut left, mut now, mut credit) = (Left::default(), 0_u64, 0.0_f64);
+    // The large writes in the order of the queue, and for each command its place there and its round.
+    let mut queue: Vec<(u64, u32)> = Vec::new();
+    let mut sent = std::collections::HashMap::new();
+    let script = &mut |round: &mut Round<'_, '_>| {
+        now += 1;
+        round.pace.set(u64::MAX);
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            for (lane, (upload, busy, next)) in lanes[peer].iter_mut().enumerate() {
+                *busy |= now <= ROUNDS;
+                if !*busy {
+                    continue;
+                }
+                let key = object_key(((peer * EACH + lane) * 4 + *next % 4) as u8);
+                if let Some(end) = put(client, upload, (key, 0), &object, round.now).0 {
+                    assert_eq!(end, UploadOutcome::Published);
+                    left.ended += usize::from(now <= ROUNDS);
+                    (*upload, *busy, *next) = (None, false, *next + 1);
+                }
+            }
+        }
+        let capture = round.control.capture();
+        assert!(!capture.overflow, "premise: the capture holds every event");
+        for event in &capture.events {
+            if let Captured::Submitted {
+                token,
+                operation,
+                device,
+                ..
+            } = event
+            {
+                let large = *operation == Operation::Write && device.byte_len() >= 16_384;
+                sent.insert(token.raw(), (large.then_some(queue.len()), now));
+                if large {
+                    queue.push((device.start(), device.byte_len()));
+                }
+            }
+        }
+        round.control.clear_capture();
+        credit = (credit + rate).min(4.0);
+        for command in round.control.held() {
+            let known = sent.get(&command.token.raw()).copied();
+            if command.posted || known.is_some_and(|(_, at)| now < at + 5) {
+                continue;
+            }
+            let joined = known.and_then(|(place, _)| place).is_some_and(|place| {
+                let ahead = place.checked_sub(1).map(|ahead| queue[ahead].0);
+                ahead.is_some_and(|ahead| ahead.abs_diff(queue[place].0) <= 3 * 65_536)
+            });
+            let cost = if joined { 0.06 } else { 1.0 };
+            if credit < cost {
+                break;
+            }
+            credit -= cost;
+            left.charged += if now <= ROUNDS { cost } else { 0.0 };
+            round.control.execute(command.token);
+            round.control.post(command.token);
+        }
+        if now > ROUNDS && lanes.iter().flatten().all(|(_, busy, _)| !busy) {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
+    SLOTS.set(None);
+    LIMITS.set(None);
+    assert_eq!(
+        exit,
+        Exit::Stopped,
+        "each upload ends once no new one begins"
+    );
+    // The fourth part of a record is the one of 61,440 bytes; the others are the nearest writes at its record's places.
+    for (place, &(start, _)) in (queue.iter().enumerate()).filter(|(_, part)| part.1 == 61_440) {
+        let near = place.saturating_sub(400)..(place + 400).min(queue.len());
+        let mut parts = vec![place];
+        parts.extend((1..=3).map(|n| {
+            let part = near
+                .clone()
+                .filter(|&at| queue[at] == (start - n * 65_536, 65_536));
+            part.min_by_key(|at| at.abs_diff(place))
+                .expect("a part of the record")
+        }));
+        parts.sort_unstable();
+        left.runs[1 + parts
+            .windows(2)
+            .filter(|pair| pair[1] != pair[0] + 1)
+            .count()] += 1;
+    }
+    left
+}
+
+/// At the volume's limit nine in ten records leave whole and the volume charges a record at most 1.3 operations, the journal's among them. An owner whose uploads split where a turn's commands or the free ones end inside a record left four in ten whole here, at 1.95 operations each.
+#[test]
+fn at_the_limit_nine_in_ten_large_uploads_leave_in_four_parts_side_by_side() {
+    for rate in [0.12, 0.16] {
+        let left = uploads_at_the_limit(rate);
+        let records: usize = left.runs.iter().sum();
+        assert!(10 * left.runs[1] >= 9 * records, "{rate}: {left:?}");
+        assert!(left.charged <= 1.3 * left.ended as f64, "{rate}: {left:?}");
+    }
 }

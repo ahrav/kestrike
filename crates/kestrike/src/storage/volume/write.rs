@@ -674,9 +674,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.write_max as usize
     }
 
-    /// SIDE-BY-SIDE: whether commands wait for the volume, so that a record's parts are worth keeping together: a read waits for the read share, or [`write_room`](Self::write_room) is less than the parts of a record. A volume with room for them has operations to spare, and a part that leaves early there shortens the wait for the last ones.
+    /// SIDE-BY-SIDE: whether commands wait for the volume, so that a record's parts are worth keeping together: a read waits for the read share, the writes hold half or more of their share, or [`write_room`](Self::write_room) is less than the parts of a record. A volume below that has operations to spare, and a part that leaves early there shortens the wait for the last ones.
     pub(crate) fn presses_parts(&self) -> bool {
-        self.waiting.share() || self.write_room() < self.write_max.div_ceil(self.write_part)
+        self.waiting.share()
+            || self.write_room() < self.write_max.div_ceil(self.write_part)
+            || 2 * self.write_held >= self.write_and_metadata_shares()
     }
 
     pub(crate) fn cut(&self) -> WriteCut {
