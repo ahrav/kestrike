@@ -27,7 +27,7 @@ fn tape(kind: &str) -> Tape {
         "{{\"form\":1,\"kind\":\"{kind}\",\"seed\":7,\"workload_sha256\":\"{zeros}\"}}\n{{\"section\":\"load\",\"rows\":{KEYS}}}\n"
     );
     text.extend((0..KEYS).map(|key| format!("[null,\"fill\",{key},{},1]\n", key % 2)));
-    let rows = RATE * SPAN_S;
+    let rows = RATE * (SPAN_S + 1);
     text += &format!("{{\"section\":\"open\",\"rows\":{rows},\"rate\":{RATE}}}\n");
     text.extend((0..rows).map(|row| {
         let key = match row % 10 {
@@ -301,7 +301,7 @@ fn the_order_takes_its_words_its_spans_and_its_one_count_from_the_workload() {
     };
     assert_eq!(refused(|_| {}), None);
     assert!(
-        refused(|phases| phases.steady_s = SPAN_S + 1).is_some(),
+        refused(|phases| phases.steady_s = SPAN_S + 2).is_some(),
         "a tape shorter than steady"
     );
     assert!(
@@ -325,9 +325,12 @@ fn the_record_of_what_counts_quotes_the_value_rules_and_holds_each_digest() {
     let read = counted(
         tape.header(),
         &[1, 2, 3],
+        [617_860, 637_860],
         ("tools", "targets"),
         json!({"program_sha256": "program"}),
     );
+    let keys = json!({"tape": 617_860, "above": 20_000, "keys_max": 637_860});
+    assert_eq!(read["keys"], keys);
     let digests = [
         &read["build"]["program_sha256"],
         &read["tools_sha256"],
@@ -339,12 +342,18 @@ fn the_record_of_what_counts_quotes_the_value_rules_and_holds_each_digest() {
         (&read["seed"], &read["seeds"]),
         (&json!(7), &json!([1, 2, 3]))
     );
-    assert_eq!(
-        read["value_rules_sha256"],
-        super::super::tools::sha256_of(rules.as_bytes())
-    );
+    let paired = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../verification/measurement/targets/value-rules-paired.md"
+    ));
+    let sha256 = |text: &str| super::super::tools::sha256_of(text.as_bytes());
+    assert_eq!(read["value_rules_sha256"], sha256(rules));
+    assert_eq!(read["value_rules_paired_sha256"], sha256(paired));
     let three = read["three_runs"].as_str().expect("the word on three runs");
-    assert!(three.starts_with("the value rules have no word for three runs; proposed: "));
+    assert!(rules.contains("runs of three (their median) bisect the base branch"));
+    assert!(three.contains(
+        "read three runs by their median only where they bisect the base branch; proposed: "
+    ));
     assert_eq!(
         (&read["void"], &read["reading"]),
         (&json!(VOID), &json!(READING))
@@ -661,6 +670,36 @@ fn plays_whole(kind: DeviceKind) {
     cell.uncheckpointed()
         .expect("the third life's stop named a checkpoint");
     assert!(cell.uncheckpointed().is_err(), "a record that names none");
+    let steady = Sealed {
+        name: "steady",
+        rows: Rows::Open(&tape.open()[..RATE as usize]),
+        most: MOST,
+        span_ns: None,
+        commanded: false,
+        patience_ns: 0,
+    };
+    let lived = cell.live(4, &[Ask::Sealed(steady)]).expect("a cold life");
+    let round = &lived.rounds[0];
+    let sent: Vec<_> = round.sends.iter().zip(&round.answers).collect();
+    let mut held = std::collections::BTreeSet::new();
+    for pair in sent.chunks(2) {
+        let [(get, answer), (fill, stored)] = pair else {
+            panic!("a get stands ahead of its fill");
+        };
+        assert_eq!((get.op, fill.op, fill.key), (Op::Get, Op::Fill, get.key));
+        if held.insert(get.key) {
+            assert!(answer.end_kind.missed(), "a lost key: {answer:?}");
+            assert_eq!(stored.end_kind, End::Stored, "one fill follows the miss");
+            assert!(stored.sent >= answer.end);
+        } else {
+            let ends = (answer.end_kind, stored.end_kind);
+            assert_eq!(ends, (End::Hit, End::Unsent));
+        }
+    }
+    assert!(
+        held.len() > KEYS as usize,
+        "laid keys and new ones were lost"
+    );
 }
 
 #[test]

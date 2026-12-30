@@ -9,6 +9,7 @@ use super::super::phases::Plan as Phases;
 use super::super::samples::Samples;
 use super::super::shipped::{Control, Report};
 use super::super::tape::{Header, Tape};
+use super::super::timed::Row;
 use super::super::tools::sha256_of;
 
 pub(in super::super) const RESTART: &str = "restart";
@@ -19,11 +20,15 @@ const RULES: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../verification/measurement/targets/value-rules.md"
 ));
+const PAIRED: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../verification/measurement/targets/value-rules-paired.md"
+));
 /// `VOID` and `READING` quote [`RULES`].
 pub(in super::super) const VOID: &str =
     "A run that reads `void` by the seal's gates is ordered again with its seed.";
 pub(in super::super) const READING: &str = "Each row takes 5 runs and the rule `median`.";
-const THREE: &str = "the value rules have no word for three runs; proposed: where three runs of three seeds are ordered, a row reads their median, and with fewer than three counted runs it has no reading";
+const THREE: &str = "the value rules judge a row from five runs, one for each seed, and read three runs by their median only where they bisect the base branch; proposed: where three runs of three seeds are ordered, a row reads their median, and with fewer than three counted runs it has no reading";
 const UNZEROED: &str = "a zeroed root area makes the owner of a volume that one host reaches refuse its start as BlankDevice, and an owner of ebs starts cold with the units as they stand";
 
 /// `STARTS` lists `Report::start` values in owner-life order.
@@ -32,6 +37,7 @@ const STARTS: [&str; 3] = ["fresh", "warm", "cold"];
 pub(in super::super) struct Order<'t> {
     tape: &'t Tape,
     steady: usize,
+    restart: usize,
     most: u32,
     gets: u64,
     saturation_ns: u64,
@@ -61,9 +67,14 @@ impl<'t> Order<'t> {
         let steady = steady.and_then(|rows| usize::try_from(rows).ok());
         let steady = steady.filter(|rows| (1..=tape.open().len()).contains(rows));
         let gets = gets_a_second.checked_mul(phases.saturation_s);
+        let ahead = |row: &Row| {
+            row.offset_us
+                .is_some_and(|offset| offset < restart_ns / 1_000)
+        };
         Ok(Self {
             tape,
             steady: steady.ok_or("the sealed order: the tape is shorter than the steady phase")?,
+            restart: tape.open().partition_point(ahead),
             most: phases.shape.concurrency,
             gets: gets.ok_or("the sealed order: the saturation's gets pass u64")?,
             saturation_ns,
@@ -95,7 +106,7 @@ impl<'t> Order<'t> {
         let restart = Sealed {
             span_ns: Some(self.restart_ns),
             commanded: true,
-            ..phase(RESTART, Rows::Open(rows))
+            ..phase(RESTART, Rows::Open(&rows[..self.restart]))
         };
         let refill = Sealed {
             span_ns: Some(self.refill_ns),
@@ -290,7 +301,7 @@ const DIFFERS: [&str; 4] = [
     "a hit ends at the last datagram that the peer takes and a fill at the owner's answer, so each latency holds the owner's network turn; the owner's report states the busy time of its thread over a phase, in phases[i].thread, and no share of one latency",
     "the peer holds at most rates.concurrency requests at once in every phase, and fewer where the owner's plan has fewer places, as phases[i].in_flight_most states; the rows against the hardware limit fill every place of the owner",
     "command_us is the owner's start once its memory stands, and begin_us is read ahead of that memory",
-    "one peer thread carries both sessions and sends the first frame of each request ahead of the next request, send i on session i % 2 or on the other where that one has no place, since the judge holds the begins of a phase to the tape's order; the rows against the hardware limit run one thread a session where the host has the processors",
+    "one peer thread carries both sessions and sends the first frame of each request ahead of the next request, send i on session i % 2 or on the other where that one has no place, since the judge holds the begins of a phase to the tape's order; the old cell starts each request by a call from the one thread that also turns its storage, with no session and no datagram; the rows against the hardware limit run one thread a session where the host has the processors",
 ];
 
 pub(in super::super) fn targeted(text: &[u8], kind: &str) -> Result<Vec<String>, String> {
@@ -354,6 +365,7 @@ fn measures(
 pub(in super::super) fn counted(
     header: &Header,
     seeds: &[u64],
+    [tape, keys_max]: [u64; 2],
     (tools_sha256, targets_sha256): (&str, &str),
     build: Value,
 ) -> Value {
@@ -363,9 +375,11 @@ pub(in super::super) fn counted(
         "kind": header.kind,
         "seed": header.seed,
         "seeds": seeds,
+        "keys": {"tape": tape, "above": keys_max.saturating_sub(tape), "keys_max": keys_max},
         "tools_sha256": tools_sha256,
         "targets_sha256": targets_sha256,
         "value_rules_sha256": sha256_of(RULES.as_bytes()),
+        "value_rules_paired_sha256": sha256_of(PAIRED.as_bytes()),
         "void": VOID,
         "reading": READING,
         "three_runs": THREE,

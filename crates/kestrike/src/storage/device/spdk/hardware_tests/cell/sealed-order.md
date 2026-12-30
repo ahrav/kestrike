@@ -1,0 +1,75 @@
+# Play the sealed order on the owner that ships
+
+The sealed workload files `workload-ebs.json`, `workload-nvme.json` and `workload-hdd.json` hold five phases. This road plays
+them on the product's owner in one boot, over one volume:
+
+| Life | The owner starts | Phases |
+| --- | --- | --- |
+| 1 | fresh | `load`, `steady`, `saturation` |
+| 2 | warm, behind the first one's clean stop | `restart` |
+| 3 | cold | `refill` |
+
+```sh
+KESTRIKE_CELL_OWNER=product KESTRIKE_CELL_SINCE_TRIM_BYTES=<bytes> \
+KESTRIKE_CELL_PLAYS=sealed:<gets> KESTRIKE_CELL_KEYS_ABOVE=20000 \
+KESTRIKE_CELL_WORKLOAD=<the sealed workload file> KESTRIKE_CELL_TARGETS=<the sealed targets file> \
+<the measure's variables> kestrike-measure kinds-measure
+```
+
+A volume of kind `ebs` runs under `measure`, as section 3 of [the guide of the owner that ships](shipped-guide.md) states.
+`KESTRIKE_CELL_SEED` names one of the file's seeds.
+
+`<gets>` is the count of gets a second that the saturation plans. State more than the workload's `rates.concurrency` can end:
+a saturation that sends its whole plan ahead of its 60 s fails. A planned get takes 414 bytes of ordinary memory while the
+phase runs and 136 behind it, so 40,000 a second take 1 GB.
+
+`KEYS_ABOVE` sizes the owner for more keys than the tape lays. The product's evictor keeps slots free, so an owner of exactly
+the tape's keys evicts some of them, and `steady` then fails. The sealed rows' own cell has no evictor and needs no key above.
+With 20,000 keys above it the owner's plan keeps every key of the sealed files:
+
+| Kind | Keys of the tape | Keys kept at 0 above | Keys kept at 20,000 above |
+| --- | --- | --- | --- |
+| `nvme` | 617,860 | 607,443 | 627,365 |
+| `ebs` | 617,860 | 605,761 | 625,742 |
+| `hdd` | 411,007 | 409,466 | 429,388 |
+
+The row of `ebs` holds for a volume of 80,000 operations and 2,000,000,000 bytes a second.
+
+Beside this word the run refuses `YOUNG_KEYS`, `ANSWERS`, `CHANGED_BYTE`, `OWNERS`, `PEER`, `WATCH`, `STEP`, `SENDS` and
+`LOADS`. It compares every byte of every hit.
+
+## What it prints
+
+1. `cell-sealed {...}` ahead of the first life: the build, the digests of the workload, the tools, the targets and the two
+   files of value rules, the seeds, the counts of keys, the rule on void runs and how several runs make one reading.
+2. `cell-shipped {...}` for each life, as section 4 of that guide states.
+3. A last `cell-shipped {...}` whose `life` reads `the sealed order`. `measures` holds one entry for each id of the targets
+   file: the judge's `value`, `low` and `high` with the instants it was taken from, or `absent` with its reason.
+
+`cell-samples` in the state directory has the form of the measure's own samples file. `measure-judge samples` computes every
+measure from it.
+
+Read `failed` of the last record first. It opens with the name of the phase that fell short, and every measure is then absent.
+The run also fails where an owner starts otherwise than the table says, where the cold owner holds or loads an object, where a
+stop is unclean, and where the restart ends an hour or more behind the first fill, since a key lives one hour.
+
+## How its load stands
+
+| | The sealed order on the owner that ships | The sealed rows' own cell | The other roads of the owner that ships |
+| --- | --- | --- | --- |
+| Load threads | one peer thread beside the owner's, for both sessions | none of its own: the thread that turns the storage starts each request | one peer thread a session where two processors are free, else one |
+| Sends | send `i` on session `i % 2`, or on the other one where that session has no place. Its first frame leaves ahead of the next send | each request is a call, with no session and no datagram | each thread takes the sends of its own session |
+| In flight | at most `rates.concurrency`, gets and fills together, in every phase | the same | every place that the owner's plan gives |
+| A begin | in the tape's order, which the judge asks of a samples file | in the tape's order | at the send's instant or at a free place |
+
+The last record states these differences in `differs`.
+
+## Instants
+
+- `steady` counts from each request's instant on the tape. In `steady` and in `restart` a fill answers each miss, under the
+  miss's own instant.
+- `restart` and `refill` count from `command_us`. The cell reads it once the owner's memory stands, ahead of the owner's first
+  act on the volume and on its records. `begin_us` is read ahead of that memory.
+- `restart` sends its first get at the peer's READY, also while the owner's journal is still closed.
+- `refill` starts cold because the cell clears the checkpoint's name from the shard record, by the product's own writer. The
+  metadata units stay as they are: a blank root area makes an owner on `nvme` or `hdd` refuse its start.

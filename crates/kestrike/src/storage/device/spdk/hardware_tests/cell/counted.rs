@@ -484,7 +484,7 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
         }
         if var(&Reader::name(ABOVE)).is_none() {
             let name = Reader::name(ABOVE);
-            return Err(format!("{name}: unset: {plays}=sealed:<gets> lays keys that an owner sized for them alone evicts, and shipped-guide.md states the count for each kind"));
+            return Err(format!("{name}: unset: {plays}=sealed:<gets> lays keys that an owner sized for them alone evicts, and sealed-order.md states the count for each kind"));
         }
     }
     let peer = reader.set(PEER)?;
@@ -1156,7 +1156,8 @@ fn turn(
             boot: &boot,
             judge: Judge::of(var, lock.state_dir(), phases.limit_us)?,
         };
-        let counted = cell.judge.counted(tape.header(), turned)?;
+        let keys = [phases.shape.keys, sizes.keys_max];
+        let counted = cell.judge.counted(tape.header(), turned, keys)?;
         let line = counted.to_string();
         let _ = super::measure::tagged(&mut super::tools::Printed, "cell-sealed", &line);
         let to = (phases.run.as_str(), phases.samples_limit, classes.as_slice());
@@ -1287,7 +1288,12 @@ impl Judge {
         })
     }
 
-    fn counted(&self, header: &Header, turned: &Turned) -> Result<serde_json::Value, String> {
+    fn counted(
+        &self,
+        header: &Header,
+        turned: &Turned,
+        keys: [u64; 2],
+    ) -> Result<serde_json::Value, String> {
         let digests = (self.tools.sha256(), self.targets.sha256());
         let build = super::shipped::build(turned.commit.as_deref());
         if build["program_sha256"].is_null() {
@@ -1296,7 +1302,7 @@ impl Judge {
         if self.workload_sha256 != header.workload_sha256 {
             return Err("the workload file is another one than the tape's".to_owned());
         }
-        Ok(sealed::counted(header, &self.seeds, digests, build))
+        Ok(sealed::counted(header, &self.seeds, keys, digests, build))
     }
 
     fn lines(&self, text: &str) -> Result<Vec<String>, String> {
