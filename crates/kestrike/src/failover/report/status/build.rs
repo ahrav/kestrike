@@ -30,10 +30,11 @@
 //!   shard drops it. A tick that cannot read the shard keeps the entry while its volume listing failed or shows
 //!   the kept volume in state `error`. A complete listing that omits the volume or lists it in another state
 //!   clears the entry.
-//! - UNFENCED-LOST: a read shard of class `Fresh` or `Blocked` counts in [`ZonePart::owners_lost_unfenced`] where
-//!   the tick's verdict reads the record's owner lost and the record stands at `E = 0`, or at the `(g, owner, E)`
-//!   of an unfenced read of the shard's coverage page 0, which the caller reports through
-//!   [`Builder::page_zero`]. Such a shard counts in
+//! - UNFENCED-LOST: a read shard of class `Fresh` or `Blocked`, but for one whose row reads `Replacing`, which the
+//!   blocked class holds where no listed disk fits, counts in [`ZonePart::owners_lost_unfenced`] where the tick's
+//!   verdict reads the record's owner lost and the record stands at `E = 0`, or at the `(g, owner, E)` of an
+//!   unfenced read of the shard's coverage page 0, which the caller reports through [`Builder::page_zero`]. Such a
+//!   shard counts in
 //!   [`ZonePart::owners_lost_unfenced_replaced`] too where its active volume's record names the shard and its
 //!   receipt reads created for the record's generation and names the active volume.
 //! - The [`Memory`] keeps, per shard with an exception row, the loop time it was first observed in its class (for a
