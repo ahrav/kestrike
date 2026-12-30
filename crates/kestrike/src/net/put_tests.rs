@@ -7834,6 +7834,42 @@ fn a_fragment_ahead_of_a_frame_inside_its_replay_window_is_taken() {
     kept_and_receipted(&batch);
 }
 
+/// A put's fragments leave from eight source ports as a get's do. The full PUT DATA frames, of 8,426 bytes on the wire, that a link of 100 gigabits a second carries in the 500 microseconds a client waits before it sends a fragment again.
+const PASSED: u64 = 742;
+
+/// The owner takes a put's fragment 0 where an earlier turn admitted a GET of the same client [`PASSED`] numbers behind it, and the upload publishes with no fragment sent twice.
+#[test]
+fn a_put_s_fragment_that_a_slower_flow_brings_inside_a_gap_s_wait_is_taken() {
+    scene(&PRINCIPALS, |mut scene| {
+        let object = payload(2 * FRAGMENT_LEN as usize, 24);
+        let (at, serial) = ready_upload(&mut scene, &object);
+        let (zero, body) = scene.fragment(at, serial, &object, 0);
+        let passed = Header {
+            sequence: zero.sequence + PASSED,
+            ..scene.get(1, request(0, 1), 9)
+        };
+        scene.inject(1, &passed);
+        scene.turns(4);
+        let dropped = scene.owner.report().dropped;
+        scene.inject_edited(1, &zero, &body, |_| {});
+        scene.turns(4);
+        assert_eq!(scene.owner.report().dropped, dropped, "fragment 0 is taken");
+        let (last, body) = scene.fragment(at, serial, &object, 1);
+        let last = Header {
+            sequence: passed.sequence + 1,
+            ..last
+        };
+        scene.inject_edited(1, &last, &body, |_| {});
+        scene.turns(12);
+        let results = scene
+            .replies(1)
+            .iter()
+            .filter(|reply| reply.kind == Kind::PutResult)
+            .count();
+        assert_eq!(results, 1, "the upload publishes");
+    });
+}
+
 #[test]
 fn the_put_core_charges_exactly_the_bytes_it_allocates() {
     let (slots, peers) = (130, 3);
