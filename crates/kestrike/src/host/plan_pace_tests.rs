@@ -68,7 +68,7 @@ const WHOLE: Table = Table {
     stall_us: None,
     region: REGION,
     span_us: SPAN_US,
-    mib: 480,
+    mib: 330,
 };
 
 const LARGE: Table = Table {
@@ -84,7 +84,7 @@ const LARGE: Table = Table {
     stall_us: None,
     region: REGION,
     span_us: SPAN_US,
-    mib: 650,
+    mib: 460,
 };
 
 const SLOW: Table = Table {
@@ -100,7 +100,7 @@ const SLOW: Table = Table {
     stall_us: None,
     region: REGION,
     span_us: SPAN_US,
-    mib: 650,
+    mib: 460,
 };
 
 const HUGE: Table = Table {
@@ -116,7 +116,7 @@ const HUGE: Table = Table {
     stall_us: None,
     region: REGION,
     span_us: SPAN_US,
-    mib: 1_200,
+    mib: 860,
 };
 
 #[derive(Debug, Default)]
@@ -255,6 +255,7 @@ fn turned(table: &Table, store_us: Steps, blocks_a_second: Steps) -> Turned {
             return;
         };
         let now = round.now;
+        volume.blank_behind(&layout, now);
         let (from, first) = *began.get_or_insert((now, head));
         let elapsed = now - from;
         (blocks, least_left) = (head - first, least_left.min(left));
@@ -604,12 +605,13 @@ fn a_new_volume_of_3_000_000_keys_turns_its_long_region_three_times_at_3_300_blo
  {
     const KEPT: Table = Table {
         unit_us: None,
+        mib: 1_150,
         ..HUGE
     };
     const NEW: Table = Table {
         volume_bytes: 16 << 30,
         region: 65_539,
-        mib: 1_400,
+        mib: 860,
         span_us: MINUTE_US,
         ..KEPT
     };

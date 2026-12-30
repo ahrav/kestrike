@@ -246,7 +246,7 @@ fn refills_none_refused(beside: &Beside) {
 }
 
 fn refilled(beside: &Beside) -> bool {
-    let _memory = super::holding_mib(1_260);
+    let _memory = super::holding_mib(730);
     let config = Config {
         endpoint: OWNER.endpoint,
         keys_max: KEYS,
@@ -305,6 +305,7 @@ fn refilled(beside: &Beside) -> bool {
             return;
         }
         let now = round.now;
+        volume.blank_behind(&plan.layout(), now);
         let from = *began.get_or_insert(now);
         clock.set(now);
         let domain = round.storage.domain_report().expect("the domain reads");
