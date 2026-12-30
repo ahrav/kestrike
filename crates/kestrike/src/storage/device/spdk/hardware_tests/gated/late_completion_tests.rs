@@ -613,6 +613,9 @@ enum Quit {
 
 const QUIT: &str = "the scripted submit unwinds";
 
+/// The longest write and the longest read that the scripted driver states, in bytes.
+const LONGEST: (u32, u32) = (32 * 4_096, 8 * 4_096);
+
 struct Scripted(Rc<RefCell<Script>>);
 
 impl Scripted {
@@ -669,6 +672,14 @@ unsafe impl Disk for Scripted {
         _: crate::storage::DmaRange,
     ) -> Result<(), crate::storage::SubmitRefusal> {
         self.submitted(token)
+    }
+
+    fn long_write(&self) -> u32 {
+        LONGEST.0
+    }
+
+    fn long_read(&self) -> u32 {
+        LONGEST.1
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
@@ -1166,6 +1177,13 @@ fn a_clock_that_unwinds_or_is_unreadable_behind_a_submit_that_unwinds_keeps_the_
         "each terminal is handed out, and a command whose unwound submit found the clock unwinding or \
          unreadable counts in none"
     );
+}
+
+/// The trait answers one transfer of the geometry for a wrapper that states no length of its own.
+#[test]
+fn the_wrapper_states_the_driver_s_longest_write_and_longest_read() {
+    let bench = Bench::new();
+    assert_eq!((bench.timed.long_write(), bench.timed.long_read()), LONGEST);
 }
 
 #[test]

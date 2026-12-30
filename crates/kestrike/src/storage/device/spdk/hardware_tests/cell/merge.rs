@@ -791,7 +791,17 @@ struct Written {
     refill: Option<Keyed<Carried>>,
 }
 
-type Second = (Option<u32>, Option<u64>, Option<u64>, u64);
+type Second = (
+    Option<u32>,
+    Option<u64>,
+    Option<u64>,
+    u64,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1877,6 +1887,7 @@ impl Shaped {
             gets: None,
             packets: None,
             kept_tails: false,
+            shared_tails: false,
             kept_bytes: crate::storage::KeptBytes::NONE,
         }
     }

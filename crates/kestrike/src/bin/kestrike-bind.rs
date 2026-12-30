@@ -1099,7 +1099,11 @@ fn unverifiable(what: &str) -> Option<String> {
              another of its addresses, that address's brd or the last address of its prefix"
         }
         "deprecated" => "an IPv4 address of the interface is deprecated",
-        "ipv6" => "the interface holds an IPv6 address other than one link-local address",
+        "ipv6" => {
+            "the interface holds an IPv6 address other than one link-local address, or an IPv6 \
+             address arrived on it between the tool's two reads of its addresses, where a second \
+             bind can pass"
+        }
         "text" => {
             "a line behind the routes of the IPv4 ip listing opens with no index, as the words \
              behind a newline in the device name of an IPv4 rule print, or an alternative name \
@@ -1109,8 +1113,8 @@ fn unverifiable(what: &str) -> Option<String> {
             "the IPv4 route listings show no route with no encapsulation that lists a table, or \
              the IPv6 route listing holds a route with no table, or, in a network namespace \
              that holds an IPv6 address, or that holds none while the kernel's own listing of \
-             its IPv6 routes holds a route or could not be read, no route outside the main \
-             table, as where the host's table names file names a table all"
+             its IPv6 routes holds a route, no route outside the main table, as where the \
+             host's table names file names a table all"
         }
         "network" => UNSHOWN,
         "name" => {
@@ -1169,9 +1173,10 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
                 "a route of the interface of --eni {eni} lies outside what a release restores, \
                  a route of the host stands beside one of its routes or could leave with the \
                  interface or its addresses, the IPv4 listing of every table holds a route \
-                 under the interface's name that the IPv4 listing by device does not, or a \
-                 route of a listing could not be read; kestrike-bind --help states the routes a \
-                 bind admits"
+                 under the interface's name that the IPv4 listing by device does not, the \
+                 kernel's own listing of its IPv6 routes, /proc/net/ipv6_route, holds a line on \
+                 the interface that the IPv6 ip listing does not account for, or a route of a \
+                 listing could not be read; kestrike-bind --help states the routes a bind admits"
             ),
             classes,
         ),
@@ -1181,7 +1186,9 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
                  the interface of --eni {eni}, a word of one of its altnames or one of its \
                  addresses, as a table's or a protocol's name can be, or the iif or oif of an \
                  IPv6 rule is, whole, that name or one of its altnames, or its src or dst the \
-                 interface's link-local address, or a rule of the IPv6 listing stands outside \
+                 interface's link-local address, or the iif or oif of an IPv6 rule stands \
+                 without the kernel's mark of a detached name and no link of the capture's \
+                 link listing holds that name, or a rule of the IPv6 listing stands outside \
                  the form the tool takes"
             ),
             classes,
@@ -1606,9 +1613,14 @@ fn other_owner_slip(
     let own = arguments.record();
     let (cause, remedy) = match record {
         OtherRecord::Running => {
-            let stands = match arguments.action {
-                Action::Bind(_) => "where a device of this command stands".to_owned(),
-                _ => format!("which the record {own} of this release names as well"),
+            let (stands, earlier) = match arguments.action {
+                Action::Bind(_) => ("where a device of this command stands".to_owned(), ""),
+                _ => (
+                    format!("which the record {own} of this release names as well"),
+                    "; where this release's own record is of an earlier boot it owes no restore, \
+                     so leave it in place, stop no serving owner for it, and release it again \
+                     behind that owner's next planned release",
+                ),
             };
             (
                 format!(
@@ -1620,7 +1632,7 @@ fn other_owner_slip(
                     "where the binding meant belongs to another directory, give that one as \
                      --state-dir; otherwise that owner's release, with the directories that its \
                      bind named and that stand on the host now, ends that binding and removes that record, and its \
-                     operator rules on it; a release over a record of mappings format 5 passes \
+                     operator rules on it{earlier}; a release over a record of mappings format 5 passes \
                      an address that its bound function has left and asks no other record \
                      about it, so this refusal of such a release shows that the function at \
                      {bdf} is the one its own record's bind moved, or that it shows no mark; \
@@ -6709,7 +6721,9 @@ mod tests {
                  release restores, a route of the host stands beside one of its routes or could \
                  leave with the interface or its addresses, the IPv4 listing of every table \
                  holds a route under the interface's name that the IPv4 listing by device does \
-                 not, or a route of a listing could not be read",
+                 not, the kernel's own listing of its IPv6 routes, /proc/net/ipv6_route, holds a \
+                 line on the interface that the IPv6 ip listing does not account for, or a route \
+                 of a listing could not be read",
             ),
             (
                 EniError::Unverifiable("rules"),
@@ -6718,7 +6732,9 @@ mod tests {
                  the interface of --eni eni-0123456789abcdef0, a word of one of its altnames or \
                  one of its addresses, as a table's or a protocol's name can be, or the iif or \
                  oif of an IPv6 rule is, whole, that name or one of its altnames, or its src or \
-                 dst the interface's link-local address, or a rule of the IPv6 listing stands \
+                 dst the interface's link-local address, or the iif or oif of an IPv6 rule \
+                 stands without the kernel's mark of a detached name and no link of the \
+                 capture's link listing holds that name, or a rule of the IPv6 listing stands \
                  outside the form the tool takes; of that interface",
             ),
         ];
@@ -6936,12 +6952,16 @@ mod tests {
                 "is the broadcast address of another of its addresses",
             ),
             ("deprecated", "is deprecated"),
-            ("ipv6", "an IPv6 address other than one link-local address"),
+            (
+                "ipv6",
+                "an IPv6 address other than one link-local address, or an IPv6 address arrived on \
+                 it between the tool's two reads of its addresses, where a second bind can pass",
+            ),
             ("text", "opens with no index"),
             (
                 "tables",
-                "or that holds none while the kernel's own listing of its IPv6 routes holds a route or \
-                 could not be read, no route outside the main table",
+                "or that holds none while the kernel's own listing of its IPv6 routes holds a route, \
+                 no route outside the main table",
             ),
             (
                 "network",
@@ -7164,7 +7184,8 @@ mod tests {
             &[
                 "where the binding meant belongs to another directory, give that one as \
                  --state-dir; otherwise that owner's release, with the directories that its bind \
-                 named and that stand on the host now, ends that binding and removes that record",
+                 named and that stand on the host now, ends that binding and removes that record, \
+                 and its operator rules on it; a release over a record of mappings format 5 passes",
                 kept,
             ],
         );
@@ -7202,6 +7223,15 @@ mod tests {
             lines[1].contains(
                 "and names the PCI address 0000:00:1f.0, which the record /run/kb/mappings of \
                  this release names as well: a record of the running boot"
+            ),
+            "{lines:#?}"
+        );
+        assert!(
+            lines[2].contains(
+                "ends that binding and removes that record, and its operator rules on it; where \
+                 this release's own record is of an earlier boot it owes no restore, so leave it \
+                 in place, stop no serving owner for it, and release it again behind that \
+                 owner's next planned release; a release over a record of mappings format 5 passes"
             ),
             "{lines:#?}"
         );

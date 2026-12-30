@@ -941,8 +941,8 @@ fn entry_hold(entry: &VolumeEntry) -> Option<Blocker> {
 }
 
 /// Classifies a reported entry for the reservation rules DEVICE-HOLD and DEVICE-HOLD-GUARD: true for a
-/// [`device_hold`] entry whose process can hold a device command. A held restart's refusal at `Bump` or `Coverage`
-/// returns false because both checks are store steps.
+/// [`device_hold`] entry whose process can hold a device command. A held restart's refusal at `Bump`, `Coverage` or
+/// `Confirm` returns false because each of these checks is a store step.
 fn holds_at_device(entry: &VolumeEntry) -> bool {
     let store_step = || {
         let check = entry.recovery.check;
@@ -4771,6 +4771,9 @@ pub(super) fn peers<'h>(hosts: impl Iterator<Item = &'h HostEntry>) -> Vec<Peer>
     hosts.map(peer).collect()
 }
 
+/// `relists` returns true where the plan may end `host`'s attach of `record`'s active volume, [`relist_ready`] names
+/// the instance of that attach as gone, and the active volume's listing shows the instance. A late or absent listing
+/// counts as one that shows the instance.
 pub(super) fn relists(
     view: &ZoneView,
     (peers, stated): (&[Peer], &[Peer]),
