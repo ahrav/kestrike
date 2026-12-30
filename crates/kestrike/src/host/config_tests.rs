@@ -602,7 +602,7 @@ fn a_refusal_s_line_opens_with_its_short_word_and_states_the_rule_with_its_key_o
             value("put"),
             typed(
                 "put",
-                "the principals granted PUT, joined by `;`, or nothing for none",
+                "the principals granted PUT, each a whole number within 32 bits, joined by `;`, or nothing for none",
             ),
         ),
         (value("no_iommu"), typed("no_iommu", "`0` or `1`")),

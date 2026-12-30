@@ -9,13 +9,13 @@
 //!   holds no text of the file; a file rule's refusal of the directories above the file names the path that
 //!   failed. A constructor's refusal is carried as the constructor returns it, with the numbers that constructor
 //!   compared, beside the keys whose values the loader handed it.
-//! - WORD-THEN-RULE: a refusal's `Display` form is its line for an operator, which the lab's admission prints
-//!   (`lab_provision` of `host::provision`); the judgment of a next start's file (`judged` of `host::plan`)
-//!   prints the `Debug` form alone. The line opens with the refusal's `Debug` form, the short word the runbooks
-//!   list it by, and states behind a colon the rule the file broke, in one sentence under NAMED-NOT-QUOTED: the
-//!   sentence names the key or the line number the short word holds and no text of the file, and a file rule's
-//!   path stands in the short word alone. For a constructor's refusal the sentence names the constructor and
-//!   the keys, and the constructor's own word stands in the short word alone.
+//! - WORD-THEN-RULE: a refusal's `Display` form is its line for an operator, which the lab's admission returns
+//!   for its caller to print (`lab_provision` of `host::provision`); the judgment of a next start's file
+//!   (`judged` of `host::plan`) returns the `Debug` form alone. The line opens with the refusal's `Debug` form,
+//!   the short word the runbooks list it by, and states behind a colon the rule the file broke, in one sentence
+//!   under NAMED-NOT-QUOTED: the sentence names the key or the line number the short word holds and no text of
+//!   the file, and a file rule's path stands in the short word alone. For a constructor's refusal the sentence
+//!   names the constructor and the keys, and the constructor's own word stands in the short word alone.
 //! - FORMAT-FIRST: the file's first line is cut from its bytes and judged alone, so a file of another format is
 //!   refused as its format whatever its other bytes hold. Every later line is judged by itself: a value that is
 //!   no text is refused by its key.
@@ -349,7 +349,9 @@ fn form(key: Key) -> &'static str {
             "an absolute path with no `..` component, outside `/run` and `/var/run`"
         }
         Key::Field("keys" | "hugepages") => "an absolute path",
-        Key::Field("put") => "the principals granted PUT, joined by `;`, or nothing for none",
+        Key::Field("put") => {
+            "the principals granted PUT, each a whole number within 32 bits, joined by `;`, or nothing for none"
+        }
         Key::Field("no_iommu") => "`0` or `1`",
         Key::Field("attachment") => "an instance ID, `i-` and 8 or 17 lowercase hexadecimal digits",
         Key::Field("volume_iops" | "volume_bytes_per_sec") => {
