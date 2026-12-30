@@ -352,10 +352,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if volume.is_lost() {
             return Err(self.refuse(FillPublishError::Lost));
         }
-        if !self.authority_current(volume) {
-            return Err(self.refuse(FillPublishError::Closed));
-        }
-        if !self.is_ready(volume) {
+        if !self.ready_and_current(volume) {
+            if !self.authority_current(volume) {
+                return Err(self.refuse(FillPublishError::Closed));
+            }
             if self.bound != 0 {
                 return self.publish_bound(volume, tries, budget, kept);
             }

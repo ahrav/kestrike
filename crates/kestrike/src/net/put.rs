@@ -4472,19 +4472,21 @@ impl<'m> PutCore<'m> {
         None
     }
 
+    /// Publishes the upload `table` that [`next_ended`](Self::next_ended) returned. With `moved` set, the owner took datagrams since that answer, so the upload is asked again.
     pub(super) fn publish_ended<'s, 'a, C, P: Platform, D: Disk>(
         &mut self,
         requests: &mut Requests<C, Put<'s, 'a, P>>,
         serve: &mut ServeCore,
         volume: &mut Volume<'s, 'a, P, D>,
         coverage: Option<&Fencing>,
-        table: RequestId,
+        (table, moved): (RequestId, bool),
         now_us: u64,
     ) {
         let Some(put) = requests.put_mut(table) else {
             return;
         };
-        if ended(put, volume) {
+        debug_assert!(moved || ended(put, volume), "nothing ran since the answer");
+        if !moved || ended(put, volume) {
             self.observe(put, volume);
             self.publish(requests, serve, volume, table, coverage, (false, now_us));
         }

@@ -4199,7 +4199,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let (mut from, mut looks, mut published) = (0, 0, false);
         while let Some((rank, table)) = self.put.next_ended(&mut self.requests, &self.volume, from)
         {
-            if published && looks < LOOKS && self.admission != Admission::Closed {
+            let looks_on = published && looks < LOOKS && self.admission != Admission::Closed;
+            if looks_on {
                 looks += 1;
                 #[cfg(test)]
                 step(Step::Looked);
@@ -4212,7 +4213,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 &mut self.serve,
                 &mut self.volume,
                 self.coverage.as_ref(),
-                table,
+                (table, looks_on),
                 now_us,
             );
             #[cfg(test)]

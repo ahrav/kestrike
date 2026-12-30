@@ -917,6 +917,14 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                 .is_ok()
     }
 
+    /// [`is_ready`](Self::is_ready) for a fill of the serving lineage. Such a fill is also [`authority_current`](Self::authority_current): `is_ready` admits the write set's token for fills at the same deadline sample, and the machine admits its serving token alone.
+    pub(super) fn ready_and_current<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool {
+        volume
+            .serving_token()
+            .is_some_and(|token| token.lineage == self.lineage)
+            && self.is_ready(volume)
+    }
+
     /// Progress on this volume's write set, or only the record's length before
     /// staging or on another volume. Authority refusal at the owner's latest deadline sample also sets `failed`.
     pub fn progress<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> WriteProgress {
