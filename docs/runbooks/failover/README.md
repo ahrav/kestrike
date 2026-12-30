@@ -944,12 +944,11 @@ and a stream that refuses the line drops it.
 ### An entry that a report leaves out
 
 A report can lack the entry of a hold that stands or of a process that runs. For a running process the
-host's agent seals no entry once its last status is more than 3 s old, nor for a first status that carries
-none. Two more causes can displace an entry that would seal. A report holds 128 entries at most and
-leaves the rest out. And a
-last or final status that the agent kept of a process that ended takes its volume's one entry for one
-report, also in a report below 128 entries; where the agent kept both, they take two reports. A later
-report can lack the entry again. So a missing entry, or one of another tenure or volume, is unknown: it
+host's agent seals no entry once the last status that it took is more than 3 s old, as where it refuses
+each later one, nor for a first status that carries none. Two more causes can displace an entry that would
+seal. A report holds 128 entries at most and leaves the rest out. And a last or final status that the
+agent kept of a process that ended takes its volume's one entry for one report, also in a report below 128
+entries; where the agent kept both, they take two reports. A later report can lack the entry again. So a missing entry, or one of another tenure or volume, is unknown: it
 shows no end of a hold, no stopped process and no outage. Look the entry up once where the step says no
 other count, record it as not read, and go on as the step's Deviation says for such an entry; where the
 step has none, escalate to `{escalation_owner}` with the report and the shard record.

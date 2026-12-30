@@ -3830,8 +3830,9 @@ the act is read on the host: step B1 records the digest ahead of the act and beh
      out of service: in two reports of the host that advance, its entry for the shard, the record's active volume and
      the tenure `(g, 2E)` reads `entries.phase` `held` or `parked`, or a serving state other than `serving`. Where no
      report holds that entry, as beside an owner that ends at each start, the host itself shows it: the owner's
-     supervisor has no child, or the word `status` of the owner's program prints no `phase=Serving` on the `start`
-     line of the child that runs. A missing or mismatched entry alone is no proof, and with neither read make no
+     supervisor has no child, or the word `status` of the owner's program prints on the `start` line of the child that
+     runs a phase other than `Serving` and `none`. A child whose statuses the supervisor refuses reads `phase=none` also
+     while it serves. A missing or mismatched entry alone is no proof, and with neither read make no
      change. For the other case this
      proof reads otherwise: shard-record reads ([reading a store record](README.md#reading-a-store-record)) name the
      host as owner at one generation while `attempts:` rises twice or more with no planned roll, takeover or handoff
