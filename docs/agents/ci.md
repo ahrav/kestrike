@@ -2537,6 +2537,10 @@ when the step's test selection or the nightly pin changes.
   614 case-seconds at eight workers one case at a time on that host under the
   same versions, `join-coverage-replacement-safety` 449 seconds for 11,265,567
   distinct states,
+  the seven join cases of the projection `pass-publication` with the recovery
+  clause as it stood ahead of commit `606128696c`, which took 1,055
+  case-seconds at eight workers one case at a time on a 16-vCPU Graviton4
+  (Neoverse V2) host under the same versions, beside another search there,
   the 121 payload cases, of which 112 took 2,727 case-seconds at eight workers, three
   cases at a time beside builds, on a 32-vCPU share of a Graviton4 host under the
   same versions, `payload-safety` 1,008 seconds for 19,733,651 distinct states and
@@ -2557,7 +2561,7 @@ when the step's test selection or the nightly pin changes.
   `tail-broad-any-role-two-fills-safety` 429 seconds for 8,304,519 distinct states
   and `tail-broad-answered-first-later-version-third-tenure-safety`
   379 for 7,555,557,
-  the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
+  the `tenure-replay` case, whose test regenerated its then 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
   Node.js v24.22.3, after the build, 21.2 to 21.8 seconds in two of those
@@ -5277,6 +5281,35 @@ each test of that target a `workspace` record cites; the pre-push hook
 starts it for a change at or under
 `crates/kestrike-tools/src/quint_check/`, the keyops driver's directory,
 and for none of the other changes.
+
+`check` holds as well the `unit_test!` definitions that stand outside those
+trees, by its rules `root_keeper` and `outside_keepers`: the source root,
+`crates/kestrike/src/mod.rs`, holds exactly one, at its top level in the
+ordinary build, that hands its tests to `library_unit_test!`, no `mod` line of
+the root stands under `macro_use`, and no item macro call stands below the
+definition but a call of `test_module!` in its one form, while the crate
+holds that macro; the `mod.rs` of `failover`, of `host`, of `net` and of
+`storage` holds no inner `cfg`, `macro_use` or `path` attribute at its top
+level; and no other file outside the four trees defines one. Each refused
+form can put another `unit_test!` over a module than the one the check reads
+for it.
+`bash scripts/tool.sh verify-receipts admit` takes from these rules and the
+trees' lists the target that keeps a cited unit test of the kernel crate, and
+admits the citation only where the inventory places the test in that target.
+It refuses, under the code `nonexistent-test`, a citation placed in a target
+whose build drops the test, and names the target that keeps it: a test that
+the library keeps in the entry of `net_unit`, and a cited test of `net_unit`
+that its entry lacks, which the library's target, the one that names the job,
+then takes. Under the same code it refuses a test for which no target is
+proved, with the line that `check` prints for the definitions that decide for
+it; that refusal goes where `check` passes. A root outside
+`crates/kestrike/src` that brings in the unit-test attribute has no routing
+that the check reads, and each of its cited tests is refused so. The pre-push
+hook starts `check` for none of these source changes; it starts `check` and
+the admission for a change of the inventory or the catalog, and the hosted
+job runs both on every pull request. The entry of 2026-12-30 under "Judges
+and receipts" in `docs/DECISIONS.md` gives the reason and the two forms that
+stay limits.
 
 ## Ledger admission
 
