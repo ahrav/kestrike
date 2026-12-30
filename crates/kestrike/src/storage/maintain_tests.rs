@@ -1925,8 +1925,8 @@ fn an_occupied_table_takes_its_gated_pass_and_a_departed_record_is_released() {
     let shard = storage.route(&k).unwrap().shard();
     let report = open(storage.maintain(&mut WorkBudget::new(fund)));
     assert_eq!(report.fill_tables, 16);
-    // The sighting that found the occupied word is charged; the pass that
-    // follows counts the records.
+    // The occupied table takes its pass with no sighting ahead of it, and the pass
+    // counts the records.
     assert_eq!(report.fills.visited, 16 * 4, "{report:?}");
     assert_eq!(report.contended, 0, "{report:?}");
     assert!(report.fills.done && !report.more_work, "{report:?}");
@@ -1950,6 +1950,23 @@ fn an_occupied_table_takes_its_gated_pass_and_a_departed_record_is_released() {
     );
     let report = open(storage.maintain(&mut WorkBudget::new(fund)));
     assert_eq!(report.fills.visited, 16 * 4, "every table is sighted again");
+}
+
+/// The Fills run looks at each record of a table once: a table with an occupied record is charged its pass alone.
+#[test]
+fn an_occupied_table_is_charged_one_visit_a_record() {
+    let storage = wide_storage(1024, 4);
+    let visits = || {
+        let mut budget = WorkBudget::new(1 << 12);
+        let report = open(storage.maintain(&mut budget));
+        assert_eq!((report.fill_tables, report.fills.visited), (16, 16 * 4));
+        (budget.counters().visits, report.reclaim.visited)
+    };
+    while open(storage.maintain(&mut WorkBudget::new(1 << 12))).more_work {}
+    let free = visits();
+    let attempt = super::attempt_tests::begin(&storage, &key(9)).unwrap();
+    assert_eq!(visits(), free);
+    attempt.abort();
 }
 
 #[test]
