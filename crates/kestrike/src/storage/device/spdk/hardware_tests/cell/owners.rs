@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use super::device::no_iommu_allowed;
 use super::counted::{Dialed, Ending};
 use super::loads::{self, Answer, Ask, Beside, End, Load, Pace, Planned, Running, Stated, Tenure};
 use super::loads::{Times, Waits};
@@ -23,7 +24,7 @@ use crate::failover::report::Ended;
 use crate::host::link::StatusCell;
 use crate::host::owner_body::{self, End as Frame, Held, Kept, Step};
 use crate::host::owners::{Holding, Owned as Range, Owners, Ran};
-use crate::host::several::{self, Serial, Serialized, guarded};
+use crate::host::several::{self, Ground, Serial, Serialized, guarded};
 use crate::host::time_namespace::Source;
 use crate::native::{ArenaRegistration, DeviceStopped, Watchdog};
 use crate::storage::device::assume_label;
@@ -32,7 +33,8 @@ use crate::storage::{
     ServingClock, Storage, Turn,
 };
 
-const PARK: Duration = Duration::from_micros(200);
+/// Between two turns of the loop that keeps the drive, as long as the pause of the product's own lane (`host/lane.rs`).
+const PARK: Duration = Duration::from_millis(1);
 /// The new keys that each owner fills and every sibling is then asked for.
 const THEIRS: u64 = 256;
 /// The phases of fills that are offered until each stands. No figure is made of them.
@@ -362,6 +364,7 @@ impl<R: Ranges> owner_body::Owner for Process<'_, R> {
         owner_body::Tenure {
             label: Some(if clean { Ended::Stopped } else { Ended::Fault }),
             planned: asked && clean,
+            done: false,
             unpublished: None,
             client: None,
             returned: None,
@@ -690,7 +693,7 @@ where
         now_us: &mut now_us,
         park: &mut || std::thread::sleep(PARK),
     };
-    let ran = several::bodies(looped, process, &say);
+    let ran = several::bodies(looped, process, Ground::of(no_iommu_allowed()), &say);
     let ran = ran.map_err(|refused| format!("the process's loop: {refused:?}"))?;
     Ok(Ran {
         over: ran.over,
@@ -1029,6 +1032,7 @@ pub(super) fn seated(owners: &[&Plan], custody: u32) -> Result<Value, String> {
             "watcher": watcher,
             "laid_lines": seats.lines.word(),
             "changed_byte": seats.changes,
+            "large_prepares": seats.prepares.word(),
             "node": seats.node,
         }));
     }

@@ -33,7 +33,7 @@ pub const SPDK_VERSION: [&str; 3] = ["25", "5", "1"];
 pub const SPDK_MODULES: [&str; 2] = ["spdk_nvme", "spdk_env_dpdk"];
 
 /// What the build uses of the answers to the eight queries of `answer::BUILD`, each as the words
-/// the reader of `native/answer.rs` gave: a word holds the bytes 0x21 to 0x7E without the
+/// the reader of `pkg-config`'s answers gave: a word holds the bytes 0x21 to 0x7E without the
 /// backslash, so no field holds white space, an escape or a byte above ASCII.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Answers {
@@ -57,7 +57,8 @@ pub struct Answers {
 
 /// The values the build uses of what the eight queries of `answer::BUILD` gave, in their order:
 /// `asked` holds each query's checked words, or its refusal. The reader gives a query of one
-/// value exactly one word, which is the library directory, the include root and the prefix; the
+/// value exactly one word, which is the library directory, the include root and the prefix, and
+/// the first two open with a slash; the
 /// flags, the libraries and the search paths are the words of their answers. Every holder of the
 /// build reads these words and splits no answer.
 ///

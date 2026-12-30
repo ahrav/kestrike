@@ -439,7 +439,8 @@ fn a_color_no_zone_host_holds_reads_done_on_the_tick_of_its_start_with_no_restar
         World::complete,
     );
     assert_eq!(shown.decisions, [Decision::Accepted]);
-    assert_eq!(shown.pairs, [(1, State::Done, None)]);
+    let unread = Some(Reason::HitsUnread);
+    assert_eq!(shown.pairs, [(1, State::Done, unread)]);
     assert_eq!(shown.restarts(), []);
     let (mut gate, mut world) = (super::gate(), World::new());
     let skipped = run(

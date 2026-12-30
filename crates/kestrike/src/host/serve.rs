@@ -28,7 +28,8 @@
 //!   publication refuses behind a close, so a terminal taken in the wait answers no request and publishes
 //!   nothing. A tenure whose withdrawal named a successor does not wait.
 //!   Before the owner closes the volume, [`teardown`] seals the suffix log and waits until its sealed blocks
-//!   are durable, for half of its patience at the most, so a stop can take that wait ahead of the bound.
+//!   are durable. The wait lasts at most half of `patience_us`, except when `blocks > 0` and `log.pending()` is
+//!   false; then the limit is `patience_us / 4 * 3`.
 //! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
@@ -108,15 +109,15 @@ use crate::failover::serving::{Cause, State};
 use crate::net::ownership::Shard;
 use crate::net::{
     Blockers, Bundle, Datagrams, DrainStage, Handoff, Keys, Owner, OwnerConfig, PacketPool,
-    PressureRefusals, Shutdown,
+    PressureRefusals, Shutdown, Tail,
 };
 use crate::storage::portable::ClockReason;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
     AuthorityReport, Basis, CaptureError, Counts, Disk, EngineBudget, FillHold, FormatId,
     HeldCause, HostGrant, Labeled, LoadCause, LoadRefusal, MetadataOutcome, OpenReason,
-    PhysicalClock, Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig,
-    Volume, contain,
+    PhysicalClock, Platform, RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, SuffixLog,
+    TickConfig, Volume, contain,
 };
 
 /// The storage side of one attach, as [`Volume::attach`] takes it; the arena comes with the [`Tenure`].
@@ -909,12 +910,7 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
 /// The bound is on the ask of the driver's stop: a close asks it at most this long behind the volume's first
 /// close that waited, on the platform's monotonic clock (`Volume::close_for_terminals`). The teardown behind
 /// that ask, the driver's quiesce and the delivery of the terminals it leaves, takes its own time inside the
-/// drain's bound, which holds as it did. The settings of the waits behind a stop, the unit's stop timeout and
-/// the supervisor's wait behind an incarnation's last status, are unchanged.
-///
-/// Before the owner closes the volume, [`teardown`] seals the suffix log and waits until its sealed blocks are
-/// durable, for half of its patience at the most, since those blocks hold acknowledged records. Over a volume
-/// that ends no write a stop takes that wait, then this bound, then the driver's stop.
+/// drain's bound, which holds as it did.
 pub const STOP_WAIT_US: u64 = 500_000;
 
 pub const SINGLE_REACH_FOREIGN: &str =
@@ -1316,10 +1312,27 @@ where
     let _ = contain(|| refusals(&owner, &mut *record));
     match teardown(gate, owner, now, patience_us) {
         Ok(shutdown) => Served::Ended {
-            exit,
+            exit: stopped_whole(exit, shutdown.tail),
             shutdown: Box::new(shutdown),
         },
         Err(kept) => Served::Kept { ending: exit, kept },
+    }
+}
+
+/// A stopped tenure with pending journal records reports `{TAIL_LEFT} {left}`, where `left` is the pending
+/// record count at shutdown.
+pub const TAIL_LEFT: &str = "journal: the next start can miss this stop's last changes, at most";
+
+/// A stopped tenure whose pending record count is unknown reports these words.
+pub const TAIL_UNREAD: &str =
+    "journal: the next start can miss this stop's last changes, and no count of them was read";
+
+fn stopped_whole(exit: Exit, tail: Tail) -> Exit {
+    match (exit, tail) {
+        (Exit::Stopped, Tail::Records(0)) => Exit::Stopped,
+        (Exit::Stopped, Tail::Records(left)) => Exit::Fault(format!("{TAIL_LEFT} {left}")),
+        (Exit::Stopped, Tail::Unread) => Exit::Fault(TAIL_UNREAD.to_owned()),
+        (exit, _) => exit,
     }
 }
 
@@ -1545,7 +1558,7 @@ where
     let (mut closed_at, mut left_us) = (0, patience_us);
     let mut drains = contain(|| {
         let from = now();
-        closed_at = seal(&mut owner, from, &mut now, patience_us / 2);
+        closed_at = seal(&mut owner, from, &mut now, patience_us);
         left_us = patience_us.saturating_sub(closed_at.saturating_sub(from));
         owner.close(closed_at);
     })
@@ -1561,7 +1574,24 @@ where
         })
         .unwrap_or(false);
     }
-    owner.shutdown()
+    let mut tail = Tail::Unread;
+    while drains && tail == Tail::Unread && owner.blockers().is_none() {
+        drains = contain(|| {
+            let pending = |log: &mut SuffixLog| log.pending_records();
+            match owner.storage().with_suffix_counted(pending) {
+                Ok(records) => tail = Tail::Records(records),
+                Err(CaptureError::Unavailable) => {
+                    return now().saturating_sub(closed_at) <= left_us;
+                }
+                Err(_) => return false,
+            }
+            true
+        })
+        .unwrap_or(false);
+    }
+    owner
+        .shutdown()
+        .map(|shutdown| Shutdown { tail, ..shutdown })
 }
 
 fn seal<'s, 'a, 'm, P, D, T>(
@@ -1575,16 +1605,20 @@ where
     D: Disk,
     T: Datagrams<'a>,
 {
-    let mut at = from;
-    while at.saturating_sub(from) <= patience_us && writes(owner, at) {
+    let (mut at, mut most) = (from, patience_us / 2);
+    while writes(owner, at) {
         let owed = owner.storage().with_suffix_counted(|log| {
             log.seal();
-            log.backlog(|| None)
-                .is_some_and(|backlog| backlog.blocks > 0)
+            let blocks = log.backlog(|| None).map_or(0, |backlog| backlog.blocks);
+            (blocks > 0).then(|| !log.pending())
         });
         match owed {
-            Ok(true) | Err(CaptureError::Unavailable) => {}
-            Ok(false) | Err(_) => break,
+            Ok(Some(true)) => most = patience_us / 4 * 3,
+            Ok(Some(false)) | Err(CaptureError::Unavailable) => {}
+            Ok(None) | Err(_) => break,
+        }
+        if at.saturating_sub(from) > most {
+            break;
         }
         owner.drain(DrainStage::Mutations, at);
         owner.poll(at);

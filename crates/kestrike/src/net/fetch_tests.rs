@@ -2834,30 +2834,38 @@ fn a_gap_queues_acks_with_the_receipt_mask_once_it_outlasts_the_wait() {
     let get = last_sent(&mut client, 0);
     let hit = hit_for(&get, 6 * 8192);
     deliver(&mut client, &pool, crc, SESSION, &hit, 0);
-    let first = last_sent(&mut client, 0);
+    let start = GAP_WAIT_US;
+    client.tick(start);
+    let first = last_sent(&mut client, start);
     assert_eq!((first.kind, first.index, first.offset), (Kind::Ack, 1, 0));
     // Fragment 2 arrives before 1: a gap opens and closes within the wait, and no ACK names it.
-    deliver(&mut client, &pool, crc, SESSION, &hit, 2);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 2, start);
     assert_eq!(client.report().reordered, 0);
-    client.tick(GAP_WAIT_US - 1);
+    client.tick(start + GAP_WAIT_US - 1);
     assert_eq!(
-        client.poll(GAP_WAIT_US - 1, 4, |_| true),
+        client.poll(start + GAP_WAIT_US - 1, 4, |_| true),
         0,
         "a young gap is silent"
     );
-    deliver(&mut client, &pool, crc, SESSION, &hit, 1);
+    let filled_at = start + GAP_WAIT_US - 1;
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 1, filled_at);
     assert_eq!(client.report().reordered, 1);
-    let closed = last_sent(&mut client, GAP_WAIT_US - 1);
+    client.tick(filled_at + GAP_WAIT_US);
+    let closed = last_sent(&mut client, filled_at + GAP_WAIT_US);
     assert_eq!(
         (closed.index, closed.offset),
         (3, 0),
         "the gap closed before the wait"
     );
-    client.tick(GAP_WAIT_US + GAP_ACK_US);
-    assert_eq!(client.poll(GAP_WAIT_US + GAP_ACK_US, 4, |_| true), 0);
+    client.tick(start + GAP_WAIT_US + GAP_ACK_US);
+    assert_eq!(
+        client.poll(start + GAP_WAIT_US + GAP_ACK_US, 4, |_| true),
+        1,
+        "nothing follows the receipt, so it goes once more"
+    );
     assert_eq!(client.report().gap_acks, 0);
     // Fragments 4 and 5 arrive while 3 is missing, and the gap outlasts the wait.
-    let opened = 2 * GAP_ACK_US;
+    let opened = 3 * GAP_ACK_US;
     deliver_at(&mut client, &pool, crc, SESSION, &hit, 4, opened);
     deliver_at(&mut client, &pool, crc, SESSION, &hit, 5, opened);
     client.tick(opened + GAP_WAIT_US - 1);
@@ -2946,18 +2954,19 @@ fn an_unsent_gap_ack_keeps_its_receipt_mask() {
     let get = last_sent(&mut client, 0);
     let hit = hit_for(&get, 4 * 8192);
     deliver(&mut client, &pool, crc, SESSION, &hit, 0);
-    assert_eq!(last_sent(&mut client, 0).index, 1);
-    deliver(&mut client, &pool, crc, SESSION, &hit, 2);
     client.tick(GAP_WAIT_US);
+    assert_eq!(last_sent(&mut client, GAP_WAIT_US).index, 1);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 2, GAP_WAIT_US);
+    client.tick(2 * GAP_WAIT_US);
     let mut asked = None;
-    client.poll(GAP_WAIT_US, 4, |ask| {
+    client.poll(2 * GAP_WAIT_US, 4, |ask| {
         asked = Some((ask.header, Asked::from(&ask)));
         true
     });
     let (gap, frame) = asked.expect("a gap ACK");
     assert_eq!((gap.kind, gap.index, gap.offset), (Kind::Ack, 1, 0b1));
     client.unsend(frame);
-    let again = last_sent(&mut client, GAP_WAIT_US);
+    let again = last_sent(&mut client, 2 * GAP_WAIT_US);
     assert_eq!(
         (again.kind, again.index, again.offset),
         (Kind::Ack, 1, 0b1),
@@ -2989,9 +2998,14 @@ fn a_fragment_of_another_manifest_behind_the_binding_opens_no_gap() {
     };
     let bound_at = 100;
     deliver_at(&mut client, &pool, crc, SESSION, &hit, 0, bound_at);
-    let first = last_sent(&mut client, bound_at);
+    client.tick(bound_at + GAP_WAIT_US);
+    assert_eq!(last_sent(&mut client, bound_at + GAP_WAIT_US).index, 1);
+    // Nothing follows the receipt, so it goes once more, and the retry alone is left.
+    let acked_at = bound_at + 2 * GAP_WAIT_US;
+    client.tick(acked_at);
+    let first = last_sent(&mut client, acked_at);
     assert_eq!((first.kind, first.index, first.offset), (Kind::Ack, 1, 0));
-    deliver_at(&mut client, &pool, crc, SESSION, &other, 2, bound_at);
+    deliver_at(&mut client, &pool, crc, SESSION, &other, 2, acked_at);
     assert_eq!(
         client.report().dropped,
         1,
@@ -3002,8 +3016,8 @@ fn a_fragment_of_another_manifest_behind_the_binding_opens_no_gap() {
         Some(bound_at + FETCH.retry_us),
         "no gap: the next timer is the retry"
     );
-    client.tick(bound_at + GAP_WAIT_US);
-    assert_eq!(client.poll(bound_at + GAP_WAIT_US, 4, |_| true), 0);
+    client.tick(acked_at + GAP_WAIT_US);
+    assert_eq!(client.poll(acked_at + GAP_WAIT_US, 4, |_| true), 0);
     assert_eq!(client.report().gap_acks, 0);
     client.check_timers();
 }
@@ -3563,7 +3577,8 @@ fn failure_frees_untaken_fragments_and_a_resent_fragment_keeps_the_retry_count()
     let get = last_sent(&mut client, 0);
     let hit = hit_for(&get, 4 * 8192);
     deliver(&mut client, &pool, crc, SESSION, &hit, 0);
-    last_sent(&mut client, 0);
+    client.tick(GAP_WAIT_US);
+    last_sent(&mut client, GAP_WAIT_US);
     client.tick(3_000);
     let mut kinds = Vec::new();
     client.poll(3_000, 4, |ask| {
@@ -4203,7 +4218,8 @@ fn tick_retries_on_time_after_progress_at_an_earlier_clock() {
     );
     let hit = hit_for(&get, 4 * 8192);
     deliver_at(&mut client, &pool, crc, SESSION, &hit, 0, 0);
-    assert_eq!(last_sent(&mut client, 0).kind, Kind::Ack);
+    client.tick(GAP_WAIT_US);
+    assert_eq!(last_sent(&mut client, GAP_WAIT_US).kind, Kind::Ack);
     client.tick(2_999);
     assert_eq!(client.report().ack_retries, 0);
     client.tick(3_000);
@@ -4524,7 +4540,7 @@ fn releases_ride_on_receipt_acks_while_the_owner_has_credit() {
         .unwrap();
     let get = last_sent(&mut client, 0);
     assert_eq!((get.kind, get.grant), (Kind::Get, 8));
-    let hit = hit_for(&get, 12 * 8192);
+    let hit = hit_for(&get, 20 * 8192);
     let acks = |client: &mut Fetcher<'_>| {
         let mut acks = Vec::new();
         client.poll(0, 4, |ask| {
@@ -4771,7 +4787,7 @@ fn acks_of_a_get(window: u32, count: u32, group: u32) -> Vec<[Vec<(u32, u32)>; 2
     steps
 }
 
-/// After four receipts, grant 7 leaves three fragments of credit, above the one-fragment burst threshold. The fourth release raises the grant to the manifest count of 8, triggering grant-only ACK `(4, 8)` and authorizing fragment 7. Each later ACK is the receipt ACK of one fragment.
+/// After four receipts, grant 7 leaves three fragments of credit, above the one-fragment burst threshold. The fourth release raises the grant to the manifest count of 8, triggering grant-only ACK `(4, 8)` and authorizing fragment 7. The owner then holds credit for every fragment, so a receipt goes out for half the window, two fragments.
 #[test]
 fn a_grant_that_reaches_the_last_fragment_is_sent_without_a_receipt() {
     assert_eq!(
@@ -4781,12 +4797,73 @@ fn a_grant_that_reaches_the_last_fragment_is_sent_without_a_receipt() {
             [vec![(2, 5)], vec![]],
             [vec![(3, 6)], vec![]],
             [vec![(4, 7)], vec![(4, 8)]],
-            [vec![(5, 8)], vec![]],
+            [vec![], vec![]],
             [vec![(6, 9)], vec![]],
-            [vec![(7, 10)], vec![]],
+            [vec![], vec![]],
             [vec![(8, 11)], vec![]],
         ]
     );
+}
+
+/// The first GET grants all thirty fragments of a hit, so the owner needs no ACK for credit. One leaves at half the window and the final one behind the last fragment, however few fragments each poll brings. A receipt in each poll that moves the base sends thirty ACKs at one fragment a poll.
+#[test]
+fn a_hit_that_its_get_granted_whole_sends_one_receipt_at_half_the_window() {
+    for (group, expected) in [
+        (1, [(16, 47), (30, 61)]),
+        (2, [(16, 46), (30, 60)]),
+        (3, [(18, 47), (30, 59)]),
+        (8, [(16, 40), (30, 56)]),
+    ] {
+        let acks: Vec<_> = acks_of_a_get(32, 30, group)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .collect();
+        assert_eq!(acks, expected, "{group} fragments a poll");
+    }
+    let whole: Vec<_> = acks_of_a_get(32, 30, 30)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    assert_eq!(whole, [(30, 32)], "one poll brings the hit");
+}
+
+/// The wait of a receipt runs from the first fragment it names. The fragment of 400 us moves the base and leaves the wait's end at 600 us, and the next receipt's wait runs from the fragment behind that ACK.
+#[test]
+fn a_receipt_waits_at_most_one_gap_wait_behind_the_first_fragment_it_names() {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(16, 2).unwrap();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 1, 8, 8);
+    client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 900_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let hit = hit_for(&get, 6 * 8192);
+    for (first, second, base) in [(100, 400, 2), (700, 1_000, 4)] {
+        for (index, now) in [(base - 2, first), (base - 1, second)] {
+            deliver_at(&mut client, &pool, crc, SESSION, &hit, index, now);
+            client.tick(now);
+            assert!(!client.due(), "fragment {index} waits for its receipt");
+            assert_eq!(client.deadline(), Some(first + GAP_WAIT_US));
+            client.check_timers();
+        }
+        client.tick(first + GAP_WAIT_US - 1);
+        assert!(!client.due());
+        client.tick(first + GAP_WAIT_US);
+        let ack = last_sent(&mut client, first + GAP_WAIT_US);
+        assert_eq!((ack.kind, ack.index, ack.offset), (Kind::Ack, base, 0));
+        assert_eq!(client.deadline(), Some(first + 2 * GAP_WAIT_US));
+        client.check_timers();
+    }
+    // Nothing follows the second ACK, so it goes once more and no third time ahead of the retry.
+    let again = 700 + 2 * GAP_WAIT_US;
+    client.tick(again);
+    assert_eq!(last_sent(&mut client, again).index, 4);
+    assert_eq!(client.deadline(), Some(1_000 + FETCH.retry_us));
+    client.check_timers();
+    assert_eq!(client.report().ack_retries + client.report().gap_acks, 0);
 }
 
 /// `sent_alone` pairs each post-release ACK with its step index.
@@ -4805,7 +4882,7 @@ fn a_grant_that_passes_the_last_fragment_of_two_windows_less_one_is_sent_without
     assert_eq!(sent_alone(16, 31, 2), [(7, (16, 32))]);
 }
 
-/// A release can authorize the final fragment even when credit exceeds the largest batch received. Once the ACK advertises `grant >= count`, later releases can trigger an ACK only for low credit.
+/// A release can authorize the final fragment even when credit exceeds the largest batch received. An owner that holds credit for every fragment gets no further grant alone, and a receipt once half the window's fragments stand unacknowledged.
 #[test]
 fn a_get_sends_at_most_one_grant_that_low_credit_does_not_send() {
     for window in [4, 16] {
@@ -4813,19 +4890,26 @@ fn a_get_sends_at_most_one_grant_that_low_credit_does_not_send() {
             for group in [1, 2, 3, window / 2, window] {
                 let case = format!("window {window}, {count} fragments, {group} a poll");
                 let (mut received, mut burst, mut completing) = (0, 0, 0);
+                let (mut acked, mut advertised) = (0, window);
                 for [receipts, alone] in acks_of_a_get(window, count, group) {
-                    let [(base, advertised)] = receipts[..] else {
-                        panic!("{case}: the receipt ACKs {receipts:?}");
-                    };
-                    assert_eq!(advertised, window + received, "{case}");
-                    burst = burst.max(base - received);
+                    let base = (received + group).min(count).min(advertised);
+                    let waits = advertised >= count && base < count && base - acked < window / 2;
+                    burst = burst.max(base - acked);
+                    let grant = window + received;
+                    let expected = if waits { vec![] } else { vec![(base, grant)] };
+                    assert_eq!(receipts, expected, "{case}");
+                    if !waits {
+                        (acked, advertised) = (base, grant);
+                    }
                     received = base;
                     let grant = window + received;
                     let low = advertised.saturating_sub(received) <= burst;
-                    let completes = advertised < count && grant >= count;
-                    let due = received < count && grant > advertised && (low || completes);
+                    let due = advertised < count && received < count && (low || grant >= count);
                     let expected = if due { vec![(base, grant)] } else { vec![] };
                     assert_eq!(alone, expected, "{case}");
+                    if due {
+                        (acked, advertised) = (base, grant);
+                    }
                     completing += u32::from(due && !low);
                 }
                 assert!(
@@ -5209,8 +5293,18 @@ fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
     );
     let hit = hit_for(&get, 3 * 8192);
     let bound = retry + 900;
+    let receipted = |client: &mut Fetcher<'_>, at: u64| {
+        assert_eq!(
+            client.deadline(),
+            Some(at + GAP_WAIT_US),
+            "the receipt waits"
+        );
+        client.tick(at + GAP_WAIT_US);
+        assert_eq!(last_sent(client, at + GAP_WAIT_US).kind, Kind::Ack);
+    };
     let crc = Crc32c::detect();
     deliver_at(&mut client, &pool, crc, SESSION, &hit, 0, bound);
+    receipted(&mut client, bound);
     assert_eq!(
         (
             client.core.attempts(&client.requests, id),
@@ -5231,6 +5325,7 @@ fn a_refused_get_resend_keeps_its_count_and_progress_resets_it() {
         let now = due + 300;
         if event == "receipt" {
             deliver_at(&mut client, &pool, crc, SESSION, &hit, 1, now);
+            receipted(&mut client, now);
         } else {
             drop(client.take(id).expect("fragment 0"));
             client.poll(now, 4, |_| true);
@@ -5289,7 +5384,7 @@ fn a_request_whose_first_get_is_due_waits_on_its_deadline_alone() {
     client.check_timers();
 }
 
-/// After the transport refuses the first GET, the client drops fragment 0 and keeps the GET due even one retry interval later. Once the transport accepts the GET, the client accepts fragment 0, binds the manifest, sends an ACK, and starts the retry interval at fragment arrival.
+/// After the transport refuses the first GET, the client drops fragment 0 and keeps the GET due even one retry interval later. Once the transport accepts the GET, the client accepts fragment 0, binds the manifest, sends an ACK one [`GAP_WAIT_US`] later, and starts the retry interval at fragment arrival.
 #[test]
 fn a_fragment_ahead_of_the_first_hand_over_is_ignored_and_one_behind_it_is_taken() {
     let crc = Crc32c::detect();
@@ -5320,10 +5415,14 @@ fn a_fragment_ahead_of_the_first_hand_over_is_ignored_and_one_behind_it_is_taken
         "one retry interval behind that fragment the request has not ended, and it sends its GET and no CANCEL"
     );
     deliver_at(&mut client, &pool, crc, SESSION, &hit, 0, 1_200);
+    client.tick(1_200 + GAP_WAIT_US);
     assert_eq!(
-        (last_sent(&mut client, 1_200).kind, client.deadline()),
+        (
+            last_sent(&mut client, 1_200 + GAP_WAIT_US).kind,
+            client.deadline()
+        ),
         (Kind::Ack, Some(2_200)),
-        "the fragment behind the hand-over binds the manifest: the ACK leaves and the retry runs from the fragment"
+        "the fragment behind the hand-over binds the manifest: the ACK leaves one gap wait later and the retry runs from the fragment"
     );
     client.check_timers();
 }
@@ -5553,7 +5652,7 @@ fn decider(client: &Fetcher<'_>, id: RequestId) -> Decider {
 /// The kind, wire request ID, fragment index, offset field and status of a frame.
 type Brief = (Kind, u64, u32, u64, u16);
 
-/// A core of four slots whose cursor stands at slot 1 and whose slots hold, in order: a request whose gap ACK is due at [`GAP_WAIT_US`] with base 1 and receipt mask `0b1`, a request whose GET is due, a cancelled request whose CANCEL is due, and a request whose GET is due. Returns the core and each request's frame, in slot order.
+/// A core of four slots whose cursor stands at slot 1 and whose slots hold, in order: a request whose gap ACK is due at twice [`GAP_WAIT_US`] with base 1 and receipt mask `0b1`, a request whose GET is due, a cancelled request whose CANCEL is due, and a request whose GET is due. Returns the core and each request's frame, in slot order.
 fn core_with_an_ack_a_get_a_cancel_and_a_get_due<'p>(
     releases: &'p Releases,
     pool: &'p PacketPool,
@@ -5567,13 +5666,14 @@ fn core_with_an_ack_a_get_a_cancel_and_a_get_due<'p>(
     let get = last_sent(&mut client, 0);
     let hit = hit_for(&get, 4 * 8192);
     deliver(&mut client, pool, crc, SESSION, &hit, 0);
-    assert_eq!(last_sent(&mut client, 0).index, 1);
-    deliver(&mut client, pool, crc, SESSION, &hit, 2);
     client.tick(GAP_WAIT_US);
+    assert_eq!(last_sent(&mut client, GAP_WAIT_US).index, 1);
+    deliver_at(&mut client, pool, crc, SESSION, &hit, 2, GAP_WAIT_US);
+    client.tick(2 * GAP_WAIT_US);
     let mut ids = [acked; 4];
     for (key, id) in (1u8..).zip(&mut ids[1..]) {
         *id = client
-            .fetch(SESSION, [key; 32], 0, 1 << 20, GAP_WAIT_US, 1_000_000)
+            .fetch(SESSION, [key; 32], 0, 1 << 20, 2 * GAP_WAIT_US, 1_000_000)
             .unwrap();
     }
     client.cancel(ids[2]);
@@ -5591,7 +5691,7 @@ fn core_with_an_ack_a_get_a_cancel_and_a_get_due<'p>(
 /// The count `client.poll` returns at [`GAP_WAIT_US`] with `budget`, and the frames it hands to a transport that takes `take` of them.
 fn polled_frames(client: &mut Fetcher<'_>, budget: usize, take: usize) -> (usize, Vec<Brief>) {
     let mut frames = Vec::new();
-    let sent = client.poll(GAP_WAIT_US, budget, |ask| {
+    let sent = client.poll(2 * GAP_WAIT_US, budget, |ask| {
         if frames.len() == take {
             return false;
         }
@@ -5871,7 +5971,7 @@ fn sent_by(owner: &mut Core<Chunk>, now_us: u64) -> Vec<Header> {
     sent
 }
 
-/// After fragment 0, the reader holds the manifest and retries with an ACK. If the initial ERROR is lost, the owner answers the first retried ACK 3 ms after fragment 0, and the reader completes the GET with `DeviceError`.
+/// After fragment 0, the reader holds the manifest and retries with an ACK. If the initial ERROR is lost, the owner answers the repeat of the reader's one ACK, one [`GAP_WAIT_US`] behind it, and the reader completes the GET with `DeviceError`.
 #[test]
 fn a_lost_error_behind_a_fragment_ends_the_get_with_the_owner_s_status_at_the_first_retried_ack() {
     let crc = Crc32c::detect();
@@ -5909,16 +6009,17 @@ fn a_lost_error_behind_a_fragment_ends_the_get_with_the_owner_s_status_at_the_fi
         "premise: the owner sent the first fragment"
     );
     deliver(&mut reader, &pool, crc, SESSION, &sent[0], 0);
-    let ack = last_sent(&mut reader, 0);
+    reader.tick(GAP_WAIT_US);
+    let ack = last_sent(&mut reader, GAP_WAIT_US);
     assert_eq!(
         (ack.kind, ack.index),
         (Kind::Ack, 1),
         "premise: the reader holds the manifest"
     );
-    owner.ack(SESSION, &ack, 0);
+    owner.ack(SESSION, &ack, GAP_WAIT_US);
     // The read fails after fragment 0. The network loses the owner's one ERROR.
-    owner.read_done(read, ReadEnd::Failed(Status::DeviceError), 100);
-    let lost: Vec<_> = sent_by(&mut owner, 100)
+    owner.read_done(read, ReadEnd::Failed(Status::DeviceError), 600);
+    let lost: Vec<_> = sent_by(&mut owner, 600)
         .iter()
         .map(|header| (header.kind, header.status))
         .collect();
@@ -5968,10 +6069,10 @@ fn a_lost_error_behind_a_fragment_ends_the_get_with_the_owner_s_status_at_the_fi
         (
             Outcome::Failed(Status::DeviceError),
             Decider::Owner,
-            3_000,
+            2 * GAP_WAIT_US,
             1,
             0
         ),
-        "the owner's status ends the get at the reader's first retried ACK"
+        "the owner's status ends the get at the reader's repeated ACK"
     );
 }

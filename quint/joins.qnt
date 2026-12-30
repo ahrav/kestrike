@@ -1,11 +1,11 @@
-/// Composed projections of the accepted recovery models. Each module imports two source models as instances and
-/// steps them under one joint scheduler: every joint step is one source action with the other model's variables
-/// unchanged, or one action of each source model taken together, and adds a ghost map from one model's state to the
-/// other's. Each module's `safety` is both source models' `safety` and the joint invariants that state the interface
+/// Composed projections of the accepted recovery models. Each module imports two or three source models as instances
+/// and steps them under one joint scheduler: every joint step is one source action with every other model's variables
+/// unchanged, or one action of each of two source models taken together, and adds a ghost map from one model's state to
+/// another's. Each module's `safety` is every source model's `safety` and the joint invariants that state the interface
 /// between them. `turn` counts joint steps up to `BOUND`; each source model counts its own actions against the same
 /// `BOUND`, which therefore never binds before the joint count does.
 /// `coverageReplacement` has steps beyond these: they write a disk's image by the module's own text, and the module's
-/// comment names them.
+/// comment names them. `passPublication` has two that change its ghosts alone.
 
 /// Capture cut and durable suffix (P3, P5). One tenure of `suffix` runs one multi-step capture pass of `capture`:
 /// - `bind` is the capture's allocation of a slot and unit; `publish` is the capture's publication together with the
@@ -133,7 +133,10 @@ module captureSuffix {
 /// Coverage acknowledgment and recovered membership (P5). Tenure 1 of `coverage`, with both pages fenced, serves the
 /// first tenure of `preserve`; tenure 2 is the successor:
 /// - `invalidate` is the coverage INVALIDATE's page compare-and-swap submission for the key of a live preservation
-///   entry; the store's `apply` and `timeout` are coverage alone;
+///   entry; `timeout` is coverage alone;
+/// - `apply` is coverage alone, except the commit of a coverage write over a live entry, which happens together with
+///   preservation's `cover` under the label `commit`: the entry joins `covered`, so a recovery leaves it out whether or
+///   not the reply arrives;
 /// - `reply` is coverage alone, except the reply of a committed coverage write, the acknowledgment, which happens
 ///   together with the preservation drop by invalidation that adds the entry to `acked`;
 /// - `pageFence` and `reread` are coverage alone while the tenure's host runs;
@@ -179,7 +182,13 @@ module coveragePreserve {
   action invalidate(k: int): bool = all {
     host(P::st.srv), P::st.live.get(k) != 0, joint("invalidate"), C::invalidate(P::st.srv, k + 1, 1), keepP,
   }
-  action apply(i: int): bool = all { joint("apply"), C::applyId(i), keepP }
+  /// A fence request carries key 0, so the test that `r` commits a cover stands ahead of the read of its key.
+  action apply(i: int): bool = {
+    nondet r = C::inflight.filter(r => r.id == i).oneOf()
+    if (r.kind == "cover" and C::pages.get(r.page).ver == r.at and P::st.live.get(r.k - 1) != 0)
+      all { joint("commit"), C::applyId(i), P::cover(r.k - 1) }
+    else all { joint("apply"), C::applyId(i), keepP }
+  }
   action timeout(i: int): bool = all { joint("timeout"), C::timeoutId(i), keepP }
   action reply(i: int): bool = {
     nondet r = C::pending.filter(r => r.id == i).oneOf()
@@ -214,16 +223,19 @@ module coveragePreserve {
   val AcksAgree = P::st.acked.map(w => (P::m(w).key + 1, 1)) == C::acks.map(a => (a.k, a.v))
   /// P5: no key of an acknowledged INVALIDATE has a live preservation entry again, through recovery or a later FILL.
   val InvalidationNotReinstated = C::acks.forall(a => P::st.live.get(a.k - 1) == 0)
-  /// P5: every invalidation preservation's recovery excludes is covered by the recovering tenure's coverage, which it
-  /// built by fencing every page.
+  /// P5: every entry that preservation's recovery excludes as invalidated, by `acked` or by `covered`, is covered by
+  /// the recovering tenure's coverage, which it built by fencing every page.
   val ExclusionCovered = P::ev == "recover" implies
-    P::st.acked.forall(w => C::covered(C::cov.get(P::st.ten), P::m(w).key + 1, 1))
+    P::st.acked.union(P::st.covered).forall(w => C::covered(C::cov.get(P::st.ten), P::m(w).key + 1, 1))
+  /// I1: a recovery loads no entry that the recovering tenure's fenced coverage covers, acknowledged or not.
+  val CoveredExcluded = act == "recover" implies
+    P::st.recovered.forall(w => not(C::covered(C::cov.get(P::st.ten), P::m(w).key + 1, 1)))
   /// At the drop, the dropping tenure's coverage covers every invalidation preservation acknowledged: the coverage
   /// it built by fencing every page stands, and the drop writes no page.
   val DropCovered = P::ev == "fallback" implies
     P::st.acked.forall(w => C::covered(C::cov.get(P::st.ten), P::m(w).key + 1, 1))
   val safety = C::safety and P::safety and AcksAgree and InvalidationNotReinstated and ExclusionCovered
-    and DropCovered
+    and CoveredExcluded and DropCovered
 
   /// A recovery loads a nonempty set and excludes an entry of its cut whose INVALIDATE was acknowledged.
   val witnessAckedExcludedRetained = act == "recover" and P::st.recovered != Set()
@@ -234,13 +246,13 @@ module coveragePreserve {
   /// A recovery loads the entry of a page whose coverage write failed its condition.
   val witnessFailedCasRetained = act == "recover" and C::results.keys().exists(i => C::results.get(i).kind == "cover"
     and not(C::results.get(i).ok) and P::st.recovered.exists(w => P::m(w).key == C::results.get(i).p))
-  /// A recovery loads key 1's entry, which no INVALIDATE targets, beside the entry of a page whose coverage write
-  /// committed while its reply timed out. The recovering tenure's fenced coverage covers that second entry, and
-  /// recovery loads it because it takes its invalidation exclusions from `acked`, which holds acknowledged INVALIDATEs
-  /// only; a recovery that left out covered entries would leave this witness unreached.
-  val witnessLostReplyRetained = act == "recover" and C::timedOut.exists(i => C::results.keys().contains(i)
+  /// A recovery loads key 1's entry, which no INVALIDATE targets, and leaves out the entry of its cut whose coverage
+  /// write committed while its reply timed out: the INVALIDATE was never acknowledged, and the recovering tenure's
+  /// fenced coverage covers the entry.
+  val witnessLostReplyExcluded = act == "recover" and C::timedOut.exists(i => C::results.keys().contains(i)
     and C::results.get(i).ok and C::results.get(i).kind == "cover"
-    and P::st.recovered.exists(w => P::m(w).key == C::results.get(i).p
+    and P::refs(P::st.named).exists(w => P::m(w).key == C::results.get(i).p
+      and not(P::st.acked.contains(w)) and not(P::st.recovered.contains(w))
       and C::covered(C::cov.get(P::st.ten), P::m(w).key + 1, 1)))
     and P::st.recovered.exists(w => P::m(w).key == 1)
   /// The successor drops a cut that holds an entry whose INVALIDATE tenure 1 acknowledged, and the acknowledgment
@@ -277,6 +289,7 @@ module prefixSaturation {
     P::quar' = P::quar, P::pending' = P::pending, P::inflight' = P::inflight, P::committed' = P::committed,
     P::succeeded' = P::succeeded, P::nextId' = P::nextId, P::content' = P::content, P::written' = P::written,
     P::prior' = P::prior, P::submits' = P::submits, P::priorSubmits' = P::priorSubmits, P::turn' = P::turn, P::ev' = P::ev,
+    P::reuses' = P::reuses, P::loose' = P::loose,
   }
   action keepS = all { S::log' = S::log, S::slots' = S::slots, S::prior' = S::prior, S::turn' = S::turn, S::ev' = S::ev }
   action joint(a: str): bool = all { turn < BOUND, turn' = turn + 1, act' = a }
@@ -575,4 +588,214 @@ module coverageReplacement {
   val witnessUnknownCommit = base > 0 and serves(P::st.ten) and C::acks == Set() and C::timedOut.exists(i =>
     C::results.keys().contains(i) and C::results.get(i).ok and C::results.get(i).kind == "cover"
     and C::results.get(i).t <= base)
+}
+
+/// One capture pass from its start to the settlement of its Publish (P3, P5, P6). One tenure of `suffix` runs one pass
+/// of `capture` and publishes it through the exact-version writes of `prefix`, and its host can be lost in every state:
+/// - `bind`, `publish`, `remove`, `release`, `start` and `scan` are those of `captureSuffix`;
+/// - `place` is the capture's checkpoint, and `slot` takes the lowest slot that prefix holds free. `writeUnit` and
+///   `readBack` are ghosts alone: the pass writes a unit of the slot and reads it back ahead of the next one;
+/// - `submit` is prefix's capture, once every unit is read back, and `pub` is the id of its Publish;
+/// - `apply` is the store's commit or refusal of a write. The commit of the pass's Publish is the suffix's
+///   `publishPass` while the tenure waits for the reply, and its `landAsked` once the tenure gave the reply up, behind
+///   the host's loss as well. `publishPass` at the apply moves the writer's room ahead of the reply; no step here turns
+///   the ring, so the room stays the tenure's first region and no history is added or left out;
+/// - `unresolved` gives a reply up or adopts a refusal. For the pass's Publish in flight it is the suffix's `sendPass`,
+///   enabled wherever that Publish is in flight. A reply that is lost behind the commit is the history that gives it up
+///   ahead of the commit. A host can be lost while it waits, and a commit of that Publish behind the loss is reached as
+///   the history that gives the reply up ahead of the loss;
+/// - `succeed` is prefix's learned success. That of a Confirm shows the tenure the record, the suffix's `settle` of a
+///   Publish that it gave up. `read` and `confirm` run from the submission until the pass's own success is learned;
+/// - `recover` is the suffix's recovery together with prefix's read of the named slot. The suffix's attempts in flight
+///   end there; prefix's `pending` and `inflight` stand as they were, and no write of them is applied behind it.
+/// One pass runs in a trace, since the capture leaves `idle` once.
+module passPublication {
+  const BOUND: int
+  import capture(BOUND = BOUND) as C from "./capture"
+  import suffix(BOUND = BOUND, UNCERTIFIED = 4) as S from "./suffix"
+  import prefix(BOUND = BOUND) as P from "./prefix"
+  /// The units of a checkpoint slot.
+  pure val STAGE = Set(0, 1)
+  var turn: int
+  var act: str
+  /// The suffix INSERT id of each published capture entry, and the head LSN at the pass's start.
+  var idOf: int -> int
+  var startCut: int
+  /// The placed slot, -1 for none, its units written and those read back, and the id of the pass's Publish, 0 for none.
+  var slot: int
+  var wrote: Set[int]
+  var back: Set[int]
+  var pub: int
+  /// The store committed the pass's Publish behind the host's loss. At the recovery no variable of a source model tells
+  /// that commit from one ahead of the loss. The witnesses alone read it.
+  var late: bool
+
+  action keepC = all { C::st' = C::st, C::turn' = C::turn }
+  action keepS = all {
+    S::session' = S::session, S::live' = S::live, S::ever' = S::ever, S::nextId' = S::nextId, S::lsnHead' = S::lsnHead,
+    S::open' = S::open, S::reserved' = S::reserved, S::capacity' = S::capacity, S::start' = S::start,
+    S::region' = S::region, S::pending' = S::pending, S::replaced' = S::replaced, S::durable' = S::durable,
+    S::certified' = S::certified, S::chain' = S::chain, S::owed' = S::owed, S::applied' = S::applied,
+    S::departed' = S::departed, S::damagedRead' = S::damagedRead, S::cut' = S::cut, S::base' = S::base, S::passCut' = S::passCut,
+    S::passBase' = S::passBase, S::held' = S::held, S::payload' = S::payload,
+    S::liveAt' = S::liveAt, S::durableLive' = S::durableLive, S::before' = S::before, S::removedIds' = S::removedIds,
+    S::tombAt' = S::tombAt, S::insAt' = S::insAt, S::damagedLsns' = S::damagedLsns, S::prior' = S::prior,
+    S::missed' = S::missed, S::gone' = S::gone,
+    S::phase' = S::phase, S::recovered' = S::recovered, S::damage' = S::damage, S::conflict' = S::conflict,
+    S::excludedIds' = S::excludedIds, S::supersededIds' = S::supersededIds, S::droppedIds' = S::droppedIds,
+    S::turn' = S::turn, S::ev' = S::ev, S::drainPublished' = S::drainPublished, S::dropFloor' = S::dropFloor,
+    S::sealedRecord' = S::sealedRecord, S::drainLoss' = S::drainLoss,
+    S::named' = S::named, S::origin' = S::origin, S::ring' = S::ring, S::seenFloor' = S::seenFloor, S::stray' = S::stray, S::hidden' = S::hidden,
+    S::askedCut' = S::askedCut, S::askedBase' = S::askedBase, S::askedRaises' = S::askedRaises,
+    S::askedLanded' = S::askedLanded,
+  }
+  action keepP = all {
+    P::named' = P::named, P::namedId' = P::namedId, P::ver' = P::ver, P::known' = P::known,
+    P::knownNamed' = P::knownNamed, P::knownId' = P::knownId, P::recovered' = P::recovered, P::possible' = P::possible,
+    P::quar' = P::quar, P::pending' = P::pending, P::inflight' = P::inflight, P::committed' = P::committed,
+    P::succeeded' = P::succeeded, P::nextId' = P::nextId, P::content' = P::content, P::written' = P::written,
+    P::prior' = P::prior, P::submits' = P::submits, P::priorSubmits' = P::priorSubmits, P::turn' = P::turn, P::ev' = P::ev,
+    P::reuses' = P::reuses, P::loose' = P::loose,
+  }
+  action joint(a: str): bool = all { turn < BOUND, turn' = turn + 1, act' = a }
+  action keepIds = all { idOf' = idOf, startCut' = startCut }
+  action stage(at: int, w: Set[int], b: Set[int], p: int): bool = all {
+    slot' = at, wrote' = w, back' = b, pub' = p, late' = late,
+  }
+  action keepStage = stage(slot, wrote, back, pub)
+  action keepGhost = all { keepIds, keepStage }
+  /// The capturing tenure, the suffix's first, serves.
+  def first: bool = S::session == 2 and S::phase == "serving"
+
+  action init = all {
+    C::init, S::init, P::init, turn' = 0, act' = "init", idOf' = Map(), startCut' = -1, slot' = -1, wrote' = Set(),
+    back' = Set(), pub' = 0, late' = false,
+  }
+  action bind(s: int, u: int): bool = all { first, joint("bind"), C::bind(s, u), keepS, keepP, keepGhost }
+  action publish(s: int): bool = {
+    nondet e = C::st.bound.filter(e => e.slot == s).oneOf()
+    val r = { kind: "ins", key: s + 1, unit: e.unit, id: S::nextId, old: 0, oldUnit: 0, split: false }
+    all { first, keepP, keepStage, S::fill(s + 1, e.unit, false),
+      if (S::fits(r)) all { joint("publish"), C::publish(s), idOf' = idOf.put(e.id, S::nextId), startCut' = startCut }
+      else all { joint("refusedPublish"), keepC, keepIds },
+    }
+  }
+  action remove(s: int): bool = {
+    nondet r = S::live.filter(x => x.key == s + 1).oneOf()
+    val t = { kind: "rem", key: r.key, unit: r.unit, id: 0, old: r.id, oldUnit: r.unit, split: false }
+    all { first, keepP, keepGhost, S::evict(r),
+      if (S::fits(t)) all { joint("remove"), C::remove(s) } else all { joint("refusedRemove"), keepC },
+    }
+  }
+  action release(s: int): bool = all {
+    first, C::st.retiring.filter(e => e.slot == s).forall(e => not(S::held.contains(e.unit))),
+    joint("release"), C::release(s), keepS, keepP, keepGhost,
+  }
+  action start = all {
+    first, joint("start"), C::start, S::startPass, keepP, idOf' = idOf, startCut' = S::lsnHead, keepStage,
+  }
+  action scan = all { first, joint("scan"), C::scan, keepS, keepP, keepGhost }
+  action place = all {
+    first, joint("place"), C::complete, keepS, keepP, keepIds,
+    stage(P::lowest(P::free(P::possible.union(P::quar))), wrote, back, pub),
+  }
+  action writeUnit(u: int): bool = all {
+    first, slot >= 0, not(wrote.contains(u)), back == STAGE.filter(v => v < u), joint("writeUnit"), keepC, keepS, keepP,
+    keepIds, stage(slot, wrote.union(Set(u)), back, pub),
+  }
+  action readBack(u: int): bool = all {
+    first, wrote.contains(u), not(back.contains(u)), joint("readBack"), keepC, keepS, keepP, keepIds,
+    stage(slot, wrote, back.union(Set(u)), pub),
+  }
+  action submit = all {
+    first, slot >= 0, pub == 0, back == STAGE, joint("submit"), keepC, keepS, P::capture(C::st.checkpoint.size()),
+    keepIds, stage(slot, wrote, back, P::nextId),
+  }
+  /// The tenure waits for the reply to the pass's Publish.
+  def waits: bool = P::pending.exists(p => p.id == pub)
+  action apply(i: int): bool = {
+    val commits = i == pub and P::inflight.exists(p => p.id == i and p.at == P::ver)
+    all {
+      S::session == 2, joint("apply"), P::applyId(i), keepC, keepIds, slot' = slot, wrote' = wrote, back' = back,
+      pub' = pub, late' = (late or (commits and not(first))),
+      if (not(commits)) keepS else if (waits) S::publishPass else S::landAsked,
+    }
+  }
+  action succeed(i: int): bool = all {
+    first, joint("succeed"), P::succeedId(i), keepC, keepGhost, if (S::askedCut >= 0) S::settle else keepS,
+  }
+  action unresolved(i: int): bool = all {
+    first, i != pub or not(P::committed.contains(i)), joint("unresolved"), P::unresolvedId(i), keepC, keepGhost,
+    if (i == pub and P::inflight.exists(p => p.id == i)) S::sendPass else keepS,
+  }
+  def unlearned: bool = pub > 0 and not(P::succeeded.contains(pub))
+  action read = all { first, unlearned, joint("read"), P::read, keepC, keepS, keepGhost }
+  action confirm = all { first, unlearned, joint("confirm"), P::confirm, keepC, keepS, keepGhost }
+  action seal = all { first, joint("seal"), S::seal, keepC, keepP, keepGhost }
+  /// A pending block lands, before or after the host loss and until the successor's fence ends the attempt.
+  action land = {
+    nondet b = S::pending.oneOf()
+    all { S::session == 2, joint("land"), S::land(b), keepC, keepP, keepGhost }
+  }
+  action blockDone = {
+    nondet b = S::pending.oneOf()
+    all { first, joint("blockDone"), S::complete(b), keepC, keepP, keepGhost }
+  }
+  action certify = all { first, joint("certify"), S::certify, keepC, keepP, keepGhost }
+  action extend = all { first, joint("extend"), S::extend, keepC, keepP, keepGhost }
+  action lose = all { first, joint("lose"), S::lose, keepC, keepP, keepGhost }
+  action recover = all { S::session == 2, joint("recover"), S::recover, P::recover, keepC, keepGhost }
+  action step = any {
+    nondet s = Set(0, 1).oneOf()
+    nondet u = Set(1, 2).oneOf()
+    any { bind(s, u), publish(s), remove(s), release(s) },
+    nondet u = STAGE.oneOf()
+    any { writeUnit(u), readBack(u) },
+    nondet i = 1.to(P::CAPTURES).oneOf()
+    any { apply(i), succeed(i), unresolved(i) },
+    start, scan, place, submit, read, confirm, seal, land, blockDone, certify, extend, lose, recover,
+  }
+
+  def sid(e: C::Entry): int = idOf.get(e.id)
+  /// The store names the pass's capture. Until then it names the record's first checkpoint, which has no entry and the
+  /// cut 0.
+  val passNamed = pub > 0 and P::namedId == pub
+  /// The INSERT of `r` is whole on the medium at `from` or above, with no hole from the cut on ahead of it in its
+  /// suffix.
+  def journaled(r: S::Mutation, from: int): bool = S::insAt.keys().contains(r.id) and S::insAt.get(r.id) >= from
+    and S::intact(S::insAt.get(r.id)) and not(S::behindHole(r))
+  /// - The record's cut and entries are those of the capture that the store names.
+  /// - Where the store names the pass's capture, the named slot is the placed one with every unit read back. Until then
+  ///   the store does not name the slot that the pass writes.
+  /// - A recovery is warm, and it loads exactly the members of the named capture and the entries journaled from its cut
+  ///   on, less those that a whole tombstone on the medium excludes. A tombstone with a hole from the cut on ahead of
+  ///   it in the record's last suffix excludes none, since the load takes that hole for the tail. No term reads what
+  ///   the replay itself reports of an entry that it leaves out.
+  val NamedCutGivesOneMembership = {
+    val members = if (passNamed) C::st.checkpoint.map(e => sid(e)) else Set()
+    val from = if (passNamed) startCut else 0
+    and {
+      S::cut == from and S::base.map(r => r.id) == members,
+      if (passNamed) P::named == slot and back == STAGE else P::named != slot,
+      act == "recover" implies {
+        val due = S::ever.filter(r => members.contains(r.id) or journaled(r, from))
+        P::recovered == "warm"
+          and S::recovered == due.filter(r => not(S::tombstoned(r.id)) or S::cutBehind(r.id, false))
+      },
+    }
+  }
+  val safety = C::safety and S::safety and P::safety and NamedCutGivesOneMembership
+
+  /// Each witness is a recovery that loads a nonempty set.
+  def loads: bool = act == "recover" and S::recovered != Set()
+  /// The host was lost with every unit read back and no Publish submitted.
+  val witnessLostBeforeCommit = loads and back == STAGE and pub == 0
+  /// The store committed the pass's Publish ahead of the host's loss, and the tenure had given its reply up.
+  val witnessUnknownPublishRecovered = loads and passNamed and not(late) and not(waits) and unlearned
+  /// The tenure learned the success of the pass's Publish, and the recovery leaves out a member that the walk saved, by
+  /// its whole REMOVE above the cut.
+  val witnessLostAfterCommit = loads and passNamed and not(unlearned)
+    and C::st.side.exists(e => S::excludedIds.contains(sid(e)))
+  /// The store committed the pass's Publish behind the host's loss.
+  val witnessAppliedBehindLoss = loads and passNamed and late
 }
