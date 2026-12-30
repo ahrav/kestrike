@@ -560,6 +560,32 @@ impl Turned {
         Reader::held(TURN_CPU, cpu, &rule, cpu == took)
     }
 
+    /// Holds the processors of a run that names its turn to the turn's memory node, where `node_of` gives each one's.
+    /// The run's one owner takes its other threads from `rest`. Several owners have seats of their own.
+    ///
+    /// # Errors
+    ///
+    /// The first processor of `rest` that lies off that node, and their count.
+    pub(super) fn on_one_node(
+        &self,
+        rest: CpuSet,
+        node_of: &dyn Fn(u32) -> Option<u32>,
+    ) -> Result<(), String> {
+        let Some(turn) = self.turn_cpu.filter(|_| self.several.is_none()) else {
+            return Ok(());
+        };
+        let node = node_of(turn);
+        let far = |cpu: &usize| u32::try_from(*cpu).map_or(true, |cpu| node_of(cpu) != node);
+        let far: Vec<usize> = rest.cpus().filter(far).collect();
+        let rule = |first: &usize| {
+            let node = node.map_or("none".to_owned(), |node| node.to_string());
+            let count = far.len();
+            format!("each processor of the run on its node, {node}: {count} lie off it, {first} the first")
+        };
+        let rule = far.first().map(rule).unwrap_or_default();
+        Reader::held(TURN_CPU, turn, &rule, far.is_empty())
+    }
+
     fn sizes(&self, phases: &Phases, volume_bytes: u64) -> Result<Sizes, String> {
         let largest = phases.shape.classes.iter().map(|class| class.body).max();
         Ok(Sizes {
@@ -613,6 +639,7 @@ impl Turned {
             .shape
             .cpus
             .map_or(CpuSet::empty(), |cpus| cpus.recovery());
+        self.on_one_node(recovery, &super::binding::node_of)?;
         let seats = Seats {
             owner: None,
             recovery,

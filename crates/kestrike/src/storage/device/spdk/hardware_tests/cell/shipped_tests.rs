@@ -681,6 +681,27 @@ fn product() -> [(&'static str, String); 2] {
 }
 
 #[test]
+fn a_run_that_names_its_turn_is_refused_a_processor_of_another_node_by_its_number() {
+    let node = |cpu: u32| Some(u32::from(cpu >= 96));
+    let turned = |pairs: &[(&'static str, String)]| {
+        let pairs: Vec<_> = product().into_iter().chain(pairs.to_vec()).collect();
+        let turned = asked(&words(&pairs)).expect("the words read");
+        turned.expect("the product's owner is named")
+    };
+    let cpus = |cpus: &[usize]| CpuSet::from_cpus(cpus).unwrap();
+    let named = turned(&[("TURN_CPU", "97".to_owned())]);
+    let whole: Vec<usize> = (108..115).collect();
+    assert_eq!(named.on_one_node(cpus(&whole), &node), Ok(()));
+    let mut crossed = whole.clone();
+    crossed.extend([8, 95]);
+    let refused = "KESTRIKE_CELL_TURN_CPU: 97: each processor of the run on its node, 1: 2 lie off it, 8 the first";
+    let read = named.on_one_node(cpus(&crossed), &node);
+    assert_eq!(read, Err(refused.to_owned()));
+    let unnamed = turned(&[]);
+    assert_eq!(unnamed.on_one_node(cpus(&crossed), &node), Ok(()));
+}
+
+#[test]
 fn a_named_processor_takes_the_turn_s_thread_and_leaves_its_permitted_set() {
     let permitted = CpuSet::current().expect("the thread's affinity reads");
     let turn = |word: &str| stand(&words(&[("TURN_CPU", word.to_owned())]));

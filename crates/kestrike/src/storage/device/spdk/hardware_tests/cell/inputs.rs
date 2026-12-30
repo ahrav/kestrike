@@ -431,7 +431,8 @@ words of a run under product:
     KESTRIKE_CELL_ZEROED            a count that the record repeats as zeroed_prefix_bytes
     KESTRIKE_CELL_BESIDE_RELEASE    a JSON value that the record repeats as beside_release
 The kinds' measure command moves its thread to the processor that KESTRIKE_CELL_TURN_CPU names, 0 to 127, ahead of
-the input check, and the owner turns there. A processor that the thread may not run on is refused.
+the input check, and the owner turns there. A processor that the thread may not run on is refused. Beside it
+every other processor that a run of one owner may use lies on the turn's memory node, or the check refuses the word.
 Each life ends in one line cell-shipped and its record, printed behind the release of the device, and cell-record
 holds those records, one a line. No RECORD line is printed and no judge starts. A record's exit is 1 where a
 phase failed or the life was cut, and the command exits 1 where one record's exit is 1. A refused release, a
