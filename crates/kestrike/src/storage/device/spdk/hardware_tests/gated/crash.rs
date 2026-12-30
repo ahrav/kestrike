@@ -3769,7 +3769,9 @@ fn compared(state: &Path, held: Option<&str>) -> Result<(), String> {
 /// record that stands and does not read as the cycle's, and for one of another serial than a mappings file
 /// that reads records. Behind
 /// `own` come the stop's wait for each unit's end, its release and its
-/// final scan of the start history ([`commands::stopped`]). `kill_run` selects its path by that one read, and
+/// final scan of the start history ([`commands::stopped`]). As in the standing stop, the release runs only
+/// behind a wait that left no unit that may run: where a signalled unit is not shown ended inside the limit,
+/// `kill_run` releases nothing. `kill_run` selects its path by that one read, and
 /// the release runs on the identified path alone. Where no identity record stands,
 /// `kill_run` holds the lock while waiting for each unit's end ([`ended`]). Like the
 /// standing stop, `kill_run` exits 2 on this path when no unit took the signal, the wait passed and the standing
@@ -3878,12 +3880,17 @@ where
                         (answered, held)
                     };
                     let stopped = commands::stopped(base, state, &mut killing, clock, noting);
-                    (Some(cycle), stopped.err())
+                    (
+                        Some(cycle),
+                        stopped.err().map(|unstopped| unstopped.to_string()),
+                    )
                 }
                 None => {
                     let why = NO_IDENTITY;
-                    let waited = window(clock, base.limit_s)
-                        .and_then(|limit| ended(base, state, &mut killing, (&mut *clock, limit)));
+                    let waited = window(clock, base.limit_s).and_then(|limit| {
+                        let waited = ended(base, state, &mut killing, (&mut *clock, limit));
+                        waited.map_err(|unended| unended.to_string())
+                    });
                     if matches!(waited, Ok(false))
                         && killed.borrow().units.is_empty()
                         && commands::custody_exit(2, &base.state, boot, no_iommu) == 2

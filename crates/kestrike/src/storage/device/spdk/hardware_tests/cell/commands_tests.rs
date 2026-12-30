@@ -14,14 +14,14 @@ use super::binding_tests::{
 };
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
-    CHECKED, Hand, LIFECYCLE, Put, Seen, Settle, Unit, Untaken, admitted_start, admitted_workload,
-    announced, answering, blank, ceased, ceasing, check_as, checked, checked_held, chosen,
-    custody_exit, custody_held, end_published, end_published_by, entered, exit_told, fill_as,
-    filled, held_beside, held_last, last_open, lifecycle, mark_cleared, open_published, opened_by,
-    outside_state, owned, owner_as, patterned, peer, peer_rows, prelaunch, put, readied,
-    refused_cleared, released_by, relinquished, remote, returned, ruled, ruled_by, settle_of,
-    settle_step, settled_by, start_as, state_held, still_last, stop_run, stopped, taken, unit_env,
-    untaken, unwound, within, within_state, yielded,
+    CHECKED, Hand, LIFECYCLE, Put, Seen, Settle, Unit, Unstopped, Untaken, admitted_start,
+    admitted_workload, announced, answering, blank, ceased, ceasing, check_as, checked,
+    checked_held, chosen, custody_exit, custody_held, end_published, end_published_by, entered,
+    exit_told, fill_as, filled, held_beside, held_last, last_open, lifecycle, mark_cleared,
+    open_published, opened_by, outside_state, owned, owner_as, patterned, peer, peer_rows,
+    prelaunch, put, readied, refused_cleared, released_by, relinquished, remote, returned, ruled,
+    ruled_by, settle_of, settle_step, settled_by, start_as, state_held, still_last, stop_run,
+    taken, unit_env, untaken, unwound, within, within_state, yielded,
 };
 use super::exercise::{
     Ended, Exercise, SNAPSHOTS, end_record, end_status, open_record, pending_end_record,
@@ -42,7 +42,8 @@ use super::rules::{Event, Opening};
 use super::rules_tests::{KEYS, SEED, STALE, pattern};
 use super::state;
 use super::units::{
-    Live, Stopped, Units, Unlaunched, own_unit, pending_ready_record, ready_digest, ready_record,
+    Live, Remains, Stopped, Units, Unlaunched, own_unit, pending_ready_record, ready_digest,
+    ready_record,
 };
 use super::units_tests::{Listed, Unlisted};
 use super::workload::{STEPS, Step};
@@ -80,6 +81,18 @@ impl Units for Fake {
     fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
         Ok(())
     }
+}
+
+/// `stopped` of the commands with its error read as its text, for the cases that hold that text.
+fn stopped(
+    base: &super::inputs::Base,
+    state: (u64, u64),
+    units: &mut dyn Units,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    release: impl FnOnce(u64) -> super::commands::Freed,
+) -> Result<i32, String> {
+    let stopped = super::commands::stopped(base, state, units, clock, release);
+    stopped.map_err(|unstopped| unstopped.to_string())
 }
 
 /// `launch_data` sets the two variables `start` gives its owner beside the starter's own: the ordinal 1 and the
@@ -6717,11 +6730,13 @@ fn stop_releases_only_a_binding_of_this_boot_and_reads_the_node_behind_any_other
 }
 
 #[test]
-fn stop_releases_in_a_window_of_its_own_behind_a_unit_that_outlives_its_wait() {
+fn stop_releases_nothing_behind_a_unit_that_outlives_its_wait() {
     let scratch = Scratch::new();
     let base = base(scratch.path());
+    let unit = "made-run-1-4-1";
+    let state = held_id(&base.state);
     let mut units = Fake {
-        live: vec!["made-run-1-4-1".to_owned()],
+        live: vec![unit.to_owned()],
         stopped: Vec::new(),
         lingering: u32::MAX,
     };
@@ -6735,9 +6750,104 @@ fn stop_releases_in_a_window_of_its_own_behind_a_unit_that_outlives_its_wait() {
         asked = Some(limit);
         (true, None)
     };
-    let stopped = stopped(&base, held_id(&base.state), &mut units, &mut clock, release);
-    assert!(stopped.is_err_and(|why| why.contains("past the limit")));
-    assert_eq!(asked, Some(180_000_000));
+    let stopped = super::commands::stopped(&base, state, &mut units, &mut clock, release);
+    let Err(Unstopped::Unended(unended)) = stopped else {
+        panic!("a unit that outlives the wait ends stop with the wait's error: {stopped:?}");
+    };
+    assert!(unended.why.contains("past the limit"), "{unended}");
+    assert_eq!(unended.remains, Remains::Running(vec![unit.to_owned()]));
+    assert_eq!(asked, None, "no release behind a unit that may run");
+    assert_eq!(units.stopped, [unit], "one stop request");
+
+    // A unit that ends inside the wait is released in a window of the release's own: the wait's limit stood
+    // at 61 s, and the release's limit is counted from the reading behind the wait's last.
+    let mut units = Fake {
+        live: vec![unit.to_owned()],
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let mut clock = stepping(1_000_000);
+    let mut asked = None;
+    let release = |limit| {
+        asked = Some(limit);
+        (true, None)
+    };
+    let stopped = super::commands::stopped(&base, state, &mut units, &mut clock, release);
+    assert_eq!(stopped, Ok(1), "a unit that stop ended now");
+    assert_eq!(asked, Some(65_000_000));
+}
+
+/// Where the wait did not read the end of its units, `stop` releases nothing and says so: a listing that fails,
+/// a row that names no unit, and a clock that gives the wait no window.
+#[test]
+fn stop_releases_nothing_where_it_did_not_read_the_end_of_its_units() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let state = held_id(&base.state);
+    let unit = "made-run-1-4-1".to_owned();
+    let unlisted = "systemctl list-units: exit status: 1";
+    let unnamed = Live {
+        unit: "loaded inactive dead".to_owned(),
+        state: None,
+        named: false,
+    };
+    let no_name =
+        "the units' listing holds a row that names no unit of the cycle: loaded inactive dead";
+    let said = "stop did not read the end of its units and released nothing: ";
+    let unread = |units: &mut dyn Units, clock: &mut dyn FnMut() -> Option<u64>, why: &str| {
+        let mut asked = None;
+        let release = |limit| {
+            asked = Some(limit);
+            (true, None)
+        };
+        let stopped = super::commands::stopped(&base, state, units, clock, release);
+        let Err(Unstopped::Unended(unended)) = stopped else {
+            panic!("{why}: {stopped:?}");
+        };
+        assert_eq!(
+            (unended.remains.clone(), unended.why.as_str()),
+            (Remains::Unread, why)
+        );
+        assert!(unended.may_run(), "{why}");
+        assert_eq!(super::commands::unshown(&unended), format!("{said}{why}"));
+        assert_eq!(asked, None, "{why}: no release where the end was not read");
+    };
+    let mut units = Unlisted::behind(0, std::slice::from_ref(&unit));
+    unread(&mut units, &mut counting(), unlisted);
+    assert_eq!(
+        units.stopped.len(),
+        0,
+        "no request behind a listing that failed"
+    );
+    let mut units = Listed(vec![unnamed], Vec::new());
+    unread(&mut units, &mut counting(), no_name);
+    assert_eq!(
+        units.1.len(),
+        0,
+        "a row that names no unit takes no request"
+    );
+    let mut units = Unlisted::behind(1, std::slice::from_ref(&unit));
+    unread(&mut units, &mut || None, "the clock");
+    assert_eq!(units.listings, 1, "no listing with no window");
+
+    // The whole command exits 1 and asks no release.
+    identified(&scratch.anchored());
+    let mut units = Unlisted::behind(0, std::slice::from_ref(&unit));
+    let mut released = false;
+    let exit = stop_run(
+        &base,
+        &directory_held(&base.state),
+        &mut units,
+        &mut counting(),
+        || {
+            Ok(|_: &str, _: u64| {
+                released = true;
+                (true, None)
+            })
+        },
+        (Some(BOOT), false),
+    );
+    assert_eq!((exit, released), (1, false));
 }
 
 #[test]

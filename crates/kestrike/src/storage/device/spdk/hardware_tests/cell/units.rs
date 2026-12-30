@@ -87,6 +87,48 @@ pub(crate) enum Stopped {
     Absent,
 }
 
+/// What [`ended`] left where it did not show every unit of its state directory ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Remains {
+    /// The named units are not shown ended: the stop request of each returned an error, or the listing at or
+    /// past the limit still names it. The owner of such a unit may run.
+    Running(Vec<String>),
+    /// The end of a unit was not read: a listing failed, or a row of a listing names no unit.
+    Unread,
+    /// Every unit that `ended` could ask is shown ended. `ended` asked nothing of the units its text names,
+    /// since it could not read that they were launched over its state directory.
+    Aside,
+    /// The last listing shows no live unit, and `ended` read it at or past the limit.
+    Late,
+}
+
+/// The error of [`ended`]: its text, and what the wait left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unended {
+    pub(crate) why: String,
+    pub(crate) remains: Remains,
+}
+
+impl Unended {
+    /// `unread` is the error of a wait that made no listing, or whose listing gave no end.
+    pub(crate) fn unread(why: String) -> Self {
+        let remains = Remains::Unread;
+        Self { why, remains }
+    }
+
+    /// Whether a unit of the state directory may still run: its owner is not shown ended, or its end was not
+    /// read. A caller that holds the owner's device releases nothing behind such an error.
+    pub(crate) fn may_run(&self) -> bool {
+        matches!(self.remains, Remains::Running(_) | Remains::Unread)
+    }
+}
+
+impl std::fmt::Display for Unended {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
 pub(crate) trait Units {
     fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String>;
 
@@ -963,13 +1005,15 @@ pub(crate) fn awaited_by(
 ///
 /// `ended` returns an error if [`Units::active`] or [`Units::stop`] fails, or if a row names no unit of the cycle.
 /// `ended` also returns an error if the clock reading after a listing is missing or at least `limit_us`.
-/// Each error names each recorded unit that the last listing may still show, with its reason.
+/// Each error names each recorded unit that the last listing may still show, with its reason. [`Remains`] says of
+/// each error what the wait left; behind [`Remains::Running`] and [`Remains::Unread`] a unit of the state directory
+/// may still run.
 pub(crate) fn ended(
     base: &Base,
     state: (u64, u64),
     units: &mut dyn Units,
     clock: Clock<'_>,
-) -> Result<bool, String> {
+) -> Result<bool, Unended> {
     ended_by(base, state, units, clock, &mut std::thread::sleep)
 }
 
@@ -979,7 +1023,7 @@ pub(crate) fn ended_by(
     units: &mut dyn Units,
     (clock, limit_us): Clock<'_>,
     pause: &mut dyn FnMut(Duration),
-) -> Result<bool, String> {
+) -> Result<bool, Unended> {
     let (mut ended_now, mut asked) = (false, Vec::new());
     let mut left: Vec<(String, String)> = Vec::new();
     let named = |left: &[(String, String)]| {
@@ -995,26 +1039,45 @@ pub(crate) fn ended_by(
     loop {
         let listed = units
             .active(&prefix(base), limit_us)
-            .map_err(|error| beside(error, &left))?;
+            .map_err(|error| Unended::unread(beside(error, &left)))?;
         let shown = |unit: &String| listed.iter().any(|live| live.may_be(unit));
         left.retain(|(unit, _)| shown(unit));
         asked.retain(shown);
         let kept = |live: &Live| live.named && left.iter().any(|(unit, _)| *unit == live.unit);
         let live: Vec<Live> = listed.into_iter().filter(|live| !kept(live)).collect();
         let Some(now) = clock().filter(|&now| now < limit_us) else {
-            let late = match live.is_empty() {
-                true => "the cycle's units were listed at or past the limit",
-                false => "a unit of the cycle stayed active past the limit",
+            let running: Vec<String> = (live.iter().filter(|live| live.named))
+                .map(|live| live.unit.clone())
+                .collect();
+            let (late, class) = match (live.is_empty(), running.is_empty()) {
+                (true, _) => (
+                    "the cycle's units were listed at or past the limit",
+                    Remains::Late,
+                ),
+                (false, true) => (
+                    "a unit of the cycle stayed active past the limit",
+                    Remains::Unread,
+                ),
+                (false, false) => (
+                    "a unit of the cycle stayed active past the limit",
+                    Remains::Running(running),
+                ),
             };
-            return Err(beside(late.to_owned(), &left));
+            return Err(Unended {
+                why: beside(late.to_owned(), &left),
+                remains: class,
+            });
         };
         if live.is_empty() {
             return match left.is_empty() {
                 true => Ok(ended_now),
-                false => Err(named(&left).join("; ")),
+                false => Err(Unended {
+                    why: named(&left).join("; "),
+                    remains: Remains::Aside,
+                }),
             };
         }
-        let mut refused = Vec::new();
+        let (mut refused, mut running) = (Vec::new(), Vec::new());
         for live in live {
             if !live.named {
                 refused.push(format!(
@@ -1036,11 +1099,21 @@ pub(crate) fn ended_by(
                     asked.push(live.unit);
                 }
                 Ok(Stopped::Absent) => {}
-                Err(error) => refused.push(error),
+                Err(error) => {
+                    refused.push(error);
+                    running.push(live.unit);
+                }
             }
         }
         if !refused.is_empty() {
-            return Err(beside(refused.join("; "), &left));
+            let class = match running.is_empty() {
+                true => Remains::Unread,
+                false => Remains::Running(running),
+            };
+            return Err(Unended {
+                why: beside(refused.join("; "), &left),
+                remains: class,
+            });
         }
         pause(POLL.min(Duration::from_micros(limit_us - now)));
     }

@@ -17,8 +17,8 @@ use super::owner_tests::Scratch;
 use super::state;
 use super::tools::Watched;
 use super::units::{
-    LISTING_BYTES, Listing, Live, OWNER_CASE, POLL, Ran, Runner, Stopped, Systemd, TOOL_PATH,
-    Units, Unlaunched, Waited, awaited, awaited_by, census, closed, ended, ended_by, jobs_words,
+    LISTING_BYTES, Listing, Live, OWNER_CASE, POLL, Ran, Remains, Runner, Stopped, Systemd,
+    TOOL_PATH, Unended, Units, Unlaunched, Waited, awaited, awaited_by, census, closed, jobs_words,
     launched, list_words, live_units, named, none_above, over_budget, own_unit,
     pending_ready_record, queued_units, ran, ready_digest, ready_record, reaped, run_words,
     show_words, stated_over, stop_exit, stop_exit_by, stop_status, stop_timeout_ms, stop_words,
@@ -27,6 +27,27 @@ use super::units::{
 
 const SNAPSHOT: &str = "abababababababababababababababababababababababababababababababab";
 const STATE: (u64, u64) = (64_768, 77);
+
+/// The wait with its error read as its text, for the cases that hold the wait's words.
+fn ended(
+    base: &super::inputs::Base,
+    state: (u64, u64),
+    units: &mut dyn Units,
+    clock: super::tools::Clock<'_>,
+) -> Result<bool, String> {
+    super::units::ended(base, state, units, clock).map_err(|unended| unended.why)
+}
+
+/// [`ended`] with the caller's pause between two listings.
+fn ended_by(
+    base: &super::inputs::Base,
+    state: (u64, u64),
+    units: &mut dyn Units,
+    clock: super::tools::Clock<'_>,
+    pause: &mut dyn FnMut(Duration),
+) -> Result<bool, String> {
+    super::units::ended_by(base, state, units, clock, pause).map_err(|unended| unended.why)
+}
 
 #[derive(Default)]
 struct Fake {
@@ -3189,6 +3210,92 @@ fn the_wait_for_the_units_end_ends_with_the_error_of_a_failed_listing() {
         assert_eq!(waited, Err(UNLISTED.to_owned()), "listings {listings}");
         assert_eq!(units.stopped.len(), listings as usize);
     }
+}
+
+/// Each error of the wait says what the wait left. A unit may run behind a request that returned an error,
+/// behind a listing at the limit that still names it, behind a listing that failed and behind a row with no
+/// name. No unit may run where the wait set a unit aside or read its last listing late, and these two read
+/// apart.
+#[test]
+fn the_wait_s_error_says_what_it_left_and_whether_a_unit_may_run() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let unit = unit_name(&base, 1);
+    let waited = |units: &mut dyn Units, limit_us: u64| -> Unended {
+        let timed = (&mut clock() as &mut dyn FnMut() -> Option<u64>, limit_us);
+        super::units::ended_by(&base, STATE, units, timed, &mut |_| {}).unwrap_err()
+    };
+    let one =
+        |remains: &Remains| matches!(remains, Remains::Running(units) if *units == [unit.clone()]);
+
+    let mut units = Fake {
+        live: vec![unit.clone()],
+        refused: Some(unit.clone()),
+        ..Fake::default()
+    };
+    let refused = waited(&mut units, u64::MAX);
+    assert!(
+        one(&refused.remains),
+        "a request that returned an error: {refused:?}"
+    );
+    assert_eq!(
+        refused.why,
+        format!("systemctl stop {unit}: exit status: 1")
+    );
+    assert!(refused.may_run());
+
+    let mut units = Fake {
+        live: vec![unit.clone()],
+        stuck: true,
+        ..Fake::default()
+    };
+    let stayed = waited(&mut units, 3);
+    assert!(
+        one(&stayed.remains),
+        "a unit listed at the limit: {stayed:?}"
+    );
+    assert_eq!(
+        stayed.why,
+        "a unit of the cycle stayed active past the limit"
+    );
+    assert_eq!(units.stopped, [unit.as_str()], "one request");
+    assert!(stayed.may_run());
+
+    let mut units = Unlisted::behind(0, std::slice::from_ref(&unit));
+    let unlisted = waited(&mut units, u64::MAX);
+    assert_eq!(
+        (unlisted.remains.clone(), unlisted.why.as_str()),
+        (Remains::Unread, UNLISTED)
+    );
+    assert!(unlisted.may_run());
+
+    let mut units = Fake {
+        unnamed: vec!["loaded inactive dead".to_owned()],
+        ..Fake::default()
+    };
+    let unnamed = waited(&mut units, u64::MAX);
+    assert_eq!(unnamed.remains, Remains::Unread, "{unnamed:?}");
+    assert!(unnamed.why.contains("names no unit"), "{unnamed}");
+    assert!(unnamed.may_run());
+
+    let unshown = "systemctl show made-run-1-4-1: exit status: 1";
+    let mut units = Placed::of(vec![(unit.clone(), Err(unshown.to_owned()))]);
+    let aside = waited(&mut units, u64::MAX);
+    assert_eq!(aside.remains, Remains::Aside, "{aside:?}");
+    assert_eq!(
+        aside.why,
+        format!("stop left the unit {unit} running: {unshown}")
+    );
+    assert_eq!(units.stopped.len(), 0, "a unit set aside takes no request");
+    assert!(!aside.may_run());
+
+    let late = waited(&mut Fake::default(), 1);
+    assert_eq!(late.remains, Remains::Late, "{late:?}");
+    assert_eq!(
+        late.why,
+        "the cycle's units were listed at or past the limit"
+    );
+    assert!(!late.may_run());
 }
 
 #[test]

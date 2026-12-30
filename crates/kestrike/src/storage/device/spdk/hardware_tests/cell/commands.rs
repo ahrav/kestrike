@@ -49,9 +49,9 @@ use super::tools::{
     Clock, Printed, PrintedWithin, children_awaited, limits_as_errors, sha256_of, window,
 };
 use super::units::{
-    OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
-    digest_formed, ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit,
-    stop_timeout_ms, unit_name,
+    OWNER_CASE, POLL, Remains, Runner, Systemd, Unended, Units, Unlaunched, awaited,
+    beside_refused, cased_words, digest_formed, ended, loaded_another, none_above, prefix,
+    ready_name, ready_record, stop_exit, stop_timeout_ms, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -2877,11 +2877,25 @@ pub(crate) fn stop_run<R: FnOnce(&str, u64) -> Freed>(
     let exit = match identity_serial(&base.state, base) {
         Ok(serial) => {
             let stopped = stopped(base, state, units, clock, |limit| release(&serial, limit));
-            stopped.unwrap_or_else(|error| failed(&error))
+            stopped.unwrap_or_else(|unstopped| match unstopped {
+                Unstopped::Unended(unended) => failed(&unshown(&unended)),
+                Unstopped::Refused(error) => failed(&error),
+            })
         }
         Err(reason) => unidentified(base, state, units, clock, &reason),
     };
     custody_exit(exit, &base.state, boot, no_iommu)
+}
+
+/// `unshown` is what `stop` says of a wait that did not show its units ended. Behind [`Remains::Unread`] it says that
+/// the end was not read and that `stop` released nothing; every other error keeps the wait's own text.
+pub(crate) fn unshown(unended: &Unended) -> String {
+    match &unended.remains {
+        Remains::Unread => {
+            format!("stop did not read the end of its units and released nothing: {unended}")
+        }
+        Remains::Running(_) | Remains::Aside | Remains::Late => unended.to_string(),
+    }
 }
 
 fn unidentified(
@@ -2892,12 +2906,12 @@ fn unidentified(
     reason: &str,
 ) -> i32 {
     let ended = window(clock, base.limit_s)
-        .ok_or_else(|| "the clock".to_owned())
+        .ok_or_else(|| Unended::unread("the clock".to_owned()))
         .and_then(|limit| ended(base, state, units, (&mut *clock, limit)));
     match ended {
         Ok(false) => usage(reason),
         Ok(true) => failed(&format!("{reason}: stop ended a unit and released nothing")),
-        Err(error) => failed(&format!("{reason}; {error}")),
+        Err(unended) => failed(&format!("{reason}; {}", unshown(&unended))),
     }
 }
 
@@ -2934,28 +2948,61 @@ pub(crate) fn alone(
     }
 }
 
-/// `stopped` propagates errors from `ended` and `stop_exit`. On success, it returns `stop_exit`'s status if `release`
-/// freed the device, or `1` otherwise. `stopped` calls `release(limit)` exactly when the second `window` call returns
-/// `Some(limit)`, even if `ended` is `Err`. `state` is the device and inode that stop expects for `base.state`.
-/// `stopped` returns an error if the device or inode of the directory admitted by `release`'s settle step differs
-/// from the corresponding value in `state`.
+/// Why [`stopped`] returns no exit status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unstopped {
+    /// The wait for the units returned this error. Where [`Unended::may_run`] holds, `stopped` made no release.
+    Unended(Unended),
+    /// The release ran, and the start history or the directory of the release's settle step refused behind it.
+    Refused(String),
+}
+
+impl std::fmt::Display for Unstopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unended(unended) => unended.fmt(f),
+            Self::Refused(why) => f.write_str(why),
+        }
+    }
+}
+
+/// `stopped` waits for the units of `state` to end through `ended` and releases behind them. It calls `release`
+/// only where no unit of the state directory may run: behind a wait that returned `Ok`, and behind an error whose
+/// [`Unended::may_run`] is false. Behind every other error of the wait, and where the clock gives the wait no
+/// window, it returns that error and calls no `release`: the owner of such a unit may still hold the device. It
+/// calls `release(limit)` with the limit of a second `window` call, and returns `1` where that call gives none.
+///
+/// On success, it returns `stop_exit`'s status if `release` freed the device, or `1` otherwise. `state` is the
+/// device and inode that stop expects for `base.state`.
+///
+/// # Errors
+///
+/// `stopped` returns the wait's error as [`Unstopped::Unended`]. It returns [`Unstopped::Refused`] for an error of
+/// `stop_exit`, and where the device or inode of the directory admitted by `release`'s settle step differs from
+/// the corresponding value in `state`.
 pub(crate) fn stopped(
     base: &Base,
     state: (u64, u64),
     units: &mut dyn Units,
     clock: &mut dyn FnMut() -> Option<u64>,
     release: impl FnOnce(u64) -> Freed,
-) -> Result<i32, String> {
+) -> Result<i32, Unstopped> {
     let ended = window(clock, base.limit_s)
-        .ok_or_else(|| "the clock".to_owned())
+        .ok_or_else(|| Unended::unread("the clock".to_owned()))
         .and_then(|limit| ended(base, state, units, (&mut *clock, limit)));
+    if let Err(unended) = &ended
+        && unended.may_run()
+    {
+        return Err(Unstopped::Unended(unended.clone()));
+    }
     let (freed, held) = window(clock, base.limit_s).map_or((false, None), release);
-    let exit = ended.and_then(|ended_now| stop_exit(&base.state, base, ended_now))?;
+    let ended_now = ended.map_err(Unstopped::Unended)?;
+    let exit = stop_exit(&base.state, base, ended_now).map_err(Unstopped::Refused)?;
     if held.is_some_and(|held| held != state) {
-        return Err(
+        return Err(Unstopped::Refused(
             "state-directory: the settle step's owner lock holds another directory than stop's"
                 .to_owned(),
-        );
+        ));
     }
     Ok(if freed { exit } else { 1 })
 }
