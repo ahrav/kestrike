@@ -18,6 +18,8 @@ use super::ring::{Consumer, Producer, ring};
 use super::runtime::{Runtime, Std, Word};
 use super::worker::{Copied, Empty, Shared, Source, Worker};
 
+pub(crate) const OWNER_THREAD: &str = "owner-";
+
 pub struct Checker<H, P, R: Runtime = Std> {
     pub(super) jobs: Producer<Job<P>, R>,
     pub(super) out: Box<[Option<H>]>,
@@ -74,7 +76,15 @@ impl<H: Held, P: Copy + Send + 'static> Checker<H, P, Std> {
         let (mut checker, worker) =
             Self::threaded(capacity, ring).ok_or_else(|| invalid("the job capacity"))?;
         let (placed, placement) = mpsc::sync_channel(1);
-        let builder = std::thread::Builder::new().name("body-check".to_owned());
+        let calling = std::thread::current();
+        let owner = calling
+            .name()
+            .and_then(|name| name.strip_prefix(OWNER_THREAD));
+        let name = owner.map_or_else(
+            || "body-check".to_owned(),
+            |owner| format!("body-check-{owner}"),
+        );
+        let builder = std::thread::Builder::new().name(name);
         #[expect(
             clippy::disallowed_methods,
             reason = "a start with no CPU, the simulation's, runs each pass on the calling thread"

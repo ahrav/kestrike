@@ -120,9 +120,15 @@ pub struct SuffixBacklog {
     pub age_ns: Option<u64>,
 }
 
+/// How a tenure's suffix log stands behind a record it does not take, as the journal's room reads a shortage at a
+/// PUT's reservation and as a publication the log refuses reads it ([`SuffixLog::shortage`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuffixShort {
+    /// The fallback for every refusal that is not the unopened log's: an open log short of room for the record, an
+    /// open log with room that refuses for a full queue, a stalled block or the record's body, and a log closed
+    /// behind its open. It is no reading that the journal lacked space.
     Room,
+    /// The tenure requires the log and it never opened; its open clears the state.
     Unopened,
 }
 
@@ -368,6 +374,18 @@ impl SuffixLog {
     /// Whether every logical membership change must be recorded or refused: the log was required, opened or held.
     pub fn required(&self) -> bool {
         self.required
+    }
+
+    /// How the log is short for a record it does not take: `Unopened` while it is required and never opened, when it
+    /// holds no layout, and `Room` otherwise, a log closed behind its open among them. The one reading of that state:
+    /// the journal's room at a PUT's reservation and a publication the log refuses both take it here, so the two
+    /// name one cause for one log.
+    pub fn shortage(&self) -> SuffixShort {
+        if self.required && self.layout.is_none() {
+            SuffixShort::Unopened
+        } else {
+            SuffixShort::Room
+        }
     }
 
     /// Records whether the store's record names a checkpoint or a suffix of another tenure, `inherited`. The

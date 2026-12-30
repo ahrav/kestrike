@@ -7,7 +7,9 @@
 //! maintainers remove the rows governed by that rule, identify each removed row and the reason for
 //! removal, and set `Family.rows` to the remaining row count; or they keep a row, name the
 //! difference under `in_source`, and have the case state each member that differs and compare
-//! every other member with the row.
+//! every other member with the row. The cases also state the device marker of a case that
+//! outlives its grace and the row the lane holds for that marker: neither is a member of a
+//! recorded row, so `in_source` names neither.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -22,7 +24,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::hardware_host::{group_alive, group_running};
 use crate::hardware_run::ask;
-use crate::hardware_run::lane::tests::{Place, entry, role};
+use crate::hardware_run::lane::tests::{BOOT, Place, entry, role};
 use crate::hardware_run::recorded::{Family, SCRIPTS, admitted};
 use crate::hardware_run::{Ended, Start};
 use crate::host_stop::Interrupted;
@@ -63,6 +65,27 @@ fn outlives(name: &str) -> (Option<&'static str>, &'static str) {
         "slow-null" => (Some("null"), "no mappings file names its port"),
         "slow" => (None, "no mappings file names its port"),
         _ => (None, ""),
+    }
+}
+
+/// The custody text of the marker `device-<episode>-<pgid>.json`, which holds the host for the
+/// unproven device stop that `sentence` names.
+fn device_custody(sentence: &str) -> String {
+    format!("unknown: {sentence}; the host is left for an operator")
+}
+
+/// `device_marker` returns the bytes of the marker `device-e1-<pid>.json` as text, or none where
+/// no entry of the custody directory has a name that starts with `device-`. It panics where
+/// another entry of such a name stands.
+fn device_marker(place: &Place, pid: u32) -> Option<String> {
+    let mut devices = place.markers();
+    devices.retain(|name| name.starts_with("device-"));
+    match devices.as_slice() {
+        [] => None,
+        [name] if *name == format!("device-e1-{pid}.json") => {
+            Some(fs::read_to_string(place.custody.join(name)).unwrap())
+        }
+        other => panic!("the custody directory holds the device markers {other:?}"),
     }
 }
 
@@ -954,6 +977,7 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
                 method(&mut lane, &case, e, &handle, Some(&cmd), 5.0)
             });
         }
+        assert_eq!(device_marker(&place, pid), None, "{name}");
         return;
     }
     if name.starts_with("natural-") {
@@ -1102,6 +1126,7 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
             "{lost}"
         );
         assert_eq!(entry.get("grace"), None);
+        assert_eq!(device_marker(&place, pid), None, "{name}");
         return;
     } else {
         rejects(&mut entry, &replying, "exit with survivors", |e| {
@@ -1154,11 +1179,29 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     assert_eq!(entry.get("stop"), stop.as_ref());
     assert_eq!(entry.get("custody"), None);
     let silenced = matches!(name, "timeout" | "delivered").then(|| silenced(&entry, &place));
-    let left: Vec<(u32, Text)> = silenced
+    let mut left: Vec<(u32, Text)> = silenced
         .iter()
         .map(|(_, custody)| (0, custody.clone()))
         .collect();
+    // A row whose case outlives its grace holds the host by the device marker, whose row stands
+    // under group 0 and whose file holds these members and no other. Every other row leaves no
+    // such file: the rows whose case exits inside its grace are the control.
+    let device = name
+        .starts_with("slow")
+        .then(|| device_custody(&format!("{UNPROVEN}{}", outlives(name).1)));
+    if let Some(custody) = &device {
+        left.push((0, Text::from(custody.as_str())));
+    }
     assert_eq!(lane.held(), left);
+    let record = device.map(|custody| {
+        format!(
+            "{{\"boot\": \"{BOOT}\", \"case\": \"the::case\", \"custody\": \"{custody}\", \
+             \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"release\": \"the \
+             case's device functions are shown stopped or the host is contained\", \"role\": \
+             \"owner\"}}\n"
+        )
+    });
+    assert_eq!(device_marker(&place, pid), record, "{name}");
     let expected = local_error_text(&json::line(row).replace("456789", &pid.to_string()));
     let Value::Object(mut expected) = json::parse(&expected).unwrap() else {
         unreachable!()
@@ -1356,4 +1399,89 @@ fn check_end(
         "{name}"
     );
     assert!(handle.child(lane.id).is_err());
+}
+
+/// A ready case outlives its grace, so the lane holds the host by the device marker, and the
+/// controller then acknowledges the case's containment. The lane reads the built process table,
+/// where a stopped second member of the case's group stands through the 20 s behind the
+/// acknowledged SIGKILL, on the case's own clock, so the lane leaves the group killed in its own
+/// custody. The acknowledgement releases the device hold all the same: the group's row and
+/// marker stand alone, with the sentence of `device_stop` behind the custody text.
+///
+/// The case rejects a release that waits for the group's end, which leaves the device marker
+/// and its row beside a group whose containment the controller acknowledged.
+#[test]
+fn a_group_that_outlives_its_acknowledged_sigkill_keeps_its_own_custody_alone() {
+    if !isolated("a_group_that_outlives_its_acknowledged_sigkill_keeps_its_own_custody_alone") {
+        return;
+    }
+    let place = Place::new("close-outlived");
+    let token = Token::new(KEY);
+    mode(&token, "slow");
+    let mut entry = entry();
+    let mut manifest = entry.clone();
+    manifest.insert("deadline", Value::Float(120.0));
+    manifest.insert("closes_on_sigterm", Value::Bool(true));
+    manifest.insert("grace", Value::Float(0.125));
+    manifest.insert("restoration", Value::Null);
+    let case = Case::new(&manifest).unwrap();
+    let replying = Token::new(KEY);
+    let interrupt = Interrupt::new();
+    let clocks = Clock {
+        now: 1_000_000_000,
+        pauses: Vec::new(),
+        after_pause: None,
+        before_read: None,
+        token: &token,
+        interrupt: &interrupt,
+        stop: true,
+        synthetic: true,
+        replying: &replying,
+        after_request: std::cell::Cell::new(None),
+        fail_first_read: std::cell::Cell::new(false),
+    };
+    let ready = role("owner", r#"{"ready":"READY"}"#);
+    let table = place.proc.as_path();
+    let host = place.host(OsStr::new(""));
+    let mut lane = Lane::new_over(&host, table, ready, &interrupt, clocks).unwrap();
+    let start = Start {
+        argv: &args(),
+        environ: &vec![(KEY.into(), token.place().into())],
+        cwd: None,
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+    };
+    let mut handle = lane.supervise(&case, &mut entry, &start).unwrap();
+    let pid = handle.pid();
+    let cleanup = Cleanup::new(pid);
+    assert!(matches!(handle.ended(), Ok(Ended::Stopped(_))));
+    let member = pid + 1;
+    fs::create_dir(table.join(member.to_string())).unwrap();
+    let record = format!("{member} (case) T 1 {pid} {}", "0 ".repeat(17));
+    fs::write(table.join(member.to_string()).join("stat"), record).unwrap();
+    let cmd = controller(&replying, "fixture-ack");
+    lane.close(&case, &mut entry, &handle, Some(&cmd), 5.0)
+        .unwrap();
+    let Some(Value::Object(containment)) = entry.get("containment") else {
+        panic!("the entry records the containment: {entry:?}");
+    };
+    assert_eq!(containment.get("acknowledged"), Some(&Value::Bool(true)));
+    let unproven = format!("{UNPROVEN}no mappings file names its port");
+    assert_eq!(
+        entry.get("device_stop"),
+        Some(&Value::String(Text::from(unproven.as_str())))
+    );
+    let custody = Text::from(format!(
+        "unknown: members [{member}] of process group {pid} alive 20.0 s after the SIGKILL of \
+         their acknowledged containment; the group is left for an operator; {unproven}"
+    ));
+    lane.end(&mut handle, &mut entry).unwrap();
+    assert_eq!(lane.held(), [(pid, custody.clone())]);
+    assert_eq!(place.markers(), [format!("{pid}.json")]);
+    let marker = fs::read_to_string(place.custody.join(format!("{pid}.json"))).unwrap();
+    let Value::Object(marker) = json::parse(&marker).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(marker.get("custody"), Some(&Value::String(custody)));
+    drop(cleanup);
 }
