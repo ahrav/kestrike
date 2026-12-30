@@ -2499,9 +2499,11 @@ impl SlotReader {
 
 #[cfg(test)]
 #[path = "checkpoint_key_pair_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod key_pair_tests;
 #[cfg(test)]
 #[path = "checkpoint_pair_series_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod pair_series_tests;
 #[cfg(test)]
 #[path = "checkpoint_tests.rs"]

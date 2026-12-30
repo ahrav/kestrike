@@ -1104,4 +1104,5 @@ pub(crate) fn check(
 
 #[cfg(all(test, not(loom)))]
 #[path = "words_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod tests;

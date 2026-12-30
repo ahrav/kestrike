@@ -170,14 +170,17 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "owner_loss_grant_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod loss_grant_tests;
 
 #[cfg(test)]
 #[path = "owner_kept_reply_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod kept_reply_tests;
 
 #[cfg(test)]
 #[path = "owner_reply_round_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod reply_round_tests;
 
 #[cfg(kani)]

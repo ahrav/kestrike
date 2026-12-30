@@ -10,15 +10,19 @@ pub(super) mod binding;
 mod binding_tests;
 pub(super) mod boundary;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod boundary_tests;
 pub(super) mod cap;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod cap_tests;
 pub(super) mod channel;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod channel_tests;
 pub(super) mod clocked;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod clocked_tests;
 pub(super) mod commands;
 #[cfg(test)]
@@ -31,9 +35,11 @@ pub(super) mod exercise;
 mod exercise_tests;
 pub(super) mod extend;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod extend_tests;
 pub(super) mod holds;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod holds_tests;
 pub(super) mod inputs;
 #[cfg(test)]
@@ -63,9 +69,11 @@ mod plan_tests;
 pub(super) mod record;
 pub(super) mod replace;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod replace_tests;
 pub(super) mod returned;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod returned_tests;
 pub(super) mod rules;
 #[cfg(test)]
@@ -74,20 +82,25 @@ pub(super) mod said;
 pub(super) mod samples;
 pub(super) mod shape;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod shape_tests;
 #[cfg(test)]
 pub(super) mod sim;
 pub(super) mod state;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod state_tests;
 pub(super) mod subcommands;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod subcommands_tests;
 pub(super) mod tape;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod tape_tests;
 pub(super) mod timed;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod timed_tests;
 pub(super) mod tools;
 #[cfg(test)]
@@ -97,4 +110,5 @@ pub(super) mod units;
 mod units_tests;
 pub(super) mod workload;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod workload_tests;

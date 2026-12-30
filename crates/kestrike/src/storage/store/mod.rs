@@ -11,13 +11,16 @@ pub mod dynamo;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod sim;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod sim_tests;
 #[cfg(test)]
 pub(crate) mod tally_tests;
 mod watermark;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod watermark_presence_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod watermark_tests;
 
 pub(crate) use client::Naming;

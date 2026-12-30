@@ -484,6 +484,7 @@ pub(crate) mod plant {
 
 #[cfg(test)]
 #[path = "flip_drop_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod drop_tests;
 
 #[cfg(test)]

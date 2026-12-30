@@ -85,43 +85,57 @@ use crate::storage::{
 };
 
 #[path = "incarnation_program_lock_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod program_lock;
 
 #[path = "incarnation_standby_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod standby;
 
 #[path = "incarnation_envelope_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod envelope;
 
 #[path = "incarnation_early_end_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod early_end;
 
 #[path = "incarnation_uncompletable_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod uncompletable;
 
 #[path = "incarnation_target_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod target;
 #[path = "incarnation_unheld_park_tests.rs"]
+#[unit_test_attribute::left_out_of(sim_worker)]
 pub(crate) mod unheld_park;
 
 #[path = "incarnation_drop_record_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod drop_record;
 
 #[path = "incarnation_single_reach_tests.rs"]
+#[unit_test_attribute::left_out_of(sim_worker)]
 pub(crate) mod single_reach;
 
 #[path = "incarnation_refused_connect_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod refused_connect;
 
 #[path = "incarnation_held_sequence_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod held_sequence;
 
 #[path = "incarnation_close_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod close;
 #[path = "incarnation_refused_starts_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod refused_starts;
 
 #[path = "incarnation_owners_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod owners;
 
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,

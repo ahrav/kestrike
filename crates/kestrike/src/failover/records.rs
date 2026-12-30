@@ -7637,10 +7637,12 @@ mod tests {
 
 #[cfg(test)]
 #[path = "records_reach_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod reach_tests;
 
 #[cfg(test)]
 #[path = "records_width_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod width_tests;
 
 #[cfg(kani)]

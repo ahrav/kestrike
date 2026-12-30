@@ -2475,16 +2475,22 @@ fn whole<T>(mut results: Vec<T>, asked: usize) -> Vec<T> {
     results
 }
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod again_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod ask_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod successor_control_tests;
 #[cfg(test)]
 pub(super) mod tally_saturation_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod view_pair_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod volume_mark_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod volume_memo_tests;

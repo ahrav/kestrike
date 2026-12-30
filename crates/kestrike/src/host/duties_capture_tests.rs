@@ -6961,9 +6961,11 @@ fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_a
 }
 
 #[path = "duties_capture_fallback_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod fallback_tests;
 
 #[path = "duties_capture_run_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod run_tests;
 
 struct UnitWritten {
@@ -7988,14 +7990,19 @@ fn a_tenure_with_no_capture_policy_ends_withdrawn_behind_a_failed_unit_and_serve
 }
 
 #[path = "duties_capture_side_list_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod side_list_tests;
 
 #[path = "duties_capture_absent_pair_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod absent_pair_tests;
 
 #[path = "duties_capture_throttle_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod throttle_tests;
 #[path = "duties_capture_unspent_retry_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod unspent_retry_tests;
 #[path = "duties_capture_wait_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod wait_tests;

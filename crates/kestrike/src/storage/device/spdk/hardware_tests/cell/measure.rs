@@ -1,6 +1,7 @@
 //! The ignored case `measure`: inputs, identity and bind, the tape, five phases, release, the judge and `RECORD`.
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod recovery_tests;
 
 #[cfg(test)]

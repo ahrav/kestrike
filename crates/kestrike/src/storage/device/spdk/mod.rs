@@ -75,22 +75,27 @@
 //!   `measure`, whose binary reaches both, and in no other build.
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod accepted_submit_tests;
 mod admin;
 #[cfg(test)]
 mod attach_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod authority_tests;
 mod certify;
 mod checks;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod checks_tests;
 pub mod connect;
 #[cfg(test)]
 mod connect_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod ctratt_attach_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod deposition_tests;
 #[cfg(test)]
 mod device_request_tests;
@@ -101,24 +106,31 @@ mod disk_tests;
 mod hardware_tests;
 mod holder;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod host_id_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod inline_refusal_tests;
 mod limits;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod limits_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod long_write_tests;
 #[cfg(any(test, kestrike_lab))]
 mod marked_start;
 mod native;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod notice_tests;
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod page_list_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod pairs_tests;
 mod place;
 #[cfg(any(test, feature = "measure", kestrike_lab))]
@@ -126,26 +138,33 @@ mod quiet;
 #[cfg(any(test, kestrike_lab))]
 mod quiet_port;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit)]
 mod reach_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod record_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod report_share_tests;
 #[cfg(test)]
 mod reservation_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod ring_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod rollback_tests;
 mod staging;
 #[cfg(test)]
 mod staging_tests;
 mod statistics;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod statistics_picks_tests;
 #[cfg(test)]
 mod statistics_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod stop_register_tests;
 #[cfg(test)]
 mod stop_tests;

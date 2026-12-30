@@ -16,6 +16,7 @@ use crate::failover::records::Record;
 use crate::storage::store::Tracked;
 
 #[path = "store_aside_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod aside;
 #[path = "store_failed_sync_tests.rs"]
 pub(super) mod failed_sync;

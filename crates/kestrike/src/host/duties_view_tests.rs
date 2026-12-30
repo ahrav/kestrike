@@ -2770,4 +2770,5 @@ fn an_owner_whose_reports_renew_its_window_views_by_the_period_behind_a_failed_v
 }
 
 #[path = "duties_view_exposure_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod exposure_tests;

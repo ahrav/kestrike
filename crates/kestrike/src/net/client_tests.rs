@@ -4819,9 +4819,15 @@ fn sent_frames(net: &Rc<RefCell<Net<'_>>>) -> Vec<(Kind, u64, u64)> {
     frames
 }
 
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod accepted;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod conforming_replies;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod first_send;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod packed;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod policy_items;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod request_numbers;

@@ -61,6 +61,7 @@ thread_local! {
 }
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod early_retire;
 pub mod route;
 
@@ -2235,4 +2236,5 @@ impl Sent {
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 #[path = "client_inbox_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod inbox_tests;

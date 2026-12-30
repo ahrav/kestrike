@@ -988,7 +988,9 @@ fn candidates((edit, manifest): &(Edit, Manifest), turns: u64) -> Vec<(Change, E
 }
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod tests;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod recovery_tests;

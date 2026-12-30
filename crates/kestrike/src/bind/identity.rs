@@ -4674,4 +4674,5 @@ impl std::error::Error for UnreadMountTable {
 
 #[cfg(test)]
 #[path = "function_left_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod function_left_tests;

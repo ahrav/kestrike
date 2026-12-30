@@ -2375,21 +2375,27 @@ pub(crate) mod capture_tests;
 pub(super) mod cover_tests;
 #[cfg(test)]
 #[path = "duties_earlier_volume_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod earlier_volume_tests;
 #[cfg(test)]
 #[path = "duties_lapse_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod lapse_tests;
 #[cfg(test)]
 #[path = "duties_loss_grant_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod loss_grant_tests;
 #[cfg(test)]
 #[path = "duties_margin_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod margin_tests;
 #[cfg(test)]
 #[path = "duties_observed_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod observed_tests;
 #[cfg(test)]
 #[path = "duties_read_fault_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 pub(super) mod read_fault_tests;
 #[cfg(test)]
 #[path = "duties_reclaim_tests.rs"]
@@ -2402,9 +2408,11 @@ pub use roll::{Composes, Filed, StoppedFills, StrayedRoll};
 pub(crate) mod roll_tests;
 #[cfg(test)]
 #[path = "duties_spent_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 pub(crate) mod spent_tests;
 #[cfg(test)]
 #[path = "duties_status_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod status_tests;
 #[cfg(test)]
 #[path = "duties_step_tests.rs"]
@@ -2420,4 +2428,5 @@ pub(crate) mod transfer_tests;
 pub(super) mod view_tests;
 #[cfg(test)]
 #[path = "duties_write_fault_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod write_fault_tests;

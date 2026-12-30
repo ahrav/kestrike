@@ -59,6 +59,7 @@ pub mod record;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod records;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod release;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod report;
@@ -93,128 +94,180 @@ pub mod withhold;
 pub mod zone_loop;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod add_spare_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod admission_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod admitted_record_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod assignment_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod attach_event_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod earlier_volume_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod fence_search;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod fence_search_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 pub(crate) mod fencing_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod flip_for_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod flip_tenure_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod late_ended_preempt_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod poll_no_observation_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod poll_own_ended_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod poll_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod reconcile_deposition_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod reconcile_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod reconcile_witness_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod record_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod request_shard_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod restart_local_fault_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod restart_stale_record_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod retained_refusal_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod search;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod serving_boundary_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod serving_record_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod serving_window_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod settled_bump_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod sim;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod tenure_replay_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod tenure_search;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod tenure_search_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod unfenced_exit_tests;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod attachment_key_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod bounds_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod bounds_window_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod encoded_key_order_tests;
 #[cfg(test)]
 mod evidence_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod field_lanes_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod identity_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod registrants_holder_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod admission_rerun_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod arbiter_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod census_live_attach_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod create_first_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod create_shard_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod detect_route_replay_tests;
 #[cfg(test)]
 mod detect_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod flip_record_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod nominate_pure_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod reach_readers_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod report_gauge_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod restart_warm_source_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod route_conflict_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod route_high_water_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod route_order_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod route_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod stale_suspicion_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod successor_rule_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit)]
 pub(crate) mod supersede_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod superseded_flip_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod token_admission_tests;

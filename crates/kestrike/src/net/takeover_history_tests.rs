@@ -151,25 +151,37 @@ use super::owner::{Bundle, Keys, Owner};
 use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, composed_owner, entries};
 use super::requests::RequestId;
 
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod alarm_histories;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod cleared_start;
 mod closed_end;
 pub(crate) mod cycles;
 mod deposed_commands;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod failed_tail;
 #[warn(clippy::disallowed_methods, clippy::disallowed_types)]
 pub(crate) mod fleet;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod gameday_export;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod held_write;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod hold_order;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod live_only;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod pair_histories;
 mod preserve_replay;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod purge_above;
 mod readmitted;
 mod report_match;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod second_load;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod stale_owner;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod store_fault;
 
 /// The hypothesis the recovery rows are recorded under.

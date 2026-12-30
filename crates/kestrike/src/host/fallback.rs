@@ -375,6 +375,7 @@ fn planted() -> Option<Plant> {
 
 #[cfg(test)]
 #[path = "fallback_handover_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod handover_tests;
 #[cfg(test)]
 #[path = "fallback_reach_tests.rs"]

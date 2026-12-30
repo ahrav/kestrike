@@ -1126,4 +1126,5 @@ fn a_bring_up_that_held_before_its_load_ended_holds_on_the_outcome() {
 }
 
 #[path = "fallback_moved_prefix_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod moved_prefix;

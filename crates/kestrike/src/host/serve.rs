@@ -1901,18 +1901,22 @@ pub fn wait_with<S: Store, L: WatermarkLog, X>(
 pub(super) mod clock_line_tests;
 #[cfg(test)]
 #[path = "serve_deadline_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod deadline_tests;
 #[cfg(test)]
 #[path = "serve_loop_tests.rs"]
 pub(super) mod loop_tests;
 #[cfg(test)]
 #[path = "serve_progress_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod progress_tests;
 #[cfg(test)]
 #[path = "serve_record_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit)]
 pub(crate) mod record_tests;
 #[cfg(test)]
 #[path = "serve_suspend_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod suspend_tests;
 #[cfg(test)]
 #[path = "serve_tests.rs"]

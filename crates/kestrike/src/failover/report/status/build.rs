@@ -890,4 +890,5 @@ impl<'a> Builder<'a> {
 
 #[cfg(test)]
 #[path = "../status_build_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod tests;

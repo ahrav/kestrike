@@ -19679,6 +19679,7 @@ fn fill_and_check_hold_the_lifecycle_lock_through_the_ledger_s_creation_alone() 
     );
 }
 
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod lease_tests;
 
 #[test]
@@ -24500,8 +24501,11 @@ fn a_stop_request_in_an_exercise_open_s_warm_wait_refuses_the_open_and_keeps_the
     assert_eq!(usage.matches(said).count(), 1, "{said}");
 }
 
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod refused;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod replaced;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod takeover;
 
 /// The three lines are written out here by hand, for the run `made-run-1` and cycle 4 of the base.

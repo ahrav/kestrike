@@ -981,4 +981,5 @@ mod record_window_kani;
 mod report_window_kani;
 #[cfg(test)]
 #[path = "serving_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod tests;

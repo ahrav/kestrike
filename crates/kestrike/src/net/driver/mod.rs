@@ -55,11 +55,13 @@ mod asking;
 mod config;
 mod gets;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod gets_tests;
 pub(in crate::net) mod hub;
 mod invalidates;
 mod occupied;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod occupied_tests;
 mod operation;
 mod policy;
@@ -69,8 +71,10 @@ pub(crate) mod table;
 #[cfg(kani)]
 mod table_kani;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod table_sequences_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod table_tests;
 
 #[cfg(test)]

@@ -3075,4 +3075,5 @@ pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnM
 
 #[cfg(test)]
 #[path = "fixture_base_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 pub(super) mod base_tests;

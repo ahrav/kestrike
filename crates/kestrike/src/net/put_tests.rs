@@ -44,6 +44,7 @@ use super::serve::ServeConfig;
 use super::served::Requests;
 use super::session::{Caps, RekeyError};
 
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod suffix_log;
 
 pub(crate) struct Scene<'s, 'm> {

@@ -31,6 +31,7 @@
 
 mod acceptance;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod acceptance_tests;
 mod bound;
 mod failure;
@@ -40,44 +41,58 @@ mod monitor;
 mod open;
 mod output;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod output_tests;
 mod partial;
 mod policy;
 
 use monitor::{Publication, Read};
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod bound_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod first_format_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod full_ledger_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod held_lease_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod monitor_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod reach_tests;
 mod receipt;
 mod release;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod release_tests;
 mod run_lines;
 #[cfg(test)]
 mod scripted;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod second_failure_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod second_host_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod second_store_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod shared_store_tests;
 #[cfg(test)]
 pub(crate) mod stepped;
 pub(crate) mod store;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod unserving_tests;
 #[cfg(all(test, target_os = "linux"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod writer_tests;
 
 pub use acceptance::{

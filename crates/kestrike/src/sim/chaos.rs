@@ -1089,4 +1089,5 @@ pub(crate) fn census(tape: &[u8]) -> Option<[Census; Point::ALL.len()]> {
 
 #[cfg(test)]
 #[path = "chaos_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(super) mod tests;

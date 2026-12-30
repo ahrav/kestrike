@@ -68,7 +68,9 @@ use crate::oracle::{
 };
 use crate::sim::round::{Act, Actor, round, turn_until};
 
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod long_run;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod scaled;
 
 const READERS: usize = 16;

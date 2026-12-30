@@ -120,4 +120,5 @@ pub fn head<S: Store, L: WatermarkLog>(
 
 #[cfg(test)]
 #[path = "ranges_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod tests;

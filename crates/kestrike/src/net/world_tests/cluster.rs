@@ -140,12 +140,15 @@ use super::{
     ticks, upload_code,
 };
 
+#[unit_test_attribute::left_out_of(failover_unit)]
 pub(crate) mod causes;
 mod order;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod order_tests;
 mod swarm;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod tests;
 
 /// The generator version every cluster profile's record names.

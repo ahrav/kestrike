@@ -25,12 +25,16 @@ pub(crate) mod action;
 pub(crate) mod choice;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod activation_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod attach_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod capture_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod coverage_tests;
 
 pub(crate) mod chaos;
@@ -39,24 +43,29 @@ pub(crate) mod chaos;
 pub(crate) mod chaos_guard_tests;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod choice_tests;
 
 #[cfg(test)]
 pub(crate) mod cut;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 pub(crate) mod cut_guard_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod device_tests;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod cut_tests;
 
 #[cfg(test)]
 pub(crate) mod entropy;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod entropy_tests;
 
 #[cfg(test)]
@@ -71,6 +80,7 @@ pub(crate) mod fork;
     clippy::disallowed_methods,
     reason = "these fixtures exercise child watchdog deadlines and refusal to fork a multithreaded process"
 )]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod fork_tests;
 
 #[cfg(test)]
@@ -80,12 +90,15 @@ pub(crate) mod fuzz;
 pub(crate) mod ledger;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 pub(crate) mod ledger_tests;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod lint_tests;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod long_run_tests;
 
 #[cfg(test)]
@@ -98,28 +111,33 @@ pub(crate) mod manifest_tests;
 pub(crate) mod recovery;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 pub(crate) mod recovery_tests;
 
 #[cfg(test)]
 pub(crate) mod round;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 pub(crate) mod round_tests;
 
 #[cfg(test)]
 pub(crate) mod trace;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 pub(crate) mod trace_tests;
 
 #[cfg(test)]
 pub(crate) mod turn;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 pub(crate) mod turn_tests;
 
 #[cfg(test)]
 pub(crate) mod unwind;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod window;

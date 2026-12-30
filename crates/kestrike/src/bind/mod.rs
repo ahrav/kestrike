@@ -314,15 +314,19 @@
 
 mod aside;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod aside_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod attachment_change_tests;
 mod authority;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod authority_mounts_tests;
 #[cfg(test)]
 pub(crate) mod authority_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod available_memory_tests;
 mod behind_open;
 #[cfg(test)]
@@ -332,15 +336,20 @@ mod binder;
 mod binder_tests;
 mod block_device;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod block_device_tests;
 mod boot_mark;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod boot_mark_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod capture_closing_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod capture_listing_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod changed_pci_identity_tests;
 mod changes;
 mod checkpoint;
@@ -348,34 +357,46 @@ mod checkpoint;
 pub(crate) mod configfs_pin_tests;
 mod count;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod count_cut_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod cut_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod derived_flags_tests;
 mod descriptor;
 #[cfg(test)]
 pub(crate) mod descriptor_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod earlier_boot_tests;
 mod eni;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod eni_classes_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod eni_listings_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod eni_preflight_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod eni_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod eni_thread_view_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod entering_ring_tests;
 #[cfg(test)]
 mod entering_task_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod equated_names_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod expected_identity_tests;
 #[cfg(test)]
 mod fake_disk;
@@ -386,58 +407,78 @@ mod fake_neighbors;
 #[cfg(test)]
 mod fake_routes;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod fault_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod fixture;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod fixture_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod fuse_base_tests;
 mod group;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod group_hardware_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod guest_tests;
 mod held_directory;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 pub(crate) mod held_directory_tests;
 mod held_memory;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod held_sysfs_tests;
 mod host;
 mod identity;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod identity_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod identity_thread_view_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod interrupted_listing_tests;
 mod joined_threads;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod joined_threads_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod judged_walk_tests;
 mod kind;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod kind_guard_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod kind_tests;
 mod listing;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod listing_tests;
 pub(crate) mod local_fs;
 mod lock;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod lock_contention_tests;
 #[cfg(test)]
 mod lock_directory_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod lock_file_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod lock_held_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod lock_link_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod lock_name_tests;
 #[cfg(test)]
 mod lock_state_path_tests;
@@ -446,94 +487,133 @@ mod mappings;
 pub(crate) mod mappings_tests;
 mod mark_guard;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod marked_directory_tests;
 mod metadata;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod metadata_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod mount_order_tests;
 mod names;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod names_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod neighbor_listing_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod network_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod next_hop_recheck_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod next_hop_refusal_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod other_format_tests;
 mod owner_budgets;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod owner_budgets_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod peer_station_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod proxy_lookup_tests;
 #[cfg(test)]
 mod reading_label_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod reading_order_tests;
 mod record_create;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod record_exchange_tests;
 mod record_reads;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod record_reads_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 pub(crate) mod refusal_marker_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod release_listing_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod release_record_states_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod release_replay_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod release_retry_record_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod release_same_key_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod release_two_owners_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod release_volume_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod reloaded_module_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod rename_tests;
 #[cfg(test)]
 mod replay_control;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod replay_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod restore_second_read_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod restore_target_tests;
 mod rings;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod rings_closing_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod rings_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod round_trip_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod route_listing_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod route_step_lock_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod ruled_read_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod ruled_record_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod shown_ids_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod staging_sweep_tests;
 mod starts;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod starts_tests;
 // The supervisor's shell compiles for tests and under the lab cfg alone: outside its cases its one caller is a
 // lab build of the owner binary, whose word `supervise` runs it and whose word `status` reads its record.
@@ -545,32 +625,45 @@ pub(crate) mod tool_tests;
 #[cfg(test)]
 mod unused_again_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod uptime_tests;
 mod walk;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod walk_thread_capability_tests;
 mod wc;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod wc_bar_rows_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod wc_first_check_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod wc_kernel_release_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod wc_loaded_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod wc_manifest_link_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod wc_manifest_scope_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod wc_module_digest_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod wc_module_srcversion_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod wc_repeated_module_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod wc_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod wc_value_equals_tests;
 
 pub use aside::{ESCALATE, Unmoved, move_kept};

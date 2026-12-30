@@ -3129,10 +3129,13 @@ fn a_naming_read_of_shared_reach_extends_no_window_a_single_reach_read_opened() 
 pub(crate) mod label_tests;
 
 #[path = "serve_reach_fallback_tests.rs"]
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod reach_fallback_tests;
 
 #[path = "serve_reach_spent_tests.rs"]
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod reach_spent_tests;
 
 #[path = "serve_reach_roll_tests.rs"]
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod reach_roll_tests;

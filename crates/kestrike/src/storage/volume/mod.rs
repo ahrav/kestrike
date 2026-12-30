@@ -32,20 +32,26 @@
 
 pub(crate) mod activation;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod activation_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod ahead_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod arm_tests;
 mod attach;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod attach_claim_order_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod attach_gate_tests;
 mod authority;
 #[cfg(test)]
 mod authority_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod reclaim_tests;
 #[cfg(test)]
 pub(crate) use authority::fault_plant;
@@ -67,42 +73,57 @@ pub(crate) use bootstrap_deadline_tests::{
 mod bootstrap_tests;
 pub(crate) mod checkpoint;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod checkpoint_run_tests;
 mod clock;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod clock_step_back_tests;
 #[cfg(test)]
 mod clock_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod closed_cursor_tests;
 mod composed;
 pub(crate) use composed::Counts;
 mod config;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod config_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod coverage_tests;
 mod cpus;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod cpus_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod cursor_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod deadline_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod detached_gate_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod effect_clock_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod ended_read_custody_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod ended_read_sweep_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod expired_report_tests;
 mod fence;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod first_attach_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod first_format_tests;
 #[cfg(test)]
 mod label_tests;
@@ -111,32 +132,44 @@ pub(crate) use fence::gated;
 #[cfg(test)]
 pub(crate) use label_tests::place_lower_root;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod fenced_invalidation_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod fold_tests;
 mod following;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod following_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit)]
 mod format_clear_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod gate_command_wait_tests;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) mod gate_fixture;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod generation_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod generation_wait_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod grant_exhausted_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod grant_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod handoff_span_tests;
 mod helpers;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod helpers_adoption_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod helpers_cancel_tests;
 #[cfg(all(test, loom))]
 mod helpers_model;
@@ -146,29 +179,38 @@ mod hit_checks;
 #[cfg(all(test, loom))]
 mod hit_checks_model;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit)]
 mod hit_checks_tests;
 #[cfg(test)]
 mod journal_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod late_report_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 mod loaded_ends;
 pub use loaded_ends::LoadedEnds;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod loss_grant_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod lost_volume_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod lost_waiting_read_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod maintain_below_live_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod medium_admission_tests;
 mod metadata;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod metadata_submit_clock_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod metadata_tests;
 #[cfg(test)]
 pub(crate) use metadata::{Forwarded, PLANT, Plant};
@@ -181,6 +223,7 @@ pub use next_start::{
 #[cfg(test)]
 pub(crate) mod next_start_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod no_room_order_tests;
 mod open;
 pub(crate) use open::Coded;
@@ -191,107 +234,148 @@ pub(crate) use placement::place;
 #[cfg(test)]
 mod placement_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod queue_full_tick_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod raw_read_damage_tests;
 mod read;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod read_ahead_bound_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod read_ahead_hold_bound_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod read_ahead_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod read_closed_refusal_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod read_count_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod read_drained_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod read_end_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod read_refused_submit_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 pub(crate) mod read_replay_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod read_share_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod read_tests;
 mod readiness;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod readiness_tests;
 mod ready;
 #[cfg(kani)]
 mod ready_kani;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod release_driver_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod removed_slot_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod replay_subscription_tests;
 mod report;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod report_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod reuse_tests;
 mod rewrite;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod rewrite_cases_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod rewrite_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod root_area_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod sealed_bounds_tests;
 #[cfg(test)]
 mod sealed_older_root_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod sealed_older_slot_b_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod sealed_probe_states_tests;
 #[cfg(test)]
 mod sealed_sim_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod second_read_burst_tests;
 #[cfg(test)]
 pub(crate) use sealed_older_root_tests::older_root;
 #[cfg(test)]
 pub(crate) use sealed_sim_tests::wide_root;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod single_reach_gate_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod suffix_chain_replay_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod suffix_closed_end_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod suffix_failed_tail_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod suffix_remove_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod suffix_retry_tests;
 #[cfg(test)]
 mod suffix_rewrite_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod terminal_burst_tests;
 mod tick;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod tick_room_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod tick_tests;
 mod touches;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod turn_clock_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod unit_command_failure_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod unit_staging_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod unwound_submit_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod unwritten_tests;
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod waiting_cursor_tests;
 mod warm;
 pub use warm::WarmSource;
@@ -300,33 +384,45 @@ pub(crate) use warm::cycle_tests as warm_cycle;
 #[cfg(test)]
 pub(crate) use warm::sim_tests as warm_sim;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod warm_encoding_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod warm_helper_panic_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod warm_intact_unit_tests;
 #[cfg(all(test, loom))]
 mod warm_model;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod warm_named_capture_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod withheld_report_gate_tests;
 mod write;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod write_charge_tests;
 #[cfg(test)]
 pub(crate) mod write_guard;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod write_guard_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod write_join_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod write_order_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod write_room_metadata_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod write_room_read_share_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod write_tests;
 
 #[cfg(test)]

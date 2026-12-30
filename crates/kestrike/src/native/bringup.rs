@@ -2376,4 +2376,5 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
 
 #[cfg(test)]
 #[path = "bringup_custody_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod custody_tests;

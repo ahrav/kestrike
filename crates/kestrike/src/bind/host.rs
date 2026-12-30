@@ -2076,4 +2076,5 @@ pub(crate) fn volume_id_of(volume: &str) -> Option<String> {
 
 #[cfg(test)]
 #[path = "host_batch_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod batch_tests;

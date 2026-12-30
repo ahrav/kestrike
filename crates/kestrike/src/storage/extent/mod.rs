@@ -23,45 +23,61 @@
 
 mod allocator;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod allocator_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod best_fit_tests;
 mod bitmap;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod bitmap_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod chunk_split_tests;
 #[cfg(test)]
 mod free_runs;
 mod index;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod index_drop_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod index_tests;
 mod locator;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod ordered_tests;
 mod partition;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod partition_tests;
 mod parts;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod parts_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod placeable_join_tests;
 mod plan;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod replay_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod return_refusal_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod saturated_key_tests;
 mod summary;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod summary_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod unfunded_reserve_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod work_limit_tests;
 
 pub(crate) use allocator::{

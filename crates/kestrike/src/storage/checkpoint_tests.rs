@@ -7224,9 +7224,11 @@ fn slot_found_counts_the_slots_entries_beside_a_live_suffix_insert() {
 }
 
 #[path = "saturation_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod saturation;
 
 #[path = "replay_bound_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod replay_bound;
 
 /// `WriteRefused::Superseded`: "a later success or a refusal before sending moved its slot out, and the stage can

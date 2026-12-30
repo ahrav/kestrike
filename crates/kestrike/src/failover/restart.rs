@@ -1466,6 +1466,7 @@ pub(crate) fn enrolled(holder: &Holder, volume: &VolumeRecord, pair: Pair) -> Re
 
 #[cfg(test)]
 #[path = "restart_lineage_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod lineage_tests;
 #[cfg(test)]
 #[path = "restart_tests.rs"]
@@ -1473,7 +1474,9 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "restart_request_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod request_tests;
 #[cfg(test)]
 #[path = "restart_throttle_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod throttle_tests;

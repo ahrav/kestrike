@@ -164,6 +164,7 @@ use crate::failover::records::{Layout, NamedCheckpoint, Suffix};
 use crate::failover::retire::Target;
 
 #[path = "suffix_manifest_replay_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod manifest;
 
 /// One run of the model, its committed trace and how far the replay drives it.

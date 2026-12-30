@@ -392,35 +392,50 @@ use super::joined_threads::joined;
 use super::tool::{Word, raw};
 
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod closing_tests;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod early_id_tests;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod exec_window_tests;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod fd_move_tests;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod id_order_tests;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod late_join_tests;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod leader_unshare_tests;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod listing_tests;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod refused_attributes_tests;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod reused_id_tests;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod task_change_tests;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod task_stat_tests;
 #[cfg(all(test, loom))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod walk_model;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod walk_tests;
 
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod tests;
 
 /// The count of work not yet finished: [`AtomicUsize`] in a walk.

@@ -9454,14 +9454,19 @@ fn a_create_stopped_between_its_two_writes_still_holds_beside_another_shard_s_im
 }
 
 #[path = "replace_attach_host.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod attach_host;
 #[path = "replace_barrier.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod barrier;
 #[path = "replace_fence.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 pub(super) mod fence;
 #[path = "replace_foreign.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod foreign;
 #[path = "replace_stage.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod stage;
 
 /// The directory and the volume's record state for shard 1 a layout that passes `Layout::check_floor` and fails

@@ -2357,4 +2357,5 @@ pub(super) mod tests;
 pub(crate) use tests::{planned_shape, start_refusal};
 #[cfg(test)]
 #[path = "plan_range_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod range_tests;

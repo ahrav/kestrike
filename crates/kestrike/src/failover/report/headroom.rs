@@ -333,4 +333,5 @@ impl Headroom {
 
 #[cfg(test)]
 #[path = "headroom_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod tests;

@@ -1997,7 +1997,9 @@ impl LogReading {
 
 #[cfg(test)]
 #[path = "watermark_decode_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod decode_tests;
 #[cfg(test)]
 #[path = "watermark_formats_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit)]
 mod formats_tests;

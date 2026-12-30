@@ -10341,4 +10341,5 @@ fn a_first_rebuild_that_takes_no_record_holds_the_number_of_the_loop_s_first_ope
 }
 
 #[path = "deploy_pair.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod pair;

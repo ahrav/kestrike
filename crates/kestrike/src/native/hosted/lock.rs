@@ -41,6 +41,7 @@ thread_local! {
 }
 
 #[cfg(all(test, loom))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod hosted_model;
 #[cfg(all(test, not(loom)))]
 pub(crate) mod probe;

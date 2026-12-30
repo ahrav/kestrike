@@ -66,6 +66,7 @@ use super::bundle::{ACT, PUT, Stops, UploadState, admit, run_settled};
 use super::{CLIENT_POLL, Geometry, Mixed, Plan, Plant, SERVICE, TTL_MS};
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod tests;
 
 /// Turns a settled scenario keeps taking once its goal holds.

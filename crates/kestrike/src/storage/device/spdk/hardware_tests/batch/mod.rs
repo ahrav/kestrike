@@ -9,16 +9,22 @@ macro_rules! unit_test {
 }
 
 mod given;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod given_tests;
 mod judged;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod judged_tests;
 mod kept;
 mod measure;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod measure_tests;
 mod record;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod record_tests;
 mod requests;
 mod run;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod run_tests;
 mod sums;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod sums_tests;

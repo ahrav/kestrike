@@ -624,4 +624,5 @@ pub(in crate::net) mod tests;
 
 #[cfg(all(test, loom))]
 #[path = "route_model.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod route_model;

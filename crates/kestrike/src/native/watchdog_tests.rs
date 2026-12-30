@@ -971,4 +971,5 @@ fn a_child_that_exits_after_entry_lacks_the_blocked_drop_witness_and_fails() {
     assert!(matches!(stall.outcome, Outcome::Failed { .. }), "{stall:?}");
 }
 
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod replay;

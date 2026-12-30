@@ -83,6 +83,7 @@ pub use load_guard::{
 };
 mod block;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod capture_membership_tests;
 #[cfg(test)]
 pub(crate) mod capture_tests;
@@ -90,8 +91,10 @@ pub(crate) mod capture_tests;
 #[path = "capture_trace_tests.rs"]
 pub(crate) mod capture_trace;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod capture_unrecorded_leave_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod cause_tests;
 pub mod checkpoint;
 pub use checkpoint::SideList;
@@ -100,12 +103,16 @@ pub(crate) mod checkpoint_tests;
 #[cfg(test)]
 pub(crate) mod compact_unit_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit)]
 mod confirm_read_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit)]
 mod confirm_rule_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod corruption_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod damaged_slot_tests;
 pub(crate) mod delta;
 pub(crate) mod delta_replay;
@@ -115,11 +122,14 @@ pub(crate) mod delta_replay_tests;
 pub(crate) mod delta_tests;
 mod durable;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit)]
 mod first_landing_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod guarded_load_cold_tests;
 pub(crate) mod io_share;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod io_share_tests;
 pub use io_share::HostShare;
 pub(crate) use io_share::{IoClass, IoShare};
@@ -130,19 +140,25 @@ pub(crate) mod key_pair_tests;
 pub(crate) mod label_tests;
 mod layout;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod layout_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod load_guard_tests;
 pub(crate) mod look;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod partial_command_tests;
 mod persisted;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod persisted_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 pub(crate) mod read_mark_tests;
 mod root;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod root_tests;
 #[cfg(test)]
 pub(crate) mod sealed_tests;
@@ -150,26 +166,34 @@ mod sector;
 #[cfg(kani)]
 mod sector_kani;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod sector_tests;
 mod session;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod session_move_tests;
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod slot_counts_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod stale_root_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod stored_generation_tests;
 pub(crate) mod suffix;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod suffix_margin_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod suffix_refusal_tests;
 #[cfg(test)]
 pub(crate) mod suffix_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod tail_confirm_tests;
 #[cfg(test)]
 pub(crate) mod unwritten_tests;

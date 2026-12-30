@@ -732,4 +732,5 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
 
 #[cfg(test)]
 #[path = "drive_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit)]
 mod tests;

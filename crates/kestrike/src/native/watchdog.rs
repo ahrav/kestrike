@@ -561,12 +561,15 @@ impl Drop for Watchdog {
 
 #[cfg(test)]
 #[path = "watchdog_hold_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod hold_tests;
 
 #[cfg(test)]
 #[path = "watchdog_latch_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod latch_tests;
 
 #[cfg(test)]
 #[path = "watchdog_rearm_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod rearm_tests;

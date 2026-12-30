@@ -33,10 +33,14 @@ use super::super::cell::owner::{CHUNK_LEN, Shape};
 use super::super::cell::shape::Record;
 use super::super::cell::state;
 
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 pub(crate) mod commands;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 pub(crate) mod judge;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 pub(crate) mod load;
 pub(crate) mod ring;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod tests;
 pub(crate) mod wire;
 

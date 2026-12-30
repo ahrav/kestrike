@@ -187,23 +187,31 @@
 //!   claim the release makes no stop of it.
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod arena_pool_charge_tests;
 mod bringup;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod bringup_tests;
 mod burst;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod burst_poison_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod burst_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod bus_master_clear_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod chain_tests;
 mod containment;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod containment_lost_channel_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod containment_tests;
 mod dataplane;
 #[cfg(test)]
@@ -214,29 +222,38 @@ mod dma;
 mod ena;
 mod ena_reset;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod ena_reset_log_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod ena_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod ended_watch_tests;
 mod env;
 #[cfg(test)]
 mod env_latch_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod env_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod frame_held_tests;
 mod handoff;
 pub mod hosted;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod hosted_tests;
 mod log;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod log_tests;
 mod mempool;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod mempool_forget_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod mempool_tests;
 #[cfg(test)]
 pub(crate) mod mock;
@@ -245,22 +262,27 @@ mod pci;
 pub(crate) mod pci_tests;
 mod pin;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod pin_tests;
 mod recovery;
 mod registration;
 #[cfg(test)]
 pub(crate) mod registration_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod registration_threads_tests;
 mod watchdog;
 #[cfg(test)]
 pub(crate) mod watchdog_tests;
 mod wire;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod wire_checksum_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod wire_fuzz_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod wire_tests;
 
 pub use bringup::{

@@ -82,8 +82,10 @@
 //! for each of its state directories returns its devices to their kernel
 //! drivers.
 
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod hit_gate;
 mod lent;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod raw_wire;
 
 use std::cell::RefCell;

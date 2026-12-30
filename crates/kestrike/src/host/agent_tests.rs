@@ -10815,6 +10815,8 @@ fn an_unhealthy_heartbeat_leaves_out_a_tenure_whose_last_report_is_older_than_th
     assert_eq!(nominated, [volume(1), volume(2), volume(3)]);
 }
 #[path = "agent_pair_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod pair;
 #[path = "agent_wire_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod wire;

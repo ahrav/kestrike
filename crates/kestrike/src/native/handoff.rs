@@ -371,4 +371,5 @@ pub fn ignore_write_signals() -> io::Result<()> {
 
 #[cfg(test)]
 #[path = "handoff_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(super) mod tests;

@@ -7499,4 +7499,5 @@ fn a_soak_run_under_no_iommu_is_refused_ahead_of_its_environment_where_the_kerne
 }
 
 #[path = "marked_tests.rs"]
+#[unit_test_attribute::left_out_of(sim_worker)]
 pub(super) mod marked_tests;

@@ -67,14 +67,19 @@ use crate::net::ownership::Shard;
 use crate::storage::{CacheVersion, Session};
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit)]
 mod ack_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod crash_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit)]
 mod index_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod saturated_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit)]
 mod tests;
 
 /// The bytes of one encoded entry: the 32-byte key, then the interval's low and high bounds, each a little-endian

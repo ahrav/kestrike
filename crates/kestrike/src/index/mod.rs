@@ -59,6 +59,7 @@
 //! per visible key under churn at the configured load.
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod activation_order_tests;
 mod bucket;
 #[cfg(kani)]
@@ -67,15 +68,19 @@ mod geometry;
 mod hash;
 mod lanes;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod reduce_oracle_tests;
 mod scan;
 #[cfg(all(test, loom))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod scan_model;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod scan_pending_pair_tests;
 mod sequence;
 mod summary;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod summary_rate_tests;
 
 pub use bucket::{

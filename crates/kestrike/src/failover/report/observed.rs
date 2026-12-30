@@ -286,4 +286,5 @@ pub fn absent_pairs(absent: &AbsentCounts) -> u64 {
 
 #[cfg(test)]
 #[path = "observed_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod tests;

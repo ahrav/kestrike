@@ -3929,7 +3929,9 @@ fn a_gray_suspicion_that_reads_silent_behind_a_cut_stands_again_from_the_close_b
 }
 
 #[path = "detect_attempt_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod attempt;
 
 #[path = "detect_answers_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod answers;

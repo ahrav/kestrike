@@ -5765,4 +5765,5 @@ fn a_renewal_whose_vetting_step_refuses_writes_its_limits_unadmitted_once_and_en
 }
 
 #[path = "standby_listing_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod listing;

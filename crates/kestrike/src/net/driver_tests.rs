@@ -42,20 +42,33 @@ use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod crowd;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod ended;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod full_volume;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod hardware_transport;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod invalidates;
 mod linked_owners;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod occupied;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod offers;
 mod owners;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod purges;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod questions;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod refused_sends;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod session_limits;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod sessions;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod waits;
 
 pub(crate) use linked_owners::{LinkedOwners, OwnersSide, linked_owners};

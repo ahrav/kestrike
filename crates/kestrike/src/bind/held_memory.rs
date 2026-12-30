@@ -832,4 +832,5 @@ impl Drop for ScratchStart {
 
 #[cfg(test)]
 #[path = "held_memory_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod tests;

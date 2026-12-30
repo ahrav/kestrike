@@ -983,6 +983,7 @@ fn a_sealed_cold_attach_under_a_committed_label_resets_over_a_lower_root_of_anot
 }
 
 #[path = "label_position_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod positions;
 
 const FIRST: FormatId = FormatId([0x44; 16]);

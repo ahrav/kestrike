@@ -57,6 +57,7 @@ use super::word::{self, SlotState};
 
 #[cfg(test)]
 #[path = "conservation_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod tests;
 
 /// One extent a held slot names, in payload units.

@@ -39,6 +39,7 @@ use crate::storage::{
     BufferArena, EngineBudget, Quiesced, ReadEvent, ServingAuthority, Storage, Volume,
 };
 
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod bootstrap_deadline;
 
 const CHILD: &str = "storage::device::spdk::hardware_tests::warm_cycle::the_killed_owners_child_writes_its_checkpoint";

@@ -13,18 +13,23 @@ use crate::failover::records::ShardRecord;
 use crate::failover::report::ExitOperation;
 
 #[path = "duties_transfer_target_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod target_tests;
 
 #[path = "duties_finding_controls_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod finding_tests;
 
 #[path = "duties_restart_admission_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod admission_tests;
 
 #[path = "duties_transfer_writes_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod writes_tests;
 
 #[path = "handoff_replay_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod handoff_replay_tests;
 
 /// A driver defect a control plants.

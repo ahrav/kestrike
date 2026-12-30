@@ -45,13 +45,16 @@ mod exercise;
 pub mod frames;
 mod keyed;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod keyed_tests;
 mod reader;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod reader_tests;
 mod record;
 mod report;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod report_tests;
 mod shell;
 #[cfg(test)]

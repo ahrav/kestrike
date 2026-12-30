@@ -1,5 +1,6 @@
 //! The `#[test]` attribute of a crate whose unit tests build as several test
-//! targets from one module tree.
+//! targets from one module tree, and the attribute that keeps a test module
+//! out of the targets that use none of it.
 //!
 //! A crate root that declares `#[macro_use] extern crate unit_test_attribute;`
 //! puts [`macro@test`] ahead of the standard library's `#[test]` in every
@@ -14,6 +15,10 @@
 //! `unit_test!` unchanged and in order. A kept test therefore has the path,
 //! the source location and the `#[ignore]` and `#[should_panic]` attributes it
 //! was written with, and a dropped test leaves no item behind.
+//!
+//! [`macro@left_out_of`] stands on a test module's `mod` line and names the
+//! targets that leave the module out. It owns one invariant as well: a build
+//! it does not name receives the module's tokens unchanged.
 
 use proc_macro::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream, TokenTree};
 
@@ -34,4 +39,33 @@ pub fn test(_arguments: TokenStream, item: TokenStream) -> TokenStream {
     ]
     .into_iter()
     .collect()
+}
+
+/// Drops the module it annotates where the crate being compiled is one the
+/// arguments name, and hands the module on unchanged in every other build.
+///
+/// Each test target of the crate compiles the whole module tree and keeps the
+/// unit tests of its own modules alone, so it also compiles the support of
+/// every other target's tests: their fixtures and the items of their test
+/// modules other than the tests. A test module that holds no test a target
+/// keeps, and nothing that target's kept tests use, names the target here,
+/// as `#[unit_test_attribute::left_out_of(storage_unit)] mod put_tests;`
+/// does, and that target's compiler then never loads the module's file.
+///
+/// The crate being compiled is the one `CARGO_CRATE_NAME` names, which Cargo
+/// sets for each compiler it starts: a test target's own name, and the
+/// package's name for the library's test target. A compiler started without
+/// the variable keeps the module, so a build outside Cargo compiles every
+/// module. The attribute stands behind the
+/// module's `cfg(test)`: a build without `test` drops the module ahead of the
+/// attribute and never resolves this crate, which is a dev-dependency.
+#[proc_macro_attribute]
+pub fn left_out_of(arguments: TokenStream, item: TokenStream) -> TokenStream {
+    let Ok(built) = std::env::var("CARGO_CRATE_NAME") else {
+        return item;
+    };
+    let named = arguments
+        .into_iter()
+        .any(|token| matches!(&token, TokenTree::Ident(name) if name.to_string() == built));
+    if named { TokenStream::new() } else { item }
 }

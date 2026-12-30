@@ -1151,4 +1151,5 @@ pub(super) fn kill_witnesses(report: &Report) -> Vec<(bool, &'static str)> {
 
 #[cfg(test)]
 #[path = "supervised_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod tests;

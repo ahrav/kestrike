@@ -1,6 +1,7 @@
 //! Crash-window coverage within a recovery profile.
 
 mod census;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod tests;
 
 pub(crate) use census::{Row, Status, census};

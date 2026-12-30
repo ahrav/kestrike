@@ -91,4 +91,5 @@ pub(super) fn concluded_line(outcome: &Result<Option<SoakFailure>, String>) -> S
 
 #[cfg(test)]
 #[path = "run_lines_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod tests;

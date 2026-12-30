@@ -2652,12 +2652,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
 #[cfg(test)]
 #[path = "apart_sim_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod apart_sim_tests;
 #[cfg(any(test, feature = "measure"))]
 #[path = "warm_cycle_tests.rs"]
 pub(crate) mod cycle_tests;
 #[cfg(test)]
 #[path = "warm_read_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod read_tests;
 #[cfg(test)]
 #[path = "warm_sim_tests.rs"]
@@ -2670,4 +2672,5 @@ mod suffix_sim_tests;
 mod tests;
 #[cfg(test)]
 #[path = "two_ranges_sim_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod two_ranges_sim_tests;

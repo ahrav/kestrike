@@ -703,4 +703,5 @@ fn changed(record: &Record) -> Change<'_> {
 
 #[cfg(test)]
 #[path = "recovery_judge_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod tests;

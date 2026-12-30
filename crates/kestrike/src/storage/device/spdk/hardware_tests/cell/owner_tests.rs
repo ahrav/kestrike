@@ -13149,7 +13149,9 @@ fn quiet() -> super::binding::Quiet {
     super::binding::spawn_quiet()
 }
 
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod device_dir;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod program_lock;
 mod reach;
 

@@ -602,4 +602,5 @@ pub(crate) fn chunk(dir: &Path, at: usize, line: &str) -> Result<Vec<u8>, String
 }
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod tests;

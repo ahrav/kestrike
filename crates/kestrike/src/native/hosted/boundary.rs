@@ -7,14 +7,17 @@
 mod abi;
 mod calls;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod calls_tests;
 mod checks;
 mod configuration;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod configuration_tests;
 mod reads;
 mod requests;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod requests_tests;
 mod tables;
 

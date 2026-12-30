@@ -3334,14 +3334,17 @@ pub(super) mod tests;
 
 #[cfg(test)]
 #[path = "store_placement_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod placement_tests;
 
 #[cfg(test)]
 #[path = "store_instance_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod instance_tests;
 
 #[cfg(test)]
 #[path = "store_own_record_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod own_record_tests;
 
 const LABEL: &str = "label";

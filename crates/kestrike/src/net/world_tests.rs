@@ -77,12 +77,15 @@ pub(crate) mod boundary;
 
 pub(crate) mod branch;
 
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod long_run;
 
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 mod parked;
 
 pub(crate) mod bundle;
 
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod campaign_fuzz;
 pub(crate) mod catalog;
 pub(crate) mod cluster;
@@ -91,16 +94,19 @@ mod peer;
 mod recovery;
 mod relation;
 mod relaunch;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod session;
 
 pub(crate) mod replay;
 
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod schedule;
 
 pub(crate) mod histories;
 
 pub(crate) mod narrate;
 
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod suffix;
 
 /// Bytes of the object the world uploads and fills: three fragments, the

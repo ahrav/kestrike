@@ -885,4 +885,5 @@ pub(super) fn run_planted(
 }
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod tests;

@@ -478,20 +478,25 @@ use crate::storage::{
 pub mod boundary;
 mod config;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod config_tests;
 mod contained;
 mod handle;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod handle_tests;
 mod lock;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod lock_tests;
 pub(super) mod runtime;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod runtime_tests;
 pub(crate) mod trust;
 mod worded;
 #[cfg(all(test, not(loom)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod worded_tests;
 mod words;
 #[cfg(test)]

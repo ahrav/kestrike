@@ -4,11 +4,19 @@
 //!
 //! `layout_tests` requires the compiled `volume_form.rs` and the text fixture `volume_form.start.rs` to declare matching function names and signatures, including exactly one `volume_on` in each file.
 
+#[unit_test_attribute::left_out_of(sim_worker)]
 pub(super) mod layout;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod layout_tests;
+#[unit_test_attribute::left_out_of(sim_worker)]
 pub(super) mod ops;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod ops_tests;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod sealed_tests;
+#[unit_test_attribute::left_out_of(sim_worker)]
 pub(super) mod tenure;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod tenure_tests;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod volume_form;

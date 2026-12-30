@@ -565,4 +565,5 @@ impl From<&fresh::Check> for RecoveryCheck {
 
 #[cfg(test)]
 #[path = "recovery_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod tests;

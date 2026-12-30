@@ -4872,42 +4872,55 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
 }
 
 #[path = "plan_roll_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod roll;
 
 #[path = "plan_flush_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod flush;
 
 #[path = "plan_ring_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod ring;
 
 #[path = "plan_burst_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod burst;
 
 #[path = "plan_small_first_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod small_first;
 
 #[path = "plan_clients_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod clients;
 
 #[path = "plan_joined_pages_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod joined_pages;
 
 #[path = "plan_get_window_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod get_window;
 
 #[path = "plan_life_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod life;
 
 #[path = "plan_places_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod places;
 
 #[path = "plan_ahead_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod ahead;
 
 #[path = "plan_parts_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod parts;
 
 #[path = "plan_offers_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod offers;
 
 fn turning_key(index: u32) -> [u8; 32] {
@@ -11150,18 +11163,23 @@ impl Drop for Turn {
 }
 
 #[path = "outside_used_media_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod outside_used_media;
 
 #[path = "plan_lay_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod lay;
 
 #[path = "plan_age_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod age;
 
 #[path = "plan_pace_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod pace;
 
 #[path = "plan_limit_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod limit;
 
 #[test]

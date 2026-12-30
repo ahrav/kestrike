@@ -1460,4 +1460,5 @@ type Linked = Box<dyn FnOnce(io::Result<()>) -> io::Result<()>>;
 
 #[cfg(test)]
 #[path = "receipt_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 pub(super) mod tests;

@@ -37,6 +37,7 @@ use crate::storage::{
 const VIEW_US: u64 = TEST_VIEW_US;
 
 #[path = "duties_open_retry_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod open_retry_tests;
 
 pub(crate) const TEST_VIEW_US: u64 = 2_500;

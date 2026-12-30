@@ -1238,4 +1238,5 @@ pub(crate) fn branch(
 }
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod tests;

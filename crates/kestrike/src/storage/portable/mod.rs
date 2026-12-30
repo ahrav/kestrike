@@ -10,15 +10,19 @@
 mod clock;
 mod clock_record;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod clock_record_tests;
 mod clock_writer;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod clock_writer_tests;
 mod contract;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod contract_provider_tests;
 mod expiry;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod expiry_tests;
 pub(crate) mod owner_clock;
 mod pair;
@@ -26,9 +30,11 @@ mod pair;
 pub(crate) mod plant;
 mod reason;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod reason_tests;
 pub(crate) mod recovery;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod recovery_tests;
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) mod scripted;

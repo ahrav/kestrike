@@ -158,4 +158,5 @@ pub(crate) fn rated(
 
 #[cfg(test)]
 #[path = "plan_sizing_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod tests;

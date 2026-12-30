@@ -84,9 +84,11 @@ pub mod net;
 mod geometry_kani;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod failover_identity_control_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod failover_records_control_tests;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -94,9 +96,11 @@ mod records;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod records_kani;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod records_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod record_layout_control_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -106,12 +110,15 @@ mod scratch;
 use bind::local_fs;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod scratch_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod lease;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod lease_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -124,12 +131,15 @@ mod seccomp_tests;
 mod exact_child;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod exact_child_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64", not(miri)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod own_peak;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64", not(miri)))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod own_peak_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -137,15 +147,18 @@ mod own_peak_tests;
 mod oracle;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod arena_control_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clients_closed_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod gates_closed_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod sequences_closed_tests;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -161,12 +174,14 @@ mod sim;
 pub mod soak;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod soak_tests;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod version;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod version_tests;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

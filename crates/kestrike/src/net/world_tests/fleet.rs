@@ -272,4 +272,5 @@ pub(super) fn judge(ran: &Ran) -> (Terminal, Option<Violated>) {
 }
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod tests;

@@ -826,16 +826,21 @@ impl Core {
 
 #[cfg(test)]
 #[path = "supervise_grace_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod grace_tests;
 #[cfg(test)]
 #[path = "supervise_keeper_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod keeper_tests;
 #[cfg(test)]
 #[path = "supervise_planned_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod planned_tests;
 #[cfg(test)]
 #[path = "supervise_sequence_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod sequence_tests;
 #[cfg(test)]
 #[path = "supervise_table_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod table_tests;

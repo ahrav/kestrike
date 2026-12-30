@@ -7762,4 +7762,5 @@ fn the_largest_record_lends_from_a_pool_of_32_packets_and_returns_each_at_its_te
 }
 
 #[path = "writable_parts_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod parts;

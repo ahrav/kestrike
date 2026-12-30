@@ -43,18 +43,31 @@ use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
 
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod boot_mark;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod host_counts;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod identity;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod interrupted_notify;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod judged_directory;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod kept_log;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod level;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod lock_fixture;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod proc_rule;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod record_bound;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod two_mounts;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod unlocked_check;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod unread_causes;
 
 /// The libtest IDs of the cases that take SIGTERM, under which a child process runs each body.

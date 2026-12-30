@@ -7,12 +7,15 @@ macro_rules! unit_test {
 }
 
 #[cfg(all(test, loom))]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod body_check_model;
 mod checker;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod checker_tests;
 mod checkers;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod checkers_tests;
 mod job;
 mod mail;

@@ -284,9 +284,11 @@ pub(crate) fn stop_event(end: End, composed: Option<Composed>) -> Event {
 }
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod tests;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit)]
 pub(crate) mod chaos_tests;
 
 /// How far the world's emission has reached.

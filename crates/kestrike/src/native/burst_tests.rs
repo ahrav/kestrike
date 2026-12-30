@@ -1,5 +1,6 @@
 //! The burst logic over mock pools and a mock port.
 
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod custody;
 
 use std::cell::Cell;
@@ -40,8 +41,10 @@ const PEER: Station = Station {
 };
 pub(super) const PEERS: [Station; 1] = [PEER];
 
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod replay;
 
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod late;
 
 struct Fixture {

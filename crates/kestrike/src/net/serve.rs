@@ -3929,8 +3929,10 @@ fn next_clear_of(words: &[u64], mask: &[u64], from: u32) -> Option<u32> {
 
 #[cfg(test)]
 #[path = "serve_chunk_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod chunk_tests;
 
 #[cfg(test)]
 #[path = "serve_rows_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod rows_tests;

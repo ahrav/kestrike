@@ -65,10 +65,15 @@ use crate::storage::{
     ReleaseBlocked, Released, RetainedMapping, ValidatedBufferConfig,
 };
 
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod boot_mark;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod card;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod frame_held;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod pin_order;
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod runner;
 
 /// The bytes of one page the made library takes.

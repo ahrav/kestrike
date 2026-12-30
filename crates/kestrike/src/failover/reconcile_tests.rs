@@ -31,24 +31,30 @@ use crate::storage::store_tests::{
 };
 
 #[path = "acts_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod acts;
 #[path = "creation_replay_tests.rs"]
 pub(in crate::failover) mod creation_replay;
 #[path = "endbind_replay_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod endbind_replay;
 #[path = "loss_replay_tests.rs"]
 mod loss_replay;
 #[path = "reconcile_reach_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod reach;
 #[path = "operator_release_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod release;
 #[path = "replay_driver_tests.rs"]
 pub(in crate::failover) mod replay_driver;
 #[path = "reconcile_settle_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod settle;
 #[path = "standbys_replay_tests.rs"]
 mod standbys_replay;
 #[path = "reconcile_stated_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod stated;
 
 fn vol(name: &str) -> VolumeId {

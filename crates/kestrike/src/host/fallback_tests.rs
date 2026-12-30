@@ -32,6 +32,7 @@ thread_local! {
 }
 
 #[path = "fallback_envelope_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod envelope;
 
 fn under<R>(budget: usize, case: impl FnOnce() -> R) -> R {

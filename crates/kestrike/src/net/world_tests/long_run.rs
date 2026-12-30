@@ -762,4 +762,5 @@ pub(crate) fn mixed_phase(root: u64, marks: &mut Marks) -> Result<Vec<String>, S
 }
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod tests;

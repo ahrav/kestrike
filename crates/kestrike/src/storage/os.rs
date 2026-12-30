@@ -551,9 +551,11 @@ mod program;
 pub use program::{LockStep, ProgramUnlocked};
 
 #[cfg(all(test, target_os = "linux"))]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod program_tests;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod raw_words_tests;
 
 #[inline(always)]

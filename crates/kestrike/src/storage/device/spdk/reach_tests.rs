@@ -19,6 +19,7 @@ use crate::storage::device::{BlockWrite, Live, ReadShare, recorded_attach};
 use crate::storage::{DeviceRange, Disk, Fenced, OpenReason, PoolKind, ReservationLimits};
 
 #[path = "reach_incarnation_tests.rs"]
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod incarnation;
 
 const LEN: u32 = 4096;

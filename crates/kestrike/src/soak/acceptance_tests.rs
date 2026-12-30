@@ -36,6 +36,7 @@ use crate::storage::{
     RefusalReason, ReservationCommand, SpdkAttachError, Unreported,
 };
 
+#[unit_test_attribute::left_out_of(sim_worker)]
 mod gates;
 
 const OFF: Given<bool> = Given {

@@ -36,9 +36,11 @@ use super::slot_host::tight_tick;
 use super::world::{AttachFault, DetachFault, Event};
 
 #[path = "stated.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod stated;
 
 #[path = "relisted_slot.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod relisted_slot;
 
 pub(super) fn gone(cell: &Cell, number: u32, host: Host) -> bool {

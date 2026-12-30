@@ -1033,4 +1033,5 @@ mod failure;
 pub(crate) mod rules;
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(failover_unit)]
 pub(crate) mod tests;

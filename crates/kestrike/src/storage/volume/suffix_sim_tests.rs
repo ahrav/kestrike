@@ -8332,15 +8332,19 @@ fn a_journal_block_persists_beside_the_read_back_and_the_write_that_a_paired_pas
 }
 
 #[path = "admitted_layout_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod admitted_layout;
 
 #[path = "suffix_lost_try_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod lost_tries;
 
 #[path = "suffix_run_resend_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod run_resends;
 
 #[path = "suffix_run_share_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod run_share;
 
 fn of_hdd() -> super::super::super::volume_fixture::OfKind {

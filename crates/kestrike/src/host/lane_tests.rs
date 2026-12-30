@@ -1746,4 +1746,5 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_writes_nothing_an
     }
 }
 #[path = "lane_throttle_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod throttle_tests;

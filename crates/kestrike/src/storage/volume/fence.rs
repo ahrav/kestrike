@@ -608,4 +608,5 @@ pub(super) fn succeeded(status: DeviceStatus, requested: u32) -> bool {
 
 #[cfg(test)]
 #[path = "fence_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod tests;

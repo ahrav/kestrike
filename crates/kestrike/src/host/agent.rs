@@ -2365,9 +2365,11 @@ fn reading(liveness: Liveness) -> Reading {
 
 #[cfg(test)]
 #[path = "agent_health_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod health_tests;
 #[cfg(test)]
 #[path = "agent_keys_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod keys_tests;
 #[cfg(test)]
 #[path = "agent_tests.rs"]

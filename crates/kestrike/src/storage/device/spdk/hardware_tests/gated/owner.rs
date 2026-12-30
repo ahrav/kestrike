@@ -2847,4 +2847,5 @@ fn polled(reported: &mpsc::Receiver<Result<(), String>>) -> Option<Result<(), St
 }
 
 #[path = "owner_refused_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod refused_tests;

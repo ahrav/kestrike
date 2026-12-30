@@ -708,4 +708,5 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "takeover_listing_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod listing_tests;

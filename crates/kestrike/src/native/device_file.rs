@@ -273,4 +273,5 @@ fn answered(result: libc::c_int) -> io::Result<()> {
 
 #[cfg(test)]
 #[path = "device_file_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod tests;

@@ -42,6 +42,7 @@ use crate::storage::store_tests::{client, other_namespace, shard};
 use crate::storage::{DeviceStatus, Fenced, LineagePreempt, SelfPreempt};
 
 #[path = "refusal_marker_resume_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit)]
 mod resume;
 
 struct Exited;

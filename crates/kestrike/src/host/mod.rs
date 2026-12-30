@@ -176,22 +176,30 @@ pub use serve::{
 };
 
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod agent_composed_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod agent_hosts_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod agent_partition_oracle_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod agent_restart_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 pub(crate) mod exit_tests;
 #[cfg(test)]
 pub(crate) mod fencer_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod first_end_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 pub(crate) mod first_start_host_fault_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod held_shape_key_tests;
 #[cfg(test)]
 mod inputs_tests;
@@ -202,6 +210,7 @@ mod recover_tests;
 #[cfg(test)]
 mod standby_tests;
 #[cfg(test)]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod starting_replay_tests;
 #[cfg(test)]
 mod wait_tests;

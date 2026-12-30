@@ -889,5 +889,7 @@ fn a_start_issued_under_a_relative_temporary_directory_is_claimed() {
 }
 
 #[path = "../restart/mod.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod restart;
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod witness;

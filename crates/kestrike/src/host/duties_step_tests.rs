@@ -46,24 +46,31 @@ use crate::storage::{
 };
 
 #[path = "duties_power_cut_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit)]
 pub(crate) mod power_cut_tests;
 
 #[path = "duties_step_need_sample_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod need_sample_tests;
 
 #[path = "duties_slot_return_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod slot_return_tests;
 
 #[path = "duties_reuse_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod reuse_tests;
 
 #[path = "duties_page_step_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod page_step_tests;
 
 #[path = "duties_ask_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod ask_tests;
 
 #[path = "duties_lane_round_tests.rs"]
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod lane_round_tests;
 
 /// `NEVER` puts the time ceiling beyond the test duration, so only a due publication starts a capture pass.

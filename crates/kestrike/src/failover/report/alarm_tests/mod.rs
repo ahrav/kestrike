@@ -42,15 +42,25 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub(crate) mod controls;
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod emitters;
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod first_reading;
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod flat;
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod late;
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod matched;
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod near_cap;
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod owner_states;
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 pub(crate) mod rises;
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod status_rows;
+#[unit_test_attribute::left_out_of(storage_unit, sim_worker)]
 mod thresholds;
 
 pub(crate) const CATALOG: &str = include_str!("../alarms.json");

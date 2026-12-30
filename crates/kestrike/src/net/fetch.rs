@@ -2099,4 +2099,5 @@ mod wire_generation_kani;
 
 #[cfg(test)]
 #[path = "fetch_close_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, storage_unit, sim_worker)]
 mod close_tests;

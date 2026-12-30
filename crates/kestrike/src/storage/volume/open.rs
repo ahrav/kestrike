@@ -379,4 +379,5 @@ impl fmt::Display for OpenReason {
 
 #[cfg(test)]
 #[path = "open_tests.rs"]
+#[unit_test_attribute::left_out_of(failover_unit, sim_worker)]
 mod tests;
