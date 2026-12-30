@@ -307,7 +307,7 @@ pub(super) struct Seated {
     pub(super) watcher: Option<usize>,
 }
 
-const SEATS_RULE: &str = "one part an owner, parted by semicolons, each <turn>/<lane, recovery and checks>/<peers>, or in every part /<watcher> behind it, with processors and spans as 5-10 parted by commas, and each processor of the run named once";
+const SEATS_RULE: &str = "one part an owner, parted by semicolons, each <turn>/<lane, recovery and checks>/<peers>, or in every part /<watcher> behind it, with processors and spans as 5-10 parted by commas, and each processor of the run named once, but a watcher's by two owners at most";
 const OWNERS_RULE: &str =
     "2 to 8, beside OWNERS_STATE, OWNERS_SEATS and OWNERS_RECORD and without PLAYS";
 const WATCHERS_RULE: &str =
@@ -351,7 +351,7 @@ impl Seated {
 
     fn named(&self) -> impl Iterator<Item = usize> + '_ {
         let turn = std::iter::once(self.turn as usize);
-        let others = self.recovery.iter().chain(&self.peers).chain(&self.watcher);
+        let others = self.recovery.iter().chain(&self.peers);
         turn.chain(others.copied())
     }
 
@@ -404,6 +404,10 @@ impl Several {
                     .iter()
                     .flat_map(Seated::named)
                     .all(|cpu| held.insert(cpu))
+                && seats.iter().filter_map(|seat| seat.watcher).all(|cpu| {
+                    let owners = seats.iter().filter(|seat| seat.watcher == Some(cpu));
+                    owners.count() <= 2 && !held.contains(&cpu)
+                })
         });
         let absolute = |name: &str| {
             let path = PathBuf::from(reader.text(name)?);
