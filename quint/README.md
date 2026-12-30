@@ -6306,6 +6306,22 @@ held, with its anchor and its rights, until `certify` covers the anchor and
 frees departed fill records, `close` shuts admission, `closeService` is the
 bounded cleanup after it, and `tick` advances the clock one second.
 
+An attempt and the object it publishes carry one of two versions. `begin`
+grants an attempt at version 1 and `beginAt(2)` one at version 2.
+`invalidateSparing(high, admits)` is `Storage::invalidate_sparing` under the
+owner's test: an INVALIDATE of the versions up to `high` judges the resident
+and the key's current attempt each by its own version, and leaves one whose
+version lies above `high` where `admits` holds, the coverage's answer for
+that version with the new interval. `invalidate` is the INVALIDATE up to the
+highest version, which spares nothing. `invalidateRefused` is an INVALIDATE
+whose removal the journal refuses while a resident is to leave: the attempt
+is revoked, the resident stays mapped, and the call answers `History`, which
+acknowledges nothing. `leave` is the maintenance stage that takes out a
+resident whose read failed twice: it asks no count, so the resident leaves
+under its leases, and it is refused `Replacing` while an attempt is current.
+`step` holds the choices it held, each at version 1; `stepVersions` adds
+`beginAt(2)`, `leave` and the two INVALIDATEs of version 1.
+
 The simulator judges histories against the reference in
 `crates/kestrike/src/oracle/key_model.rs`, which states the labels a key
 may serve. This model states the slot, fill-table, right and ledger
@@ -6328,8 +6344,9 @@ against `Storage` and fed to that oracle as rows.
 | `UnitsConserved` | The free, reserved, resident and retired ledger terms equal the slot census and sum to the unit count. | P-N-15. |
 | `RemovalLegal` | An expiry removes only an unleased resident at or past its deadline, and an eviction only an unleased resident while no undeparted attempt is current. | `storage::expire` and `storage::evict` module documentation; the oracle's rules for an expiry before the deadline and an eviction while a fill is current. |
 | `ClosedAdmitsNothing` | After close no grant, reservation, receive, publication, hit or invalidation is acknowledged. | The `storage` module documentation of close; the oracle's rules for each operation after the cache closed. |
+| `SparedLiesAbove` | Behind an acknowledged INVALIDATE no resident and no current attempt of the key has a version at or below its high end. | The documentation of `Storage::invalidate_sparing` and of `Fencing::spares`. No obligation record states it. |
 
-[The keyops family](../crates/kestrike-tools/src/quint_check/keyops.rs) declares 72 cases. Every trace issues at
+[The keyops family](../crates/kestrike-tools/src/quint_check/keyops.rs) declares 84 cases. Every trace issues at
 most `SERIALS = 4` attempts and advances the clock at most `MAXT = 2`
 seconds. `keyops-safety` checks `safety`, the conjunction of the fourteen
 properties, under the free scheduler at `BOUND = 16` over `UNITS = 3`, and
@@ -6350,6 +6367,19 @@ outcome. Each mutant replaces model text and must break its property first
 at the last step of its recipe. These are finite checks at the stated
 bounds.
 
+Twelve cases are of the two versions. `keyops-safety-versions` and
+`keyops-safety-versions-two-units` check `safety`, the fifteen properties,
+under `stepVersions` at `BOUND = 14`, over three units and over two;
+`keyops-SparedLiesAbove` checks that property alone under `stepVersions` at
+`BOUND = 12`. Four witnesses under `stepVersions` at `BOUND = 12` reach an
+INVALIDATE that leaves the resident and revokes an older attempt beside it,
+one that ends the resident and leaves a newer attempt, a refused INVALIDATE
+that revokes the attempt beside the resident that stays, and a `leave` of a
+leased resident. The searches under `stepVersions` stand at 14 steps because
+one search at 16 passed 12,978,257 distinct states at its seventeenth level
+with 5,407,192 more waiting, against 3,608,685 for `keyops-safety`; the
+earlier cases search `step` and keep their counts.
+
 | Case | Outcome |
 |---|---|
 | `run-expiry` | A lookup is refused at the right limit; the deadline passes, a lookup answers `Expired`, the sweep waits for the last lease and then removes the object; service returns the unit after a certification, and a second fill reuses it and is hit. |
@@ -6360,6 +6390,7 @@ bounds.
 | `run-evict` | An eviction is refused while an attempt is current; that attempt's publication past its deadline is refused and the incumbent keeps serving; the eviction then removes the unleased incumbent, and after a close a reservation is refused. |
 | `run-close` | Close refuses a receive, a grant, a lookup and an invalidation, and the publication of the fill whose receive it refused is refused `Incomplete`; the held leases stay valid, and two close-service calls return every unit. |
 | `run-shut` | A written fill's publication after close is refused and close service returns its unit. |
+| `run-spare` | An INVALIDATE up to version 1 ends the resident of version 1 and leaves the attempt of version 2, which publishes; once service returned the first unit, a second one leaves the new resident and revokes an attempt of version 1 beside it, whose publication is refused `Superseded`; a third, behind which the coverage does not admit the resident, ends it. |
 
 | Mutant | Breaks |
 |---|---|
@@ -6384,6 +6415,9 @@ bounds.
 | `expire-removes-leased` | `RemovalLegal`: the expiry sweep removes a leased object. |
 | `evict-ignores-attempt` | `RemovalLegal`: an eviction ignores the key's current attempt. |
 | `lookup-ignores-close` | `ClosedAdmitsNothing`: a lookup ignores the close. |
+| `spare-judges-the-attempt-by-the-resident` | `SparedLiesAbove`: an INVALIDATE that leaves a newer resident also leaves the older attempt beside it. |
+| `refused-invalidate-ends-the-mapping` | `RejectOwnsNothing`: an INVALIDATE that the journal refuses still ends the resident's mapping. |
+| `leave-frees-the-slot` | `EvictNoReuse`: a `leave` returns the resident's unit at once, under its lease. |
 
 `crates/kestrike/src/storage/keyops_fixtures` holds the eight runs'
 traces, each with its recipe and the model's SHA-256.
@@ -6400,11 +6434,17 @@ the history oracle must pass with its History obligation activated; four
 altered traces fail it by the key model's rule. The `keyops-replay` case
 regenerates the traces with `keyops_fixtures`, compares their states with
 the committed fixtures and replays them. The replay shows agreement on these eight schedules; it is no
-refinement proof.
+refinement proof. `run-spare` has no committed trace, and no trace takes a step that `stepVersions`
+adds: the replay drives no INVALIDATE that spares, none that the journal refuses and no `leave`.
 
 The model holds one key, one shard and one write per fill, and its slots
 hold one unit each, so `CleanReserve` stands for every space refusal
-(`CleanReserve`, `ObjectSlotsFull`, `PayloadFull`). These stay outside it,
+(`CleanReserve`, `ObjectSlotsFull`, `PayloadFull`). It holds no coverage:
+`admits` is a choice of the step, so the model says that an INVALIDATE leaves
+only what lies above its high end, and says nothing of whether the coverage
+admits what it left; [the coverage model](#coverage-model) states that half.
+A refused INVALIDATE refunds the revoked upload's place in the index, which
+the model does not hold. These stay outside it,
 each with the Rust tests that check it: fill joins and their followers
 (`storage::join_tests`), fingerprint collisions (`storage::publish_tests`,
 `storage::lookup_tests`), multi-extent objects and the builder escrow

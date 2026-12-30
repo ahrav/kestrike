@@ -260,6 +260,7 @@ const MODELS: [(&str, &[&str]); 57] = [
             "RemovalLegal",
             "ReuseAtZero",
             "RevokedNeverPublishes",
+            "SparedLiesAbove",
             "UnitsConserved",
             "safety",
         ],

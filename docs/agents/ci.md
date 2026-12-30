@@ -2489,6 +2489,10 @@ when the step's test selection or the nightly pin changes.
   the thirteen put cases of an upload revoked ahead of its READY and of a
   publication that waits, which took 58 case-seconds at eight workers one case
   at a time on that host under the same versions,
+  the twelve keyops cases of the two versions, which took 370 case-seconds at
+  eight workers one case at a time beside other searches on that host under
+  the same versions, `keyops-safety-versions` 145 seconds for 5,488,898
+  distinct states and `keyops-safety-versions-two-units` 137 for 5,285,418,
   and the 207 gate, grace, visit, extent, lookup and escrow cases, which took
   707 seconds at eight workers on an 18-core Apple silicon workstation, under
   macOS builds of Node.js v24.22.0 and the pinned JDK version. The runner has
