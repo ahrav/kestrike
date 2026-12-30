@@ -160,6 +160,13 @@ fn stated<'l>(lines: &'l [Value], member: &str) -> Vec<&'l Value> {
     (lines.iter()).filter_map(|line| line.get(member)).collect()
 }
 
+/// The place among `lines` of the line whose member `member` is the number `number`: a `write` line by
+/// the number of its write, and a `completed` line by the number of the write it names.
+fn line_of(lines: &[Value], member: &str, number: u64) -> Option<usize> {
+    let named = |line: &Value| line.get(member) == Some(&json!(number));
+    lines.iter().position(named)
+}
+
 /// Whether each `completed` line of a record stands once and names a stated write and, for a `whole` tenure,
 /// each write has one.
 fn completed_once(lines: &[Value], whole: bool) -> bool {
@@ -2422,14 +2429,10 @@ fn the_completions_picked_ahead_of_the_read_at_the_hold_reach_the_caller_in_the_
         if row == Row::Landed {
             // The file the wrapper wrote: the `completed` lines of writes 0 and 1 stand behind the line
             // of the held write, write 2, and the record replays with its landed hold at unit 40.
-            let at = |member: &str, number: u64| {
-                let named = |line: &Value| line.get(member) == Some(&json!(number));
-                lines.iter().position(named)
-            };
-            let held_line = at("write", 2);
+            let held_line = line_of(&lines, "write", 2);
             let late = held_line.is_some()
-                && held_line < at("completed", 1)
-                && held_line < at("completed", 0);
+                && held_line < line_of(&lines, "completed", 1)
+                && held_line < line_of(&lines, "completed", 0);
             let text = std::fs::read(case.scratch.path().join(WRITES)).unwrap();
             let parked = super::reading::replay(&text)
                 .map(|replay| replay.parked.map(|hold| (hold.start, hold.kept)));
@@ -3252,14 +3255,28 @@ fn the_hold_owns_its_range_against_a_later_write_and_ends_under_an_earlier_one()
             "the named write passes on with the arming ended"
         );
         // Ahead of any pick write 0 has no terminal, and the record states the arming's end and no hold.
+        // The arming ended at the write the state names: the line of its end states that state, that
+        // write's unit and the reason, and stands ahead of the line of write 2, which then passed on.
         let lines = case.lines();
         let lined = ["write", "completed", "refused", "unheld", "held"]
             .map(|member| stated(&lines, member).len());
         assert_eq!(lined, [3, 0, 0, 1, 0], "{lines:?}");
         let unheld = stated(&lines, "unheld");
-        let why = unheld.first().and_then(|line| line["why"].as_str());
+        let ended = unheld.first().map(|line| {
+            let (kind, why) = (line["instant"].as_str(), line["why"].as_str());
+            (kind, line["start"].as_u64(), line["len"].as_u64(), why)
+        });
         let still_with = "an earlier write over the range is still with a driver";
-        assert_eq!(why, Some(still_with), "{lines:?}");
+        let at_36 = (
+            Some("header-landed"),
+            Some(36 * UNIT),
+            Some(UNIT),
+            Some(still_with),
+        );
+        assert_eq!(ended, Some(at_36), "{lines:?}");
+        let end_line = lines.iter().position(|line| line.get("unheld").is_some());
+        let ahead = end_line.is_some() && end_line < line_of(&lines, "write", 2);
+        assert!(ahead, "{lines:?}");
         let ahead_of_the_pick = replayed(&case);
         // The device answers the three in an order of its own.
         let mut handed = case.picked();
@@ -3269,11 +3286,8 @@ fn the_hold_owns_its_range_against_a_later_write_and_ends_under_an_earlier_one()
         // the state names. No hold stands, so the record replays there as well: an `unheld` line's
         // range is no held one.
         let lines = case.lines();
-        let at = |member: &str, number: u64| {
-            let named = |line: &Value| line.get(member) == Some(&json!(number));
-            lines.iter().position(named)
-        };
-        let late = at("write", 2).is_some() && at("write", 2) < at("completed", 0);
+        let held_line = line_of(&lines, "write", 2);
+        let late = held_line.is_some() && held_line < line_of(&lines, "completed", 0);
         assert!(late, "{lines:?}");
         let held = stated(&lines, "held").len();
         let replays = [ahead_of_the_pick, replayed(&case)];

@@ -10035,6 +10035,10 @@ fn a_hold_behind_a_completed_write_that_its_state_names_ahead_of_it_is_no_histor
             (false, true),
         ),
     ];
+    // What each row reads as: the check's verdict, whether the reading states a writer and a unit, and
+    // whether its reason holds the state's rule's words or is the whole refusal of the rule of an earlier
+    // write over the held range. The rows are read first and compared together.
+    let (mut gave, mut expected, mut reasons) = (Vec::new(), Vec::new(), Vec::new());
     for (what, earlier, ended, refused_by) in rows {
         let scratch = Scratch::new();
         let dir = scratch.path();
@@ -10046,21 +10050,21 @@ fn a_hold_behind_a_completed_write_that_its_state_names_ahead_of_it_is_no_histor
         let stored = |settled: &[Judged]| observed(&mut Stored::of(&image), settled);
         let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
         let (result, _) = checked_at(dir, landed, &passing_cell());
+        let (ok, code) = verdict(&result);
+        let why = report.observed.unread.clone().unwrap_or_default();
+        let replayed = (report.writer.is_some(), report.held.is_some());
+        let by = (why.contains(not_first), why == still_out);
+        gave.push((what, (ok, code.to_owned()), replayed, by));
         let passes = refused_by == (false, false);
         let printed = if passes {
-            (true, "Warm")
+            (true, "Warm".to_owned())
         } else {
-            (false, UNREAD)
+            (false, "check:reading".to_owned())
         };
-        let why = report.observed.unread.clone().unwrap_or_default();
-        assert_eq!(verdict(&result), printed, "{what}: {why}");
-        let replayed = (report.writer.is_some(), report.held.is_some());
-        assert_eq!(replayed, (passes, passes), "{what}: {why}");
-        // The state's rule refuses in its own words, and the rule of an earlier write over the held
-        // range states its whole refusal, with no word of the state's rule.
-        let by = (why.contains(not_first), why == still_out);
-        assert_eq!(by, refused_by, "{what}: {why}");
+        expected.push((what, printed, (passes, passes), refused_by));
+        reasons.push(why);
     }
+    assert_eq!(gave, expected, "{reasons:?}");
     // The pair that only the tenure's regions tell apart: a completed write at unit 36 ahead of a held
     // segment at unit 52. A tenure whose record states its payload from unit 32 wrote a payload write
     // at 36, and its hold of a later one is none. A tenure whose record states its payload from unit
@@ -10459,8 +10463,8 @@ fn kept_behind_a_write_still_out(number: u64) -> String {
 /// `completed` line ahead of the held write's line.
 fn landed_behind_a_write_not_ended(number: u64) -> String {
     format!(
-        "{WRITES} states the hold of a landed write behind the write {number}, which stands over a \
-         byte of the held range and has no terminal ahead of the held write's line"
+        "cell-writes states the hold of a landed write behind the write {number}, which stands over \
+         a byte of the held range and has no terminal ahead of the held write's line"
     )
 }
 
@@ -10972,19 +10976,21 @@ fn a_landed_hold_behind_an_earlier_write_over_its_range_that_had_not_ended_at_it
         replayed(Instant::SegmentLanded, regions, &second_payload, 40),
         replayed(header, (regions.0, true), &unpublished, 36),
     ];
+    // The whole refusals, written out: the binding's at the hold's line, the state's and the point's.
     let expected = [
-        Err(format!(
-            "line 9 of {WRITES} states the hold of a landed write, and the last write the record \
+        Err("line 9 of cell-writes states the hold of a landed write, and the last write the record \
              states over a byte of its range is none of that range with no terminal"
-        )),
-        Err(format!(
-            "{WRITES} states the hold of a write that is not the first its state names: a write \
+            .to_owned()),
+        Err(
+            "cell-writes states the hold of a write that is not the first its state names: a write \
              stated ahead of it, with its completion, is one the state names"
-        )),
-        Err(format!(
-            "{WRITES} states the hold of a write that is not the first its state names behind a \
+                .to_owned(),
+        ),
+        Err(
+            "cell-writes states the hold of a write that is not the first its state names behind a \
              publication"
-        )),
+                .to_owned(),
+        ),
     ];
     assert_eq!(gave, expected);
 }
@@ -11534,12 +11540,7 @@ fn a_failed_qualified_rewrite_of_the_settled_image_leaves_the_read_at_a_landed_h
         let stated = record_under((at, far), &lines);
         let text = String::from_utf8(stated).unwrap();
         let landed = text.replace(HELD.name(), Instant::SuffixLanded.name());
-        let digest = |image: Beneath| match image {
-            Beneath::Image(image) => Some(image.sha256),
-            _ => None,
-        };
-        let stood = replay(landed.as_bytes()).map(|replay| replay.stood);
-        stood.map(|stood| stood.into_iter().map(digest).collect::<Vec<_>>())
+        replay(landed.as_bytes()).map(|replay| replay.stood)
     };
     let again = write(1, at, &old);
     assert_eq!(again["qualified"], json!(true), "premise: {again}");
@@ -11551,7 +11552,10 @@ fn a_failed_qualified_rewrite_of_the_settled_image_leaves_the_read_at_a_landed_h
     let unanswered = std::slice::from_ref(&again);
     let another = [write(1, at, &piece(6)), completed(1, false)];
     let failed_wide = [wide.clone(), completed(1, false)];
-    let (kept, none) = (Ok(vec![Some(sha256_of(&old))]), Ok(vec![None]));
+    // What stands under the held piece, whole: the piece of write 0, by its number, its place, its
+    // length and its digest, or no one image.
+    let image = Beneath::Image(stated_as(0, at, &old));
+    let (kept, none) = (Ok(vec![image]), Ok(vec![Beneath::Unstated]));
     // With no terminal ahead of the held write's line, either rewrite may still land behind the read at
     // the hold: the wrapper states no hold behind one, and the record does not replay.
     let still_out = Err(landed_behind_a_write_not_ended(1));
