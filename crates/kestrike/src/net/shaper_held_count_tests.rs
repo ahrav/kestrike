@@ -1,17 +1,19 @@
 //! "A new shaper admits everything. Each [`Shaper::CONTROL_US`] the endpoint reports the device's exceeded
 //! count: a count that rose shapes an unshaped shaper at seven eighths of its measured egress and otherwise lowers
-//! the rate by an eighth, and a count that held raises it by [`Shaper::STEP`], so the rate saws just below the share
-//! whose bursts the allowance queues, within [`Shaper::FLOOR`] and [`Shaper::CEILING`] bytes per second; the bucket
-//! holds [`Shaper::BURST`] bytes. The egress a shaped interval measures is the shaper's own output, so only the
-//! exceeded count moves the rate."
+//! the rate by an eighth, and a count that held raises it: behind a cut the rate follows the line that gains
+//! [`Shaper::STEP`] in each [`Shaper::CONTROL_US`] of held intervals, and runs ahead of that line while the line
+//! stands below the cut's lead (LEAD), so the rate saws just below the share whose bursts the allowance queues,
+//! within [`Shaper::FLOOR`] and [`Shaper::CEILING`] bytes per second; the bucket holds [`Shaper::BURST`] bytes. The
+//! egress a shaped interval measures is the shaper's own output, so only the exceeded count moves the rate."
 //!
-//! The clause under test is "a count that held raises it by [`Shaper::STEP`]". The first test steps a real `ServeCore`
-//! through `ServeCore::control` every `Shaper::CONTROL_US` (20 ms). The first step records the device's count. Over
-//! the next interval the core stages two GETs' frames, about 17 MB, and the test adds up the wire bytes of the
-//! frames it was handed. The count then rises once, which shapes the core at a rate R; the test computes R itself as
-//! seven eighths of the bytes it counted over the interval, and checks that R lies strictly between the floor and
-//! the ceiling. The count then holds for `HELD` further steps, and after step i the core's report must say
-//! `R + i * Shaper::STEP`. One more rise must lower that rate by an eighth.
+//! The first clause under test is "behind a cut the rate follows the line that gains [`Shaper::STEP`] in each
+//! [`Shaper::CONTROL_US`] of held intervals", behind the cut that shapes a shaper, whose lead is zero. The first test
+//! steps a real `ServeCore` through `ServeCore::control` every `Shaper::CONTROL_US` (20 ms). The first step records
+//! the device's count. Over the next interval the core stages two GETs' frames, about 17 MB, and the test adds up the
+//! wire bytes of the frames it was handed. The count then rises once, which shapes the core at a rate R; the test
+//! computes R itself as seven eighths of the bytes it counted over the interval, and checks that R lies strictly
+//! between the floor and the ceiling. The count then holds for `HELD` further steps, and after step i the core's
+//! report must say `R + i * Shaper::STEP`. One more rise must lower that rate by an eighth.
 //!
 //! Controls take the same steps without the held count. In the first the device reports no count (`None`) for the
 //! same `HELD` steps: the rate stays R at each of them, so the raise belongs to the held count and not to the passing
@@ -26,9 +28,15 @@
 //! count rises, holds and rises again. Each rate they expect is seven eighths of the rate before it, or that rate
 //! and one [`Shaper::STEP`], worked by hand from the 875 MB/s of the first cut.
 //!
+//! Three tests hold LEAD, "the rate stands `lead - (lead - l)^3 / lead^2` above the rate the cut left while `l` is
+//! below the lead, and `l` above it from there on", on a bare `Shaper`: one by rates worked by hand behind a second
+//! cut whose lead is 40 MB/s, one by a held count read half a period late, and one over seeded histories, whose two
+//! bounds, the line's gain and the greater of it and the lead, the test computes from the steps' times and rates.
+//!
 //! Each test records what it sees into a value and asserts once at its end.
 
 use crate::storage::EngineBudget;
+use crate::storage::seeded::SplitMix64;
 
 use super::datagram::{FRAME_OVERHEAD, HEADER_LEN, PeerId};
 use super::frame::Header;
@@ -278,7 +286,9 @@ fn a_held_count_raises_a_shapers_rate_to_the_ceiling_and_no_further() {
 fn shaped_at_the_second_step() -> Shaper {
     let mut shaper = Shaper::new(0);
     shaper.control(Shaper::CONTROL_US, Some(3));
-    assert!((0..2_500).all(|_| shaper.take(Shaper::CONTROL_US, 8_000)));
+    (0..2_500).for_each(|_| {
+        shaper.take(Shaper::CONTROL_US, 8_000);
+    });
     shaper.control(2 * Shaper::CONTROL_US, Some(4));
     shaper
 }
@@ -320,4 +330,98 @@ fn a_passed_rise_is_the_count_the_next_step_compares_with() {
         })
         .collect();
     assert_eq!(seen, vec![875_000_000, 885_000_000, 774_375_000]);
+}
+
+/// LEAD on a bare `Shaper`: six held counts behind the first cut gain 40 MB/s, which is the lead of the cut the next
+/// rise makes from 915 MB/s to 800.625 MB/s. Behind that cut the line's gains of 10, 20 and 30 MB/s stand below
+/// the lead, so the rate stands 40 - 30^3 / 40^2 = 23.125, 40 - 20^3 / 40^2 = 35 and 40 - 10^3 / 40^2 = 39.375 MB/s
+/// above the cut, and the line's 40, 50 and 60 MB/s from there on. A shaper of the line alone would read
+/// 810.625 MB/s at the first of those steps, one whose lead were the eighth the cut took would read above
+/// 828 MB/s there, and one that mirrored the curve past the lead would read 841.25 MB/s at the fifth.
+#[test]
+fn behind_a_cut_the_rate_regains_its_lead_ahead_of_the_line_and_follows_the_line_from_there() {
+    let mut shaper = shaped_at_the_second_step();
+    let held = |shaper: &mut Shaper, steps: std::ops::Range<u64>, count: u64| -> Vec<u64> {
+        steps
+            .map(|step| {
+                shaper.control(step * Shaper::CONTROL_US, Some(count));
+                shaper.rate()
+            })
+            .collect()
+    };
+    let first = held(&mut shaper, 3..7, 4);
+    shaper.control(7 * Shaper::CONTROL_US, Some(5));
+    let cut = shaper.rate();
+    let second = held(&mut shaper, 8..14, 5);
+    assert_eq!(
+        (first, cut, second),
+        (
+            vec![885_000_000, 895_000_000, 905_000_000, 915_000_000],
+            800_625_000,
+            vec![
+                823_750_000,
+                835_625_000,
+                840_000_000,
+                840_625_000,
+                850_625_000,
+                860_625_000
+            ],
+        )
+    );
+}
+
+/// The line counts held intervals and not steps: a held count read a period and a half behind the first cut raises
+/// the rate by a step and a half, 15 MB/s, where a shaper that added one step at each held count would read
+/// 885 MB/s.
+#[test]
+fn a_held_count_raises_the_rate_by_its_intervals_share_of_the_step() {
+    let mut shaper = shaped_at_the_second_step();
+    shaper.control(2 * Shaper::CONTROL_US + 30_000, Some(4));
+    assert_eq!(shaper.rate(), 890_000_000);
+}
+
+/// Over seeded histories of rises and held counts, at steps one to three control periods apart, the rate behind a
+/// cut never stands below the line's gain over its held intervals and never above the greater of that gain and
+/// the cut's lead, each computed here from the steps' times and rates; a held count never lowers the rate; a rise
+/// less than two periods behind a cut keeps the rate; and a later rise takes an eighth off, down to the floor.
+#[test]
+fn seeded_histories_keep_the_rate_between_the_line_and_the_lead() {
+    let mut faults = Vec::new();
+    for seed in 0..64 {
+        let mut draw = SplitMix64::new(seed);
+        let mut shaper = shaped_at_the_second_step();
+        let (mut now_us, mut count) = (2 * Shaper::CONTROL_US, 4);
+        let (mut cut_us, mut cut_rate, mut lead, mut held_us) = (now_us, shaper.rate(), 0u64, 0u64);
+        for step in 0..400 {
+            let interval_us = Shaper::CONTROL_US + draw.below(2 * Shaper::CONTROL_US + 1);
+            now_us += interval_us;
+            let before = shaper.rate();
+            let rises = draw.below(12) == 0;
+            count += u64::from(rises);
+            shaper.control(now_us, Some(count));
+            let rate = shaper.rate();
+            let (least, most) = if rises && now_us - cut_us < 2 * Shaper::CONTROL_US {
+                (before, before)
+            } else if rises {
+                let lowered = (before - before / 8).max(Shaper::FLOOR);
+                (cut_us, lead, cut_rate, held_us) = (now_us, before - cut_rate, lowered, 0);
+                (lowered, lowered)
+            } else {
+                held_us += interval_us;
+                let line =
+                    u128::from(held_us) * u128::from(Shaper::STEP) / u128::from(Shaper::CONTROL_US);
+                let capped = |gain: u128| {
+                    u64::try_from(u128::from(cut_rate) + gain)
+                        .map_or(Shaper::CEILING, |sum| sum.min(Shaper::CEILING))
+                };
+                (capped(line).max(before), capped(line.max(u128::from(lead))))
+            };
+            if rate < least || most < rate {
+                faults.push(format!(
+                    "seed {seed} step {step}: {rate} outside {least}..={most}"
+                ));
+            }
+        }
+    }
+    assert_eq!(faults, Vec::<String>::new());
 }

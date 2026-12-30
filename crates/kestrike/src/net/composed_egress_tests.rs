@@ -258,7 +258,7 @@ fn the_first_cut_comes_within_two_steps_of_the_first_rise() {
     assert_eq!(held.risen(), Shaper::FLOOR);
 }
 
-/// One rise of the count cuts the rate once: the step of the rise acts on the count its own ask read, and the steps behind it find the count held. An owner whose step acted on the ask of the step before would leave the rise to a later step.
+/// One rise of the count cuts the rate once: the step of the rise acts on the count its own ask read, and the steps behind it find the count held. An owner whose step acted on the ask of the step before would leave the rise to a later step. The step behind the rise's raises the rate by a step of the line or more, since its interval is a control period or more, and to less than the rate the cut found, an eighth of that rate above the cut.
 #[test]
 fn a_step_acts_on_the_answer_of_its_own_ask() {
     let storage = storage(8);
@@ -286,7 +286,11 @@ fn a_step_acts_on_the_answer_of_its_own_ask() {
         "the rise's own step"
     );
     held.turns(STEP + READ + 1, Some(READ));
-    assert_eq!(held.rate(), cut + Shaper::STEP, "the step behind it");
+    assert!(
+        (cut + Shaper::STEP..before).contains(&held.rate()),
+        "the step behind it: {} above a cut to {cut} from {before}",
+        held.rate()
+    );
 }
 
 /// The reader's thread stands elsewhere, as inside a file system that hangs, and answers no ask. The owner serves on with its rate as it was. The answer that comes behind the stand is dropped, and the count of the next ask is compared with the one ahead of the stand only where less than a second lies between them: behind half a second its rise cuts the rate, and behind a second and a half it is a new baseline, from which the next rise cuts.
