@@ -63,6 +63,39 @@ pub(crate) fn of_table(commands: u32, each: u32, long: u32) -> Option<u32> {
     rest.checked_mul(each)?.checked_add(long.max(each))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shares {
+    pub reads: u32,
+    pub writes: u32,
+    gets: u32,
+    each: u32,
+}
+
+impl Shares {
+    const WRITES: u32 = 16;
+
+    /// `of` budgets `each` slots per read across `gets` reads and reserves `long + 1` slots before dividing the
+    /// remaining capacity. It returns `None` when the read share is at most `gets` slots.
+    pub(crate) fn of(commands: u32, (gets, each): (u32, u32), long: u32) -> Option<Self> {
+        let left = commands.checked_sub(long + 1)?;
+        let writes = left.saturating_sub(gets * each).max(Self::WRITES);
+        let reads = left.saturating_sub(writes);
+        (reads > gets).then_some(Self {
+            reads,
+            writes,
+            gets,
+            each,
+        })
+    }
+
+    pub(crate) fn most(self, len: u32, part: u32, (out, free): (u32, u32)) -> u32 {
+        let later = self.gets.saturating_sub(out.div_ceil(self.each) + 1);
+        let room = self.reads.saturating_sub(out + later).min(free).max(1);
+        let one = len.div_ceil(room).next_multiple_of(IO_UNIT as u32);
+        one.max(part)
+    }
+}
+
 impl Parts {
     /// A ledger for `most` long writes at once.
     pub(crate) fn holding(most: usize) -> Self {
