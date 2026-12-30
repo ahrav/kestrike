@@ -8124,3 +8124,156 @@ fn a_shard_whose_members_have_all_ended_is_released_behind_one_completed_read_at
         }
     }
 }
+
+/// The standby entry still satisfies `waiting_takeover()` after a `Refused` takeover at `Named` with next step
+/// `Stop`.
+fn refused_named(record: &ShardRecord) -> VolumeEntry {
+    use crate::failover::report::{RecoveryCheck, RecoveryNext};
+    VolumeEntry {
+        tenure: Some((
+            record.generation,
+            ActivatedEpoch::new(record.attempts * 2).unwrap(),
+        )),
+        recovery: Recovery {
+            kind: Some(RecoveryKind::Takeover),
+            outcome: Some(RecoveryOutcome::Refused),
+            check: Some(RecoveryCheck::Named),
+            next: Some(RecoveryNext::Stop),
+            attempts: Some(1),
+            ..Recovery::UNAVAILABLE
+        },
+        ..standby_entry(record)
+    }
+}
+
+#[test]
+fn a_restart_is_held_no_standby_while_a_record_of_its_host_cannot_be_completed_on() {
+    let held = (State::Held, Some(Reason::NoStandby));
+    for (at, refusing) in [(1, true), (1, false), (5, false)] {
+        let mut world = solo();
+        let mut gate = gate();
+        let record = world.records[&shard(1)];
+        if refusing {
+            let standby = record.standby.expect("shard 1 names a standby");
+            let entry = refused_named(&record);
+            assert!(entry.waiting_takeover(), "{entry:?}");
+            world.unlisted.push(shard(1));
+            world.departed.push((standby, entry));
+        }
+        world.completable.insert(shard(at), Some(false));
+        let ticked = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        assert_eq!(ticked.decisions, [Decision::Accepted], "shard {at}");
+        assert_eq!((ticked.state, ticked.reason), held, "shard {at}");
+        assert_eq!(admitted_pairs(&ticked), [], "shard {at}");
+        world.later(20);
+        let again = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((again.state, again.reason), held, "shard {at}");
+        assert_eq!(gate.halt(), None, "shard {at}");
+        world.completable.clear();
+        world.later(20);
+        let rewritten = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(admitted_pairs(&rewritten), [(1, 1)], "shard {at}");
+    }
+}
+
+#[test]
+fn an_unread_record_holds_store_and_a_rollback_holds_as_a_start_does() {
+    let mut unread_world = solo();
+    let mut unread_gate = gate();
+    unread_world.completable.insert(shard(1), None);
+    let command = start(A, release(1, NEW));
+    let unread = tick(&mut unread_gate, &mut unread_world, vec![command]);
+    assert_eq!(
+        (unread.state, unread.reason),
+        (State::Held, Some(Reason::Store))
+    );
+    assert_eq!(admitted_pairs(&unread), []);
+    for completable in [Some(true), Some(false)] {
+        let mut world = solo();
+        let mut gate = gate();
+        world.completable.insert(shard(1), completable);
+        let back = super::handed::rollback(A, release(1, NEW));
+        let ticked = tick(&mut gate, &mut world, vec![back]);
+        assert_eq!(ticked.decisions, [Decision::Accepted], "{completable:?}");
+        let (read, admits) = match completable {
+            Some(true) => ((State::Admitting, None), vec![(1, 1)]),
+            _ => ((State::Held, Some(Reason::NoStandby)), vec![]),
+        };
+        assert_eq!((ticked.state, ticked.reason), read, "{completable:?}");
+        assert_eq!(admitted_pairs(&ticked), admits, "{completable:?}");
+    }
+}
+
+#[test]
+fn a_transfer_is_refused_no_standby_while_a_record_of_its_owner_cannot_be_completed_on() {
+    for (bad, moved, id) in [(1, 1, 7), (1, 5, 8), (5, 1, 9)] {
+        let mut world = World::new();
+        let mut gate = gate();
+        world.completable.insert(shard(bad), Some(false));
+        let command = handoff(&world, moved, id);
+        let refused = tick(&mut gate, &mut world, vec![command]);
+        let named = format!("shard {moved} beside shard {bad}");
+        assert_eq!(
+            refused.decisions,
+            [Decision::Refused(Reason::NoStandby)],
+            "{named}"
+        );
+        assert_eq!(gate.unreleased().count(), 0, "{named}");
+        assert_eq!(gate.halt(), None, "{named}");
+        let command = handoff(&world, 2, 10);
+        let other = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(admitted_pairs(&other), [(2, 2)], "{named}");
+    }
+    let mut world = World::new();
+    let mut gate = gate();
+    world.completable.insert(shard(1), None);
+    let command = handoff(&world, 1, 7);
+    let unread = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(unread.decisions, [Decision::Refused(Reason::Store)]);
+}
+
+#[test]
+fn a_retry_is_held_no_standby_while_its_record_cannot_be_completed_on() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let action = first.admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(action.id, resumed());
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(100);
+    let mut spoiled = world.clone();
+    spoiled.completable.insert(shard(1), Some(false));
+    let held = tick(&mut gate, &mut spoiled, Vec::new());
+    assert_eq!(
+        (held.state, held.reason),
+        (State::Held, Some(Reason::NoStandby))
+    );
+    assert_eq!(held.admitted, []);
+    assert_eq!(gate.halt(), None);
+    world.later(1);
+    let retried = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(retried.admitted.len(), 1);
+    assert_eq!(retried.admitted[0].retry, 1);
+}
+
+#[test]
+fn an_admitted_restart_is_withheld_once_its_record_cannot_be_completed_on() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    let id = first.admitted[0].id;
+    assert_eq!(gate.deliverable(id, &world.observation()), Ok(()));
+    for (completable, withheld) in [(Some(false), Reason::NoStandby), (None, Reason::Store)] {
+        world.completable.insert(shard(1), completable);
+        let read = gate.deliverable(id, &world.observation());
+        assert_eq!(read, Err(withheld), "{completable:?}");
+        world.later(20);
+        let ticked = tick(&mut gate, &mut world, Vec::new());
+        assert_ne!(ticked.state, State::Halted, "{completable:?}");
+        assert_eq!(gate.halt(), None, "{completable:?}");
+    }
+    world.completable.clear();
+    assert_eq!(gate.deliverable(id, &world.observation()), Ok(()));
+}

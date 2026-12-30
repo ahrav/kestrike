@@ -255,6 +255,8 @@ pub(crate) struct World {
     pub(crate) parked: Vec<Shard>,
     pub(crate) unread: Vec<Shard>,
     pub(crate) capped: Vec<Shard>,
+    /// The reading of [`ShardFact::completable`] for each shard listed here; every other shard reads `Some(true)`.
+    pub(crate) completable: BTreeMap<Shard, Option<bool>>,
     /// Entries a host keeps reporting for a shard it no longer owns: a transfer's outgoing owner and its exit.
     pub(crate) departed: Vec<(Host, VolumeEntry)>,
     /// Hosts still report volumes for these shards when the directory omits them from the view.
@@ -387,6 +389,7 @@ impl World {
             parked: Vec::new(),
             unread: Vec::new(),
             capped: Vec::new(),
+            completable: BTreeMap::new(),
             departed: Vec::new(),
             omitted: Vec::new(),
             relist: Some,
@@ -516,6 +519,8 @@ impl World {
                     blocker,
                     enrolled: !self.unenrolled.contains(&record.shard),
                     capped: self.capped.contains(&record.shard),
+                    completable: (self.completable.get(&record.shard))
+                        .map_or(Some(true), |read| *read),
                 }
             })
             .collect();
