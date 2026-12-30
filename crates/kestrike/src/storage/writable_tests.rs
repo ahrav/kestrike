@@ -52,7 +52,8 @@ use super::volume_fixture::{
 use super::word::ABANDONED;
 use super::writable::INTERPOSE_BEFORE_REVALIDATION;
 use super::{
-    ExtentReservation, FillPublishError, FillReserveError, ReceiveError, ReserveError, WritableFill,
+    ExtentReservation, FillPublishError, FillReserveError, Part, ReceiveError, ReserveError,
+    WritableFill,
 };
 use crate::index::{IndexConfig, Key};
 use crate::sim::round::turn_until;
@@ -1710,6 +1711,14 @@ pub(super) fn first_chunk_end(len: usize) -> usize {
     (CHUNK - header_bytes(len as u64, CHUNK)) as usize
 }
 
+pub(super) fn whole(input: &[u8]) -> Part {
+    Part {
+        checksum: Crc32c::detect().checksum(input),
+        taken: 0,
+        behind: 0,
+    }
+}
+
 /// Streams `bytes` into `fill` through `receive`, ticking the device after each call until the fill took them all.
 pub(super) fn receive_plain<'s, 'a>(
     dev: &mut Device<'s, 'a>,
@@ -1742,14 +1751,13 @@ fn fill_verified<'s, 'a>(
     payload: &[u8],
     verified: &[(usize, usize)],
 ) {
-    let crc = Crc32c::detect();
     let mut at = 0;
     for &(start, end) in verified {
         receive_plain(dev, fill, &payload[at..start]);
         settle(&mut dev.volume, &dev.control);
         let input = &payload[start..end];
         assert_eq!(
-            fill.receive_verified(&mut dev.volume, input, crc.checksum(input), &mut ample_io()),
+            fill.receive_verified(&mut dev.volume, input, whole(input), &mut ample_io()),
             Ok(input.len()),
             "the volume takes the input at {start}..{end} whole"
         );
@@ -4962,11 +4970,14 @@ fn a_verified_input_ended_by_a_refused_submit_stores_the_record_the_encoder_buil
     let storage = wide(2, 8);
     let buffers = arena();
     let mut dev = Device::new(&storage, &buffers);
-    let crc = Crc32c::detect();
     let len = 2 * BUFFER as usize + 6000;
     // The second segment's end: the first that submits a command as the fill reaches it.
     let end = first_chunk_end(len) + 3 * CHUNK as usize;
-    for (n, (before, after)) in [(4000, 2000), (2000, 4000)].into_iter().enumerate() {
+    let cuts = [(4000, 2000), (2000, 4000), (1000, 2000)];
+    let roads = cuts
+        .into_iter()
+        .flat_map(|cut| (0..3).map(move |road| (cut, road)));
+    for (n, ((before, after), road)) in roads.enumerate() {
         let k = key(n as u8 + 1);
         let payload = bytes(len, 60 + n as u64);
         let mut fill = reserve(&storage, &k, 0, len).unwrap();
@@ -4975,15 +4986,35 @@ fn a_verified_input_ended_by_a_refused_submit_stores_the_record_the_encoder_buil
         dev.control.refuse_next(queue_full());
         let input = &payload[end - before..end + after];
         assert_eq!(
-            fill.receive_verified(&mut dev.volume, input, crc.checksum(input), &mut ample_io()),
+            fill.receive_verified(&mut dev.volume, input, whole(input), &mut ample_io()),
             Ok(before),
             "the refused submit ends the call at the segment end"
         );
+        let mut at = end;
+        if road > 0 {
+            settle(&mut dev.volume, &dev.control);
+            let part = Part {
+                taken: before,
+                ..whole(input)
+            };
+            let mut rest = input[before..].to_vec();
+            rest[after - 1] ^= u8::from(road == 2);
+            let taken = fill.receive_verified(&mut dev.volume, &rest, part, &mut ample_io());
+            if road == 2 {
+                assert_eq!(taken, Err(ReceiveError::Refuted), "{before} then {after}");
+                settle(&mut dev.volume, &dev.control);
+                fill.abort();
+                service(&storage);
+                continue;
+            }
+            assert_eq!(taken, Ok(after), "{before} then {after}");
+            at += after;
+        }
         super::volume_fixture::receive_all(
             &mut fill,
             &mut dev.volume,
             &dev.control,
-            &payload[end..],
+            &payload[at..],
             BUFFER as usize,
         );
         settle(&mut dev.volume, &dev.control);
@@ -4997,6 +5028,85 @@ fn a_verified_input_ended_by_a_refused_submit_stores_the_record_the_encoder_buil
                 .unwrap(),
         );
         retire_all(&storage, &[k]);
+    }
+}
+
+#[test]
+fn a_fragment_is_held_to_its_checksum_wherever_its_parts_and_the_record_s_chunks_end() {
+    let len = 2 * BUFFER as usize + 6000;
+    let (cut, chunk) = (first_chunk_end(len), CHUNK as usize);
+    let rows: [(usize, &[usize]); 9] = [
+        (0, &[1000]),
+        (cut - 500, &[1000]),
+        (cut - 500, &[500, 500]),
+        (cut - 6000, &[416, 7776]),
+        (cut - 6000, &[7776, 416]),
+        (cut - 100, &[4096, 4095, 1]),
+        (cut + chunk - 2000, &[1, 1, 8190]),
+        (len - 1000, &[1000]),
+        (len - 5000, &[2000, 3000]),
+    ];
+    for (row, (start, parts)) in rows.into_iter().enumerate() {
+        for changed in std::iter::once(None).chain((0..parts.len()).map(Some)) {
+            let said = format!("{parts:?} from {start}, part {changed:?} changed");
+            let storage = wide(2, 8);
+            let buffers = arena();
+            let mut dev = Device::new(&storage, &buffers);
+            let k = key(1);
+            let payload = bytes(len, 80 + row as u64);
+            let mut fill = reserve(&storage, &k, 0, len).unwrap();
+            let locator = locator_of(&storage, &fill);
+            let fresh = extent(&storage, &dev.control, locator);
+            receive_plain(&mut dev, &mut fill, &payload[..start]);
+            let total: usize = parts.iter().sum();
+            let checksum = Crc32c::detect().checksum(&payload[start..start + total]);
+            let mut taken = 0;
+            let mut ends = Vec::new();
+            for (n, &count) in parts.iter().enumerate() {
+                settle(&mut dev.volume, &dev.control);
+                let mut input = payload[start + taken..][..count].to_vec();
+                input[count / 2] ^= u8::from(changed == Some(n));
+                let part = Part {
+                    checksum,
+                    taken,
+                    behind: total - taken - count,
+                };
+                ends.push(fill.receive_verified(&mut dev.volume, &input, part, &mut ample_io()));
+                taken += count;
+            }
+            let mut expected: Vec<_> = parts.iter().map(|&count| Ok(count)).collect();
+            if changed.is_some() {
+                expected[parts.len() - 1] = Err(ReceiveError::Refuted);
+            }
+            assert_eq!(ends, expected, "{said}");
+            if changed.is_some() {
+                assert_eq!(
+                    fill.receive(&mut dev.volume, &payload[start + total..], &mut ample_io()),
+                    Err(ReceiveError::Refuted),
+                    "{said}"
+                );
+                settle(&mut dev.volume, &dev.control);
+                let stored = extent(&storage, &dev.control, locator);
+                assert!(stored[..IO_UNIT] == fresh[..IO_UNIT], "{said}: no header");
+                assert_eq!(
+                    fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                        .err(),
+                    Some(FillPublishError::Incomplete),
+                    "{said}"
+                );
+                settle(&mut dev.volume, &dev.control);
+                continue;
+            }
+            receive_plain(&mut dev, &mut fill, &payload[start + total..]);
+            settle(&mut dev.volume, &dev.control);
+            let session = dev.volume.session();
+            let built = record_bytes(&storage, k, fill.id(), session, &[], &payload);
+            assert!(extent(&storage, &dev.control, locator) == built, "{said}");
+            let lease = fill
+                .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                .unwrap();
+            assert!(dev.read(&lease) == payload, "{said}");
+        }
     }
 }
 
@@ -5016,7 +5126,8 @@ fn a_verified_input_under_another_checksum_is_refused_by_the_assertion_or_by_the
     receive_plain(&mut dev, &mut fill, &payload[..cut - 2000]);
     settle(&mut dev.volume, &dev.control);
     let input = &payload[cut - 2000..cut + 6000];
-    let other = Crc32c::detect().checksum(input) ^ 1;
+    let mut other = whole(input);
+    other.checksum ^= 1;
     let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         assert_eq!(
             fill.receive_verified(&mut dev.volume, input, other, &mut ample_io()),
