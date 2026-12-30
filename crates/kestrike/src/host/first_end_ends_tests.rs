@@ -539,7 +539,39 @@ fn a_resume_s_retirement_request_parks_on_a_status_as_a_first_acquisition_s_does
         undisturbed.took[0].is_some(),
         "the first acquisition's park publishes"
     );
-    assert_eq!(ran.took, undisturbed.took);
+    // The status of a parked request carries the request's own target and its recovery part's attempt, which
+    // state each history's own numbers: the resume's bump and its attempt are the second, the first
+    // acquisition's the first. Every other field of each publication equals the other start's.
+    let numbers = |took: &[Option<Status>]| {
+        let epoch = |status: &Status| status.target.map(|target| target.attempts);
+        let attempt = |status: &Status| status.entry.and_then(|entry| entry.recovery.attempts);
+        let read = |status: &Option<Status>| status.as_ref().map(|at| (epoch(at), attempt(at)));
+        took.iter().map(read).collect::<Vec<_>>()
+    };
+    let rest = |took: &[Option<Status>]| {
+        let level = |status: Status| Status {
+            target: status.target.map(|target| Target {
+                attempts: 0,
+                ..target
+            }),
+            entry: status.entry.map(|entry| VolumeEntry {
+                recovery: Reported {
+                    attempts: None,
+                    ..entry.recovery
+                },
+                ..entry
+            }),
+            ..status
+        };
+        let leveled = |status: &Option<Status>| status.map(level);
+        took.iter().map(leveled).collect::<Vec<_>>()
+    };
+    assert_eq!(numbers(&ran.took), [Some((Some(2), Some(2))); PARK_PERIODS]);
+    assert_eq!(
+        numbers(&undisturbed.took),
+        [Some((Some(1), Some(1))); PARK_PERIODS]
+    );
+    assert_eq!(rest(&ran.took), rest(&undisturbed.took));
 }
 
 #[test]

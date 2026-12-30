@@ -50,7 +50,7 @@ pub(crate) struct Scene<'s, 'm> {
     pub(crate) owner: TestOwner<'s, 'm, 'm>,
     pub(crate) control: SimControl,
     pub(super) nets: [Rc<RefCell<Net<'m>>>; 2],
-    pub(super) storage: &'s Storage<TestPlatform>,
+    pub(crate) storage: &'s Storage<TestPlatform>,
     pub(super) clients: [Client<'m, LinkEnd<'m>>; 2],
     /// A replacement for client 0 under a new boot nonce, on a second end
     /// of client 0's link, with its own source slots and no session until a
@@ -282,7 +282,7 @@ pub(super) fn scene_four_slots(config: OwnerConfig, put: &[u32], body: impl FnOn
     scene_over(storage, config, put, body);
 }
 
-pub(super) fn scene_over(
+pub(crate) fn scene_over(
     storage: Storage<TestPlatform>,
     config: OwnerConfig,
     put: &[u32],
@@ -1127,11 +1127,11 @@ pub(super) fn unopened<'s, 'm>(
     }
 }
 
-pub(super) fn request(slot: u16, generation: u64) -> u64 {
+pub(crate) fn request(slot: u16, generation: u64) -> u64 {
     u64::from(slot) << 48 | generation
 }
 
-pub(super) fn prepare(serial: u64, body_len: u32, ttl_ms: u32) -> impl FnOnce(&mut Header) {
+pub(crate) fn prepare(serial: u64, body_len: u32, ttl_ms: u32) -> impl FnOnce(&mut Header) {
     move |header| {
         header.allocation = serial;
         header.metadata_len = 0;
@@ -1212,7 +1212,7 @@ impl<'s, 'm> Scene<'s, 'm> {
         }
     }
 
-    pub(super) fn frame(
+    pub(crate) fn frame(
         &mut self,
         peer: usize,
         kind: Kind,
@@ -1342,7 +1342,7 @@ impl<'s, 'm> Scene<'s, 'm> {
 
     /// Turns every link and polls the owner as one controller round per
     /// poll, leaving the disk untouched.
-    pub(super) fn polls(&mut self, polls: u64) {
+    pub(crate) fn polls(&mut self, polls: u64) {
         for _ in 0..polls {
             let turn = self.turn;
             let nets = &self.nets;
@@ -1361,7 +1361,7 @@ impl<'s, 'm> Scene<'s, 'm> {
         }
     }
 
-    pub(super) fn inject(&mut self, peer: usize, header: &Header) {
+    pub(crate) fn inject(&mut self, peer: usize, header: &Header) {
         self.inject_edited(peer, header, &[], |_| {});
     }
 
@@ -1580,7 +1580,7 @@ impl<'s, 'm> Scene<'s, 'm> {
         self.owner.census().live()
     }
 
-    pub(super) fn begin(&mut self, peer: usize, at: u64, name: u8) -> u64 {
+    pub(crate) fn begin(&mut self, peer: usize, at: u64, name: u8) -> u64 {
         let begin = self.frame(peer, Kind::PutBegin, at, name, |_| {});
         let authority = self.one(peer, &begin);
         assert_eq!(authority.kind, Kind::PutAuthority, "{authority:?}");
@@ -11280,7 +11280,7 @@ fn a_waiters_retry_at_a_busy_pool_gate_keeps_it_counted() {
 }
 
 /// A fencing of tenure 0 of the store-test shard with every page fenced over `store`.
-pub(super) fn fenced_coverage(
+pub(crate) fn fenced_coverage(
     store: &crate::storage::store::sim::Shared,
     session: &crate::storage::Session,
 ) -> (

@@ -2050,7 +2050,7 @@ fn throttled_whole(pairs: u64) {
 
 #[test]
 fn one_page_write_in_a_hundred_throttled_leaves_a_thousand_acknowledged_invalidates_a_second() {
-    let _turn = crate::host::plan::tests::one_of_two_at_400_mib();
+    let _memory = crate::host::plan::tests::holding_mib(670);
     let run_us = 30_000_000;
     let paced = paced(
         64,
