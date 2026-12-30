@@ -1817,7 +1817,8 @@ pub(super) struct Waits<'c> {
     pub(super) wait_ns: u64,
 }
 
-const PAUSE: std::time::Duration = std::time::Duration::from_micros(100);
+/// Between two looks for the end of a phase. Each sleep halts a processor of the guest and each end of one wakes it through the host below, so a short one costs every processor of the host.
+const PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
 
 impl Waits<'_> {
     fn now(&self) -> Result<u64, String> {
