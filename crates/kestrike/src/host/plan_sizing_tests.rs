@@ -1793,6 +1793,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
          and the two on the other parity all of them; with two pairs each, all five did alike.",
         pairs[0].0
     ));
+    page.states(&format!(
+        "An owner sends its commands over the first of its two pairs, and starts a read or a fill over the other only \
+         while {0} commands stand out on the first. The first pairs of a drive's ranges are odd and even by turns, so \
+         owners that each have few commands out share both halves of the drive. An owner alone on its drive uses one \
+         half of it until {0} commands are out.",
+        crate::storage::AttachShape::second_pair_at(DeviceKind::Nvme)
+    ));
     assert_eq!(local.storage.volume().pages_out, 3);
     page.states(&format!(
         "The count of three is that of an owner alone on its drive: each of two owners keeps {} out and each of three \

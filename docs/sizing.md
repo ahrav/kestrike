@@ -1137,10 +1137,14 @@ number and half to those of even number, and an owner's two pairs are one of
 each, so each owner reaches the whole drive. In one reading of five owners with
 one pair each, the three on queues of one parity completed 283,000 to 284,400
 of the 295,919 operations of 4,096 bytes a second asked of each, and the two on
-the other parity all of them; with two pairs each, all five did alike. It holds
-168 gets and 23 puts, 191 request slots, and gives each of two clients a share
-of 95 and a session 95 slots, 11 of them for a client's puts. At most 24 writes
-stand open at the device at once: the
+the other parity all of them; with two pairs each, all five did alike. An owner
+sends its commands over the first of its two pairs, and starts a read or a fill
+over the other only while 72 commands stand out on the first. The first pairs of
+a drive's ranges are odd and even by turns, so owners that each have few commands
+out share both halves of the drive. An owner alone on its drive uses one half of
+it until 72 commands are out. It holds 168 gets and 23 puts, 191 request slots,
+and gives each of two clients a share of 95 and a session 95 slots, 11 of them
+for a client's puts. At most 24 writes stand open at the device at once: the
 23 write slots and the metadata slot. Its arena holds 288 read buffers and 64
 write buffers of 131,072 bytes, 16 maintenance buffers and 1,336 receive
 buffers: 73,400,320 bytes, 35 pages of 2 MiB. On `nvme` the owner takes 32

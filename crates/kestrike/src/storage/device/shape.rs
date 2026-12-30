@@ -874,6 +874,13 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn second_pair_at(kind: DeviceKind) -> u32 {
+        match kind {
+            DeviceKind::Nvme => 72,
+            DeviceKind::Ebs | DeviceKind::Hdd => 0,
+        }
+    }
+
     pub(crate) const fn pages_out_of(kind: DeviceKind, owners: u8) -> u32 {
         const AT_THE_DRIVE: u32 = 4;
         let Some(most) = Self::facts(kind).pages_out else {
@@ -1667,6 +1674,12 @@ mod tests {
             );
             assert_eq!(row, (pairs, entries), "{kind}");
         }
+    }
+
+    #[test]
+    fn an_nvme_owner_opens_its_second_pair_at_72_commands_and_no_other_kind_waits() {
+        let kinds = [DeviceKind::Nvme, DeviceKind::Ebs, DeviceKind::Hdd];
+        assert_eq!(kinds.map(AttachShape::second_pair_at), [72, 0, 0]);
     }
 
     #[test]

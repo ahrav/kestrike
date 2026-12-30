@@ -2018,7 +2018,8 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             pairs: taken,
             part,
         });
-        let slots = Slots::over(records, taken, limits.commands);
+        let turn = (0, AttachShape::second_pair_at(kind));
+        let slots = Slots::preferring(records, taken, limits.commands, turn);
         super::connect::admit_within(
             deadline,
             "the attach outlived its deadline ahead of its timeout registration",
