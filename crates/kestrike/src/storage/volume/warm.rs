@@ -611,17 +611,6 @@ thread_local! {
     pub(super) static WITHDRAW_AT_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Converts `job`'s entries on a helper, judging each by these rules in order (RETAINED-OR-REFUSED): an extent past
-/// the payload or of zero units, a tail of [`IO_UNIT`] bytes or more, a slot at or past the slot count, or a chunk
-/// of the piece or a place in its run that 32 bits cannot name refuses the attempt `Bounds`; an entry whose portable
-/// pair is [`PortableExpiry::ABSENT`] at any reading, whose pair [`Recovery::retained`] judges `Expired`,
-/// whose `(key, version)` the coverage covers, or of version 0 whose key the coverage touches, as FILL admission
-/// judges version 0, is omitted; an entry of other than one extent, a pair withheld for any
-/// other cause, a malformed pair other than the absent one included, a record length that names no payload within
-/// `max_units` units, or a record the writer's session does not admit refuses it `Unrestorable`; every other entry
-/// restores. A job stops at its first refusal and drops its remaining chunks on the helper. The restored entries leave as one run ascending by
-/// slot and the late entries by lane, which the installs merge; each carries its fingerprint, which the destination's
-/// collision check at the marks groups its pairs by.
 pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
     let ((root, local), (before, reading)) = (job.contracts, job.sample);
     let recovery = Recovery::new(&root, &local, &reading, before);
