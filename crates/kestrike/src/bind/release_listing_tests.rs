@@ -195,8 +195,8 @@ fn version_refusal(answer: &Result<(), BindError>) -> Option<&Refusal> {
 /// An `ip` below 6.2.0 is refused ahead of a bind's first other `ip`
 /// process, iproute2 6.0.0 and 6.1.0 alike:
 /// the bind of an ENI answers `IpVersion` with the reader's refusal of that
-/// version, which prints as `Eni(Unverifiable("version"))` with the
-/// version behind it, starts no `ip`
+/// version, prints as the refusal's name, `Eni(Unverifiable("version"))`,
+/// starts no `ip`
 /// beside the read of the version, fed or unfed, writes no driver file
 /// and leaves no record.
 #[test]
@@ -209,15 +209,10 @@ fn a_bind_under_a_tool_below_the_floor_is_refused_ahead_of_its_first_other_ip_pr
             Some(&Refusal::Below(version)),
             "{line:?}: {answer:?}"
         );
-        let printed = answer.expect_err("the bind is refused").to_string();
-        let Version(major, minor, patch) = version;
         assert_eq!(
-            printed,
-            format!(
-                "Eni(Unverifiable(\"version\")): the host's `ip` is iproute2 \
-                 {major}.{minor}.{patch}, below 6.2.0"
-            ),
-            "the refusal's line under {line:?}"
+            answer.expect_err("the bind is refused").to_string(),
+            "Eni(Unverifiable(\"version\"))",
+            "the refusal's name under {line:?}"
         );
         assert_eq!(
             (&runs[..], &starts[..], driver_writes, record),
@@ -269,9 +264,10 @@ fn a_bind_under_a_version_line_outside_the_form_is_refused_ahead_of_its_first_ot
 }
 
 /// A bind whose run of `ip -V` fails answers with that run's own error:
-/// `IpVersion` carries it, and the refusal prints it behind the name
-/// `Eni(Unverifiable("version"))`, so the line an operator reads tells a
-/// failed run from an old tool. The bind starts no `ip` beside that run,
+/// `IpVersion` carries it, where the refusal prints as its name,
+/// `Eni(Unverifiable("version"))`, so a caller tells a failed run from an
+/// old tool, as the bind tool does in the line of the refusal's cause.
+/// The bind starts no `ip` beside that run,
 /// writes no driver file and leaves no record. A bind that answered every
 /// failure of the read with the word `version` alone fails here.
 #[test]
@@ -288,8 +284,8 @@ fn a_bind_whose_version_read_fails_answers_with_the_run_s_own_error() {
     );
     assert_eq!(
         answer.expect_err("the bind is refused").to_string(),
-        "Eni(Unverifiable(\"version\")): refused",
-        "the refusal's line"
+        "Eni(Unverifiable(\"version\"))",
+        "the refusal's name"
     );
     assert_eq!(
         (&runs[..], &starts[..], driver_writes, record),
@@ -336,7 +332,7 @@ fn a_release_reads_the_tool_s_version_behind_its_device_checks_and_its_group_gua
         "a recorded ENI whose PCI device ID is no ENA's: {unrecorded:?}"
     );
     assert_eq!(left(), (vec![], 0, true), "behind the refused device");
-    fixture.file(&device, "0xec21\n");
+    fixture.file(&device, "0xec20\n");
     let group = (fixture.host.dev).join(format!("vfio/noiommu-{}", group_of(ENI_BDF)));
     fixture.hold(&group);
     let held = binder.release(&[]);

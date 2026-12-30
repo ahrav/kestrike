@@ -499,8 +499,9 @@ fn a_line_an_index_leads_fails_a_release_at_its_network_step_ahead_of_every_rout
 /// and the record kept as the bind wrote it, behind its address and ahead
 /// of every route command. The control's listing is one route shorter
 /// and ends inside the bound: the same release replaces its recorded
-/// route and removes the record. A release that read its routes under a
-/// wider bound, or went on behind the failed read, fails here.
+/// route and removes the record. A runner that captured more than 1 MiB of
+/// a tool's output, or a release that went on behind the failed read,
+/// fails here.
 #[test]
 fn a_route_listing_past_the_bound_of_a_tool_run_fails_the_network_step_with_the_record_kept() {
     /// What the tool runner captures of a tool's standard output.

@@ -2449,7 +2449,8 @@ impl Kernel for FakeKernel {
     /// nothing where no case did: a real tool fed no command prints
     /// nothing. `-force -batch -`, which runs every line, is a neighbor
     /// read's run of keyed proxy lookups
-    /// ([`looked_up`](FakeKernel::looked_up)). A process that prints more
+    /// ([`looked_up`](FakeKernel::looked_up)), which is answered ahead of
+    /// the bound below. Every other process that prints more
     /// than the tool runner captures of a tool's standard output
     /// (`LIMITS` in `tool.rs`) fails as `FileTooLarge`, behind its
     /// commands, as the runner stops such a tool.

@@ -375,10 +375,11 @@ pub enum BindError {
     /// closed form's floor ([`Binder::admit_ip`]): the run of `ip -V`
     /// failed, or its line stands outside the form or names a version
     /// below the floor. The refusal comes ahead of every other `ip`
-    /// process, every device lock and every driver write. It prints under
-    /// the refusal's name, `Eni(Unverifiable("version"))`, with the error
-    /// behind it: the run's own for a failed run, and the form's
-    /// [`listing::Refusal`] for a line it refuses.
+    /// process, every device lock and every driver write. It prints as
+    /// the refusal's name, `Eni(Unverifiable("version"))`, and carries
+    /// the error of the read for its caller: the run's own for a failed
+    /// run, and the form's [`listing::Refusal`] for a line it refuses. The
+    /// bind tool prints that error in the line of the refusal's cause.
     IpVersion(io::Error),
     /// A bind returns `Changed` when the request resolves to another
     /// controller after either in-use check grants its claim; when the
@@ -525,10 +526,7 @@ impl fmt::Display for BindError {
             Self::Request => f.write_str("Request"),
             Self::Wc(error) => write!(f, "Wc({error})"),
             Self::Eni(error) => write!(f, "Eni({error:?})"),
-            Self::IpVersion(error) => {
-                let named = EniError::Unverifiable("version");
-                write!(f, "Eni({named:?}): {error}")
-            }
+            Self::IpVersion(_) => write!(f, "Eni({:?})", EniError::Unverifiable("version")),
             Self::Changed => f.write_str("Changed"),
             Self::Posture => f.write_str("Posture"),
             Self::Group => f.write_str("Group"),

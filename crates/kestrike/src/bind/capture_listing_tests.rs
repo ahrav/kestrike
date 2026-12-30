@@ -174,7 +174,8 @@ fn an_alternative_name_with_a_word_of_a_kernel_s_own_rule_refuses_the_capture_wi
 /// address listing holds no word, a name of two spaces, of one tab and of
 /// no byte alike, and its three classes read as not whole. The control:
 /// beside a link with no such name the same rule listing names no name of
-/// the ENI, and the capture gives its state. A capture that took such a
+/// the ENI, the capture gives its state and each class reads whole. A
+/// capture that took such a
 /// name would give its state beside the rule that selects by it.
 #[test]
 fn an_alternative_name_with_no_word_refuses_the_capture_with_text() {
@@ -188,15 +189,26 @@ fn an_alternative_name_with_no_word_refuses_the_capture_with_text() {
             "{name:?}"
         );
     }
-    let fixture = Fixture::new(512);
-    let kernel = FakeKernel::new(&fixture.host);
-    let link = fake_links::ens6().altname("  ");
-    fake_links::script_addresses(&kernel, &link, &[fake_links::ens6_address()]);
-    let listed = Some(rules.to_owned());
-    kernel.outputs.borrow_mut().insert(RULES.into(), listed);
-    let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
-    assert_eq!(state.map(drop), Err(EniError::Unverifiable("text")));
-    let classes = kept.classes();
+    // The capture's answer and the classes its listings give, for the ENI's link `link`.
+    let read = |link: &Link| {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        fake_links::script_addresses(&kernel, link, &[fake_links::ens6_address()]);
+        let listed = Some(rules.to_owned());
+        kernel.outputs.borrow_mut().insert(RULES.into(), listed);
+        let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
+        (state.map(drop), kept.classes())
+    };
+    let (state, classes) = read(&fake_links::ens6());
+    assert_eq!(state, Ok(()));
+    for class in [&classes.defaults, &classes.tables, &classes.rules] {
+        assert!(
+            class.whole,
+            "the control: beside a link with no such name each class reads whole: {classes:?}"
+        );
+    }
+    let (state, classes) = read(&fake_links::ens6().altname("  "));
+    assert_eq!(state, Err(EniError::Unverifiable("text")));
     for class in [&classes.defaults, &classes.tables, &classes.rules] {
         assert!(
             !class.whole,

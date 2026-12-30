@@ -1444,7 +1444,15 @@ fn bind_slip(
             record,
         } => other_owner_slip(bdf, state_dir, record, arguments),
         BindError::Eni(error) => eni_slip(error, arguments, classes),
-        BindError::IpVersion(_) => eni_slip(&EniError::Unverifiable("version"), arguments, classes),
+        BindError::IpVersion(read) => {
+            // The slip of `version`, with the error of this run's read behind its cause.
+            let mut slip = eni_slip(&EniError::Unverifiable("version"), arguments, classes)?;
+            slip.cause = format!(
+                "{}; the tool's read of ip -V ended with: {read}",
+                slip.cause
+            );
+            Some(slip)
+        }
         BindError::Wc(
             WcError::Manifest(_)
             | WcError::ManifestFile { .. }
@@ -6750,14 +6758,17 @@ mod tests {
             bind_lines(&unknown, &eni, None),
             ["kestrike-bind: Eni(Unverifiable(\"other\"))"]
         );
-        // A bind's failed read of the tool's version prints under the same name, with the read's
-        // error behind it, and takes the cause and the remedy of `version`.
+        // A bind's failed read of the tool's version prints the same first line, and the cause
+        // of `version` with the read's own error behind it.
         let unread = BindError::IpVersion(io::Error::other("the run of ip -V failed"));
         let lines = bind_lines(&unread, &eni, None);
         assert_slip(
             &lines,
-            "kestrike-bind: Eni(Unverifiable(\"version\")): the run of ip -V failed",
-            &["its run failed or wrote to its standard error"],
+            "kestrike-bind: Eni(Unverifiable(\"version\"))",
+            &[
+                "its run failed or wrote to its standard error; the tool's read of ip -V ended \
+                 with: the run of ip -V failed",
+            ],
             &[],
         );
         assert_eq!(lines[2], escalate, "a failed read of the version");
