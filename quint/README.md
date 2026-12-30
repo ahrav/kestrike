@@ -2923,8 +2923,9 @@ completion is held, compares that sample with the model's decision, and
 requires the record behind the exit to equal it. The two lost replies differ
 in that record alone: with the transfer stored the process exits deposed, and
 without it the process ends in one planned same-host restart. No record lies
-above the drain's cut in these runs, since the client only reads behind the
-fill; `handoffSealed` holds the removal pending at the stop
+above the cut on the exit's own pass. The workspace test also runs the same
+traces over a standing checkpoint with the fill's INSERT above its cut;
+`handoffSealed` holds the removal pending at the stop
 ([Replay of the suffix manifest](#replay-of-the-suffix-manifest)). The three
 traces end before target activation.
 
@@ -2986,7 +2987,7 @@ holder.
 | `command`, `observe` | `admit` answers `Ok`; the withdrawal is delivered |
 | `fenceEnd` | `Reconciler::deposition` of the stored record's owner and standby for the host of the entry the step names, the owner or another host of the set, then `Reconciler::end_deposed` with that host's instance as its lookup |
 | `fenceMark` | `Reconciler::deposition` for that host, then `Reconciler::mark_deposed` over two settled listings that omit its instance |
-| `planDrain` | the attempt goes on serving; the replay writes into the stored records what the transfer's job reads and the model has no part for |
+| `planDrain` | the attempt goes on serving; the replay supplies a checkpoint, clears the fixture's spare and states the standby's limits in the volume record |
 | `transferStart` | the withdrawal for `Cause::Planned` is delivered, and `Job::Transfer` starts on an inline lane over the attempt's proxy; its read of the active volume's record is answered, and its shard write waits as the model's request |
 | `transferReply`, `transferTimeout` | the write's outcome, or `Unknown`, returns to the job, whose completion is the phase `transferred`, `transferRefused` or `transferUnknown` |
 
@@ -2994,7 +2995,8 @@ After every step, the initial state included: the stored shard record's
 owner, `E` and standby equal `rec` (the owner and `E` on a trace from
 `init`, where the model names `h2` standby from `E = 0` and the code's
 record names one only after the owner's fresh Report); the store's own
-decisions so far are `decided`; on a trace from
+decision on the last shard write it decided for each process is the one
+`decided` holds; on a trace from
 `reclaimInit`, each host's latest entry of the stored volume record, read
 behind any mark, is `live`, `ended` or `gone` as the model's newest entry of
 that host is, and the fence's mark stands behind it
@@ -3014,7 +3016,9 @@ holds `registered` false and at its volume reread where it holds it true,
 and the read it waits at there and behind its Register names the volume the
 stored shard record holds as active; a
 sequence that returned its boundary
-value released its driver with no command outstanding; and `admit`, for a
+value released its driver with no command outstanding; the turn at which a
+restart or a takeover returned its boundary value is the model's `fb` row of
+that process, which holds no row ahead of that turn; and `admit`, for a
 device read, a fill and a reply on a serving-clock reading that is the
 trace's `turn`, answers `Ok` for exactly the processes that are in `fb` and
 `active` or `draining`.
@@ -3059,17 +3063,21 @@ The code and the model differ in seven places the replay states:
   the withdrawal: the drain's stages are the owner's, outside the replay's
   world. At a draining state the three admissions agree and are `Ok`; the
   phase is also read for the attempt's stand, which must be a serving attempt's.
+  The replay takes the phase `draining` only between an attempt's `planDrain`
+  and its withdrawal, where it takes no other, and the process of a `command`
+  event must be `active`.
 - The model's `transferStart` reads the tenure, `E`, the standby and the
   volume. The code reads more and refuses more: `flip::transferred` refuses a
   record that names no checkpoint, and `Job::Transfer` refuses a volume record
   that is not active, that holds a modification, that enrolls no pair for the
   target, that holds no preemptable pair of the owner, or whose limits for the
-  target, where both are stated, do not cover the owner's. `planDrain` therefore writes a checkpoint of
-  the attempt's session into the shard record. It also writes one value of the
-  limits for the two hosts into the volume record, so that the job's comparison
-  runs, which passes over a pair that states none, and takes out the spare the
-  fixture's record names, since the model's root names none, so the job's read
-  of the replacement receipt is not driven. The model conditions the write on
+  target, where both are stated, do not cover the owner's. `planDrain` therefore supplies a checkpoint of
+  the attempt's session, clears the fixture's spare to match the model root,
+  so that the job's read of the replacement receipt is not driven, and states
+  the standby's limits in the volume record. The job compares those with the
+  limits supplied by the outgoing storage, and it passes over a pair that
+  states none. At `transferStart` the owner of the record that the job's shard
+  write proposes is the `to` of the model's pending transfer. The model conditions the write on
   the record's fields, the code on its version.
 - Behind a refused or an unknown transfer the model starts the outgoing
   owner's restart once the record names that host. The product's planned exit
@@ -3208,8 +3216,16 @@ third host in the model's entries, the action and each kind of argument a
 recipe names for a step, a fence step's host among them, and the recipe's
 length, a handoff trace with the store's decision or the transfer's reply
 dropped, or with the recorded owner, the decision, the phase, the
-withdrawal's cause or a row of `fb` altered alone, a transfer's job started
-with no withdrawal and one that sends a request behind its shard write, an
+withdrawal's cause or the rows of `fb` altered alone (a row cut to its key, a
+row doubled, one added with no turn or a later one, and a restart's row one
+step ahead of its boundary value or with another turn at that step), the pending transfer's
+recipient altered, a command of the draining attempt, the phase `active` at
+the drain and `draining` on a trace with no drain, the model's outcome
+altered alone at the step that decides each of the seven handoff traces (the
+restart's result, the store's decision on the refused and on the late
+transfer, and the admission of a command), a transfer's job started
+with no withdrawal and a transfer's thread that sends a request behind the
+job's completion, an
 arm's Register
 that the model places elsewhere than the code (the process's `registered`
 or `fencing` altered at the bump's reply or at the Register's step, on the
@@ -5888,7 +5904,7 @@ case takes the first module alone of each source file.
 | 1. The published cut's membership is the multi-step capture's checkpoint, and the allocator frees no unit the suffix holds | `join-capture-suffix-safety` (`CutIsCapture`, `AllocatorHonorsHold`), mutants `release-ignores-hold`, `pass-published-at-completion` | new: capture with suffix |
 | 1. A recovery from the pass's cut loads every eligible member of S, with abort, refusal and host loss between the boundaries | `join-capture-suffix-safety` (`CheckpointRecovered`); reach `witnessSavedExcluded`, `witnessSavedKept`, `witnessReuseAfterDurable`, `witnessLostMidPass`, `witnessAbandonedRecovered`, `witnessRefusedInPass` | new: capture with suffix |
 | 2. Page CAS monotonicity, fencing, carry-forward and refusal of covered FILLs | `coverage-safety`, `coverage-run-ackBeforeSuccessorFence`, `coverage-run-successorFenceBeforeCover`, `coverage-run-carryAfterConfirm`, `coverage-run-successorRefusesAckedFill` | coverage alone; not rechecked. `coverage-safety` and the family's other free searches run to `BOUND = 9` steps, and a FILL that tenure 2 decides beside an acknowledgment of tenure 1 takes at least ten steps: from a start with tenure 1 fenced, tenure 2 needs submission, commit and successful reply for each of its two fences, its FILL takes one step, and tenure 1's INVALIDATE needs submission, commit and successful reply. An unfenced start also requires tenure 1 to fence both pages, raising the minimum by six steps to sixteen. At `BOUND = 9` the family's free searches of the unmutated model cannot reach such a FILL. The following seven directed runs schedule one and check safety at each reached turn, with the stated outcome required if the recipe reaches its last turn: `successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`, `carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey` and `fencedBeforeFirstFill` |
-| 2. Recovery excludes an invalidation it reads from the ghost sets `acked` and `covered` | `preserve-safety` (`NoResurrection`, `eligibleIn`) | preservation alone, atomic invalidation |
+| 2. Recovery excludes an invalidation it reads from the ghost sets `acked` and `covered` | `preserve-safety` (`NoResurrection`, `eligibleIn`) | preservation alone, atomic invalidation: no scheduler there takes `cover`, so `covered` equals `acked` in every state of that search and decides nothing in it; the join's row below holds what `covered` alone excludes |
 | 2. Every invalidation exclusion recovery applies is covered by the successor's fenced coverage and no acknowledged INVALIDATE is reinstated, across CAS commit, failed condition, lost reply and timeout; recovery loads key 1's entry, which no INVALIDATE targets, and key 0's entry when its INVALIDATE failed its condition, and loads no entry the successor's fenced coverage covers, key 0's entry among them when its INVALIDATE committed without an acknowledgment | `join-coverage-preserve-safety` (`ExclusionCovered`, `CoveredExcluded`, `InvalidationNotReinstated`, preservation's `LossIsFaultLocal` and `Retained`); reach `witnessAckedExcludedRetained`, `witnessSuccessorRefusesAcked`, `witnessFailedCasRetained`, `witnessLostReplyExcluded`; mutants `recover-before-page-fence`, `exclusion-at-submission`, `acknowledged-entry-stays-live`, `recover-reads-acks-alone` | new: coverage with preservation |
 | 2. At a successor's drop of the refused checkpoint, which follows its fence of every coverage page and writes none, that tenure's coverage covers every acknowledged invalidation (catalog entry G3 of the cold fallback's specification) | `join-coverage-preserve-safety` (`DropCovered`, `AcksAgree`); reach `witnessFallbackKeepsAcked`; mutant `fallback-before-page-fence` | new: coverage with preservation's fallback; the cold incarnation's own fences and fills need a third coverage tenure and are outside this instance |
 | 3. The possibly named set under exact-version Publishes and Confirms, unknown outcomes, shrink and slot quarantine | `prefix-safety`, `prefix-run-cxA2f`, `prefix-run-confirmExact`, `prefix-mutant-shrink-ignores-later`, `prefix-mutant-timeout-frees-slot` | prefix alone |
@@ -5899,7 +5915,7 @@ case takes the first module alone of each source file.
 | 4. Behind an acknowledgment that a client observed, neither the acknowledging tenure nor a later one fills or hands out the covered version, over a restart, the generation write and the return of the old disk, with a page reply that a displaced tenure adopts late | `join-coverage-replacement-safety` (`NoCoveredBytes`, `NoCoveredBytesOnceAdopted`, `ObservedIsAdopted`); reach `witnessOldDiskReopened`, `witnessNewDiskReopened`, `witnessReturnThenServes`, `witnessLateReply`, `witnessLateReplyBehindReturn`, `witnessUnknownCommit`; mutants `generation-write-clears-the-pages`, `warm-load-keeps-covered-entries`, `refused-write-acknowledged`, `displaced-fill-ignores-coverage` | new: coverage at three tenures with preservation's image of each of two disks |
 | 4. No tenure of the new generation serves from the old disk | `join-coverage-replacement-safety` (`OldDiskStaysClosed`); reach `witnessReturnThenServes`, `witnessReturnBehindLabel`; mutants `generation-write-keeps-the-label`, `label-compare-admits-any-disk` | new: the same projection, which checks the label compare as the model states it; the label's two roots and its pending state stay with `tla/Device.tla`, and the code's compare with the tests of `single-reach-label-decides-every-open` |
 | 4. The rest of I2: a tenure displaced ahead of the acknowledgment answers no GET with the covered version behind it | open in this record | the wait of a new generation carries it for a disk that one host reaches; `overlap-W-H3` and `overlap-W-H4` check the order of that tenure's last hit and its successor's first acknowledgment, under the premises of `W` on the two hosts' clocks, and neither they nor the wait's record claim I2 |
-| 5. In every state of one pass, the walk in steps, the saved removals, the placement, each unit's write and read-back, the submission and the Publish's settlement among them, the record names one capture's cut and entries, from the Publish's commit on the named slot is the placed one with every unit read back, the store does not name the slot that the pass still writes, and a recovery behind the host's loss is warm and loads exactly the named capture's members and the INSERTs whole on the medium from its cut on, less those that a whole REMOVE excludes, one with a hole from the cut on ahead of it aside | `join-pass-publication-safety` (`NamedCutGivesOneMembership`); reach `witnessLostBeforeCommit`, `witnessUnknownPublishRecovered`, `witnessLostAfterCommit`, `witnessAppliedBehindLoss`; mutants `publish-before-read-back`, `replay-from-earlier-cut` | new: capture with suffix and prefix, one pass a trace. Several captures of a tenure stay with `prefix-safety` and `join-prefix-saturation-safety`; a slot's late landing and its second use, for a pass whose snapshot is one step, with [the displaced writer model](#displaced-writer-model) |
+| 5. In every state of one pass, the walk in steps, the saved removals, the placement, each unit's write and read-back, the submission and the Publish's settlement among them, the record has the named capture's cut and INSERT ids, from the Publish's commit on the named slot is the placed one with every unit read back, the store does not name the slot that the pass still writes, and a recovery behind the host's loss is warm and loads exactly the named capture's members and the whole INSERTs from its cut up to the first hole, less entries that a whole REMOVE before that tail excludes | `join-pass-publication-safety` (`NamedCutGivesOneMembership`); reach `witnessLostBeforeCommit`, `witnessUnknownPublishRecovered`, `witnessLostAfterCommit`, `witnessAppliedBehindLoss`; mutants `publish-before-read-back`, `replay-from-earlier-cut` | new: capture with suffix and prefix, one pass a trace. Several captures of a tenure stay with `prefix-safety` and `join-prefix-saturation-safety`; a slot's late landing and its second use, for a pass whose snapshot is one step, with [the displaced writer model](#displaced-writer-model) |
 
 Records: `join-capture-cut-durable-suffix-model`,
 `join-coverage-ack-recovered-membership-model`,
@@ -6044,8 +6060,9 @@ capture 0 is the record's first checkpoint, with no entry and the cut 0.
 Reductions: `CAP = 1` as in `captureSuffix`; one pass runs in a trace, since no
 action of the capture model returns to its idle phase; the two units go in one
 order. A reply that is lost behind the commit is the history that gives it up
-ahead of the commit, and a host that is lost while it waits is the one that
-gives it up ahead of the loss. No step turns the suffix's ring, and a search
+ahead of the commit. A host can be lost while it waits; a commit of that
+Publish behind such a loss is reached as the history that gives the reply up
+ahead of the loss, at the cost of a turn. No step turns the suffix's ring, and a search
 over the same root and bound finds the capturing tenure's room, start and floor
 unmoved in every state, so `publishPass` ahead of the learned success gives the
 writer nothing. A stale unit attempt needs a second capture and has no step.
@@ -6155,27 +6172,30 @@ DURABLE and NEW-EXCLUSION as the suffix model does, and the bound of 27 steps
 ends histories that could go on.
 
 Its two mutants break the property at the commit, ahead of a recovery. Where a
-REMOVE sealed ahead of the pass is not on the medium at the loss,
+REMOVE of entry 1 sealed before the pass stays off the medium through recovery
+in the 23-step history,
 `replay-from-earlier-cut` then loads the entries 1 and 2 where 2 alone is due:
 its replay from the cut 0 takes the entry that the named capture leaves out.
 `suffix-mutant-cut-at-publish`, whose later cut skips a recorded REMOVE, and
 `pass-published-at-completion`, whose checkpoint loses the saved member, stand
-for loads that a wrong cut or a wrong checkpoint changes. The half of the
+for a wrong-cut load and a wrong checkpoint at completion, respectively. The half of the
 property that keeps the placed slot apart from the named one ahead of the
 commit has no mutant among the cases. The edit that places the pass on the
 named slot fails it at `place`; without that half the edit fails at the commit
-alone, so a pass lost ahead of its commit would pass. No case holds those runs.
+alone, even after loss; a history ending without a commit would pass. No case
+holds those runs.
 
 The clause on the recovery compares what the successor loads, as one equality
 over id, key and unit, with the named capture's members and the INSERTs whole
-on the medium from its cut on, less those that a whole REMOVE excludes. A
+on the medium from its cut up to the first hole, less those that a whole REMOVE excludes. A
 REMOVE with a hole from the cut on ahead of it excludes none, since the load
 takes that hole for the tail. No term reads what the replay itself reports of
 an entry that it leaves out. Over the pass's own capture no recovery within 27
 steps meets a whole INSERT at or above the cut: the least such history has 30.
 So behind the commit the journal is checked for REMOVEs alone, and its INSERTs
-are checked over the empty checkpoint at the cut 0. The clause has no mutant
-among the cases, which edit `joins.qnt` alone. Four wrong replays in a copy of
+are checked over the empty checkpoint at the cut 0. The recovery clause does
+not fail first in either registered mutant; their mutation lists edit
+`joins.qnt` alone. Four wrong replays in a copy of
 `suffix.qnt` fail it by hand: one that drops a removed member as
 superseded with no successor, one that counts the open block's INSERT, one
 that leaves out a landed INSERT with no completion, and one that lets a REMOVE

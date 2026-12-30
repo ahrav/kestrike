@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "join-pass-publication-named-cut-membership-model",
-    "reason": "Its invariant states NamedCutGivesOneMembership for one capture pass, from its start to the settlement of its Publish, with a loss of the host at each step. The search is bounded, and no step of the module is tied to the code."
+    "reason": "Its invariant states NamedCutGivesOneMembership for one capture pass, from its start to the settlement of its Publish, with host loss enabled while the capturing tenure serves and a turn remains. The search is bounded, and no step of the module is tied to the code."
   }
 }

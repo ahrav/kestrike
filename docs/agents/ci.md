@@ -2548,14 +2548,15 @@ when the step's test selection or the nightly pin changes.
   614 case-seconds at eight workers one case at a time on that host under the
   same versions, `join-coverage-replacement-safety` 449 seconds for 11,265,567
   distinct states,
-  the seven join cases of the projection `pass-publication`, which took 1,055
+  the seven join cases of the projection `pass-publication` with the recovery
+  clause as it stood ahead of commit `606128696c`, which took 1,055
   case-seconds at eight workers one case at a time on a 16-vCPU Graviton4
   (Neoverse V2) host under the same versions, beside another search there,
   the 100 payload cases, which took 1,793 case-seconds at eight workers one case
   at a time on a 32-vCPU share of a Graviton4 host under the same versions,
   `payload-safety` 416 seconds for 9,039,731 distinct states and
   `payload-beside-safety` 314 for 6,917,100,
-  the `tenure-replay` case, whose test regenerated its 22 traces eight Quint
+  the `tenure-replay` case, whose test regenerated its then 22 traces eight Quint
   runs at a time and replayed them in 21.1 to 21.7 seconds in three runs on an
   8-vCPU aarch64 host under Quint 0.33.0 and that host's aarch64 build of
   Node.js v24.22.3, after the build, 21.2 to 21.8 seconds in two of those
