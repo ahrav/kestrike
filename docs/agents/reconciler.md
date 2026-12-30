@@ -2873,8 +2873,12 @@ a volume no health. Its shard's row reads as it does over an available
 volume, and no line of the tick names it. The ticket `volume-unjudged`
 fires once the count stands above zero on 36 statuses in a row. At the
 default tick of 10 s that is 6 minutes, one more than the 5 minutes between
-two of EC2's volume status checks, so a new volume's wait for its first
-check raises none. A status whose volume listing failed counts every read
+two of EC2's volume status checks, so one new volume's wait for its first
+check raises none by itself. Three things can bring the run to 36:
+six failed listings directly around the wait, a second volume whose wait
+overlaps the first one's, and a shard record that no tick reads, beside
+which no status ends the run. At a tick under 8.4 s the 5 minutes alone
+are 36 statuses. A status whose volume listing failed counts every read
 shard's volume and counts toward the row, so a listing that fails now and
 then ends no run. A listing that fails on 36 statuses in a row raises the
 row beside `volumes-unread`, which came at the sixth: read the count from a
