@@ -329,9 +329,6 @@ const ENGINE_WORDS: &str = "the engine budget is `engine_bytes`; the charge grow
 const BUFFER_BYTES: u32 = 16_384;
 const WARM_READS: u64 = 2;
 const CHUNK: u32 = 8192;
-/// The plan's own bound on the writes that stand open at once, which it hands the rule: none, so the rule's
-/// count stands.
-const OPEN_WRITES: Option<u32> = None;
 /// The payload commands and bytes of one owner turn. Where a large record leaves in several commands, the turn
 /// takes the commands of `COMMAND_BYTES` bytes.
 const COMMANDS: usize = 8;
@@ -1382,7 +1379,7 @@ impl Plan {
             clients: u16::try_from(config.clients.len()).unwrap_or(u16::MAX),
             // The storage holds objects of one extent ([`OBJECT_LIMIT`]).
             extents: 1,
-            open_writes: OPEN_WRITES,
+            open_writes: AttachShape::shared_writes(kind, config.owners),
             free_slots,
             owners: u16::from(config.owners),
             ..HostGrant::planned(kind)

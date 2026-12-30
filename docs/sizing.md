@@ -1151,7 +1151,9 @@ until 72 commands are out: in one reading of an owner alone under this rule, its
 hits of one page came 4 to 6 in 100 later than over both pairs. It holds 168 gets and 23 puts, 191 request slots,
 and gives each of two clients a share of 95 and a session 95 slots, 11 of them
 for a client's puts. At most 24 writes stand open at the device at once: the
-23 write slots and the metadata slot. Its arena holds 288 read buffers and 64
+23 write slots and the metadata slot. An owner of one range of a drive holds as
+many puts and lets 8 of their writes stand open at once, so past 8 a put waits at
+the owner for the end of another. Its arena holds 288 read buffers and 64
 write buffers of 131,072 bytes, 16 maintenance buffers and 1,336 receive
 buffers: 73,400,320 bytes, 35 pages of 2 MiB. On `nvme` the owner takes 32
 datagrams in a poll and sends as many.
