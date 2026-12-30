@@ -34,7 +34,7 @@ use super::frame::{
     DATA_DIGEST_LEN, Header, Kind, MAX_WINDOW, PUT_AHEAD, Status, put_body_at, put_placed,
     raw_body_crc, raw_count_and_flags, raw_index,
 };
-use super::geometry::{CUT_SHIFT, FRAGMENT_LEN, FragmentGeometry};
+use super::geometry::{CUT_SHIFT, FLOWS, FRAGMENT_LEN, FragmentGeometry};
 use super::namespace::{Cached, Operation, Refusal, Route};
 use super::packet::{PacketLease, PacketPool};
 use super::permit::PutPermits;
@@ -3420,10 +3420,17 @@ impl<'m> PutCore<'m> {
         let mut mask = 0u64;
         // Every entry in `consumed..base` is held, so only a count above that range leaves a bit to set.
         if put.held > put.base.saturating_sub(put.consumed) {
-            let mut at = ((put.base + 1) % window) as usize;
-            for bit in 0..grant.saturating_sub(put.base + 1).min(64) {
-                if lane.checked(at, put.consumed).is_some() {
-                    mask |= 1 << bit;
+            let mut unnamed = 0u32;
+            let mut at = (put.base % window) as usize;
+            for index in put.base..grant.min(put.base.saturating_add(65)) {
+                let flow = 1 << (index % FLOWS);
+                if index < put.consumed || lane.owes(at) {
+                    unnamed |= flow;
+                } else if index > put.base
+                    && unnamed & flow == 0
+                    && lane.checked(at, put.consumed).is_some()
+                {
+                    mask |= 1 << (index - put.base - 1);
                 }
                 at = if at + 1 == lane.ring.len() { 0 } else { at + 1 };
             }
