@@ -20,8 +20,8 @@ no commit. It applies to `280c1fb55883` and to `de39415726eb` unchanged.
 | 3 | `crates/kestrike-tools/src/json.rs` | One comment: the nesting bound of `write` is stated for a build at optimization level 0 |
 | 4 | `crates/kestrike-tools/src/process.rs` | One comment: what the instant beside a capture's output says |
 
-Row 1 is the change of issue #7283. Rows 2 to 4 waited for the next change of the frozen
-files and come with it, so that one make of the runs serves all four.
+Row 1 is the change this note is named for. Rows 2 to 4 waited for the next change of the
+frozen files and come with it, so that one make of the runs serves all four.
 
 Outside the frozen paths a commit of its own goes ahead of the diff. It holds each lane and
 tool that builds a test target of the module tree under the release profile to today's form,
@@ -151,3 +151,22 @@ conditions anew and leaves the others as they stand:
   x86-64 file, so there the machine code of the four functions is compared between the two
   builds, instruction by instruction, and the four cases that call them run on both kinds,
   with the key and without.
+
+## What came of it, 30 December 2026
+
+- **The runs.** The fifteen pairs were made from 23:20Z of 29 December to 00:56Z on one host
+  and one archive, at the change with its five fence receipts. Each of the 34 receipts with
+  the key gives the outcome of its partner without the key and of the receipt of 28
+  December: 28 `held`, five `broken` and one `invalid`, the six in the controls. The log's
+  entry of 00:55Z holds each row and each count, and the fifteen `-1228` pairs left in the
+  commit that adds their replacements.
+- **The suites under the release profile with the key.** 30,957 cases of the storage,
+  network, cell, failover, AWS and C suites and of the library passed, and three failed. The
+  three are those of `storage::remove_pool_gate_tests`: each plants an overflow, which a
+  release build does not raise, and each is red in the same way without the key.
+- **The memory barriers.** On aarch64 the scan passes at its four sites with the key and in
+  the control without it. On x86-64 the machine code of the four functions is the same in
+  the two builds, instruction by instruction, with each constant and offset compared. That
+  half is a comparison and no scan. It says nothing of the places where the product inlines
+  those functions, and neither does the scan. The four cases that call them pass on both
+  kinds, with the key and without.
