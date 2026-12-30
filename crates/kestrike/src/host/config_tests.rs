@@ -291,6 +291,36 @@ fn rows() -> Vec<Row> {
             "",
         ),
         row(
+            "an owners of zero",
+            and("owners=0"),
+            ConfigError::Value(field("owners")),
+            "=0",
+        ),
+        row(
+            "an owners above eight bits",
+            and("owners=256"),
+            ConfigError::Value(field("owners")),
+            "256",
+        ),
+        row(
+            "an owners that is no number",
+            and("owners=two"),
+            ConfigError::Value(field("owners")),
+            "two",
+        ),
+        row(
+            "a repeated owners",
+            and("owners=2\nowners=3"),
+            ConfigError::Repeated(field("owners")),
+            "=3",
+        ),
+        row(
+            "owners whose last endpoint number passes 32 bits",
+            format!("{}owners=2\n", with("endpoint", "4294967295")),
+            ConfigError::Endpoints([field("endpoint"), field("owners")]),
+            "4294967295",
+        ),
+        row(
             "an attachment outside its type and an engine_bytes that is no number",
             format!("{}engine_bytes=x7\n", with("attachment", "attach-1")),
             ConfigError::Value(field("attachment")),
@@ -574,6 +604,7 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
         engine_bytes: 1 << 28,
         volume_iops: None,
         volume_bytes_per_sec: None,
+        owners: 1,
         attachment: InstanceId::new("i-0123456789abcdef0").unwrap(),
     };
     assert_eq!(Config::load(&path), Ok(expected.clone()));
@@ -636,6 +667,72 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
     // grant is the grant's own load's, which the key source runs.
     let listed = parse(&with("put", "12;11;12"));
     assert_eq!(listed.map(|config| config.put), Ok(vec![12, 11, 12]));
+}
+
+#[test]
+fn the_key_owners_is_a_count_of_1_to_255_and_a_file_without_it_names_one_owner() {
+    let owners = |text: &str| parse(text).map(|config| config.owners);
+    let field = Key::Field;
+    assert_eq!(owners(VALID), Ok(1));
+    assert_eq!(parse(&and("owners=1")), parse(VALID));
+    for (value, count) in [("2", 2), ("4", 4), ("255", 255), ("+3", 3), ("004", 4)] {
+        let stated = parse(&and(&format!("owners={value}"))).expect("a count of 1 to 255");
+        assert_eq!(stated.owners, count, "{value}");
+        let one = Config {
+            owners: 1,
+            ..stated
+        };
+        assert_eq!(Ok(one), parse(VALID), "{value}");
+    }
+    for value in ["0", "256", "", "-1", "1.5", "two", " 2", "2 "] {
+        let refused = owners(&and(&format!("owners={value}")));
+        assert_eq!(refused, Err(ConfigError::Value(field("owners"))), "{value}");
+    }
+    let twice = owners(&and("owners=2\nowners=2"));
+    assert_eq!(twice, Err(ConfigError::Repeated(field("owners"))));
+    let last = |endpoint: &str, count: &str| {
+        owners(&format!("{}owners={count}\n", with("endpoint", endpoint)))
+    };
+    let passed = ConfigError::Endpoints([field("endpoint"), field("owners")]);
+    assert_eq!(last("4294967295", "1"), Ok(1));
+    assert_eq!(last("4294967295", "2"), Err(passed.clone()));
+    assert_eq!(last("4294967293", "3"), Ok(3));
+    assert_eq!(last("4294967293", "4"), Err(passed.clone()));
+    assert_eq!(last("4294967041", "255"), Ok(255));
+    assert_eq!(last("4294967042", "255"), Err(passed));
+}
+
+#[test]
+fn owner_k_of_several_keeps_its_state_under_owner_k_and_answers_at_the_endpoint_plus_k() {
+    let one = parse(VALID).unwrap();
+    assert_eq!(one.owner(0), Some(one.clone()));
+    assert_eq!(one.owner(1), None);
+    let three = parse(&and("owners=3")).unwrap();
+    let states = [
+        "/var/lib/kestrike/owner-1/owner.0",
+        "/var/lib/kestrike/owner-1/owner.1",
+        "/var/lib/kestrike/owner-1/owner.2",
+    ];
+    for (index, (state, endpoint)) in (0..3u8).zip(states.into_iter().zip([7, 8, 9])) {
+        let own = three.owner(index).expect("an owner of the three");
+        assert_eq!(
+            (own.state.as_path(), own.endpoint),
+            (Path::new(state), endpoint)
+        );
+        let file = Config {
+            state: three.state.clone(),
+            endpoint: three.endpoint,
+            ..own
+        };
+        assert_eq!(file, three, "owner {index}");
+    }
+    assert_eq!(three.owner(3), None);
+    let top = Config {
+        endpoint: u32::MAX - 1,
+        ..three
+    };
+    let endpoints = [0, 1, 2].map(|index| top.owner(index).map(|own| own.endpoint));
+    assert_eq!(endpoints, [Some(u32::MAX - 1), Some(u32::MAX), None]);
 }
 
 /// The two rates of the volume are stated together or left out together. A file with neither loads as it did,

@@ -866,7 +866,7 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert_eq!(record(&setup, "cell-gated.1"), start);
     assert_eq!(record(&setup, "cell-open.1"), open);
     let expected = serde_json::json!({
-        "form": 1, "run": "simulated", "cycle": 1, "ordinal": 1, "owner": "gated",
+        "form": 2, "run": "simulated", "cycle": 1, "ordinal": 1, "owner": "gated",
         "why": super::owner::WHY, "checkpoint_named": false,
         "seeded": ["page-1-0", "shard-1", "volume-vol-0123456789abcdef0"],
         "played": ["attachment-listing"], "first_publish": start["first_publish"],

@@ -76,6 +76,7 @@ use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock, RouteStepLock, RouteStepR
 use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, Marks, NvmeBinding};
 use super::metadata::Metadata;
 use super::names;
+use super::owners_root::{self, RootRule};
 use super::wc::{WcError, WcManifest};
 use crate::net::MAX_PEERS;
 
@@ -349,6 +350,11 @@ pub enum BindError {
         state_dir: PathBuf,
     },
     Marked(BootMarkRefusal),
+    /// The binder rejects a request that violates `rule` before checking devices.
+    Root {
+        state_dir: PathBuf,
+        rule: RootRule,
+    },
     /// The state directory holds an entry under the mappings record's name
     /// that is no symbolic link, and the requested bind was not performed:
     /// the refusal comes ahead of every check of a device and of every
@@ -497,6 +503,10 @@ impl fmt::Display for BindError {
                 write!(f, "RecordChanged {{ state_dir: \"{state_dir}\" }}")
             }
             Self::Marked(refusal) => write!(f, "Marked: {refusal}"),
+            Self::Root { state_dir, rule } => {
+                let state_dir = escaped_path(state_dir);
+                write!(f, "Root({rule:?}) {{ state_dir: \"{state_dir}\" }}")
+            }
             Self::AlreadyBound {
                 state_dir,
                 requested_volume,
@@ -2001,6 +2011,7 @@ impl<K: Kernel> Binder<K> {
             {
                 return Err(BindError::Request);
             }
+            owners_root::check(&self.host, lock, request)?;
             let checks = || -> Result<_, BindError> {
                 let controller = request
                     .device

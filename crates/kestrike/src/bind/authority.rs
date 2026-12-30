@@ -513,7 +513,7 @@ impl OwnerLock {
         let Some((instance, boot)) = host.shown_instance_and_boot() else {
             return Ok(Err(AdmissionError::Instance));
         };
-        let mut mappings = self.mappings()?;
+        let mut mappings = self.entered()?;
         mappings.check_current(&instance, &boot)?;
         let binding = record.binding();
         if binding.instance != instance {
@@ -998,7 +998,7 @@ impl OwnerLock {
         {
             return Err(AdmissionError::Instance);
         }
-        let mut mappings = self.mappings().map_err(|_| AdmissionError::Volume)?;
+        let mut mappings = self.entered().map_err(|_| AdmissionError::Volume)?;
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| AdmissionError::Binding)?;
@@ -1182,7 +1182,7 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
         {
             return Err(AdmissionError::Instance);
         }
-        let mappings = self.lock.mappings().map_err(|_| AdmissionError::Volume)?;
+        let mappings = self.lock.entered().map_err(|_| AdmissionError::Volume)?;
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| AdmissionError::Binding)?;
