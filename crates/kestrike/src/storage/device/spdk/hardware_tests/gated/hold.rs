@@ -107,7 +107,7 @@ use serde_json::{Value, json};
 use super::super::cell::cap::Capped;
 use super::super::cell::commands::{LIFECYCLE, told};
 use super::super::cell::exercise::{
-    OWNER_LOCK, SCAN_ENTRIES, budgeted, entered, ordinals, record_name,
+    OWNED, OWNER_LOCK, SCAN_ENTRIES, budgeted, entered, ordinals, record_name,
 };
 use super::super::cell::inputs::Base;
 use super::super::cell::ledger;
@@ -308,40 +308,6 @@ pub(super) fn lowest(dir: &Path, base: &Base, listed: &[u64]) -> Result<Option<u
     entered(dir, first, base)?;
     Ok(Some(first))
 }
-
-/// Kinds of records that the cell's owner of a start writes behind that start's tenure record, and that no
-/// other command of the cell writes: the open record, accepted or refused; the ready record, behind an
-/// accepted open; the took record, once the owner holds the device; the end record, behind the tenure's
-/// return; the endings record, which a gated owner whose start's words arm it creates behind its open
-/// record, at the first fill or invalidation it ends; the pending, fence, overwrite and readback records,
-/// which a gated owner's recording disk writes when a command asks, behind an accepted open; the instant
-/// record, which a serving gated owner writes at its hold or at a command's ask; the successor record, which an
-/// owner that takes a volume over or restarts behind that takeover writes ahead of its open record; the returned
-/// record of an owner whose volume another host took over, behind its tenure's return; the gated record,
-/// which a gated owner first writes ahead of its open record; the status record, a gated owner's record of its
-/// last status, which a thread of that owner writes inside its tenure from the status that a turn takes ahead of
-/// its look for an accepted open, and which the owner writes once more at its tenure's end, behind a refused open
-/// too, so it shows an entered tenure and no more; and the hold record, which the fixture owner alone writes, at
-/// the state of a fill that its start's words name, behind an accepted open. An entry at such a name counts by its
-/// presence alone, whatever it holds, and its absence shows nothing. The cell's admission of an owner reads the
-/// same fifteen beside the tenure record.
-const OWNED: [&str; 15] = [
-    "open",
-    "ready",
-    "took",
-    "end",
-    "endings",
-    "pending",
-    "fence",
-    "overwrite",
-    "readback",
-    "instant",
-    "successor",
-    "returned",
-    "gated",
-    "status",
-    "hold",
-];
 
 /// `left` is the name of the first record of [`OWNED`] at which an entry stands in `dir` for the start
 /// `ordinal`, or `None` where none stands. It looks each name up and opens no entry, so an entry of any

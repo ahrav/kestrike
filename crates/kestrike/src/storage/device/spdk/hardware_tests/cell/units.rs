@@ -7,7 +7,9 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
-use super::exercise::{ending, entered, last_start, opening, ordinals, record_name, started};
+use super::exercise::{
+    DISK, OWNED, ending, entered, last_start, opening, ordinals, record_name, started,
+};
 use super::inputs::{Base, Launch, Reader};
 use super::measure::{clock_us, inside};
 use super::owner::{FORM, Opened};
@@ -1058,24 +1060,7 @@ fn unread(error: std::io::Error) -> String {
 ///
 /// `none_above` names the first such entry it finds, and returns the failure of a kind's listing.
 pub(crate) fn none_above(dir: &Path, last: u64) -> Result<(), String> {
-    for kind in [
-        "open",
-        "end",
-        "tenure",
-        "took",
-        "ready",
-        "endings",
-        "pending",
-        "fence",
-        "overwrite",
-        "readback",
-        "instant",
-        "successor",
-        "returned",
-        "gated",
-        "status",
-        "hold",
-    ] {
+    for kind in ["tenure"].into_iter().chain(OWNED) {
         let found = ordinals(dir, kind).map_err(unread)?;
         if let Some(&above) = found.iter().find(|&&ordinal| ordinal > last) {
             let name = record_name(kind, above);
@@ -1133,7 +1118,7 @@ pub(crate) fn stop_exit_with(
         }
     }
     let mut opened = false;
-    for kind in ["ready", "pending", "fence", "overwrite", "readback"] {
+    for kind in ["ready"].into_iter().chain(DISK) {
         for ordinal in ordinals(dir, kind).map_err(unread)? {
             if opening(dir, ordinal, base)?.is_none() {
                 let name = record_name(kind, ordinal);

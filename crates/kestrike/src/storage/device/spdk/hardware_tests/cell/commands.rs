@@ -19,10 +19,10 @@ use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
 };
 use super::exercise::{
-    Ended, Exercise, Scene, USAGE, blank_book, caused_end_record, clean, composed, end_record,
-    end_status, identity_serial, in_host_time, last_start, last_start_of_all, open_record,
-    open_row, opening, ordinals, record_name, serial_held, serial_named, serve, start_reading,
-    start_record, started, successor_pattern, tenure_record, unopened,
+    DISK, Ended, Exercise, OWNED, Scene, USAGE, blank_book, caused_end_record, clean, composed,
+    end_record, end_status, identity_serial, in_host_time, last_start, last_start_of_all,
+    open_record, open_row, opening, ordinals, record_name, serial_held, serial_named, serve,
+    start_reading, start_record, started, successor_pattern, tenure_record, unopened,
 };
 use super::extend::Extending;
 use super::inputs::{Base, Launch, Reader};
@@ -1048,24 +1048,7 @@ fn took_cleared(dir: &Path, ordinal: u64) -> bool {
 /// `unentered` returns an error where such an entry stands, and where the lookup of one of the names fails for
 /// another cause than that no entry stands.
 pub(crate) fn unentered(dir: &Path, ordinal: u64) -> Result<(), String> {
-    for kind in [
-        "tenure",
-        "open",
-        "ready",
-        "took",
-        "end",
-        "endings",
-        "pending",
-        "fence",
-        "overwrite",
-        "readback",
-        "instant",
-        "successor",
-        "returned",
-        "gated",
-        "status",
-        "hold",
-    ] {
+    for kind in ["tenure"].into_iter().chain(OWNED) {
         match std::fs::symlink_metadata(dir.join(record_name(kind, ordinal))) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             _ => return Err(format!("an owner of start {ordinal} has run")),
@@ -3674,11 +3657,10 @@ pub(crate) fn ledgered(
 
 /// `formless` is `Ok` where the directory lists no record of a takeover's cycle: no `cell-takeover.<start>`, which a gated
 /// owner that enters a start under a takeover's form leaves, and no pending, fence, overwrite or readback record of that
-/// owner's recording disk. A disk's record with no form record beside it is of a takeover's cycle that lost its form's
-/// record, since only a tenure that was given a form leaves one. The crash exercise's check judges such a cycle. A record
-/// counts by its name, whatever it holds, also above the last start. One listing of a kind answers for every start, whose
-/// ordinals can lie far apart. The kinds are written out here because the cell names no item of the gated module, whose
-/// rule on the form states the disk's four too.
+/// owner's recording disk ([`DISK`]). A disk's record with no form record beside it is of a takeover's cycle that lost
+/// its form's record, since only a tenure that was given a form leaves one. The crash exercise's check judges such a
+/// cycle. A record counts by its name, whatever it holds, also above the last start. One listing of a kind answers for
+/// every start, whose ordinals can lie far apart.
 ///
 /// # Errors
 ///
@@ -3686,7 +3668,7 @@ pub(crate) fn ledgered(
 /// [`ordinals`]' error: the listing's failure, an entry at such a name that is no regular file, and a name under the
 /// prefix with no ordinal.
 pub(crate) fn formless(dir: &Path) -> Result<(), String> {
-    for kind in ["takeover", "pending", "fence", "overwrite", "readback"] {
+    for kind in ["takeover"].into_iter().chain(DISK) {
         let starts = ordinals(dir, kind);
         let starts = starts.map_err(|error| format!("the {kind} records: {error}"))?;
         if let Some(start) = starts.into_iter().min() {

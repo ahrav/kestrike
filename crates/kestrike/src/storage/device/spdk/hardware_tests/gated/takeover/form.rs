@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::super::super::cell::commands::Var;
-use super::super::super::cell::exercise::{entered, last_start, record_name};
+use super::super::super::cell::exercise::{DISK, entered, last_start, record_name};
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::owner::{FORM, Shape};
 use super::super::hold::tenures;
@@ -16,8 +16,6 @@ use crate::storage::IO_UNIT;
 pub(crate) const TAKEOVER: &str = "TAKEOVER";
 /// The kind of the record that a start's owner lodges with its form: `cell-takeover.<ordinal>`.
 const KIND: &str = "takeover";
-/// The kinds of the recording disk's records. Only a tenure that was given a form can leave one.
-const DISK: [&str; 4] = ["pending", "fence", "overwrite", "readback"];
 
 /// How the successor of a cycle takes the volume. A record holds a form as its word. A tenure runs alike under each
 /// form: they differ in the successor's part and in what the former does behind the loss of its registration.

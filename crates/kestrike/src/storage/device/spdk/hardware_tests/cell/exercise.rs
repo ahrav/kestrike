@@ -917,6 +917,44 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
     format!("cell-{kind}.{ordinal}")
 }
 
+/// Kinds of records that the cell's owner of a start writes behind that start's tenure record, and that no
+/// other command of the cell writes: the open record, accepted or refused; the ready record, behind an
+/// accepted open; the took record, once the owner holds the device; the end record, behind the tenure's
+/// return; the endings record, which a gated owner whose start's words arm it creates behind its open
+/// record, at the first fill or invalidation it ends; the pending, fence, overwrite and readback records
+/// ([`DISK`]), which a gated owner's recording disk writes when a command asks, behind an accepted open; the
+/// instant record, which a serving gated owner writes at its hold or at a command's ask; the successor record,
+/// which an owner that takes a volume over or restarts behind that takeover writes ahead of its open record; the
+/// returned record of an owner whose volume another host took over, behind its tenure's return; the gated record,
+/// which a gated owner first writes ahead of its open record; the status record, a gated owner's record of its
+/// last status, which a thread of that owner writes inside its tenure from the status that a turn takes ahead of
+/// its look for an accepted open, and which the owner writes once more at its tenure's end, behind a refused open
+/// too, so it shows an entered tenure and no more; and the hold record, which the fixture owner alone writes, at
+/// the state of a fill that its start's words name, behind an accepted open. An entry at such a name counts by its
+/// presence alone, whatever it holds, and its absence shows nothing. The cell's admission of an owner reads the
+/// same fifteen beside the tenure record.
+pub(crate) const OWNED: [&str; 15] = [
+    "open",
+    "ready",
+    "took",
+    "end",
+    "endings",
+    "pending",
+    "fence",
+    "overwrite",
+    "readback",
+    "instant",
+    "successor",
+    "returned",
+    "gated",
+    "status",
+    "hold",
+];
+
+/// The kinds of the recording disk's records, four of [`OWNED`]. Only a tenure that was given a takeover's form
+/// can leave one.
+pub(crate) const DISK: [&str; 4] = ["pending", "fence", "overwrite", "readback"];
+
 /// `ordinals` counts every directory entry toward `SCAN_ENTRIES`, including staging entries and entries with
 /// unrelated names.
 pub(crate) const SCAN_ENTRIES: usize = 16_384;
@@ -1662,25 +1700,7 @@ type Named = std::collections::BTreeMap<u64, Option<&'static str>>;
 
 pub(super) fn named_below(dir: &Path, ordinal: u64) -> Result<Named, String> {
     let mut named = Named::new();
-    for kind in [
-        "start",
-        "open",
-        "ready",
-        "took",
-        "end",
-        "endings",
-        "pending",
-        "fence",
-        "overwrite",
-        "readback",
-        "instant",
-        "successor",
-        "returned",
-        "gated",
-        "status",
-        "hold",
-        "tenure",
-    ] {
+    for kind in ["start"].into_iter().chain(OWNED).chain(["tenure"]) {
         let listed = ordinals(dir, kind);
         let listed = listed.map_err(|error| format!("the {kind} records: {:?}", error.kind()))?;
         for start in listed.into_iter().filter(|&start| start < ordinal) {
