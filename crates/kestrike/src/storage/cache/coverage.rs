@@ -71,6 +71,10 @@ mod ack_tests;
 #[cfg(test)]
 mod crash_tests;
 #[cfg(test)]
+mod dense;
+#[cfg(test)]
+mod dense_tests;
+#[cfg(test)]
 mod index_tests;
 #[cfg(test)]
 test_module! { mod saturated_tests; }
