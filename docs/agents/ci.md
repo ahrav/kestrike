@@ -7864,7 +7864,12 @@ ends that wait with `128 + n`. Another writer that fills the stream between
 the poll and the write can still hold a slice's write until the stream's
 reader drains it.
 A removal that Git refuses prints the same line, the worktree stays
-registered, and the checks' results decide the exit. A check, or `git worktree add` and what it starts, that
+registered, and the checks' results decide the exit. A worktree that holds
+an entry of another file system than its own directory, as each entry of a
+mount below it is, is not removed: it stays whole and registered, the tool
+prints
+`pre-push: TIP: the worktree PATH stays, since ENTRY stands on another file system, whose files the removal would take; once that file system is unmounted, remove it with git worktree remove --force --force -- PATH`,
+and the checks' results decide the exit here too. A check, or `git worktree add` and what it starts, that
 reads the terminal or changes its modes stops by SIGTTIN or SIGTTOU in its
 background group, and the tool waits for it. SIGKILL cannot be caught: a
 SIGKILL to Git's process group ends the tool, while the running check or add

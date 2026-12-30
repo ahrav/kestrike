@@ -41,11 +41,9 @@
 //! user id or saved set-user-ID is the sender's real or effective user id: a member is out
 //! of reach once both of those ids are another user's, and a program that takes only an
 //! effective user id from its file keeps its caller's real user id and stays in reach.
-//! A file system that is mounted in a copy between the reading of its devices and the removals
-//! is not seen, and a bind mount of the copy's own file system has the copy's device and
-//! passes: the removal takes the files below either. A stacking file system can give a file
-//! another device than the directory that holds it: under one that does, the removal keeps
-//! every copy.
+//! What the removal's reading of devices does not see stands at [`crossed`]'s module: the
+//! removal takes the files of a file system that is mounted behind that reading, and of a bind
+//! mount of the copy's own one, and under a stacking file system it can keep every copy.
 //!
 //! What a comparison does not show. A mutant's copy is held to the judged commit, but for the
 //! mutant's one line, ahead of the first rerun and behind each rerun: a rerun's child that
@@ -75,7 +73,6 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{Error, ErrorKind};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
@@ -94,7 +91,7 @@ use crate::red_green::tree::{
 };
 use crate::temp_dir::make_temp_dir;
 use crate::text::Text;
-use crate::tools::pre_push_checks::scratch_refusal;
+use crate::tools::pre_push_checks::{crossed, scratch_refusal};
 
 /// `git` is the standard output of `git -C <top> <words>` in `environ` as text, less the white
 /// space at its end, and a refusal that names the words where Git exits other than 0. Git is
@@ -656,53 +653,6 @@ fn clearing(scratch: &Path) -> String {
     format!(
         "clear it with `git worktree remove --force --force {scratch}/tree` and the directory's removal"
     )
-}
-
-/// `crossed` is the first entry at or below `directory` that stands on another device than
-/// `device`, and `None` where none does. The entries of a directory are read ahead of a step
-/// into any of them, no link is followed, and no directory of another device is listed. An
-/// entry that is gone, or that this process may not read or list, is passed over: a removal by
-/// this process lists a directory ahead of what it removes in it, so it reaches nothing below
-/// such an entry either.
-///
-/// # Errors
-///
-/// The status of an entry cannot be read or a directory cannot be listed for another reason.
-pub(super) fn crossed(directory: &Path, device: u64) -> Result<Option<PathBuf>, Fault> {
-    let unreached = |error: &Error| {
-        matches!(
-            error.kind(),
-            ErrorKind::NotFound | ErrorKind::PermissionDenied
-        )
-    };
-    let mut entries = vec![directory.to_owned()];
-    let mut pending = Vec::new();
-    loop {
-        for entry in entries {
-            let found = match fs::symlink_metadata(&entry) {
-                Err(error) if unreached(&error) => continue,
-                found => found.map_err(|error| Fault::system(&entry, &error))?,
-            };
-            if found.dev() != device {
-                return Ok(Some(entry));
-            }
-            if found.is_dir() {
-                pending.push(entry);
-            }
-        }
-        let Some(next) = pending.pop() else {
-            return Ok(None);
-        };
-        let listed = fs::read_dir(&next).and_then(|listed| {
-            listed
-                .map(|entry| entry.map(|entry| entry.path()))
-                .collect()
-        });
-        entries = match listed {
-            Err(error) if unreached(&error) => Vec::new(),
-            listed => listed.map_err(|error| Fault::system(&next, &error))?,
-        };
-    }
 }
 
 /// `removal` removes the scratch directory `scratch`, made on `device`, with the worktree

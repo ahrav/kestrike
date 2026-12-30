@@ -4,11 +4,12 @@
 //! made with mode 0700 under `TMPDIR` when it is set and not empty, else under `/tmp`, and drawn again
 //! while a name is taken. On every way out of [`run_checks`] after the directory is made,
 //! `git worktree remove --force --force` runs once, the second `--force` removing a worktree that a killed
-//! `git worktree add` left locked, and then the directory is removed if it still stands. Two ways out
+//! `git worktree add` left locked, and then the directory is removed if it still stands. Three ways out
 //! keep the worktree: a `git worktree add` whose stop failed, which may still write it, and a check
 //! whose SIGKILL or the wait behind it failed, or whose `cargo` or compared command had not
 //! ended [`cancel::kept`]'s bound after its SIGKILL: a process of the check may still run in the worktree,
-//! so [`cleared`] runs neither removal and prints the worktree's path. An add that ends
+//! so [`cleared`] runs neither removal and prints the worktree's path. A worktree that holds an entry
+//! of another device than its directory's stays as well, by [`removals`]. An add that ends
 //! after registering a locked worktree whose directory lacks its `.git` file leaves that registration: the
 //! removal reads the directory as no working tree and fails, and the tool names the worktree it could not
 //! remove.
@@ -84,6 +85,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
 use std::thread;
 use std::time::Instant;
 
@@ -95,6 +97,7 @@ use crate::text::{Text, strip_str};
 
 use super::cancel::{self, Lingering, Unwaited};
 use super::clock::{Monotonic, took};
+use super::devices::crossed;
 use super::lock::{self, Held, Unheld};
 use super::piped::Piped;
 use super::place::{self, Place};
@@ -242,8 +245,8 @@ pub(super) fn run_checks(
         Err(code) => code,
     };
     let linux = cfg!(target_os = "linux");
-    let cleanup = |tree: &Path, ran: Result<Ran, Ended>, end: &dyn Fn()| {
-        let (remove, clear) = (|| remove(environ, tree), || fs::remove_dir_all(tree));
+    let cleanup = |tree: &Path, device, ran: Result<Ran, Ended>, end: &dyn Fn()| {
+        let (remove, clear) = removals(environ, tree, tip, device);
         swept(ran, tree, tip, say, remove, clear, end)
     };
     if !checks.iter().any(|check| placed(*check, linux)) {
@@ -252,9 +255,9 @@ pub(super) fn run_checks(
             .then(|| own(top))
             .transpose()
             .map_err(refused)?;
-        let tree = make_tree(parent.as_deref()).map_err(refused)?;
+        let (tree, device) = make_tree(parent.as_deref()).map_err(refused)?;
         let ran = checks_in(plan, top, &tree, tip, checks, None);
-        return cleanup(&tree, ran, &|| ());
+        return cleanup(&tree, device, ran, &|| ());
     }
     let parent = own(top).map_err(refused)?;
     let target = top.join(TOOLS_TARGET);
@@ -264,16 +267,18 @@ pub(super) fn run_checks(
         lock: lock.as_ref().map_err(String::as_str),
         groups: Vec::new(),
     };
-    let made = make_tree(Some(&parent)).map_err(refused).map(|tree| {
-        let ran = checks_in(plan, top, &tree, tip, checks, Some(&mut unit));
-        (tree, ran)
-    });
+    let made = make_tree(Some(&parent))
+        .map_err(refused)
+        .map(|(tree, device)| {
+            let ran = checks_in(plan, top, &tree, tip, checks, Some(&mut unit));
+            (tree, device, ran)
+        });
     let Unit {
         target, mut groups, ..
     } = unit;
     let ended = |end: &dyn Fn()| {
-        let (tree, ran) = made?;
-        cleanup(&tree, ran, end)
+        let (tree, device, ran) = made?;
+        cleanup(&tree, device, ran, end)
     };
     finished(
         lock,
@@ -448,13 +453,21 @@ struct Unit<'a> {
 }
 
 /// `kept_line` names the worktree `tree` of `tip` that [`cleared`] leaves in place, and the command
-/// that removes it, with the path as one word of a POSIX shell. For a path that is no UTF-8 the line
-/// names the command without the path, which no text of the line can carry as it stands.
+/// that removes it, by [`stays_line`].
 pub(super) fn kept_line(tree: &Path, tip: &Text) -> String {
+    let since = "a process of the check may still run in it; once none does";
+    stays_line(tree, tip, since)
+}
+
+/// `stays_line` names the worktree `tree` of `tip` that stays, why and until when, as `since`
+/// says it, and the command that removes it, with the path as one word of a POSIX shell. For a
+/// path that is no UTF-8 the line
+/// names the command without the path, which no text of the line can carry as it stands.
+fn stays_line(tree: &Path, tip: &Text, since: &str) -> String {
     let path = shown(tree);
     let stays = format!(
-        "pre-push: {}: the worktree {path} stays, since a process of the check may still run in it; \
-         once none does, remove it with git worktree remove --force --force",
+        "pre-push: {}: the worktree {path} stays, since {since}, remove it with git worktree \
+         remove --force --force",
         short(tip)
     );
     match tree.to_str() {
@@ -489,7 +502,8 @@ enum Removable {
 /// neither and writes the check's line and [`kept_line`] through `say`. It then returns the exit code
 /// of a signal recorded by then, else the code of a write that failed, else the code the checks ended
 /// with. [`Ended::Unadded`] ends the same way, with [`unadded_line`] in the place of [`kept_line`].
-/// `remove` returns whether Git started and the line of a removal that failed. `cleared` calls `end`
+/// `remove` returns whether Git started and the line of a removal that failed, or of one that
+/// [`removals`] left out. `cleared` calls `end`
 /// once both removals have returned, or first for a worktree it keeps, and writes each line after
 /// that call. `cleared` reads the signal record once both removals have returned, ahead of `end`,
 /// and attempts to write any removal warning. A recorded cancellation takes precedence over a
@@ -1000,7 +1014,8 @@ fn base_results(
         Ok(false) => return skipped("the tip's history ends short of this commit"),
         Err(reason) => return Ok(vec![reason]),
     }
-    let tree = make_tree(tip_tree.parent()).map_err(|error| Ended::Stream(error.exit()))?;
+    let (tree, device) =
+        make_tree(tip_tree.parent()).map_err(|error| Ended::Stream(error.exit()))?;
     let run = || {
         match add(environ, &tree, base) {
             Err(Ended::Git(error)) => {
@@ -1077,16 +1092,8 @@ fn base_results(
         };
         Ok(failures)
     };
-    cleared(
-        run(),
-        &tree,
-        base,
-        say,
-        || remove(environ, &tree),
-        || fs::remove_dir_all(&tree),
-        || (),
-    )
-    .map_err(Ended::Stream)
+    let (remove, clear) = removals(environ, &tree, base, device);
+    cleared(run(), &tree, base, say, remove, clear, || ()).map_err(Ended::Stream)
 }
 
 fn configured(place: &Place, tree: &Path, tip: &Text) -> Result<(), Ended> {
@@ -1487,6 +1494,49 @@ fn remove(environ: &Environ, tree: &Path) -> (bool, Option<String>) {
         strip_str(&reason)
     );
     (started, Some(line))
+}
+
+/// `removals` returns the two removals of the worktree `tree` of `tip` that [`cleared`] runs: Git's,
+/// by [`remove`], and the recursive one of the directory behind it. Neither reads a device, so the
+/// first asks [`crossed`] ahead of both, with `device`, the device of the directory at its making.
+/// Where an entry stands on another device, as each entry of a file system that a check mounted
+/// there does, and where a device cannot be read, neither removal runs. The worktree stays whole
+/// and registered, and the first returns [`stays_line`] with that entry as the line that
+/// `cleared` writes. A worktree that stays leaves the exit of the hook as it is: the results of
+/// the checks decide it.
+pub(super) fn removals<'a>(
+    environ: &'a Environ,
+    tree: &'a Path,
+    tip: &'a Text,
+    device: u64,
+) -> (
+    impl FnOnce() -> (bool, Option<String>),
+    impl FnOnce() -> io::Result<()>,
+) {
+    let whole = Rc::new(Cell::new(false));
+    let stays = Rc::clone(&whole);
+    let first = move || {
+        let since = match crossed(tree, device) {
+            Ok(None) => return remove(environ, tree),
+            Ok(Some(entry)) => format!(
+                "{} stands on another file system, whose files the removal would take; once that \
+                 file system is unmounted",
+                shown(&entry)
+            ),
+            Err(unread) => format!(
+                "the device of {} cannot be read: {}; once it can",
+                shown(unread.path()),
+                unread.error()
+            ),
+        };
+        stays.set(true);
+        (true, Some(stays_line(tree, tip, &since)))
+    };
+    let second = move || match whole.get() {
+        true => Ok(()),
+        false => fs::remove_dir_all(tree),
+    };
+    (first, second)
 }
 
 /// Why a scratch parent is refused.
@@ -3389,14 +3439,15 @@ pub(crate) fn scratch_refusal(tmpdir: Option<OsString>, act: &str) -> Option<Str
     })
 }
 
-/// `make_tree` makes the worktree's directory.
+/// `make_tree` makes the worktree's directory and returns it with the device it was made on.
 ///
 /// # Errors
 ///
 /// [`own`] or [`parent`] refuses the directory, cannot read it, or detects a recorded signal, the random bytes cannot be
-/// read, a `mkdir` fails with another error than a taken name, or every name drawn is taken; the text
-/// names the path where a `mkdir` failed.
-fn make_tree(own: Option<&Path>) -> Result<PathBuf, Unusable> {
+/// read, a `mkdir` fails with another error than a taken name, the status of the new directory
+/// cannot be read, or every name drawn is taken; the text
+/// names the path where a `mkdir` or that status failed.
+fn make_tree(own: Option<&Path>) -> Result<(PathBuf, u64), Unusable> {
     let parent = match own {
         Some(own) => own.to_path_buf(),
         None => parent()?,
@@ -3407,8 +3458,9 @@ fn make_tree(own: Option<&Path>) -> Result<PathBuf, Unusable> {
         let mut name = PREFIX.as_bytes().to_vec();
         name.extend(letters(&mut source).map_err(random)?);
         let path = parent.join(OsStr::from_bytes(&name));
-        match DirBuilder::new().mode(0o700).create(&path) {
-            Ok(()) => return Ok(path),
+        let made = DirBuilder::new().mode(0o700).create(&path);
+        match made.and_then(|()| fs::symlink_metadata(&path)) {
+            Ok(made) => return Ok((path, made.dev())),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(Unusable::Fault(format!("{}: {error}", shown(&path)))),
         }

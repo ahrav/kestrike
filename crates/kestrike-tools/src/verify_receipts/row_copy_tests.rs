@@ -9,12 +9,13 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use super::row_copy::{closing, crossed, git_path, mutated, outside, removal, temporary};
+use super::row_copy::{closing, git_path, mutated, outside, removal, temporary};
 use super::row_receipt::refusal;
 use crate::environ::Environ;
 use crate::measurement_frame::tracked_tree::{environ, git, output};
 use crate::paths::tests::Scratch;
 use crate::temp_dir::make_temp_dir;
+use crate::tools::pre_push_checks::crossed;
 
 /// A directory that a case of the row command made with `make_temp_dir` at a place of its own
 /// choosing, the directory beside the test executable among them, as the temporary directory
@@ -143,7 +144,7 @@ fn the_reading_ahead_of_a_removal_finds_a_file_system_mounted_below_the_director
     let directory = Path::new("/dev");
     let own = device(directory);
     assert_ne!(device(&directory.join("pts")), own, "/dev/pts is a mount");
-    let found = crossed(directory, own).map_err(|fault| fault.reason().to_string());
+    let found = crossed(directory, own).map_err(|unread| unread.to_string());
     let found = found.expect("the reading ends").expect("it finds a mount");
     assert!(found.starts_with(directory), "{}", found.display());
     assert_ne!(device(&found), own, "{}", found.display());

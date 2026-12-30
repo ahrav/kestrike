@@ -5,6 +5,8 @@ use super::{
     Walk, advice, barred, exposed, letters, mapping, placed, planted, predates_validator, remapped,
     taken, unrunnable, walked, writable,
 };
+#[cfg(target_os = "linux")]
+use super::{cleared, removals, swept};
 use crate::hook::{Check, ORDER};
 
 type Held = <Kernel as Entries>::Held;
@@ -6005,6 +6007,99 @@ fn a_truncated_malformed_or_repeated_record_refuses_the_listing() {
             Err(format!("two records of {path}"))
         );
     }
+}
+
+/// How a caller of [`removals`] ends a row over a worktree with one failed check: the
+/// environment of Git, the worktree, the device it is held to and the writer of its lines.
+#[cfg(target_os = "linux")]
+type Cleanup = fn(
+    &crate::environ::Environ,
+    &std::path::Path,
+    u64,
+    &dyn Fn(&str) -> Result<(), u8>,
+) -> Result<Vec<String>, u8>;
+
+/// `held_to_its_device` lays a repository with a worktree in which a check left a file, and runs
+/// `cleanup` on it twice. A mount needs a privilege that the suite does not ask for, so the first
+/// run states the device of `/proc` in the place of a mounted entry's: the worktree stays whole
+/// and registered, one line names it and the entry, and the check's failure is still the one
+/// result, so the exit is the checks'. The second states the directory's own device: the
+/// worktree and its registration go, with no line.
+#[cfg(target_os = "linux")]
+fn held_to_its_device(cleanup: Cleanup) {
+    use crate::measurement_frame::tracked_tree::{environ, git};
+    use std::os::unix::fs::MetadataExt;
+    let _unsignalled = super::super::cancel::tests::serial();
+    let scratch = crate::paths::tests::Scratch::new("pre-push-devices");
+    let [top, tree] = ["top", "tree"].map(|name| scratch.0.join(name));
+    std::fs::create_dir(&top).expect("the repository's directory is made");
+    let place = tree.to_str().expect("a scratch path is UTF-8");
+    let author = [
+        "-c",
+        "user.name=push",
+        "-c",
+        "user.email=push@example.invalid",
+    ];
+    let commit = ["commit", "--quiet", "--allow-empty", "-m", "a tip"];
+    git(&top, &["init", "--quiet"]);
+    git(&top, &[&author[..], &commit].concat());
+    git(&top, &["worktree", "add", "--quiet", "--detach", place]);
+    let planted = tree.join("planted");
+    std::fs::write(&planted, "a file of a check").expect("the check's file is written");
+    let mut environ = environ();
+    crate::environ::set(&mut environ, "GIT_DIR", top.join(".git").into());
+    let device = |path: &std::path::Path| std::fs::metadata(path).expect("a status").dev();
+    let registered = || {
+        let listed = git(&top, &["worktree", "list", "--porcelain"]).stdout;
+        let listed = String::from_utf8_lossy(&listed);
+        listed.matches("worktree ").count() == 2
+    };
+    let ended = |device| {
+        let lines = std::cell::RefCell::new(Vec::new());
+        let say = |line: &str| {
+            lines.borrow_mut().push(line.to_owned());
+            Ok(())
+        };
+        let result = cleanup(&environ, &tree, device, &say);
+        assert_eq!(result, Ok(vec!["a failed check".to_owned()]));
+        (planted.is_file(), registered(), lines.into_inner())
+    };
+    let stays = format!(
+        "pre-push: 0123456789ab: the worktree {place} stays, since {place} stands on another file \
+         system, whose files the removal would take; once that file system is unmounted, remove it \
+         with git worktree remove --force --force -- {place}"
+    );
+    let own = device(&tree);
+    assert_eq!(ended(device("/proc".as_ref())), (true, true, vec![stays]));
+    assert_eq!(ended(own), (false, false, vec![]));
+    assert!(!tree.exists(), "the worktree's directory is removed");
+}
+
+/// The worktree of a tip, in which any commit's code ran, is removed on its own file system
+/// alone: the end of `run_checks`, by `swept`. The case refuses a cleanup that asks no device
+/// and one that asks it behind Git's removal.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tip_s_worktree_with_an_entry_of_another_device_stays_and_the_checks_decide_the_exit() {
+    held_to_its_device(|environ, tree, device, say| {
+        let tip = crate::text::Text::from("0123456789abcdef");
+        let (remove, clear) = removals(environ, tree, &tip, device);
+        let ran = Ok((vec!["a failed check".to_owned()], None));
+        swept(ran, tree, &tip, say, remove, clear, &|| ())
+    });
+}
+
+/// The worktree of a base commit, in which a compared row ran, is held to the same rule: the end
+/// of `base_results`, by `cleared`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_base_s_worktree_with_an_entry_of_another_device_stays_and_the_checks_decide_the_exit() {
+    held_to_its_device(|environ, tree, device, say| {
+        let base = crate::text::Text::from("0123456789abcdef");
+        let (remove, clear) = removals(environ, tree, &base, device);
+        let ran = Ok(vec!["a failed check".to_owned()]);
+        cleared(ran, tree, &base, say, remove, clear, || ())
+    });
 }
 
 /// [`VALIDATOR`] names the root of the tool the contract row starts: the checkout this binary was
