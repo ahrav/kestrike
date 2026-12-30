@@ -1611,3 +1611,118 @@ fn the_second_answer_for_an_id_reads_the_selection_that_the_first_kept() {
     emptied(&mut reader);
     assert_eq!(reader.control_text("named", any).unwrap(), "");
 }
+
+/// One reader retains, over all its walks and builds, the text and the mask of each scope
+/// it prepares and of each scope text whose declarations it has read: two bytes for each
+/// byte of text. The sum is bound. A lookup that would take the reader past its ceiling is a
+/// fault that names the file of the scope that passes it, and the reader keeps none of that
+/// lookup's scopes. Eight modules that one file stands for by a `#[path]` each are eight
+/// scopes of that file's text, behind one read of the root's declarations: four of them fit
+/// under a ceiling of four such scopes and the root, and the fifth is refused with the
+/// file. A scope the reader keeps answers again and is charged once. The same module path
+/// read for another build, or by the walk over the package's roots, is a scope of its own.
+/// One byte less of ceiling refuses the fourth, and a ceiling below the root's own charge
+/// refuses the first lookup with the root. A reader under its own ceiling holds all of them.
+#[test]
+fn one_reader_s_retained_source_is_bound_over_its_walks_and_names_the_scope_past_it() {
+    use std::ffi::OsStr;
+    use std::io::ErrorKind;
+
+    use super::{Reader, Start, constant_gate};
+    use crate::ownership::PathError;
+
+    let leaf = format!("#[test]\nfn t() {{}}\n// {}\n", "x".repeat(1000));
+    let aliases: String = (0..8)
+        .map(|n| format!("#[path = \"leaf.rs\"]\nmod a{n};\n"))
+        .collect();
+    let top = planted(
+        "reader-retained",
+        &[
+            ("crates/k/src/lib.rs", &aliases),
+            ("crates/k/src/leaf.rs", &leaf),
+        ],
+    );
+    let k = OsStr::new("k");
+    let (rooted, scope) = (2 * aliases.len() as u64, 2 * leaf.len() as u64);
+    let id = |n: usize| format!("a{n}::t");
+    let past = |refused: PathError, file: &str, ceiling: u64| {
+        assert_eq!(refused.path(), top.0.join("crates/k/src").join(file));
+        assert_eq!(refused.error().kind(), ErrorKind::FileTooLarge);
+        let words = format!("the reader retains more than {ceiling} bytes of prepared source");
+        assert!(refused.error().to_string().contains(&words), "{refused}");
+    };
+    let ceiling = rooted + 4 * scope;
+    let mut reader = Reader::with_ceiling(&top.0, ceiling);
+    let placed =
+        |reader: &mut Reader<'_>, n: usize| reader.declares_test_from(&id(n), k, Start::Library);
+    for _ in 0..2 {
+        for n in 0..4 {
+            assert!(placed(&mut reader, n).unwrap(), "{n}");
+        }
+    }
+    for n in [4, 4, 5] {
+        past(placed(&mut reader, n).unwrap_err(), "leaf.rs", ceiling);
+    }
+    let text = reader.control_text_from(&id(6), k, Start::Library);
+    past(text.unwrap_err(), "leaf.rs", ceiling);
+    let other = reader.declares_test_in(&id(0), k, Start::Library, "other", &mut constant_gate);
+    past(other.unwrap_err(), "leaf.rs", ceiling);
+    past(
+        reader.declares_test(&id(0), k).unwrap_err(),
+        "leaf.rs",
+        ceiling,
+    );
+    assert!(placed(&mut reader, 3).unwrap());
+
+    let mut reader = Reader::with_ceiling(&top.0, ceiling - 1);
+    for n in 0..3 {
+        assert!(placed(&mut reader, n).unwrap(), "{n}");
+    }
+    past(placed(&mut reader, 3).unwrap_err(), "leaf.rs", ceiling - 1);
+    let mut reader = Reader::with_ceiling(&top.0, rooted - 1);
+    past(placed(&mut reader, 0).unwrap_err(), "lib.rs", rooted - 1);
+
+    let mut reader = Reader::new(&top.0);
+    for n in 0..8 {
+        assert!(placed(&mut reader, n).unwrap(), "{n}");
+        assert!(reader.declares_test(&id(n), k).unwrap(), "{n}");
+    }
+}
+
+/// The cases of a table inside an inline module are read from that module's body, so the
+/// declarations of a constant's name are counted there: a `const` of the same name at the
+/// root, outside the module, is no second declaration, and the constant of the table's own
+/// scope names the case. A `static` of the name in a module nested in the table's module
+/// stands in the body and leaves the name unbound.
+#[test]
+fn the_constants_of_a_nested_table_are_counted_in_the_body_of_its_module() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start, constant_gate};
+
+    let root = |deeper: &str| {
+        format!(
+            "const NAME: &str = \"outer::case\";\nmod cases {{\n    \
+             const NAME: &str = \"inner::case\";\n{deeper}    \
+             pub const CASES: [Case; 1] = [(NAME, run)];\n}}\n\
+             fn run(_: &[Case]) {{}}\nfn main() {{\n    run(&cases::CASES);\n}}\n"
+        )
+    };
+    let nested = "    mod deeper {\n        static NAME: usize = 1;\n    }\n";
+    let top = planted(
+        "reader-nested-table",
+        &[
+            ("crates/outside/tests/probe.rs", &root("")),
+            ("crates/inside/tests/probe.rs", &root(nested)),
+        ],
+    );
+    let mut reader = Reader::new(&top.0);
+    let mut read = |krate: &str| {
+        let gate = &mut constant_gate;
+        let found = reader.cases_from(OsStr::new(krate), Start::Target("probe"), "", gate);
+        found.unwrap()
+    };
+    assert_eq!(read("outside"), Ok(vec!["inner::case".to_owned()]));
+    let unbound = read("inside").unwrap_err();
+    assert!(unbound.contains("by `NAME`"), "{unbound}");
+}

@@ -6,7 +6,7 @@ use crate::json::{self, Value};
 
 use super::cfg::{Node, name_of};
 use super::recorded_tests::{array, field, object, string};
-use super::{Formula, Refusal, cfg_formula, cfg_truth};
+use super::{Formula, Refusal, cfg_formula, cfg_truth, cfg_weigh};
 
 const SCRIPT: &str = "scripts/verify-receipts.py";
 const RECORDED: &str = include_str!("cfg_recorded.json");
@@ -259,6 +259,39 @@ fn a_name_outside_ascii_is_read_in_its_nfc_form() {
             value: None
         }))
     );
+}
+
+/// A list with a part the caller holds no value for is decided where another part settles
+/// it, whatever the order of the two: `all` with a part that does not hold is false and `any`
+/// with a part that holds is true, each with the undecided part first, so the weighing reads
+/// on past it. Where no part settles the list it is undecided: the undecided part is no
+/// answer of the list's other value.
+#[test]
+fn a_list_with_an_undecided_part_is_decided_by_the_part_that_settles_it_alone() {
+    let weigh = |predicate: &str| {
+        let formula = cfg_formula(predicate).unwrap();
+        cfg_weigh(&formula, |word, _| match word {
+            "held" => Some(true),
+            "absent" => Some(false),
+            _ => None,
+        })
+    };
+    for (predicate, answer) in [
+        ("all(unknown, false)", Some(false)),
+        ("any(unknown, true)", Some(true)),
+        ("all(unknown, absent)", Some(false)),
+        ("any(unknown, held)", Some(true)),
+        ("all(unknown, true)", None),
+        ("any(unknown, false)", None),
+        ("all(unknown, held)", None),
+        ("any(unknown, absent)", None),
+        ("all(held, true)", Some(true)),
+        ("any(absent, false)", Some(false)),
+        ("not(all(unknown, absent))", Some(true)),
+        ("not(unknown)", None),
+    ] {
+        assert_eq!(weigh(predicate), answer, "{predicate}");
+    }
 }
 
 const PINNED: [(&str, &[&str]); 3] = [

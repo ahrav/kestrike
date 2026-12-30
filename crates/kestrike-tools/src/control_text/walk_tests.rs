@@ -1227,3 +1227,275 @@ fn each_root_of_one_lookup_counts_its_module_files_apart() {
         .collect();
     assert_eq!(found, [("lib.rs", part.len()), ("main.rs", part.len())]);
 }
+
+/// One build holds one module of a name. Where the lookup's build compiles two declarations
+/// of a module on the way to the test, a strict walk refuses the walk at that module with
+/// the file that holds the declarations, whichever of the two holds the module below: no
+/// declaration answers for the pair. Two declarations that the build's gate separates, by
+/// the run above a header or by the inner attributes of a body, are one, and the walk reads
+/// on through it. The walk over a package's roots follows each declaration as before.
+#[test]
+fn a_strict_walk_refuses_a_module_on_the_way_that_its_build_declares_twice() {
+    let child =
+        "    mod b {\n        #[test]\n        fn t() {\n            live()\n        }\n    }\n";
+    let holds = format!("mod a {{\n{child}}}\n");
+    let k = OsStr::new("k");
+    let words = "the module a on the way to the test is declared more than once in the build";
+    let planted = |source: &str| {
+        let top = Scratch::new("walk-twice-on-the-way");
+        for root in ["src/lib.rs", "tests/cases.rs"] {
+            let path = top.0.join("crates/k").join(root);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, source).unwrap();
+        }
+        top
+    };
+    let listed = |top: &Path, source: &str, gate: &mut Gate<'_>| {
+        let directory = top.join("crates/k/src");
+        let first = Input::Body(
+            source.to_owned(),
+            directory.clone(),
+            directory.join("lib.rs"),
+        );
+        let walked = gated_listing_walk(first, &["a", "b"], &mut Declared::default(), gate);
+        walked.map(|(scopes, _)| scopes.len())
+    };
+    for twice in [
+        format!("{holds}mod a {{}}\n"),
+        format!("mod a {{}}\n{holds}"),
+        format!("#[allow(dead_code)]\nmod a {{\n    #![allow(unused)]\n}}\n{holds}"),
+        format!("{holds}{holds}"),
+    ] {
+        let top = planted(&twice);
+        let mut reader = Reader::new(&top.0);
+        for (start, file) in [
+            (Start::Library, "src/lib.rs"),
+            (Start::Target("cases"), "tests/cases.rs"),
+        ] {
+            let refused = reader.declares_test_from("a::b::t", k, start).unwrap_err();
+            assert_eq!(refused.path(), top.0.join("crates/k").join(file), "{twice}");
+            assert_eq!(refused.error().kind(), ErrorKind::InvalidData, "{twice}");
+            let told = refused.error().to_string();
+            assert!(told.contains(words), "{twice}: {told}");
+            assert!(reader.control_text_from("a::b::t", k, start).is_err());
+        }
+        let refused = listed(&top.0, &twice, &mut |_| Some(true)).unwrap_err();
+        assert_eq!(refused.path(), top.0.join("crates/k/src/lib.rs"), "{twice}");
+        assert!(refused.error().to_string().contains(words), "{twice}");
+        assert!(reader.declares_test("a::b::t", k).unwrap(), "{twice}");
+    }
+    for once in [
+        holds.clone(),
+        format!("#[cfg(any())]\nmod a {{}}\n{holds}"),
+        format!("{holds}#[cfg(false)]\nmod a {{}}\n"),
+        format!("mod a {{\n    #![cfg(any())]\n}}\n{holds}"),
+        format!("mod other {{\n    mod a {{}}\n}}\n{holds}"),
+    ] {
+        let top = planted(&once);
+        let mut reader = Reader::new(&top.0);
+        for start in [Start::Library, Start::Target("cases")] {
+            assert!(reader.declares_test_from("a::b::t", k, start).unwrap());
+            let text = reader.control_text_from("a::b::t", k, start).unwrap();
+            assert!(text.contains("live()"), "{once}: {text}");
+        }
+        let gate: &mut Gate<'_> = &mut |run: &str| Some(!run.contains("cfg("));
+        assert_eq!(listed(&top.0, &once, gate).ok(), Some(1), "{once}");
+    }
+    let sided = format!("#[cfg(left)]\nmod a {{}}\n#[cfg(right)]\n{holds}");
+    let top = planted(&sided);
+    let mut reader = Reader::new(&top.0);
+    let side =
+        |build: &'static str| move |run: &str| Some(!run.contains("cfg(") || run.contains(build));
+    let mut read = |build: &'static str, gate: &mut Gate<'_>| {
+        reader.declares_test_in("a::b::t", k, Start::Library, build, gate)
+    };
+    assert!(!read("left", &mut side("left")).unwrap());
+    assert!(read("right", &mut side("right")).unwrap());
+    let both = read("both", &mut |_| Some(true)).unwrap_err();
+    assert!(both.error().to_string().contains(words), "{both}");
+}
+
+/// The compiler discards the first line of a file that opens with `#!` where no `[` follows
+/// as the next token, and the reader's mask reads that line. A comment or a literal that the
+/// line opens and that ends below it hides from the mask what the build reads there, the
+/// file's gate among it. Each strict read refuses such a file with its path and one
+/// sentence: the listing walk, the splice of a sibling, and the walk from one root, for a
+/// root under `src`, a root under `tests` and a module file. The walk over a package's roots
+/// refuses nothing. A line whose marks end on it hides nothing below: the file is read, a
+/// gate below the line is weighed and the test behind it is read. The table reader takes no
+/// table behind an interpreter line of either kind.
+#[test]
+fn a_strict_read_refuses_a_file_whose_interpreter_line_opens_what_ends_below_it() {
+    let test = "#[test]\nfn t() {\n    live()\n}\n";
+    let table = "const CASES: [Case; 1] = [(\"held::case\", run)];\nfn run(_: &[Case]) {}\n\
+                 fn main() {\n    run(&CASES);\n}\n";
+    let planted = |first: &str| {
+        let top = Scratch::new("walk-interpreter-line");
+        let (source, tabled) = (format!("{first}{test}"), format!("{first}{table}"));
+        for (file, text) in [
+            ("k/src/lib.rs", source.as_str()),
+            ("k/tests/cases.rs", &source),
+            ("filed/src/lib.rs", "mod m;\n"),
+            ("filed/src/m.rs", &source),
+            ("spliced/src/lib.rs", "include!(\"part.rs\");\n"),
+            ("spliced/src/part.rs", &source),
+            ("tabled/tests/probe.rs", &tabled),
+        ] {
+            let path = top.0.join("crates").join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        top
+    };
+    let listed = |top: &Path| {
+        let directory = top.join("crates/filed/src");
+        let first = Input::Body(
+            "mod m;\n".to_owned(),
+            directory.clone(),
+            directory.join("lib.rs"),
+        );
+        listing_walk(first, &["m"], &mut Declared::default())
+    };
+    let cases = |reader: &mut Reader<'_>| {
+        let gate = &mut constant_gate;
+        reader.cases_from(OsStr::new("tabled"), Start::Target("probe"), "", gate)
+    };
+    let placed = [
+        ("k", "t", Start::Library, "k/src/lib.rs"),
+        ("k", "t", Start::Source("lib.rs"), "k/src/lib.rs"),
+        ("k", "t", Start::Target("cases"), "k/tests/cases.rs"),
+        ("filed", "m::t", Start::Library, "filed/src/m.rs"),
+        ("spliced", "t", Start::Library, "spliced/src/part.rs"),
+    ];
+    let words = "the file's interpreter line opens a comment or a literal that ends below it";
+    for first in [
+        "#!/usr/bin/env run /*\n#![cfg(any())] // */\n",
+        "#!/usr/bin/env run \"\n#![cfg(any())] // \"\n",
+        "#!/usr/bin/env run r#\"\n#![cfg(any())] // \"#\n",
+        "#!/usr/bin/env run /*\n// */\n",
+    ] {
+        let top = planted(first);
+        let told = |refused: PathError, file: &str| {
+            assert_eq!(refused.path(), top.0.join("crates").join(file), "{first}");
+            assert_eq!(refused.error().kind(), ErrorKind::InvalidData, "{first}");
+            assert!(refused.error().to_string().contains(words), "{refused}");
+        };
+        told(listed(&top.0).unwrap_err(), "filed/src/m.rs");
+        let mut reader = Reader::new(&top.0);
+        for (krate, id, start, file) in placed {
+            let krate = OsStr::new(krate);
+            told(
+                reader.declares_test_from(id, krate, start).unwrap_err(),
+                file,
+            );
+            told(
+                reader.control_text_from(id, krate, start).unwrap_err(),
+                file,
+            );
+            assert!(reader.declares_test(id, krate).is_ok(), "{first}");
+        }
+        told(cases(&mut reader).unwrap_err(), "tabled/tests/probe.rs");
+    }
+    for (first, gated) in [
+        ("#!/usr/bin/env run // note\n#![cfg(any())]\n", true),
+        ("#!/usr/bin/env run\n#![cfg(any())]\n", true),
+        (
+            "#!/usr/bin/env run /* a note */ \"quoted\"\n#![cfg(any())]\n",
+            true,
+        ),
+        ("#!/usr/bin/env run // note\n", false),
+        ("#!/usr/bin/env run /* a note */ \"quoted\"\n", false),
+    ] {
+        let top = planted(first);
+        assert_eq!(listed(&top.0).unwrap().len(), 1, "{first}");
+        let mut reader = Reader::new(&top.0);
+        for (krate, id, start, _) in placed {
+            let krate = OsStr::new(krate);
+            let declared = reader.declares_test_from(id, krate, start).unwrap();
+            assert_eq!(declared, !gated, "{first} {krate:?}");
+            let text = reader.control_text_from(id, krate, start).unwrap();
+            let read = if gated { "" } else { test.trim_end() };
+            assert_eq!(text, read, "{first} {krate:?}");
+        }
+        let refused = cases(&mut reader).unwrap().unwrap_err();
+        assert!(
+            refused.contains("opens with an interpreter line"),
+            "{refused}"
+        );
+    }
+    let top = planted("#![allow(dead_code)]\n");
+    let found = cases(&mut Reader::new(&top.0)).unwrap();
+    assert_eq!(found, Ok(vec!["held::case".to_owned()]));
+}
+
+/// A strict walk reads the files of its checkout. A module file that a `#[path]` attribute
+/// names and that resolves outside the checkout's top is refused with its path, and so is a
+/// root that is a link to a file outside it, of a library, of a target at a file of `src`
+/// and of a target under `tests`. What resolves inside the checkout is read as before: a
+/// module of another package, a root that is a link to a file of the checkout, and a
+/// package whose directory is a link to one inside it. The walk over a package's roots
+/// reads each file as before.
+#[test]
+fn a_strict_walk_refuses_a_file_that_resolves_outside_its_checkout() {
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::new("walk-outside-checkout");
+    let (top, outside) = (scratch.0.join("checkout"), scratch.0.join("outside"));
+    let test = "#[test]\nfn t() {\n    live()\n}\n";
+    let declared = concat!(
+        "#[path = \"../../../../outside/leaf.rs\"]\nmod leaf;\n",
+        "#[path = \"../../other/src/shared.rs\"]\nmod shared;\n",
+        "mod plain;\n",
+    );
+    for (file, text) in [
+        ("outside/leaf.rs", test),
+        ("outside/root.rs", test),
+        ("checkout/crates/other/src/shared.rs", test),
+        ("checkout/crates/k/src/lib.rs", declared),
+        ("checkout/crates/k/src/plain.rs", test),
+        ("checkout/elsewhere/original/src/lib.rs", test),
+    ] {
+        let path = scratch.0.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    for directory in ["r/src", "r/tests", "inner/src"] {
+        fs::create_dir_all(top.join("crates").join(directory)).unwrap();
+    }
+    let crates = top.join("crates");
+    symlink(outside.join("root.rs"), crates.join("r/src/lib.rs")).unwrap();
+    symlink(outside.join("root.rs"), crates.join("r/tests/cases.rs")).unwrap();
+    symlink("../../other/src/shared.rs", crates.join("inner/src/lib.rs")).unwrap();
+    symlink("../elsewhere/original", crates.join("alias")).unwrap();
+    let mut reader = Reader::new(&top);
+    for (krate, id, start, file) in [
+        ("k", "leaf::t", Start::Library, "outside/leaf.rs"),
+        ("r", "t", Start::Library, "crates/r/src/lib.rs"),
+        ("r", "t", Start::Target("cases"), "crates/r/tests/cases.rs"),
+        ("r", "t", Start::Source("lib.rs"), "crates/r/src/lib.rs"),
+    ] {
+        let krate = OsStr::new(krate);
+        let refused = reader.declares_test_from(id, krate, start).unwrap_err();
+        assert!(refused.path().ends_with(file), "{id}: {refused}");
+        assert_eq!(refused.error().kind(), ErrorKind::InvalidData, "{id}");
+        let told = refused.error().to_string();
+        assert!(
+            told.contains("resolves outside the checkout"),
+            "{id}: {told}"
+        );
+        assert!(reader.control_text_from(id, krate, start).is_err(), "{id}");
+        assert!(reader.declares_test(id, krate).unwrap(), "{id}");
+    }
+    for (krate, id) in [
+        ("k", "shared::t"),
+        ("k", "plain::t"),
+        ("inner", "t"),
+        ("alias", "t"),
+    ] {
+        let krate = OsStr::new(krate);
+        let declared = reader.declares_test_from(id, krate, Start::Library);
+        assert!(declared.unwrap(), "{id}");
+        let text = reader.control_text_from(id, krate, Start::Library).unwrap();
+        assert_eq!(text, test.trim_end(), "{id}");
+    }
+}

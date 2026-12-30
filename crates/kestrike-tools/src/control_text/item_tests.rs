@@ -173,7 +173,8 @@ fn a_test_id_selects_the_recorded_item_or_walk_fault() {
 
 /// One reader of a recorded tree gives, for each recorded id in the rows' order, the answer of
 /// the free function: the item's text, the empty text of an id with no unique definition, or
-/// the fault's path and kind. The trees hold several packages and roots, so an item's scope is
+/// the fault's path and kind. The empty id alone is exempt: the reader gives it no text. The
+/// trees hold several packages and roots, so an item's scope is
 /// often not the first the id reaches.
 #[test]
 fn a_reader_gives_the_free_function_s_answer_for_each_recorded_id() {
@@ -198,9 +199,10 @@ fn a_reader_gives_the_free_function_s_answer_for_each_recorded_id() {
             };
             let free = answer(control_text(&top.0, id, package));
             let read = answer(reader.control_text(id, package));
-            // An id whose last segment is empty names no function in the reader: the free
-            // lookup alone keeps the matcher's answer for the empty id.
-            if id.rsplit("::").next().is_some_and(str::is_empty) {
+            // The empty id names no function in the reader, and the free lookup alone keeps
+            // the matcher's answer for it. Both refuse an id that ends at a separator, so
+            // such an id is compared as every other is.
+            if id.is_empty() {
                 assert_eq!(read, Ok(String::new()), "{row:?}");
             } else {
                 assert_eq!(read, free, "{row:?}");

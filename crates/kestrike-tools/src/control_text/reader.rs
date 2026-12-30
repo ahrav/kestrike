@@ -18,6 +18,7 @@ use super::items::{
     placed_functions, placed_items,
 };
 use super::module_scopes;
+use super::roots::LIMIT;
 use super::walk::{Declared, Gate, Start, constant_gate, scopes_from};
 use crate::classes::is_word;
 use crate::rust_text;
@@ -117,6 +118,11 @@ fn places(scopes: &[Prepared], name: &str, gate: &mut Gate<'_>) -> Vec<(usize, R
     selected
 }
 
+/// The most bytes of source that one [`Reader`] retains over all its walks and builds, as the
+/// texts and the masks of the scopes it keeps and of the scope texts whose declarations it
+/// has read: eight times the bound of one root with its sibling includes.
+const RETAINED: u64 = 8 * LIMIT;
+
 /// The key of one walk: an id's module path, the package selector, where the lookup starts and
 /// the name of the build it reads for.
 type Walk = (Option<String>, OsString, Root, String);
@@ -204,16 +210,24 @@ pub struct Reader<'a> {
     definitions: HashMap<(String, OsString), Definition>,
     /// The selection kept for an id that is read from one root, for that root and build.
     placed: HashMap<(String, OsString, Root, String), Definition>,
+    /// The most bytes of source the reader retains over its walks.
+    ceiling: u64,
 }
 
 impl<'a> Reader<'a> {
     pub fn new(top: &'a Path) -> Self {
+        Self::with_ceiling(top, RETAINED)
+    }
+
+    /// A reader of `top` that retains at most `ceiling` bytes of source over its walks.
+    fn with_ceiling(top: &'a Path, ceiling: u64) -> Self {
         Self {
             top,
             declared: Declared::default(),
             scopes: HashMap::new(),
             definitions: HashMap::new(),
             placed: HashMap::new(),
+            ceiling,
         }
     }
 

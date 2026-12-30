@@ -659,6 +659,37 @@ mod tests {
         }
     }
 
+    /// A constant names a case where it is the one `const` or `static` of its name in the
+    /// text. A `static` of the same name counts among those declarations wherever it stands:
+    /// in a nested module ahead of the constant, behind it or behind the table, with `mut`
+    /// and a visibility, and in a function's body. Beside one the plain constant binds no
+    /// case and the table gives none. A `static` of another name leaves the constant bound,
+    /// and the constant alone binds.
+    #[test]
+    fn a_static_of_a_nested_module_counts_among_the_declarations_of_a_constant_s_name() {
+        let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
+        let plain = "const NAME: &str = \"plain::case\";\n";
+        let alone = table_cases(&format!("{plain}{table}"));
+        assert_eq!(alone.unwrap(), ["plain::case"]);
+        for nested in [
+            "mod other {\n    static NAME: &str = \"nested::case\";\n}\n",
+            "mod other {\n    pub(crate) static mut NAME: usize = 2;\n}\n",
+            "fn f() {\n    static NAME: &str = \"local::case\";\n}\n",
+        ] {
+            for text in [
+                format!("{plain}{nested}{table}"),
+                format!("{nested}{plain}{table}"),
+                format!("{plain}{table}{nested}"),
+            ] {
+                let words = table_cases(&text).unwrap_err();
+                assert!(words.contains("by `NAME`"), "{text}: {words}");
+            }
+        }
+        let other = "mod other {\n    static NAMED: &str = \"nested::case\";\n}\n";
+        let beside = table_cases(&format!("{plain}{other}{table}"));
+        assert_eq!(beside.unwrap(), ["plain::case"]);
+    }
+
     #[test]
     fn an_attribute_ahead_of_a_visibility_in_any_spelling_gates_the_constant_and_the_table() {
         let table = "const CASES: [Case; 1] = [(NAME, run)];\n";

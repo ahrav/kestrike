@@ -39,7 +39,8 @@ fn written(top: &Path, files: &[(&str, &str)]) {
     }
 }
 
-/// A checkout whose tools package holds two tools, one of them a directory with a unit test file
+/// A checkout whose tools package holds a build script, two tools, one of them a directory with
+/// a unit test file
 /// of its own, and two cases, one of them a directory with a module below it. A second package
 /// holds the same includes and is no tools package.
 fn planted(name: &str) -> Scratch {
@@ -59,6 +60,7 @@ fn planted_under(top: &Path) {
                 "crates/kestrike-tools/Cargo.toml",
                 "[package]\nname = \"kestrike-tools\"\n",
             ),
+            ("crates/kestrike-tools/build.rs", "fn main() {}\n"),
             ("crates/kestrike-tools/src/lib.rs", "pub mod tools;\n"),
             ("crates/kestrike-tools/src/tools/mod.rs", &tools_root),
             (
@@ -812,4 +814,186 @@ fn the_entry_names_and_the_declarations_are_each_refused_one_byte_past_their_cei
     assert_eq!(names(held - 1), Err(by_names(held - 1)));
     assert_eq!(declared(held), Err(by_text(held)));
     assert_eq!(declared(held - 1), Err(by_names(held - 1)));
+}
+
+/// The built-in `include!` supplies the modules of the generated list. A file whose own text
+/// defines a macro named `include`, by `macro_rules!` or by `macro`, or imports one by that
+/// name, calls that macro on the same line, so the splice refuses the file with its path. The
+/// refusal stands ahead of the list: beside an entry that the script refuses, it names the
+/// including file and not the entry. A macro of another name, an import that renames `include`
+/// away, a path that passes through a module `include`, and the words in a comment or a
+/// literal leave the file's modules read.
+#[test]
+fn an_includer_that_defines_or_imports_a_macro_named_include_is_refused_ahead_of_the_list() {
+    let top = planted("generated-local-include");
+    let package = top.0.join("crates").join(TOOLS);
+    let includer = package.join("tests/tools.rs");
+    let tools = OsStr::new(TOOLS);
+    let holds = |reader: &mut Reader<'_>| {
+        reader.declares_test_from("single::holds", tools, Start::Target("tools"))
+    };
+    for plain in [
+        "",
+        "macro_rules! included {\n    () => {};\n}\n",
+        "use helpers::include as listed;\n",
+        "use include::helpers;\n",
+        "// macro_rules! include {}\nconst NOTE: &str = \"use helpers::include;\";\n",
+    ] {
+        let text = format!("{plain}{CASES_INCLUDE}");
+        let read = spliced(text.clone(), &includer).expect(plain);
+        assert!(read.ends_with("mod single;\n"), "{plain}: {read}");
+        fs::write(&includer, &text).unwrap();
+        assert!(holds(&mut Reader::new(&top.0)).expect(plain), "{plain}");
+    }
+    file(&package.join("tests"), "std.rs");
+    let unbuilt = spliced(CASES_INCLUDE.to_owned(), &includer).unwrap_err();
+    assert_eq!(unbuilt.path(), package.join("tests/std.rs"));
+    for local in [
+        "macro_rules! include {\n    ($($input:tt)*) => {};\n}\n",
+        "macro_rules ! r#include { () => {} }\n",
+        "macro include() {}\n",
+        "use helpers::include;\n",
+        "use helpers::{first, include};\n",
+        "pub(crate) use helpers::listed as include;\n",
+    ] {
+        let text = format!("{local}{CASES_INCLUDE}");
+        let refused = spliced(text.clone(), &includer).expect_err(local);
+        assert_eq!(refused.path(), includer, "{local}");
+        assert_eq!(refused.error().kind(), ErrorKind::InvalidData, "{local}");
+        let words = refused.error().to_string();
+        assert!(
+            words.contains("a macro named `include`"),
+            "{local}: {words}"
+        );
+        fs::write(&includer, &text).unwrap();
+        let refused = holds(&mut Reader::new(&top.0)).expect_err(local);
+        assert_eq!(refused.path(), includer, "{local}");
+    }
+}
+
+/// The build script writes the two module lists, so a tools package with no regular file
+/// `build.rs` at its top has no list to include. A read from one root refuses each including
+/// file of such a package with the file's path: with no entry at the script's place, with a
+/// directory there and with a link to a script. No line of the script is read. The walk over
+/// a package's roots splices the list by the include's path as before, and a lookup that
+/// stops above the including file answers.
+#[test]
+fn a_strict_read_refuses_a_generated_include_of_a_package_with_no_regular_build_script() {
+    let top = planted("generated-no-script");
+    let package = top.0.join("crates").join(TOOLS);
+    let script = package.join("build.rs");
+    let tools = OsStr::new(TOOLS);
+    let placed = [
+        ("single::holds", Start::Target("tools"), "tests/tools.rs"),
+        (
+            "tools::alpha::tests::holds",
+            Start::Library,
+            "src/tools/mod.rs",
+        ),
+    ];
+    let read = |what: &str| {
+        let mut reader = Reader::new(&top.0);
+        let lenient = reader.declares_test("tools::alpha::tests::holds", tools);
+        assert!(lenient.expect(what), "{what}");
+        placed.map(|(id, start, _)| reader.declares_test_from(id, tools, start))
+    };
+    for answer in read("a regular script") {
+        assert!(answer.unwrap());
+    }
+    fs::remove_file(&script).unwrap();
+    let absent = read("no script");
+    fs::create_dir(&script).unwrap();
+    let directory = read("a directory");
+    fs::remove_dir(&script).unwrap();
+    written(
+        &top.0,
+        &[("crates/kestrike-tools/elsewhere.rs", "fn main() {}\n")],
+    );
+    symlink("elsewhere.rs", &script).unwrap();
+    let linked = read("a link");
+    fs::remove_file(&script).unwrap();
+    for (what, answers) in [
+        ("no script", absent),
+        ("a directory", directory),
+        ("a link", linked),
+    ] {
+        for (answer, (_, _, includer)) in answers.into_iter().zip(placed) {
+            let refused = answer.expect_err(what);
+            assert_eq!(refused.path(), package.join(includer), "{what}");
+            assert_eq!(refused.error().kind(), ErrorKind::InvalidData, "{what}");
+            let words = refused.error().to_string();
+            assert!(words.contains("no regular build script"), "{what}: {words}");
+        }
+    }
+    let mut reader = Reader::new(&top.0);
+    let above = reader.declares_test_from("tools", tools, Start::Library);
+    assert!(!above.unwrap());
+}
+
+/// The argument list of each call of the script's `list`, in the script's order, with its
+/// blanks and one trailing comma taken out: the text between `list(&package.join(` and the
+/// `)?;` that ends the call.
+fn script_calls(script: &str) -> Vec<String> {
+    let code = code_text(script, Path::new("build.rs")).unwrap();
+    let calls = code.split("list(&package.join(").skip(1);
+    calls
+        .map(|call| {
+            let (arguments, _) = call.split_once(")?;").unwrap();
+            let joined: String = arguments.split_whitespace().collect();
+            joined.strip_suffix(',').unwrap_or(&joined).to_owned()
+        })
+        .collect()
+}
+
+/// Each call of the script's `list` holds the directory, the skipped entry and the reserved
+/// names of its row of the generated files, as three arguments in that order, and no other
+/// argument. The comparison reads the call and no name beside it: the script with its local
+/// variable renamed, or with the call broken over lines, keeps the answer. A call with another
+/// argument list loses it: the reserved names split over two lists, the skipped entry moved
+/// into a list, a fourth argument, and another reserved name. The first three hold the same
+/// quoted words in the same order, which the case of the list parameters compares.
+#[test]
+fn each_call_of_the_script_s_list_holds_the_three_arguments_of_its_row_and_no_other() {
+    let expected: Vec<String> = GENERATED
+        .iter()
+        .map(|generated| {
+            let taken: Vec<String> = generated.taken.iter().map(|n| format!("{n:?}")).collect();
+            let (directory, skip) = (generated.directory, generated.skip);
+            format!("{directory:?}),{skip:?},&[{}]", taken.join(","))
+        })
+        .collect();
+    assert_eq!(script_calls(SCRIPT), expected);
+    let renamed = SCRIPT.replace("let tools = list(", "let listed = list(");
+    assert_ne!(renamed, SCRIPT);
+    assert_eq!(script_calls(&renamed), expected);
+    let broken = SCRIPT.replace("\"mod.rs\", &[", "\"mod.rs\",\n        &[");
+    assert_ne!(broken, SCRIPT);
+    assert_eq!(script_calls(&broken), expected);
+    for (from, to, same_words) in [
+        (
+            "&[\"std\", \"tests\"])?;",
+            "&[\"std\"], &[\"tests\"])?;",
+            true,
+        ),
+        (
+            "\"mod.rs\", &[\"std\", ",
+            "&[\"mod.rs\", \"std\"], &[",
+            true,
+        ),
+        (
+            "&[\"std\", \"tools\"])?;",
+            "&[\"std\", \"tools\"], true)?;",
+            true,
+        ),
+        ("\"tools.rs\", &[\"std\"", "\"tools.rs\", &[\"core\"", false),
+    ] {
+        assert_eq!(SCRIPT.matches(from).count(), 1, "{from}");
+        let text = SCRIPT.replacen(from, to, 1);
+        assert_ne!(script_calls(&text), expected, "{to}");
+        assert_eq!(
+            script_lists(&text) == script_lists(SCRIPT),
+            same_words,
+            "{to}"
+        );
+    }
 }

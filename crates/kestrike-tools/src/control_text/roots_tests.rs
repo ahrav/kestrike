@@ -1232,3 +1232,73 @@ fn a_strict_splice_refuses_a_sibling_that_ends_in_a_line_comment_with_no_line_fe
         assert!(!read.unwrap(), "{closed:?}");
     }
 }
+
+/// A strict splice takes a sibling include that the build reads as a call of the built-in
+/// macro. The line `include!("part.rs");` is another macro's call where the root's own text
+/// defines or imports a macro named `include`, at any place of that text, and where a path
+/// qualifier ends on the line above, so that the call's path runs on into it. A strict
+/// splice leaves such a call as written and opens no file for it: the test that the sibling
+/// alone declares is no test of the root. The call is spliced behind the end of an item,
+/// behind the scope's inner attributes, beside a macro of another name and beside an import
+/// that renames `include` away. The walk over a package's roots splices each of them.
+#[test]
+fn a_strict_splice_leaves_a_call_that_may_be_another_macro_s_as_written() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start};
+
+    let scratch = Scratch::new("sibling-other-macro");
+    let package = scratch.0.join("crates/k");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let part = "fn first() {}\n#[test]\nfn t() {}\n";
+    fs::write(source.join("part.rs"), part).unwrap();
+    let call = "include!(\"part.rs\");\n";
+    let k = OsStr::new("k");
+    let read = |root: &str| {
+        fs::write(source.join("lib.rs"), root).unwrap();
+        let (_, placed) = placed_root(&package, false).unwrap().unwrap();
+        let opened = placed.siblings.as_ref().map(|siblings| siblings.opened());
+        let mut reader = Reader::new(&scratch.0);
+        let declared = reader.declares_test_from("t", k, Start::Library).unwrap();
+        let lenient = crate_roots(&package).unwrap();
+        assert_eq!(
+            lenient,
+            [("lib.rs", root.replace(call, &format!("{part}\n")))]
+        );
+        (placed.text, opened, declared)
+    };
+    for ahead in [
+        "",
+        "use helpers::first_of;\n",
+        "fn above() {}\n",
+        "mod held {}\n",
+        "#![allow(dead_code)]\n",
+        "macro_rules! included {\n    () => {};\n}\n",
+        "use helpers::include as listed;\n",
+        "use include::helpers;\n",
+    ] {
+        let spliced = format!("{ahead}{part}\n");
+        let root = format!("{ahead}{call}");
+        assert_eq!(read(&root), (spliced, Some(1), true), "{ahead}");
+    }
+    let local = "macro_rules! include {\n    ($($input:tt)*) => {};\n}\n";
+    for root in [
+        format!("{local}{call}"),
+        format!("{call}{local}"),
+        format!("use helpers::include;\n{call}"),
+        format!("mod held {{\n    use helpers::{{first_of, include}};\n}}\n{call}"),
+        format!("helpers::\n{call}"),
+        format!("::helpers:: // a path\n\n{call}"),
+    ] {
+        assert_eq!(read(&root), (root.clone(), Some(0), false), "{root}");
+    }
+    let root = format!("{local}mod held {{\n{call}}}\n");
+    fs::write(source.join("lib.rs"), &root).unwrap();
+    let body = format!("\n{call}");
+    assert_eq!(selected(&package, &body).unwrap(), body);
+    fs::write(source.join("lib.rs"), format!("mod held {{\n{call}}}\n")).unwrap();
+    assert_eq!(selected(&package, &body).unwrap(), format!("\n{part}\n"));
+    let qualified = format!("\nhelpers::\n{call}");
+    assert_eq!(selected(&package, &qualified).unwrap(), qualified);
+}
