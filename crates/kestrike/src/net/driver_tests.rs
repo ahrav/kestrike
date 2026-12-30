@@ -426,7 +426,7 @@ fn scene_of(
         arena(sourced),
     );
     let mut budget = EngineBudget::new(1 << 24);
-    let endpoint = shape.validate(packets.config()).unwrap();
+    let endpoint = shape.validate(packets.config(), 0).unwrap();
     let receive = PacketPool::new(
         &packets,
         crate::storage::PoolKind::PacketReceive,
@@ -4174,7 +4174,7 @@ fn refusal_and_table(
     let ahead = (table.held(), table.refused());
     let memory = DriverMemory {
         receive: &receive,
-        endpoint: SHAPE.validate(packets.config()).unwrap(),
+        endpoint: SHAPE.validate(packets.config(), 0).unwrap(),
         peers,
         routes,
     };
@@ -4230,7 +4230,9 @@ fn a_driver_takes_one_slot_of_one_endpoint_and_charges_its_build_or_nothing() {
         refusal(config, budget)
     };
     let endpoint: super::memory::ValidEndpointConfig<super::client_namespace::ClientRequest> =
-        SHAPE.validate(test_arena(65 + 24, 16384).config()).unwrap();
+        SHAPE
+            .validate(test_arena(65 + 24, 16384).config(), 0)
+            .unwrap();
     let mut budget = EngineBudget::new(1 << 24);
     let fits = (ENTRIES, SHAPE.batch);
     let slot = |endpoints| Slot {

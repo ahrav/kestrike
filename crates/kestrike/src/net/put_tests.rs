@@ -788,7 +788,7 @@ pub(super) fn stands_drawn(
         let mut budget = EngineBudget::new(1 << 26);
         let memory = DriverMemory {
             receive: &receive[client],
-            endpoint: shape.validate(packets[client].config()).unwrap(),
+            endpoint: shape.validate(packets[client].config(), 0).unwrap(),
             peers: (boards[client].iter().zip(&arenas))
                 .map(|(releases, arenas)| PeerMemory {
                     releases,

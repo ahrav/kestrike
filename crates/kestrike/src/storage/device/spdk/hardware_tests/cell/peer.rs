@@ -864,7 +864,7 @@ fn run(
         receive_reserve: reserve,
         batch: BATCH,
     }
-    .validate::<ClientRequest>(&config)
+    .validate::<ClientRequest>(&config, 0)
     .map_err(|refused| format!("the peer's endpoint: {refused:?}"))?;
     let mut budget = EngineBudget::new(usize::MAX);
     let mut arenas = Vec::with_capacity(lanes.len());
