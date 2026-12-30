@@ -1387,6 +1387,8 @@ below its count however the reads are spread, since no object gives its
 stretch more than its share. A record read in two commands goes back in the
 same two: both have their write slots ahead of the first one's start, the
 place is free only behind both ends, and one that fails is a failed rewrite.
+A second one that never left, as at a full queue, leaves the same bytes in
+both halves: that rewrite is given up, and the object stays.
 The later part goes out first and the part with the header right behind it,
 as a fill lays them: on a local drive the later hits of such an object then
 ended sooner than behind the rising order, at half load and at nine tenths.
@@ -1471,11 +1473,13 @@ the hit ends with no byte and its get is answered `Closed`. The tests cut a
 rewrite by a failed,
 a short and a torn command. A process that is killed under a rewrite can
 leave other bytes on a block of a published object. The next read of that
-object finds them by the header or by a block's checksum and serves no byte
-of it, and the object leaves the index as after a read that fails twice;
-where the drive's own unit of update spans two places, the neighbour is lost
-the same way. What a loss of the host's power under a rewrite
-leaves has not been read.
+object finds them by the header or by a block's checksum. It serves no byte
+that failed its check, though checked blocks ahead of that place may have
+left already, and the object leaves the index as after a read that fails
+twice. A loss of power inside a rewrite can leave its range unreadable, and
+the object is then lost the same way; no such loss has been read. The
+neighbour is lost with it only where the drive's own unit of update spans
+both places, which no drive has shown here.
 
 A rate that a document of this tree gives for small hits on `nvme` holds for
 objects on a unit of 16 GiB of the drive, in writing order, that has not

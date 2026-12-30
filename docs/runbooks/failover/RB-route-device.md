@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 71 |
+| Revision | 72 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -49,8 +49,11 @@ the store. Record the recovery line and the counts, and where a minute passes wi
 An owner of a local drive (`nvme`) writes an object that is much read once more in place. The first such write that
 fails, or that its hit's deadline gives up, ends these writes until the owner's next start, and the owner writes one
 line to the same standard error, `rewrites-off g <g> a <a> at <tick>`, with the count of the writes begun, ended,
-failed, abandoned and given up, their bytes, and the blocks read. A failed one also raises `write-failed`; an abandoned
-one raises no row of this guide. The owner loses the objects whose writes stood at that moment, two at most, serves
+failed, abandoned and given up, their bytes, and the blocks read. A write that the
+device ended with an error or short also raises `write-failed`. One that the owner's stop cut off counts as failed in
+the line and raises no row of this guide, and an abandoned one raises none. The owner offers the line to its log once,
+also where the write ends in its last turn or while it stops: a log that is full at that moment does not hold it, so a
+missing line does not show that the writes go on. The owner loses the objects whose writes stood at that moment, two at most, serves
 every other hit, and reads its much-read stretches more slowly as they come to the count that
 [the sizing guide](../../sizing.md#on-a-local-nvme-device) states. Record the line. It asks for no act by itself: the
 next planned restart of the owner gives the writes back, and a drive that also fails its fills is read by
