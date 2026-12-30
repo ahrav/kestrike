@@ -501,7 +501,12 @@ recovery"). Three of them shape a caller that reads at a low rate:
   put of which a frame may have reached the owner: the put may have
   published, and the client sends it no second time. A caller that still
   wants the change submits it as a new write, in order with the key's other
-  writers.
+  writers. The program's word `put` is such a caller, and the one writer of
+  its keys: behind an attempt that ended otherwise than `Published`,
+  `Stopped` or `Contained` it rests 5 ms and submits the same key, version
+  and bytes again, until one attempt ends `Published` or `--limit-ms`
+  leaves no time for a further one, and its reply states the count of its
+  attempts.
 - **The first request behind a pause can fail while the owner serves.** A
   client with no request in flight sends no probe, and it opens a session
   again only behind a request of its own that drew no answer or found no
