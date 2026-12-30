@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use super::body_check::Held as HeldPacket;
+use super::datagram::HEADER_LEN;
 use super::frame::{FLAGS_AT, Header, Kind, PUT_AHEAD, Status};
 use super::geometry::FRAGMENT_LEN;
 use super::owner::{
@@ -1944,14 +1946,31 @@ const SIXTEEN: OwnerConfig = OwnerConfig {
     ..THREE
 };
 
+/// The owner of [`SIXTEEN`] with a window that holds every fragment of the largest body.
+const THIRTY_TWO: OwnerConfig = OwnerConfig {
+    caps: super::session::Caps {
+        window: 32,
+        ..SIXTEEN.caps
+    },
+    put: PutConfig {
+        window: 32,
+        ..SIXTEEN.put
+    },
+    ..SIXTEEN
+};
+
 fn scene_of_sixteen(body: impl FnOnce(Scene<'_, '_>)) {
+    scene_of_window(SIXTEEN, body);
+}
+
+fn scene_of_window(config: OwnerConfig, body: impl FnOnce(Scene<'_, '_>)) {
     let shape = Shape {
         units: 960,
         slots: 8,
     };
     let largest = 33 * super::geometry::FRAGMENT_LEN as usize;
-    let storage = sequence_storage_for_puts(largest, shape, (6, SIXTEEN.put.puts, 6));
-    scene_roomy_capped(storage, SIXTEEN, None, &PRINCIPALS, |mut scene| {
+    let storage = sequence_storage_for_puts(largest, shape, (6, config.put.puts, 6));
+    scene_roomy_capped(storage, config, None, &PRINCIPALS, |mut scene| {
         scene.owner.lend_ahead(true);
         body(scene);
     });
@@ -1967,6 +1986,67 @@ fn write_lens(scene: &Scene<'_, '_>, mark: u64) -> Vec<u32> {
             _ => None,
         })
         .collect()
+}
+
+/// Asserts that the checks hold one packet for each frame of `sent`, whole and as sent.
+fn holds_as_sent(scene: &Scene<'_, '_>, sent: &[Vec<u8>], case: &str) {
+    let mut held = scene.owner.held_by_checks();
+    assert_eq!(held.len(), sent.len(), "{case}");
+    for (index, frame) in sent.iter().enumerate() {
+        let at = held.iter().position(|hold| frame.ends_with(hold.bytes()));
+        let hold = held.swap_remove(at.unwrap_or_else(|| panic!("{case}: fragment {index}")));
+        let lead = frame.len() - hold.bytes().len();
+        let packet = HeldPacket::ahead(hold, lead as u32).expect("the frame's header");
+        // SAFETY: the hold keeps the packet, whose frame starts `lead` bytes ahead of the body, and the owner's one thread runs this case.
+        let ahead = unsafe { std::slice::from_raw_parts(packet.as_ptr(), lead) };
+        assert_eq!(ahead, &frame[..lead], "{case}: fragment {index}");
+    }
+}
+
+/// With `ahead`, the volume takes and writes every fragment while its check is out. Without it, every fragment waits in its lane, and a frame sent again takes the place of the one whose check is owed. A second datagram of the first fragment and of the last, each under a header of its own, arrives in both. The checks then hold the packets they were given, as those came. A lane that wrote the second datagram over the first would change what the checking thread reads.
+#[test]
+fn a_fragment_sent_again_leaves_the_packet_that_the_checks_hold_as_it_came() {
+    for ((len, fragments), ahead) in [(1, 1), (16_385, 3), (253_888, 32)]
+        .into_iter()
+        .flat_map(|body| [(body, true), (body, false)])
+    {
+        scene_of_window(THIRTY_TWO, |mut scene| {
+            let case = format!("{len} bytes, lent ahead {ahead}");
+            scene.owner.lend_ahead(ahead);
+            let object = payload(len, 4320);
+            let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+            assert_eq!(count, fragments, "{case}");
+            let mark = scene.control.logged();
+            let verdicts = Held::hold();
+            let send = |scene: &mut Scene<'_, '_>, index: u32| {
+                let (header, body) = piece(scene, upload, &object, index);
+                let frame = scene.sealed(OTHER, &header, &body, |_| {});
+                scene.nets[OTHER].borrow_mut().inject(1, &frame);
+                scene.turns(1);
+                frame
+            };
+            let sent: Vec<_> = (0..count).map(|index| send(&mut scene, index)).collect();
+            scene.turns(4);
+            holds_as_sent(&scene, &sent, &case);
+            let written: u32 = write_lens(&scene, mark).iter().sum();
+            assert_eq!(
+                written as usize >= len,
+                ahead,
+                "{case}: {written} bytes written"
+            );
+            for index in [0, count - 1] {
+                let again = send(&mut scene, index);
+                scene.turns(3);
+                assert_ne!(again[..HEADER_LEN], sent[index as usize][..HEADER_LEN]);
+            }
+            holds_as_sent(&scene, &sent, &case);
+            drop(verdicts);
+            scene.turns(20);
+            assert_eq!(scene.owner.put_report().published, 1, "{case}");
+            scene.reopen(OTHER);
+            assert_eq!(scene.fetch(5), object, "{case}");
+        });
+    }
 }
 
 #[test]

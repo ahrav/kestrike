@@ -613,7 +613,7 @@ pub fn parse(crc: Crc32c, bytes: &[u8], truncated: bool) -> Result<Frame<'_>, Fr
     checked(crc, bytes, truncated)
 }
 
-/// The PUT DATA frame of a header copied from a datagram that passed [`parse`], and of the bytes behind that datagram's header. It repeats no check of `parse`. `None` for a header of another kind, or where `rest` ends inside the frame's lead.
+/// `accepted_put_data` relies on [`parse`] having validated the datagram. Callers supply its header as `head` and the bytes after the header as `rest`. `accepted_put_data` returns `None` if `head` identifies another frame kind or `rest` is shorter than the PUT DATA lead.
 #[inline]
 pub(super) fn accepted_put_data<'b>(
     head: &'b [u8; HEADER_LEN],

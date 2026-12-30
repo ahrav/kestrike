@@ -70,9 +70,9 @@ use super::datagram::{
 };
 use super::frame::{
     AUTHENTICATED_LEN, DATA_DIGEST_LEN, Direction, FLAGS_AT, Foreign, Frame, Header, KIND_AT, Kind,
-    MAX_SLOT_CAP, MAX_WINDOW, MacInput, PUT_AHEAD, Status, canonical_put_data, encode,
-    encode_with_body_crc, parse, principal_and_key_epoch, put_data_header, raw_count_and_flags,
-    raw_sequence, seal,
+    MAX_SLOT_CAP, MAX_WINDOW, MacInput, PUT_AHEAD, Status, accepted_put_data, canonical_put_data,
+    encode, encode_with_body_crc, parse, principal_and_key_epoch, put_data_header,
+    raw_count_and_flags, raw_sequence, seal,
 };
 use super::geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs, gets_backed,
@@ -4431,10 +4431,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 continue;
             };
             let placed = self.put.placed(&self.requests, place);
-            let header = placed.and_then(|(packet, _)| packet.bytes().first_chunk());
-            let job =
-                header.map(|header| Job::new(place, peer, key_epoch, endpoint, header, &hold));
-            if job.is_some_and(|job| self.checks.push(hold, job).is_ok()) {
+            // The hold is the packet's body, so what the packet holds beyond it leads up to it.
+            let job = placed.and_then(|(packet, _)| {
+                let lead = packet.len().checked_sub(hold.bytes().len())?;
+                let lead = u32::try_from(lead).ok()?;
+                Job::new(place, peer, key_epoch, endpoint, lead, &hold)
+            });
+            if let Some(job) = job
+                && self.checks.push(hold, job).is_ok()
+            {
                 continue;
             }
             let mut outcomes = [None; DATA_GROUP];
@@ -4496,8 +4501,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .put
             .placed(&self.requests, place)
             .map(|(packet, peer)| {
-                let frame = verdict
-                    .frame(packet.bytes())
+                let frame = (packet.bytes().split_first_chunk())
+                    .and_then(|(head, rest)| accepted_put_data(head, rest))
                     .ok_or(Unsettled::upload(DropReason::Body))?;
                 let frame = (self.ring)
                     .authenticate_checked(&frame, peer, verdict)
@@ -6946,6 +6951,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn certify_to(&mut self, end: u64) {
         self.volume.certify_to(end);
+    }
+
+    /// The packets whose bodies the checks hold.
+    #[cfg(test)]
+    pub(super) fn held_by_checks(&self) -> Vec<&NicHold<'a>> {
+        self.checks.held().collect()
     }
 
     pub(crate) fn lend_ahead(&mut self, ahead: bool) {

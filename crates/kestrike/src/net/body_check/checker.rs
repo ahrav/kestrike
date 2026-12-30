@@ -59,7 +59,7 @@ impl<H: Held, P: Copy + Send + 'static> Checker<H, P, Std> {
         ring: &KeyRing,
         source: impl Source + Send + 'static,
     ) -> std::io::Result<Self> {
-        // SAFETY: `push` keeps each job's hold in `out` until `take` pops that job's verdict, and the checker's drop joins this thread before `out` drops.
+        // SAFETY: `push` keeps each job's hold in `out` until `take` pops that job's verdict, and the checker's drop joins this thread before `out` drops. The owner of the packets writes no header and no body while a hold on it lives.
         let checked = |keys: &BodyKeys, job: &Job<P>| unsafe { pass(keys, job) };
         Self::started(capacity, cpu, ring, checked, source)
     }
@@ -206,24 +206,28 @@ impl<H: Held, P: Copy, R: Runtime> Checker<H, P, R> {
         self.pushed.wrapping_sub(self.taken)
     }
 
+    /// Whether fewer jobs are out than the checker has slots. The thread releases a job's slot ahead of its verdict, so the job ring then has a free slot.
+    #[inline]
+    pub fn room(&self) -> bool {
+        (self.out() as usize) < self.out.len()
+    }
+
+    #[inline]
     pub fn owed(&self) -> u64 {
         self.owed
     }
 
-    #[expect(
-        clippy::result_large_err,
-        reason = "a refused push hands its hold and its job back by value, with no allocation"
-    )]
+    #[inline]
     pub fn push(&mut self, hold: H, job: Job<P>) -> Result<(), Refused<H, P>> {
-        let slots = self.out.len() as u32;
-        if self.out() == slots || !job.lies_in(hold.bytes()) {
+        if !self.room() || !job.lies_in(&hold) {
             return Err(Refused { hold, job });
         }
         let len = job.body_len() as u64;
         match self.jobs.write(job) {
             Ok(()) => {
                 self.owed += len;
-                self.out[(self.pushed & (slots - 1)) as usize] = Some(hold);
+                let at = self.pushed as usize & (self.out.len() - 1);
+                self.out[at] = Some(hold);
                 self.pushed = self.pushed.wrapping_add(1);
                 Ok(())
             }
@@ -236,10 +240,10 @@ impl<H: Held, P: Copy, R: Runtime> Checker<H, P, R> {
     }
 
     pub fn check_here(&self, refused: &Refused<H, P>) -> Option<Verdict<P>> {
-        if !refused.job.lies_in(refused.hold.bytes()) {
+        if !refused.job.lies_in(&refused.hold) {
             return None;
         }
-        // SAFETY: `refused.hold` lives for the call, and its bytes contain both of the job's ranges.
+        // SAFETY: `refused.hold` lives for the call and keeps the job's packet.
         Some(unsafe { pass(&self.keys.keys, &refused.job) })
     }
 
@@ -259,7 +263,7 @@ impl<H: Held, P: Copy, R: Runtime> Checker<H, P, R> {
             },
             Mode::Inline { jobs } => {
                 let job = jobs.pop()?;
-                // SAFETY: the next occupied slot in `out` holds this job's hold, whose bytes `push` checked the job against.
+                // SAFETY: the next occupied slot in `out` holds the hold that `push` found to keep this job's packet.
                 unsafe { pass(&self.keys.keys, &job) }
             }
         };
