@@ -8,7 +8,7 @@ use super::super::identify::{IdentifySnapshot, TransferLimits};
 use super::super::identify_tests::SERIAL;
 use super::attach_tests::{CONFIG, configure_with, script, stop};
 use super::disk::{SCRIPTED_QPAIR, SpdkAttachError, SpdkConfig, SpdkDisk};
-use super::disk_tests::{Call, Kind, SCRIPT, Scripted, calls, count, facts, register};
+use super::disk_tests::{Call, Kind, SCRIPT, Scripted, calls, count, facts, live_rings, register};
 use super::limits::{Limits, NamespaceFacts, Slice};
 use super::native::Pointers;
 use crate::bind::DeviceKind;
@@ -853,6 +853,7 @@ fn an_attach_takes_the_pairs_it_asks_while_the_controller_grants_them_and_states
         assert_eq!(count(Call::AllocQpair), allocations, "{why}");
         let Some((pairs, depth)) = taken else {
             assert!(matches!(attached, Err(SpdkAttachError::Qpair(_))), "{why}");
+            assert_eq!(live_rings(), 0, "{why}: the rollback freed the ring");
             continue;
         };
         let disk = attached.unwrap_or_else(|error| panic!("{why}: {error}"));
@@ -871,9 +872,15 @@ fn an_attach_takes_the_pairs_it_asks_while_the_controller_grants_them_and_states
             held, lowest,
             "{why}: the controller's lowest free queues, in order"
         );
+        assert_eq!(
+            live_rings(),
+            allocations,
+            "{why}: each allocation took a ring"
+        );
         stop(disk, registration);
         let left = SCRIPT.with_borrow(|script| script.live_pairs.clone());
         assert!(left.is_empty(), "{why}: the stop freed each pair");
+        assert_eq!(live_rings(), 0, "{why}: the detach freed each ring");
     }
 }
 

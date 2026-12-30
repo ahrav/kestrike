@@ -187,7 +187,9 @@ pub(super) unsafe fn poll_out<N: Native>(
             return Err((rc < 0).then_some(-rc));
         }
         // SAFETY: the poll returned, so no callback runs.
-        unsafe { slots.staging() }.certify();
+        let staging = unsafe { slots.staging() };
+        staging.took(pair, rc);
+        staging.certify();
     }
     Ok(())
 }
@@ -398,11 +400,12 @@ impl<'l, N: Native> Drive<'l, N> {
             Err(refusal) => return Err((refusal, Box::new(disk))),
         };
         let limits = disk.limits.over(config.queue_depth, per as u32);
-        let ranges: Box<[Range]> = (ranges.into_iter())
-            .map(|(name, slice)| Range {
+        let rings = disk.staging().rings();
+        let ranges: Box<[Range]> = (ranges.into_iter().zip(rings.chunks_exact(per)))
+            .map(|((name, slice), rings)| Range {
                 name,
                 slice,
-                slots: Slots::over(limits.depth, per as u32, limits.commands),
+                slots: Slots::over(limits.depth, rings.into(), limits.commands),
                 since: None,
             })
             .collect();
@@ -687,8 +690,8 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
             ctrlr: seat.ctrlr,
             ns: seat.ns,
             segments,
-            rung: vec![0; seat.pairs.len()].into(),
             pairs: seat.pairs,
+            ring_memory: Vec::new(),
             turn: 0,
             lane: None,
             pci: seat.pci,
