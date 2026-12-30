@@ -1185,6 +1185,8 @@ pub use allocation::{AllocationId, ExtentReservation, Retained, RetireOutcome};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use area_listing::{HugeShare, PagesUnread};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use attempt::begin_most;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use attempt::{
     BeginError, CacheVersion, FILL_SERVICE_PER_RECORD, FillAttempt, FillServiceError,
     FillServiceReport,
@@ -1239,8 +1241,8 @@ pub use device::{
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
-    AttachShape, DriverGrant, HostGrant, PUTS_ALL, PUTS_MAX, PutClass, RATE_NEED_US,
-    REPORT_SERVICE_US, ReportShare, Rest, SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
+    AttachShape, DriverGrant, HostGrant, PUTS_MAX, PutClass, RATE_NEED_US, REPORT_SERVICE_US,
+    ReportShare, Rest, SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
@@ -1256,7 +1258,7 @@ pub use device::{
     StatisticsHandle, StatisticsReceipt, check_own_record, parse_extended_report, report_exhid,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use device::{Follows, KindFacts, WALK_SLOTS_MOST};
+pub(crate) use device::{Follows, KindFacts, PUTS_MOST, WALK_SLOTS_MOST};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{Named, OpenReport, Unreported};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

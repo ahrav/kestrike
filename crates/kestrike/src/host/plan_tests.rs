@@ -7043,6 +7043,11 @@ fn classed(of: Classed, keys_max: u64) -> (Classed, Config, Plan, Volume) {
     (of, config, plan, volume)
 }
 
+fn hdd_puts() -> u32 {
+    let puts = AttachShape::facts(DeviceKind::Hdd).puts_all;
+    puts.expect("the row of hdd holds small PUTs")
+}
+
 fn classed_hdd() -> (Classed, Config, Plan, Volume) {
     classed(Classed::Hdd, CLASSED_KEYS)
 }
@@ -7129,29 +7134,47 @@ fn a_turn_of_an_ebs_owner_writes_the_bodies_of_a_whole_receive_batch_where_they_
 }
 
 #[test]
-fn an_hdd_plan_of_524_224_keys_holds_32_large_and_224_small_puts_and_a_plan_of_1_024_keys_no_small_one()
+fn an_hdd_plan_of_524_224_keys_holds_32_large_and_352_small_puts_and_a_plan_of_1_024_keys_no_small_one()
  {
+    const SMALL: u32 = 352;
     let (_, _, plan, _) = classed_hdd();
     let shaped = plan.shaped();
-    assert_eq!((shaped.puts, shaped.small_puts), (32, 224));
+    assert_eq!((shaped.puts, shaped.small_puts), (32, SMALL));
+    assert_eq!((shaped.gets, shaped.open_writes), (8, 32));
     let put = plan.owner.put;
     assert_eq!(
         (put.puts, put.peer_puts, put.small_puts, put.peer_small_puts),
-        (256, 128, 224, 112)
+        (32 + SMALL, 16 + SMALL / 2, SMALL, SMALL / 2)
     );
-    assert_eq!((put.run_waiters, put.run_wait_us), (256, 60_000));
+    assert_eq!((put.run_waiters, put.run_wait_us), (32 + SMALL, 60_000));
     let owner = plan.owner;
-    assert_eq!((owner.request_slots, owner.serve.replies), (264, 264));
-    assert_eq!((owner.peer_requests, owner.peer_put_reserve), (130, 128));
-    assert_eq!(plan.index.fills(), [256]);
+    assert_eq!(
+        (owner.request_slots, owner.serve.replies),
+        (40 + SMALL, 40 + SMALL)
+    );
+    assert_eq!(
+        (owner.peer_requests, owner.peer_put_reserve),
+        (18 + SMALL / 2, 16 + SMALL / 2)
+    );
+    assert_eq!(
+        (owner.caps.slots, owner.serve.slots),
+        (22 + SMALL / 2, 22 + SMALL / 2)
+    );
+    let records = (32 + SMALL) as usize;
+    assert_eq!(
+        (plan.configured.lease_limit, plan.configured.object_rights),
+        (2 * (8 + records) + 16, 8 + records + 1)
+    );
+    assert_eq!(plan.index.fills(), [records]);
+    assert!(crate::storage::begin_most(records, owner.lookup_retries) <= owner.lookup_work);
     let dataplane = plan.dataplane();
     let arena = dataplane.arena.validate().expect("the arena validates");
     let pool = |kind| (arena.pool(kind).count, arena.pool(kind).buffer_len);
     assert_eq!(pool(PoolKind::ReceiveWrite), (96, 262_144));
-    assert_eq!(pool(PoolKind::ReceiveSmall), (224, 16_384));
+    assert_eq!(pool(PoolKind::ReceiveSmall), (SMALL, 16_384));
     assert_eq!(
         pool(PoolKind::PacketReceive),
-        (600 + 32 * 16 + 224 * 2, 16_384)
+        (600 + 32 * 16 + SMALL * 2, 16_384)
     );
     let marks = plan.storage.volume().maintenance;
     let marks = marks.expect("the plan's watermarks");
@@ -7159,7 +7182,7 @@ fn an_hdd_plan_of_524_224_keys_holds_32_large_and_224_small_puts_and_a_plan_of_1
     let rest = plan.rest;
     assert_eq!((rest.units, rest.slots), (9_047, 7_016));
     assert_eq!(marks.min_free_slots, 524_288 / 256 + rest.slots);
-    let promised = 32 * 63 + 224 * 4;
+    let promised = 32 * 63 + u64::from(SMALL) * 4;
     assert_eq!(
         (marks.retired_units, marks.low_units),
         (
@@ -7175,6 +7198,7 @@ fn an_hdd_plan_of_524_224_keys_holds_32_large_and_224_small_puts_and_a_plan_of_1
         let plan = planned_on(&config, kind).expect("the configuration plans");
         (plan.shaped().puts, plan.shaped().small_puts)
     };
+    let full = 256 * (64 + 2 * u64::from(SMALL)) - 64;
     let rows = [
         (DeviceKind::Hdd, 1_024, (32, 0)),
         (DeviceKind::Hdd, 17_343, (32, 0)),
@@ -7182,7 +7206,9 @@ fn an_hdd_plan_of_524_224_keys_holds_32_large_and_224_small_puts_and_a_plan_of_1
         (DeviceKind::Hdd, 65_536, (32, 96)),
         (DeviceKind::Hdd, 131_007, (32, 223)),
         (DeviceKind::Hdd, 131_008, (32, 224)),
-        (DeviceKind::Hdd, 1_000_000, (32, 224)),
+        (DeviceKind::Hdd, full - 1, (32, SMALL - 1)),
+        (DeviceKind::Hdd, full, (32, SMALL)),
+        (DeviceKind::Hdd, 1_000_000, (32, SMALL)),
         (DeviceKind::Nvme, CLASSED_KEYS, (23, 0)),
     ];
     for (kind, keys_max, puts) in rows {
@@ -7278,7 +7304,7 @@ fn a_plan_s_receive_pools_hold_each_put_class_of_its_caps_and_one_buffer_fewer_i
         (Some(DeviceKind::Nvme), configured(), (23, 0)),
         (Some(DeviceKind::Hdd), configured(), (32, 0)),
         (None, small.clone(), (4, 252)),
-        (Some(DeviceKind::Hdd), small, (32, 224)),
+        (Some(DeviceKind::Hdd), small, (32, hdd_puts() - 32)),
     ];
     for (kind, config, (large, small_puts)) in rows {
         let entry = kind.map(mapped);
@@ -7316,7 +7342,12 @@ fn the_most_keys_of_four_volumes_plan_on_ebs_and_on_hdd_with_the_small_puts_the_
         (None, 16 << 30, 1_831_821, (4, 26)),
         (None, 128 << 30, 1_798_700, (4, 26)),
         (None, TIB, 1_533_878, (4, 26)),
-        (Some(DeviceKind::Hdd), 1 << 30, 1_834_944, (32, 224)),
+        (
+            Some(DeviceKind::Hdd),
+            1 << 30,
+            1_834_944,
+            (32, hdd_puts() - 32),
+        ),
         (Some(DeviceKind::Hdd), 16 << 30, 1_831_846, (32, 40)),
         (Some(DeviceKind::Hdd), 128 << 30, 1_798_725, (32, 40)),
         (Some(DeviceKind::Hdd), TIB, 1_533_902, (32, 40)),
@@ -7367,7 +7398,8 @@ fn the_most_keys_of_four_volumes_plan_on_ebs_and_on_hdd_with_the_small_puts_the_
             puts,
             "{kind:?} {volume_bytes}"
         );
-        if puts.0 + puts.1 < crate::storage::PUTS_ALL {
+        let all = AttachShape::facts(kind.unwrap_or(AttachShape::UNMAPPED)).puts_all;
+        if all > Some(puts.0 + puts.1) {
             let more = with(most, Some(super::SPARE + 2 * (puts.1 + 1)));
             let refusal = more.expect_err("one small PUT more").refusal;
             assert!(
@@ -7385,10 +7417,71 @@ fn the_most_keys_of_four_volumes_plan_on_ebs_and_on_hdd_with_the_small_puts_the_
 }
 
 #[test]
+fn an_hdd_configuration_plans_at_every_engine_budget_and_holds_the_small_puts_whose_records_it_pays()
+ {
+    let config = Config {
+        keys_max: CLASSED_KEYS,
+        ..configured()
+    };
+    let entry = mapped(DeviceKind::Hdd);
+    let full = planned_on(&config, DeviceKind::Hdd).expect("the configuration plans");
+    let form = full.region.0;
+    let charge = |plan: &Plan| {
+        let charges = crate::storage::StorageCharges::of(&plan.storage, Some(&plan.index));
+        charges
+            .ok()
+            .and_then(|charges| charges.total())
+            .expect("the plan's charge") as u64
+    };
+    let of = |engine_bytes, small: Option<u32>| {
+        let config = Config {
+            engine_bytes,
+            ..config.clone()
+        };
+        let free = small.map(|small| super::SPARE + 2 * small);
+        Plan::with_free(&config, cpus(), Some(&entry), form, free)
+    };
+    let small_of = |plan: &Plan| plan.shaped().small_puts;
+    let bare = of(config.engine_bytes, None).expect("the plan with no small PUT");
+    assert_eq!((small_of(&bare), small_of(&full)), (0, hdd_puts() - 32));
+    let mut counts = Vec::new();
+    for engine_bytes in (charge(&bare)..charge(&full)).step_by(1_024) {
+        let config = Config {
+            engine_bytes,
+            ..config.clone()
+        };
+        let plan = planned_on(&config, DeviceKind::Hdd);
+        let plan = plan.unwrap_or_else(|refused| panic!("{engine_bytes} bytes: {refused}"));
+        let small = small_of(&plan);
+        assert!(
+            charge(&plan) <= engine_bytes && small < small_of(&full),
+            "{engine_bytes}: {small}"
+        );
+        let more = of(engine_bytes, Some((small + 1).max(2))).expect_err("a small PUT more");
+        assert!(
+            more.refusal.starts_with("storage: EngineBudgetExceeded"),
+            "{engine_bytes}: {}",
+            more.refusal
+        );
+        counts.push(small);
+    }
+    assert!(
+        counts.is_sorted() && counts.first() < counts.last(),
+        "{counts:?}"
+    );
+    let last = Config {
+        engine_bytes: charge(&full),
+        ..config
+    };
+    let last = planned_on(&last, DeviceKind::Hdd).expect("the full row's charge plans");
+    assert_eq!(small_of(&last), small_of(&full));
+}
+
+#[test]
 fn two_clients_hold_every_small_place_of_an_hdd_and_of_an_ebs_plan_at_once_and_none_is_published_ahead_of_its_write()
  {
     let plans = [
-        (Classed::Hdd, CLASSED_KEYS, 112),
+        (Classed::Hdd, CLASSED_KEYS, (hdd_puts() - 32) as usize / 2),
         (Classed::Ebs, 581_568, 126),
         (Classed::EbsRated, CLASSED_KEYS, 104),
     ];
@@ -7450,34 +7543,28 @@ fn two_clients_hold_every_small_place_of_an_hdd_and_of_an_ebs_plan_at_once_and_n
     }
 }
 
-/// LOWERED-FROM-THE-PLAN for the small PUTs. The `hdd` plan of 524,224 keys holds 32 large PUTs and 224 small ones,
-/// with a small buffer for each of the 224. A driver that keeps 24 of the 48 commands leaves 15 write commands and
-/// so 15 large PUTs, and the rule under that queue alone gives the small class the 241 places that 15 leave of 256.
-/// The serving gate holds the small PUTs to the 224 it asked, so a client holds 7 large places and 112 small ones,
-/// 119. Each of two clients offers 120 small PUTs at once, half of 241, while the device answers no write: 224 hold
-/// a write open, each with its buffer, and none waits for one; a client's 120th is refused at its BEGIN for the
-/// client's share and its 113th to 119th at their PREPARE for the class's places, each with `RequestPressure`; and
-/// the 224 are published once the device answers.
-///
-/// A gate that returns the rule's result under the driver's queue as it stands admits all 240 and publishes each:
-/// the owner holds 240 small PUTs open over 224 buffers, and 16 of them wait for a small buffer.
 #[test]
 fn an_hdd_owner_on_a_driver_that_keeps_24_of_48_commands_holds_no_more_small_puts_than_its_arena_has_small_buffers()
  {
-    const OFFERED: usize = 120;
     let classed = classed_hdd();
     let asked = classed.2.shaped();
-    assert_eq!((asked.puts, asked.small_puts), (32, 224));
+    let (all, small) = (hdd_puts(), hdd_puts() - 32);
+    assert_eq!((asked.puts, asked.small_puts), (32, small));
+    let offered = (7 + small / 2 + 1) as usize;
+    assert!(
+        2 * offered <= (all - 15) as usize,
+        "premise: the rule under the driver's queue alone admits every offered PUT"
+    );
     let composed = Composed::over(&classed.1, &mapped(DeviceKind::Hdd));
     assert_eq!(
         composed.arena.config().pool(PoolKind::ReceiveSmall).count,
-        224
+        small
     );
     let kept = composed.kept(DeviceKind::Hdd, 24);
     let kept = kept.expect("the gate derives a shape").expect("a shape");
-    assert_eq!((kept.puts, kept.small_puts), (15, 224));
+    assert_eq!((kept.puts, kept.small_puts), (15, small));
     let object = vec![0x5A_u8; 1_000];
-    let mut uploads = vec![vec![None; OFFERED]; 2];
+    let mut uploads = vec![vec![None; offered]; 2];
     let (mut published, mut failed) = (0_u64, Vec::new());
     let mut rounds = 0_u64;
     let script = &mut |round: &mut Round<'_, '_>| {
@@ -7498,14 +7585,18 @@ fn an_hdd_owner_on_a_driver_that_keeps_24_of_48_commands_holds_no_more_small_put
                 }
             }
         }
-        if published as usize + failed.len() == 2 * OFFERED {
+        if published as usize + failed.len() == 2 * offered {
             round.stop.store(true, Ordering::Relaxed);
         }
     };
     QUEUE.set(Some(24));
     let report = classed_tenure(&classed, script);
     QUEUE.set(None);
-    assert_eq!((published, failed.len()), (224, 16), "{report:?}");
+    assert_eq!(
+        (published, failed.len()),
+        (u64::from(small), 16),
+        "{report:?}"
+    );
     let pressed = UploadOutcome::Failed(crate::net::Status::RequestPressure);
     assert!(failed.iter().all(|end| *end == pressed), "{failed:?}");
     assert_eq!(
@@ -7515,18 +7606,21 @@ fn an_hdd_owner_on_a_driver_that_keeps_24_of_48_commands_holds_no_more_small_put
     );
     assert_eq!(
         (report.write_commands, report.receive_waits),
-        (224, 0),
+        (u64::from(small), 0),
         "{report:?}"
     );
 }
 
 #[test]
-fn behind_an_open_journal_each_of_224_small_puts_held_at_once_on_hdd_finds_the_journal_s_room_at_its_prepare()
+fn behind_an_open_journal_each_small_put_that_one_step_s_blocks_hold_finds_its_room_at_its_prepare_on_hdd()
  {
+    const WIDEST: usize = 5;
+    const STEP: usize = 2_048;
     let classed = classed_hdd();
     let volume = &classed.3;
-    let each = classed.2.owner.put.peer_small_puts as usize;
-    assert_eq!(each, 112);
+    assert_eq!(classed.2.suffix.step, STEP as u64);
+    let grants = (STEP - 1) / WIDEST;
+    let each = (classed.2.owner.put.peer_small_puts as usize).min(grants / 2);
     let object = vec![0x5A_u8; 1_000];
     let mut uploads = vec![vec![None; each]; 2];
     let (mut published, mut failed) = (0_u64, Vec::new());
@@ -7579,17 +7673,87 @@ fn behind_an_open_journal_each_of_224_small_puts_held_at_once_on_hdd_finds_the_j
     assert_eq!(
         early,
         Some(0),
-        "premise: 200 rounds behind the last body no PUT is published, so the 224 hold their places at once"
+        "premise: 200 rounds behind the last body no PUT is published, so they hold their places at once"
     );
-    assert_eq!((published, report.live_peak), (224, 224), "{report:?}");
-    let (widest, step) = (5, 2_048);
-    assert!(
-        225 * widest < step,
-        "a step of the row holds the records of 224 grants and of one PUT that asks"
+    assert_eq!(
+        (published as usize, report.live_peak as usize),
+        (2 * each, 2 * each),
+        "{report:?}"
     );
     assert_eq!(
         report.journal_waits, 0,
         "no PREPARE finds the journal short of the room for its grant: {report:?}"
+    );
+}
+
+#[test]
+fn every_small_put_that_finds_the_journal_short_of_room_on_hdd_waits_for_a_store_step_and_is_published()
+ {
+    const STORE_US: u64 = 20_000;
+    const OFFERS: u64 = 4_000;
+    let classed = classed_hdd();
+    let each = classed.2.owner.put.peer_small_puts as usize;
+    let object = vec![0x5A_u8; 1_000];
+    let mut uploads = vec![vec![None; each]; 2];
+    let mut lanes = vec![vec![(0_u32, 0_u64); each]; 2];
+    let (mut rounds, mut open) = (0_u64, false);
+    let (mut published, mut longest_us) = (0_u64, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if !open {
+            let log = round.storage.with_suffix(|log| log.is_open());
+            open = opened(&classed.3) && log.unwrap_or(false);
+            return;
+        }
+        rounds += 1;
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            for _ in 1..TURNS.get() {
+                client.poll(round.now);
+            }
+            for (place, upload) in uploads[peer].iter_mut().enumerate() {
+                let (sent, since_us) = &mut lanes[peer][place];
+                if upload.is_none() {
+                    if rounds > OFFERS {
+                        continue;
+                    }
+                    *since_us = round.now;
+                }
+                let name = (peer as u32) << 20 | (*sent % 64) << 10 | place as u32;
+                let named = (turning_key(name), u64::from(*sent));
+                match put(client, upload, named, &object, round.now).0 {
+                    None => continue,
+                    Some(UploadOutcome::Published) => published += 1,
+                    Some(other) => {
+                        panic!("client {peer}'s upload on place {place} ended {other:?}")
+                    }
+                }
+                longest_us = longest_us.max(round.now - *since_us);
+                *sent += 1;
+            }
+        }
+        if rounds > OFFERS && uploads.iter().flatten().all(Option::is_none) {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let stepping = Stepping {
+        store_us: STORE_US,
+        ..LAB
+    };
+    TURNS.set(4);
+    let report = classed_serving(&classed, Some(stepping), script);
+    TURNS.set(1);
+    assert!(
+        report.journal_waits > 0,
+        "premise: the uploads pass the journal's room: {report:?}"
+    );
+    assert_eq!(report.live_peak as usize, 2 * each, "{report:?}");
+    assert_eq!(
+        (report.published, report.begun),
+        (published, published),
+        "{report:?}"
+    );
+    assert!(
+        longest_us < classed.2.owner.put.run_wait_us,
+        "an upload ends inside the wait that its PREPARE may take: {longest_us} us, {report:?}"
     );
 }
 
@@ -7775,7 +7939,8 @@ fn a_small_put_of_each_client_is_published_where_the_free_slots_give_one_small_p
 }
 
 #[test]
-fn a_client_that_holds_112_small_puts_open_leaves_the_other_its_112_and_a_large_put_its_buffer() {
+fn a_client_that_holds_its_share_of_the_small_puts_open_leaves_the_other_its_own_and_a_large_put_its_buffer()
+ {
     let classed = classed_hdd();
     let each = classed.2.owner.put.peer_small_puts as usize;
     let (small, large) = (vec![0x5A_u8; 1_000], vec![0xA5_u8; 100_000]);
@@ -7831,11 +7996,11 @@ fn a_client_that_holds_112_small_puts_open_leaves_the_other_its_112_and_a_large_
     assert_eq!(
         refused,
         [(UploadOutcome::Failed(Status::RequestPressure), 0)],
-        "the first client's 113th small PUT is refused at its PREPARE, ahead of its body: {report:?}"
+        "the first client's small PUT past its share is refused at its PREPARE, ahead of its body: {report:?}"
     );
-    assert_eq!(published, [112, 1], "{report:?}");
+    assert_eq!(published, [each as u64, 1], "{report:?}");
     assert_eq!(report.refused_class, 1);
-    assert!(report.live_peak >= 225, "{report:?}");
+    assert!(report.live_peak as usize > 2 * each, "{report:?}");
 }
 
 #[test]
@@ -13969,6 +14134,7 @@ fn placed_writes(supply: u32) -> Placed {
     use crate::storage::device::sim::Captured;
     const SIZES: [usize; 4] = [1_000, 4_000, 8_000, 16_000];
     const COMMANDS: usize = 3_000;
+    TURNS.set(4);
     let classed = classed_hdd();
     let put_config = classed.2.owner.put;
     let large = (put_config.peer_puts - put_config.peer_small_puts) as usize;
@@ -14016,6 +14182,9 @@ fn placed_writes(supply: u32) -> Placed {
             }
         }
         for (peer, client) in round.clients.iter_mut().enumerate() {
+            for _ in 1..TURNS.get() {
+                client.poll(round.now);
+            }
             for (place, upload) in uploads[peer].iter_mut().enumerate() {
                 let (sent, since) = &mut turns_of[peer][place];
                 if upload.is_none() {
@@ -14048,7 +14217,13 @@ fn placed_writes(supply: u32) -> Placed {
             round.stop.store(true, Ordering::Relaxed);
         }
     };
-    classed_tenure(&classed, script);
+    let report = classed_tenure(&classed, script);
+    TURNS.set(1);
+    assert_eq!(
+        (report.live_peak, report.refused_other),
+        (put_config.puts, 0),
+        "every place of the plan holds an upload, and no BEGIN is refused for its work: {report:?}"
+    );
     let bytes: u64 = writes.iter().map(|&(_, len)| u64::from(len)).sum();
     Placed {
         commands: writes.len(),
@@ -14062,7 +14237,7 @@ fn placed_writes(supply: u32) -> Placed {
 }
 
 #[test]
-fn an_hdd_owner_writes_32_large_and_224_small_uploads_at_once_in_the_order_of_their_places() {
+fn an_hdd_owner_writes_every_upload_that_its_plan_holds_at_once_in_the_order_of_their_places() {
     on_threads([1, 4], |supply| {
         let _memory = holding_mib(730);
         let _rate = crate::storage::volume_fixture::RateOf::hold(12_800 << 30);
