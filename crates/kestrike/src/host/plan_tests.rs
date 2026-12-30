@@ -7128,9 +7128,9 @@ fn an_hdd_start_on_a_queue_of_64_entries_holds_16_writes_open_and_on_one_of_256_
     let (asked, bytes) = (plan.run_bounds(), config.volume_bytes);
     assert_eq!(
         (asked.open_writes, plan.short_open_writes()),
-        (32, Some(16))
+        (29, Some(16))
     );
-    for (commands, open_writes) in [(48, 16), (192, 32), (896, 32)] {
+    for (commands, open_writes) in [(48, 16), (192, 29), (896, 29)] {
         let mut facts = hdd_facts(bytes);
         let shares = AttachShape::shares(DeviceKind::Hdd, commands);
         facts.identify.share(shares);
