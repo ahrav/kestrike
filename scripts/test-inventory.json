@@ -2127,6 +2127,7 @@
             "failover::rollout::tests::hits_waves::a_rollback_from_a_lossy_build_takes_every_host_back_at_a_sound_wave_s_tick",
             "failover::rollout::tests::hits_waves::a_build_is_read_where_each_host_s_agent_names_the_target_ahead_of_its_owner",
             "failover::rollout::tests::ends_beside::under_a_rollback_an_end_counts_only_where_the_owner_and_its_standby_both_run_the_target",
+            "failover::rollout::tests::way_back::an_abandoned_restart_holds_its_host_in_the_flight_until_its_owner_has_stayed_out_for_the_bound",
             "failover::rollout::tests::way_back::standby::a_rollback_takes_each_host_off_the_build_where_each_standby_waits_on_an_unhealthy_host",
             "failover::rollout::tests::way_back::standby::the_copy_leaves_where_the_host_s_report_names_the_target_ahead_of_it",
             "failover::rollout::tests::way_back::standby::the_further_shards_of_a_host_return_once_its_report_names_the_target_and_no_owner_is_out",

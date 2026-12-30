@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-an-abandoned-restart-whose-owner-stays-out",
+  "kind": "contract-change",
+  "changed": "deploy-gate-admission-grading-and-halts kept every abandoned action's host in the flight until a tick read an end of its request. Under a wave that a Rollback installed, an abandoned restart of another release now takes no place in the flight while the owner that it was to restart stays out: the record names the restart's host as owner, its fresh reports have shown that owner out of service for the progress bound, no flip is asked and the shard is in no replacement. The gate still admits no action on that host. The record gains one test, which plays the three rows of an owner in service, a silent host and an owner that is out, at host caps of 1 and 2.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "An owner that never comes back gives no end of its request, so its row held a host cap of 1, and the hosts paired with it, on the bad build for good. That owner is out already, and the request names one tenure, so it cannot take out the owner of a later one. The row takes its place again where the owner serves at the admitted tenure."
+  }
+}

@@ -56,6 +56,7 @@
 //! - POSITIVE-RELEASE: the gate keeps an action in flight until a tick observes release evidence.
 //!   An unreleased action leaves the flight when a tick reads its verified evidence.
 //!   An `Abandon` ends its action, and the abandoned row stays in the flight until a tick reads [`spent`] for it.
+//!   Under a wave that a `Rollback` installed, OUTLIVED in `gate/way_back.rs` lets one kind of row out ahead of that.
 //! - PER-TICK: a tick admits one action per accepted `Handoff` command, then at most one wave action or one retry.
 //!   The caller accounts for every element of [`TickOutcome::admitted`].
 //! - KEPT: the gate holds one record of kept takeover baselines ([`Gate::kept`]), apart from the installed wave.
@@ -375,7 +376,8 @@ pub enum Command {
     /// Clears a latched halt; the next admission checks every precondition again.
     Resume { order: Order },
     /// `Abandon` ends the action and withdraws any admission of that action from the same tick.
-    /// The abandoned action stays in the flight until a tick reads [`spent`] for it.
+    /// The abandoned action stays in the flight until a tick reads [`spent`] for it or OUTLIVED
+    /// (`gate/way_back.rs`) holds for it.
     /// An `Abandon` of an action its retry replaced abandons the retry. A request already delivered for it may still
     /// reach its owner. The wave proposes the abandoned shard again only once its record moves to a new tenure. Until
     /// then the shard holds its host's slot ([`Gate::flight`]), so a host of the installed color that holds a verified
@@ -5529,7 +5531,14 @@ impl Gate {
         except: Option<ExitOperation>,
     ) -> Flight {
         let others = || (self.in_flight()).filter(move |action| Some(action.id) != except);
-        let mut hosts: Vec<Host> = others().map(|action| action.host).collect();
+        let back = self.way_back();
+        let outlived = |action: &&Action| {
+            let row = self.find(action.id).map(|at| &self.actions[at]);
+            back.zip(row)
+                .is_some_and(|(back, row)| back.outlives(row, observation, self.bounds.progress_us))
+        };
+        let held = others().filter(|action| !outlived(action));
+        let mut hosts: Vec<Host> = held.map(|action| action.host).collect();
         hosts.extend(self.moves.keys());
         let mut own: Vec<Host> = Vec::new();
         // An operation id is unique within one tenure, so a reported exit is keyed by its host and shard as well, and
