@@ -1040,8 +1040,8 @@ fn took_cleared(dir: &Path, ordinal: u64) -> bool {
 /// `unentered` is `Ok` where no owner of start `ordinal` has run: no entry stands at the name of the start's
 /// tenure record or of a record that only an owner writes behind it, which are the open, ready, took and end
 /// records, a gated owner's endings, instant, successor, returned and gated records and its record of its last
-/// status, the pending, fence, overwrite and readback records of its recording disk, and the fixture owner's hold
-/// record. An entry of any type at such a name counts by its presence, whatever it holds.
+/// status, the pending, fence, overwrite, readback and late records of its recording disk, and the fixture owner's
+/// hold record. An entry of any type at such a name counts by its presence, whatever it holds.
 ///
 /// # Errors
 ///
@@ -1337,7 +1337,8 @@ fn extending(limit_s: u64) -> std::io::Result<Extending> {
 }
 
 /// What an owner's command has its entry do under the owner lock, ahead of the tenure record: one step, or none.
-pub(crate) type Step<'s> = Option<&'s dyn Fn() -> Result<(), String>>;
+/// Beside the step stands the count of the names that it can leave in the state directory.
+pub(crate) type Step<'s> = Option<(usize, &'s dyn Fn() -> Result<(), String>)>;
 
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
@@ -1347,7 +1348,8 @@ pub(crate) type Step<'s> = Option<&'s dyn Fn() -> Result<(), String>>;
 /// the start's own records first: an entry of any type at one of their names answers `entered`, also one that
 /// the listing of `none_above` would refuse.
 /// `step` runs behind that admission and ahead of the tenure record. An owner whose step fails leaves no tenure
-/// record, and an owner that is refused ahead of it takes no step.
+/// record, and an owner that is refused ahead of it takes no step. The names that the step can leave count toward
+/// the owner's reserve, so an owner that enters is not refused behind its attach for the room they took.
 pub(crate) fn entered(
     base: &Base,
     ordinal: u64,
@@ -1368,12 +1370,13 @@ pub(crate) fn entered(
             ..Refused::new("history")
         });
     }
-    if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE) {
+    let names = step.map_or(0, |(names, _)| names);
+    if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE + names) {
         drop(lock);
         told(format_args!("{reason}"));
         return Err(Refused::new("history"));
     }
-    if let Some(Err(reason)) = step.map(|step| step()) {
+    if let Some(Err(reason)) = step.map(|(_, step)| step()) {
         drop(lock);
         told(format_args!("{reason}"));
         return Err(Refused::new("step"));
@@ -3656,8 +3659,8 @@ pub(crate) fn ledgered(
 }
 
 /// `formless` is `Ok` where the directory lists no record of a takeover's cycle: no `cell-takeover.<start>`, which a gated
-/// owner that enters a start under a takeover's form leaves, and no pending, fence, overwrite or readback record of that
-/// owner's recording disk ([`DISK`]). A disk's record with no form record beside it is of a takeover's cycle that lost
+/// owner that enters a start under a takeover's form leaves, and no pending, fence, overwrite, readback or late record of
+/// that owner's recording disk ([`DISK`]). A disk's record with no form record beside it is of a takeover's cycle that lost
 /// its form's record, since only a tenure that was given a form leaves one. The crash exercise's check judges such a
 /// cycle. A record counts by its name, whatever it holds, also above the last start. One listing of a kind answers for
 /// every start, whose ordinals can lie far apart.

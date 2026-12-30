@@ -1052,9 +1052,9 @@ fn unread(error: std::io::Error) -> String {
 
 /// `none_above` refuses an entry above the last start `last` at the name of a record that only an owner of a
 /// start writes: the open, end, tenure, took and ready records, a gated owner's endings, instant, successor,
-/// returned and gated records and its record of its last status, the pending, fence, overwrite and readback
-/// records of its recording disk, and the fixture owner's hold record. Such an entry is of a tenure that this
-/// history holds no start of.
+/// returned and gated records and its record of its last status, the pending, fence, overwrite, readback and
+/// late records of its recording disk, and the fixture owner's hold record. Such an entry is of a tenure that
+/// this history holds no start of.
 ///
 /// # Errors
 ///

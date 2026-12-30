@@ -7533,11 +7533,11 @@ fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record()
 }
 
 /// The cell's owner writes its open, ready, took and end records of a start only behind that start's tenure
-/// record, a gated owner ten more: its endings record, its recording disk's four, its instant, successor,
+/// record, a gated owner eleven more: its endings record, its recording disk's five, its instant, successor,
 /// returned and gated records and its record of its last status; and the fixture owner one more, its hold record.
 /// No other command writes them. So one of them that stands at an earlier start with no tenure record is what is
 /// left of a tenure whose own record is gone, and the first-tenure rule takes it as an entered tenure: the device
-/// may hold that tenure's writes. For each of the fifteen, standing alone, those of the gated owner and the fixture
+/// may hold that tenure's writes. For each of the sixteen, standing alone, those of the gated owner and the fixture
 /// owner as an empty entry, and the status and hold records as one that ends in a cut line too: a start and an
 /// owner that find no writes record begin none behind it; a record whose writer stands behind it is
 /// not replayed; and neither is a record with such a start between its writer and the reading. Each control
@@ -7560,6 +7560,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
             ("fence", String::new()),
             ("overwrite", String::new()),
             ("readback", String::new()),
+            ("late", String::new()),
             ("instant", String::new()),
             ("successor", String::new()),
             ("returned", String::new()),

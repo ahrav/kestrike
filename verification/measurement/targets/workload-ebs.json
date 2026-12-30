@@ -75,7 +75,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/commands.rs",
-   "sha256": "a4f67e67f63fd23ae7d3d4faf867621495108a1fb5cf329e26e6607a92e09d6f"
+   "sha256": "96ce1885e2c642a73c4231b2c9733c8bbd030025179ef1fa32e27ed027597450"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/device.rs",
@@ -83,7 +83,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/exercise.rs",
-   "sha256": "d6c946abe62a49a63955c1fe8c58ec1ee78fe410f8eabec2d3a8b9b8b1eba4ad"
+   "sha256": "03c41ab289fa2ffba2661b14a742c02efd7141f574a04d6c4313cd913c1d4c07"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/extend.rs",
@@ -179,7 +179,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/units.rs",
-   "sha256": "fc06cddbdb6053b343904c3cd1861323645d187fd9376fc342251079cb7376a0"
+   "sha256": "46d00290e7188892fbe4adb35699031161f8a7506455d8e1aa6c137d7d6782e4"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/warmed.patch",

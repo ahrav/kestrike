@@ -15,7 +15,8 @@ use super::form::Form;
 use super::records::{Answer, Ask};
 use super::worker::{Done, Exchange, Piece, Worker};
 
-/// How long the disk waits for the terminals of its own writes when the tenure hands its driver back.
+/// How long the disk waits for the terminals of its own writes when the tenure hands its driver back, and for those of a
+/// displaced owner's late writes and of its late reads behind that.
 pub(crate) const PATIENCE_US: u64 = 1_000_000;
 
 /// What arms a tenure's disk: where its records go and whose they are, the form of its start, the end of the tenure's
@@ -79,6 +80,7 @@ pub(crate) fn turned() {
 /// `unconfirmed` is set once a record's publication failed. `unwound` holds what a pick of the driver said that unwound
 /// at the hand-back.
 pub(super) struct Desk {
+    pub(super) form: Form,
     pub(super) clock: fn() -> Option<u64>,
     pub(super) patience_us: u64,
     exchange: Exchange,
@@ -95,6 +97,7 @@ pub(super) struct Desk {
 pub(super) fn laid(armed: Armed) -> (Shared, Worker) {
     let (exchange, worker) = Worker::new(armed.dir, armed.base, (armed.ordinal, armed.form));
     let desk = Desk {
+        form: armed.form,
         clock: armed.clock,
         patience_us: armed.patience_us,
         exchange,

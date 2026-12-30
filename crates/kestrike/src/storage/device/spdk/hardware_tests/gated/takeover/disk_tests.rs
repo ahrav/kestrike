@@ -71,6 +71,8 @@ pub(super) struct Bare {
     pub(super) medium: BTreeMap<u64, Vec<u8>>,
     pub(super) takes: Option<usize>,
     pub(super) unwinds: bool,
+    /// The driver tells that it lost its device.
+    pub(super) lost: bool,
     /// The next pick unwinds behind its pushes, where it finds no completion in `late`.
     pub(super) pick_unwinds: bool,
     /// The completions that come to the driver behind its next pick.
@@ -85,6 +87,8 @@ pub(super) struct Bare {
     stops: bool,
     /// A request for the stop fails.
     stop_fails: bool,
+    /// How each command from the next one on ends at its take, or that it stays out.
+    pub(super) answers: VecDeque<Option<DeviceStatus>>,
 }
 
 #[derive(Clone, Default)]
@@ -105,6 +109,9 @@ impl Handle {
         bare.takes = bare.takes.map(|left| left - 1);
         let command = (token, kind, start, memory.byte_len(), memory.offset());
         bare.taken.push(command);
+        if let Some(Some(status)) = bare.answers.pop_front() {
+            bare.ready.push_back(Completion { token, status });
+        }
         let unwinds = std::mem::take(&mut bare.unwinds);
         drop(bare);
         assert!(!unwinds, "the submit unwinds behind the device's take");
@@ -213,6 +220,10 @@ unsafe impl Disk for Handle {
 
     fn drained(&self) -> bool {
         self.0.borrow().drained
+    }
+
+    fn lost(&self) -> bool {
+        self.0.borrow().lost
     }
 
     fn admit_medium(&mut self, _: &Fenced) {

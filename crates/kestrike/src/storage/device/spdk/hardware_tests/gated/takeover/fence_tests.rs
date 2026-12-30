@@ -377,7 +377,7 @@ impl<'a> Opens<'a> {
 }
 
 /// The bytes of a Report of the generation `generation` and the reservation's type `kind`, with one registrant.
-fn listing(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Vec<u8> {
+pub(super) fn listing(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Vec<u8> {
     let registrant = Registrant {
         cntlid: 1,
         holder,
@@ -389,7 +389,7 @@ fn listing(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Vec<u8> {
 }
 
 /// What a record states for a Report of [`listing`].
-fn listed(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Value {
+pub(super) fn listed(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Value {
     json!({"generation": generation, "type": kind, "rows": [row(pair, holder)]})
 }
 
@@ -405,8 +405,8 @@ fn noted(kind: &str, keys: [Option<u64>; 2], status: Option<u16>, report: Value)
 /// The disk states each reservation command of the open in its order, with the keys of its payload and its raw
 /// status, gives each Report that succeeded its rows, and counts a Report behind the gate pass as a serving one.
 /// The first of those that does not show the own pair holding, in a listing under the owner's limits, stands under
-/// `lost` and no later one replaces it. A Report of the open is noted with no look at the desk, which a turn of the
-/// owner can hold.
+/// `lost` and no later one replaces it, not one that lists the own pair no more behind one that still did. A Report of
+/// the open is noted with no look at the desk, which a turn of the owner can hold.
 #[test]
 fn the_fence_record_holds_each_command_of_the_open_and_the_first_serving_report_with_no_own_hold() {
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -452,6 +452,15 @@ fn the_fence_record_holds_each_command_of_the_open_and_the_first_serving_report_
     opening.reported(&mut buffer, &encode_report(0, &[]));
     expected["lost"] = json!({"at_us": at_us, "report": listed(7, 2, gone)});
     assert_eq!(opening.states(2), expected);
+
+    let mut opening = Opens::new(&arena);
+    passed(&mut opening.disk);
+    let displaced = (own(), false);
+    opening.reported(&mut buffer, &listing(7, 2, displaced));
+    let at_us = STEPPED_US.get();
+    opening.reported(&mut buffer, &listing(8, 2, gone));
+    let lost = json!({"at_us": at_us, "report": listed(7, 2, displaced)});
+    assert_eq!(opening.states(1)["lost"], lost);
 }
 
 /// The bytes of a Report come with no token, and one pick can bring the terminals of two. Each listing stays with the
@@ -535,7 +544,7 @@ fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
     let how = ": its command 3, PreemptAndAbort, ended with Nvme(262)";
     assert_eq!(judged(&conflicted), refused(&format!("{preempt}{how}")));
     type Change<'c> = &'c dyn Fn(&mut Vec<Command>);
-    let changes: [(Change<'_>, &str); 12] = [
+    let changes: [(Change<'_>, &str); 13] = [
         (&|all| all[2].next = Some(own().key.encode()), preempt),
         (
             &|all| all[2].current = Some(foreign().key.encode()),
@@ -577,6 +586,16 @@ fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
                     ..row(foreign(), false)
                 };
                 all[3].report.as_mut().unwrap().rows.push(moved);
+            },
+            left,
+        ),
+        (
+            &|all| {
+                let rekeyed = Row {
+                    key: (3 << 32) | 3,
+                    ..row(foreign(), false)
+                };
+                all[3].report.as_mut().unwrap().rows.push(rekeyed);
             },
             left,
         ),

@@ -96,6 +96,11 @@ impl Raw {
     fn whole(self) -> bool {
         DeviceStatus::from(self).classify(UNIT as u32) == Classification::Success
     }
+
+    /// Whether the device took a transfer of one unit with this status, whole or in part: anything but a failure.
+    pub(super) fn accepted(self) -> bool {
+        DeviceStatus::from(self).classify(UNIT as u32) != Classification::Failed
+    }
 }
 
 /// How many of the stream's writes ended with one status.

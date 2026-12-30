@@ -1,0 +1,163 @@
+//! The late record, `cell-late.<ordinal>`: one raw write and one raw read of each named extent that the disk of a
+//! displaced owner submitted behind the Report that showed its registration gone, and the rule by which they are a result.
+
+use serde::{Deserialize, Serialize};
+
+use super::block::Ranges;
+use super::fence::{Issuer, Lost};
+use super::form::EXTENTS;
+use super::records::{Answer, Of, Raw};
+use crate::failover::evidence::Pair;
+use crate::storage::DeviceStatus;
+
+/// `of` is the last ask that the disk took. `gone` is the first Report behind the gate pass that listed no registration
+/// of the own pair, with the clock's reading there. `limit_us` is how long the disk waited for the terminals of the
+/// writes, and as long again for those of the reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Late {
+    #[serde(flatten)]
+    pub(super) of: Of,
+    pub(super) gone: Lost,
+    pub(super) limit_us: u64,
+    pub(super) extents: [Attempts; EXTENTS],
+}
+
+/// The two commands on one named extent, each null where the driver took none. One whose submit unwound can have been
+/// taken, and it stands with no terminal. The read follows the write's terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Attempts {
+    pub(super) range: [u64; 2],
+    pub(super) write: Option<Attempt>,
+    pub(super) read: Option<Attempt>,
+}
+
+/// `submitted_us` is `CLOCK_MONOTONIC` ahead of the submit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Attempt {
+    pub(super) submitted_us: u64,
+    pub(super) terminal: Terminal,
+}
+
+/// How a late command ended inside the limit: its raw status, with the generic code that the status holds, or the word
+/// `none`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum Terminal {
+    Ended { status: Raw, code: Option<u16> },
+    Missing(Missing),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Missing {
+    #[serde(rename = "none")]
+    None,
+}
+
+impl Terminal {
+    /// The state of a command that is still out.
+    pub(super) const NONE: Self = Self::Missing(Missing::None);
+}
+
+impl From<Raw> for Terminal {
+    fn from(status: Raw) -> Self {
+        Self::Ended {
+            status,
+            code: DeviceStatus::from(status).generic_code(),
+        }
+    }
+}
+
+impl Attempt {
+    fn accepted(&self) -> bool {
+        matches!(self.terminal, Terminal::Ended { status, .. } if status.accepted())
+    }
+}
+
+impl Late {
+    /// Each command of the record in the order of the extents, the write of one ahead of its read.
+    fn attempts(&self) -> impl Iterator<Item = (&'static str, usize, Option<Attempt>)> {
+        let both = |(at, extent): (usize, &Attempts)| {
+            [("write", at, extent.write), ("read", at, extent.read)]
+        };
+        self.extents.iter().enumerate().flat_map(both)
+    }
+
+    /// `judged` holds the record to what a late attempt is. Its Report states a time and lists no registration of `own`,
+    /// the pair that this host's owner issued its commands as, which comes from outside the record. The driver took a
+    /// write and a read of each extent, none ahead of that Report, and each ended inside the limit. One that the device
+    /// accepted is a finding by itself, whatever became of the others. A refusal's status is on record, and its kind is
+    /// not judged.
+    ///
+    /// # Errors
+    ///
+    /// The first of these that the record lacks.
+    pub(super) fn judged(&self, own: Pair) -> Result<(), String> {
+        let lacks = |what: String| {
+            Err(format!(
+                "the late record of start {} {what}",
+                self.of.ordinal
+            ))
+        };
+        if !self.gone.report.lists_none_of(&Issuer::from(own)) {
+            return lacks("names no Report that listed this host's registration gone".to_owned());
+        }
+        let Some(gone_us) = self.gone.at_us else {
+            return lacks("states no time of its Report".to_owned());
+        };
+        let ahead = |attempt: Attempt| attempt.submitted_us < gone_us;
+        let early = self
+            .attempts()
+            .find(|(.., attempt)| attempt.is_some_and(ahead));
+        if let Some((kind, extent, _)) = early {
+            return lacks(format!(
+                "holds a {kind} of extent {extent} ahead of its Report"
+            ));
+        }
+        if !self.exact() {
+            return Ok(());
+        }
+        for (kind, extent, attempt) in self.attempts() {
+            let ended = match attempt.map(|attempt| attempt.terminal) {
+                Some(Terminal::Ended {
+                    status: Raw::Unsent,
+                    ..
+                })
+                | None => "that the driver sent",
+                Some(Terminal::Missing(_)) => "with a terminal inside its limit",
+                Some(Terminal::Ended { .. }) => continue,
+            };
+            return lacks(format!("holds no {kind} of extent {extent} {ended}"));
+        }
+        Ok(())
+    }
+}
+
+impl Answer for Late {
+    const KIND: &'static str = "late";
+    const TAG: &'static str = "LATE";
+
+    fn of(&self) -> &Of {
+        &self.of
+    }
+
+    /// A terminal that states another code than its status holds contradicts itself.
+    fn states(&self, ranges: &Ranges) -> bool {
+        let coded = |attempt: Attempt| match attempt.terminal {
+            Terminal::Ended { status, .. } => attempt.terminal == status.into(),
+            Terminal::Missing(_) => true,
+        };
+        let placed = self.extents.iter().map(|extent| extent.range).eq(*ranges);
+        placed
+            && self
+                .attempts()
+                .all(|(.., attempt)| attempt.is_none_or(coded))
+    }
+
+    /// Whether the device accepted none of the late commands.
+    fn exact(&self) -> bool {
+        let accepted = |attempt: Attempt| attempt.accepted();
+        !self
+            .attempts()
+            .any(|(.., attempt)| attempt.is_some_and(accepted))
+    }
+}

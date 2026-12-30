@@ -380,8 +380,9 @@ command holds its word to the former's.
 
 The steps, in order: the former's `start`, `fill` and `pending`; the copy of its store, while it serves and its stream
 runs; `successor_prepare` and `successor_start` on the second host; `successor`, `overwrite` and `readback` there;
-`mark` and `probe` on the former's host, the copy of its `cell-open.<ordinal>`, `ledger` and `cell-boundary.<ordinal>`
-to the second host and `check` there, as [the boundary of a preempt](#the-boundary-of-a-preempt) states them.
+`late` on the former's host; `mark` and `probe` there, the copy of its `cell-open.<ordinal>`, `ledger` and
+`cell-boundary.<ordinal>` to the second host and `check` there, as
+[the boundary of a preempt](#the-boundary-of-a-preempt) states them.
 
 **The former's store is not held quiet.** It serves behind the line of `pending`, and a capture of its checkpoint can
 still publish there. So three members list the store, each as `{"name", "sha256"}` for each file in the order of the
@@ -414,7 +415,7 @@ owner refuses one that stands. The record names its start by the SHA-256 of that
 a start that entered a tenure under another form, or under none, exits 2 ahead of its launch, whatever became of
 that start's open, and an owner exits 2 ahead of its first custody step. A change of form takes a wipe. An entry
 at that name shows no entered tenure, so no reader of owner records counts it. The cell's own `check` exits 2 over
-a cycle in which a start left that record or one of the recording disk's four, with no `RESULT` and no report, and so
+a cycle in which a start left that record or one of the recording disk's five, with no `RESULT` and no report, and so
 does this module's `check`, which runs it: the crash exercise's `check` judges such a cycle. Four limits:
 
 - `start` reads the history that stands ahead of its launch. Where another start enters between that read and the
@@ -424,7 +425,7 @@ does this module's `check`, which runs it: the crash exercise's `check` judges s
   follows it, each later start of the cycle is refused, and the cycle counts for no result.
 - The rule compares the records of one state directory.
 - An absent form record reads as no form. The rule refuses that start where another start's record, or a record of
-  the recording disk (`cell-pending`, `cell-fence`, `cell-overwrite`, `cell-readback`), contradicts it. Where no
+  the recording disk (`cell-pending`, `cell-fence`, `cell-overwrite`, `cell-readback`, `cell-late`), contradicts it. Where no
   such record stands, a lost form record goes unseen, there and at both checks, the cell's own and the
   crash exercise's, which read the same records.
 
@@ -473,10 +474,10 @@ write submitted for each named extent, and prints `PENDING <record>` once four w
 together, behind a pick that offered them to the device. It exits 1 with
 no line where the journal or the record does not come inside `KESTRIKE_CELL_LIMIT_S`, which bounds each of the two
 waits by itself, and at once behind a refused open, where the record of its ask states a stream that has ended, another session, another start record or other extents, and where it cannot sync the state
-directory ahead of its line. In the forms `foreign` and `refused` it exits 1 with no line as well where the record states
-no whole listing of the store or no reading of the ledger, and a further `pending` gets both anew. A `pending` that exits 1 at its
-limit leaves its ask in the state directory, and the disk can begin the stream for that ask behind the command's end.
-It exits 2 where
+directory ahead of its line. A `pending` that exits 1 at its limit leaves its ask in the state directory, and the
+disk can begin the stream for that ask behind the command's end. In the forms `foreign` and `refused` it exits 1 with
+no line as well where the record states no whole listing of the store or no reading of the ledger, and a further
+`pending` gets both anew. It exits 2 where
 `KESTRIKE_CELL_TAKEOVER`
 is unset or names another form than the start it asks was given, and for a workload that lies in the state
 directory.
@@ -583,18 +584,45 @@ start behind the last such one entered its tenure and left no open record; or th
 that reads clean, so nothing was taken over.
 
 In the forms `foreign` and `refused` the successor is the second host's owner, and `successor` runs on that host behind
-`successor_start`. It takes both pairs from `cell-successor.<start>`: its own, which it holds to the pair that this host
-issues its commands as, and the former's, as the carried records state it. It prints `SUCCESSOR <record>` where the
-fence holds a Preempt-and-Abort of its own pair that names the former's key and succeeded, the nearest Report ahead of
+`successor_start`. That host issues its commands as its one fixed pair, and the former's pair comes from
+`cell-successor.<start>`, as the carried records state it. `successor` prints `SUCCESSOR <record>` where the
+fence holds a Preempt-and-Abort of the host's own pair that names the former's key and succeeded, the nearest Report ahead of
 it shows the former's pair alone holding, and the last Report behind it shows its own pair alone holding with no
 registration of the former left. Else it exits 1 with no line, and the reason names what is missing and the first
-command that did not succeed. It is exit 1 as well where the record does not read, does not hold beside the start's open
-or states a played mark. Where no such record stands it exits 2: the former's host took nothing over. `overwrite` and
-`readback` run on the second host as they run behind a restart.
+command that did not succeed. It is exit 1 as well where the record does not read, does not hold beside the start's open,
+is of another start, states a played mark or states no pair of the former. Where no such record stands it exits 2: the
+former's host took nothing over. `overwrite` and `readback` run on the second host as they run behind a restart.
 
 A former that the preempt deposed ends by itself. Its stream ends with the first status that deposes it, its next Report
 shows another pair holding and its tenure ends with a cause. The owner drains nothing behind that, so its driver's stop
 reads unfinished and its end record reads failed: no clean end rests on such a former.
+
+### `late`
+
+In the form `refused` the former's disk tries the named extents once more as its tenure hands the driver back. It does so
+only behind a Report that listed no registration of its own pair. It writes one block to each extent, and behind the four
+terminals it reads each extent whose write ended. The word of such a block is the stream's with the tag `late` and four
+zero bytes. The disk waits one second for the terminals of the writes and one more for those of the reads, then the rig
+stops the driver. A former that a status deposed ahead of any such Report tries nothing and leaves no record.
+
+`late` runs on the former's host behind the second host's open. It asks the disk for nothing: it waits for
+`cell-late.<start>` inside `KESTRIKE_CELL_LIMIT_S` and prints `LATE <record>`. It exits 1 with no line where no record
+comes, where its Report lists a registration of this host's pair or has no time, where a write or a read of an extent is
+absent, was not sent, was submitted ahead of that Report or has no terminal inside the limit, and where the record is of
+another session, start record or extent. A write or a read that the device accepted, whole or in part, is exit 1 with the
+line, whatever became of the others: the registration was gone and the device still took its command. The kind of a
+refusal stands in the record and is not judged. In the forms `self` and `foreign` a former tries nothing behind its
+tenure, and `late` prints `LATE none` with exit 0. It exits 2 where `pending` does, and in the form `refused` on the
+second host, whose start left a `cell-successor.<start>`.
+
+`cell-late.<start>` opens as `cell-pending.<start>` does, with the `ask` of the last ask that the disk took. Its other
+members:
+
+| Member | Value |
+| --- | --- |
+| `gone` | the first Report behind the gate pass that listed no registration of the own pair, as `lost` of `cell-fence.<start>` states one |
+| `limit_us` | how long the disk waited for the terminals of the writes, and again for those of the reads |
+| `extents` | for each named extent its `range`, its `write` and its `read`, each `null` where the driver took none. A driver that was asked for its stop, that is lost or that still held a write of the stream was given none. A command has `submitted_us`, the reading of `CLOCK_MONOTONIC` ahead of its submit, and `terminal`: the raw `status` with its generic `code`, `null` for a status of another type, or the word `none` where no terminal came inside the limit |
 
 On this cell the restart binds behind the host's reboot, so no write of the former is on its way at the own
 preempt. That reboot between the two starts is a condition that the cell supplies: the check does not read it. A
@@ -618,7 +646,7 @@ start's own form record is lost and an earlier start's stands. In the arm `event
 the second host alone: it exits 2 where the judged start left no `cell-successor.<start>`, as on the former's host.
 `gated::commands::check` exits 2 where the word is set and over a cycle of any form, which it
 looks for behind its choice of the open. None of these exits publishes a report. The cell's own `check`, outside this
-module, exits 2 over a cycle in which a start left the record of a form or one of the recording disk's four, and
+module, exits 2 over a cycle in which a start left the record of a form or one of the recording disk's five, and
 publishes nothing. So the report
 `cell-check.<start>` of an armed cycle is the crash exercise's, with its member `takeover`.
 
@@ -745,10 +773,10 @@ beside a tenure record there that does not read or is of another run or cycle. A
 where its tenure record stands, and also where that record is gone and an entry still stands at its ordinal
 under the name of one of these records that only its owner writes, each behind the tenure record:
 `cell-open`, `cell-ready`, `cell-took`, `cell-end`, `cell-endings`, `cell-pending`, `cell-fence`,
-`cell-overwrite`, `cell-readback`, `cell-instant`, `cell-successor`, `cell-returned`, `cell-gated`, the gated
+`cell-overwrite`, `cell-readback`, `cell-late`, `cell-instant`, `cell-successor`, `cell-returned`, `cell-gated`, the gated
 owner's record of its last status, `cell-status`, or the fixture owner's `cell-hold`. Such an
 entry counts by its presence alone, a cut or empty one as well, and its absence shows nothing. The cell's own
-list for its admission of an owner holds the same fifteen. The cell's own readers count each of the fifteen
+list for its admission of an owner holds the same sixteen. The cell's own readers count each of the sixteen
 by its name: its admission of an owner, whose list the check of a return and the owner's judgment of a refused
 open read as well; its search for the tenure ahead of a start, which `fill`, `check` and `reuse` read, as do
 the verdict of the cell's held check (`verdict` of `cell/holds.rs`) and the gated check of a crash where it
@@ -756,7 +784,7 @@ lists the cycle's interrupted starts (`Interrupted::all` of `gated/crash.rs`); a
 refusal of a record above the last start. That refusal is read by `start` for its history; by each command
 that reads the last start's open through `last_open` of `cell/commands.rs`, which are `fill`, `check` and
 `reuse`, the gated steps `mark`, `refused` and `probe`, the takeover's commands `pending`,
-`successor`, `overwrite` and `readback`, the gated check of a covered fill (`covered_as` of `gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
+`successor`, `overwrite`, `readback` and `late`, the gated check of a covered fill (`covered_as` of `gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
 the cycle's units through `stop_exit` of `cell/units.rs`, which are `stop` and the gated `kill`; by the
 gated `replace` step; and by the owner's entry (`entered` of `cell/commands.rs`), the first of the three
 readers named below. The
@@ -2946,7 +2974,7 @@ same names and bytes.
   `cell-open.<n>` must read as a takeover of this run and cycle that its reader accepts beside an accepted
   open, and the shard record must still name that takeover's tenure. Each start between the two must look
   like a try whose bind was refused: its `cell-start.<n>` stands for this run and cycle, with no
-  `cell-tenure.<n>` and no entry at any of the fifteen names of an owner's records that
+  `cell-tenure.<n>` and no entry at any of the sixteen names of an owner's records that
   [The writes record](#the-writes-record) lists. With no tenure record of the start, an entry at one of those
   names, whatever it holds, shows that an owner entered, and the restart is refused. So a
   caller may ask a start whose bind was refused again, and a

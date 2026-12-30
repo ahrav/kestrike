@@ -3,9 +3,10 @@ use std::ffi::OsString;
 use std::rc::Rc;
 
 use super::super::super::cell::binding::{Binder, Host, OwnerLock};
-use super::super::super::cell::commands::{Var, own_euid, refusal};
+use super::super::super::cell::commands::{LIFECYCLE, Var, own_euid, refusal};
 use super::super::super::cell::exercise::{
-    Exercise, composing, open_record, record_name, start_record, tenure_record,
+    Exercise, OWNER_LOCK, SCAN_ENTRIES, composing, open_record, record_name, start_record,
+    tenure_record,
 };
 use super::super::super::cell::inputs::Base;
 use super::super::super::cell::owner::{OpenRecord, Opened, Shape};
@@ -240,7 +241,7 @@ fn a_history_whose_records_contradict_each_other_admits_no_start() {
     let (_setup, base) = laid(&[None, own]);
     assert_eq!(admitted(&base, 3, own), Err(differs(1, (None, own))));
 
-    for kind in ["pending", "fence", "overwrite", "readback"] {
+    for kind in ["pending", "fence", "overwrite", "readback", "late"] {
         let (_setup, base) = laid(&[None]);
         assert_eq!(admitted(&base, 2, None), Ok(()));
         lays(&base, kind, 1, "");
@@ -689,6 +690,55 @@ fn an_owner_whose_form_is_not_on_record_enters_no_tenure() {
     );
 }
 
+/// The gated owner has its entry count the records that its step leaves, one for a form and one for an instant. An
+/// owner with both needs room for 15 names of the directory, one with a single record for 14, and one with none for the
+/// 13 of every owner. With one name less it ends with 1 ahead of its custody and leaves no record of its own, so the
+/// start is not spent. An owner that counted too few would enter there and be refused behind its attach.
+#[test]
+fn an_owner_enters_only_with_room_for_the_records_that_its_step_leaves() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::takeover::form_tests::an_owner_enters_only_with_room_for_the_records_that_its_step_leaves",
+        std::time::Duration::from_secs(120),
+        || {
+            custody::refuse_hugepages();
+            let rows = [
+                (at_a_payload_write(Some(Form::Own)), 15),
+                (at_a_payload_write(None), 14),
+                (given(Some(Form::Own)), 14),
+                (Given::default(), 13),
+            ];
+            for (given, needs) in rows {
+                let mut cycle = custody::Cycle::new();
+                cycle.started(1);
+                let entries = || {
+                    let names = std::fs::read_dir(&cycle.state).unwrap();
+                    let names = names.map(|entry| entry.unwrap().file_name());
+                    let locks = [LIFECYCLE, OWNER_LOCK];
+                    names
+                        .filter(|name| locks.iter().all(|lock| name != lock))
+                        .count()
+                };
+                for filler in entries()..SCAN_ENTRIES - needs + 1 {
+                    std::fs::File::create_new(cycle.state.join(format!("other.{filler}"))).unwrap();
+                }
+                let left = ["cell-takeover.1", "cell-armed.1", "cell-tenure.1"];
+                assert_eq!(owner(&cycle, (1, &given), None), (1, 0), "{given:?}");
+                assert_eq!(stand(&cycle, left), [false; 3], "{given:?}");
+                std::fs::remove_file(cycle.state.join(format!("other.{}", SCAN_ENTRIES - needs)))
+                    .unwrap();
+                assert_eq!(entries(), SCAN_ENTRIES - needs, "{given:?}");
+                let (exit, steps) = owner(&cycle, (1, &given), None);
+                assert!(
+                    exit != 2 && steps > 0,
+                    "{given:?}: exit {exit}, {steps} steps"
+                );
+                let stood = [given.takeover.is_some(), given.instant.is_some(), true];
+                assert_eq!(stand(&cycle, left), stood, "{given:?}");
+            }
+        },
+    );
+}
+
 /// An owner that is refused on its clock leaves no record of its instant: the armed record would judge a later owner
 /// of the start by an instant that no tenure was given. The mark of the measurement's clock stands, and the owner
 /// serves the scripted one. With the mark gone the same owner lodges its record and goes on to custody. An owner
@@ -795,9 +845,9 @@ fn an_armed_owner_cuts_the_named_extents_off_the_shape_it_is_handed() {
     );
 }
 
-/// The start's sizing and the owner's tenure each take the armed shape, and the rig of the tenure keeps the owner's
-/// byte bound, under which the named extents lie. Held as text: no case without hardware reads the device bytes that
-/// a tenure behind [`served`] runs over.
+/// The start's sizing and the owner's tenure each take the armed shape, the disk of the tenure takes the form of its
+/// start, and the rig of the tenure keeps the owner's byte bound, under which the named extents lie. Held as text: no
+/// case without hardware reads the device bytes that a tenure behind [`served`] runs over.
 #[test]
 fn the_tenure_runs_over_the_shorter_shape_under_the_owner_s_own_byte_bound() {
     let source = include_str!("../commands.rs");
@@ -830,13 +880,14 @@ fn the_tenure_runs_over_the_shorter_shape_under_the_owner_s_own_byte_bound() {
                  arming.map(|arming|(Direct::sparing(limits,spare),limits,arming))";
     let bounds = [
         spare,
+        "takeover::Armed{form,",
         "ends:shape.bytes,",
         ",bytes:base.bytes,",
         ",bytes:shape.bytes",
     ];
     assert_eq!(
         bounds.map(|held| tenure.matches(held).count()),
-        [1, 1, 1, 0],
-        "the rig's cap"
+        [1, 1, 1, 1, 0],
+        "the disk's form and the rig's cap"
     );
 }

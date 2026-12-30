@@ -200,16 +200,19 @@ pub(super) fn tenure_over<T: Send>(
 
 /// Whose tenure [`tenure_as`] runs. `taking` is the second host's takeover with that host's own record, and `None` for
 /// the cycle's first host. `turn` runs on the owner's thread ahead of each reading of its turn clock, where the owner
-/// holds none of the thread's hooks.
+/// holds none of the thread's hooks. `clock` is the clock of an armed tenure's disk, with the microseconds that the disk
+/// waits for its terminals at the hand-back.
 pub(super) struct Hosting<'h> {
     pub(super) taking: Option<(&'h Taking, &'h LocalRecord)>,
     pub(super) turn: &'h dyn Fn(),
+    pub(super) clock: (fn() -> Option<u64>, u64),
 }
 
 impl Hosting<'_> {
-    const OWN: Self = Self {
+    pub(super) const OWN: Self = Self {
         taking: None,
         turn: &|| {},
+        clock: (clock_us, 0),
     };
 }
 
@@ -294,8 +297,8 @@ pub(super) fn tenure_as<T: Send>(
             base: cycle.base().clone(),
             ordinal,
             ends: takeover::shortened(shape(), given.takeover).unwrap().bytes,
-            clock: clock_us,
-            patience_us: 0,
+            clock: hosting.clock.0,
+            patience_us: hosting.clock.1,
         });
         let by = By(&cycle.setup, run);
         let (tenured, _) = takeover::tenured(rig, inside, Arming::Plain, by, armed);
