@@ -977,6 +977,146 @@ fn a_run_whose_instant_lies_its_tool_s_deadline_ahead_is_refused_ahead_of_its_wa
     );
 }
 
+/// A kernel whose start of a tool takes `starting` on its own clock, and
+/// whose tool notes each input it is fed and prints that input.
+struct SlowStart {
+    clock: std::cell::Cell<Instant>,
+    starting: Duration,
+    fed: std::cell::RefCell<Vec<String>>,
+}
+
+/// A tool of [`SlowStart`], and the input it was fed.
+struct Echo<'k>(&'k SlowStart, String);
+
+impl super::host::Started for Echo<'_> {
+    fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn super::host::Fed + 's>
+    where
+        Self: 's,
+    {
+        self.0.fed.borrow_mut().push(input.to_owned());
+        Box::new(Echo(self.0, input.to_owned()))
+    }
+}
+
+impl super::host::Fed for Echo<'_> {
+    fn finish(self: Box<Self>) -> std::io::Result<String> {
+        Ok(self.1)
+    }
+}
+
+impl Kernel for SlowStart {
+    fn write(&self, _: &Path, _: &str) -> std::io::Result<()> {
+        unreachable!("a run with an instant writes no file")
+    }
+
+    fn start<'k>(
+        &'k self,
+        _: &str,
+        _: &[&str],
+    ) -> std::io::Result<Box<dyn super::host::Started + 'k>> {
+        self.clock.set(self.clock.get() + self.starting);
+        Ok(Box::new(Echo(self, String::new())))
+    }
+
+    fn start_settled_listing<'k>(
+        &'k self,
+        _: &str,
+        _: &[&str],
+        _: Option<Box<super::host::Census<'k>>>,
+    ) -> std::io::Result<Box<dyn super::host::Started + 'k>> {
+        unreachable!(
+            "Kernel::start_settled_listing: a run with an instant is no settled listing run"
+        )
+    }
+
+    fn solicit(&self, _: &str, _: std::net::Ipv4Addr) -> std::io::Result<()> {
+        unreachable!("a run with an instant solicits no neighbor")
+    }
+
+    fn settle(&self, interval: Duration) {
+        self.clock.set(self.clock.get() + interval);
+    }
+
+    fn now(&self) -> Instant {
+        self.clock.get()
+    }
+
+    fn open_group(&self, _: &Path) -> std::io::Result<File> {
+        unreachable!("a run with an instant opens no group")
+    }
+
+    fn group_status(&self, _: &File) -> std::io::Result<u32> {
+        unreachable!("a run with an instant queries no group")
+    }
+
+    fn open_device(&self, _: &Path, _: bool) -> std::io::Result<File> {
+        unreachable!("a run with an instant opens no device")
+    }
+
+    fn device_geometry(&self, _: &File) -> std::io::Result<(u32, u64)> {
+        unreachable!("a run with an instant reads no geometry")
+    }
+
+    fn block_size(&self, _: &File) -> std::io::Result<u32> {
+        unreachable!("a run with an instant reads no block size")
+    }
+
+    fn set_block_size(&self, _: &File, _: u32) -> std::io::Result<()> {
+        unreachable!("a run with an instant sets no block size")
+    }
+
+    fn sync_device(&self, _: &File) -> std::io::Result<()> {
+        unreachable!("a run with an instant syncs no device")
+    }
+}
+
+/// A run with an instant counts its tool's deadline from the clock as it
+/// reads ahead of the tool's start. The runner counts a tool's deadline
+/// from its start, and a start takes time: here two seconds of the
+/// kernel's clock. An instant that lies the whole deadline behind the
+/// reading ahead of the start leaves the run no time: the run is refused
+/// as `InvalidInput`, and its tool read an empty input and nothing else.
+/// A guard that read the clock behind the start would find that instant
+/// two seconds inside the deadline, wait for it and feed the tool its
+/// commands. An instant one millisecond nearer is inside the deadline:
+/// the tool is fed the commands, no earlier than the instant.
+#[test]
+fn a_run_whose_instant_lies_the_deadline_behind_the_clock_ahead_of_its_start_gets_no_input() {
+    let commands = "neigh flush dev ens6 \n";
+    for listing in [true, false] {
+        let run = |behind: Duration| {
+            let kernel = SlowStart {
+                clock: std::cell::Cell::new(Instant::now()),
+                starting: Duration::from_secs(2),
+                fed: std::cell::RefCell::default(),
+            };
+            let at = kernel.now() + behind;
+            let answer = match listing {
+                true => kernel.list_at("ip", &["-batch", "-"], commands, at),
+                false => kernel.run_at("ip", &["-batch", "-"], commands, at),
+            };
+            let fed_by = kernel.now() >= at;
+            (
+                answer.map_err(|error| error.kind()),
+                kernel.fed.take(),
+                fed_by,
+            )
+        };
+        assert_eq!(
+            run(LIMITS.total),
+            (Err(ErrorKind::InvalidInput), vec![String::new()], false),
+            "an instant at the deadline, listing run {listing}: (the answer, what the tool was \
+             fed, whether the clock reached the instant)"
+        );
+        assert_eq!(
+            run(LIMITS.total - Duration::from_millis(1)),
+            (Ok(commands.to_owned()), vec![commands.to_owned()], true),
+            "an instant inside the deadline, listing run {listing}: (the answer, what the tool \
+             was fed, whether the clock reached the instant)"
+        );
+    }
+}
+
 /// The run's wait for a tool's exit pauses where the tool's descriptor
 /// reads as exited and a wait still finds the tool, as for a traced tool
 /// whose tracer holds its status, and waits again behind each pause. The
