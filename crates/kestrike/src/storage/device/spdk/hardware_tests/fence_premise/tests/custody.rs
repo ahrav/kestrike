@@ -1,7 +1,8 @@
 //! The stop's custody and the trial's credit, without hardware: what holds a case to its proven stop where an
 //! output refuses a line or takes none, and what keeps a trial that the fence did not cover alone from reading
 //! `counted`. The cases of a start that is not alone on one test thread, of a side's line that its output does
-//! not take, of the stop's prints where standard error refuses them, of the holder's wait behind a meeting,
+//! not take, of the stop's prints where standard error refuses them, of the stop cases' schedule over the stall
+//! case's stand-in, of the holder's wait behind a meeting,
 //! of a meeting that holds a controller's event or another ending that the fence did not give, of such an
 //! ending on a write set up behind the meeting, and of a finish under a watchdog that expired.
 
@@ -29,14 +30,15 @@ use super::super::session::{holding, pair, settle};
 use super::super::stamp::Form;
 use super::super::writer::Class;
 use super::refusals::at_descriptor_1;
+use super::stall::{attached, heap, losing};
 use super::{MS, PLAN, Rig, kept, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
 use crate::native::{Environment, Supervisor, Watchdog, registration_tests};
 use crate::storage::device::sim::{Event, Fault, QuiesceMode, Stage};
 use crate::storage::device::spdk::disk_tests::Scripted;
 use crate::storage::device::spdk::hardware_tests::{
-    AbortOnUnwind, StopFailure, arena_on, census, check_stopped, masks, script_disable, scripted,
-    stop_outstanding, witness,
+    AbortOnUnwind, READS, StopFailure, WRITES, arena_on, census, check_stopped, masks,
+    script_disable, scripted, stop_outstanding, stop_over, witness,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
@@ -410,9 +412,10 @@ fn the_witness_and_the_stop_print_their_lines_in_order_where_standard_error_take
     });
 }
 
-/// No line of the witness stands on standard error ahead of the first stop call. Between the pick that rings
-/// the doorbell and the first stop call the device holds the commands, and a write there, which its stream can
-/// hold for the bound of a line, would give the device that time to end them ahead of the disable. Over the
+/// No line of the witness stands on standard error ahead of the first stop call. Between the witness pick and
+/// the first stop call the driver holds accepted commands without staged terminals, and a write there, which
+/// its stream can hold for the bound of a line, would give a device that holds them that time to end them
+/// ahead of the disable. Over the
 /// scripted driver with the schedule's eight commands dispatched, standard error is a pipe whose reading end
 /// does not wait: behind the witness's return the pipe holds no byte, inside the driver's disconnect, the
 /// call of the first stop call that starts the disable, it still holds none, and behind the stop it opens
@@ -463,6 +466,104 @@ fn the_witness_writes_no_line_ahead_of_the_first_stop_call_which_prints_it_first
                        first stop call: Draining { outstanding: 8 }\n";
         assert!(printed.starts_with(opening), "{printed}");
     });
+}
+
+/// The stop case's lines behind its witness stand behind the start of the disable. The three hardware stop
+/// cases and the held-stop case run one schedule, which runs here with no hold over the stall case's stand-in
+/// with the schedule's eight commands. With no hold the schedule keeps its line of the witness's count and its
+/// census line for the first stop call, as the witness keeps its own: between the witness pick and the first
+/// stop call the driver holds accepted commands without staged terminals. Under a hold the line of the
+/// schedule's watch stands ahead of the stop and writes the kept lines with it, while SPDK withholds the
+/// commands. Standard error is a pipe whose reading end does not wait.
+/// Inside the driver's disconnect, the call of the first stop call that starts the disable, it holds the eight
+/// evidence lines that the schedule wrote ahead of the pick, one for each command, and no further byte. Behind
+/// the stop, the bytes that followed open with the witness's line, the schedule's line of the witness's count,
+/// the census line and the first stop call's, in the order of their calls. A schedule that wrote its line of
+/// the count where it took the witness would show that line inside the disconnect, behind the witness's. The
+/// case runs in a child of its own, whose standard error it repoints.
+#[test]
+fn the_stop_case_writes_its_line_of_the_witnessed_count_behind_the_start_of_the_disable() {
+    let name =
+        "the_stop_case_writes_its_line_of_the_witnessed_count_behind_the_start_of_the_disable";
+    crate::exact_child::run(&format!("{TESTS}::{name}"), DEADLINE, || {
+        let (env, arena) = heap();
+        let (reader, writer) = piped().unwrap();
+        // What standard error holds inside the disconnect, read through a second handle of the reading end.
+        let at_disable = Rc::new(RefCell::new(None));
+        let (seen, pipe) = (Rc::clone(&at_disable), reader.try_clone().unwrap());
+        let ran = crate::exact_child::on_standard_error(writer.as_fd(), || {
+            let attach = || {
+                let attached = attached(&env, &arena);
+                let disabled = move || *seen.borrow_mut() = Some(drained(&pipe));
+                Scripted::on_disconnect(Box::new(disabled));
+                attached
+            };
+            stop_over(&arena, attach, (READS, WRITES), None)
+        });
+        ran.expect("the stop case runs to its end over the stand-in");
+        let at_disable = at_disable.take().expect("the stop called the disconnect");
+        let at_disable = String::from_utf8(at_disable).unwrap();
+        let evidence = at_disable
+            .lines()
+            .filter(|line| line.starts_with("evidence before stop: "))
+            .count();
+        assert_eq!(
+            (evidence, at_disable.lines().count()),
+            (8, 8),
+            "a line stands on standard error between the witness's pick and the call that starts the \
+             disable: {at_disable}"
+        );
+        let printed = String::from_utf8(drained(&reader)).unwrap();
+        let opening = "outstanding before stop: accepted 8, staged 0, delivered 0\n\
+                       outstanding before stop: 8 accepted without a staged terminal; room and no loss ahead \
+                       of the pick, the pick reported drained, nothing delivered and no loss behind it\n\
+                       census before stop: (8, 4, 4)\n\
+                       first stop call: Draining { outstanding: 8 }\n";
+        assert!(printed.starts_with(opening), "{printed}");
+    });
+}
+
+/// A stop case whose witness fails ends by its guard's abort ahead of the stop. A child runs the stop cases'
+/// schedule over the stall case's stand-in with the schedule's eighth submit lost behind its return: the driver
+/// is gone with all eight commands accepted, the witness fails on the loss and writes its line at once, and the
+/// case unwinds there, under its guard. The child ends by the guard's abort with the witness's line on its
+/// standard error and no line of a first stop call. A schedule that went on behind a failed witness would stop
+/// the commands, with that line written.
+#[test]
+fn a_stop_case_whose_witness_fails_ends_by_its_guards_abort_ahead_of_the_stop() {
+    use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
+    let id = format!(
+        "{TESTS}::a_stop_case_whose_witness_fails_ends_by_its_guards_abort_ahead_of_the_stop"
+    );
+    if is_child(&id) {
+        report(&entered(&id));
+        let (env, arena) = heap();
+        stop_over(&arena, || losing(&env, &arena), (READS, WRITES), None);
+        return;
+    }
+    let child = ExactChild::spawn(&id, &[]).expect("the child starts");
+    let outcome = child.finish(Instant::now() + DEADLINE);
+    let Outcome::Crashed {
+        signal,
+        stdout,
+        stderr,
+    } = &outcome
+    else {
+        panic!("a failed witness unwinds under the guard, which aborts: {outcome:?}");
+    };
+    let entry = stdout.iter().any(|line| line.ends_with(&entered(&id)));
+    let witnessed = "outstanding before stop: accepted 8, staged 0, delivered 0";
+    let witnessed = stderr.iter().any(|line| line == witnessed);
+    assert!(
+        *signal == libc::SIGABRT && entry && witnessed,
+        "the child ran the stop case to its witness, which failed and wrote its line: {outcome:?}"
+    );
+    assert!(
+        !stderr
+            .iter()
+            .any(|line| line.starts_with("first stop call: ")),
+        "the stop case went on to its stop behind its failed witness: {outcome:?}"
+    );
 }
 
 /// The twin of the side's case at descriptor 2: a witness and a stop whose standard error takes no line spend

@@ -51,6 +51,9 @@ pub(crate) mod power_cut_tests;
 #[path = "duties_step_need_sample_tests.rs"]
 mod need_sample_tests;
 
+#[path = "duties_step_lost_try_tests.rs"]
+mod lost_try_tests;
+
 #[path = "duties_slot_return_tests.rs"]
 mod slot_return_tests;
 
