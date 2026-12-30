@@ -9,22 +9,23 @@
 //! - LOSSLESS: under the context [`encode`] met, [`decode`] returns the record `encode` was given, for every
 //!   record whose entry passes [`shaped`], which are the records a writer frames.
 //! - BLOCK-ALONE: a block's records of one part decode from the block's own bytes and its session. A [`Context`]
-//!   starts at [`Context::of`] the block's session, and only a record whose one part lies in the block moves it. A
-//!   record of several parts is coded against the context its first part met and moves no block's context.
-//! - FAILED-BODY-ENDS-BLOCK: a body that fails leaves the context of the bodies behind it unknown, so
-//!   [`Reader::block`] reads no body behind it in its block and reads the next block from that block's start.
-//!   `delta`'s layout reads the bodies behind such a body. No writer codes one, and a block that passed its crc
-//!   and holds one is damage under both layouts.
-//! - ONE-CODE: under one context a record has one body. [`decode`] refuses a flag that states a difference where
-//!   the value equals its prediction, a key written where it equals the removed key, a varint with a zero last
-//!   group and every reserved bit.
+//!   starts at [`Context::of`] the block's session and a record whose one part lies in the block moves it. A
+//!   record of several parts is coded against the context its first part met and leaves every block's context as
+//!   it stood.
+//! - FAILED-BODY-ENDS-BLOCK: a body that fails ends its block's reading. [`Reader::block`] gives `None` for that
+//!   body and for each body behind it in the block, whose contexts rest on the failed one, and reads the next
+//!   block from that block's own first context. Every body a writer codes decodes, so a block that passed its crc
+//!   and holds a failing body is damage, as it is under `delta`, whose layout codes each body alone.
+//! - ONE-CODE: under one context a record has one body. [`decode`] accepts a flag only where its stated value
+//!   differs from the prediction, a written key only where it differs from the removed key, a varint only in its
+//!   shortest form and a flags byte only with its reserved bits clear.
 //!
 //! Layout. A payload opens as `delta`'s does: `0..8` the first part's sequence, `8` the part count, `9` the block's
 //! distance from the first LSN of its write command. A part is a head and a body. The head of a record's one part
 //! is a little-endian word with the kind in bits 0 and 1, zero in bits 2 and 3 and the body's length in bits 4 to
 //! 15; a part of a record of several sets bit 2 and adds its index and the record's part count, two bytes each. A
-//! part states no sequence: a block's first part is of the payload's sequence and each later part of the next one,
-//! since a log's records take dense sequences in append order (SEQ-IS-LINEARIZATION in `suffix`).
+//! part takes its sequence from its place: a block's first part is of the payload's sequence and each later part
+//! of the next one, as a log's records take dense sequences in append order (SEQ-IS-LINEARIZATION in `suffix`).
 //!
 //! A body is one or two halves, the removed one first. A removed half is `flags, key, slot, incarnation,
 //! [session], [version]`, with the cause in bits 2 and 3 of its flags. An inserted half is `flags, [key], slot,
@@ -36,8 +37,9 @@
 //! Predictions. An inserted session is the block's until an insert names another. A removed session is the last
 //! removed one, the block's at first. The version, the slot and the incarnation are the last coded ones, zero at
 //! first, where an allocation is `slot << 32 | incarnation`. A lifetime and a tail are the last coded ones, zero
-//! at first. A birth, `deadline_ns - lifetime_ms * 1_000_000`, is the last coded one. An extent's start is the end
-//! of the extent coded before it, and its length that extent's, one unit at first.
+//! at first. A birth, `deadline_ns - lifetime_ms * 1_000_000`, is the last coded one, zero at first. An extent's
+//! start is the end of the extent coded before it, unit zero at first, and its length that extent's, one unit at
+//! first.
 
 use super::super::extent::{LOCATOR_LEN_LIMIT, LOCATOR_START_LIMIT};
 use super::super::geometry::EXTENT_LIMIT;
@@ -117,7 +119,8 @@ fn put_varint(out: &mut Vec<u8>, mut value: u64) {
     out.push(value as u8);
 }
 
-/// Takes one varint off `bytes`: at most ten bytes, no bit past the 64th and no zero last group behind a first.
+/// Takes one varint off `bytes` in its shortest form: at most ten bytes, the tenth of at most one bit, and a last
+/// group above zero wherever a group stands before it.
 fn varint(bytes: &mut &[u8]) -> Option<u64> {
     let mut value = 0_u64;
     for index in 0..10 {
@@ -182,7 +185,7 @@ fn put_marked(out: &mut Vec<u8>, flags: u8, (value, base): (u64, u64), version: 
     }
 }
 
-/// Reads what [`put_marked`] wrote; a stated difference of zero is refused (ONE-CODE).
+/// Reads what [`put_marked`] wrote: a stated difference is above zero (ONE-CODE).
 fn marked(bytes: &mut &[u8], flags: u8, session: u64, version: u64) -> Option<(u64, u64)> {
     let mut read = |flag: u8, base: u64| match flags & flag {
         0 => Some(base),
@@ -350,8 +353,8 @@ fn inserted(
     shaped(&entry).then_some(entry)
 }
 
-/// Appends the body of `record` under `ctx` to `out` and returns its kind byte, or `None`, with `out` and `ctx` as
-/// they were, for an entry that fails `shaped`, which no writer frames.
+/// Appends the body of `record` under `ctx` to `out` and returns its kind byte. Returns `None`, with `out` and
+/// `ctx` as they stood, for an entry that fails [`shaped`]; a writer frames shaped entries alone.
 pub(super) fn encode(record: &Record, ctx: &mut Context, out: &mut Vec<u8>) -> Option<u8> {
     match record {
         Record::Insert(entry) => {
@@ -370,8 +373,8 @@ pub(super) fn encode(record: &Record, ctx: &mut Context, out: &mut Vec<u8>) -> O
     }
 }
 
-/// The record of kind byte `kind` whose body under `ctx` is `bytes`, or `None`, with `ctx` as it was, when the
-/// bytes are not exactly one body.
+/// The record of kind byte `kind` whose body under `ctx` is `bytes`. Returns `None`, with `ctx` as it stood, for
+/// bytes other than exactly one body.
 pub(super) fn decode(kind: u8, mut bytes: &[u8], ctx: &mut Context) -> Option<Record> {
     let mut next = *ctx;
     let record = match kind {
@@ -398,8 +401,8 @@ pub(super) fn decode(kind: u8, mut bytes: &[u8], ctx: &mut Context) -> Option<Re
 pub(super) const PARTS_AT: usize = 10;
 const COUNT_AT: usize = 8;
 /// The bytes before the body of a record's one part, a little-endian word: the kind in bits 0 and 1, zero in bit 3
-/// and the body's length in bits 4 to 15. A part states no sequence: a block's first part is of the payload's
-/// sequence and each later part of the next one (SEQ-IS-LINEARIZATION in `suffix`).
+/// and the body's length in bits 4 to 15. A part takes its sequence from its place: a block's first part is of the
+/// payload's sequence and each later part of the next one (SEQ-IS-LINEARIZATION in `suffix`).
 pub(super) const HEAD: usize = 2;
 /// The bytes before the body of one part of a record of several: the head with bit 2 set, then the part's index
 /// and the record's part count.
@@ -407,8 +410,8 @@ pub(super) const WIDE_HEAD: usize = 6;
 const WIDE: u16 = 1 << 2;
 
 /// Packs records into block payloads of `room` bytes in push order, as `delta::Packer` does: a payload seals once
-/// it has room for no body byte behind a wide head, a body that passes its block fills it, and each later part
-/// opens the next block.
+/// its free bytes number a wide head's or fewer, a body that passes its block fills it, and each later part opens
+/// the next block.
 #[derive(Debug)]
 pub(super) struct Packer {
     room: usize,
@@ -424,8 +427,8 @@ impl Packer {
     ///
     /// # Panics
     ///
-    /// If `room` holds no body byte behind a payload's prefix and a wide head, or a part's length could pass the
-    /// twelve bits a head gives it.
+    /// If `room` holds under one body byte behind a payload's prefix and a wide head, or a part's length could pass
+    /// the twelve bits a head gives it.
     pub(super) fn new(room: usize, session: u64) -> Self {
         assert!(
             room > PARTS_AT + WIDE_HEAD && room - PARTS_AT - HEAD < 1 << 12,
@@ -484,7 +487,7 @@ impl Packer {
             self.part(kind, None, &body);
             self.ctx = ctx;
         } else {
-            // BLOCK-ALONE: the body was coded under the context its first part met, and no context moves.
+            // BLOCK-ALONE: the body was coded under the context its first part met, and every block's context stands.
             let (first, later) = (free - WIDE_HEAD, self.room - PARTS_AT - WIDE_HEAD);
             let count = 1 + (body.len() - first).div_ceil(later);
             let count =
@@ -521,9 +524,9 @@ pub(super) struct Part<'a> {
     pub(super) body: &'a [u8],
 }
 
-/// The parts of `payload`, or `None` for bytes that no [`Packer`] seals: a kind of zero, a reserved bit, an empty
-/// body, a wide part that is neither a block's first nor its last, a part past the payload, or a byte behind the
-/// last part that is not zero.
+/// The parts of `payload`. Returns `None` for bytes other than a sealed payload's: a kind of zero, a reserved bit,
+/// an empty body, a wide part that is neither a block's first nor its last, a part past the payload, or a byte
+/// above zero behind the last part.
 pub(super) fn parts(payload: &[u8]) -> Option<Vec<Part<'_>>> {
     let (base, rest) = payload.split_first_chunk::<8>()?;
     let (&[stated, _distance], mut rest) = rest.split_first_chunk::<2>()?;
@@ -584,9 +587,9 @@ impl Reader {
     }
 
     /// Appends to `out` each record that `payload` ends, with its sequence, and `None` in the place of a body that
-    /// fails and of each body behind it in the block (FAILED-BODY-ENDS-BLOCK). Returns `None`, with no record of
-    /// the block appended, for a payload that is no part stream or that does not continue the record open before
-    /// it; the open record is then dropped.
+    /// fails and of each body behind it in the block (FAILED-BODY-ENDS-BLOCK). Returns `None`, with `out` as it
+    /// stood, for a payload that is other than a part stream or that leaves the record open before it; that record
+    /// is then dropped.
     pub(super) fn block(
         &mut self,
         payload: &[u8],
@@ -619,7 +622,7 @@ impl Reader {
                     }
                     body.extend_from_slice(part.body);
                     if next + 1 == count {
-                        // BLOCK-ALONE: the record reads under the context its first part met and moves none.
+                        // BLOCK-ALONE: the record reads under the context its first part met, and the block's stands.
                         let record = met.and_then(|mut met| decode(head.kind, &body, &mut met));
                         ended.push((head.seq, record));
                     } else {

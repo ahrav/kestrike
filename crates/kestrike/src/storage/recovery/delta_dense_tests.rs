@@ -40,7 +40,7 @@ fn identity(draw: &mut SplitMix64) -> Identity {
 }
 
 /// A shaped entry: one extent as a rule and up to `most` at times, laid in rising or in falling order, with every
-/// form of the expiry pair, the absent one and the two that no writer makes among them.
+/// form of the expiry pair, the absent one and the two of one zero half among them.
 fn entry(draw: &mut SplitMix64, most: u64) -> CaptureEntry {
     let named = identity(draw);
     let count = match draw.below(8) {
@@ -241,8 +241,8 @@ fn an_insert_and_the_put_over_it_take_the_bytes_worked_from_their_fields() {
     assert_eq!(body(&put, &mut ctx), (REPLACE, worked));
 }
 
-/// BLOCK-ALONE: each record of one part decodes from its block's bytes and the session, with no other block read,
-/// at rooms where records of several parts end in the middle of blocks.
+/// BLOCK-ALONE: each record of one part decodes from its block's bytes and the session alone, at rooms where
+/// records of several parts end in the middle of blocks.
 ///
 /// Rejects: a packer that keeps its context across a seal, and one that moves the context for a record of several
 /// parts, whose last part opens a block that other records share.
@@ -276,8 +276,8 @@ fn a_record_of_one_part_reads_from_its_block_alone() {
     }
 }
 
-/// FAILED-BODY-ENDS-BLOCK: behind a body that fails, the block's later bodies are not read, and the next block
-/// reads from its start.
+/// FAILED-BODY-ENDS-BLOCK: a body that fails ends its block's reading, each body behind it in the block reads
+/// `None`, and the next block reads from its start.
 ///
 /// Rejects: a reader that decodes on behind the failure, which reads the third remove here as another identity,
 /// since its slot is coded against the second's.
@@ -296,7 +296,7 @@ fn a_body_that_fails_ends_its_block_s_reading_and_the_next_block_reads() {
     let mut payloads = packed(3_980, 0, &records, |at| at == 2);
     let second = parts(&payloads[0]).expect("a part stream")[1].body.as_ptr() as usize;
     let at = second - payloads[0].as_ptr() as usize;
-    // A reserved bit in the second body's flags: the part stream stands and the body is no body.
+    // A reserved bit in the second body's flags: the part stream stands and the body fails.
     payloads[0][at] |= 0x80;
     let read = read(&payloads).expect("both blocks are part streams");
     let expected = vec![
@@ -308,8 +308,8 @@ fn a_body_that_fails_ends_its_block_s_reading_and_the_next_block_reads() {
     assert_eq!(read, expected);
 }
 
-/// ONE-CODE: under one context no second body decodes to a record. Every proper prefix of a body, the body with a
-/// byte behind it, and the body with any one bit turned either fails or reads as another record.
+/// ONE-CODE: under one context a record's body is the one body that decodes to it. Every proper prefix of a body,
+/// the body with a byte behind it, and the body with any one bit turned either fails or reads as another record.
 ///
 /// Rejects: a reserved bit that the decode passes over, a slot or an incarnation past 32 bits that the decode folds
 /// into the allocation, and a body that the decode takes short of its end or past it.
@@ -506,7 +506,8 @@ fn a_payload_that_no_packer_seals_is_no_part_stream() {
         damaged(&|payload| payload.truncate(PARTS_AT - 1)),
         "a payload short of its prefix"
     );
-    // A record of several parts whose block does not end at its first part, and a block that continues no record.
+    // A first part of several that ends short of its block's end, and a block whose first part continues a record
+    // the reader has yet to open.
     let passing = packed(64, 0, &[put_over(0)], |_| false);
     assert!(passing.len() > 1 && parts(&passing[0]).is_some());
     let mut short = passing[0].clone();
