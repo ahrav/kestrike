@@ -105,8 +105,10 @@ impl PutConfig {
     }
 
     /// The session READY's `put_ahead` word carries `ahead` in its low byte and `ahead_large` in its high byte.
-    pub(super) fn stated_ahead(&self) -> u16 {
-        (self.ahead | self.ahead_large << 8) as u16
+    pub(super) fn stated_ahead(&self, slots: u32) -> u16 {
+        let share = self.ahead.saturating_sub(1);
+        let single = self.ahead.min(1) + share.min(slots);
+        (single.min(0xFF) | self.ahead_large << 8) as u16
     }
 
     pub(crate) fn lent_packets(&self) -> u64 {
@@ -155,8 +157,8 @@ impl PutConfig {
                 <= u64::from(data_cap)
             && self.publish_tries > 0
             && self.publish_work > 0
-            && self.ahead <= 1
-            && self.ahead_large <= self.ahead
+            && self.ahead <= self.peer_puts.saturating_add(1)
+            && self.ahead_large <= self.ahead.min(1)
             && (self.commands > 0 || !joins)
             && (self.puts == 0
                 || self.commands > 0
@@ -1067,7 +1069,7 @@ impl<'m> PutCore<'m> {
             .checked_add(Deadlines::bytes(config.puts, slots))?
             .checked_add(
                 (config.puts as usize)
-                    .checked_mul(config.ahead as usize)?
+                    .checked_mul(usize::from(config.ahead != 0))?
                     .checked_mul(size_of::<Place>())?,
             )
     }
@@ -1169,7 +1171,7 @@ impl<'m> PutCore<'m> {
             ends_seen: 0,
             counted_whole: false,
             ahead_floor_us: u64::MAX,
-            ahead_ready: Vec::with_capacity(config.puts as usize * config.ahead as usize),
+            ahead_ready: Vec::with_capacity(config.puts as usize * usize::from(config.ahead != 0)),
             #[cfg(test)]
             validated: Vec::new(),
             #[cfg(test)]
@@ -1242,8 +1244,8 @@ impl<'m> PutCore<'m> {
         (waiters != 0).then_some((waiters, self.room_began_us))
     }
 
-    pub(super) fn stated_ahead(&self) -> u16 {
-        self.config.stated_ahead()
+    pub(super) fn ahead(&self) -> u32 {
+        self.config.ahead
     }
 
     pub(super) fn take_ahead(&mut self) -> Option<Place> {

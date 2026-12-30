@@ -9574,7 +9574,8 @@ fn the_residents_reach_the_key_count_while_puts_of_new_keys_go_on() {
 #[test]
 fn four_puts_at_once_on_a_full_cache_take_a_slot_each_and_a_fifth_beside_them_is_refused() {
     let config = six_keys();
-    let plan = planned(&config).expect("the configuration plans");
+    let mut plan = planned(&config).expect("the configuration plans");
+    plan.owner.put.ahead = 1;
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let object = vec![0x5A_u8; 1024];
     let (mut upload, mut filled, mut idle) = (None, 0_u8, 0_u32);

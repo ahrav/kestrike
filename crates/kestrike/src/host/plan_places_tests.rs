@@ -227,7 +227,8 @@ fn of_48_puts() -> Config {
 fn forty_eight_puts_in_flight_are_each_published_and_the_forty_ninth_is_refused_for_its_place() {
     const EACH: usize = 24;
     let config = of_48_puts();
-    let plan = planned(&config).expect("the configuration plans");
+    let mut plan = planned(&config).expect("the configuration plans");
+    plan.owner.put.ahead = 1;
     let caps = (plan.owner.put.puts, plan.owner.put.peer_puts);
     assert_eq!(
         (plan.shaped().puts, caps, plan.depth()),

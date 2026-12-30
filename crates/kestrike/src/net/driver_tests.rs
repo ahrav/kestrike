@@ -57,6 +57,7 @@ mod questions;
 mod refused_sends;
 mod session_limits;
 mod sessions;
+mod upload_share;
 mod waits;
 
 pub(crate) use linked_owners::{LinkedOwners, OwnersSide, linked_owners};
@@ -736,6 +737,17 @@ pub(crate) fn linked(
     store_body: u32,
     body: impl FnOnce(Linked<'_, '_>),
 ) {
+    linked_under(FOUR_SLOTS, seed, pools, (reserve, batch), store_body, body);
+}
+
+pub(crate) fn linked_under(
+    under: super::OwnerConfig,
+    seed: u64,
+    pools: &[crate::storage::PoolSpec],
+    (reserve, batch): (u32, u32),
+    store_body: u32,
+    body: impl FnOnce(Linked<'_, '_>),
+) {
     let _sessions = crate::storage::restart_sessions();
     let (storage, buffers) = home(seed, LIMITS.body_cap.max(store_body) as usize);
     // The storages of the owners a case starts behind the first, each with the arena of its volume, and behind those arenas the controls of the devices over them, so each device's pending commands are dropped ahead of its arena.
@@ -756,7 +768,7 @@ pub(crate) fn linked(
         &storage,
         &owner_receive,
         vec![owner_end],
-        (FOUR_SLOTS, &PRINCIPALS[..1]),
+        (under, &PRINCIPALS[..1]),
         crate::entropy::fixed_draws([0xA0; 16]),
     )
     .map_err(|(refused, _)| refused)

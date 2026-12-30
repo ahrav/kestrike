@@ -4830,7 +4830,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     .sessions
                     .admit(&frame)
                     .map_err(|_| DropReason::Session)?;
-                if header.flags != 0 && self.put.stated_ahead() == 0 {
+                if header.flags != 0 && self.put.ahead() == 0 {
                     return Err(DropReason::Declined);
                 }
                 let open = self.fill_open();
@@ -5710,7 +5710,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             };
             let body = &body[..body_len];
             let put_ahead = match reply.kind {
-                Kind::Ready => self.put.stated_ahead(),
+                Kind::Ready => config.put.stated_ahead(reply.caps.slots),
                 _ => 0,
             };
             let header = Header {

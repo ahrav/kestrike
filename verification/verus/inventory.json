@@ -35,7 +35,7 @@
     "crates/kestrike/src/storage/device/pool.rs": "d89acd22ff1b5280619fdac6a07c140ebd48b0f9426381341b44c3e1c3aae5e1",
     "crates/kestrike/src/storage/device/disk.rs": "61ee2f669d3d89947639b7eb2a3c5311716123d337150fe73e80151b16e1217b",
     "crates/kestrike/src/storage/device/table_tests.rs": "3983992e2abecc8a5dc4790ff38e06a58d7beb98a05e81a095cbb27390810771",
-    "crates/kestrike/src/net/upload.rs": "2a36a998769d92cb40ff8e7ac747c256e787bff2636f4b4d1af21cdd57aded23",
+    "crates/kestrike/src/net/upload.rs": "8e4618c76d3f1de495b0ae5ddf1a811faaa1f1422bca2e700d26e85ef5b8dc44",
     "crates/kestrike/src/storage/device/nic_tests.rs": "5f5c2d0c0a7460f392e443de348e803d87056192037e2f1f9be1137af846514a",
     "crates/kestrike/src/net/upload_tests.rs": "405b6766fc1eecaebcea7fcad2db4166a1c5776ded19f0569c9a4eabb9f28973",
     "crates/kestrike/src/storage/device/spdk/staging.rs": "d1c308cf4c63565c5489a26206487140070646c2f2dbfe468ce6dc607edb4472",

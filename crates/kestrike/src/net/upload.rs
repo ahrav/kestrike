@@ -598,8 +598,35 @@ impl<'a> UploadCore<'a> {
 
     pub(super) fn owner_takes(&mut self, epoch: u64, put_ahead: u16) {
         let (single, larger) = (put_ahead & 0xFF, put_ahead >> 8);
-        let formed = single <= 1 && larger <= single;
+        let formed = larger <= single.min(1);
         self.takes_ahead = (epoch, if formed { put_ahead } else { 0 });
+    }
+
+    #[cfg(test)]
+    pub(super) fn reread(&mut self, read: fn(u16) -> u16) {
+        self.takes_ahead.1 = read(self.takes_ahead.1);
+    }
+
+    pub(super) fn holds_share(
+        &self,
+        requests: &ClientRequests<'_>,
+        session: Admitted,
+        get_waits: bool,
+    ) -> bool {
+        let share = self.share(session.epoch);
+        let (table, uploads) = (requests.table(), self.live.len() as u32);
+        let slots = session.caps.slots.min(table.slots()).min(table.peer_cap());
+        let live = table.census().live();
+        let last = (get_waits || live > uploads) && live + 1 >= slots;
+        share > 0 && (uploads >= share || last && uploads >= slots.div_ceil(2))
+    }
+
+    pub(super) fn share(&self, epoch: u64) -> u32 {
+        let (activated, word) = self.takes_ahead;
+        match activated == epoch {
+            true => u32::from(word & 0xFF).saturating_sub(1),
+            false => 0,
+        }
     }
 
     fn uploads<'r>(&'r self, requests: &'r ClientRequests<'_>) -> impl Iterator<Item = &'r Upload> {
