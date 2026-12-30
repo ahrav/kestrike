@@ -5,9 +5,11 @@ use super::*;
 
 const TICKS: usize = 6;
 const ORPHAN: &str = "vol-7f";
+const EARLIER: [&str; 3] = ["vol-7c", "vol-7d", "vol-7e"];
 
 struct Listing {
     lost: bool,
+    orphans: Vec<&'static str>,
 }
 
 impl Refused for Listing {
@@ -37,11 +39,10 @@ impl VolumeSource for Listing {
             ),
             false => row("vol-0b", in_use, VolumeStatus::Ok, Some(12)),
         };
-        Ok(vec![
-            row("vol-0a", in_use, VolumeStatus::Ok, Some(11)),
-            second,
-            row(ORPHAN, in_use, VolumeStatus::Impaired, Some(11)),
-        ])
+        let mut rows = vec![row("vol-0a", in_use, VolumeStatus::Ok, Some(11)), second];
+        let orphan = |volume: &&str| row(volume, in_use, VolumeStatus::Impaired, Some(11));
+        rows.extend(self.orphans.iter().map(orphan));
+        Ok(rows)
     }
 }
 
@@ -68,15 +69,21 @@ fn child() {
         let record = volume_record(volume, shard);
         items.insert(format!("volume#{volume}"), item(record.encode()));
     }
-    let orphan = VolumeRecord {
-        shard: None,
-        ..volume_record(ORPHAN, 1)
+    let orphans = match scenario.as_str() {
+        "four" => EARLIER.into_iter().chain([ORPHAN]).collect(),
+        _ => vec![ORPHAN],
     };
-    let mut orphan = orphan.encode();
-    if scenario != "decodes" {
-        orphan[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
+    for volume in &orphans {
+        let orphan = VolumeRecord {
+            shard: None,
+            ..volume_record(volume, 1)
+        };
+        let mut orphan = orphan.encode();
+        if scenario != "decodes" {
+            orphan[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
+        }
+        items.insert(format!("volume#{volume}"), item(orphan));
     }
-    items.insert(format!("volume#{ORPHAN}"), item(orphan));
     let table = FakeTable {
         log: Log::default(),
         items,
@@ -88,6 +95,7 @@ fn child() {
     };
     let volumes = Listing {
         lost: scenario == "lost",
+        orphans,
     };
     let instances = FakeInstances(Log::default(), false);
     let none = || None::<CallFaults>;
@@ -146,4 +154,18 @@ fn a_looked_up_record_that_does_not_decode_is_named_once_with_its_key_and_the_de
         )
     });
     assert_eq!(counts, [(1, 1), (1, 1), (0, 0)], "{logs:#?}");
+}
+
+#[test]
+fn four_looked_up_records_are_named_three_on_the_first_tick_and_the_fourth_on_the_second() {
+    let first = "kestrike-reconciler: tick 1: 4 looked-up records do not decode: volume#vol-7c (Version), \
+                 volume#vol-7d (Version), volume#vol-7e (Version) and 1 more; read each with kestrike-record, the \
+                 first as kestrike-record 'volume#vol-7c'\n";
+    let second = format!(
+        "kestrike-reconciler: tick 2: looked-up record volume#{ORPHAN} does not decode (Version); read it with \
+         kestrike-record 'volume#{ORPHAN}'\n"
+    );
+    let log = ran("four");
+    let counts = [first, second.as_str(), "not decode"].map(|line| log.matches(line).count());
+    assert_eq!(counts, [1, 1, 2], "{log}");
 }
