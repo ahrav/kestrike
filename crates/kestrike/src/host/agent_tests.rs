@@ -8075,7 +8075,7 @@ fn a_status_s_schema_10_values_seal_as_the_status_carries_them() {
         let report = Reader::default()
             .accept(out.report.as_ref().expect(name), reader_key)
             .unwrap();
-        assert_eq!(report.schema, 15, "{name}");
+        assert_eq!(report.schema, 16, "{name}");
         let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
         assert_eq!(shards, [1, 2], "{name}");
         let sealed = VolumeEntry {
@@ -8108,7 +8108,7 @@ fn a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_co
         );
         let sealed = out.report.as_ref().expect("a report");
         let report = Reader::default().accept(sealed, reader_key).unwrap();
-        assert_eq!(report.schema, 15);
+        assert_eq!(report.schema, 16);
         let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
         assert_eq!(shards, [1, 2], "{count}");
         let carried = VolumeEntry {
@@ -8121,8 +8121,8 @@ fn a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_co
 }
 
 #[test]
-fn a_status_seals_its_volume_at_schema_15_with_the_members_that_its_link_version_carries() {
-    use crate::failover::report::{Exceeded, PutRefusals};
+fn a_status_seals_its_volume_at_schema_16_with_the_members_that_its_link_version_carries() {
+    use crate::failover::report::{Exceeded, GetRefusals, PutRefusals};
     use crate::host::link::{Message, STATUS_LEN, decode, encode_status};
     let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
     let stated = reporting_status(2);
@@ -8161,25 +8161,34 @@ fn a_status_seals_its_volume_at_schema_15_with_the_members_that_its_link_version
         grown_bytes: Some(5 << 32),
         ..plain
     };
-    for (version, members, gained, carried) in [
-        (15_u16, &[][..], (None, None, None), plain),
-        (16, &members, (None, None, None), whole),
-        (17, &later, (Some(513), Some(0x0301), Some(0x0306)), whole),
+    let latest = VolumeEntry {
+        unanswered: Some(0x0201),
+        get_refusals: GetRefusals {
+            busy: Some(0x0301),
+            peer: Some(0x0302),
+            table: Some(0x0303),
+            reads: Some(0x0304),
+            deadline: Some(0x0305),
+            followers: Some(0x0306),
+        },
+        ..whole
+    };
+    for (version, members, carried) in [
+        (15_u16, &[][..], plain),
+        (16, &members, whole),
+        (17, &later, latest),
     ] {
         let mut status = [&sent[..behind], members, &sent[STATUS_LEN - 8..]].concat();
         status[..2].copy_from_slice(&version.to_be_bytes());
         let Ok(Message::Status(read)) = decode(&status) else {
             panic!("a status of link version {version} reads");
         };
-        let entry = read.entry.unwrap();
-        let gets = entry.get_refusals;
-        assert_eq!((entry.unanswered, gets.busy, gets.followers), gained);
         let mut agent = synced(&records, &[reporting_status(1), *read]);
         let out = at(&mut agent, REPORT_US, &[]);
         assert_eq!((out.seal_refused, out.entries_refused), (None, 0));
         let sealed = out.report.as_ref().expect("a report");
         let report = Reader::default().accept(sealed, reader_key).unwrap();
-        assert_eq!((report.schema, report.entries.len()), (15, 2));
+        assert_eq!((report.schema, report.entries.len()), (16, 2));
         assert_eq!(report.entries[1], carried, "link version {version}");
     }
 }
