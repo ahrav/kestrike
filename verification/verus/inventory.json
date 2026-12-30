@@ -68,7 +68,7 @@
     "crates/kestrike/src/storage/portable/expiry.rs": "1e029f2b2e4392d2c5767f17622b245c1164eb9ed214e754811c16ece5498781",
     "crates/kestrike/src/storage/coverage/step.rs": "109e128e1595098041fadba8a086ff271f63604a0cf4d13592b7267bbded42d5",
     "crates/kestrike/src/storage/coverage/epochs.rs": "da316e314f580612ddc0f5355c6e63ccffccdf18fb3b4bee7fcf23663419e911",
-    "crates/kestrike/src/storage/volume/clock.rs": "6e7761246b86acb71e6fe48df98485179fcf9f23990f407bb52ef731cf579620",
+    "crates/kestrike/src/storage/volume/clock.rs": "0bf9007fa6fef21ecade02605171a9a7b15b26fd77938a00560906401fdb92f1",
     "crates/kestrike/src/storage/volume/following.rs": "4767b8de3456c901cc319e6f5a62f6e6e757d9387db14fd69f20ca4b9404e3fb"
   },
   "rows": [
