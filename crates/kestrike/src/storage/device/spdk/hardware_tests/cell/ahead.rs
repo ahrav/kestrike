@@ -6,18 +6,18 @@ use super::loads::{self, Answer, End, Planned};
 use super::memory::{Inside, Port, Posted};
 use super::ops::{Class, Compare, Op};
 use super::peer::{
-    BATCH, Form, GETS, LARGE, LaidLines, NEAR_NS, Phase, Prepares, READY, SMALL, Shared, Wire, seat,
+    Form, GETS, LARGE, LaidLines, NEAR_NS, Phase, Prepares, READY, SMALL, Shared, Wire, seat,
 };
 use crate::net::{
     Bootstrap, Caps, Direction, FLOWS, FRAGMENT_LEN, FragmentGeometry, HEADER_LEN, HEADER_TAG_LEN,
-    Header, KeyEntry, KeyRing, Kind, MAX_DATAGRAM, MAX_PACKED_GETS, PeerId, Role, Sessions, Status,
-    encode, encode_with_body_crc, formed_ahead, frame_header, mac_input_for, parse, parse_apart,
-    put_offset, put_pad, seal, sends_ahead,
+    Header, KeyEntry, KeyRing, Kind, MAX_DATAGRAM, MAX_PACKED_GETS, PIECE, PeerId, Role, Sessions,
+    Status, encode, encode_with_body_crc, formed_ahead, frame_header, mac_input_for, parse,
+    parse_apart, put_offset, put_pad, seal, sends_ahead,
 };
 use crate::storage::{Crc32c, EngineBudget};
 
 const OWNER: PeerId = PeerId(0);
-const GROUP: usize = BATCH as usize;
+const GROUP: usize = PIECE as usize;
 const EARLY: usize = 4;
 const TAKES: usize = 4;
 const RETRY_NS: u64 = 3_000_000;
