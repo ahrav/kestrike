@@ -315,7 +315,7 @@ impl World {
         let lock = OwnerLock::acquire(&self.setup.state).unwrap();
         let store = RangesStore::open(&lock, 1).unwrap();
         let first = &self.several.ranges()[..1];
-        store.first_records(first, &self.drive.instance).unwrap();
+        store.first_records(first, &self.drive).unwrap();
     }
 
     pub(crate) fn relocked(&self) {
@@ -431,7 +431,7 @@ pub(crate) fn run(world: &World, asks: impl Fn(&Now<'_>) -> bool) -> Seen {
     let ready = readying(world, &world.setup.state, &permitted);
     let ready = ready.unwrap_or_else(|refused| panic!("the start is readied: {refused:?}"));
     let store = RangesStore::open(ready.lock(), OWNERS).unwrap();
-    let made = store.first_records(&several.ranges(), &ready.drive().instance);
+    let made = store.first_records(&several.ranges(), ready.drive());
     made.unwrap_or_else(|refused| panic!("the first records: {refused}"));
     let first = &several.owners()[0].plan;
     let cells: Vec<StatusCell> = (0..OWNERS).map(|_| StatusCell::default()).collect();
@@ -980,7 +980,7 @@ fn a_drive_whose_served_ranges_lost_their_shard_records_and_the_log_gets_no_firs
         let made = || {
             let lock = OwnerLock::acquire(&world.setup.state).unwrap();
             let store = RangesStore::open(&lock, OWNERS)?;
-            store.first_records(&world.several.ranges(), &world.drive.instance)
+            store.first_records(&world.several.ranges(), &world.drive)
         };
         let lost = || {
             let log = world.setup.state.join(STORE_DIR).join("watermark");

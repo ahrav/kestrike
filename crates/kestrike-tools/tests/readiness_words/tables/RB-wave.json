@@ -3319,7 +3319,7 @@
    "region": [{"step": "8", "field": "Action"}, {"flat": true}],
    "in": ["First, show that the deployment holds no active volume whose record names no shard",
           "Second, install the build that holds the refusal on every host that can activate a volume.",
-          "No shipped binary calls `create_first`, `create_shard` or `provision_first` on this tree, so no deployment that a shipped binary made holds a first volume."]},
+          "No shipped binary, which is a default build, calls `create_first`, `create_shard` or `provision_first` on this tree, so no deployment that a shipped binary made holds a first volume."]},
   {"case": "a_committed_wave_counts_each_active_volume_whose_record_names_no_shard_and_a_deposed_end_reads_that_record_s_shard_line",
    "document": "crates/kestrike/src/failover/poll.rs",
    "region": [{"after": "\nfn judged_volume("}, {"before": "\n}\n"}],
