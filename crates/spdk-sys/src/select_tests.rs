@@ -10079,7 +10079,11 @@ fn the_header_digest_refuses_a_listing_above_its_bound_and_reads_no_further() {
 /// exits 1. That part reads as a whole rule of one header, and a script that kept the compiler's
 /// status alone printed the digest of that header: the script ends at status 1, with its line on
 /// the readers' statuses and no digest. A compiler that exits 3 behind its whole listing, under
-/// the host's `head`, ends the script at its own status, 3, with no digest.
+/// the host's `head`, ends the script at its own status, 3, with no digest. A stand-in `tr`,
+/// under the host's `head`, then passes the driver's answer through, takes the whole listing,
+/// hands on the same part and exits 7: the script ends at status 1 with the readers' statuses
+/// 0 and 7 and no digest, where a script that kept the status of `head` alone printed the
+/// digest of the one header.
 #[test]
 fn the_header_digest_ends_where_the_reader_of_its_listing_failed_behind_a_part_of_it() {
     let tree = Tree::new("header-digest-reader");
@@ -10112,6 +10116,17 @@ fn the_header_digest_ends_where_the_reader_of_its_listing_failed_behind_a_part_o
     assert_eq!(
         String::from_utf8_lossy(&cut.stderr),
         "header-digest.sh: the readers of cc's listing, head and tr, ended with status 1 and 0\n"
+    );
+    std::fs::remove_file(stub.join("head")).unwrap();
+    let failing = "text=$(cat)\ncase $text in x:*) cat \"${0%/*}/part\"; exit 7 ;; esac\n\
+                   printf '%s\\n' \"$text\"\n";
+    executable(&stub, "tr", failing);
+    let cut = listing_digest(&krate, &stub, &[include.as_os_str()]);
+    assert_eq!(cut.status.code(), Some(1));
+    assert!(cut.stdout.is_empty(), "a digest of a part of the listing");
+    assert_eq!(
+        String::from_utf8_lossy(&cut.stderr),
+        "header-digest.sh: the readers of cc's listing, head and tr, ended with status 0 and 7\n"
     );
 }
 
