@@ -3616,6 +3616,7 @@ pub(super) fn table_reads(fixture: &Fixture, relative: &str, reads: &[&str]) -> 
     );
     let path = fixture.root.join(relative);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fixture.routed6(&path);
     let staged = path.with_extension("next");
     let pipe_at = |at: &std::path::Path| {
         let name = std::ffi::CString::new(at.as_os_str().as_encoded_bytes()).unwrap();
@@ -3778,8 +3779,9 @@ fn an_ipv6_default_route_a_listing_lost_to_a_deletion_still_refuses() {
 /// twice, as an address that arrives in its bucket makes it, passes once two listings agree, and so does a table
 /// that two listings under a still census agree lacks the second address. A change across every listing refuses as
 /// unverifiable, and so does a table without its census. A capture that passes the address table reads the census
-/// twice more, around the one answer the fake kernel gives for the IPv6 program, and the rows that pass script
-/// those two reads still.
+/// twice more, around the one answer the fake kernel gives for the IPv6 program, and four times behind that,
+/// around its two listings of the kernel's route table, and the rows that pass script
+/// those six reads still.
 #[test]
 fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_capture() {
     let fixture = Fixture::new(512);
@@ -3795,7 +3797,7 @@ fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_ca
     const ADDRESSES: Result<(), EniError> = Err(EniError::Unverifiable("addresses"));
     // A capture in a namespace that holds an IPv6 address takes its IPv6 routes from `ip`, whose listings
     // it holds to the census: one that passes the address table reads the census ahead of the IPv6
-    // program's answer and behind it.
+    // program's answer and behind it, and around each of its two listings of the kernel's route table.
     let cases: [Listings<'_, Result<(), EniError>>; 6] = [
         (&[&lost, &whole, &whole], &[(0, 0), (0, 0), (0, 0)], IPV6),
         (
@@ -3806,10 +3808,14 @@ fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_ca
         (&[&lost, &whole, &whole], &[(0, 1), (1, 1), (1, 1)], IPV6),
         (
             &[&twice, &lost, &lost],
-            &[(0, 1), (1, 1), (1, 1), (1, 1)],
+            &[(0, 1), (1, 1), (1, 1), (1, 1), (1, 1), (1, 1)],
             Ok(()),
         ),
-        (&[&lost, &lost], &[(0, 0), (0, 0), (0, 0)], Ok(())),
+        (
+            &[&lost, &lost],
+            &[(0, 0), (0, 0), (0, 0), (0, 0), (0, 0)],
+            Ok(()),
+        ),
         (&[lost.as_str(); 6], &EVERY_LISTING_MOVED, ADDRESSES),
     ];
     for (at, (tables, listings, answer)) in cases.into_iter().enumerate() {
@@ -3851,7 +3857,8 @@ fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_ca
 /// and behind it. Across a deletion the census counts, which leaves the count of routes as it was, the answer
 /// does not count and the fake has no second one: the capture refuses with `ip`. So it does where the census
 /// cannot be read around the answer, here as a file of one line that holds no seven counts. Under a still census
-/// the same answer passes, and the capture takes those two reads. A capture that gave its IPv6
+/// the same answer passes, and the capture takes those two reads and four more, around its two listings of the
+/// kernel's route table. A capture that gave its IPv6
 /// program no census would pass the first two rows. The compare is the fake kernel's here; the case of
 /// `interrupted_listing_tests.rs` that scripts the census holds the tool runner's own to each of the four counts
 /// the census of the runs holds and to the three it leaves out, and a case of `tests/kernel_tools.rs` holds it to
@@ -3876,7 +3883,11 @@ fn a_capture_counts_its_ipv6_listings_only_under_a_still_route_census() {
             "across a deletion the census counts",
         ),
         (&[(0, 0), (0, 0)], IP, "beside a census that cannot be read"),
-        (&[(0, 0), (0, 0), (0, 0)], Ok(()), "under a still census"),
+        (
+            &[(0, 0), (0, 0), (0, 0), (0, 0), (0, 0)],
+            Ok(()),
+            "under a still census",
+        ),
     ];
     for (listings, answer, row) in rows {
         let censuses = censuses(listings);
@@ -4204,6 +4215,8 @@ fn net_state_beside_a_rename_during_the_address_read(renamed: bool) -> [Result<(
         "premise: the device's global IPv6 address refuses"
     );
     fs::remove_file(&addresses).unwrap();
+    // The route table of a host with IPv6, which the capture reads behind its programs.
+    fixture.routed6(&addresses);
     let staged = addresses.with_extension("next");
     let pipe_at = |at: &std::path::Path| {
         let path = std::ffi::CString::new(at.as_os_str().as_encoded_bytes()).unwrap();
@@ -6346,18 +6359,21 @@ fn the_capture_refuses_a_broadcast_entry_the_kernel_does_not_derive() {
 /// name behind the IPv4 program's load, the IPv6 listing holds that one
 /// table, with no member `table` on any route, and leaves the ENI's
 /// routes out. The bind would then remove a route no record holds. So
-/// where no route of the IPv6 listing stands in another table than main
+/// the capture reads the kernel's own listing of the routes of
+/// every IPv6 table, which takes no table's name, and where no route of
+/// the IPv6 listing stands in another table than main
 /// and the namespace holds no
-/// address, the capture reads the kernel's own listing of the routes of
-/// every IPv6 table, which takes no table's name, and refuses with
+/// address, it refuses with
 /// `tables` where that listing holds a route.
 ///
 /// The three captures of that bind. The first, beside the ENI's multicast
 /// entry, returns the record. The closing one beside a listing of every
 /// table, which holds the route the ENI gained, `2001:db8:1::/64`, refuses
-/// with `routes`. The closing one beside a listing of the one table named
-/// `all`, empty or holding another device's route with no member `table`,
-/// refuses with `tables`:
+/// with `routes`, and so does the closing one beside an empty listing of
+/// the one table named `all`: the kernel's own listing holds the route on
+/// the ENI, which is none of the kernel's entries for it. The closing one
+/// beside a listing of that table that holds another device's route with
+/// no member `table` refuses with `tables`:
 /// a capture that asked nothing of that listing would return the first
 /// capture's record again, and the bind would go on.
 ///
@@ -6367,10 +6383,11 @@ fn the_capture_refuses_a_broadcast_entry_the_kernel_does_not_derive() {
 /// no IPv6 route: no route of another table than main is asked of its
 /// IPv6 listing, as on a host that has
 /// IPv6 disabled on every device. A line that differs from the root's
-/// entry in its destination, its prefix length, its metric or its flags,
-/// or that names no device, is a route. A listing that cannot be read
-/// refuses as one with a route does, and asks nothing beside a route of
-/// another table than main. A route of another device alone, in the main
+/// entry in its destination, its prefix length, its metric or its flags
+/// is a route. A line that names no device is no line of the listing's
+/// form of ten fields, and refuses with `routes`. A listing that cannot
+/// be read refuses with `ipv6_route`, beside an empty IPv6 listing and
+/// beside a route of another table than main alike. A route of another device alone, in the main
 /// table, refuses beside a listing of every table: no route of it stands
 /// in another table. The last of these rows is a namespace whose only
 /// IPv6 address is tentative and holds no local-table entry:
@@ -6409,15 +6426,23 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
     // The entry at the root of the main table and of the local table, as Linux 6.12 lists them.
     let root = entry(&zero, "00", "ffffffff", "00200200", "lo");
     let roots = format!("{root}{root}");
-    let multicast = v6_route_line("ff000000000000000000000000000000", "08", "ens6");
+    // The ENI's multicast entry at the metric the kernel gives it, 256.
+    let multicast = entry(
+        "ff000000000000000000000000000000",
+        "08",
+        "00000100",
+        "00000001",
+        "ens6",
+    );
     let gained = v6_route_line("20010db8000100000000000000000000", "40", "ens6");
     let named = v6_route_line("20010db8000900000000000000000000", "40", "ens5");
     let captured = |addresses: &str, table: Option<&str>, listed: &str| {
         let fixture = Fixture::new(512);
         let kernel = FakeKernel::new(&fixture.host);
         fixture.file("proc/thread-self/net/if_inet6", addresses);
-        if let Some(table) = table {
-            fixture.file("proc/thread-self/net/ipv6_route", table);
+        match table {
+            Some(table) => fixture.file("proc/thread-self/net/ipv6_route", table),
+            None => fs::remove_file(fixture.root.join("proc/thread-self/net/ipv6_route")).unwrap(),
         }
         set(&kernel, READ6[1], Some(listed.to_owned()));
         let host: &Host = &fixture.host;
@@ -6425,6 +6450,7 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
     };
     let routes = || Err(EniError::Unverifiable("routes"));
     let tables = || Err(EniError::Unverifiable("tables"));
+    let unread = || Err(EniError::Unverifiable("ipv6_route"));
     let held = format!("{roots}{multicast}");
     let closing = format!("{roots}{multicast}{gained}");
     let record = captured("", Some(&held), &every(&[multicast6()]));
@@ -6442,9 +6468,10 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
                 &one_table(&[named6()])
             ),
         ],
-        [routes(), tables(), tables()],
+        [routes(), routes(), tables()],
         "the closing capture behind the route the ENI gained: beside a listing of every table, beside \
-         a listing of an empty table named `all`, and beside a listing of such a table that holds \
+         a listing of an empty table named `all`, where the kernel's own listing holds the route, and \
+         beside a listing of such a table that holds \
          another device's route; the first capture returned {record:?}"
     );
     assert_eq!(
@@ -6453,10 +6480,10 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
             captured("", Some(""), EMPTY),
             captured("", None, &every(&[multicast6()])),
         ],
-        [record.clone(), record.clone(), record.clone()],
-        "the controls return the record: a kernel listing of the tables' root entries alone and an \
-         empty one, each beside an empty listing, and a kernel listing that cannot be read beside a \
-         route of the local table"
+        [record.clone(), record.clone(), unread()],
+        "a kernel listing of the tables' root entries alone and an \
+         empty one, each beside an empty listing, return the record; a kernel listing that cannot be \
+         read refuses beside a route of the local table"
     );
     let shaped = [
         entry(&"0".repeat(31), "00", "ffffffff", "00200200", "lo"),
@@ -6470,7 +6497,6 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
         entry(&zero, "40", "ffffffff", "00200200", "lo"),
         entry(&zero, "00", "00000400", "00200200", "lo"),
         entry(&zero, "00", "ffffffff", "00200201", "lo"),
-        entry(&zero, "00", "ffffffff", "00200200", ""),
     ];
     for line in &shaped {
         assert_eq!(
@@ -6479,13 +6505,20 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
             "beside an empty listing, a kernel listing that holds {line:?} behind the root entries"
         );
     }
+    // A line that names no device holds nine fields, and is no line of the listing's form.
+    let deviceless = entry(&zero, "00", "ffffffff", "00200200", "");
+    assert_eq!(
+        captured("", Some(&format!("{roots}{deviceless}")), EMPTY),
+        routes(),
+        "beside an empty listing, a kernel listing that holds {deviceless:?} behind the root entries"
+    );
     assert_eq!(
         [
             captured("", None, EMPTY),
             captured("", Some(&format!("{roots}{named}")), &every(&[named6()])),
             captured(TENTATIVE, Some(&roots), EMPTY),
         ],
-        [tables(), tables(), tables()],
+        [unread(), tables(), tables()],
         "a kernel listing that cannot be read beside an empty listing; another device's main-table \
          route alone in a listing of every table; a namespace whose only IPv6 address is \
          tentative beside an empty listing and a kernel listing with no route"
@@ -6564,36 +6597,338 @@ fn a_capture_in_a_namespace_with_no_ipv6_address_asks_the_ipv6_witness_where_the
     );
 }
 
+/// On a host with IPv6 a capture holds the ENI's IPv6 routes against the
+/// kernel's own listing of its route tables, beside the listing of `ip`.
+/// The kernel's dump can leave a route out of every run of `ip` on a host
+/// that nothing changes: it gives the next hops of a multipath route as
+/// one record and goes on behind the last of them, past a route of the
+/// same prefix and metric that stands between two of them, and a
+/// multipath record that fits no reply can end the dump as complete. The
+/// kernel's own listing prints each route as a line of its own, so a line
+/// of it on the ENI that is none of the kernel's own entries for the ENI
+/// refuses the capture with `routes`.
+///
+/// The first capture, beside the ENI's three kernel entries in both
+/// listings, returns the record. In the first row the listing of `ip`
+/// holds those entries and the loopback's, and the kernel's listing also
+/// holds `2001:db8:1::/64` on the ENI. In the second the listing of `ip`
+/// ends behind a multipath route of two other devices, as a dump that
+/// ended there prints it, and the kernel's listing holds the route behind
+/// that record, on the ENI. A capture that judged the ENI's routes from
+/// the listing of `ip` alone would return the record in both.
+///
+/// The controls return the record: the same line on another device, and
+/// the ENI's kernel entries alone at other reference counts. A line on the
+/// ENI in the shape of one of its kernel entries but for one field is no
+/// such entry and refuses: the link-local prefix at another metric, the
+/// local entry of another address, the multicast entry through a next
+/// hop, and the local entry under the flags of a plain route. A listing
+/// that cannot be read refuses with `ipv6_route` beside a listing of `ip`
+/// that holds a route of the local table, which a capture that read the
+/// kernel's listing only for want of such a route would not open.
+#[test]
+fn a_capture_holds_the_eni_s_ipv6_routes_against_the_kernel_s_own_listing() {
+    const LINK_LOCAL: &str = "fe80000000000000081122fffe334455 03 40 20 80     ens6\n";
+    const ADDRESS: &str = "fe80::811:22ff:fe33:4455";
+    const TABLE: &str = "proc/thread-self/net/ipv6_route";
+    let zero = "0".repeat(32);
+    // A line of the kernel's listing with no source: its destination, prefix length, next hop,
+    // metric, reference count, flags and device.
+    let line =
+        |to: &str, length: &str, hop: &str, metric: &str, held: u32, flags: &str, on: &str| {
+            format!("{to} {length} {zero} 00 {hop} {metric} {held:08x} 00000000 {flags} {on:>8}\n")
+        };
+    let (prefix, own, multicast) = (
+        "fe800000000000000000000000000000",
+        "fe80000000000000081122fffe334455",
+        "ff000000000000000000000000000000",
+    );
+    // The ENI's three entries and the loopback's, as Linux 6.12 lists them for a device that
+    // holds one link-local address, at the reference counts `held`, ahead of the two root entries.
+    let entries = |held: u32| {
+        [
+            line(prefix, "40", &zero, "00000100", held, "00000001", "ens6"),
+            line(
+                &format!("{}1", "0".repeat(31)),
+                "80",
+                &zero,
+                "00000000",
+                held,
+                "80200001",
+                "lo",
+            ),
+            line(own, "80", &zero, "00000000", held, "80200001", "ens6"),
+            line(multicast, "08", &zero, "00000100", held, "00000001", "ens6"),
+            ROOT6.repeat(2),
+        ]
+        .concat()
+    };
+    let direct = |on: &str| {
+        line(
+            "20010db8000100000000000000000000",
+            "40",
+            &zero,
+            "00000400",
+            1,
+            "00000001",
+            on,
+        )
+    };
+    let listed = || {
+        vec![
+            Route::link_local("ens6"),
+            Route::local("::1", "lo"),
+            Route::local(ADDRESS, "ens6"),
+            Route::multicast("ens6"),
+        ]
+    };
+    let captured = |table: Option<&str>, listed: Vec<Route>| {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        fixture.file("proc/thread-self/net/if_inet6", LINK_LOCAL);
+        match table {
+            Some(table) => fixture.file(TABLE, table),
+            None => fs::remove_file(fixture.root.join(TABLE)).unwrap(),
+        }
+        kernel.routes6.replace(listed);
+        fixture.host.net_state(&kernel, "ens6")
+    };
+    let routes = || Err(EniError::Unverifiable("routes"));
+    let record = captured(Some(&entries(1)), listed());
+    assert!(
+        record.is_ok(),
+        "premise: beside its kernel entries in both listings the ENI is captured: {record:?}"
+    );
+    let short = vec![
+        Route::local("::1", "lo"),
+        Route::to("2001:db8:9::/64")
+            .hop(Hop::on("ens5").via("fe80::1"))
+            .hop(Hop::on("ens7").via("fe80::2")),
+    ];
+    assert_eq!(
+        [
+            captured(Some(&format!("{}{}", direct("ens6"), entries(1))), listed()),
+            captured(Some(&format!("{}{}", direct("ens6"), entries(1))), short),
+        ],
+        [routes(), routes()],
+        "a route of the ENI that the kernel's listing alone holds: beside a listing of `ip` that holds \
+         the ENI's kernel entries, and beside one that ends behind a multipath route of other devices"
+    );
+    assert_eq!(
+        [
+            captured(Some(&format!("{}{}", direct("ens5"), entries(1))), listed()),
+            captured(Some(&entries(7)), listed()),
+        ],
+        [record.clone(), record.clone()],
+        "the controls: the same line on another device, and the ENI's kernel entries alone at other \
+         reference counts"
+    );
+    let other = "fe80000000000000081122fffe334466";
+    let shaped = [
+        line(prefix, "40", &zero, "00000400", 1, "00000001", "ens6"),
+        line(other, "80", &zero, "00000000", 1, "80200001", "ens6"),
+        line(multicast, "08", own, "00000100", 1, "00000001", "ens6"),
+        line(own, "80", &zero, "00000000", 1, "00000001", "ens6"),
+    ];
+    for line in &shaped {
+        assert_eq!(
+            captured(Some(&format!("{line}{}", ROOT6.repeat(2))), listed()),
+            routes(),
+            "a line on the ENI that is none of its kernel entries: {line:?}"
+        );
+    }
+    assert_eq!(
+        captured(None, listed()),
+        Err(EniError::Unverifiable("ipv6_route")),
+        "a kernel listing that cannot be read, beside a listing of `ip` that holds routes of the \
+         local table"
+    );
+}
+
+/// Two listings of the kernel's route table agree where their lines are
+/// equal but for a line's seventh field, the route's reference count,
+/// which use of the route moves with no change of the table. Here a
+/// namespace with no IPv6 address lists the root entries of its two tables
+/// beside an empty listing of `ip`, and the count of the first entry
+/// stands one higher in each of six listings, under a still census: the
+/// capture settles on the second listing, returns the record and leaves
+/// four listings untaken. A compare of whole texts would find no two of
+/// the six alike and refuse with `ipv6_route`. In the control the metric
+/// of that entry moves in its place: no two listings agree, and the
+/// capture refuses with `ipv6_route` behind all six.
+#[test]
+fn two_listings_of_the_kernel_s_routes_that_differ_in_a_reference_count_alone_agree() {
+    const TABLE: &str = "proc/thread-self/net/ipv6_route";
+    let zero = "0".repeat(32);
+    let root = |metric: u32, held: u32| {
+        format!("{zero} 00 {zero} 00 {zero} {metric:08x} {held:08x} 00000000 00200200       lo\n")
+    };
+    let captured = |listings: &[String]| {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        fixture.file("proc/thread-self/net/if_inet6", "");
+        kernel.routes6.replace(vec![]);
+        let listings: Vec<&str> = listings.iter().map(String::as_str).collect();
+        let script = table_reads(&fixture, TABLE, &listings);
+        let state = fixture.host.net_state(&kernel, "ens6").map(drop);
+        (state, script.left())
+    };
+    let counted: Vec<String> = (1..=6)
+        .map(|held| format!("{}{}", root(u32::MAX, held), ROOT6))
+        .collect();
+    assert_eq!(
+        captured(&counted),
+        (Ok(()), 4),
+        "a reference count alone moves: (the capture, the listings left untaken)"
+    );
+    let moved: Vec<String> = (1..=6)
+        .map(|metric| format!("{}{}", root(metric, 1), ROOT6))
+        .collect();
+    assert_eq!(
+        captured(&moved),
+        (Err(EniError::Unverifiable("ipv6_route")), 0),
+        "a metric moves: (the capture, the listings left untaken)"
+    );
+}
+
+/// A listing of the kernel's route table outside its form, or past its
+/// bound, is no listing to judge. A line that names no device holds nine
+/// fields, and the resolution reads it neither as a default route of the
+/// ENI nor as no such route: it refuses with `ipv6_route`, where a reader
+/// that passed over the line would resolve the ENI. A listing is read to
+/// the bound of a mount table. One byte past it refuses the capture with
+/// `ipv6_route`; a listing of the bound's size is read whole and judged,
+/// here as bytes that are no line of the form, which refuse with `routes`.
+/// A read with no bound would take the larger listing whole and answer
+/// `routes` for it as well.
+#[test]
+fn a_route_table_outside_its_form_or_past_its_bound_is_no_listing_to_judge() {
+    const TABLE: &str = "proc/thread-self/net/ipv6_route";
+    let fixture = Fixture::new(512);
+    let metadata = FakeMetadata::new();
+    fixture.file(TABLE, &ROOT6.repeat(2));
+    let resolved = fixture.host.resolve_eni(&metadata, ENI);
+    assert!(
+        resolved.is_ok(),
+        "premise: beside root entries alone the ENI resolves: {resolved:?}"
+    );
+    let zero = "0".repeat(32);
+    let nameless = format!("{zero} 00 {zero} 00 {zero} 00000400 00000001 00000000 00000001\n");
+    fixture.file(TABLE, &format!("{}{nameless}", ROOT6.repeat(2)));
+    assert_eq!(
+        fixture.host.resolve_eni(&metadata, ENI),
+        Err(EniError::Unverifiable("ipv6_route")),
+        "a default route that names no device, behind the root entries"
+    );
+    let captured = |bytes: u64| {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        fixture.file("proc/thread-self/net/if_inet6", "");
+        kernel.routes6.replace(vec![]);
+        let table = fs::File::create(fixture.root.join(TABLE)).unwrap();
+        table.set_len(bytes).unwrap();
+        fixture.host.net_state(&kernel, "ens6").map(drop)
+    };
+    assert_eq!(
+        [
+            captured(super::host::MOUNT_TABLE_BYTES + 1),
+            captured(super::host::MOUNT_TABLE_BYTES),
+        ],
+        [
+            Err(EniError::Unverifiable("ipv6_route")),
+            Err(EniError::Unverifiable("routes"))
+        ],
+        "(a listing one byte past the bound, a listing of the bound's size)"
+    );
+}
+
+/// The capture judges the mounts over the kernel's route table ahead of
+/// each listing's open. Here a mount comes to stand over `ipv6_route`
+/// while the capture reads its first listing, behind that listing's
+/// judgment and open: the second listing's judgment finds it, and the
+/// capture refuses with `ipv6_route`. The file behind such a mount can
+/// read as a table of root entries, here the same text, which a capture
+/// that judged the mounts once for all its listings would take and return
+/// the record. With the mount at another path the capture returns it.
+#[test]
+fn a_mount_over_the_kernel_s_routes_behind_the_first_listing_refuses_the_capture() {
+    const MOUNTS: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    let roots = ROOT6.repeat(2);
+    let captured = |over: &str| {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        fixture.file("proc/thread-self/net/if_inet6", "");
+        kernel.routes6.replace(vec![]);
+        // The mount table with the mount, as the fixture writes it, held ready as a text.
+        let mounts = fixture.root.join("proc/thread-self/mountinfo");
+        fixture.mounts(&format!("{MOUNTS}tmpfs {over} tmpfs rw 0 0\n"));
+        let covered = fs::read(&mounts).unwrap();
+        fixture.mounts(MOUNTS);
+        let table = fixture.root.join("proc/thread-self/net/ipv6_route");
+        let staged = table.with_extension("next");
+        fs::remove_file(&table).unwrap();
+        let name = std::ffi::CString::new(table.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: `name` is a NUL-terminated path that lives across the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                use std::io::Write as _;
+                // The open returns once the capture has judged the mounts and opened its first listing.
+                let mut listing = fs::OpenOptions::new().write(true).open(&table).unwrap();
+                // The second listing stands ready as a file of the same text, under the mount.
+                fs::write(&staged, &roots).unwrap();
+                fs::rename(&staged, &table).unwrap();
+                fs::write(&mounts, &covered).unwrap();
+                listing.write_all(roots.as_bytes()).unwrap();
+            });
+            fixture.host.net_state(&kernel, "ens6").map(drop)
+        })
+    };
+    assert_eq!(
+        [
+            captured("/proc/self/net/ipv6_route"),
+            captured("/proc/self/net/arp"),
+        ],
+        [Err(EniError::Unverifiable("ipv6_route")), Ok(())],
+        "(a mount over the kernel's listing behind its first reading, a mount at another path)"
+    );
+}
+
 /// The capture takes the kernel's listing of the IPv6 routes as the kernel's
-/// own, settled, behind the run of the three `ip` programs, and only where that
-/// listing decides. Each row but the two on an untaken listing is a
-/// namespace with no IPv6 address beside an empty IPv6 listing, whose kernel
+/// own, settled, behind the run of the three `ip` programs, on every
+/// capture of a host with IPv6: it is the capture's second view of the
+/// ENI's IPv6 routes. Each row is a namespace beside an IPv6 listing that
+/// holds no route of the ENI but one of the kernel's own, whose kernel
 /// lists the entries at its tables' roots. The first returns the record
 /// beside three root entries, as a namespace with a third, empty table
 /// lists them: the listing holds as many lines as one of two tables with a
 /// route, so the line count tells the two apart in no row.
 ///
 /// A mount the mount table lists over the listing leaves its text as it is
-/// and refuses with `tables`: a mount's file can read as a table of root
+/// and refuses with `ipv6_route`: a mount's file can read as a table of root
 /// entries. A listing that lacks a route, as the kernel lists the table
 /// when another route leaves between two `read` calls, is not believed
-/// alone: the next two listings show the route, and the capture refuses. A
+/// alone: the next two listings show the route on the ENI, which is none
+/// of the kernel's entries for it, and the capture refuses with `routes`. A
 /// fourth listing, of root entries alone, stands behind those three, and
 /// the case reads it itself behind the capture: a capture that took one
 /// listing more would judge that one and return the record, or leave the
 /// case the mark that stands past the last. Root entries alone under a
 /// census that moves across every listing are not believed either: the
-/// capture takes its six listings of the routes and refuses, and the case
+/// capture takes its six listings of the routes and refuses with
+/// `ipv6_route`, and the case
 /// reads the seventh itself, with the census that stood ready around it. Nor is a
 /// listing across a deletion the census counts believed where it agrees
 /// with an earlier one under a still census: behind root entries alone
 /// under a still census and the same across a deletion, the next two
-/// listings show the route, and the capture refuses. Beside a route of
-/// the IPv6 listing that stands in the local table the capture returns the
-/// record,
-/// and in a namespace that holds an address and no such route it refuses,
-/// each with the kernel's listing untaken: the case reads, behind the
-/// capture, the one listing it held ready. A
+/// listings show the route, and the capture refuses with `routes`. Beside
+/// a route of the IPv6 listing that stands in the local table, and in a
+/// namespace that holds an address, the capture reads the kernel's listing
+/// all the same: it takes the two listings that agree, which hold the
+/// ENI's route, refuses with `routes`, and leaves the third, which the
+/// case reads behind the capture. A capture that read the kernel's
+/// listing only where the IPv6 listing holds no witness of its tables
+/// would return the record in the first of those two rows. A
 /// route the ENI gains while the capture's programs run refuses as well, in two
 /// rows. In the first the scripted IPv6 program runs whole where the capture
 /// feeds it, so the row tells the capture's read from one ahead of that
@@ -6627,7 +6962,8 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
         kernel.routes6.replace(vec![]);
         (fixture, kernel)
     };
-    let tables = Err(EniError::Unverifiable("tables"));
+    let routes = Err(EniError::Unverifiable("routes"));
+    let unread = Err(EniError::Unverifiable("ipv6_route"));
     let (fixture, kernel) = namespace();
     fixture.mounts(MOUNTS);
     fixture.file(LISTING, &ROOT6.repeat(3));
@@ -6641,14 +6977,14 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     ));
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
-        tables,
+        unread,
         "a mount over the kernel's listing"
     );
     let (fixture, kernel) = namespace();
     let listings = table_reads(&fixture, LISTING, &[&roots, &closing, &closing, &roots]);
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
-        tables,
+        routes,
         "a listing that lost the ENI's route, then two that hold it"
     );
     assert_eq!(
@@ -6671,7 +7007,7 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &census);
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
-        tables,
+        unread,
         "root entries alone in every listing, each across a deletion the census counts"
     );
     let census =
@@ -6699,38 +7035,36 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &census);
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
-        tables,
+        routes,
         "root entries alone under a still census, the same across a deletion the census counts, \
          then two listings that hold the ENI's route"
     );
     listings.all_taken();
     stats.all_taken();
-    // Where the IPv6 listing holds a route of another table than main, or the namespace an address,
-    // the kernel's listing decides nothing and the capture opens it at no point: the one listing that
-    // stands ready, which holds the ENI's route, is still the next to be read behind the capture.
-    for (addresses, listed, answer, row) in [
+    // The kernel's listing is the capture's second view of the ENI's routes whatever the IPv6 listing
+    // holds: beside a route of another table than main, and in a namespace that holds an address, the
+    // capture takes two listings that agree, which hold the ENI's route, and leaves the third.
+    for (addresses, listed, row) in [
         (
             "",
             vec![Route::multicast("ens6")],
-            &record,
             "beside the ENI's multicast entry, which stands in the local table",
         ),
         (
             TENTATIVE,
             vec![],
-            &tables,
             "in a namespace whose only IPv6 address is tentative, beside an empty listing",
         ),
     ] {
         let (fixture, kernel) = namespace();
         fixture.file("proc/thread-self/net/if_inet6", addresses);
         kernel.routes6.replace(listed);
-        let listings = table_reads(&fixture, LISTING, &[&closing]);
-        assert_eq!(&fixture.host.net_state(&kernel, "ens6"), answer, "{row}");
+        let listings = table_reads(&fixture, LISTING, &[&closing, &closing, &roots]);
+        assert_eq!(fixture.host.net_state(&kernel, "ens6"), routes, "{row}");
         assert_eq!(
             fs::read_to_string(fixture.root.join(LISTING)).unwrap(),
-            closing,
-            "{row}, the capture took no listing of the kernel's and left the one that stood ready"
+            roots,
+            "{row}, the capture took two listings of the kernel's and left the third"
         );
         listings.all_taken();
     }
@@ -6740,7 +7074,7 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     kernel.during_run.replace(Some((READ6[1].into(), gain)));
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
-        tables,
+        routes,
         "a route the ENI gains while the IPv6 program runs"
     );
     assert!(
@@ -6768,7 +7102,7 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
         .replace(Some((fake_links::address_listing("ens6"), gain)));
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
-        tables,
+        routes,
         "a route the ENI gains while the address listing's program finishes, behind the three programs' feeds \
          and the two other programs' ends"
     );

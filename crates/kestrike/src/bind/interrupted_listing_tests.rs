@@ -2182,7 +2182,13 @@ const STILL_BEHIND: usize = 8;
 /// table's four hold the read's place in the script, so that no two of
 /// those reads agree in them; without it, and in the address table's
 /// four reads, all three hold zero, since the address table settles
-/// under a census of all seven counts.
+/// under a census of all seven counts. The host's own listing of its IPv6
+/// routes is taken away, so that each read of the script is one around
+/// the address table or around the IPv6 program: with that listing in
+/// place the bind's check of the device behind a capture's turn-down
+/// settles it under the census as well. Each row's capture ends at its
+/// IPv6 program or at that program's listing, ahead of its own read of
+/// the kernel's listing.
 /// [`STILL_BEHIND`] reads
 /// of the last count stand ready behind them. Returns what the bind
 /// showed, the count of the stand-in's runs for each IPv6 listing run of a
@@ -2210,6 +2216,8 @@ fn bound_under_a_census(
     let census = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &reads);
     let (seen, ran) = bound_on(&fixture, Vec::new(), |fixture, kernel| {
         fixture.file("proc/thread-self/net/if_inet6", LINK_LOCAL6);
+        fs::remove_file(fixture.root.join("proc/thread-self/net/ipv6_route"))
+            .expect("premise: the fixture's route table stands beside its address table");
         let mut routes = vec![Route::to("2001:db8:50::/64").dev("ens6")];
         routes.extend(own6());
         kernel.routes6.replace(routes);

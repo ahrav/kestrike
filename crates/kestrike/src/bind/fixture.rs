@@ -95,6 +95,10 @@ const ENI_IF: &str = "if6";
 /// A `proc/net/rt6_stats` the fixture's tables hold still under, in the kernel's format.
 #[cfg(test)]
 pub(super) const RT6_STATS: &str = "0001 0001 0000 0001 0000 0000 0000\n";
+/// The entry the kernel lists at the root of an IPv6 table that holds no route to `::/0`, as one line of
+/// `proc/net/ipv6_route`.
+pub(super) const ROOT6: &str = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 \
+                                00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n";
 /// The two header lines of `proc/net/dev`, in the kernel's format.
 #[cfg(test)]
 pub(super) const NET_DEV_HEADER: &str = "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n";
@@ -930,10 +934,26 @@ impl Fixture {
         symlink(&group, self.host.pci(bdf).join("iommu_group")).unwrap();
     }
 
+    /// Writes `text` as the file `relative` of the fixture's tree, behind
+    /// [`routed6`](Self::routed6) for that path.
     pub(super) fn file(&self, relative: &str, text: &str) {
         let path = self.root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
+        self.routed6(&path);
         fs::write(path, text).unwrap();
+    }
+
+    /// A kernel that holds an IPv6 address table holds an IPv6 route table
+    /// beside it. Where `path` is an `if_inet6` a case is about to write
+    /// and no `ipv6_route` stands beside it, the fixture writes the route
+    /// table of a namespace with no IPv6 route there, the root entries of
+    /// its main and its local table ([`ROOT6`]). A case that needs a host
+    /// whose route table cannot be read removes it behind its write.
+    pub(super) fn routed6(&self, path: &Path) {
+        let routes = path.with_file_name("ipv6_route");
+        if path.ends_with("net/if_inet6") && !routes.exists() {
+            fs::write(routes, ROOT6.repeat(2)).unwrap();
+        }
     }
 
     /// `mounts` accepts the same table format as [`mountinfo`] and writes
