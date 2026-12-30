@@ -2426,8 +2426,10 @@ fn a_full_hold_set_refuses_with_the_tables_unchanged() {
     for (units, len, holds) in [(1024, 1, HOLD_LIMIT), (64, 1, 4), (64, 3, 1), (15, 1, 1)] {
         let mut tables = Tables::new(units, 64);
         let mut allocator = tables.init();
+        let mut between = Vec::new();
         for at in 0..holds {
             let extent = reserve(&mut allocator, len);
+            between.push(reserve(&mut allocator, 1));
             assert_eq!(
                 allocator.hold(extent, HeldPhase::Reserved, 0, HoldFloor::default()),
                 Ok(true),
@@ -2447,10 +2449,65 @@ fn a_full_hold_set_refuses_with_the_tables_unchanged() {
             before,
             "{units} {len}: nothing written"
         );
-        release(&mut allocator, extent);
+        for extent in between.into_iter().chain([extent]) {
+            release(&mut allocator, extent);
+        }
         assert_eq!(allocator.holds().len(), holds, "{units} {len}");
         allocator.check(METADATA_UNITS);
     }
+}
+
+#[test]
+fn a_hold_that_adjoins_a_held_run_extends_it_and_a_full_set_admits_it() {
+    let mut tables = Tables::new(4096, 512);
+    let mut allocator = tables.init();
+    let units: Vec<ExtentLocator> = (0..256).map(|_| reserve(&mut allocator, 1)).collect();
+    let starts: Vec<u64> = units.iter().map(|unit| unit.start_unit()).collect();
+    assert_eq!(starts, (0..256).collect::<Vec<u64>>(), "premise");
+    let hold = |allocator: &mut ExtentAllocator<'_>, unit: usize| {
+        allocator.hold(units[unit], HeldPhase::Reserved, 0, HoldFloor::default())
+    };
+    let runs = |allocator: &ExtentAllocator<'_>| {
+        let held = allocator.holds().iter();
+        held.map(|run| (run.start_unit(), run.len_units()))
+            .collect::<Vec<_>>()
+    };
+    for (unit, held) in [
+        (9, &[(9, 1)][..]),
+        (1, &[(9, 1), (1, 1)]),
+        (0, &[(9, 1), (0, 2)]),
+        (3, &[(9, 1), (0, 2), (3, 1)]),
+        (2, &[(9, 1), (0, 4)]),
+        (10, &[(9, 2), (0, 4)]),
+    ] {
+        assert_eq!(hold(&mut allocator, unit), Ok(true), "{unit}");
+        assert_eq!(runs(&allocator), held, "{unit}");
+    }
+    for at in 0..HOLD_LIMIT - 2 {
+        assert_eq!(hold(&mut allocator, 20 + 2 * at), Ok(true), "{at}");
+    }
+    assert_eq!(allocator.holds().len(), HOLD_LIMIT);
+    assert_eq!(
+        hold(&mut allocator, 200),
+        Ok(false),
+        "unit 200 adjoins no run"
+    );
+    assert_eq!(
+        hold(&mut allocator, 21),
+        Ok(true),
+        "units 20 and 22 are held"
+    );
+    assert_eq!(
+        (allocator.holds().len(), allocator.held_units()),
+        (HOLD_LIMIT - 1, 6 + 62 + 1)
+    );
+    assert_eq!(hold(&mut allocator, 21), Err(ExtentStateError::NotHeld));
+    assert_eq!(
+        hold(&mut allocator, 200),
+        Ok(true),
+        "the joined runs left a place"
+    );
+    allocator.check(METADATA_UNITS);
 }
 
 #[test]

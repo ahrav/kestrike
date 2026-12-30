@@ -720,9 +720,14 @@ fn a_record_s_best_fit_and_hold_full_reach_the_plan_and_the_ebs_kind_s_record_st
         "{number:?}"
     );
     super::binding::head_form! {
-        for (kind, set) in [("ebs", true), ("hdd", false), ("nvme", false)] {
+        let rows = [
+            ("ebs", (true, true)),
+            ("hdd", (false, false)),
+            ("nvme", (true, false)),
+        ];
+        for (kind, row) in rows {
             let values = Record::selected(kind, None).unwrap().expect(kind).values();
-            assert_eq!((values.best_fit, values.hold_full), (set, set), "{kind}");
+            assert_eq!((values.best_fit, values.hold_full), row, "{kind}");
         }
     }
 }

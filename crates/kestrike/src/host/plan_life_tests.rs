@@ -114,6 +114,7 @@ fn filled(ttl_ms: u32) -> Filled {
 
 #[test]
 fn an_ebs_owner_fills_a_full_table_of_two_second_objects_within_a_tenth_of_its_rate_at_a_day() {
+    let _turn = super::one_of_two_at_400_mib();
     let day = filled(86_400_000);
     let short = filled(2_000);
     assert_eq!(

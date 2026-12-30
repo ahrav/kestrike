@@ -892,6 +892,47 @@ fn a_hit_cancelled_with_one_thread_s_command_back_keeps_the_other_s_bytes_until_
 }
 
 #[test]
+fn a_hit_on_two_threads_ends_with_its_own_bytes_behind_an_invalidation_and_no_eviction_takes_it() {
+    use crate::storage::owner_fixture::{Device, arena, held_units, invalidate};
+    use crate::storage::publish_tests::key;
+    for (evicts, first) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+        let case = format!("evicts {evicts}, thread {first} ends first");
+        let storage = crate::storage::owner_fixture::storage_reading_ahead(4);
+        let buffers = arena(8);
+        let mut dev = Device::new(&storage, &buffers);
+        let mut takers = takers_of(&mut dev.volume);
+        let payload = crate::storage::writable_tests::bytes(3 * 8192 + 15, 9);
+        let lease = crate::storage::hit_tests::published(&storage, &mut dev, &key(1), 0, &payload);
+        let id = lease.id();
+        let (idle, units) = (free(&buffers), held_units(&storage, id));
+        let op = dev.volume.read(lease, NEVER).expect("admitted");
+        let mut out = Vec::with_capacity(8);
+        until_both_handed(&mut dev.volume, &dev.control, op, &mut out);
+        assert_eq!(take_all(&mut takers[first]), 2, "{case}");
+        if evicts {
+            let mut budget = crate::storage::WorkBudget::new(1 << 16);
+            let step = storage.evict_step(&mut budget, |_, _| true).unwrap();
+            let passed = step.commit.is_none() && step.blocked_by_readers_or_io;
+            assert!(passed, "{case}: {step:?}");
+        } else {
+            invalidate(&storage, &key(1)).unwrap();
+        }
+        for _ in 0..3 {
+            crate::storage::attempt_tests::service(&storage);
+        }
+        let held = (free(&buffers), dev.volume.hit_jobs_out());
+        assert_eq!(held, (idle - 2, 2), "{case}: no hold ends with its key");
+        assert_eq!(held_units(&storage, id), units, "{case}: nor its place");
+        assert_eq!(take_all(&mut takers[1 - first]), 2, "{case}");
+        let ended = finish(&mut dev.volume, &dev.control, op, 0, &mut out, None);
+        assert_eq!(ended.status, Some(ReadStatus::Complete), "{case}");
+        assert!(ended.bytes == payload, "{case}: the hit's own bytes");
+        let held = (free(&buffers), dev.volume.hit_jobs_out());
+        assert_eq!(held, (idle, 0), "{case}");
+    }
+}
+
+#[test]
 fn a_job_goes_to_the_thread_that_owes_the_fewest_bytes_of_hits_and_uploads_and_past_a_full_or_ended_one()
  {
     let started = HitChecks::start(3, 6, 1, 1, Crc32c::detect());

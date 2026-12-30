@@ -12,8 +12,7 @@ fn the_tool_starts_each_kind_of_the_family_s_cases_on_its_instance_invariant_and
     let violation = "expected 'Error: Invariant q_inv is violated.' (exit 0)";
     let completed = "expected a completed check without violation (exit 0)";
     let temporal = "expected 'Error: Temporal property q_temporalProps was violated.' (exit 0)";
-    let default =
-        r#"TENURES = 2, FILLS = 1, NAMED = "row", MIXED = false, HITS = 0, TURNS = false"#;
+    let default = r#"TENURES = 2, FILLS = 1, SHARED = 2, AGAIN = false, NAMED = "row", MIXED = false, HITS = 0, TURNS = false"#;
     let third = default.replace("TENURES = 2", "TENURES = 3");
     let read = default.replace("HITS = 0", "HITS = 1");
     let turns = default.replace("TURNS = false", "TURNS = true");
@@ -22,13 +21,19 @@ fn the_tool_starts_each_kind_of_the_family_s_cases_on_its_instance_invariant_and
     let any_role = default
         .replace("FILLS = 1", "FILLS = 2")
         .replace("MIXED = false", "MIXED = true");
+    let versions = default
+        .replace("FILLS = 1", "FILLS = 2")
+        .replace("AGAIN = false", "AGAIN = true");
+    let superseded = default.replace("row", "both");
+    let owners = default.replace("SHARED = 2", "SHARED = 3");
     let own = "HitServesItsOwnBytes";
     let unnamed = "HandedOutIsUnnamed";
     #[rustfmt::skip]
-    let rows: [(&str, &str, &str, usize, &str, usize); 11] = [
+    let rows: [(&str, &str, &str, usize, &str, usize); 15] = [
         ("tail-safety", completed, "safety", 0, default, 0),
         ("tail-hit-safety", completed, "safety", 0, &read, 0),
-        ("tail-names-alone", completed, own, 0, &read, 3),
+        ("tail-names-alone", completed, own, 0, &read, 5),
+        ("tail-three-owners-safety", completed, "safety", 0, &owners, 0),
         ("tail-broad-block-third-tenure-safety", completed, "safety", 0, &broad, 0),
         ("tail-broad-any-role-two-fills-safety", completed, "safety", 0, &any_role, 0),
         ("tail-progress", completed, "progress", 0, &turns, 0),
@@ -36,6 +41,9 @@ fn the_tool_starts_each_kind_of_the_family_s_cases_on_its_instance_invariant_and
         ("tail-control-owner-of-a-misread-INSERT-forgotten", violation, unnamed, 4, &misread, 1),
         ("tail-control-page-count-from-the-installed-owners-alone", violation, unnamed, 11, &third, 1),
         ("tail-control-row-s-allocation-word-not-compared", violation, own, 12, default, 2),
+        ("tail-control-two-versions-on-one-page-counted-once", violation, "PoolIsFree", 21, &versions, 1),
+        ("tail-control-replaced-owner-s-units-back-at-the-append", violation, unnamed, 10, &versions, 1),
+        ("tail-control-version-that-a-later-one-supersedes-not-held", violation, unnamed, 1, &superseded, 1),
         ("tail-control-page-waits-for-a-second-fill", temporal, "progress", 0, &turns, 1),
     ];
     for (case, wanted, invariant, steps, instance, changes) in rows {
@@ -72,13 +80,18 @@ fn the_tool_lists_the_family_s_cases_with_the_outcomes_the_registry_pins() {
     listed_as_registered("tail", &CASES, "rewrite-", Some("displaced-typecheck"));
 }
 
-const CASES: [(&str, &str); 50] = [
+const CASES: [(&str, &str); 75] = [
     ("tail-typecheck", "ok"),
     ("tail-safety", "ok safety"),
     ("tail-block-safety", "ok safety"),
     ("tail-hit-safety", "ok safety"),
     ("tail-two-fills-safety", "ok safety"),
     ("tail-turns-safety", "ok safety"),
+    ("tail-later-version-safety", "ok safety"),
+    ("tail-omitted-version-safety", "ok safety"),
+    ("tail-omitted-version-third-tenure-safety", "ok safety"),
+    ("tail-three-owners-safety", "ok safety"),
+    ("tail-three-owners-one-omitted-safety", "ok safety"),
     ("tail-third-tenure-safety", "ok safety"),
     ("tail-names-alone", "ok HitServesItsOwnBytes"),
     ("tail-broad-two-fills-hit-safety", "ok safety"),
@@ -86,7 +99,37 @@ const CASES: [(&str, &str); 50] = [
     ("tail-broad-block-third-tenure-safety", "ok safety"),
     ("tail-broad-any-role-two-fills-safety", "ok safety"),
     ("tail-broad-any-role-third-tenure-safety", "ok safety"),
+    ("tail-broad-two-later-versions-safety", "ok safety"),
+    ("tail-broad-later-version-third-tenure-safety", "ok safety"),
     ("tail-progress", "ok progress"),
+    (
+        "tail-reach-later-version-on-another-page-and-the-old-page-back",
+        "violation unreached",
+    ),
+    (
+        "tail-reach-later-version-on-the-page-of-the-one-it-replaces",
+        "violation unreached",
+    ),
+    (
+        "tail-reach-later-version-with-no-row",
+        "violation unreached",
+    ),
+    (
+        "tail-reach-misread-REPLACE-brings-the-earlier-version-back",
+        "violation unreached",
+    ),
+    (
+        "tail-reach-covered-version-stays-out-behind-a-misread-REPLACE",
+        "violation unreached",
+    ),
+    (
+        "tail-reach-fill-takes-a-page-ahead-of-the-pass-s-last-unit",
+        "violation unreached",
+    ),
+    (
+        "tail-reach-one-owner-leaves-one-is-omitted-and-one-stays",
+        "violation unreached",
+    ),
     (
         "tail-reach-lone-fill-on-an-idle-device-leaves-with-its-turn",
         "violation unreached",
@@ -140,6 +183,50 @@ const CASES: [(&str, &str); 50] = [
         "violation unreached",
     ),
     (
+        "tail-control-replaced-owner-s-units-back-at-the-append",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-control-later-version-counted-on-the-earlier-one-s-page",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-control-two-versions-on-one-page-counted-once",
+        "violation PoolIsFree",
+    ),
+    (
+        "tail-control-version-that-a-later-one-supersedes-not-held",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-control-INVALIDATE-covers-the-installed-version-alone",
+        "violation CoveredIsNotServed",
+    ),
+    (
+        "tail-control-bit-cleared-at-the-Publish-s-submit",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-control-pass-ahead-of-the-Publish-s-answer",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-control-pass-behind-a-Publish-that-keeps-an-earlier-suffix",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-control-bit-left-out-beside-an-installed-owner",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "tail-control-bit-on-every-unit-behind-a-damaged-checkpoint-unit",
+        "violation PoolIsFree",
+    ),
+    (
+        "tail-control-bit-stays-on-a-page-that-came-back",
+        "violation PoolIsFree",
+    ),
+    (
         "tail-control-unit-freed-at-the-first-member-s-removal",
         "violation HandedOutIsUnnamed",
     ),
@@ -160,7 +247,7 @@ const CASES: [(&str, &str); 50] = [
         "violation HandedOutIsUnnamed",
     ),
     (
-        "tail-control-count-at-zero-behind-a-damaged-checkpoint-unit",
+        "tail-control-fill-ahead-of-the-Publish-behind-a-damaged-checkpoint-unit",
         "violation HandedOutIsUnnamed",
     ),
     (

@@ -144,10 +144,10 @@ the case of the program lock (`cell/owner_tests/program_lock.rs`, the module tha
 the attach shape in the case of the maintenance count and, in the case of a record's two switches, the read of
 the plan's config and the rows of the kinds (both `cell/shape_tests.rs`), and in `cell/device_tests.rs`
 the queue pairs of the config a bind step is handed and the rows of the case of a queue grant.
-The first item of the binding cases is six methods of the case kernel `Settled`: the start of a settled listing
-(`start_settled_listing`) and the five block-device methods (`open_device`, `device_geometry`, `block_size`,
-`set_block_size` and `sync_device`). The start commit's `Kernel` declares none of the six, so the start tree
-compiles `Settled` with the other methods of `Kernel`
+The first item of the binding cases is seven methods of the case kernel `Settled`: the start of a plain listing
+(`start_listing`), the start of a settled listing (`start_settled_listing`) and the five block-device methods
+(`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`). The start commit's `Kernel`
+declares none of the seven, so the start tree compiles `Settled` with the other methods of `Kernel`
 alone. The second is the case `the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the gated rig
 of `hardware_tests/gated/`, a module the start tree does not hold. The three cases of the write room are the
 commands in flight at the cut of

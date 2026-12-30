@@ -174,7 +174,8 @@ fn a_force_detach_gives_the_retirement_request() {
 /// restart that stops at each of its six device commands holds the volume with that command's check, and each such
 /// recovery part, sealed in an owner entry, fires `hold-device` once; those checks are the row's labels.
 /// Truncating Report #1 or #2 or exceeding the registrant bound produces `Hold`; each resulting owner entry fires
-/// `hold-device` once. A foreign registrant's refusal requests the flip and leaves `hold-device` silent. The restart
+/// `hold-device` once, and so does the entry of a restart whose driver start read a size other than the recorded
+/// one, the row's last label. A foreign registrant's refusal requests the flip and leaves `hold-device` silent. The restart
 /// holds `recorded-holder` through a failed step of its lineage arm: the enrolled standby holds at Report #1, the arm
 /// preempts it after the own bump, and the standby takes the reservation back before Report #2, which refuses the
 /// arm inside its hold. It refuses `Unheld` when its preempt leaves nobody
@@ -232,6 +233,7 @@ fn the_restart_refusals_give_the_hold_rows() {
     let stop = |at: usize| run(&|_, card| card.stop_at = Some(at));
     let truncated =
         |nth| run(&|_, card| card.fault = Some(restart_tests::Fault::ReportTruncated(nth)));
+    let mismatch = crate::failover::restart::Driver::GeometryMismatch;
     let holds = [
         stop(0),
         stop(1),
@@ -242,6 +244,7 @@ fn the_restart_refusals_give_the_hold_rows() {
         stop(5),
         truncated(2),
         unobserved,
+        run(&|_, card| card.fault = Some(restart_tests::Fault::Start(mismatch))),
     ];
     let mut labels = Vec::new();
     for (at, stopped) in holds.into_iter().enumerate() {
@@ -1173,6 +1176,16 @@ fn the_status_builder_gives_the_status_rows() {
         part(status, Vec::new(), Vec::new()).unnamed_volumes
     };
     assert_eq!(twin(unnamed(1), unnamed(0)), controls::volume_unnamed());
+    let unjudged = |health| {
+        let records = survey::records(|r| r.judgement.health = health);
+        let part = one(protected, Some(records));
+        assert!(part.flags.volumes);
+        part.volumes[crate::failover::report::status::health_at(None)]
+    };
+    assert_eq!(
+        twin(unjudged(None), unjudged(Some(Health::Available))),
+        controls::volume_unjudged()
+    );
     let mut unread = survey::zone(Some(0));
     unread.unnamed = None;
     assert_eq!(
