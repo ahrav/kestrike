@@ -1,8 +1,10 @@
 //! A core holds one checksum row and one digest row for each backing buffer a request may hold: `BUFFERS_PER_READ` plus the read commands its volume reads ahead.
 
+use crate::net::datagram::PeerId;
 use crate::net::frame::{DATA_DIGEST_LEN, Header, Kind, Status};
 use crate::net::geometry::{BUFFERS_PER_READ, FRAGMENT_LEN};
 use crate::net::owner_tests::{OWNER, TestOwner};
+use crate::net::parked::{PLANT, Plant};
 use crate::net::requests::{RequestId, RequestTable};
 use crate::net::serve_tests::{CONFIG, Core, get, payload, session};
 use crate::net::served::{Request, Requests};
@@ -10,7 +12,9 @@ use crate::net::session::Admitted;
 use crate::storage::owner_fixture::{Device, arena, storage_reading_ahead_by};
 use crate::storage::{EngineBudget, EngineBudgetExceeded, MAX_READ_AHEAD};
 
-use super::{Answer, GetOutcome, Manifest, ReplyBound, ServeConfig, ServeCore, WireRequest};
+use super::{
+    Answer, GetOutcome, Manifest, ReplyBound, ServeConfig, ServeCore, Terminal, WireRequest,
+};
 
 type Chunk = Box<[u8]>;
 
@@ -189,6 +193,53 @@ fn an_owners_serve_charge_adds_a_row_per_slot_for_each_command_its_volume_reads_
     }
 }
 
+/// A core of two peers whose rings hold `replies` entries each, under a pacer of `burst` tokens a peer that frees one in each millisecond.
+fn ringed(replies: u32, burst: u64) -> Core<Chunk> {
+    let config = ServeConfig {
+        replies,
+        rate_per_sec: 1_000,
+        burst,
+        ..CONFIG
+    };
+    let table = RequestTable::<Request<Chunk>>::new(SLOTS, 2, 2);
+    let mut budget = EngineBudget::new(1 << 20);
+    Core::new(config, table, 2, BATCH, 0, WINDOWS as u32, &mut budget)
+        .expect("the core fits its budget")
+}
+
+/// The answers that stand queued in each peer's ring, read entry by entry from the ring's head with the index taken modulo the ring's width: the session, the wire request and the key of each.
+fn live_answers(core: &Core<Chunk>) -> Vec<Vec<(u64, u64, [u8; 32])>> {
+    let width = core.serve.config.replies as usize;
+    (core.serve.reply_heads.iter().enumerate())
+        .map(|(peer, &(head, len))| {
+            (head as usize..head as usize + len as usize)
+                .filter_map(|at| core.serve.replies[peer * width + at % width])
+                .filter(|reply| matches!(reply.terminal, Terminal::Parked | Terminal::Reading))
+                .map(|reply| (reply.epoch, reply.request, reply.key))
+                .collect()
+        })
+        .collect()
+}
+
+/// One poll at `now_us` under a batch of 64 frames, each of which the send takes: the kind, the session and the wire request of each frame. Behind the poll no ring queues two live answers for one session, wire request and key.
+fn polled(core: &mut Core<Chunk>, now_us: u64) -> Vec<(Kind, u64, u64)> {
+    let mut sent = Vec::new();
+    core.poll(now_us, 64, |frames| {
+        frames
+            .map(|out| sent.push((out.header.kind, out.epoch, out.header.request)))
+            .count()
+    });
+    for (peer, answers) in live_answers(core).iter().enumerate() {
+        for (at, answer) in answers.iter().enumerate() {
+            assert!(
+                !answers[..at].contains(answer),
+                "behind the poll at {now_us} the ring of peer {peer} queues two live answers for one request: {answers:?}"
+            );
+        }
+    }
+    sent
+}
+
 /// The reply rings' two bounds on the charge's arithmetic alone, with no ring allocated. The last total within the count's bound, `u32::MAX`, is 65,535 rings of 65,537 entries, and the first past it, `2^32`, is two rings of `2^31`, each the last width within the ring's bound.
 #[test]
 fn a_charge_admits_the_last_reply_geometry_within_each_bound_and_refuses_the_first_past_it() {
@@ -219,11 +270,29 @@ fn a_charge_admits_the_last_reply_geometry_within_each_bound_and_refuses_the_fir
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A geometry the charge refuses is refused by the constructor under any budget, one of `usize::MAX` included, which would take a charge of that size: the budget stays unchanged and no ring is allocated. The table holds no peer, so a constructor that left the refusal to the budget would build a core of no ring entries and the case would read it built. A depth past the volume's maximum beside such a geometry reads the same refusal: the constructor judges the geometry ahead of the depth, which it asserts for a geometry it charges.
+/// A geometry the charge refuses is refused by the constructor under any budget, one of `usize::MAX` included, which would take a charge of that size: the budget stays unchanged and no ring is allocated. The table holds no peer, so a constructor that left the refusal to the budget would build a core of no ring entries and the case would read it built. A depth past the volume's maximum beside such a geometry reads the same refusal: the constructor judges the geometry ahead of the depth, which it asserts for a geometry it charges. Beside the refused width stands the last one within the ring's bound, `2^31`: over the same table of no peer the constructor builds a core of no ring entry and charges the bytes its charge names, so a constructor that refused one width too early fails here.
 #[test]
 fn a_core_refuses_a_reply_geometry_past_its_bounds_under_an_unlimited_budget() {
     let table = RequestTable::<Request<Chunk>>::new(SLOTS, 0, 2);
     let requests = Requests::new(table, CONFIG.slots, &mut EngineBudget::new(1 << 20)).unwrap();
+    let accepted = ServeConfig {
+        replies: 1 << 31,
+        ..CONFIG
+    };
+    let mut charged = EngineBudget::unlimited();
+    let reads = (WINDOWS as u32, 0, SLOTS, u32::MAX);
+    let built = ServeCore::new(accepted, &requests, BATCH, 0, reads, &mut charged);
+    assert_eq!(
+        (
+            built.as_ref().map(|core| core.replies.len()).ok(),
+            Some(charged.used())
+        ),
+        (
+            Some(0),
+            ServeCore::charge(&accepted, 0, SLOTS, BATCH, WINDOWS as u32, 0)
+        ),
+        "the ring entries of a core built at the last width within the ring's bound, over a table of no peer, and the bytes its construction charged"
+    );
     let mut budget = EngineBudget::unlimited();
     let config = ServeConfig {
         replies: (1 << 31) + 1,
@@ -254,7 +323,7 @@ fn a_core_refuses_a_reply_geometry_past_its_bounds_under_an_unlimited_budget() {
     }
 }
 
-/// A PARKED answer queued under one session answers no GET frame of another: the same request and key under a later session queue an answer of their own. A CANCEL empties the queued answer of its own session alone. Behind the later session's CANCEL the earlier session's next frame still shares its answer and the later session's queues a new one; behind the earlier session's CANCEL, which ends the request, that session's next frame queues a new one and the later session's shares its own.
+/// A PARKED answer queued under one session answers no GET frame of another: the same request and key under a later session queue an answer of their own, and that session's next frame shares it, behind the earlier session's answer in the ring. A CANCEL empties the queued answer of its own session alone. Behind the later session's CANCEL the earlier session's next frame still shares its answer and the later session's queues a new one; behind the earlier session's CANCEL, which ends the request, that session's next frame queues a new one and the later session's shares its own.
 #[test]
 fn a_queued_answer_of_another_session_answers_no_frame() {
     let (mut core, _) = built(0);
@@ -281,10 +350,16 @@ fn a_queued_answer_of_another_session_answers_no_frame() {
         [
             queue(&mut core, 4),
             queue(&mut core, 4),
+            queue(&mut core, 5),
             queue(&mut core, 5)
         ],
-        [Answer::Queued, Answer::Shared, Answer::Queued],
-        "a session's first frame queues its answer, its next shares it, and another session's frame queues its own"
+        [
+            Answer::Queued,
+            Answer::Shared,
+            Answer::Queued,
+            Answer::Shared
+        ],
+        "a session's first frame queues its answer, its next shares it, another session's frame queues its own, and that session's next shares that one behind the first session's"
     );
     let cancel = Header {
         kind: Kind::Cancel,
@@ -329,37 +404,165 @@ fn a_queued_answer_of_another_request_or_key_answers_no_frame() {
     );
 }
 
-/// The lookup of a request's queued answer follows the ring where its queue wraps. Peer 0's ring of eight entries sends seven answers, so its queue starts at the last entry; two further answers then stand in the last entry and the first. A second frame of each request shares its answer, the wrapped one included, and the ring queues two entries.
+/// The lookup of a request's queued answer follows the ring where its queue wraps, at a ring of three entries and at one of eight: an index that a mask folded back would agree with the ring at eight entries and leave it at three. Peer 0's ring sends one answer fewer than its width, so its queue starts at the last entry; two further answers then stand in the last entry and the first. A second frame of each request shares its answer, the wrapped one included, and the ring queues two entries.
 #[test]
 fn a_queued_answer_is_found_where_the_rings_queue_wraps() {
-    let (mut core, _) = built(0);
-    let peer = crate::net::datagram::PeerId(0);
-    let queue = |core: &mut Core<Chunk>, request| {
-        (core.serve).queue_parked(peer, WireRequest { epoch: 4, request }, [1; 32])
-    };
-    let width = u64::from(CONFIG.replies);
-    for request in 1..width {
-        assert_eq!(queue(&mut core, request), Answer::Queued);
+    for replies in [3, 8] {
+        let mut core = ringed(replies, replies.into());
+        let queue = |core: &mut Core<Chunk>, request| {
+            (core.serve).queue_parked(PeerId(0), WireRequest { epoch: 4, request }, [1; 32])
+        };
+        let width = u64::from(replies);
+        for request in 1..width {
+            assert_eq!(queue(&mut core, request), Answer::Queued);
+        }
+        let sent = polled(&mut core, 0).len();
+        assert_eq!(
+            (sent as u64, core.serve.reply_heads[0]),
+            (width - 1, (replies - 1, 0)),
+            "premise: the ring of {replies} entries sent all but one of that many answers, and its empty queue starts at its last entry"
+        );
+        assert_eq!(
+            [width, width + 1, width, width + 1].map(|request| queue(&mut core, request)),
+            [
+                Answer::Queued,
+                Answer::Queued,
+                Answer::Shared,
+                Answer::Shared
+            ],
+            "in a ring of {replies} entries the answer in the last entry and the one that wrapped to the first each answer their request's next frame"
+        );
+        assert_eq!(
+            core.serve.reply_heads[0],
+            (replies - 1, 2),
+            "the ring of {replies} entries queues the two answers"
+        );
     }
-    let sent = core.poll(0, 64, |frames| frames.count());
-    assert_eq!(
-        (sent as u64, core.serve.reply_heads[0]),
-        (width - 1, (CONFIG.replies - 1, 0)),
-        "premise: the ring sent seven answers, and its empty queue starts at its last entry"
+}
+
+/// A request's wake and its end empty the answer that the ring queues for that request under its own session, at the entry the lookup found, and leave the answer that stands ahead of it. The request of wire slot 0 is live under session epoch 5, and an earlier answer is queued ahead of its own: in the first row another request's, under the same session, and in the other two an earlier session's, epoch 4, for the same wire request and key. The first and the third row end the request and the second wakes it. Behind each the earlier answer leaves and no PARKED frame of the request does, beside the ended request's ERROR, in whichever order the poll stages the two. A cleanup at the ring's oldest entry would empty the earlier answer and send the request's own, and a lookup that looked for the session in the first entry of the wire request and key alone would empty none under two sessions and send both.
+#[test]
+fn a_wake_and_an_end_empty_their_requests_answer_behind_an_earlier_one() {
+    let rows = [
+        ("an end behind another request's answer", (5, 1), false),
+        ("a wake behind an earlier session's answer", (4, 0), true),
+        ("an end behind an earlier session's answer", (4, 0), false),
+    ];
+    for (row, (epoch, slot), wakes) in rows {
+        let (mut core, _) = built(0);
+        let request = get(0, 7, 1);
+        let later = Admitted {
+            epoch: 5,
+            ..session(1)
+        };
+        let GetOutcome::Read { id, .. } = core.get(later, &request, 0) else {
+            panic!("premise: the GET starts a read under the later session");
+        };
+        let earlier = (epoch, get(slot, 7, 1).request);
+        let key = request.key;
+        let queued = [earlier, (5, request.request)].map(|(epoch, request)| {
+            (core.serve).queue_parked(PeerId(0), WireRequest { epoch, request }, key)
+        });
+        assert_eq!(
+            queued,
+            [Answer::Queued; 2],
+            "premise of {row}: the earlier answer stands queued ahead of the request's own"
+        );
+        if wakes {
+            core.serve.woke(&mut core.requests, id, 0);
+        } else {
+            core.read_refused(id, Status::OwnerUnavailable, 0);
+        }
+        let (answers, others): (Vec<_>, Vec<_>) =
+            (polled(&mut core, 0).into_iter()).partition(|(kind, ..)| *kind == Kind::Parked);
+        let ended = if wakes {
+            vec![]
+        } else {
+            vec![(Kind::Error, 5, request.request)]
+        };
+        assert_eq!(
+            (answers, others),
+            (vec![(Kind::Parked, earlier.0, earlier.1)], ended),
+            "{row}: the PARKED frames that leave, by session and wire request, and the other frames"
+        );
+    }
+}
+
+/// A ring's history under the check that [`polled`] runs behind each poll. Two requests of one session stand live, and the ring of three entries drains one frame in each millisecond while a poll runs each half of one. Up to the fifth poll each poll's receive step brings two frames of the first request and one of the second; the first request then wakes, and up to the ninth poll each step brings two frames of the second, which then ends with an ERROR. Each frame queues an answer, shares one or drops with the count; no PARKED frame names the first request behind its wake or the second behind its end, and the second's ERROR leaves once. Behind at least one poll the ring queued two live answers, of the two requests, so the check compared entries.
+#[test]
+fn a_ring_queues_one_live_answer_for_a_request_behind_every_poll() {
+    let mut core = ringed(3, 1);
+    let requests = [get(0, 7, 1), get(1, 9, 1)];
+    let ids = requests.map(|request| {
+        let GetOutcome::Read { id, .. } = core.get(session(1), &request, 0) else {
+            panic!("premise: the GET starts a read");
+        };
+        id
+    });
+    let wires = requests.map(|request| request.request);
+    let (wake, end) = (4, 8);
+    let mut counted = [0u32; 3];
+    let mut sent = Vec::new();
+    let mut most = 0;
+    for poll in 0..12u64 {
+        let now = poll * 500;
+        let frames: &[u64] = match poll {
+            poll if poll <= wake => &[wires[0], wires[0], wires[1]],
+            poll if poll <= end => &[wires[1], wires[1]],
+            _ => &[],
+        };
+        for &request in frames {
+            let asked = WireRequest { epoch: 4, request };
+            let answer = core.serve.queue_parked(PeerId(0), asked, requests[0].key);
+            counted[match answer {
+                Answer::Queued => 0,
+                Answer::Shared => 1,
+                Answer::Dropped => 2,
+            }] += 1;
+        }
+        if poll == wake {
+            core.serve.woke(&mut core.requests, ids[0], now);
+        }
+        if poll == end {
+            core.read_refused(ids[1], Status::OwnerUnavailable, now);
+        }
+        let frames = polled(&mut core, now);
+        most = most.max(live_answers(&core)[0].len());
+        sent.extend(
+            frames
+                .into_iter()
+                .map(|(kind, _, request)| (poll, kind, request)),
+        );
+    }
+    assert!(
+        most >= 2,
+        "premise: behind a poll the ring queued two live answers, so the check compared entries: {most} at the most"
     );
     assert_eq!(
-        [width, width + 1, width, width + 1].map(|request| queue(&mut core, request)),
-        [
-            Answer::Queued,
-            Answer::Queued,
-            Answer::Shared,
-            Answer::Shared
-        ],
-        "the answer in the ring's last entry and the one that wrapped to its first each answer their request's next frame"
+        counted.iter().sum::<u32>(),
+        23,
+        "each frame of the history queued an answer, shared one or dropped: {counted:?}"
     );
-    assert_eq!(
-        core.serve.reply_heads[0],
-        (CONFIG.replies - 1, 2),
-        "the ring queues the two answers"
+    let stale = |&&(poll, kind, request): &&(u64, Kind, u64)| {
+        kind == Kind::Parked
+            && ((request == wires[0] && poll > wake) || (request == wires[1] && poll > end))
+    };
+    let errors: Vec<_> = (sent.iter())
+        .filter(|(_, kind, _)| *kind != Kind::Parked)
+        .map(|&(_, kind, request)| (kind, request))
+        .collect();
+    assert!(
+        sent.iter().filter(stale).count() == 0 && errors == [(Kind::Error, wires[1])],
+        "no PARKED frame names a request behind its wake or its end, and the ended request's ERROR leaves once: {sent:?}"
     );
+}
+
+/// The planted core queues an answer for each frame, so a request's second answer stands queued beside its first behind the second poll, and the check that each poll runs fails.
+#[test]
+#[should_panic(
+    expected = "behind the poll at 500 the ring of peer 0 queues two live answers for one request"
+)]
+fn negative_control_a_core_that_queues_an_answer_for_each_frame_fails_the_check_behind_a_poll() {
+    PLANT.with(|plant| plant.set(Plant::AnswerEach));
+    a_ring_queues_one_live_answer_for_a_request_behind_every_poll();
 }
