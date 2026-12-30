@@ -3586,10 +3586,11 @@ const ANOTHER: &str = "vol0123456789abcdef1";
 /// The refusal of the volume that [`node_shown`] shows where the caller admitted another.
 const UNADMITTED: &str = "KESTRIKE_CELL_DEVICE: the volume's serial reads \"vol0123456789abcdef0\", and KESTRIKE_CELL_ADMITTED_SERIAL names another";
 
-/// The words of a caller on the volume's serial, each with what a run's probe of the volume [`SHOWN`] then gives: another volume's serial refuses it, as a part of its own from the front does, its own whole serial admits it, and a caller that names none has nothing compared and the volume admitted.
-pub(super) const ADMITTED_SERIALS: [(Option<&str>, Result<(), &str>); 4] = [
+/// The words of a caller on the volume's serial, each with what a run's probe of the volume [`SHOWN`] then gives: another volume's serial refuses it, as a part of its own from the front does and its own with capital letters, its own whole serial admits it, and a caller that names none has nothing compared and the volume admitted.
+pub(super) const ADMITTED_SERIALS: [(Option<&str>, Result<(), &str>); 5] = [
     (Some(ANOTHER), Err(UNADMITTED)),
     (Some("vol0123456789abcdef"), Err(UNADMITTED)),
+    (Some("vol0123456789ABCDEF0"), Err(UNADMITTED)),
     (Some(SHOWN), Ok(())),
     (None, Ok(())),
 ];
@@ -3707,7 +3708,7 @@ fn the_probe_goes_by_the_serial_it_is_handed_and_by_no_other_word_of_the_caller(
     }
 }
 
-/// Both entries read the admitted serial once, by its variable, ahead of the cell's input check and so of the state directory, its locks and the probe. A value of another form is refused there by the variable's name in the words of this tree's cell, an empty value and a serial with a space ahead of it or behind it among them, and an unset variable names no serial. This tree's input check asks for the variable again, so each entry serves it the one value that it read, its absence included, and the check and the probe go by one serial whatever the caller would answer a second time. Each driver ends its run on a refusal of the form, the measure case by its usage text and the characterization by its admission's error: over the start commit's cell nothing else refuses the value, so a driver that went on with no serial would compare nothing and write whatever volume its probe answers. Each driver is private to its own file, so the place of its read, what it does with a refusal and what it serves the input check are held by the statements of its body.
+/// Both entries read the admitted serial once, by its variable, ahead of the cell's input check and so of the state directory, its locks and the probe. A value of another form is refused there by the variable's name in the words of this tree's cell, an empty value and a serial with a space ahead of it or behind it among them, and an unset variable names no serial. A serial of the form is handed on letter for letter, each in its own case, since the probe compares it whole with the volume's. This tree's input check asks for the variable again, so each entry serves it the one value that it read, its absence included, and the check and the probe go by one serial whatever the caller would answer a second time. Each driver ends its run on a refusal of the form, the measure case by its usage text and the characterization by its admission's error: over the start commit's cell nothing else refuses the value, so a driver that went on with no serial would hold its volume to no word of the caller's and could write one that the caller did not admit. Each driver is private to its own file, so the place of its read, what it does with a refusal and what it serves the input check are held by the statements of its body.
 #[test]
 fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_form() {
     use super::tenure_tests::function_text;
@@ -3725,7 +3726,7 @@ fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_for
         read
     };
     assert_eq!(named(None), Ok(None));
-    let longest = "v".repeat(20);
+    let longest = "vV".repeat(10);
     assert_eq!(named(Some((&longest).into())), Ok(Some(longest.clone())));
     for value in [
         "",
@@ -3747,7 +3748,7 @@ fn the_admitted_serial_is_read_once_ahead_of_the_input_check_and_held_to_its_for
         assert_eq!(name, "KESTRIKE_CELL_RUN", "the caller is not asked again");
         Some(OsString::from("made-run-1"))
     };
-    for read in [Some(SHOWN), None] {
+    for read in [Some(longest.as_str()), None] {
         let var = super::measure::serial_reader(&caller, read);
         let served = var("KESTRIKE_CELL_ADMITTED_SERIAL");
         assert_eq!(served, read.map(OsString::from), "the one value read");
