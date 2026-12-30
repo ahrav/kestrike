@@ -560,6 +560,15 @@ fn succeeded(exercise: &Exercise) -> Run {
     ran(|timing, out| successor(exercise, (own_euid(), Form::Own), issued(), timing, out))
 }
 
+/// `reread` runs `overwrite` and then `readback`, with no wait, on the serving tenure of the form `self`, and returns
+/// the two exits.
+fn reread(exercise: &Exercise) -> [i32; 2] {
+    let by = (own_euid(), Form::Own);
+    let written = ran(|timing, out| overwrite(exercise, by, shape().bytes, timing, out));
+    let read = ran(|timing, out| readback(exercise, by, (shape().bytes, 0), timing, out));
+    [written.0, read.0]
+}
+
 /// What a check of the form `form` is given over the rig of these cases, whose tenures issue their commands as
 /// [`issued`].
 fn given_by(form: Form) -> Taking {
@@ -678,6 +687,23 @@ fn closing(cycle: &Cycle, taken: usize) -> String {
     })
 }
 
+/// `left` is the pending record `text` with its stream's end stated anew: four writes submitted, `outstanding` of them
+/// with no terminal, and each row of `terminals` a status with the count of the writes that ended with it.
+fn left(text: &str, terminals: &[(DeviceStatus, u64)], outstanding: u64) -> Option<String> {
+    use super::records::{Ended, Terminals};
+    let mut record: Pending = serde_json::from_str(text).unwrap();
+    let terminals = terminals.iter().map(|&(status, count)| Terminals {
+        status: status.into(),
+        count,
+    });
+    record.ended = Some(Ended {
+        submitted: 4,
+        terminals: terminals.collect(),
+        outstanding,
+    });
+    Some(line(&record))
+}
+
 /// A cycle of the form `self`: the former fills, keeps its writes out and is killed, and the same host starts again.
 /// The first tenure preempted nothing, so its `successor` prints no line. The restart's prints its fence, and the
 /// check is a result whose one report holds the records. In the tenure of the restart each record is then taken
@@ -685,7 +711,12 @@ fn closing(cycle: &Cycle, taken: usize) -> String {
 /// `control` fails it by the same rule for an unequal extent, and keeps the standing verdict beside each other change, a
 /// refused record among them, with no refusal in its report. A pending record of the restart itself stands all along and
 /// takes the former's place in none of them. A closing record that the disk left for a stream of three writes or of none
-/// takes it no more, and one of a stream that had four out at a pick does. A failed record of an earlier start, of either
+/// takes it no more, and one of a stream that had four out at a pick does only where it shows a write of the former
+/// at its end: one that the end found out, or one that ended with a status that deposes. A stream whose four writes
+/// all landed, or of which one failed with another status, shows none. A rule that read `together` alone, or that took
+/// any failed write for a deposed one, would pass one of the two. With no readback record of the restart the arm
+/// `event` withholds the result by that record's name: the standing verdict alone shows no read of the named extents.
+/// A failed record of an earlier start, of either
 /// kind, fails the later start's check, and a verdict that a standing rule failed keeps that rule beside one in both
 /// arms. A record that is no evidence, of another session, short of an extent or of a member, unreadable or gone behind
 /// its listing, withholds the result by its name, and leaves a failure that another record proves as it is. So does one
@@ -698,8 +729,8 @@ fn closing(cycle: &Cycle, taken: usize) -> String {
 #[test]
 fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_extents_that_differ()
 {
-    // The rows below that the arm `event` withholds. It judges the last four.
-    const WITHHELD: usize = 28;
+    // The rows below that the arm `event` withholds. It judges the last five.
+    const WITHHELD: usize = 31;
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -839,6 +870,13 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         let [three, none, four] = [0, 1, 2]
             .map(|at: usize| closings[at].clone())
             .map(|text| move |_: &str| Some(text.clone()));
+        // The stream of four writes that were out together, as it ended: each landed; one failed with a status
+        // that deposes nobody; one ended by a reservation conflict; one had no terminal.
+        let failed = DeviceStatus::Nvme(0x04 << 1);
+        let landed = |_: &str| left(&closings[2], &[(LANDED, 4)], 0);
+        let unsound = |_: &str| left(&closings[2], &[(LANDED, 3), (failed, 1)], 0);
+        let deposed = |_: &str| left(&closings[2], &[(LANDED, 3), (CONFLICT, 1)], 0);
+        let out = |_: &str| left(&closings[2], &[(LANDED, 3)], 1);
         let untold = |text: &str| Some(lacking(text, "together"));
         let early = |text: &str| {
             let mut record: Readback = serde_json::from_str(text).unwrap();
@@ -866,7 +904,7 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             let clock = (2_000_000, None, None);
             Some(start_record(&exercise.base, 1, FIRST_BOOT, clock, true))
         };
-        let rows: [((&str, u64), Change<'_>); WITHHELD + 4] = [
+        let rows: [((&str, u64), Change<'_>); WITHHELD + 5] = [
             (("fence", 2), &gone),
             (("fence", 2), &conflict),
             (("pending", 1), &gone),
@@ -895,10 +933,14 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             (("readback", 2), &renamed),
             (("overwrite", 2), &further),
             (("overwrite", 2), &gone),
+            (("readback", 2), &gone),
+            (("pending", 1), &landed),
+            (("pending", 1), &unsound),
             (("overwrite", 2), &unequal),
             (("readback", 2), &unequal),
-            (("readback", 2), &gone),
             (("pending", 1), &four),
+            (("pending", 1), &deposed),
+            (("pending", 1), &out),
         ];
         let arms = [Arm::Event, Arm::Control];
         let judged =
@@ -1035,7 +1077,7 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     // Each row in the arm `event` and in the arm `control`.
     let mut expected = vec![[(1, "withheld"), (0, "holds")]; WITHHELD];
     expected.extend([[(0, "check:overwrite"); 2], [(0, "check:readback"); 2]]);
-    expected.extend([[(0, "holds"); 2]; 2]);
+    expected.extend([[(0, "holds"); 2]; 3]);
     let expected: Vec<_> = expected
         .into_iter()
         .map(|arms| arms.map(|(exit, word)| (exit, word.to_owned())))
@@ -1115,6 +1157,9 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         "the readback of start 2 names the overwrite of ask",
         "the readback of start 2 names the overwrite of ask",
         "the readback of start 2 names the overwrite of ask",
+        "cell-readback.2 does not stand: the step readback asks for it",
+        "cell-pending.1 states a stream that ended with no write out and none that a status deposed",
+        "cell-pending.1 states a stream that ended with no write out and none that a status deposed",
     ];
     for (reason, name) in reasons.into_iter().zip(named) {
         assert!(reason.contains(name), "{name}: {reason}");
@@ -1232,7 +1277,9 @@ fn a_standing_failure_of_rule_1_or_2_stands_ahead_of_a_missing_fence() {
 
 /// A start that stands behind a clean stop took nothing over, also where it preempted its own registration between two
 /// Reports, as each restart over a standing reservation does. So `successor` prints no line and asks for nothing, and
-/// the arm `event` withholds a verdict that holds. The same history behind a failed end is a takeover. The pending
+/// the arm `event` withholds a verdict that holds. The same history behind a failed end is a takeover, whose check is a
+/// result only behind the restart's `overwrite` and `readback`: ahead of the two, with neither record, it is withheld by
+/// the readback record's name. The pending
 /// record that the arm asks for is the interrupted start's own: behind a second restart the first start's record serves
 /// no more.
 #[test]
@@ -1262,19 +1309,26 @@ fn a_restart_behind_a_former_that_stopped_clean_is_no_takeover() {
     rig.grant = Some(12);
     let commands = |_: &AtomicBool| {
         let check = || checked(exercise, Arm::Event, OWN.takeover, 2);
-        let behind_failed = (succeeded(exercise).0, check());
+        let fenced = succeeded(exercise).0;
+        let unread = check();
+        let behind_failed = (fenced, reread(exercise), check());
         state::publish(dir, &end, clean.as_bytes()).unwrap();
         let stood = standing(dir, ASK, 2);
         let behind_clean = (succeeded(exercise), check());
         assert_eq!(standing(dir, ASK, 2), stood);
         state::publish(dir, &end, failed.as_bytes()).unwrap();
-        (behind_failed, behind_clean)
+        (unread, behind_failed, behind_clean)
     };
     let rigs = (&mut rig, &mut doubled);
     let (second, done, _) = tenure_over(&cycle, rigs, (2, &OWN), untouched(), commands);
     assert_eq!(second.open, Opened::Warm, "{second:?}");
-    let ((fenced, (exit, result, _)), (unmade, (withheld, none, report))) = done;
-    assert_eq!((fenced, exit, &result.unwrap()["ok"]), (0, 0, &json!(true)));
+    let (unread, (fenced, steps, (exit, result, _)), (unmade, (withheld, none, report))) = done;
+    assert_eq!((unread.0, &unread.1), (1, &None), "{}", unread.2);
+    let why = unread.2["no_result"].as_str().unwrap();
+    let asked = "cell-readback.2 does not stand: the step readback asks for it";
+    assert_eq!(why, asked);
+    assert_eq!((fenced, steps), (0, [0; 2]));
+    assert_eq!((exit, &result.unwrap()["ok"]), (0, &json!(true)));
     assert_eq!((unmade, withheld, none), ((1, String::new()), 1, None));
     let why = report["no_result"].as_str().unwrap();
     assert!(why.ends_with("start 1 ahead of it stopped clean"), "{why}");
@@ -1286,7 +1340,7 @@ fn a_restart_behind_a_former_that_stopped_clean_is_no_takeover() {
     rig.grant = Some(12);
     let commands = |_: &AtomicBool| {
         let check = || checked(exercise, Arm::Event, OWN.takeover, 3);
-        let fenced = succeeded(exercise).0;
+        let fenced = (succeeded(exercise).0, reread(exercise));
         let without_its_own = check();
         let left = state::read(dir, &record_name("pending", 1)).unwrap();
         let mut own: Pending = serde_json::from_str(&left.unwrap()).unwrap();
@@ -1299,7 +1353,11 @@ fn a_restart_behind_a_former_that_stopped_clean_is_no_takeover() {
     let rigs = (&mut rig, &mut doubled);
     let (third, done, _) = tenure_over(&cycle, rigs, (3, &OWN), untouched(), commands);
     let (fenced, (withheld, none, report), (exit, result, whole)) = done;
-    assert_eq!((fenced, withheld, none), (0, 1, None), "{third:?}");
+    assert_eq!(
+        (fenced, withheld, none),
+        ((0, [0; 2]), 1, None),
+        "{third:?}"
+    );
     let why = report["no_result"].as_str().unwrap();
     assert!(why.starts_with("start 2, which start 3 took over"), "{why}");
     let ok = result.map(|result| result["ok"].clone());
