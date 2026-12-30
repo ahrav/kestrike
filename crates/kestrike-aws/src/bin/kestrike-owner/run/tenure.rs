@@ -49,7 +49,8 @@
 //!   stand: where it did, a stopped end of the incarnation or of its park reads as the clock's fault, and a
 //!   stop that stood ahead of the failure stays a stop.
 //! - LINES-NEVER-WAIT: the open line goes to the handoff in front of standard output, and the recovery line,
-//!   the clock line and each line of the port's reset log to the one in front of standard error, which the
+//!   the clock line, the line of the connect's wait and each line of the port's reset log to the one in
+//!   front of standard error, which the
 //!   start lends the bring-up for its port. The reset log is what DPDK's log stream took while the driver's
 //!   re-initialization ran, captured in memory, whichever library wrote a line of it; each of its lines is
 //!   offered to the handoff, which can refuse one. No write of the composition's, on an incarnation that

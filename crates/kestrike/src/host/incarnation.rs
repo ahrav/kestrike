@@ -619,6 +619,7 @@ where
     let Ok(started) = contain(&mut now_us) else {
         return unwound(unused(clock, connect, single));
     };
+    let began = contain(|| steps.now_us()).ok().flatten();
     let starting = Status {
         ended: announce.ended,
         ..Status::idle(shard, holder.volume, announce.run, Phase::Starting)
@@ -765,6 +766,7 @@ where
             spare.map(|single| single.admit),
         ),
     };
+    let fencer = fencer.dated(steps, began);
     let reached = Reached::of(&record, execution);
     let selected = (role, reached);
     let dated = (&mut *recovery, started);
@@ -1524,6 +1526,13 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// ```text
     /// line=program-unlocked shard=<s> volume=<id> pid=<pid> incarnation=<n> step=<maps|lock> errno=<code> locked=<bytes> unlocked=<bytes|unread> memlock_soft=<bytes|unlimited|unread> memlock_hard=<bytes|unlimited|unread>
     /// ```
+    ///
+    /// Behind a restart or a fresh acquisition of this incarnation whose connect returned a driver,
+    /// [`incarnate`] calls `write` once with [`RecoveryStatus::connect_us`] in seconds, six decimals:
+    ///
+    /// ```text
+    /// line=connect-wait shard=<s> volume=<id> pid=<pid> incarnation=<n> wait_s=<seconds>.<microseconds>
+    /// ```
     pub sink: &'r mut dyn std::io::Write,
     /// Takes the open line, one for each open (ONE-LINE), offered whole with its line feed in one `write` call
     /// directly ahead of the call of `opened`:
@@ -2060,6 +2069,7 @@ where
                 step.unwrap_or_else(|| Err("the vetting step was taken".to_owned()))
             };
         let selecting = (inputs, instance, execution, vetting);
+        let attempts = recovery.recovery(0).attempts;
         let dated = (&mut *recovery, &mut now_us);
         // A standby role's wait is told through the stop flag and the caller's `park`, its view period, which
         // the driver lends here and keeps for a park.
@@ -2100,6 +2110,16 @@ where
         };
         // A standby retains the vetting step until the driver drops it.
         let burst = unvetted(&mut vet);
+        let began = recovery.recovery(0).attempts != attempts;
+        if let Some(waited_us) = recovery.connect_us().filter(|_| began) {
+            let (pid, started) = (run.0, run.1.get());
+            let (shard, volume) = (shard.get(), holder.volume.as_str());
+            let (seconds, micros) = (waited_us / 1_000_000, waited_us % 1_000_000);
+            let line = format!(
+                "line=connect-wait shard={shard} volume={volume} pid={pid} incarnation={started} wait_s={seconds}.{micros:06}\n"
+            );
+            let _ = contain(|| drop(sink.write(line.as_bytes())));
+        }
         let (mut tenure, role) = match (begun, burst) {
             (Begun::Tenure { tenure, role }, None) => (tenure, role),
             // Where the step's drop unwound,

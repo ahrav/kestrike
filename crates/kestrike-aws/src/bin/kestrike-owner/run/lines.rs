@@ -1,6 +1,6 @@
 //! The two line handoffs of a run: the one in front of standard output, which takes the incarnation's open
-//! line, and the one in front of standard error, which takes its recovery line, its clock line, the lines of
-//! each reset log its port's driver writes and the run's own last lines.
+//! line, and the one in front of standard error, which takes its recovery line, its clock line, the line of
+//! its connect's wait, the lines of each reset log its port's driver writes and the run's own last lines.
 //!
 //! The incarnation function writes on the owner's thread and returns nothing of a writer's answer, so each
 //! descriptor stands behind a handoff that takes a line whole or refuses it without a wait, and the run reads
@@ -29,8 +29,9 @@ use kestrike::storage::RunBounds;
 
 use super::exits::End;
 
-/// Lines a handoff holds at a time. An incarnation offers one open line, one recovery line and one clock
-/// line, each recovery of its port the lines of its driver's reset log, and a run a few lines of its own.
+/// Lines a handoff holds at a time. An incarnation offers one open line, one recovery line, one clock
+/// line and one line of its connect's wait, each recovery of its port the lines of its driver's reset log,
+/// and a run a few lines of its own.
 const LINES: usize = 16;
 /// The longest line a handoff takes, in bytes: a pipe takes a line of this length whole or not at all.
 const LINE_BYTES: usize = 4096;
@@ -41,8 +42,8 @@ pub(crate) const DRAIN: Duration = Duration::from_secs(2);
 pub(crate) struct Lines {
     /// The standard-output handoff takes the open lines and the checkpoint lines.
     pub(crate) out: Handoff,
-    /// In front of standard error: the recovery line, the clock line, the port's reset logs and the run's
-    /// own lines.
+    /// In front of standard error: the recovery line, the clock line, the line of the connect's wait, the
+    /// port's reset logs and the run's own lines.
     pub(crate) err: Handoff,
     /// How long the run's end waits for each of the two drain threads to write what it holds: [`DRAIN`] of
     /// every run of the process's own.
