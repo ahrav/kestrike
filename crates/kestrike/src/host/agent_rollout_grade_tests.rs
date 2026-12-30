@@ -1096,3 +1096,148 @@ fn a_restart_under_a_refused_clock_halts_the_wave_on_its_omitted_entries_whateve
         assert_eq!(waved.last, (State::Halted, Some(Reason::LoadDamage)));
     }
 }
+
+const ABSENT: [u8; 10] = [60, 61, 62, 63, 64, 65, 66, 67, 68, 69];
+
+fn roads_spec(saved: Vec<u8>, fills: u8, reads: usize, clock_ahead_ns: u64) -> Spec {
+    let mut spec = restarted(same, fills, reads);
+    spec.plan.saved = Box::leak(saved.into_boxed_slice());
+    spec.clock = ClockReading {
+        earliest: TRUSTED.earliest + clock_ahead_ns,
+        latest: TRUSTED.latest + clock_ahead_ns,
+        ..TRUSTED
+    };
+    spec
+}
+
+fn scanned(for_each_hit: usize) -> Vec<u8> {
+    let round = for_each_hit + 1;
+    (0..1_000)
+        .map(|at| match at % round {
+            0 => SAVED[(at / round) % SAVED.len()],
+            _ => ABSENT[at % ABSENT.len()],
+        })
+        .collect()
+}
+
+fn roads_sealed(name: &str, spec: Spec) {
+    let (waved, left) = wave(first_with(166, HOUR_NS), spec, FORTH);
+    let entry = left.sealed.entry;
+    let gets = &waved.second.gets;
+    let complete = gets
+        .iter()
+        .filter(|(_, outcome, _)| *outcome == Fetched::Complete);
+    let missing = gets
+        .iter()
+        .filter(|(_, outcome, _)| *outcome == Fetched::Missing);
+    let first_lost = (waved.reads.iter()).position(|read| read.reason == Some(Reason::HitsLost));
+    println!(
+        "ROW|P|{name}|last {:?}|next {:?}|reports {} first hits-lost at {first_lost:?}|GETs {} complete {} missing {}|\
+         served {:?} missed {:?} evicted {:?}|installed omitted expired {:?}|members {:?}|fill_us set {}",
+        waved.last,
+        waved.next,
+        waved.reads.len(),
+        gets.len(),
+        complete.count(),
+        missing.count(),
+        entry.served,
+        entry.missed,
+        entry.evicted,
+        (entry.retention).map(|kept| (kept.installed, kept.omitted, kept.expired)),
+        entry.holdings.members,
+        entry.times.fill_us.is_some(),
+    );
+}
+
+#[test]
+fn roads_p_sound() {
+    roads_sealed(
+        "sound, 1,000 GETs of the saved set, two fills",
+        roads_spec(SAVED.repeat(100), 2, 50, 0),
+    );
+}
+
+#[test]
+fn roads_p_load_ends_six_of_ten() {
+    let spec = roads_spec(SAVED.repeat(100), 2, 50, 2 * HOUR_NS);
+    roads_sealed("the load ends six of ten, two fills", spec);
+}
+
+#[test]
+fn roads_p_scan_three_times() {
+    roads_sealed(
+        "sound, a scan three times the hits, no fill",
+        roads_spec(scanned(3), 0, 0, 0),
+    );
+}
+
+#[test]
+fn roads_p_scan_three_times_with_fills() {
+    roads_sealed(
+        "sound, a scan three times the hits, two fills",
+        roads_spec(scanned(3), 2, 50, 0),
+    );
+}
+
+#[test]
+fn roads_p_scan_as_large() {
+    roads_sealed(
+        "sound, a scan as large as the hits, no fill",
+        roads_spec(scanned(1), 0, 0, 0),
+    );
+}
+
+#[test]
+fn roads_p_scan_alone() {
+    roads_sealed(
+        "sound, 1,000 GETs of keys nobody stored",
+        roads_spec(ABSENT.repeat(100), 0, 0, 0),
+    );
+}
+
+fn roads_counts(name: &str, waved: &Waved, entry: &VolumeEntry) {
+    println!(
+        "ROW|P2|{name}|last {:?}|next {:?}|served {:?} missed {:?}|installed omitted expired {:?}|members {:?}",
+        waved.last,
+        waved.next,
+        entry.served,
+        entry.missed,
+        (entry.retention).map(|kept| (kept.installed, kept.omitted, kept.expired)),
+        entry.holdings.members,
+    );
+}
+
+fn roads_second_try(returns_under_ns: u64) -> [(State, Option<Reason>); 3] {
+    let spec = |fresh: u8, clock_ahead_ns: u64| {
+        let mut spec = roads_spec(SAVED.repeat(100), 2, 50, clock_ahead_ns);
+        spec.plan.fresh = fresh;
+        spec
+    };
+    let (first, left) = wave(first_with(166, HOUR_NS), spec(SECOND, 2 * HOUR_NS), FORTH);
+    roads_counts(
+        "the first build: its load ends six of ten",
+        &first,
+        &left.sealed.entry,
+    );
+    let back = (2, gate_tests::NEW, gate_tests::OLD);
+    let (returned, left) = wave(left, spec(50, returns_under_ns), back);
+    roads_counts(
+        "the return over what the build left",
+        &returned,
+        &left.sealed.entry,
+    );
+    let again = (3, gate_tests::OLD, gate_tests::NEW);
+    let (second, left) = wave(left, spec(70, 2 * HOUR_NS), again);
+    roads_counts(
+        "the second build, the same clock",
+        &second,
+        &left.sealed.entry,
+    );
+    [first.last, returned.last, second.last]
+}
+
+#[test]
+fn roads_p_second_try() {
+    let ends = roads_second_try(2 * HOUR_NS);
+    println!("ROW|P2|ends|{ends:?}");
+}

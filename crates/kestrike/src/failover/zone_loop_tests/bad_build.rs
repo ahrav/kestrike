@@ -100,6 +100,7 @@ struct Day {
     restarts: usize,
     bumps_dead: bool,
     rises: BTreeMap<u32, Vec<(u64, u32)>>,
+    hits: Option<(f64, f64)>,
 }
 
 fn lay_out(cell: &mut Cell, colors: u64) {
@@ -190,6 +191,7 @@ impl Day {
             restarts: 0,
             bumps_dead,
             rises: BTreeMap::new(),
+            hits: None,
         };
         for number in 1..=day.cell.fixture.shards {
             day.publish_checkpoint(number);
@@ -426,10 +428,27 @@ impl Day {
         held.map_or(View::Nothing, |(_, view)| *view)
     }
 
+    fn answered(&self, number: u32, now_us: u64) -> (Option<u64>, Option<u64>) {
+        let Some((gets, share)) = self.hits else {
+            return (Some(5 + now_us / S), None);
+        };
+        let process = &self.processes[&number];
+        let Stage::Serving { opened_us } = process.stage else {
+            return (Some(0), Some(0));
+        };
+        let old = process.build == OLD;
+        let ahead_s = if old { 86_400.0 } else { 0.0 };
+        let age_s = (now_us - opened_us) as f64 / S as f64 + ahead_s;
+        let answered = (gets * age_s).round();
+        let served = (answered * if old { 0.9 } else { share }).round();
+        (Some(served as u64), Some((answered - served) as u64))
+    }
+
     fn owner_entry(&self, record: &ShardRecord) -> Option<VolumeEntry> {
         let number = record.shard.get();
         let name = record.active.as_str();
         let now_us = self.cell.now_us;
+        let (served, missed) = self.answered(number, now_us);
         let (attempts, kind) = match self.view_at(number, now_us) {
             View::Nothing => return None,
             View::Starting => {
@@ -445,7 +464,8 @@ impl Day {
         Some(VolumeEntry {
             serving: Some(Serving::Serving),
             phase: Some(Phase::Serving),
-            served: Some(5 + now_us / S),
+            served,
+            missed,
             read_defects: Some(0),
             metadata: Some(Metadata::Open),
             retention: kept(),
@@ -851,4 +871,38 @@ fn a_shard_whose_owner_ends_at_each_start_gets_a_standby_for_the_one_it_lost() {
 fn a_shard_whose_owner_ends_ahead_of_each_bump_gets_a_standby_for_the_one_it_lost() {
     let dark = left_dark(true);
     assert_eq!(dark, 0, "shards with no serving owner");
+}
+
+fn hits_on_the_loop(gets: f64, share: f64) -> String {
+    let cell = standing_of(24, 2);
+    let mut day = Day::over(cell, false, Fault::Sound);
+    day.hits = Some((gets, share));
+    let mut day = day.opened();
+    let before_us = day.cell.now_us;
+    let end = wave(&mut day, &[1, 0], 360);
+    let seconds = (day.cell.now_us - before_us) / S;
+    let on_new = |(_, process): &(&u32, &Process)| process.build == NEW;
+    let shards: Vec<u32> = (day.processes.iter())
+        .filter(on_new)
+        .map(|(number, _)| *number)
+        .collect();
+    let hosts: BTreeSet<u64> = (shards.iter())
+        .map(|number| day.cell.shard(*number).owner.get())
+        .collect();
+    format!(
+        "{end:?}|{seconds} s behind the Start|shards {} {:?}|hosts {}|restarts {}",
+        shards.len(),
+        &shards[..shards.len().min(6)],
+        hosts.len(),
+        day.restarts
+    )
+}
+
+#[test]
+fn hits_on_the_loop_rows() {
+    for (name, share) in [("sound", 0.9), ("hits one GET in ten", 0.1)] {
+        for gets in [1_000.0, 100.0, 30.0, 10.0, 3.0, 1.0] {
+            println!("ROW|L|{name}|{gets}|{}", hits_on_the_loop(gets, share));
+        }
+    }
 }
