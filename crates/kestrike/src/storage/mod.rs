@@ -134,8 +134,9 @@
 //! - Free slots form the `free` module's set, one bit per slot under
 //!   summary words. A claim made for a key takes the lowest free slot of
 //!   the key's placement window, the four slots whose records fill two
-//!   cache lines that the fingerprint selects, or the first free slot after
-//!   the window when it is full; a claim without a key takes the first free
+//!   cache lines that the fingerprint selects, or, when the window is full,
+//!   the slot returned last or else the first free slot after
+//!   the window; a claim without a key takes the first free
 //!   slot at or after the claim cursor, which then moves past it; a return
 //!   gives the slot back and a reservation refused after its claim gives
 //!   its slot back unchanged. A lookup that derives its own route hints its window's lines beside its
@@ -1184,6 +1185,8 @@ pub use allocation::{AllocationId, ExtentReservation, Retained, RetireOutcome};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use area_listing::{HugeShare, PagesUnread};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use attempt::begin_most;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use attempt::{
     BeginError, CacheVersion, FILL_SERVICE_PER_RECORD, FillAttempt, FillServiceError,
     FillServiceReport,
@@ -1238,8 +1241,8 @@ pub use device::{
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
-    AttachShape, DriverGrant, HostGrant, PUTS_ALL, PUTS_MAX, PutClass, RATE_NEED_US,
-    REPORT_SERVICE_US, ReportShare, Rest, SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
+    AttachShape, DriverGrant, HostGrant, PUTS_MAX, PutClass, RATE_NEED_US, REPORT_SERVICE_US,
+    ReportShare, Rest, SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
@@ -1255,7 +1258,7 @@ pub use device::{
     StatisticsHandle, StatisticsReceipt, check_own_record, parse_extended_report, report_exhid,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use device::{Follows, KindFacts, WALK_SLOTS_MOST};
+pub(crate) use device::{Follows, KindFacts, PUTS_MOST, WALK_SLOTS_MOST};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{Named, OpenReport, Unreported};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1445,7 +1448,11 @@ pub(crate) use slot::expired;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use tables::{SlotIndex, SlotState, TableInventory};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::ClientWrites;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::Coded;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::Company;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::Counted;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1475,6 +1482,8 @@ pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY, ta
 pub(crate) use volume::{ByteBound, Holder, JoinedRefusal, KeyRead};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{ChunkFold, contain};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::{ENDED_AT, ENDED_SETS};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{ReadShape, ReadSpan};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1482,7 +1491,7 @@ pub(crate) use volume::{TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recover
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use window::PASS as WINDOW_PASS;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use writable::{FillReserveError, PlacingFill, ReceiveError, WritableFill};
+pub use writable::{FillReserveError, Part, PlacingFill, ReceiveError, WritableFill};
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::UNREAD as IDENTITY_UNREAD;
@@ -1512,6 +1521,8 @@ pub(crate) use volume::reclaim_plant;
     target_pointer_width = "64"
 ))]
 pub(crate) use volume::warm_cycle;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::warm_read;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::warm_sim;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

@@ -81,6 +81,8 @@ pub(crate) struct Values {
     #[serde(skip)]
     pub(crate) kept_tails: bool,
     #[serde(skip)]
+    pub(crate) shared_tails: bool,
+    #[serde(skip)]
     pub(crate) kept_bytes: KeptBytes,
 }
 
@@ -111,6 +113,7 @@ impl Values {
             gets: None,
             packets: None,
             kept_tails: false,
+            shared_tails: false,
             kept_bytes: KeptBytes::NONE,
         }
     }
@@ -278,6 +281,7 @@ impl Record {
                 gets: None,
                 packets: None,
                 kept_tails: false,
+                shared_tails: false,
                 kept_bytes: KeptBytes::NONE,
             })
         };
@@ -341,6 +345,7 @@ impl Record {
         let read_buffer_bytes = super::binding::read_buffer(kind, rated)?;
         let tick = super::binding::tick(kind, rated)?;
         let kept_tails = super::binding::keeps(kind, rated)?;
+        let shared_tails = super::binding::shares(kind, rated)?;
         let (best_fit, hold_full) = super::binding::fit(kind);
         Ok(record.map(|record| Self {
             parts: Some(super::binding::parts(kind)),
@@ -350,6 +355,7 @@ impl Record {
                 write_buffers,
                 read_buffer_bytes,
                 kept_tails,
+                shared_tails,
                 kept_bytes: super::binding::kept_bytes(kind, KeptBytes::NONE),
                 best_fit,
                 hold_full,
@@ -361,6 +367,12 @@ impl Record {
 
     pub(crate) fn values(&self) -> Values {
         self.values
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sharing_tails(mut self) -> Self {
+        self.values.shared_tails = true;
+        self
     }
 
     pub(crate) fn filling(&self, fills: u32) -> Self {

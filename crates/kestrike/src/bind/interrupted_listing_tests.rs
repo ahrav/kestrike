@@ -392,7 +392,7 @@ impl Torn {
         let noted = noted
             .to_str()
             .expect("premise: the fixture's path is UTF-8");
-        let args = ["-c", TORN, "ip", noted, self.line, self.runs];
+        let args = ["-c", TORN, "ip", noted, self.line, self.runs, "-batch", "-"];
         match settled {
             true => RUNNER.start_settled_listing("sh", &args, None),
             false => RUNNER.start_listing("sh", &args, None),
@@ -441,7 +441,9 @@ impl Torn {
             None => without(listing, self.line),
         };
         fs::write(&torn, replaced).expect("premise: the torn arrays are written");
-        let args = ["-c", TORN6, "ip", &noted, &whole, &torn, self.runs];
+        let args = [
+            "-c", TORN6, "ip", &noted, &whole, &torn, self.runs, "-batch", "-",
+        ];
         match settled {
             true => RUNNER.start_settled_listing("sh", &args, census),
             false => RUNNER.start_listing("sh", &args, None),
@@ -1965,8 +1967,9 @@ fn a_release_whose_route_read_s_first_run_prints_linkdown_on_the_eni_s_routes_se
 /// capture's IPv4 program and a release's route read are fed them.
 const ROUTES_SHOWN: &str = "route show table all\n";
 
-/// What a settled listing run compares of an output leaves out a
-/// countdown's count of seconds and the two flags of a link's state, and
+/// What a settled listing run compares of an output of printed lines
+/// leaves out a countdown's count of seconds and the two flags of a
+/// link's state, and
 /// nothing else. Two outputs that differ in the count behind `expires`, in
 /// a count with a minus sign, or in the
 /// word `linkdown` or `dead` on a route compare equal. Two that differ in
@@ -2023,6 +2026,68 @@ fn the_compare_leaves_out_a_countdown_s_count_and_a_link_s_flags_and_nothing_els
             "{one:?} and {other:?}"
         );
     }
+}
+
+/// The compare keeps a device's name, whatever it spells. `ip` prints
+/// `linkdown` and `dead` as flags of a route, and a device can carry
+/// either word as its name. A rule's line, which its priority leads, holds
+/// no flag and is compared as printed: two rules that select by the
+/// devices `dead` and `linkdown` compare apart. On a route's line the word
+/// behind `dev` is the device's name: two routes on those two devices
+/// compare apart, in a route's own device and in a next hop's. The same
+/// two words behind the name are the flags, and are still left out, the
+/// flag `dead` behind the device `dead` among them. A device named `dev`
+/// opens no further name, so a flag behind it is left out, and one named
+/// `expires` opens no count, so the word behind it counts as printed. A
+/// compare that leaves
+/// the two words out wherever they stand finds each of the three pairs
+/// alike.
+#[test]
+fn the_compare_keeps_a_device_s_name_that_spells_a_flag_of_a_link_s_state() {
+    let rule = |device: &str| {
+        format!("0:\tfrom all lookup local\n32765:\tfrom all iif {device} lookup 7\n")
+    };
+    let route = |device: &str| format!("10.9.0.0/16 via 10.0.1.1 dev {device} metric 5 \n");
+    let hops = |device: &str| {
+        format!(
+            "10.9.0.0/16 metric 5 \\\tnexthop via 10.0.1.1 dev {device} weight 1 \
+             \\\tnexthop via 10.0.2.1 dev ens5 weight 1 \n"
+        )
+    };
+    // A rule's line, a route's and a multipath route's, each on `device`.
+    let lines = |device: &str| [rule(device), route(device), hops(device)];
+    let named = ["a rule's device", "a route's device", "a next hop's device"];
+    for (what, (dead, linkdown)) in
+        (named.into_iter()).zip(lines("dead").iter().zip(&lines("linkdown")))
+    {
+        assert_ne!(
+            compared(dead, ROUTES_SHOWN),
+            compared(linkdown, ROUTES_SHOWN),
+            "{what}: the devices `dead` and `linkdown`"
+        );
+    }
+    let flagged = [
+        "10.9.0.0/16 via 10.0.1.1 dev dead metric 5 dead linkdown \n",
+        "10.9.0.0/16 via 10.0.1.1 dev dead metric 5 linkdown \n",
+        "10.9.0.0/16 via 10.0.1.1 dev dead dead metric 5 \n",
+    ];
+    for line in flagged {
+        assert_eq!(
+            compared(line, ROUTES_SHOWN),
+            compared(&route("dead"), ROUTES_SHOWN),
+            "{line:?}: a flag behind the name of the device `dead`"
+        );
+    }
+    assert_eq!(
+        compared("10.9.0.0/16 dev dev dead \n", ROUTES_SHOWN),
+        compared("10.9.0.0/16 dev dev \n", ROUTES_SHOWN),
+        "a flag behind the name of the device `dev`"
+    );
+    assert_ne!(
+        compared("10.9.0.0/16 dev expires 30sec \n", ROUTES_SHOWN),
+        compared("10.9.0.0/16 dev expires 40sec \n", ROUTES_SHOWN),
+        "a word behind the name of the device `expires`"
+    );
 }
 
 /// A line that any run printed is held against every pair that agrees
@@ -2118,7 +2183,13 @@ const STILL_BEHIND: usize = 8;
 /// table's four hold the read's place in the script, so that no two of
 /// those reads agree in them; without it, and in the address table's
 /// four reads, all three hold zero, since the address table settles
-/// under a census of all seven counts.
+/// under a census of all seven counts. The host's own listing of its IPv6
+/// routes is taken away, so that each read of the script is one around
+/// the address table or around the IPv6 program: with that listing in
+/// place the bind's check of the device behind a capture's turn-down
+/// settles it under the census as well. Each row's capture ends at its
+/// IPv6 program or at that program's listing, ahead of its own read of
+/// the kernel's listing.
 /// [`STILL_BEHIND`] reads
 /// of the last count stand ready behind them. Returns what the bind
 /// showed, the count of the stand-in's runs for each IPv6 listing run of a
@@ -2146,6 +2217,8 @@ fn bound_under_a_census(
     let census = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &reads);
     let (seen, ran) = bound_on(&fixture, Vec::new(), |fixture, kernel| {
         fixture.file("proc/thread-self/net/if_inet6", LINK_LOCAL6);
+        fs::remove_file(fixture.root.join("proc/thread-self/net/ipv6_route"))
+            .expect("premise: the fixture's route table stands beside its address table");
         let mut routes = vec![Route::to("2001:db8:50::/64").dev("ens6")];
         routes.extend(own6());
         kernel.routes6.replace(routes);
@@ -2798,9 +2871,8 @@ fn first_link_down(arrays: &str) -> String {
 /// capture's IPv6 program, through a [`SCRIPTED`] stand-in that prints
 /// `runs` one after another and the last of them on each further run,
 /// held to `census` where the case gives one.
-/// Returns how the run ended, held against the last of `runs`, and how
-/// many runs it took.
-fn settled_under(runs: &[&str], census: Option<Box<Census<'_>>>) -> (Ended, usize) {
+/// Returns the run's answer and how many runs it took.
+fn settled_answer(runs: &[&str], census: Option<Box<Census<'_>>>) -> (io::Result<String>, usize) {
     crate::exact_child::child_only();
     let fixture = Fixture::new(4096);
     let printed = fixture.root.join("scripted-runs");
@@ -2817,12 +2889,22 @@ fn settled_under(runs: &[&str], census: Option<Box<Census<'_>>>) -> (Ended, usiz
             .to_owned()
     };
     let (noted_at, printed_at) = (text(&noted), text(&printed));
-    let args = ["-c", SCRIPTED, "ip", &noted_at, &printed_at];
+    let args = ["-c", SCRIPTED, "ip", &noted_at, &printed_at, "-batch", "-"];
     let answer = (RUNNER.start_settled_listing("sh", &args, census))
         .expect("premise: the stand-in starts")
         .feed(SHOWS6)
         .finish();
     let ran = fs::read_to_string(&noted).map_or(0, |noted| noted.lines().count());
+    (answer, ran)
+}
+
+/// [`settled_answer`], with how the run ended, held against the last of
+/// `runs`, in the answer's place.
+fn settled_under(runs: &[&str], census: Option<Box<Census<'_>>>) -> (Ended, usize) {
+    let (answer, ran) = settled_answer(runs, census);
+    let last = runs
+        .last()
+        .expect("premise: a case scripts one run or more");
     (Ended::of(&answer, last), ran)
 }
 
@@ -2833,16 +2915,18 @@ fn settled_through(runs: &[&str]) -> (Ended, usize) {
 
 /// An output that reads as one array for each command fed is compared
 /// element for element, and what the compare leaves out of it is the
-/// number of a route's member `expires` and the strings `linkdown` and
+/// number of a route's member `expires`, the strings `linkdown` and
 /// `dead` of a route's member `flags` and of each of its next hops', and
-/// nothing else. A number with a sign, a fraction or an exponent, or
-/// past 64 bits, counts as one value wherever it stands, since the
-/// closed form reads it as one: its presence counts and its digits do
-/// not. Two outputs of a
-/// capture's IPv6 program that differ in those alone compare equal, a
-/// bridge's timer on a link and a signed number of a route among them:
-/// a compare that kept such a number's digits would hold them apart, and
-/// a host whose bridge timers run would settle no read. Two
+/// a link's member `linkinfo`, and nothing else. A number with a sign, a
+/// fraction or an exponent, or past 64 bits, counts as one value
+/// wherever it stands, since the closed form reads it as one: its
+/// presence counts and its digits do not. Two outputs of a
+/// capture's IPv6 program that differ in a route's expiry, in those
+/// flags or in such a number's digits alone compare equal, a fraction
+/// and a signed number of a route among them: a compare that kept such
+/// a number's digits would hold them apart. What is left out of a link
+/// is held by
+/// `a_link_whose_details_hold_a_count_that_moves_on_every_run_settles_in_two_runs`. Two
 /// that differ in a route that lost its `expires`, in an `expires` that
 /// is a string, in another number of a route, in a plain number against
 /// one of the other form, in a `flags` that holds
@@ -2879,19 +2963,12 @@ fn the_compare_of_arrays_leaves_out_a_route_s_expiry_its_link_flags_and_the_digi
         );
         listed(&[Route::to("2001:db8:5::/64").behind(&hops)])
     };
-    // The fixture's links with a bridge's timer, a fraction that moves on every run, on the
-    // first of them.
-    let bridged = |timer: &str| {
-        let timers = format!(
-            ",\"linkinfo\":{{\"info_kind\":\"bridge\",\"info_data\":{{\"hello_timer\":{timer}}}}}"
-        );
-        let mut links = links6();
-        links[0] = links[0].clone().with(&timers);
-        arrays6(&links, &own6())
-    };
     let alike = [
-        (bridged("98.16"), bridged("97.93")),
         (listed(&route(",\"rtt\":-3")), listed(&route(",\"rtt\":-4"))),
+        (
+            listed(&route(",\"rtt\":98.16")),
+            listed(&route(",\"rtt\":97.93")),
+        ),
         (
             listed(&route(",\"expires\":1797")),
             listed(&route(",\"expires\":1796")),
@@ -3147,8 +3224,9 @@ fn an_array_s_kind_count_and_place_follow_the_commands_a_run_was_fed() {
         );
     }
     let read = |commands: &str, state: &str, expires: u32| {
-        let output =
-            format!("[{{\"expires\":{expires}}}]\n[{{\"ifindex\":5,\"operstate\":\"{state}\"}}]\n");
+        let output = format!(
+            "[{{\"expires\":{expires}}}]\n[{{\"ifindex\":5,\"ifname\":\"ens5\",\"operstate\":\"{state}\"}}]\n"
+        );
         let units = compared(&output, commands);
         assert!(
             units.len() == 2 && elements(&units),
@@ -3164,11 +3242,14 @@ fn an_array_s_kind_count_and_place_follow_the_commands_a_run_was_fed() {
     );
     assert_ne!(
         one[1], other[1],
-        "a link's element counts whole in the second array"
+        "a link's state counts in the second array"
     );
     assert_eq!(
         (one[1].held(), other[1].held()),
-        (Held::Link(1, 5), Held::Link(1, 5)),
+        (
+            vec![Held::Link(1, 5), Held::Name(1, 5, "ens5")],
+            vec![Held::Link(1, 5), Held::Name(1, 5, "ens5")]
+        ),
         "the second array answers the link command"
     );
     let straight = "link show\nroute show table all\n";
@@ -3196,15 +3277,18 @@ fn an_array_s_kind_count_and_place_follow_the_commands_a_run_was_fed() {
             "{kind} is held in its array's place"
         );
     }
-    let twice = compared(
-        "[{\"ifindex\":5}]\n[{\"ifindex\":5}]\n",
-        "link show\nlink show\n",
-    );
-    let held: Vec<Held<'_>> = twice.iter().map(Unit::held).collect();
+    let link = "{\"ifindex\":5,\"ifname\":\"ens5\"}";
+    let twice = compared(&format!("[{link}]\n[{link}]\n"), "link show\nlink show\n");
+    let held: Vec<Held<'_>> = twice.iter().flat_map(Unit::held).collect();
     assert_eq!(
         held,
-        [Held::Link(0, 5), Held::Link(1, 5)],
-        "two link arrays hold one ifindex, each in its array's place"
+        [
+            Held::Link(0, 5),
+            Held::Name(0, 5, "ens5"),
+            Held::Link(1, 5),
+            Held::Name(1, 5, "ens5")
+        ],
+        "two link arrays hold one ifindex and its name, each in its array's place"
     );
     let surplus = "[{\"ifindex\":5}]\n[]\n[]\n";
     let whole = compared(surplus, SHOWS6);
@@ -3223,10 +3307,14 @@ fn an_array_s_kind_count_and_place_follow_the_commands_a_run_was_fed() {
 }
 
 /// What the later of two runs that agree holds a unit of an earlier run
-/// by. A link's element that names its `ifindex` as a number is held by
-/// that number alone, so the same link in another state is held and a
-/// link of another index is not. Every other element is held whole: a
-/// link's element with no `ifindex`, one whose `ifindex` is a string, and
+/// by. A link's element in the link's row of the closed form is held by
+/// its `ifindex` and by each of its names under that index, so the same
+/// link in another state is held, and so is one that gained a name; a
+/// link of another index is not, and neither is the link at that index
+/// under another name or without one of its alternative names. Every
+/// other element is held whole: a
+/// link's element with no `ifindex`, one whose `ifindex` is a string, one
+/// that names no `ifname` or whose `altnames` are no array, and
 /// a route's or a rule's element that holds a member `ifindex`. No element
 /// is passed over because it could not be named, and no array but the one
 /// that answers `link show` is held by an index.
@@ -3243,7 +3331,7 @@ fn a_link_is_held_by_its_ifindex_and_every_other_element_whole() {
         "{\"ifindex\":5,\"ifname\":\"ens5\",\"operstate\":\"UP\"}",
     );
     let (earlier, later) = (units(down, down, down), units(up, up, up));
-    assert_ne!(earlier[0], later[0], "a link's element counts whole");
+    assert_ne!(earlier[0], later[0], "a link's state counts");
     assert_eq!(
         earlier[0].held(),
         later[0].held(),
@@ -3266,24 +3354,59 @@ fn a_link_is_held_by_its_ifindex_and_every_other_element_whole() {
         other[0].held(),
         "a link at another index holds no link of this one"
     );
-    let renamed = units(
-        "{\"ifindex\":5,\"ifname\":\"uplink\",\"operstate\":\"DOWN\",\"flags\":[\"NO-CARRIER\"]}",
+    let changed = units(
+        "{\"ifindex\":5,\"ifname\":\"ens5\",\"operstate\":\"DOWN\",\"flags\":[\"NO-CARRIER\"]}",
         down,
         down,
     );
     assert_ne!(
-        earlier[0], renamed[0],
+        earlier[0], changed[0],
         "premise: the two links' elements differ"
     );
     assert_eq!(
         earlier[0].held(),
-        renamed[0].held(),
-        "a link under another name and with another member is held by its ifindex alone"
+        changed[0].held(),
+        "a link with another member is held by its ifindex and its name"
+    );
+    // Whether the later link holds each answer the earlier one is held by.
+    let holds = |later: &Unit, earlier: &Unit| {
+        let held = later.held();
+        earlier.held().iter().all(|by| held.contains(by))
+    };
+    let named = |names: &str| {
+        let link = format!("{{\"ifindex\":5,\"ifname\":\"ens5\",\"altnames\":[{names}]}}");
+        units(&link, down, down)
+    };
+    let (one, two) = (named("\"uplink0\""), named("\"uplink0\",\"enp0s5\""));
+    assert!(
+        holds(&two[0], &one[0]) && holds(&one[0], &earlier[0]),
+        "a link that gained an alternative name holds the link without it"
+    );
+    assert!(
+        !holds(&one[0], &two[0]) && !holds(&earlier[0], &one[0]),
+        "a link that lost an alternative name holds no link that carried it"
+    );
+    let renamed = units(
+        "{\"ifindex\":5,\"ifname\":\"uplink\",\"operstate\":\"DOWN\"}",
+        down,
+        down,
+    );
+    assert!(
+        !holds(&renamed[0], &earlier[0]) && !holds(&earlier[0], &renamed[0]),
+        "a link under another name holds no link of the earlier name at its ifindex"
     );
     let unnamed = [
         (
             "{\"ifname\":\"ens5\",\"operstate\":\"DOWN\"}",
             "{\"ifname\":\"ens5\",\"operstate\":\"UP\"}",
+        ),
+        (
+            "{\"ifindex\":5,\"operstate\":\"DOWN\"}",
+            "{\"ifindex\":5,\"operstate\":\"UP\"}",
+        ),
+        (
+            "{\"ifindex\":5,\"ifname\":\"ens5\",\"altnames\":\"uplink0\",\"operstate\":\"DOWN\"}",
+            "{\"ifindex\":5,\"ifname\":\"ens5\",\"altnames\":\"uplink0\",\"operstate\":\"UP\"}",
         ),
         (
             "{\"ifindex\":\"5\",\"operstate\":\"DOWN\"}",
@@ -3300,7 +3423,7 @@ fn a_link_is_held_by_its_ifindex_and_every_other_element_whole() {
         assert_ne!(
             one[0].held(),
             other[0].held(),
-            "a link's element that names no ifindex as a number is held whole: {one:?} and {other:?}"
+            "a link's element outside the link's row is held whole: {one:?} and {other:?}"
         );
     }
 }
@@ -3607,5 +3730,151 @@ fn a_run_the_census_moved_across_binds_the_answer_by_its_links_and_its_rules() {
                 "{name}: (how the settled listing run ended, its runs)"
             );
         }
+    });
+}
+
+/// A line of an earlier run holds its device's name. The first run of a
+/// read prints a route on the device `dead`, and every later run prints
+/// the same route on the device `linkdown` in its place, as where the
+/// route was replaced between two runs. Each pair of later runs agrees,
+/// and none holds the first run's line: the read fails behind six runs. A
+/// compare that left both words out of each line would hold the first
+/// run's line by the later runs' and settle on the third run. In the
+/// control the first run prints the route on `ens5` with both flags
+/// behind it, as while that device had no carrier, and every later run
+/// without them: the read settles in two runs.
+#[test]
+fn a_route_on_a_device_named_dead_that_the_first_run_alone_lists_fails_the_run_at_the_bound() {
+    let id = "bind::interrupted_listing_tests::\
+              a_route_on_a_device_named_dead_that_the_first_run_alone_lists_fails_the_run_at_the_bound";
+    exact_child::run(id, ALONE, || {
+        let route = |device: &str| format!("10.9.0.0/16 via 10.0.1.1 dev {device} \n");
+        assert_eq!(
+            settled_through(&[&route("dead"), &route("linkdown")]),
+            (Ended::Unsettled, 6),
+            "a device named `dead`: (how the settled listing run ended, its runs)"
+        );
+        let down = "10.9.0.0/16 via 10.0.1.1 dev ens5 dead linkdown \n";
+        assert_eq!(
+            settled_through(&[down, &route("ens5")]),
+            (Ended::Listed, 2),
+            "the two flags: (how the settled listing run ended, its runs)"
+        );
+    });
+}
+
+/// The fixture's two devices and an HSR device at interface index 9, whose
+/// details hold `count` as the sequence number of its supervision frames,
+/// which each frame it sends raises, and `members` behind them.
+fn links_with_a_count(count: u32, name: &str, members: &str) -> Vec<Link> {
+    let details = format!(
+        ",\"linkinfo\":{{\"info_kind\":\"hsr\",\"info_data\":{{\"slave1\":\"ens5\",\
+         \"seq_nr\":{count},\"supervision_addr\":\"01:15:4e:00:01:00\"}}}}{members}"
+    );
+    let mut links = links6();
+    links.push(Link::ether(9, name, "0a:00:00:00:00:09").with(&details));
+    links
+}
+
+/// A count of a link's details that traffic moves costs no run. `ip`
+/// prints a device's details under `-details` in the member `linkinfo`,
+/// a plain whole number that each frame raises among them, as the
+/// sequence number of an HSR device, and the binder reads no member of
+/// it. Here that number moves on every run of a capture's IPv6 program,
+/// on a device that is not the ENI, and nothing else does: the read
+/// settles in two runs and hands out the second run's output as that run
+/// printed it, the count of the second run in it. A compare of the whole
+/// element would find no two of the six runs alike and fail the read, and
+/// a read that handed out the copy it compared would lack the member.
+///
+/// The controls move one other thing on the second run, which then
+/// stays: another member of the device, which costs one run more, and
+/// the device's name, which the later runs then lack, so that read fails
+/// behind six runs.
+#[test]
+fn a_link_whose_details_hold_a_count_that_moves_on_every_run_settles_in_two_runs() {
+    let id = "bind::interrupted_listing_tests::\
+              a_link_whose_details_hold_a_count_that_moves_on_every_run_settles_in_two_runs";
+    exact_child::run(id, ALONE, || {
+        let printed = |count: u32, name: &str, members: &str| {
+            arrays6(&links_with_a_count(count, name, members), &own6())
+        };
+        let moving: Vec<String> = (17..23).map(|count| printed(count, "hsr0", "")).collect();
+        let moving: Vec<&str> = moving.iter().map(String::as_str).collect();
+        let (answer, ran) = settled_answer(&moving, None);
+        assert_eq!(
+            (answer.as_deref().map_err(ToString::to_string), ran),
+            (Ok(moving[1]), 2),
+            "a count alone moves: (the listing handed out, its runs)"
+        );
+        let one = printed(17, "hsr0", "");
+        let slower = printed(18, "hsr0", ",\"parentbus\":\"pci\"");
+        assert_eq!(
+            settled_through(&[&one, &slower]),
+            (Ended::Listed, 3),
+            "another member moves once: (how the settled listing run ended, its runs)"
+        );
+        let renamed = printed(18, "hsr9", "");
+        assert_eq!(
+            settled_through(&[&one, &renamed]),
+            (Ended::Unsettled, 6),
+            "the name moves once: (how the settled listing run ended, its runs)"
+        );
+    });
+}
+
+/// A name that one run listed for a link and the later runs lack fails
+/// the read. The kernel keeps matching a rule by the index it resolved a
+/// name to, so a rule that selects by an alternative name of the ENI
+/// still selects the ENI once that name is gone, and a listing without
+/// the name shows no device for the rule.
+///
+/// In the first row the first run of a capture's IPv6 program lists the
+/// ENI with the alternative name `uplink0` and every later run lists it
+/// without. Each pair of later runs agrees and holds a link at the ENI's
+/// `ifindex`, and none holds that name there: the read fails behind six
+/// runs. A read that held a link by its `ifindex` alone would settle on
+/// its third run, on a listing without the name.
+///
+/// In the second row the second run alone lists the name, and the census
+/// moved across that run, so it does not count. The first and the third
+/// run count and agree, and neither holds the name: the read fails behind
+/// six runs. A read that asked the names of the runs that count alone
+/// would settle on its third run.
+///
+/// In the control every run but the first lists the name: a name that a
+/// link gains stands in the two runs that agree, and the read settles on
+/// its third run.
+#[test]
+fn a_link_s_name_that_one_run_listed_and_the_later_runs_lack_fails_the_run_at_the_bound() {
+    let id = "bind::interrupted_listing_tests::\
+              a_link_s_name_that_one_run_listed_and_the_later_runs_lack_fails_the_run_at_the_bound";
+    exact_child::run(id, ALONE, || {
+        let plain = arrays6(&links6(), &own6());
+        let named = {
+            let links = [
+                Link::ether(5, "ens5", "0a:00:00:00:00:05"),
+                fake_links::ens6().altname("uplink0"),
+            ];
+            arrays6(&links, &own6())
+        };
+        assert_eq!(
+            settled_through(&[&named, &plain]),
+            (Ended::Unsettled, 6),
+            "a name of the first run alone: (how the settled listing run ended, its runs)"
+        );
+        assert_eq!(
+            settled_under(
+                &[&plain, &named, &plain],
+                Some(moved_across_the_second_run())
+            ),
+            (Ended::Unsettled, 6),
+            "a name of a run that does not count: (how the settled listing run ended, its runs)"
+        );
+        assert_eq!(
+            settled_through(&[&plain, &named]),
+            (Ended::Listed, 3),
+            "a name the link gains: (how the settled listing run ended, its runs)"
+        );
     });
 }
