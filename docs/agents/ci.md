@@ -7005,9 +7005,10 @@ the tree: the cell's directory
 `crates/kestrike/src/exact_child.rs`. The library case reads every other Rust
 source under `crates/kestrike/src/`, which the row's lists leave out. Its cases
 take `scratch_root` from
-`crates/kestrike-tools/tests/scratch_support.rs` and `fresh` from
-`crates/kestrike-tools/tests/pre_push_checks/push.rs`, neither of which this
-row names, so a writer who changes one of them runs the row's command by hand.
+`crates/kestrike-tools/tests/scratch_support.rs`, `fresh` from
+`crates/kestrike-tools/tests/pre_push_checks/push.rs` and `on_threads` from
+`crates/kestrike-tools/tests/row_support.rs`. The row names none of those files.
+A writer who changes one of them runs the row's command by hand.
 A library
 module outside those lists that the cases compile against (`text`, `json`,
 `paths` and the like) selects no row of cases: the `workspace` job runs every
