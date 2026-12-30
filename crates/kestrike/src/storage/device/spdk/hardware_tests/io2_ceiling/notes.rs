@@ -24,9 +24,18 @@ are until the writers' end. The path of the workload file is not held so: RECORD
 the run took.
 KESTRIKE_CELL_DEVICE is the volume's kernel node, with no binding on record and one block of 4096 bytes behind the
 span. Its serial is compared with the named one once, ahead of fio-run, and another volume is refused there. fio-run
-and fio then open the node by its name, so a volume that takes the name behind that check is written, and no check
-prevents that. The lines are withheld where the name shows another volume behind fio-run. A volume that stood at the
-name for fio's open alone is not seen, and the lines then print: exit 0 does not show that the name stayed.
+then opens the node by its name, holds that descriptor open and hands fio its name, /proc/self/fd/0/N, in the node's
+place. So fio writes the node of that open, and a volume that takes the name behind it is not written through the
+name. That rests on the kernel leading the descriptor's name to the held node, which fio-run does not check, and on
+two facts read of fio 3.32 alone: it keeps standard input as inherited, by processes and by threads, and opens a
+file name with open(2). One window stays: a volume that takes the name between the serial's check and fio-run's
+first open of the name is opened and written, and no check prevents that. fio-run opens the name twice more, and
+writes through neither open: directly ahead of fio's start and behind an exit 0 of fio. Where one of the two shows
+another file than the held node, or none, fio-run exits 1 with no receipt: the first with no write of fio's, the
+second with the held node written. The lines are withheld at both, where the receipt states another device number
+than the node showed at the serial's check, and where the name shows another volume behind fio-run. The receipt
+states no serial, so a volume that stood at the name under that number for fio-run's three opens alone is not seen,
+and the lines then print: exit 0 does not show that the volume written is the named one.
 KESTRIKE_CELL_LIMIT_S lies above the seconds of the raw run's five timed sections, three of durations.steady_s
 and two of durations.saturation_s; the job that fills the span ahead of them takes its own time on top.
 The state directory is of mode 0700 and root's, and holds no cell-owner and no cell-identity: the cell's pass that
