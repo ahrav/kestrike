@@ -397,10 +397,14 @@ impl Drop for Hold {
 }
 
 fn placed(command: &mut Command, ends: [RawFd; 2]) {
-    // SAFETY: the hook runs in the forked child before `exec` and calls only the
-    // async-signal-safe `signal`, `fcntl` and `dup2`.
+    // SAFETY: `pre_exec` runs the hook in the forked child before `exec`. The hook calls the
+    // async-signal-safe `signal`, `fcntl` and `dup2` and the `prctl` system call.
     unsafe {
         command.pre_exec(move || {
+            let resume = libc::c_long::from(libc::SIGCONT);
+            if libc::prctl(libc::PR_SET_PDEATHSIG, resume, WORD, WORD, WORD) != 0 {
+                return Err(io::Error::last_os_error());
+            }
             for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
                 if libc::signal(signal, libc::SIG_DFL) == libc::SIG_ERR {
                     return Err(io::Error::last_os_error());
@@ -1050,6 +1054,35 @@ fn a_tool_that_a_job_control_stop_holds_past_its_bound_sends_sigkill_at_its_resu
         took < REAP - Duration::from_secs(1),
         "the answer came {took:?} after the tool's resume"
     );
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(143));
+}
+
+#[test]
+fn a_stopped_tool_ends_its_command_once_the_thread_that_started_it_is_gone() {
+    own_proc();
+    let case = Case::new();
+    let pid = case.path("pid");
+    let lines = "echo $$ > \"$1\"; exec sleep 300";
+    let words = ["--group", "3", "4", "sh", "-c", lines, "sh", text(&pid)];
+    let (mut hold, child) = thread::scope(|scope| {
+        let started = scope.spawn(|| {
+            let mut hold = Hold::started(&case, &words, false, Stdio::null());
+            let child = hold.handed(&case, "pid");
+            let tool = hold.tool.id();
+            hold.signal(libc::SIGSTOP);
+            assert!(
+                within(PREMISE, || state(tool) == Some(b'T')),
+                "premise: the tool stops"
+            );
+            hold.stop();
+            (hold, child)
+        });
+        started.join().expect("the starting thread ends")
+    });
+    let line = hold.line_within(PROMPT);
+    assert_eq!(line.as_deref(), Some("143\n"), "the child {child}");
+    assert!(finished(child), "the child {child} runs");
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(143));
 }

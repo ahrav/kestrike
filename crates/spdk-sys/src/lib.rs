@@ -70,7 +70,7 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! The build checks the install for seven of the ten patches of
+//! The build checks the install for eight of the twelve patches of
 //! `native/patches`, using `nm --format=posix` for archive symbols and
 //! `objdump --disassemble --no-show-raw-insn` for archive code:
 //!
@@ -93,19 +93,21 @@
 //!   `nvme_ctrlr_set_doorbell_buffer_config_done`.
 //! - `0007-nvme-keep-what-a-controller-holds.patch`: the symbols of
 //!   `libspdk_nvme.a`, with a definition of `spdk_nvme_kept_ctrlr_count`.
+//! - `0012-nvme-reap-completions-with-no-submission-doorbell.patch`: the
+//!   symbols of `libspdk_nvme.a`, with a definition of
+//!   `spdk_nvme_qpair_reap_completions`.
 //!
-//! It reads the symbols of `librte_net_ena.a` for the marks of the other
-//! two, `0008-ena-return-failed-statistics-command.patch` on the driver's
+//! It reads the symbols of `librte_net_ena.a` for the marks of
+//! `0008-ena-return-failed-statistics-command.patch` on the driver's
 //! statistics reads and `0009-ena-reset-before-freeing-admin-queues.patch`
-//! on its failed probe, and refuses no install for either:
+//! on its failed probe:
 //! [`ENA_STATISTICS_MARKED`] and [`ENA_PROBE_MARKED`] state what it found.
 //! The build checks the linked ENA driver archive for the mark of
-//! `0010-ena-keep-queues-of-a-failed-start.patch` and accepts the install
-//! regardless of the result. [`ENA_START_MARKED`] records whether the
-//! archive contains the mark.
+//! `0010-ena-keep-queues-of-a-failed-start.patch`. [`ENA_START_MARKED`]
+//! records whether the archive contains the mark.
 //!
 //! The build accepts a mismatch between `INSTALL_PATCHES` and
-//! `COMMIT_PATCHES` when all seven patch checks pass.
+//! `COMMIT_PATCHES`.
 //!
 //! The prefix is the installer's choice, apart from the ones the build
 //! refuses. One is a prefix whose include root `pkg-config` leaves out of
@@ -364,6 +366,29 @@ pub const SPDK_MALLOC_DMA: u32 = 1;
 unsafe extern "C" {
     pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
 
+    /// The completion poll of `spdk_nvme_qpair_process_completions` that releases no submission on an I/O queue
+    /// pair made with delayed submission (`delay_cmd_submit`), live through the call and polled by one thread,
+    /// whose callbacks neither free the pair nor poll it again. The poll reaps the completion queue, runs the
+    /// callbacks and writes the completion queue's head doorbell as any poll does, and it writes no submission
+    /// doorbell: every entry written since the last ring stays unrung until the next call of
+    /// `spdk_nvme_qpair_process_completions`, one the poll writes again for a completion the library retries
+    /// among them. The library retries under a controller's `transport_retry_count`, and every connect of the
+    /// shipped driver sets that count to 0, so on a controller the product connects no poll writes a command
+    /// again. On a queue pair made without delayed submission each submit rings its own entry, a retry's
+    /// inside this call among them, and the call does what `spdk_nvme_qpair_process_completions` does.
+    ///
+    /// # Safety
+    ///
+    /// The caller meets the requirements of `spdk_nvme_qpair_process_completions`. `qpair` stays live through
+    /// the call and is polled by one thread, and no completion callback the poll runs frees `qpair` or polls it
+    /// again: the call sets a bit on the queue pair ahead of its poll and clears it behind, a write to freed
+    /// memory where a callback freed the pair, and a call inside a callback clears the bit of the call around
+    /// it.
+    pub fn spdk_nvme_qpair_reap_completions(
+        qpair: *mut spdk_nvme_qpair,
+        max_completions: u32,
+    ) -> i32;
+
     /// # Safety
     ///
     /// The caller must keep `dev` valid for the duration of the call.
@@ -510,8 +535,8 @@ pub const ENA_STATISTICS_MARK: &str = env!("SPDK_SYS_ENA_STATISTICS_MARK");
 /// Whether the ENA driver this build linked defines [`ENA_STATISTICS_MARK`]:
 /// the build read the symbols of the linked `librte_net_ena.a` for it.
 /// `false` for an install built from a patch set that lacks the mark and for
-/// a bindings-only build, which reads no install. The build refuses no install
-/// for it. A driver without the mark that was built from a patch set of this
+/// a bindings-only build, which reads no install. A driver without the mark
+/// that was built from a patch set of this
 /// repository is one of an earlier set: behind a failed admin command its
 /// read of every statistic at once answers with values the device did not
 /// send, and its read by ID counts no metric, since the build refuses an
@@ -533,7 +558,7 @@ pub const ENA_PROBE_MARK: &str = env!("SPDK_SYS_ENA_PROBE_MARK");
 
 /// Whether the ENA driver this build linked defines [`ENA_PROBE_MARK`], read
 /// as [`ENA_STATISTICS_MARKED`] is and `false` in the same two cases. The
-/// build refuses no install for it. The driver's probe of an allowed device
+/// driver's probe of an allowed device
 /// runs inside the environment's initialization, ahead of every read of this
 /// constant by a port: over a driver without the mark, a probe that fails
 /// may free memory whose address the device still holds. A start that
@@ -572,6 +597,9 @@ mod ena_stop_tests;
 
 #[cfg(all(test, not(spdk_sys_asan)))]
 mod kept_tests;
+
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod reap_tests;
 
 #[cfg(test)]
 #[path = "../../kestrike-tools/src/tools/native_install/reader.rs"]

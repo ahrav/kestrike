@@ -335,3 +335,12 @@ pub(super) fn written() {
         std::thread::sleep(LOOK);
     }
 }
+
+/// Ends the process with `status` behind the native libraries' last lines, which it gives [`LAST_LINES`] at the most. It
+/// runs no exit handler and no destructor: one of the native library's could close a device, or give back the memory
+/// that the device may still write.
+pub fn leave(status: u8) -> ! {
+    written();
+    // SAFETY: `_exit` takes any status and runs no handler and no destructor of the process.
+    unsafe { libc::_exit(status.into()) }
+}

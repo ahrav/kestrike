@@ -19,7 +19,7 @@
 //! as its program. In two the test executable is the executable the supervisor starts as its
 //! child: it answers the words of `run` as libtest answers an option it does not know, with one line on
 //! standard error and a status that is no end of `run`. The last two answer `launch` through the module's
-//! entry with files in the place of the process's two output streams. Beside those five, the exercise's two
+//! entry with files in the place of the process's two output streams. Beside those six, the exercise's two
 //! process cases run their word in a fresh process of this test executable.
 
 use std::cell::{Cell, RefCell};
@@ -194,7 +194,7 @@ fn a_supervision_s_end_names_the_word_s_status() {
     assert_eq!(UNIT.matches(&listed).count(), 1, "{listed:?}");
     assert_eq!(ended_as(&Ok(Stopped::Requested)), (0, None));
     let refused = "the child ended with status 2, a refusal of its command line, its configuration, its key \
-                   file or a value of its start: no next child is started, and the next start follows its \
+                   file, its host or a value of its start: no next child is started, and the next start follows its \
                    operator's correction";
     assert_eq!(
         ended_as(&Ok(Stopped::Last(2))),
@@ -2189,6 +2189,13 @@ fn slept(record: &Path, incarnation: u64) -> std::process::Child {
     sleep.arg("60").stdin(null()).stdout(null()).stderr(null());
     let slept = sleep.spawn().expect("a process the record names");
     let pid = slept.id();
+    // The start returns while the kernel still lays the new image, and until then the command line reads empty.
+    let line = || std::fs::read(format!("/proc/{pid}/cmdline")).expect("the command line");
+    let until = Instant::now() + Duration::from_secs(60);
+    while line() != b"/bin/sleep\x0060\0" {
+        assert!(Instant::now() < until, "the command line of process {pid}");
+        std::thread::yield_now();
+    }
     let stat = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/stat")).expect("the stat");
     let (_, behind) = stat.rsplit_once(')').expect("the command name");
     let tick = behind.split_whitespace().nth(19).expect("the start tick");
