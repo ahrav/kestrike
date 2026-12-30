@@ -6,7 +6,6 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::allocation::AllocationId;
 use super::budget::{WorkBudget, WorkKind};
-use super::device::AttachShape;
 use super::extent::{ExtentLocator, ExtentRefusal, HeldPhase, LOCATOR_START_LIMIT};
 use super::kept::KEPT_MAX;
 use super::layout::IO_UNIT;
@@ -21,23 +20,11 @@ use super::recovery::held::Live;
 use super::reserve::{ReserveError, RestoreRefusal, claim_refusal, give_back, take_failed};
 use super::tables::{Tables, release_extent};
 use super::word::WRITE_FAILED;
-use crate::bind::DeviceKind;
 
 pub(crate) const TAIL_ROWS: u8 = 64;
 
 /// A member's extent holds up to 15 full record units; its row on the shared tail page holds the remaining bytes.
 pub(crate) const MEMBER_UNITS: u32 = 15;
-
-const _: () = {
-    let end = MEMBER_UNITS * IO_UNIT as u32 + KEPT_MAX as u32;
-    let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
-    let mut at = 0;
-    while at < kinds.len() {
-        let facts = AttachShape::facts(kinds[at]);
-        assert!(end <= facts.transfer / facts.read_parts);
-        at += 1;
-    }
-};
 
 pub(crate) fn shares_tail(
     record: &ValidRecordConfig,

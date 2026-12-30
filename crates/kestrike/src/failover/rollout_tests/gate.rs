@@ -974,7 +974,7 @@ fn this_build_declares_writes_of_checkpoint_version_3_and_is_refused_beside_each
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
     let versions = current.versions(forms);
-    assert_eq!((versions.reads, versions.writes), ((0, 3), (3, 3)));
+    assert_eq!((versions.reads, versions.writes), ((0, 4), (3, 3)));
     let (form_0, both_forms, reader) = checkpoint_builds(current);
     let (keyed, marked) = (keyed_build(current), marked_reader(current));
     let (present, target) = (
@@ -1082,7 +1082,7 @@ fn this_build_declares_writes_of_checkpoint_version_3_and_is_refused_beside_each
 fn a_peer_that_writes_family_version_1_is_refused_beside_this_build_in_both_orders() {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
-    assert_eq!(current.versions(forms).reads, (0, 3));
+    assert_eq!(current.versions(forms).reads, (0, 4));
     let peer = Versions {
         reads: (0, 1),
         writes: (1, 1),
@@ -1855,7 +1855,8 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         let reads = match family {
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             Family::Receipt => (range.0, crate::failover::loss::RECEIPT_CAUSE_VERSION.into()),
-            Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_MARKED_VERSION),
+            Family::RecordHeader => (range.0, 4),
+            Family::CheckpointUnit => (0, 4),
             Family::Watermark => wide(crate::storage::store::WATERMARK_READS),
             Family::Link => wide(crate::host::link::READS),
             Family::Report => wide(report::READS),
