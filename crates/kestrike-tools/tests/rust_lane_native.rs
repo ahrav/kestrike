@@ -778,14 +778,19 @@ fn preflight_ends_at_a_record_whose_target_line_is_outside_the_form_the_build_re
 /// return and a line feed end each of the record's lines: the word `target-line` gives the
 /// target line without the carriage return, and the lane takes the output's name without it as
 /// well. A lane that kept the byte looked for an output directory whose name ends in it and
-/// ended there, for a record the build reads. The lane names the record's lineage.
+/// ended there, for a record the build reads. The lane names the record's lineage and the
+/// output of the record's name. The same record with an empty `Output: ` line, which the build
+/// refuses for a name that is no 16 lowercase hexadecimal digits, ends the lane with the name
+/// and that form: without the carriage return the name is empty, and a lane that tested only
+/// whether the named directory stands found the outputs directory itself and named it.
 #[test]
 fn preflight_reads_a_record_whose_lines_a_carriage_return_and_a_line_feed_end() {
     let set = measured_install(&ARCHIVES);
     let (lane, machine, lineage) = (&set.lane, &set.machine, &set.lineage);
     let (root, record, evidence) = preflight_tree(lane, machine, lineage, None);
     let returned = String::from_utf8(bytes(&record)).expect("the record is text");
-    written(&record, returned.replace('\n', "\r\n"));
+    let returned = returned.replace('\n', "\r\n");
+    written(&record, &returned);
     let step = preflight_run(lane, &root, &[]);
     let row = "a record of CRLF line ends";
     let failure = kept(&evidence.join("failure.txt"), &step, row);
@@ -797,6 +802,22 @@ fn preflight_reads_a_record_whose_lines_a_carriage_return_and_a_line_feed_end() 
     let native = kept(&evidence.join("native.txt"), &step, row);
     let line = format!("- install record lineage {}", hexdigest(&bytes(&record)));
     assert!(native.contains(&line), "{native}");
+    let output = " with generated crates/spdk-sys/src/generated/outputs/0123456789abcdef for `";
+    assert!(native.contains(output), "{native}");
+    let (root, record, evidence) = preflight_tree(lane, machine, lineage, None);
+    let unnamed = returned.replacen("Output: 0123456789abcdef\r\n", "Output: \r\n", 1);
+    assert_ne!(unnamed, returned);
+    written(&record, unnamed);
+    let step = preflight_run(lane, &root, &[]);
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    let row = "an empty output name of CRLF line ends";
+    let failure = kept(&evidence.join("failure.txt"), &step, row);
+    let reason = "names the output ``, which is no 16 lowercase hexadecimal digits";
+    assert!(failure.contains(reason), "{failure}{}", step.stderr);
+    assert!(
+        absent(&evidence.join("native.txt")),
+        "the lane named the outputs directory itself"
+    );
 }
 
 #[test]

@@ -1012,6 +1012,11 @@ native_identity() {
   # as well, where the build refuses the record.
   output=$(sed -n 's/^Output: //p' "${records[0]}")
   output=${output%$'\r'}
+  # The name is held to the form in which the crate's build takes it, 16 lowercase hexadecimal digits
+  # (crates/spdk-sys/native/select.rs, recorded). An empty name, as a line `Output: ` that a carriage return and
+  # a line feed end gives, would name the outputs directory itself, which stands.
+  [[ $output =~ ^[0123456789abcdef]{16}$ ]] \
+    || fail "${records[0]} names the output \`$output\`, which is no 16 lowercase hexadecimal digits"
   [ -d "crates/spdk-sys/src/generated/outputs/$output" ] \
     || fail "${records[0]} names the output $output, which crates/spdk-sys/src/generated/outputs lacks"
   measured=$(crates/spdk-sys/native/install.sh measure "$libdir" "$includedir" "$EVIDENCE" 2> "$EVIDENCE/measure.txt") \
