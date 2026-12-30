@@ -898,3 +898,35 @@ fn a_get_cancelled_with_its_fragments_on_the_link_gives_no_byte() {
         });
     }
 }
+
+/// The driver's test record holds what an engine handed a get that did not complete: each fragment its steps took, in their order. The owner holds an object of three fragments and the link drops every DATA frame of the third, so the get takes the first two and ends without its object: its terminal carries no byte, and the record holds exactly the first two fragments' bytes. A record that kept the first fragment alone would hold half of them, and a reader that holds a get's exposed bytes to its key's uploads would leave the second fragment unjudged.
+#[test]
+fn the_record_of_an_incomplete_get_holds_each_fragment_its_steps_took_in_their_order() {
+    use crate::net::geometry::FRAGMENT_LEN;
+    let two = 2 * FRAGMENT_LEN as usize;
+    let stored = payload(two + FRAGMENT_LEN as usize, 61);
+    scene_with(0x0E5D, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
+        scene.open(1);
+        let third = Selector::All(vec![
+            Selector::Kind(Kind::Data),
+            Selector::Fragments { first: 2, last: 2 },
+        ]);
+        install(&scene, vec![Rule::new(third, Effect::Drop)]);
+        let _exposing = crate::net::driver::expose();
+        let id = scene.submit(key(1), Request::Get, &[], 50_000);
+        let terminal = scene.end(id, 1_000);
+        assert_ne!(terminal.outcome, Outcome::Complete);
+        assert!(terminal.bytes().is_empty());
+        let exposed = crate::net::driver::take_exposed(&terminal);
+        let exposed = exposed.expect("the get's steps took a fragment");
+        assert_eq!(exposed.endpoint, 0);
+        assert!(
+            exposed.bytes == stored[..two],
+            "the record holds {} bytes, where the first two fragments are {two}",
+            exposed.bytes.len()
+        );
+        drop(terminal);
+        install(&scene, Vec::new());
+        scene.drain();
+    });
+}

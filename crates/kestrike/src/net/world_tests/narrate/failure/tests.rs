@@ -790,14 +790,22 @@ fn a_recorded_shortfall_names_the_minima_its_coverage_misses() {
     }
 }
 
+/// A recorded run that ends short of its minima places its minimum check
+/// at settlement. Root 24 of the broad profile is a witness drawn under the
+/// cluster world's `GENERATOR` 5: the first root from 1 upward whose run
+/// ends complete with fewer exact reads than the profile requires, which
+/// the case asserts as its premise.
 #[test]
 fn a_recorded_run_short_of_its_minima_places_its_minimum_check_at_settlement() {
-    let bytes = super::super::tests::recorded("cluster-broad", 11);
+    let bytes = super::super::tests::recorded("cluster-broad", 24);
     let narrated = narrate(&unique("settled"), &bytes, &["--failure"], &here());
     assert_eq!(narrated.code, 0, "{}", narrated.err);
     let text = narrated.text.unwrap();
     let lines = section(&text);
-    assert_eq!(lines[0], "failure: unsuccessful", "{lines:#?}");
+    assert_eq!(
+        lines[0], "failure: unsuccessful",
+        "the premise: root 24 of the broad profile ends short of a minimum: {lines:#?}"
+    );
     assert!(
         lines[1]
             .split_once(' ')
@@ -829,7 +837,11 @@ fn a_recorded_leak_names_its_probed_owner() {
 /// world's own collected-as-published rule among them; the passing upload
 /// run names its outcome and terminal alone. Every recorded identity here
 /// is a run site; `failures_name_the_record_boundary_that_raised_them` and
-/// the recorder's settled-identity test cover settlement.
+/// the recorder's settled-identity test cover settlement. Root 1 is a
+/// witness drawn under the cluster world's `GENERATOR` 5: the first root
+/// from 1 upward at which the stale-read control's plant takes effect, so
+/// its recorded run ends in its violation, which the case asserts as its
+/// premise.
 #[test]
 fn recorded_failures_name_their_site_and_rule() {
     let clock = "raised: at the clock boundary after ";
@@ -841,7 +853,7 @@ fn recorded_failures_name_their_site_and_rule() {
         ("cluster-stale-read", Some("raised: by turn ")),
         ("upload", None),
     ] {
-        let bytes = super::super::tests::recorded(profile, 3);
+        let bytes = super::super::tests::recorded(profile, 1);
         let narrated = narrate(&unique(profile), &bytes, &["--failure"], &here());
         let text = narrated.text.unwrap();
         let lines = section(&text);
@@ -853,7 +865,10 @@ fn recorded_failures_name_their_site_and_rule() {
             );
             continue;
         };
-        assert_eq!(lines[0], "failure: violation", "{profile}: {lines:#?}");
+        assert_eq!(
+            lines[0], "failure: violation",
+            "the premise: root 1 of {profile} ends in a violation: {lines:#?}"
+        );
         assert!(lines[2].starts_with(raised), "{profile}: {lines:#?}");
         assert!(lines[3].contains(" site=run "), "{profile}: {lines:#?}");
         assert!(
