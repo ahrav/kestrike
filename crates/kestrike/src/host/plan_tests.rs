@@ -101,6 +101,11 @@ use crate::storage::{
     VolumeWatermarks, WarmSource,
 };
 
+impl Plan {
+    /// The time ceiling that every plan gives an owner's capture policy, for the gated hardware tests.
+    pub(crate) const CAPTURE_CEILING_NS: u64 = super::CAPTURE_CEILING_NS;
+}
+
 /// The lab configuration of the plan's cases, built by the constructors the owner binary's loader calls, with the
 /// values of the owner binary's lab configuration: its largest object fills one extent with its metadata, since
 /// the plan's storage holds objects of one extent. An extent's payload is 62 units of 4 KiB, 253,952 bytes, and

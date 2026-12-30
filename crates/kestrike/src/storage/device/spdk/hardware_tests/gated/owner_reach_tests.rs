@@ -896,7 +896,7 @@ fn the_record_of_a_start_states_the_pairs_asked_and_the_pairs_granted_and_one_of
                 "pairs_requested": 2, "pairs": pairs, "entries": 128, "commands": 96,
             });
             assert_eq!(start["queue"], stated, "{row}");
-            assert_eq!(start.as_object().unwrap().len(), 13, "{row}");
+            assert_eq!(start.as_object().unwrap().len(), 15, "{row}");
         }
     }
 }
