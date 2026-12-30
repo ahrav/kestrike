@@ -2419,12 +2419,16 @@ fn one_child<'o>(serving: &str, note: &'o str, restart: &'o str) -> Option<(&'o 
     one.then_some((note, restart))
 }
 
-/// Whether `out`, the standard output of the bind tool's release, holds the tool's verdict `released` as
-/// a line of its own. The tool ends at status 0 with another verdict as well: for a function that left
+/// Whether `out`, the standard output of the bind tool's release, holds one verdict and that verdict is
+/// `released`. A line of the owner lock is no verdict, and every other line of the output is read as
+/// one. The tool ends at status 0 with another verdict as well: for a function that left
 /// the host, whose record it removes, for a record of an earlier boot, which it clears, and where the
-/// directory holds no record. None of those is a release of the devices that `start` bound.
+/// directory holds no record. None of those is a release of the devices that `start` bound, and an
+/// output that holds one of them beside `released` does not say which of the two the tool did.
 fn released(out: &str) -> bool {
-    out.lines().any(|line| line == "released")
+    let mut verdicts =
+        (out.lines()).filter(|line| !line.starts_with("kestrike-bind: owner lock: "));
+    verdicts.next() == Some("released") && verdicts.next().is_none()
 }
 
 /// What one of the two owner-side cases does beside the start, the serve time, the stop and the release.
@@ -2632,7 +2636,9 @@ fn the_kill_s_witnesses_are_held_to_the_child_that_the_readiness_line_named() {
 /// The release's witness is the bind tool's verdict `released` on a line of its own. The tool's other
 /// verdicts at status 0, a function that left the host, a record of an earlier boot, a directory with no
 /// record, an empty output and a line that only holds the word give no witness: a case that took status
-/// 0 alone would print the release's line for each of them.
+/// 0 alone would print the release's line for each of them. An output that holds `released` beside
+/// another verdict, ahead of it or behind it, gives none: a reading that took any line `released` would
+/// print the release's line for a tool that also found nothing to release.
 #[test]
 fn the_release_s_witness_is_the_bind_tool_s_verdict_released() {
     assert!(released("released\n"));
@@ -2642,6 +2648,8 @@ fn the_release_s_witness_is_the_bind_tool_s_verdict_released() {
         "skipped the controller 0000:00:1f.0, whose PCI function has left the host, and removed the record\n",
         "cleared the record of the earlier boot 7\n",
         "released by its owner\n",
+        "released\nnothing to release: the state directory /var/lib/kestrike/owner holds no mappings record\n",
+        "nothing to release: the state directory /var/lib/kestrike/owner holds no mappings record\nreleased\n",
         "",
     ] {
         assert!(!released(out), "{out:?}");
