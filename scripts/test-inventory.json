@@ -9260,6 +9260,7 @@
             "storage::recovery::read_mark_tests::a_member_the_suffix_binds_to_a_marked_member_s_slot_restores_with_a_clear_mark",
             "storage::recovery::read_mark_tests::a_unit_0_that_states_a_form_or_a_part_above_this_build_s_reads_refuses_with_the_cause_later",
             "storage::recovery::read_mark_tests::a_slot_s_version_is_the_one_its_unit_0_states_and_a_later_or_unread_unit_0_gives_none",
+            "storage::recovery::reference_fold_tests::drawn_logs_load_the_table_that_their_records_give_one_after_another",
             "storage::checkpoint::key_pair_tests::a_window_read_ahead_of_unit_0_waits_and_routes_under_the_pair_unit_0_states",
             "storage::checkpoint::key_pair_tests::a_unit_0_that_fails_both_of_its_reads_leaves_the_routing_to_the_reader_s_hasher",
             "storage::checkpoint::key_pair_tests::a_unit_0_that_fails_its_first_read_alone_routes_under_its_pair_and_stays_unread",
