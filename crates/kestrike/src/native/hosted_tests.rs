@@ -270,12 +270,12 @@ fn start_of_two(step: &str, state: &Path, owner: &str, standby: &str) -> (Kind, 
     start_behind(words(step, state, owner), &second)
 }
 
-/// The fixture's inventory with a next hop for [`STANDBY`]'s address beside the one it records.
+/// The fixture's inventory with a next hop for [`STANDBY`]'s address beside the one it records. Both addresses stand outside the inventory's subnet, so each hop is the subnet's router, under the one MAC the fixture records for it: the strict read of a mappings file refuses a second MAC for one hop address.
 fn mappings_of_two() -> Mappings {
     let mut inventory = mappings(false);
     let eni = inventory.eni.as_mut().expect("the fixture binds an ENI");
-    let standby = (Ipv4Addr::new(10, 0, 2, 8), [0x0a, 0, 0, 0, 1, 2]);
-    eni.next_hops.push(standby);
+    let (_, router) = eni.next_hops[0];
+    eni.next_hops.push((Ipv4Addr::new(10, 0, 2, 8), router));
     inventory
 }
 
@@ -648,7 +648,7 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
             endpoints: vec![0]
         }]
     );
-    // The one client of one owner's words: the words' identity and one slot, a window of 32 fragments with 32 boxes for the slot, the engine's fetch ladder of 30 resends 3 ms apart, 20 upload resends 3 ms apart, four bootstrap frames 5 ms apart, and the words' batch of 4 held to their reserve of 2.
+    // The one client of one owner's words: the words' identity and one slot, a window of 32 fragments with 32 boxes for the slot, the engine's fetch ladder of 30 resends 3 ms apart, 20 upload resends 3 ms apart, four bootstrap resends 5 ms apart, and the words' batch of 4 held to their reserve of 2.
     let client = ClientConfig {
         endpoint: 14_745_601,
         principal: 3_089,
@@ -2566,7 +2566,7 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
     assert_eq!(timed, 13, "the stages ahead of the stations: {end:?}");
     let _ = std::fs::remove_dir_all(&state);
 
-    // Two owners, of which the fixture's inventory records a next hop for the first alone.
+    // Two owners, of which the fixture's inventory records a next hop for the first alone: the refusal names the second peer's address, and not the first's.
     let state = scratch("start-fail-standby");
     let (kind, start) = start_of_two("start-fail", &state, ROUTED, STANDBY);
     let shown = run_in(kind, &start, &held(&state), (None, None), &counts, true);
@@ -2574,6 +2574,12 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
     let end = record(&state, "end");
     let facts = ["failed", "ok"].map(|key| value(&end, key));
     assert_eq!(facts, ["Stations", "true"], "{:?}", shown.said);
+    let named = |peer: &str| shown.said.iter().any(|line| line.contains(peer));
+    assert!(
+        named("Peer(10.0.2.8)") && !named("Peer(10.0.2.7)"),
+        "the peer with no next hop is the second: {:?}",
+        shown.said
+    );
     let _ = std::fs::remove_dir_all(&state);
 
     let view = Some(Stage::View);
@@ -3090,7 +3096,7 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
     ] {
         assert!(page.contains(stated), "the page states: {stated}");
     }
-    // The unit with a standby: a second `--peer` and `--endpoint`, and sixteen response buffers, eight for each owner's client. Each owner's client holds 32 receive buffers for each slot, so the 424 take 6 slots of both, 384 buffers, and not 7.
+    // The unit with a standby: a second `--peer` and `--endpoint`, and sixteen response buffers, eight for each owner's client. Each owner's client holds 32 receive buffers for each slot, so the 424 take the 384 boxes of 6 slots at both, and not the 448 of 7.
     let pair = unit.replace("read-response:8x16384", "read-response:16x16384");
     let pair = format!("{pair} --peer 10.0.2.8:7000 --endpoint 14745602");
     let Ok(Step::Start(Kind::Serve, pair)) = parse(pair.split(' ').skip(1).map(OsString::from))
@@ -3105,15 +3111,15 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
         };
         let hosted = words.hosted(&credential());
         assert_eq!(hosted.clients.len(), 2, "a client for each owner");
+        let boxes: u32 = hosted.clients.iter().map(|client| client.fetch.boxes).sum();
         let fit = crate::net::driver::boxes_fit(&hosted.clients, data as u32);
-        (hosted.validate().is_ok(), fit)
+        (hosted.validate().is_ok(), boxes, fit)
     };
     assert_eq!(
         [2, 6, 7].map(of_two),
-        [(true, true), (true, true), (true, false)],
+        [(true, 128, true), (true, 384, true), (true, 448, false)],
         "the unit's budget holds both clients, and their boxes fit to 6 slots"
     );
-    assert_eq!(2 * 6 * 32, 384);
     for stated in [
         "`--pool read-response:16x16384` in the place of the unit's eight, which the ten",
         "`--slots` at each owner, so these pools take 6 slots at the most for a unit of",
@@ -6682,7 +6688,8 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 }
 
 /// A start of an owner and its standby comes up over the scripted stages
-/// with an inventory that records a next hop for each address: it reports
+/// with an inventory that records a next hop for each address, which the
+/// strict read of a mappings file takes as the fixture writes it: it reports
 /// ready and ends by its rule for 0, and its `ready` and `end` records hold
 /// the keys a start of one owner writes, in that start's order, so no
 /// record names a peer. The start is sized for both clients. Under one
@@ -6699,6 +6706,19 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 )]
 #[test]
 fn a_start_of_an_owner_and_its_standby_comes_up_where_its_pools_hold_both_clients() {
+    // Premise: the inventory of two owners is one a start can be handed, since the strict read takes its written record as the fixture gives it.
+    let bound = scratch("inventory-of-two");
+    let written = bound.join("mappings");
+    mappings_of_two().write(&written).unwrap();
+    let read =
+        Mappings::read(&written).expect("premise: the strict read takes the inventory of two");
+    assert_eq!(
+        read,
+        mappings_of_two(),
+        "premise: the read gives the fixture"
+    );
+    let _ = std::fs::remove_dir_all(&bound);
+
     let keys = |state: &Path| {
         ["ready", "end"].map(|name| {
             let record = record(state, name);

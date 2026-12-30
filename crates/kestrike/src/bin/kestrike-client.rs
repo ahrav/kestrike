@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! kestrike-client serve --state <dir> --mappings <bind dir>/mappings \
-//!     --peer <owner IPv4>:<port> [--peer <standby IPv4>:<port>] \
+//!     --peer <owner IPv4>:<port> [--peer <second owner IPv4>:<port>] \
 //!     --shard <number> <identity words> <size words>
 //! kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>
 //! kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>
@@ -166,10 +166,10 @@
 //! --principal <n>                 the principal the client authenticates as
 //! --endpoint <n>                  the owner endpoint's identifier
 //!                                 of the owner at a `--peer`: once for each
-//!                                 `--peer`, twice at the most, the first for
-//!                                 the first `--peer` whatever words stand
-//!                                 between; a third is refused with the usage,
-//!                                 at 2
+//!                                 `--peer`, twice at the most, each for the
+//!                                 `--peer` of the same place, the first for
+//!                                 the first, whatever words stand between; a
+//!                                 third is refused with the usage, at 2
 //! --key-file <file>               an absolute path to a file closed to its group
 //!                                 and to others, as mode 0600 is, in a
 //!                                 directory only root and this user can write,
@@ -252,16 +252,23 @@
 //! pages. It is a start of the hosted client the library's `start` gives a
 //! service, with the words' clients in the place of a service's, one for
 //! each `--peer` in one slot that lists them in the words' order: its driver
-//! is lent the port's transport, it opens a session on each owner a
-//! `--peer` names and waits for none, and behind its `READY` line it answers the request
+//! is lent the port's transport and attempts a session with each owner a
+//! `--peer` names by itself, at the start and again inside the session
+//! policy's backoff while that owner does not answer. The start waits for
+//! no session, and behind its `READY` line it answers the request
 //! words below, one at a time, until its stop. Where its two `--peer`
 //! words name a shard's owner and the standby, in either order, a request
 //! is offered to the first one first and goes to the one
-//! that holds the shard's route, which moves to the owner of the higher
-//! tenure, so the service follows a takeover with no
-//! new start. A get in flight at the former owner when the route moves ends
-//! `Failed` and a put `Unknown`, neither is sent to the standby, and an
-//! object the standby does not hold reads `Missing`.
+//! that holds the shard's route. An owner's READY binds that route only
+//! where it answers the opening that is pending and the route admits its
+//! tenure, as it admits the higher tenure of a takeover, so the service can
+//! follow a takeover with no new start; a session that reads up at a tenure
+//! the route no longer admits is opened anew behind the leaving of the owner
+//! that served or behind a request. A get in flight at the former owner that
+//! the route's move decides ends `Failed`, and a put `Unknown` where a frame
+//! of it was handed to a send call and `NotStarted` where none was; a
+//! request whose deadline comes first ends `Expired`. None is sent to the
+//! other owner, and an object that owner does not hold reads `Missing`.
 //!
 //! `serve` takes the locks, reads the state directory's `end` record and is
 //! refused where it names a held release or its read fails, removes the `end` and `ready`

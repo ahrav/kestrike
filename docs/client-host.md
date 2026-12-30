@@ -44,35 +44,50 @@ stays on that host and is sent to nobody.
 `--peer` and `--endpoint` name one owner process: its address, its base port
 and its endpoint identifier. A unit names its shard's owner alone, as the
 unit above does, or the owner and its standby, with a second `--peer` and a
-second `--endpoint`: the first `--endpoint` is the first `--peer`'s, whatever
-words stand between them. Either of the two may be the standby: the
+second `--endpoint`: each `--endpoint` is the identifier of the owner at the
+`--peer` of the same place, the first for the first and the second for the
+second, whatever words stand between them. Either of the two may be the
+standby: the
 unit's one slot lists both in the order of the `--peer` words, a request is
 offered to the first one first, and the shard's route, which moves to the
 owner of the higher tenure, says which of them takes it. `--shard`,
 `--principal`, `--key-file` and `--slots` are given once and hold for both
-owners. A third `--endpoint` is refused with the usage, at 2. A count of
-`--endpoint` words other than the `--peer` words', and a third `--peer`, end
-the start at 1 with an `end` record whose `failed` reads `unstarted`.
+owners. A third `--endpoint` is refused with the usage, at 2, and so is a
+line with no `--endpoint`, as any missing word is: neither writes a record.
+Where every word stands and reads, one `--endpoint` for two `--peer` words,
+two for one, and a third `--peer` are words the configuration's checks
+refuse: the start ends at 1 with an `end` record whose `failed` reads
+`unstarted`.
 
 A shard that moves to its standby, behind a
 takeover, a planned handoff or a drain of its owner's host, answers at the
 standby's address from then on, and the unit keeps the words it was started
-with. A unit that names the standby follows the move with no restart: its
-client opens a session with the standby by itself, and from the standby's
-first READY as the shard's owner the slot's next request goes there. A get
-in flight at the former owner when the route moves ends `Failed` and a put
-`Unknown`, neither is sent to the standby, and an object the standby does
-not hold reads `Missing`. Such a unit needs of the standby's host what it
-needs of the owner's: a next hop for the standby's address in the mappings,
-which the bind writes from its own `--peer` words, so the bind ahead of the
-start names both addresses; the client's own address on a `client.<n>` line
-of the standby's configuration at the standby's start, under the principal,
-the key and the base port the owner's line has; and the standby's own
-endpoint identifier as the unit's second `--endpoint`. A `--peer` with no
+with. A unit that names both owners can follow the move with no restart. Its
+driver attempts a session with each owner it names by itself, at the start
+and, while that owner does not answer, again inside the session policy's
+backoff. An owner's READY binds the shard's route only where it answers the
+opening that is pending and the route admits its tenure, and the slot's next
+request then goes to that owner. Where an owner's session reads up at a
+tenure the route no longer admits, the driver opens it anew behind the
+leaving of the owner that served or behind a request, and while no owner of
+the slot holds the route a request ends `OwnerUnavailable` with nothing
+sent. A get in flight at the former owner that the route's move decides
+ends `Failed`, and a put `Unknown` where a frame of it was handed to a send
+call and `NotStarted` where none was; a request whose deadline comes first
+ends `Expired`. None is sent to the other owner, and an object that owner
+does not hold reads `Missing`. Such a unit needs of each owner's host what a
+unit of one owner needs of its one: a next hop for each owner's address in
+the mappings, which the bind writes from its own `--peer` words, so the bind
+ahead of the start names both addresses; the client's own address on a
+`client.<n>` line of each owner's configuration at that owner's start, with
+the unit's principal and the client's base port, and the principal's key in
+the key file that configuration names; and each owner's endpoint identifier
+as the `--endpoint` of its `--peer`'s place. A `--peer` with no
 next hop in the mappings fails the start at its stations stage, and a client
 under an identifier that is not its owner's opens no session there, which no
-outcome tells from an owner that does not answer. A step of a runbook that
-reads a unit's `--peer` is taken for each `--peer` the unit names.
+outcome tells from an owner that does not answer. The runbooks' steps that
+read a unit's `--peer` are written for a unit that names one owner, and no
+runbook covers a unit that names two.
 
 A unit that names one owner stays with it. Where the former owner is gone or
 has closed its endpoint, the unit's
@@ -174,7 +189,7 @@ two owners, 384 of the 424 buffers, and a seventh is refused the same way.
 A build
 ahead of this window took 16 buffers for each slot and 26 slots from the same
 pools: a unit of 14 slots or more needs a larger pool ahead of the new build.
-Beside the 600 of `--reserve` a pool takes 32 buffers more for each slot, up
+Beside the 600 of `--reserve` the pool of a unit of one owner takes 32 buffers more for each slot, up
 to 45 slots with `--pool packet-receive:2040x16384`. The reserve also holds
 the port's receive ring and a batch, and the port asks for a ring of the
 largest power of two that is at most half the pool's count: 512 below 2,048
@@ -535,9 +550,12 @@ recovery"). Three of them shape a caller that reads at a low rate:
   wants the change submits it as a new write, in order with the key's other
   writers.
 - **The first request behind a pause can fail while the owner serves.** A
-  client with no request in flight sends no probe, and it opens a session
+  client with no request in flight sends no probe, and a unit of one owner
+  opens a session
   again only behind a request of its own that drew no answer or found no
-  session (`crates/kestrike/src/net/driver/policy.rs`). Where the owner
+  session (`crates/kestrike/src/net/driver/policy.rs`); a unit of two owners
+  also opens one behind the leaving of the owner that served, toward its
+  other owner. Where the owner
   restarted during the pause, the first get behind it goes out on a session
   the owner no longer holds and ends as the first item states, however long
   the owner has served again. A get in flight when the new session arrives

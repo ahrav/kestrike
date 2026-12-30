@@ -415,8 +415,10 @@
 //! is the loader's, each one value for every owner; the program holds no
 //! key, no principal and no epoch of
 //! its own. Its rig over the process's native stages lends the clients'
-//! driver the port's transport, so a served start opens a session on each
-//! owner that answers and serves the request words of the `words` module, on its
+//! driver the port's transport, so the driver of a served start attempts a
+//! session with each owner by itself, at the start and again inside the
+//! session policy's backoff while that owner does not answer, and the start
+//! serves the request words of the `words` module, on its
 //! starter's thread, from behind its ready line until the service
 //! manager's stop or the word `loaded-stop`: each is a line over a socket
 //! of the state directory, and each but `status`, which reads back the

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 122 |
+| Revision | 124 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -836,7 +836,7 @@
   `mappings` file held the next hop for the target's address at its own start and the target's configuration
   held the client's line at the target's start (needs 4 and 5 below); this step starts nothing for it. So from the
   withdrawal on, each client process whose slot does not list the target reads nothing of the shard,
-  whatever the target serves. A unit over `kestrike-client` is such a process: its one slot lists its one
+  whatever the target serves. A unit over `kestrike-client` that names one `--peer` is such a process: its one slot lists its one
   peer. Three things end that: this step's start of the process toward the target; a
   second client process of the same service that stood ready toward the target ahead of the handoff (Expected
   invariant); or the shard's return to the former owner (Rollback or roll-forward). Behind a takeover no
@@ -859,7 +859,7 @@
   3. The target's endpoint identifier, for `--endpoint`: the `endpoint` line of the same file.
   4. A next hop for the target's address in the client host's `mappings` file. A client's bind writes that
      file from its `--peer` words, and a start whose peer has no next hop there fails. A bind takes more
-     than one `--peer`, and a start looks up its own peer's hop alone: a bind made ahead of the host's first
+     than one `--peer`, and a start that names one `--peer` looks up its own peer's hop alone: a bind made ahead of the host's first
      client start in the boot can record the standby's hop beside the owner's, and the start of this step
      then needs no further bind. A bind that leaves one hop unresolved is refused whole, and the run that
      shows a bind of both addresses and a start over its file reads `TBD - BLOCKS EXECUTION`. On a host where a

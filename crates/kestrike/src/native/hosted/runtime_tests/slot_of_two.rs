@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use sha2::{Digest, Sha256};
+
 use super::super::super::bringup::{ReleaseReport, ReleaseStage};
 use super::super::super::bringup_tests;
 use super::super::config::{Config, ConfigError, PrincipalKey};
@@ -418,7 +420,31 @@ fn serves_at(handle: &Handle, endpoint: usize, generation: u64) {
     }
 }
 
-/// The program's own start of two owners follows a takeover through its service, with no restart. The configuration is the one the program builds from two `--peer` words and an `--endpoint` for each, and the requests are the program's request words, each answered by one [`Service`] through the runtime's handle, as a served start answers them. An owner stands at endpoint 0 at generation 1, and `fill` and `get` each answer `ok`. That owner's process then stops, and an owner starts at endpoint 1 at generation 2 over a storage of its own, which holds no object. Once endpoint 1's row reads its session, with no request asked meanwhile, the same service answers `fill`, `put` and `get` with `ok`: the second `fill` stands there since `get` walks the fill set. A get of the put's key at the handle then completes with the object's bytes, which this case forms by the content generator alone, and names endpoint 1 as its decider. A start whose second client stood under another endpoint identifier than the words give for its peer opens no session with the standby, so the wait for endpoint 1's row runs out; one that listed the first client alone is no configuration of two peers.
+/// The fact that a complete get of the exercise's object `number` of `generation`, with `body` bytes of body, leaves in a reply: the object's name, `Complete`, and the SHA-256 of its metadata's length and its bytes. The bytes are the content generator's behind the key's 32, 48 of metadata and then the body, so the fact is formed here from the generator and SHA-256 alone, and from no function of the words' module.
+fn read_fact(number: u8, generation: u32, body: usize) -> String {
+    let object = crate::soak::content(number, generation, 32 + 48 + body);
+    let mut hash = Sha256::new();
+    hash.update(48_u32.to_be_bytes());
+    hash.update(&object[32..]);
+    let digest = hash.finalize();
+    let digits: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{number}.{generation}:Complete:{digits}")
+}
+
+/// The text of the pair `fact` in a reply's line, whose pairs stand a space apart behind its first word.
+fn fact_of<'r>(reply: &'r str, fact: &str) -> &'r str {
+    let mut pairs = reply
+        .split(' ')
+        .skip(1)
+        .filter_map(|pair| pair.split_once('='));
+    let found = pairs.find(|(name, _)| *name == fact);
+    found.map_or_else(
+        || panic!("the reply holds {fact}: {reply}"),
+        |(_, text)| text,
+    )
+}
+
+/// The program's own start of two owners follows a takeover through its service, with no restart. The configuration is the one the program builds from two `--peer` words and an `--endpoint` for each, and the requests are the program's request words, each answered by one [`Service`] through the runtime's handle, as a served start answers them. Each reply reads `ok` and is held to its fact, which this case forms by the content generator and SHA-256 alone. An owner stands at endpoint 0 at generation 1: `fill` publishes the fill set's four objects and `get` reads those four. That owner's process then stops, and an owner starts at endpoint 1 at generation 2 over a storage of its own, which holds no object. Once endpoint 1's row reads its session, with no request asked meanwhile, the same service answers `fill`, `put` and `get`: the second `fill` stands there since `get` walks the fill set, and the `get` behind the put reads five objects, the fill set's four and the put's, which the get at the owner could not read. A get of the put's key at the handle then completes with the object's bytes and names endpoint 1 as its decider. A start whose second client stood under another endpoint identifier than the words give for its peer opens no session with the standby, so the wait for endpoint 1's row runs out; one that listed the first client alone is no configuration of two peers.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -428,33 +454,51 @@ fn the_program_s_start_of_two_owners_answers_its_request_words_behind_a_takeover
     let asked = Arc::default();
     let runtime = owners_start(served_pair(), &asked);
     let (handle, mut service) = (runtime.handle(), Service::default());
-    let mut step = |ask: Ask, place: &str| {
+    let mut step = |ask: Ask, fact: &str, place: &str| {
         let Answer::Reply(reply) = service.answer(ask, &handle) else {
             panic!("{ask:?} asks for no stop");
         };
         assert!(reply.starts_with("ok "), "{ask:?} {place}: {reply}");
+        fact_of(&reply, fact).to_owned()
     };
     let (seed, limit) = (WORDS_SEED, LIMIT);
     let (fill, read) = (Ask::Fill { seed, limit }, Ask::Get { seed, limit });
+    // The facts of the fill set, whose four objects are numbered from 1 at the seed's generation, with the body lengths the exercise states.
+    let numbered = [8_192, 15_743, 200_000, 241_011].into_iter().zip(1_u8..);
+    let (published, filled): (Vec<_>, Vec<_>) = numbered
+        .map(|(body, number)| {
+            let published = format!("{number}.{seed}:Published");
+            (published, read_fact(number, seed, body))
+        })
+        .unzip();
+    let (published, filled) = (published.join(","), filled.join(","));
     ordered(&asked, Asked::Launch(0, 1));
     serves_at(&handle, 0, 1);
-    step(fill, "at the owner");
-    step(read, "at the owner");
+    assert_eq!(step(fill, "fill", "at the owner"), published);
+    assert_eq!(step(read, "get", "at the owner"), filled);
     // The takeover: the owner's process stops, and the standby serves the shard at the higher tenure.
     ordered(&asked, Asked::End(0));
     ordered(&asked, Asked::Launch(1, 2));
     serves_at(&handle, 1, 2);
-    step(fill, "behind the takeover");
+    assert_eq!(step(fill, "fill", "behind the takeover"), published);
     let put = Ask::Put {
         seed,
         cycle: WORDS_CYCLE,
         place: 0,
         limit,
     };
-    step(put, "behind the takeover");
-    step(read, "behind the takeover");
-    // The put's object by the content generator alone: number 100 at the generation of the seed and the cycle, whose first 32 bytes are the key and whose next 48 and 30,000 are the metadata and the body.
-    let object = crate::soak::content(100, WORDS_SEED + WORDS_CYCLE, 32 + 48 + 30_000);
+    // The put's object: number 100, the first place of its cycle, at the generation of the seed and the cycle, with 30,000 bytes of body.
+    let generation = WORDS_SEED + WORDS_CYCLE;
+    let named = format!("100.{generation}:Published");
+    assert_eq!(step(put, "put", "behind the takeover"), named);
+    let behind = format!("{filled},{}", read_fact(100, generation, 30_000));
+    assert_eq!(
+        step(read, "get", "behind the takeover"),
+        behind,
+        "the get behind the put reads the fill set and the put's object"
+    );
+    // The put's object by the content generator alone: its first 32 bytes are the key and its next 48 and 30,000 are the metadata and the body.
+    let object = crate::soak::content(100, generation, 32 + 48 + 30_000);
     let key = <[u8; 32]>::try_from(&object[..32]).expect("a key of 32 bytes");
     let ended = done(handle.wait(get(&handle, key)));
     assert_eq!(
