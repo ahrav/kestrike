@@ -4840,13 +4840,21 @@ a name beside the digest script among them, gives the rows that read it no verdi
 The row's directory goes on every way out of the row but one, a refusal and a recorded signal included: the
 worktree through `git worktree remove --force --force`, then the directory with Cargo's messages, its
 log and the build directory. A directory that cannot be removed is named on standard error as
-`start-form-overlays: TREE stays: WORDS`, and a run that would exit 0 then exits 3. The supervisor's
+`start-form-overlays: TREE stays: WORDS`, and a run that would exit 0 then exits 3. A directory that
+is removed behind a removal of the worktree that Git did not confirm, by a refusal or by a Git that
+did not start, is named as
+`start-form-overlays: TREE is removed, but Git did not confirm the removal of its worktree, so Git's record of the worktree may remain: WORDS`,
+with Git's words in `WORDS` on one line, and a run that would exit 0 then exits 3 as well. The tool
+reads no record of Git's behind that removal. Where `git worktree list --porcelain` in the checkout
+still lists `TREE`, `git worktree remove --force --force TREE` there clears that entry. The supervisor's
 end confirms that it cleared the build's process group, but for three ends: its exit 125, a signal that
 ended the supervisor itself, and a wait for it that failed behind its start. Behind one of those the
 tool makes the same removal and then says on standard error
 `start-form-overlays: TREE: the build's stop is not confirmed (WORDS), so a process of it can still run and write there`,
 with the end in `WORDS`; where the directory stays as well, the two are one line,
-`start-form-overlays: TREE stays: WORDS; the build's stop is not confirmed (WORDS), so a process of it can still run and write there`.
+`start-form-overlays: TREE stays: WORDS; the build's stop is not confirmed (WORDS), so a process of it can still run and write there`,
+and where the directory is removed behind a removal that Git did not confirm, the line of that
+removal stands in the same place, ahead of `; the build's stop is not confirmed`.
 The tool stops no such process, and the exit stays the row's own: 3, 1, or 128 plus the number behind
 a recorded signal. Behind a recorded signal the tool sends the supervisor SIGTERM once and looks for
 its end for 45 seconds, the supervisor's own grace and reap and 5 seconds. A supervisor that has not
@@ -4926,7 +4934,9 @@ package and the two tables that add no package, each refused lay, a declared pat
 above a file that a patch changes, over a start commit of the case's own that tracks the link, each scratch directory the tool refuses, a
 recorded signal and a refused line of a passing run, a stop of the build that the supervisor's end does
 not confirm, by its exit 125, by a signal that ended it and behind a recorded signal, with a directory
-that stays beside it, and what each end of the supervisor confirms, a supervisor that takes no SIGTERM,
+that stays beside it, a directory that is removed behind a removal of the worktree that a stand-in
+for Git refuses, alone and beside such a stop, with the entry that Git still lists and the command
+that clears it, and what each end of the supervisor confirms, a supervisor that takes no SIGTERM,
 which the tool leaves at its bound with the tree, and a tool started with SIGTERM ignored, whose
 supervisor still takes the tool's SIGTERM, a signal ahead of the build, during `cargo metadata` and
 during the read of the configuration, behind which no further step starts, the table against the cell's recipe, the walk

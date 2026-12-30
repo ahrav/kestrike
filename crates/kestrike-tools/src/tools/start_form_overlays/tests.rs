@@ -1671,6 +1671,99 @@ fn a_stop_of_the_build_that_is_not_confirmed_is_said_behind_the_removal_and_keep
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
+/// The stand-in for a Git that does not confirm the removal of a worktree: it answers a call
+/// whose words hold `worktree remove` with two lines on standard error and exit 128, and hands
+/// every other call to the host's Git, whose path takes the place of `HOST_GIT`.
+const REFUSING: &str = "#!/bin/sh\n\
+    case \" $* \" in *' worktree remove '*)\n\
+    printf 'fatal: the removal is refused\\nfor a cause of two lines\\n' >&2\n\
+    exit 128;;\n\
+    esac\n\
+    exec HOST_GIT \"$@\"\n";
+
+/// A row's directory that is removed behind a removal of the worktree that Git refused is named
+/// as removed, and not as a tree that stays: the line says that Git's record of the worktree may
+/// remain and holds Git's words, here two lines of a stand-in's, on one line. A run that would
+/// exit 0 exits 3 behind it. The row's directory is gone, and Git still lists the tree. Beside a
+/// stop of the build that is not confirmed the two are one line, and the exit stays the row's
+/// own. `git worktree remove --force --force TREE` in the checkout then clears the entry Git
+/// lists, since Git removes its record alone where the tree is gone. Each expected tree is the
+/// working directory the stand-in for Cargo recorded.
+#[test]
+fn a_directory_removed_behind_a_removal_git_refused_is_named_removed_and_not_as_one_that_stays() {
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let host = host_git();
+    let host = host.to_str().expect("the host's Git has a path of text");
+    installed(
+        &fixture.root.join("bin/git"),
+        &REFUSING.replace("HOST_GIT", host),
+    );
+    let rows = [fixture.row("one")];
+    // The start tree of the last build, as the stand-in for Cargo recorded it.
+    let tree = || {
+        let cwd = fixture.recorded("cargo.cwd");
+        cwd.lines().last().expect("a build ran").to_owned()
+    };
+    let removed = |tree: &str| {
+        format!(
+            "start-form-overlays: {tree} is removed, but Git did not confirm the removal of its \
+             worktree, so Git's record of the worktree may remain: git -C {} worktree remove \
+             --force --force {tree}: fatal: the removal is refused\\nfor a cause of two lines",
+            fixture.top.display()
+        )
+    };
+
+    let (exit, out, said) = fixture.run(&rows);
+    let first = tree();
+    let passed = format!("one: compiles over {}\n", fixture.start);
+    assert_eq!(
+        (exit, out, said),
+        (NO_VERDICT, passed, format!("{}\n", removed(&first))),
+        "a row that compiles"
+    );
+    let listed = fixture.git(&["worktree", "list", "--porcelain"]);
+    let entry = format!("worktree {first}");
+    assert!(listed.lines().any(|line| line == entry), "{listed}");
+    assert_eq!(
+        fixture.left(),
+        (Vec::new(), 2),
+        "the row's directory is gone, and Git lists its tree beside the checkout"
+    );
+
+    fs::write(fixture.root.join("bin/tools.exit"), "125").unwrap();
+    let laid = message(
+        "E0599",
+        "no method named ring",
+        Some(("src/kind/measure.rs", 4)),
+        None,
+    );
+    fixture.plan("one", &failing(&[laid]));
+    let (exit, out, said) = fixture.run(&rows);
+    let second = tree();
+    let broken = "one: src/kind/measure.rs:4: error[E0599]: no method named ring\n";
+    let joined = format!(
+        "{}; the build's stop is not confirmed (the supervisor's exit 125), so a process of it \
+         can still run and write there\n",
+        removed(&second)
+    );
+    assert_eq!(
+        (exit, out.as_str(), said),
+        (BROKEN, broken, joined),
+        "beside a stop of the build that is not confirmed"
+    );
+
+    for tree in [first.as_str(), second.as_str()] {
+        fixture.git(&["worktree", "remove", "--force", "--force", tree]);
+    }
+    assert_eq!(
+        fixture.left(),
+        (Vec::new(), 1),
+        "the command clears each entry"
+    );
+}
+
 /// What each end of the supervisor says of the build's stop, from supplied results. A supervisor
 /// that did not start ran no build, so its error names no process that can still run, where a
 /// wait that failed behind a start does; the exit 125 and an end by a signal confirm no stop, and

@@ -183,10 +183,14 @@ impl RowTree {
     ///
     /// # Errors
     ///
-    /// `TREE stays: WORDS`, with Git's refusal of the removal or the directory with the error's
-    /// kind.
+    /// `TREE stays: DIRECTORY: KIND` for a directory that could not be removed, with the error's
+    /// kind; and, for a directory that is removed behind a removal of the worktree that Git did
+    /// not confirm, by a refusal or by a Git that did not start, `TREE is removed, but Git did not
+    /// confirm the removal of its worktree, so Git's record of the worktree may remain: WORDS`,
+    /// with Git's words escaped onto one line. The function reads no record of Git's, so the
+    /// second text says of that record only that it may remain.
     fn removed(&self, top: &Path, children: &Environ) -> Result<(), String> {
-        let stays = |words: String| format!("{} stays: {words}", self.tree.display());
+        let tree = self.tree.display();
         let mut refusal = None;
         if fs::symlink_metadata(&self.tree).is_ok() {
             let remove = [
@@ -198,9 +202,14 @@ impl RowTree {
             ];
             refusal = git(children, top, &remove).err();
         }
-        match fs::remove_dir_all(&self.directory) {
-            Err(error) => Err(stays(unread(&self.directory, &error))),
-            Ok(()) => refusal.map_or(Ok(()), |words| Err(stays(words))),
+        match (fs::remove_dir_all(&self.directory), refusal) {
+            (Err(error), _) => Err(format!("{tree} stays: {}", unread(&self.directory, &error))),
+            (Ok(()), None) => Ok(()),
+            (Ok(()), Some(words)) => Err(format!(
+                "{tree} is removed, but Git did not confirm the removal of its worktree, so \
+                 Git's record of the worktree may remain: {}",
+                escaped(&words)
+            )),
         }
     }
 }
@@ -783,11 +792,15 @@ fn built(
 /// row's tree. The row's directory is removed on every way out but one: where the supervisor
 /// still runs behind the tool's SIGTERM, so the build can still write there, the tool removes
 /// nothing. The text
-/// is `TREE stays: WORDS` for a directory that stays; `TREE: the build's stop is not confirmed
-/// (WORDS), so a process of it can still run and write there` behind an end of the supervisor that
-/// [`unconfirmed`] names; the first with `; ` and the second's words behind `TREE: ` where
-/// both hold; and `TREE stays: the build's stop is not confirmed (WORDS), so a process of it can
-/// still run and write there` for the tree that the tool left, with the words of [`unanswered`].
+/// is the refusal of `RowTree::removed` for a removal that failed, `TREE stays: WORDS` for a
+/// directory that stays and `TREE is removed, but Git did not confirm the removal of its
+/// worktree, so Git's record of the worktree may remain: WORDS` for one that is gone behind a
+/// removal of the worktree that Git did not confirm; `TREE: the build's stop is not confirmed
+/// (WORDS), so a process of it can still run and write there` behind an end of the supervisor
+/// that [`unconfirmed`] names; the removal's refusal with `; ` and the second's words behind
+/// `TREE: ` where both hold; and `TREE stays: the build's stop is not confirmed (WORDS), so a
+/// process of it can still run and write there` for the tree that the tool left, with the words
+/// of [`unanswered`].
 fn judged(
     run: &Run<'_>,
     row: &Row<'_>,
@@ -832,7 +845,7 @@ fn judged(
             words,
             stays: false,
         }) => Some(match place.removed(run.top, children) {
-            Err(stays) => format!("{stays}; {}", unstopped(&words)),
+            Err(removal) => format!("{removal}; {}", unstopped(&words)),
             Ok(()) => format!("{tree}: {}", unstopped(&words)),
         }),
         None => place.removed(run.top, children).err(),
@@ -843,11 +856,13 @@ fn judged(
 /// `checked` judges each row of `run` and returns the tool's exit. It writes one line a row on
 /// `out`, or one line for each error of a row, each with its characters that are no printing ones
 /// escaped, so a refusal of several lines stays one line; and each notice on `said`, with one line
-/// for a row whose directory stays or whose build's stop is not confirmed.
+/// for a row whose directory stays, whose directory is removed behind a removal of the worktree
+/// that Git did not confirm, or whose build's stop is not confirmed.
 ///
 /// The exit is 0 where every row compiles; [`BROKEN`] where a row has an error in a laid file;
-/// else [`NO_VERDICT`] where a row got no verdict, where a refusal stands ahead of every row or
-/// where a row's directory stays; 128 plus the signal's number behind a recorded signal, with the
+/// else [`NO_VERDICT`] where a row got no verdict, where a refusal stands ahead of every row,
+/// where a row's directory stays or where Git did not confirm the removal of a row's worktree;
+/// 128 plus the signal's number behind a recorded signal, with the
 /// directory of a row whose supervisor still runs left and named, each other of the
 /// rows' directories removed and the row it ended unprinted; and [`UNWRITTEN`] where a write of a
 /// line on `out` failed, behind one line on `said` that names it. The record of the signals is
@@ -881,7 +896,7 @@ pub(super) fn checked(run: &Run<'_>, out: &mut dyn Write, said: &mut dyn Write) 
                     None => judged(run, row, (&head, &scratch), &children, said),
                 };
                 if let Some(words) = stays {
-                    // The exit says that a directory stays where standard error takes no line.
+                    // The exit says that a removal failed where standard error takes no line.
                     let _ = writeln!(said, "{NAME}: {words}");
                     if exit == 0 {
                         exit = NO_VERDICT;
