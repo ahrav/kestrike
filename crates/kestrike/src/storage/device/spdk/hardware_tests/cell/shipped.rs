@@ -347,6 +347,7 @@ impl Plan {
             keys_max: sizes.keys_max,
             object_bytes: sizes.object_bytes,
             engine_bytes: sizes.engine_bytes,
+            engine_absent: false,
             volume_iops: sizes.rates.map(|(operations, _)| operations),
             volume_bytes_per_sec: sizes.rates.map(|(_, bytes)| bytes),
             owners,
