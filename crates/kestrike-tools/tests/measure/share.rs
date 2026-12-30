@@ -3241,6 +3241,87 @@ fn a_rung_over_device_queues_of_one_half_is_unlike_one_over_both() {
     }));
 }
 
+fn swept_on_both_roads(text: String, road: &str, map: &str) -> String {
+    let text = text.replace("\"road\": \"spdk\"", &format!("\"road\": \"{road}\""));
+    let held = "\"held_rung\": 2, ";
+    let own = format!("{held}\"road\": \"{road}\", \"processor_queues\": {map}, ");
+    let ceilings = format!(
+        "\"ceilings\": [{{\"load\": \"random-read\", \"size\": \"workload\", \
+         \"road\": \"{road}\", \"ceiling\": {{\"payload_bytes_per_s\": {CEILING}}}}}], \"climbs\": ["
+    );
+    swapped(swapped(text, held, &own), "\"climbs\": [", &ceilings)
+}
+
+fn through_spdk(text: String, ids: &str) -> String {
+    let held = "\"depth\": 32, \"queues\": 2, ";
+    let text = swept_on_both_roads(text, "spdk", "null");
+    swapped(text, held, &format!("{held}\"queue_ids\": {ids}, "))
+}
+
+#[test]
+fn a_climb_that_states_its_own_queues_gives_the_ceiling_s_queue_spread() {
+    const ODD: &str = "[[8, 9], [9, 11]]";
+    fn on_kernel(text: String) -> String {
+        text.replace("\"road\": \"spdk\"", "\"road\": \"kernel\"")
+    }
+    let returned: Edit = |name, text| match name.split_once('-') {
+        Some(("sweep", _)) => swept_on_both_roads(text, "kernel", ODD),
+        Some(("raw", _)) => on_kernel(text),
+        _ => text,
+    };
+    let reasons = [
+        "the settings differ in queue spread: the ceiling sweep-0 has",
+        "queue spread: 2 device queues, 2 of them odd",
+        "queue spread: 2 device queues, 1 of them odd",
+    ];
+    refused("unlike", &reasons, &edited("hit", "half", returned));
+    let even: Edit = |name, text| match name.split_once('-') {
+        Some(("sweep", _)) => swept_on_both_roads(text, "kernel", "[[8, 8], [9, 10]]"),
+        Some(("raw", _)) => on_kernel(text),
+        _ => text,
+    };
+    let none = [
+        reasons[0],
+        "queue spread: 2 device queues, 0 of them odd",
+        reasons[2],
+    ];
+    refused("unlike", &none, &edited("hit", "half", even));
+    let alike: Edit = |name, text| match name.split_once('-') {
+        Some(("sweep", _)) => swept_on_both_roads(text, "kernel", ODD),
+        Some(("raw", at)) if !at.starts_with("state") => {
+            swapped(on_kernel(text), "[[8, 9], [9, 10],", "[[8, 9], [9, 11],")
+        }
+        _ => text,
+    };
+    judged(&edited("hit", "half", alike));
+    let one_half: Edit = |name, text| match name.split_once('-') {
+        Some(("sweep", _)) => through_spdk(text, "[2, 4]"),
+        _ => text,
+    };
+    refused("unlike", &reasons, &edited("hit", "half", one_half));
+    let other_half: Edit = |name, text| match name.split_once('-') {
+        Some(("sweep", _)) => through_spdk(text, "[1, 3]"),
+        _ => text,
+    };
+    refused("unlike", &none, &edited("hit", "half", other_half));
+    let both_halves: Edit = |name, text| match name.split_once('-') {
+        Some(("sweep", _)) => through_spdk(text, "[1, 2]"),
+        _ => text,
+    };
+    judged(&edited("hit", "half", both_halves));
+    let no_queue: Edit = |name, text| match name.split_once('-') {
+        Some(("sweep", _)) => through_spdk(text, "[0, 1]"),
+        _ => text,
+    };
+    let reasons = ["names the queue ID 0 at climbs.3.rungs.2.queue_ids"];
+    refused("unread", &reasons, &edited("hit", "half", no_queue));
+    let unstated: Edit = |name, text| match name.split_once('-') {
+        Some(("sweep", _)) => swept_on_both_roads(text, "spdk", "null"),
+        _ => text,
+    };
+    judged(&edited("hit", "half", unstated));
+}
+
 #[test]
 fn a_condition_that_ended_at_another_instant_than_the_series_states_is_refused() {
     let again: Edit = |name, text| match name {

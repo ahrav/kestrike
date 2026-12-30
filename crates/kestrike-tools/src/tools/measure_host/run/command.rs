@@ -32,6 +32,8 @@ measure-host share. THE DATA OF EACH NAMED DRIVE IS LOST. Run it as root, with n
 KIND names a workload file of the kind ebs, nvme or hdd.
 Each --ceiling is the record of measure-raw sweep for the --drive of its serial, made with --workload
 verification/measurement/targets/workload-KIND.json and a --span of whole GiB. That span is the owner's volume.
+The raw sides run on the kernel's road: a ceiling on SPDK's is refused, and so is a sweep of --road both whose
+ceilings name SPDK's road, or none, for the load.
 Several drives, a sweep of an earlier boot and one whose held rung stands fewer seconds into its load than
 --burst-s take their ceiling from a raw point over all drives first.
 CPUS are an owner's own processors, two or more below 128, and --raw-cpus those of the raw queues. Each drive

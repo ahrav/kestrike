@@ -11,10 +11,36 @@ const REPEATS_MAX: u32 = 2;
 pub(super) enum Bound {
     /// The last rate that `climbed` read is the ceiling.
     Drive,
-    /// The limit that prevented the climb from establishing a plateau: `processors`, `depth`, both
-    /// or `repeats`.
     Unsettled(&'static str),
     Cut,
+}
+
+impl Bound {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Bound::Drive => "drive",
+            Bound::Unsettled(_) => "unsettled",
+            Bound::Cut => "cut",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ClimbLimits {
+    pub(super) depth: u64,
+    pub(super) queues: u64,
+    /// What bounds `queues`: alone, and together with the depth.
+    pub(super) ran_out: [&'static str; 2],
+}
+
+impl From<u64> for ClimbLimits {
+    fn from(processors: u64) -> ClimbLimits {
+        ClimbLimits {
+            depth: DEPTH_MAX,
+            queues: processors,
+            ran_out: ["processors", "processors and depth"],
+        }
+    }
 }
 
 pub(super) fn rises(from: u64, to: u64) -> bool {
@@ -26,17 +52,18 @@ pub(super) fn doubled(most: u64) -> u64 {
 }
 
 pub(super) fn climbed<E>(
-    listed: u64,
+    limits: impl Into<ClimbLimits>,
     whole: impl Fn(u64, u64) -> bool,
     adds: impl Fn(u64, u64) -> bool,
     mut rung: impl FnMut(u64, u64) -> Result<u64, E>,
 ) -> Result<Bound, E> {
-    let reached = doubled(listed);
+    let limits = limits.into();
+    let reached = doubled(limits.queues);
     let (mut depth, mut queues, mut repeats, mut halved) = (1, 1, 0, 0);
     let mut rate = rung(depth, queues)?;
     'climb: loop {
         let mut most = 0;
-        if depth < DEPTH_MAX {
+        if depth < limits.depth {
             most = rung(2 * depth, queues)?;
             if rises(rate, most) {
                 (depth, rate) = (2 * depth, most);
@@ -47,18 +74,19 @@ pub(super) fn climbed<E>(
         loop {
             more *= 2;
             if more > reached {
-                return Ok(Bound::Unsettled(match depth < DEPTH_MAX {
-                    true => "processors",
-                    false => "processors and depth",
+                let [alone, with_depth] = limits.ran_out;
+                return Ok(Bound::Unsettled(match depth < limits.depth {
+                    true => alone,
+                    false => with_depth,
                 }));
             }
             let wider = rung(depth, more)?;
             if rises(rate, wider) {
                 (queues, rate) = (more, wider);
-                if depth == DEPTH_MAX {
-                    let half = rung(DEPTH_MAX / 2, queues)?;
+                if depth == limits.depth {
+                    let half = rung(limits.depth / 2, queues)?;
                     if !rises(half, rate) {
-                        (depth, rate) = (DEPTH_MAX / 2, half);
+                        (depth, rate) = (limits.depth / 2, half);
                     }
                 }
                 continue 'climb;
@@ -67,7 +95,7 @@ pub(super) fn climbed<E>(
             (most, last) = (most.max(wider), wider);
             let tried = adds(queues, more) || !adds(queues, reached);
             let settled = whole(more / 2, more) && flat > 0;
-            if settled || (flat >= 2 && tried && !whole(more, listed)) {
+            if settled || (flat >= 2 && tried && !whole(more, limits.queues)) {
                 break;
             }
         }
@@ -79,27 +107,51 @@ pub(super) fn climbed<E>(
             (rate, repeats) = (held, repeats + 1);
             continue;
         }
-        if depth < DEPTH_MAX {
+        if depth < limits.depth {
             return Ok(Bound::Drive);
         }
         if halved < queues {
             halved = queues;
-            let half = rung(DEPTH_MAX / 2, queues)?;
+            let half = rung(limits.depth / 2, queues)?;
             if !rises(half, held) {
-                (depth, rate) = (DEPTH_MAX / 2, half);
+                (depth, rate) = (limits.depth / 2, half);
                 continue;
             }
         }
-        let traded = rung(DEPTH_MAX / 2, 2 * queues)?;
+        let traded = rung(limits.depth / 2, 2 * queues)?;
         if rises(traded, held) {
             return Ok(Bound::Unsettled("depth"));
         }
-        (depth, queues, rate) = (DEPTH_MAX / 2, 2 * queues, traded);
+        (depth, queues, rate) = (limits.depth / 2, 2 * queues, traded);
     }
 }
 
 pub(super) fn reaches(ceiling: u64, rate: u64) -> bool {
     u128::from(rate) * 100 >= u128::from(ceiling) * PLATEAU_PERCENT
+}
+
+/// `p99_ns` is `None` for a p99 in fio's last latency bin, which holds every longer request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Reached {
+    pub(super) bound: Bound,
+    pub(super) bytes_per_s: u64,
+    pub(super) p99_ns: Option<u64>,
+}
+
+/// Among `Bound::Drive` roads within 2 percent of the highest `bytes_per_s` across all roads,
+/// `better` treats a `p99_ns` of `None` as `u64::MAX` and returns the first index with the lowest
+/// resulting value. It returns `None` if the candidate set is empty or any road has `Bound::Cut`.
+pub(super) fn better(roads: &[Reached]) -> Option<usize> {
+    if roads.iter().any(|road| road.bound == Bound::Cut) {
+        return None;
+    }
+    let most = roads.iter().map(|road| road.bytes_per_s).max()?;
+    let near = roads
+        .iter()
+        .enumerate()
+        .filter(|(_, road)| road.bound == Bound::Drive && reaches(most, road.bytes_per_s));
+    near.min_by_key(|(_, road)| road.p99_ns.unwrap_or(u64::MAX))
+        .map(|(at, _)| at)
 }
 
 #[cfg(test)]

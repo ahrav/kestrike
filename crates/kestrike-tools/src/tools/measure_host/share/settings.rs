@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::super::unit::{Refusal, drive_name, namespace, refusal};
+use super::ceiling::Climbed;
 use super::series::{Doc, Load, Metric, Series, Side};
 use crate::measure::reader::Value;
 use crate::measure::samples::PHASES;
@@ -197,7 +198,7 @@ pub(super) fn declared(series: &Series) -> Settings {
 }
 
 pub(super) fn climbed(
-    (of, record, rung): (String, &Doc, &str),
+    (of, record, climbed): (String, &Doc, &Climbed),
     series: &Series,
 ) -> Result<Settings, String> {
     let mut settings = condition(of, record, series.workload.kind())?;
@@ -206,7 +207,10 @@ pub(super) fn climbed(
         ("sizes", split(record, series)?),
     ]);
     settings.held.extend(written(record, series.metric)?);
-    settings.held.extend(place(record, |read| read(rung))?);
+    let rung = |read: Read<'_>| read(&climbed.rung);
+    settings
+        .held
+        .extend(place(record, rung, Some(&climbed.path))?);
     Ok(settings)
 }
 
@@ -217,9 +221,49 @@ pub(in super::super) fn spread(queues: &BTreeSet<u64>) -> String {
     format!("{} device queues, {odd} of them odd", queues.len())
 }
 
+/// With `climb` set to the rung's climb, `rung_queues` reads the first N entries of the climb's
+/// `processor_queues` for a rung of N queues, or each of the rung's `queue_ids` less one when the
+/// climb's `processor_queues` is null or absent and `queue_ids` is present and non-null. If
+/// `climb` is `None` or both fields are null or absent, it reads the first N entries of the
+/// `processor_queues` of the drive whose serial the rung names.
+pub(in super::super) fn rung_queues(
+    record: &Doc,
+    climb: Option<&str>,
+    rung: &str,
+) -> Result<BTreeSet<u64>, String> {
+    let serial = record.text(&format!("{rung}.serial"))?;
+    let own = |at: &usize| record.text(&format!("drives.{at}.serial")) == Ok(serial);
+    let at = (0..record.count("drives")?).find(own);
+    let at = at.ok_or(format!("{} has a rung of no drive it names", record.name))?;
+    let stated = |path: String| match record.at(&path) {
+        Ok(Value::Null) | Err(_) => None,
+        Ok(_) => Some(path),
+    };
+    let map = climb.and_then(|climb| stated(format!("{climb}.processor_queues")));
+    let ids = climb.and_then(|_| stated(format!("{rung}.queue_ids")));
+    let first = |map: &str| -> Result<BTreeSet<u64>, String> {
+        let queues = 0..record.number(&format!("{rung}.queues"))?;
+        let queue = |own: u64| record.number(&format!("{map}.{own}.1"));
+        queues.map(queue).collect()
+    };
+    match (map, ids) {
+        (Some(map), _) => first(&map),
+        (None, Some(ids)) => {
+            let queue = |own: usize| {
+                let id = record.number(&format!("{ids}.{own}"))?;
+                let none = || format!("{} names the queue ID 0 at {ids}", record.name);
+                id.checked_sub(1).ok_or_else(none)
+            };
+            (0..record.count(&ids)?).map(queue).collect()
+        }
+        (None, None) => first(&format!("drives.{at}.processor_queues")),
+    }
+}
+
 fn place(
     record: &Doc,
     over: impl Fn(Read<'_>) -> Result<String, String>,
+    climb: Option<&str>,
 ) -> Result<[(&'static str, String); 3], String> {
     let road = |path: &str| Ok(record.text(&format!("{path}.road"))?.to_owned());
     let shape = |path: &str| {
@@ -227,20 +271,11 @@ fn place(
         let queues = record.number(&format!("{path}.queues"))?;
         Ok(format!("depth {depth} on {queues} queues"))
     };
-    let spread = |path: &str| {
-        let serial = record.text(&format!("{path}.serial"))?;
-        let own = |at: &usize| record.text(&format!("drives.{at}.serial")) == Ok(serial);
-        let at = (0..record.count("drives")?).find(own);
-        let at = at.ok_or(format!("{} has a rung of no drive it names", record.name))?;
-        let queue = |own: u64| record.number(&format!("drives.{at}.processor_queues.{own}.1"));
-        let queues = 0..record.number(&format!("{path}.queues"))?;
-        let queues = queues.map(queue).collect::<Result<BTreeSet<_>, _>>()?;
-        Ok(spread(&queues))
-    };
+    let queues = |rung: &str| Ok(spread(&rung_queues(record, climb, rung)?));
     Ok([
         ("road", over(&road)?),
         ("rung", over(&shape)?),
-        (SPREAD, over(&spread)?),
+        (SPREAD, over(&queues)?),
     ])
 }
 
@@ -322,7 +357,7 @@ pub(super) fn raw(of: String, side: &Side, series: &Series) -> Result<Settings, 
         ("planned length", length),
     ]);
     held.extend(written(record, series.metric)?);
-    held.extend(place(record, rungs)?);
+    held.extend(place(record, rungs, None)?);
     if series.load == Load::Saturation {
         held.extend(left_out(record, "settled")?);
     }
