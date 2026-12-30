@@ -232,7 +232,8 @@ impl HeldDirectory {
     /// The returned `Self` keeps the directory open after the caller closes `directory`.
     pub fn duplicate(directory: std::os::fd::BorrowedFd<'_>) -> io::Result<Self> {
         let held = Self(File::from(directory.try_clone_to_owned()?));
-        match held.metadata()?.is_dir() {
+        let own = Opened::Descriptor(&held.0).read("fstat", || held.metadata())?;
+        match own.is_dir() {
             true => Ok(held),
             false => Err(io::Error::from_raw_os_error(libc::ENOTDIR)),
         }
@@ -638,8 +639,17 @@ impl HeldDirectory {
         Ok((named.dev(), named.ino()) == (own.dev(), own.ino()))
     }
 
+    /// `links_placed` reports whether `name`, on the held directory's mount, links `file`, which still has a name.
+    ///
+    /// # Errors
+    ///
+    /// `links_placed` propagates the errors of [`placed`](Self::placed), including `NotFound` when `name` is absent. A
+    /// metadata read of the pinned entry or of `file` fails as [`Opened::read`] states, so its `NotFound` is the
+    /// lookup's alone.
     pub(crate) fn links_placed(&self, name: &OsStr, file: &File) -> io::Result<bool> {
-        let (named, own) = (self.placed(name)?.metadata()?, file.metadata()?);
+        let pinned = self.placed(name)?;
+        let named = Opened::Named(name).read("fstat", || pinned.metadata())?;
+        let own = Opened::Descriptor(file).read("fstat", || file.metadata())?;
         Ok(own.nlink() > 0 && (named.dev(), named.ino()) == (own.dev(), own.ino()))
     }
 

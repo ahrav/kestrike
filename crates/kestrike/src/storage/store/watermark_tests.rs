@@ -1410,6 +1410,111 @@ fn a_file_lengthened_inside_a_whole_record_refuses_a_load_and_the_next_raise_in_
     assert!(behind == lengthened, "the refused raise wrote no slot");
 }
 
+/// A `NotFound` that a metadata read of an open descriptor answers says nothing of the log's name. The reload reads
+/// the file it published behind its directory's sync, once for its owner and once, with its entry, for its name.
+/// The sweep reads the log beside a marked stage for its links, and its entry once more behind the write-back. Each
+/// read that fails so answers kind `Other` in the read's own words: no reload reports a lost log, no sweep a
+/// replaced one, and the sweep keeps the stage. The rows with no place run with no failed read.
+#[test]
+fn a_metadata_read_that_answers_not_found_behind_an_open_reports_no_lost_log() {
+    use std::cell::RefCell;
+    use std::os::fd::AsFd;
+    use std::rc::Rc;
+
+    use crate::bind::record_step::scripted_run;
+    use crate::bind::{Opened, STAND_IN_READ};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-behind-open", 0o700);
+    let [path, stage] = ["watermark", "watermark.tmp"].map(|name| directory.join(name));
+    let held = std::fs::File::open(&directory).unwrap();
+    let failed =
+        |read: &str| format!("{read} behind its open: No such file or directory (os error 2)");
+    let kept = |found: &str| {
+        format!(
+            "kept the staging entry \"watermark.tmp\": its read failed: it holds marks and the log \"watermark\" \
+             beside it {found}"
+        )
+    };
+    let [file, entry] = ["fstat of descriptor N", "fstat of watermark"].map(failed);
+    // The steps and reads a row's failed read ends, and what the reload or the sweep then says.
+    let rows: [(_, &[&str], _); 7] = [
+        ("reload", &[], "the marks".to_owned()),
+        (
+            "reload",
+            &["DirectorySync", "file"],
+            format!("Other: {file}"),
+        ),
+        (
+            "reload",
+            &["DirectorySync", "file", "entry"],
+            format!("Other: {entry}"),
+        ),
+        (
+            "reload",
+            &["DirectorySync", "file", "entry", "file"],
+            format!("Other: {file}"),
+        ),
+        ("sweep", &[], String::new()),
+        (
+            "sweep",
+            &["entry", "file", "file"],
+            kept(&format!("does not load: {file}")),
+        ),
+        (
+            "sweep",
+            &["FileSync", "file", "entry"],
+            kept(&format!(
+                "could not be looked up behind the write-back: {entry}"
+            )),
+        ),
+    ];
+    let mut seen = Vec::new();
+    for (call, place, _) in &rows {
+        let mut log = FileLog::new(path.clone()).unwrap();
+        let marks = marked(Key::Page(Shard::new(1).unwrap(), 0), 1);
+        log.record(&marks).unwrap();
+        if *call == "sweep" {
+            std::fs::copy(&path, &stage).unwrap();
+        }
+        let place: Vec<String> = place.iter().map(ToString::to_string).collect();
+        let history = Rc::new(RefCell::new(Vec::new()));
+        let reads = Rc::clone(&history);
+        STAND_IN_READ.set(Some(Box::new(move |operation, opened| {
+            let mut history = reads.borrow_mut();
+            history.push(match (operation, opened) {
+                ("fstat", Opened::Named(_)) => "entry".to_owned(),
+                ("fstat", Opened::Descriptor(_)) => "file".to_owned(),
+                _ => operation.to_owned(),
+            });
+            (!place.is_empty() && history.ends_with(&place)).then_some(libc::ENOENT)
+        })));
+        let observe = move |step| history.borrow_mut().push(format!("{step:?}"));
+        let (said, _) = scripted_run(&[], observe, || match *call {
+            "sweep" => {
+                let kept = log.swept(held.as_fd()).1;
+                kept.iter().map(ToString::to_string).collect()
+            }
+            _ => match log.reload() {
+                Ok(read) if read == marks => "the marks".to_owned(),
+                Ok(read) => format!("other marks: {read:?}"),
+                Err(error) => format!("{:?}: {error}", error.kind()),
+            },
+        });
+        STAND_IN_READ.set(None);
+        let said: String = match said.split_once("descriptor ") {
+            Some((ahead, behind)) => {
+                let behind = behind.trim_start_matches(|digit: char| digit.is_ascii_digit());
+                format!("{ahead}descriptor N{behind}")
+            }
+            None => said,
+        };
+        seen.push((said, std::fs::remove_file(&stage).is_ok()));
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    let wanted = rows.map(|(call, place, said)| (said, call == "sweep" && !place.is_empty()));
+    assert_eq!(seen, wanted, "(what each row says, whether a stage stands)");
+}
+
 /// The look at the log's length answers for the file's names first: a file with no name
 /// left is lost whatever its length, and a second name refuses only the look ahead of a write. Another length
 /// refuses each look in that look's own words, which open with the kind's.

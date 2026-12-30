@@ -11,7 +11,7 @@ use std::rc::Rc;
 use super::authority_tests::{
     hold_files, hold_path, owner_records, owner_setup, unwritten, unwritten_by,
 };
-use super::behind_open::{BehindOpen, STAND_IN_READ};
+use super::behind_open::{BehindOpen, Opened, STAND_IN_READ};
 use super::binder::{BindError, mappings_path};
 use super::binder_tests::{new_binder, observed, request, untouched};
 use super::fixture::{ENI_BDF, FakeMetadata, Fixture, owner_dir, record_at};
@@ -111,7 +111,7 @@ fn a_held_directory_lookup_returns_not_found_for_an_absent_entry_alone() {
     let file = fs::File::open(dir.join("record")).unwrap();
     let (record, absent) = (OsStr::new("record"), OsStr::new("absent"));
     type Lookup<'a> = (&'static str, Box<dyn Fn(&OsStr) -> io::Result<()> + 'a>);
-    let lookups: [Lookup<'_>; 3] = [
+    let lookups: [Lookup<'_>; 4] = [
         (
             "link_metadata",
             Box::new(|name| held.link_metadata(name).map(drop)),
@@ -121,6 +121,10 @@ fn a_held_directory_lookup_returns_not_found_for_an_absent_entry_alone() {
             Box::new(|name| held.target_metadata(name).map(drop)),
         ),
         ("links", Box::new(|name| held.links(name, &file).map(drop))),
+        (
+            "links_placed",
+            Box::new(|name| held.links_placed(name, &file).map(drop)),
+        ),
     ];
     let mut seen = Vec::new();
     for (lookup, run) in &lookups {
@@ -134,12 +138,16 @@ fn a_held_directory_lookup_returns_not_found_for_an_absent_entry_alone() {
     }
     drop(lookups);
     let descriptor = format!("descriptor {}", file.as_raw_fd());
-    let stand_in = StandIn::not_found("fstat", &descriptor, 0);
-    let compared = held.links(record, &file).map_err(|error| cause(&error));
-    let asked = (stand_in.asked_of("record"), stand_in.asked_of(&descriptor));
-    drop(stand_in);
+    type Compare = fn(&HeldDirectory, &OsStr, &fs::File) -> io::Result<bool>;
+    let compares: [Compare; 2] = [HeldDirectory::links, HeldDirectory::links_placed];
+    let compared = compares.map(|compare| {
+        let stand_in = StandIn::not_found("fstat", &descriptor, 0);
+        let compared = compare(&held, record, &file).map_err(|error| cause(&error));
+        let asked = (stand_in.asked_of("record"), stand_in.asked_of(&descriptor));
+        (asked, compared)
+    });
     fs::remove_dir_all(dir).unwrap();
-    let wanted = ["link_metadata", "target_metadata", "links"].map(|lookup| {
+    let wanted = ["link_metadata", "target_metadata", "links", "links_placed"].map(|lookup| {
         (
             lookup,
             Err((io::ErrorKind::NotFound, None)),
@@ -153,14 +161,41 @@ fn a_held_directory_lookup_returns_not_found_for_an_absent_entry_alone() {
         "(lookup, a name with no entry, the reads asked of `record`, the lookup under the stand-in, the lookup \
          with no stand-in)"
     );
+    let reads = (vec![("fstat", false)], vec![("fstat", true)]);
+    let refused = || Err(behind("fstat", &descriptor));
     assert_eq!(
-        (asked, compared),
-        (
-            (vec![("fstat", false)], vec![("fstat", true)]),
-            Err(behind("fstat", &descriptor))
-        ),
-        "((the reads asked of `record`, the reads asked of the compared file), `links` under a stand-in that \
-         fails the compared file's `fstat`)"
+        compared,
+        [(reads.clone(), refused()), (reads, refused())],
+        "`links`, then `links_placed`: ((the reads asked of `record`, the reads asked of the compared file), the \
+         answer under a stand-in that fails the compared file's `fstat`)"
+    );
+}
+
+/// A duplicate of a held directory reads the kind of what it holds through its own descriptor, so a `NotFound` of
+/// that read reports the read and names no absent directory.
+#[test]
+fn a_duplicated_directory_whose_metadata_read_answers_not_found_is_no_absent_one() {
+    use std::os::fd::AsFd;
+    let dir = scratch("duplicate");
+    let held = HeldDirectory::open(&dir).unwrap();
+    let duplicated = || {
+        let duplicate = HeldDirectory::duplicate(held.as_fd());
+        duplicate.map(drop).map_err(|error| {
+            let read = BehindOpen::of(&error).map(|behind| behind.operation);
+            (error.kind(), read)
+        })
+    };
+    STAND_IN_READ.set(Some(Box::new(|_, opened| {
+        matches!(opened, Opened::Descriptor(_)).then_some(libc::ENOENT)
+    })));
+    let refused = duplicated();
+    STAND_IN_READ.set(None);
+    let plain = duplicated();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        (refused, plain),
+        (Err((io::ErrorKind::Other, Some("fstat"))), Ok(())),
+        "(the duplicate under a stand-in that fails each read of a descriptor, the duplicate with no stand-in)"
     );
 }
 

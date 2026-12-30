@@ -1252,7 +1252,8 @@ impl FileLog {
         if !held.links_placed(&self.name, &file).map_err(refused)? {
             return Err(refused(replaced(&held, &self.name)));
         }
-        if file.metadata().map_err(refused)?.nlink() > 1 {
+        let own = crate::bind::Opened::Descriptor(&file).read("fstat", || file.metadata());
+        if own.map_err(refused)?.nlink() > 1 {
             return Err(refused(io::Error::new(io::ErrorKind::InvalidData, Linked)));
         }
         Ok((file, bytes, mark, slots))
@@ -1742,7 +1743,7 @@ fn unconverted(error: io::Error) -> io::Error {
 }
 
 fn owned(file: &File, owner: u32) -> io::Result<()> {
-    let meta = file.metadata()?;
+    let meta = crate::bind::Opened::Descriptor(file).read("fstat", || file.metadata())?;
     match private(&meta, owner) && meta.nlink() <= 1 {
         true => Ok(()),
         false => Err(io::Error::new(
