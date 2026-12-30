@@ -2737,6 +2737,16 @@ Two rules for a planner follow from the two bounds:
   run, the next step waits for its period (`Duties::stepped`). No case
   holds a figure of this rate on a device or against a real store.
 
+A row of restarts takes no room that adds up. A run of another session
+restarted one owner 105,120 times by clean stops, over a simulated store and
+device, on a shard of 2 coverage pages with 12 keys. Behind the last restart
+the store held 4 records of 592 bytes together, as behind the first, and the
+volume record stood as it was. Each restart wrote each coverage page once and
+raised the attempt count of the shard record by one. A slot that a tenure
+retires in its last turns keeps its unit until the next start frees it. The
+run is one of small parts, so it shows nothing of a cost that grows with the
+objects at rest.
+
 ## Invalidated keys
 
 A shard's coverage keeps the key and the version interval of each

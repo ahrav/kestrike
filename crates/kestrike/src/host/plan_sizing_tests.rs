@@ -4265,6 +4265,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states("up to 4 in a load on either device");
     page.states("0.256 MiB a second for each of them up to 4,000 MiB a second");
 
+    page.states(
+        "A run of another session restarted one owner 105,120 times by clean stops, over a simulated store and device, \
+         on a shard of 2 coverage pages with 12 keys. Behind the last restart the store held 4 records of 592 bytes \
+         together, as behind the first, and the volume record stood as it was.",
+    );
     page.states("So set `host_roles_max` no higher than each of the five allows on the host:");
     page.states(
         "In commands a second an owner asks its hits, at most twice its changes, and a pass's own commands in the \
