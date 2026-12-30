@@ -1902,11 +1902,17 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
 /// log, records a new one and leaves the shard's record at its version. Over a table whose shard record
 /// names another owner, as a second host's seed finds it, the word fails behind its reset with the seed's
 /// refusal: the local record is gone, a watermark log stands, and the table's records are the other
-/// host's.
+/// host's. The configuration lists a second owner host under a number above its own, host 9: a seed is
+/// the lowest-numbered owner host's, and a word that refused beside any other owner host refuses here.
 #[test]
 fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other_word_seeds() {
     let _locks = locking();
     let (files, state, path) = lab_host("seed", None);
+    let text = std::fs::read_to_string(&path).expect("the configuration");
+    let own = format!("host.7={INSTANCE}\n");
+    let paired = text.replacen(&own, &format!("{own}host.9=i-0aaaaaaaaaaaaaaa0\n"), 1);
+    assert_ne!(paired, text, "the configuration holds its own owner line");
+    std::fs::write(&path, paired).expect("the configuration with a higher owner host");
     let config = path.to_str().expect("a path of text");
     let (table, log, local) = (
         tabled(&state),

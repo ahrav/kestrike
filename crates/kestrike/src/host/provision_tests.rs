@@ -357,17 +357,22 @@ fn an_assignment_that_stands_and_does_not_verify_ends_the_provision_with_nothing
 }
 
 /// The assignment a provision signs carries, as its incarnation, one above the count of owner hosts that
-/// the configuration lists below the host's own number: 1 on the lowest-numbered owner host, and 2 on a
-/// host with one owner line below its own. An assignment that stands on that second host under
+/// the configuration lists below the host's own number: 1 on the lowest-numbered owner host, alone and
+/// beside a higher-numbered one; 2 on a host with one owner line below its own; and 3 on the highest of
+/// three. An assignment that stands on a later host under
 /// incarnation 1, as a provision that signed 1 on every host left it, is one the host's own records
 /// refuse, so it is not kept: the provision ends `Key` ahead of its first write. The second host is number 5
 /// between the hosts 1 and 9: a provision that signed the host's number signs 5 there, and one that counted
-/// every owner line, or every other owner line, signs 3.
+/// every owner line, or every other owner line, signs 3 there and 2 on the lowest host of a pair.
 #[test]
 fn the_assignment_s_incarnation_is_one_above_the_owner_hosts_numbered_below_the_host() {
     let hosts = "i-0aaaaaaaaaaaaaaa0\nhost.5=i-0123456789abcdef0\nhost.9=i-0bbbbbbbbbbbbbbb0";
     let later = [("host", "5"), ("host.1", hosts)];
-    for (lines, signed) in [(&[][..], 1), (&later[..], 2)] {
+    let lowest = [("host.1", "i-0123456789abcdef0\nhost.9=i-0bbbbbbbbbbbbbbb0")];
+    let hosts = "i-0aaaaaaaaaaaaaaa0\nhost.5=i-0bbbbbbbbbbbbbbb0\nhost.9=i-0123456789abcdef0";
+    let highest = [("host", "9"), ("host.1", hosts)];
+    let rows: [(&[(&str, &str)], u32); 4] = [(&[], 1), (&lowest, 1), (&later, 2), (&highest, 3)];
+    for (lines, signed) in rows {
         let rig = Rig::new();
         let keys = rig.files.path("principals.1");
         let (path, config) = rig.configured("owner.conf", &keys, lines);
