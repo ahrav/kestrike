@@ -4845,6 +4845,26 @@ fn three_ends(told: &[String]) -> bool {
     ends.count() >= 3
 }
 
+/// Whether the record's first three ends are each a rerun of exit 3, as a fresh refusal's child ends.
+fn three_reruns(told: &[String]) -> bool {
+    let ends = told.iter().filter(|line| line.starts_with("end "));
+    let reruns = ends
+        .take(3)
+        .filter(|line| line.ends_with(" exit=3 label=rerun"));
+    reruns.count() == 3
+}
+
+/// The count of attempts in the one entry of `report`, where that entry reads as a refusal, and `None` for
+/// any other report. The supervisor's agent sums the volume's recovery attempts over its boot
+/// (ATTEMPTS-SINCE-BOOT of `agent`), so the count tells which start's refusal a report carries: 1 the
+/// first start's, 2 the second's, 3 the third's.
+fn refusal_count(report: &HostReport) -> Option<u32> {
+    match &*report.entries {
+        [entry] if refusal(entry) => entry.recovery.attempts,
+        _ => None,
+    }
+}
+
 /// The name of the file by which a script gives a waiting successor its word ([`word_at_the_entry`]).
 const WORD: &str = "word";
 
@@ -5045,18 +5065,25 @@ const REFUSES_AT_ONCE: &str = "f=final,b,x=3";
 /// ([`REFUSES_AT_ONCE`]) and exits as a rerun, and the shell starts the next one behind its backoff, 1 s and
 /// then 2 s. So the agent's one row of the volume holds a refusal's entry from the first end on: the first
 /// child's until the second's replaces it, and the second's until the third's does, each while it is fresh.
-/// The script reads each change of the report file through one reader of the report and stops at the first
-/// three reports in a row that each carry a refusal's entry. The reports are one boot's with no gap in
-/// their sequence, so the three are three seals in a row, counted by their sequence numbers and by no time,
-/// and the catalog's test evaluator, given each report's contract view under the catalog's own row, fires
-/// once, on the last of them. Each of the three entries is the builder's but for its count of attempts,
-/// which the supervisor's agent sums over its boot, and the first two ends in the record are reruns. The
+/// The script reads each change of the report file through one reader of the report, on past the row's
+/// firing, until the record holds the third end and a report behind the three that fire the row carries
+/// the third refusal's entry. The reports are one boot's from its first seal with no gap in their
+/// sequence, and from the first that carries an entry on each carries one refusal's entry, the builder's
+/// but for its count of attempts. That count, which the supervisor's agent sums over its boot, is read
+/// and tells the refusals apart ([`refusal_count`]): the reports show the first, the second and the third
+/// refusal, in that order, and the record's first three ends are reruns of exit 3. The catalog's test
+/// evaluator, given each report's contract view under the catalog's own row, fires once over every report
+/// read: on the third report that carries a refusal, the boot's fourth on this tree, sealed where the third
+/// child starts, 3 s in. That report carries the third refusal's entry where the child's final status
+/// reached the agent ahead of the seal's turn, and the second refusal's where it did not; the case holds
+/// either. The report behind the firing carries the third refusal's entry and raises nothing more. The
 /// seal is a test build's, under the crate-test gate; outside the tests a lab build alone seals, and no
 /// build of a deployment does.
 ///
 /// Under the plant that withholds each end's final status the children write their `Starting` status alone
-/// and exit the same way: the reports the script read, to two behind the third end, carry no entry, and the
-/// judge of the positive sequence fails on them, since the row fired no time.
+/// and exit the same way: the record's first three ends are the same reruns, the reports the script read,
+/// to two behind the third end, carry no entry, and the judge of the positive sequence fails on them, since
+/// the row fired no time.
 #[test]
 fn a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_supervised_host_sealed()
  {
@@ -5064,38 +5091,47 @@ fn a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_su
         "bind::supervise::tests::a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_supervised_host_sealed",
         CHILD_DEADLINE,
         || {
-            let three_in_a_row = |_: &Stage, reports: &[HostReport]| {
-                let last = reports.len().checked_sub(3).map(|at| &reports[at..]);
-                last.is_some_and(|last| carrying(last, refusal).len() == 3)
+            // The stop: the record holds the third end and a report behind the three that fire the row
+            // carries the third refusal's entry; or a report behind the first refusal carries none, on
+            // which the judgments below fail.
+            let past_the_third = |stage: &Stage, reports: &[HostReport]| {
+                let counts: Vec<Option<u32>> = reports.iter().map(refusal_count).collect();
+                let from = counts.iter().position(Option::is_some);
+                let run = from.map_or(&[][..], |from| &counts[from..]);
+                let third = run.len() > 3 && run.last() == Some(&Some(3));
+                run.contains(&None) || (third && three_ends(&stage.told()))
             };
             let acts = [REFUSES_AT_ONCE.to_owned()];
             let sealed = sealed_run(
                 "supervise-row-fresh",
                 &acts,
                 &refusal_frames,
-                three_in_a_row,
+                past_the_third,
             );
             let reports = &sealed.reports;
-            let last = reports.last().map(|report| report.sequence);
-            assert_eq!(
-                fired_once("fresh-refused", reports).map(Some),
-                Ok(last),
-                "{}",
-                shown(reports)
-            );
             let first = run_of(&sealed.stage.starts()[0]);
             let built = carried(&fresh_refusal(&sealed.stage, first));
             assert!(refusal(&built), "{built:?}");
-            for report in &reports[reports.len() - 3..] {
-                let [mut entry] = <[VolumeEntry; 1]>::try_from(&*report.entries).unwrap();
+            let from = reports.iter().position(|report| !report.entries.is_empty());
+            let run = &reports[from.expect("a report that carries an entry")..];
+            let mut counts = Vec::new();
+            for report in run {
+                let sequence = report.sequence;
+                assert_eq!(report.entries.len(), 1, "{sequence}: {}", shown(reports));
+                let mut entry = report.entries[0];
+                counts.push(entry.recovery.attempts);
                 entry.recovery.attempts = built.recovery.attempts;
-                assert_eq!(entry, built, "report {}", report.sequence);
+                assert_eq!(entry, built, "report {sequence}");
             }
-            let ends = (sealed.told.iter()).filter(|told| told.starts_with("end "));
-            let reruns = ends
-                .take(2)
-                .filter(|told| told.ends_with(" exit=3 label=rerun"));
-            assert_eq!(reruns.count(), 2, "{:?}", sealed.told);
+            counts.dedup();
+            assert_eq!(counts, [Some(1), Some(2), Some(3)], "{}", shown(reports));
+            assert_eq!(
+                fired_once("fresh-refused", reports),
+                Ok(run[2].sequence),
+                "{}",
+                shown(reports)
+            );
+            assert!(three_reruns(&sealed.told), "{:?}", sealed.told);
 
             let acts = ["f=starting,b,x=3".to_owned()];
             let stop = two_reports_behind(three_ends);
@@ -5105,6 +5141,7 @@ fn a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_su
                 fired_once("fresh-refused", &planted.reports),
                 Err("fresh-refused fired 0 times on the sealed reports".to_owned())
             );
+            assert!(three_reruns(&planted.told), "{:?}", planted.told);
         },
     );
 }
