@@ -1,4 +1,5 @@
-//! Parallel Quint trace generation. Each trace records the model digest in `model_sha256`.
+//! Parallel Quint trace generation. Each trace records the model digest in `model_sha256` and the digest of each further
+//! model file of its writer under that file's member.
 //!
 //! Each job starts Quint in its trace directory. On Linux,
 //! `quint::run_with_limit` and `quint::run` use the same `PATH` search for a bare `--quint` name.
@@ -16,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -33,7 +34,7 @@ use super::write::{self, Model, Trace, at, close};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::paths;
 use crate::python::{FLOAT_TEXT_BYTES, with_float_text};
-use crate::quint_check::FIXTURE_LIMIT;
+use crate::quint_check::{FIXTURE_LIMIT, Source};
 
 #[derive(Clone, Copy)]
 pub enum OutputPolicy {
@@ -52,6 +53,9 @@ pub struct Pooled<'a> {
     pub model: &'a Model,
     pub output: OutputPolicy,
     pub style: PoolStyle,
+    /// The model files that the case text imports beside the model. The writer reads each once and lays an unchanged
+    /// copy beside the model's in every work directory.
+    pub sources: &'a [Source],
 }
 
 pub type Validate = fn(&Object, &Trace) -> Result<(), String>;
@@ -61,8 +65,9 @@ pub fn accept(_: &Object, _: &Trace) -> Result<(), String> {
 }
 
 /// `write_pooled` runs one pooled writer and returns its exit code: 0 for a published batch and
-/// the code `write::options` gives a refused option list. A failure of the install loop of
-/// [`publish`] exits 1. Every other failure exits with 128 plus the number of a signal the
+/// the code `write::options` gives a refused option list. `build` gets the text of the model, from the one read that the
+/// recorded digest and every copy come from.
+/// A failure of the install loop of [`publish`] exits 1. Every other failure exits with 128 plus the number of a signal the
 /// handlers have recorded by then, and 1 where they recorded none. A report that cannot be
 /// written to standard error turns the code into 120.
 ///
@@ -76,7 +81,7 @@ pub fn write_pooled(
     pool: &Pooled<'_>,
     top: &Path,
     args: &[OsString],
-    build: impl FnOnce() -> Result<Vec<Trace>, String>,
+    build: impl FnOnce(&str) -> Result<Vec<Trace>, String>,
     validate: Validate,
 ) -> u8 {
     let model = pool.model;
@@ -177,7 +182,7 @@ fn generate(
     pool: &Pooled<'_>,
     top: &Path,
     options: &PooledOptions,
-    build: impl FnOnce() -> Result<Vec<Trace>, String>,
+    build: impl FnOnce(&str) -> Result<Vec<Trace>, String>,
     validate: Validate,
 ) -> Result<(), Fault> {
     let recorded = &super::quint::recorded;
@@ -191,7 +196,7 @@ fn staged(
     pool: &Pooled<'_>,
     top: &Path,
     options: &PooledOptions,
-    build: impl FnOnce() -> Result<Vec<Trace>, String>,
+    build: impl FnOnce(&str) -> Result<Vec<Trace>, String>,
     validate: Validate,
     recorded: &(dyn Fn() -> Option<i32> + Sync),
 ) -> Result<(PathBuf, Vec<Trace>, Vec<Staged>), String> {
@@ -200,7 +205,10 @@ fn staged(
         empty(&out, true)?;
     }
     let quint = program(&options.paths.quint)?;
-    let traces = build()?;
+    let source = write::model_path(top, pool.model);
+    let (bytes, _) = bounded_file(&source).map_err(at(&source))?;
+    let text = std::str::from_utf8(&bytes).map_err(at(&source))?;
+    let traces = build(text)?;
     if traces.is_empty() {
         return Err("the writer declares no traces".into());
     }
@@ -227,9 +235,13 @@ fn staged(
             ));
         }
     }
-    let source = write::model_path(top, pool.model);
-    let (bytes, _) = bounded_file(&source).map_err(at(&source))?;
-    let text = std::str::from_utf8(&bytes).map_err(at(&source))?;
+    let read = |source: &Source| {
+        let path = top.join("quint").join(source.file);
+        let (bytes, _) = bounded_file(&path).map_err(at(&path))?;
+        let digest = crate::python::hexdigest(&bytes);
+        Ok((*source, bytes, digest))
+    };
+    let sources = pool.sources.iter().map(read);
     let job = Job {
         pool,
         out: &out,
@@ -237,6 +249,7 @@ fn staged(
         limit: options.limit,
         text,
         digest: crate::python::hexdigest(&bytes),
+        sources: sources.collect::<Result<_, String>>()?,
         validate,
         recorded,
     };
@@ -362,6 +375,8 @@ struct Job<'a> {
     limit: Option<Duration>,
     text: &'a str,
     digest: String,
+    /// Each of the pool's sources with its bytes and their digest.
+    sources: Vec<(Source, Vec<u8>, String)>,
     validate: Validate,
     /// The read of the writer's signal record. `one` calls it at its entry and again ahead of the
     /// job's start, so a signal recorded while the job prepares its directory starts no Quint.
@@ -395,6 +410,10 @@ impl Job<'_> {
             .create(&directory)
             .map_err(at(&directory))?;
         write::write_inputs(model, trace, &directory, self.text, close)?;
+        for (source, bytes, _) in &self.sources {
+            let path = directory.join(source.file);
+            laid(&path, bytes).map_err(at(&path))?;
+        }
         let (main, init) = match self.pool.style {
             PoolStyle::Standard => (None, None),
             PoolStyle::Tenure => (Some("coreCase"), Some("caseInit")),
@@ -414,10 +433,7 @@ impl Job<'_> {
         let path = directory.join(format!("{}.new", leaf(trace)));
         let mut meta = Object::new();
         meta.insert("format", format);
-        meta.insert(
-            model.name,
-            Value::Object(record(self.pool.style, &self.digest, trace)),
-        );
+        meta.insert(model.name, Value::Object(self.record(trace)));
         data.insert("#meta", Value::Object(meta));
         let data = Value::Object(data);
         // The trace's text embeds the text of `states`, and sorting members preserves its byte length.
@@ -437,6 +453,24 @@ impl Job<'_> {
             path: Some(path),
         })
     }
+
+    fn record(&self, trace: &Trace) -> Object {
+        let mut record = Object::new();
+        record.insert("model_sha256", Value::String(self.digest.as_str().into()));
+        for (source, _, digest) in &self.sources {
+            record.insert(source.member, Value::String(digest.as_str().into()));
+        }
+        trace_fields(&mut record, self.pool.style, trace);
+        record
+    }
+}
+
+/// `laid` writes `bytes` to a new file at `path`.
+fn laid(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write::fits(bytes.len())?;
+    let mut new = fs::File::create_new(path)?;
+    let written = new.write_all(bytes);
+    written.and(close(new))
 }
 
 /// `told` formats `failure` for the job report.
@@ -781,12 +815,6 @@ fn read_trace(path: &Path) -> Result<(Object, Value, u32), String> {
     }
     let format = format.clone();
     Ok((data, format, mode))
-}
-fn record(style: PoolStyle, digest: &str, trace: &Trace) -> Object {
-    let mut record = Object::new();
-    record.insert("model_sha256", Value::String(digest.into()));
-    trace_fields(&mut record, style, trace);
-    record
 }
 
 pub(crate) fn trace_fields(record: &mut Object, style: PoolStyle, trace: &Trace) {

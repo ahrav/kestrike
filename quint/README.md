@@ -6176,6 +6176,8 @@ unchanged `captureSuffix`, 82 steps together, one for each of
 holds and carries its recipe, its step count and the SHA-256 of `joins.qnt`,
 `capture.qnt` and `suffix.qnt`. `witnessAbandonedRecovered` has no trace: it is
 reached only over the capture text reduced to a side list of one entry.
+`joins_fixtures` writes the traces. Each is of the projection's own module
+text, with its bound set to the recipe's length and the recipe behind it.
 
 `crates/kestrike/src/storage/join_replay_tests.rs` drives one heap `Storage`
 through them, with a volume over a simulated device and the store double's
@@ -6188,6 +6190,13 @@ nothing. The module's table names the calls of each step.
 The trace of `witnessReuseAfterDurable` takes a `certify` that the model does
 not need: the storage returns a removed entry's unit only below the certified
 end that the store acknowledged.
+
+The `join-replay-capture-suffix` case makes the traces again with
+`joins_fixtures`, requires each to equal its committed fixture byte for byte
+and replays them. A change of `joins.qnt`, `capture.qnt` or `suffix.qnt`,
+also one outside the projection's module, fails it. The replay is a
+simulation result: it shows agreement on these schedules and is exhaustive
+over no bound of the models or of the code.
 
 ### What the joins establish
 

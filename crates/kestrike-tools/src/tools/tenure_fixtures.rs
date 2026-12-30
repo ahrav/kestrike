@@ -21,6 +21,7 @@ const POOL: Pooled<'static> = Pooled {
     model: &MODEL,
     output: OutputPolicy::Empty,
     style: PoolStyle::Tenure,
+    sources: &[],
 };
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
@@ -32,7 +33,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         &POOL,
         top,
         args,
-        || fixture_traces(handoff),
+        |_| fixture_traces(handoff),
         fixtures::accept,
     )
 }

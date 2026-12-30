@@ -265,9 +265,10 @@ pub(in crate::quint_check) fn bound(replay: &Case, (first, key, model): (&str, &
     }
 }
 
-/// The inputs of `replay`, a case of the family `key` over the model file `model`, beside a copy of that model
-/// and of the traces it declares, taken from the directory `traces`, with `defect` planted on the trace `first`.
-fn planted(
+/// The inputs of `replay`, a case of the family `key` over the model file `model`, beside a copy of that model, of the
+/// sources that its traces pin beside it and of the traces it declares, taken from the directory `traces`, with `defect`
+/// planted on the trace `first`.
+pub(in crate::quint_check) fn planted(
     replay: &Case,
     traces: &Path,
     (first, key, model): (&str, &str, &str),
@@ -280,6 +281,10 @@ fn planted(
     fs::create_dir(&source).unwrap();
     fs::create_dir_all(&directory).unwrap();
     crate::quint_check::sweep_tests::staged(&top().join("quint"), model, &source).unwrap();
+    for pinned in declared.traces()[0].sources() {
+        crate::quint_check::sweep_tests::staged(&top().join("quint"), pinned.file, &source)
+            .unwrap();
+    }
     for trace in declared.traces() {
         let leaf = format!("{}.itf.json", trace.name());
         let candidate = directory.join(&leaf);

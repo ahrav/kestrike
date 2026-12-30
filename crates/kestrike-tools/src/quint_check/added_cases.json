@@ -393,6 +393,7 @@
 {"family": "join", "name": "join-coverage-replacement-mutant-generation-write-keeps-the-label", "after": "join-coverage-replacement-mutant-refused-write-acknowledged"},
 {"family": "join", "name": "join-coverage-replacement-mutant-label-compare-admits-any-disk", "after": "join-coverage-replacement-mutant-generation-write-keeps-the-label"},
 {"family": "join", "name": "join-coverage-replacement-mutant-displaced-fill-ignores-coverage", "after": "join-coverage-replacement-mutant-label-compare-admits-any-disk"},
+{"family": "join", "name": "join-replay-capture-suffix", "after": "join-coverage-replacement-mutant-displaced-fill-ignores-coverage"},
 {"family": "suffix", "name": "suffix-mutant-stray-keeps-the-ring", "after": "suffix-run-tornRunLandsLate-reached"},
 {"family": "suffix", "name": "suffix-mutant-reuse-ahead-of-the-publication", "after": "suffix-mutant-stray-keeps-the-ring"},
 {"family": "suffix", "name": "suffix-mutant-completed-lands-later", "after": "suffix-mutant-reuse-ahead-of-the-publication"},

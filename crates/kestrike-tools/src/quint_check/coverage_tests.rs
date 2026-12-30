@@ -329,15 +329,24 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
             let listed = DISPATCH.family_cases(&case, None).unwrap();
             let own = listed
                 .iter()
-                .find(|case| case.fields().command == Command::Replay);
-            let own = DISPATCH.command(own.unwrap(), quint, evidence, Some(1), None);
+                .find(|case| case.fields().command == Command::Replay)
+                .unwrap();
+            let argv = |case: &Case| DISPATCH.command(case, quint, evidence, Some(1), None);
             let named = (&declared.invariant, &declared.temporal, &declared.step);
-            let want = match named {
-                (None, None, None) => own,
-                _ => Err(Refusal(
-                    "stray: a replay of committed traces checks no invariant, temporal property or step"
-                        .into(),
-                )),
+            let (result, want) = match named {
+                // The family `join` reads a replay's projection from the case's name.
+                (None, None, None) => {
+                    let name = own.fields().name.clone();
+                    let row = CaseFields {
+                        name,
+                        ..declared.clone()
+                    };
+                    (argv(&Case::try_from(row).unwrap()), argv(own))
+                }
+                _ => {
+                    let words = "stray: a replay of committed traces checks no invariant, temporal property or step";
+                    (result, Err(Refusal(words.into())))
+                }
             };
             assert_eq!(result, want, "{row:?}");
             assert!(

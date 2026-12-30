@@ -23,10 +23,11 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
             model: &MODEL,
             output: OutputPolicy::Existing,
             style: PoolStyle::Standard,
+            sources: &[],
         },
         top,
         args,
-        || Ok(standbys::traces()),
+        |_| Ok(standbys::traces()),
         accept,
     )
 }

@@ -4,6 +4,7 @@
 //! final path component and returns at most `LIMIT` bytes. The caller supplies trace and source
 //! directories it trusts as part of the checkout.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
@@ -32,11 +33,20 @@ const ENDING: &str = ".itf.json";
 /// Each committed trace and model holds at most `LIMIT / 100` bytes.
 pub(crate) const LIMIT: u64 = 64 << 20;
 
+/// A model file that a trace pins beside its model: the file's name under `quint/`, and the member of the trace's
+/// record that holds the SHA-256 of the whole file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub file: &'static str,
+    pub member: &'static str,
+}
+
 /// `metadata` holds `steps`, `recipe` or both, so [`Trace::steps`] always has a count.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trace {
     name: String,
     model: String,
+    sources: &'static [Source],
     metadata: Object,
     steps: Integer,
     /// The leading steps the replay drives and compares.
@@ -82,10 +92,26 @@ impl Trace {
         Ok(Self {
             name,
             model: model.into(),
+            sources: &[],
             metadata,
             driven: steps.clone(),
             steps,
         })
+    }
+
+    /// Pins each of `sources` beside the model. Such a trace pins its model by the whole file as well, and every other
+    /// trace by the file's first module.
+    pub fn beside(mut self, sources: &'static [Source]) -> Self {
+        self.sources = sources;
+        self
+    }
+
+    /// Each member of the trace's record that holds a digest, with the pinned file and whether the digest is of the
+    /// whole file.
+    fn pins(&self) -> impl Iterator<Item = (&str, (&str, bool))> {
+        let model = ("model_sha256", (&*self.model, !self.sources.is_empty()));
+        let sources = self.sources.iter();
+        std::iter::once(model).chain(sources.map(|source| (source.member, (source.file, true))))
     }
 
     /// The replay drives and compares the first `leading` steps alone, which may be all of them, and its report
@@ -111,6 +137,10 @@ impl Trace {
 
     pub fn model(&self) -> &str {
         &self.model
+    }
+
+    pub fn sources(&self) -> &'static [Source] {
+        self.sources
     }
 
     pub fn metadata(&self) -> &Object {
@@ -219,15 +249,19 @@ impl Dispatch {
         }
     }
 
-    /// `replay_steps` returns the count of steps the replay drives of each trace matching `<family>.qnt`, in
+    /// `replay_steps` returns the count of steps the replay drives of each trace of the family's model, in
     /// declaration order, which the judge holds the replay's report to, and `Ok(None)` wherever
-    /// [`Dispatch::replay_traces`] returns `Ok(None)`.
+    /// [`Dispatch::replay_traces`] returns `Ok(None)`. That model is `joins.qnt` for the family `join` and
+    /// `<family>.qnt` for every other.
     ///
     /// # Errors
     ///
     /// `replay_steps` propagates refusals from [`Dispatch::replay_traces`].
     pub fn replay_steps(&self, case: &Case) -> Result<Option<Vec<Integer>>, Refusal> {
-        let model = format!("{}.qnt", case.fields().family);
+        let model = match case.fields().family.as_str() {
+            "join" => "joins.qnt".to_owned(),
+            family => format!("{family}.qnt"),
+        };
         Ok(self.replay_traces(case)?.map(|declared| {
             declared
                 .traces
@@ -285,9 +319,9 @@ pub(super) fn declares_more_than_agreement(case: &Case) -> bool {
 /// each trace's `#meta[key]` object. An empty `directory` lists the current directory. A trace binds when
 /// each declared member other than `model_sha256` equals, by Python's `==`, the recorded member of that
 /// name, an absent recorded member reading as null; when the recorded `model_sha256` equals the SHA-256
-/// of the model byte prefix ending at the exclusive offset returned by `forms::opening_end`; and when the
-/// length of
-/// `states` is the declared steps plus one. `verify_fixtures` accepts additional recorded members.
+/// of the model byte prefix ending at the exclusive offset returned by `forms::opening_end`, or of the whole model
+/// for a trace that pins sources beside it; when each source's recorded member equals the SHA-256 of the whole
+/// source; and when the length of `states` is the declared steps plus one. `verify_fixtures` accepts additional recorded members.
 ///
 /// # Errors
 ///
@@ -297,7 +331,7 @@ pub(super) fn declares_more_than_agreement(case: &Case) -> bool {
 /// declaration`; a path that holds a NUL byte, a missing path, a non-directory, a status error `ENOTDIR`,
 /// `EBADF` or `ELOOP` and a denied scan give an empty listing. For every other status or scan error,
 /// `verify_fixtures` reports the directory path and the system's error text. After the names match,
-/// `verify_fixtures` reads each distinct model in first-declaration order. If a model read fails,
+/// `verify_fixtures` reads each distinct model and source in first-declaration order. If such a read fails,
 /// `verify_fixtures` reports the model's path under `source` before it reads any trace. It then checks
 /// each trace in declaration order: a failed read, nesting past `json::MAX_DEPTH` and a reservation the
 /// JSON reader cannot make name the trace's path; a trace that is no UTF-8 or JSON, or lacks the object,
@@ -326,14 +360,17 @@ pub fn verify_fixtures(
         )));
     }
     let mut digests = BTreeMap::new();
-    for trace in declared {
-        if !digests.contains_key(trace.model.as_str()) {
-            let module = first_module(source, &trace.model)?;
-            digests.insert(trace.model.as_str(), python::hexdigest(&module));
+    for (_, pin) in declared.iter().flat_map(Trace::pins) {
+        if let Entry::Vacant(unread) = digests.entry(pin) {
+            let bytes = match pin {
+                (file, true) => read(&super::forms::pure_joined(source, file))?,
+                (file, false) => first_module(source, file)?,
+            };
+            unread.insert(python::hexdigest(&bytes));
         }
     }
     for trace in declared {
-        check(directory, key, trace, &digests[trace.model.as_str()])?;
+        check(directory, key, trace, &digests)?;
     }
     Ok(())
 }
@@ -352,7 +389,13 @@ fn unique(traces: &[Trace]) -> Result<BTreeSet<&str>, Refusal> {
     Ok(seen)
 }
 
-fn check(directory: &Path, key: &str, trace: &Trace, digest: &str) -> Result<(), Refusal> {
+/// `digests` holds the digest of each of the trace's [`pins`](Trace::pins).
+fn check(
+    directory: &Path,
+    key: &str,
+    trace: &Trace,
+    digests: &BTreeMap<(&str, bool), String>,
+) -> Result<(), Refusal> {
     let name = &trace.name;
     let path = directory.join(format!("{name}{ENDING}"));
     let bytes = read(&path)?;
@@ -370,9 +413,12 @@ fn check(directory: &Path, key: &str, trace: &Trace, digest: &str) -> Result<(),
         }
     };
     let (recorded, states) = parts(&data, key).map_err(malformed)?;
-    let digest = Value::String(Text::from(digest));
     let member = |field: &str| recorded.get(field).unwrap_or(&Value::Null);
-    let drifted = !python::equal(member("model_sha256"), &digest)
+    let stale = |(field, pin): (&str, _)| {
+        let digest = Value::String(Text::from(digests[&pin].as_str()));
+        !python::equal(member(field), &digest)
+    };
+    let drifted = trace.pins().any(stale)
         || trace.metadata.iter().any(|(field, value)| {
             *field != "model_sha256"
                 && !python::equal(recorded.get_text(field).unwrap_or(&Value::Null), value)

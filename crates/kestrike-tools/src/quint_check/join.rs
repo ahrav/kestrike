@@ -11,10 +11,12 @@ use super::forms::setting;
 #[cfg(target_os = "linux")]
 use super::stepped::Stepped;
 use super::{
-    Case, Command, InputTexts, Mutant, Projection, Refusal, Settings, Traces, forms,
-    projection_cases,
+    Case, CaseFields, Command, Declaration, InputTexts, Mutant, Projection, Refusal, Settings,
+    Source, Trace, Traces, forms, projection_cases,
 };
 use crate::classes;
+use crate::fixtures;
+use crate::fixtures::case::turned;
 
 #[cfg(test)]
 #[path = "join_tests.rs"]
@@ -37,22 +39,38 @@ struct Row {
     mutants: &'static [(&'static str, &'static str, &'static str, Changes)],
 }
 
+/// The steps of `captureSuffix` that make two members live and durable, the entry of slot 0 published first.
+const SERVED: &[&str] = &[
+    "bind(0, 1)",
+    "publish(0)",
+    "seal",
+    "blockDone",
+    "bind(1, 2)",
+    "publish(1)",
+    "seal",
+    "blockDone",
+];
+/// The state of [`SERVED`] with the entry of slot 1 published first, so the storage's hand evicts that entry first. Its
+/// unit borders the free ones: the run index of three slots holds one run, the longest, so a bind takes a returned unit
+/// again only where the unit joins that run.
+const SLOT_1_FIRST: &[&str] = &[
+    "bind(0, 1)",
+    "bind(1, 2)",
+    "publish(1)",
+    "seal",
+    "blockDone",
+    "publish(0)",
+    "seal",
+    "blockDone",
+];
+
 const PROJECTIONS: &[Row] = &[
     Row {
         name: "capture-suffix",
         module: "captureSuffix",
         sources: ["capture.qnt", "suffix.qnt"],
         reductions: &[("capture.qnt", "pure val CAP = 2", "pure val CAP = 1")],
-        prefix: &[
-            "bind(0, 1)",
-            "publish(0)",
-            "seal",
-            "blockDone",
-            "bind(1, 2)",
-            "publish(1)",
-            "seal",
-            "blockDone",
-        ],
+        prefix: SERVED,
         step: "step",
         bound: "24",
         witnesses: &[
@@ -268,6 +286,167 @@ const PROJECTIONS: &[Row] = &[
     },
 ];
 
+/// The committed traces of a projection: each is a directed run of the projection's module over the unchanged text of
+/// `joins.qnt` and of both sources, for one of its witnesses.
+pub(crate) struct Replay {
+    /// The [`Row::name`] of the projection.
+    projection: &'static str,
+    fixtures: &'static str,
+    test: &'static str,
+    /// The projection's sources. Each trace pins them, with `joins.qnt`, by their whole files.
+    pub(crate) sources: &'static [Source],
+    /// Each witness with its recipe: the steps that make the members, and the steps behind them, whose last one brings the
+    /// first state at which the witness holds.
+    witnesses: &'static [(
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+    )],
+}
+
+/// The seed of every replay trace. A recipe leaves each pick one member, so the seed selects nothing.
+const REPLAY_SEED: u64 = 0x1015;
+/// The model of a replay trace as the writer names it: the stem of its file and the key of the trace's record.
+pub(crate) const MODEL: &str = "joins";
+/// The module of a replay trace's case text, which the writer names by the model.
+const REPLAY_MODULE: &str = "joinsCase";
+
+pub(crate) const CAPTURE_SUFFIX: Replay = Replay {
+    projection: "capture-suffix",
+    fixtures: "crates/kestrike/src/storage/join_replay_fixtures",
+    test: "storage::join_replay_tests::generated_join_traces_replay",
+    sources: &[
+        Source {
+            file: "capture.qnt",
+            member: "capture_sha256",
+        },
+        Source {
+            file: "suffix.qnt",
+            member: "suffix_sha256",
+        },
+    ],
+    witnesses: &[
+        (
+            "witnessSavedExcluded",
+            SERVED,
+            &[
+                "start",
+                "remove(0)",
+                "seal",
+                "scan",
+                "scan",
+                "scan",
+                "complete",
+                "land",
+                "lose",
+                "recover",
+            ],
+        ),
+        (
+            "witnessSavedKept",
+            SERVED,
+            &[
+                "start",
+                "remove(0)",
+                "scan",
+                "scan",
+                "scan",
+                "complete",
+                "lose",
+                "recover",
+            ],
+        ),
+        // The storage returns a removed entry's unit only below the certified end that the store acknowledged, so a
+        // `certify` stands ahead of the reuse. The model admits the reuse without it.
+        (
+            "witnessReuseAfterDurable",
+            SLOT_1_FIRST,
+            &[
+                "start",
+                "remove(1)",
+                "seal",
+                "blockDone",
+                "certify",
+                "scan",
+                "scan",
+                "scan",
+                "complete",
+                "release(1)",
+                "bind(1, 2)",
+                "extend",
+                "publish(1)",
+                "seal",
+                "land",
+                "lose",
+                "recover",
+            ],
+        ),
+        ("witnessLostMidPass", SERVED, &["start", "lose", "recover"]),
+        (
+            "witnessRefusedInPass",
+            SERVED,
+            &["start", "remove(0)", "seal", "remove(1)"],
+        ),
+    ],
+};
+
+const REPLAYS: &[&Replay] = &[&CAPTURE_SUFFIX];
+
+impl Replay {
+    /// The name of the lane case. It opens with no case family of the acceptance record, which binds the searches of a
+    /// projection as evidence on the models, where a replay is evidence on the code.
+    fn case(&self) -> String {
+        format!("join-replay-{}", self.projection)
+    }
+
+    fn row(&self) -> &'static Row {
+        let row = PROJECTIONS.iter().find(|row| row.name == self.projection);
+        row.expect("a replay names a projection of the family")
+    }
+
+    /// Each witness with its whole recipe.
+    fn recipes(&self) -> impl Iterator<Item = (&'static str, Vec<&'static str>)> {
+        let recipes = self.witnesses.iter();
+        recipes.map(|&(witness, members, behind)| (witness, [members, behind].concat()))
+    }
+
+    /// The writer's traces over `joins`, the text of `joins.qnt`: the projection's module under the recipe's length as
+    /// its bound, with the recipe behind it.
+    pub(crate) fn writer_traces(&self, joins: &str) -> Result<Vec<fixtures::Trace>, String> {
+        let row = self.row();
+        let module = module_text(joins, row.module).map_err(|refusal| refusal.0)?;
+        let trace = |(witness, recipe): (&str, Vec<&str>)| {
+            let bound = recipe.len().to_string();
+            let case = instance(&module, row, REPLAY_MODULE, &bound, &turned(Some(&recipe)));
+            let case = case.ok_or("the projection's module holds no closing brace")?;
+            let (name, recipe) = (witness.to_owned(), steps(&recipe));
+            Ok(fixtures::Trace::directed(
+                name,
+                REPLAY_SEED,
+                recipe,
+                case,
+                Vec::new(),
+            ))
+        };
+        self.recipes().map(trace).collect()
+    }
+
+    fn declaration(&self) -> Result<Declaration, Refusal> {
+        let model = format!("{MODEL}.qnt");
+        let bound = forms::recipe_traces((self.fixtures, MODEL, &model), self.recipes())?;
+        let traces: Vec<Trace> = bound.traces().to_vec();
+        let traces = traces.into_iter().map(|trace| trace.beside(self.sources));
+        Declaration::new(self.fixtures, MODEL, traces.collect())
+    }
+}
+
+fn replay_of(case: &Case) -> Result<&'static Replay, Refusal> {
+    let name = &case.fields().name;
+    let replay = REPLAYS.iter().find(|replay| *name == replay.case());
+    let replay = replay.copied();
+    replay.ok_or_else(|| Refusal(format!("{name}: names no replay of a projection")))
+}
+
 fn projection(row: &Row) -> Projection {
     Projection {
         settings: Settings::default().with_bound(row.bound.into()),
@@ -295,6 +474,12 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     for row in PROJECTIONS {
         cases.extend(projection_cases("join", row.name, &projection(row))?);
     }
+    for replay in REPLAYS {
+        cases.push(Case::try_from(CaseFields {
+            command: Command::Replay,
+            ..forms::declaration("join", replay.case())
+        })?);
+    }
     Ok(cases)
 }
 
@@ -307,8 +492,15 @@ fn sources(rows: &[Row]) -> Vec<&'static str> {
 
 fn row_of<'a>(case: &Case, rows: &'a [Row]) -> Result<&'a Row, Refusal> {
     let name = &case.fields().name;
+    let replay = match case.fields().command {
+        Command::Replay => Some(replay_of(case)?),
+        _ => None,
+    };
     rows.iter()
-        .find(|row| name.starts_with(&format!("join-{}-", row.name)))
+        .find(|row| match replay {
+            Some(replay) => row.name == replay.projection,
+            None => name.starts_with(&format!("join-{}-", row.name)),
+        })
         .ok_or_else(|| Refusal(format!("{name}: names no projection")))
 }
 
@@ -359,6 +551,24 @@ pub(crate) fn module_text(joins: &str, module: &str) -> Result<String, Refusal> 
         .ok_or_else(|| Refusal(format!("joins.qnt declares no module {module}")))
 }
 
+/// The text of `module`, the module of `row`, as the module `main` with its bound set and `extra` ahead of its closing
+/// brace; `None` where no brace closes it.
+fn instance(module: &str, row: &Row, main: &str, bound: &str, extra: &str) -> Option<String> {
+    let text = module
+        .replacen(
+            &format!("module {} {{\n", row.module),
+            &format!("module {main} {{\n"),
+            1,
+        )
+        .replacen(
+            "  const BOUND: int\n",
+            &format!("  pure val BOUND = {bound}\n"),
+            1,
+        );
+    let end = text.rfind('}')?;
+    Some(format!("{}{extra}}}\n", &text[..end]))
+}
+
 fn texts(
     case: &Case,
     rows: &[Row],
@@ -380,6 +590,13 @@ fn texts(
         return Ok(texts);
     }
     let row = row_of(case, rows)?;
+    if f.command == Command::Replay {
+        let mut texts = vec![("joins.qnt".into(), joins)];
+        for name in row.sources {
+            texts.push((name.to_owned(), read(name)?));
+        }
+        return Ok(texts);
+    }
     let mut texts = Vec::new();
     for name in row.sources {
         texts.push((name.to_owned(), source(name)?));
@@ -401,27 +618,13 @@ fn texts(
     }
     let text = forms::mutate(case, module_text(&joins, row.module)?)?;
     let bound = setting(case, "BOUND", BOUND);
-    let text = text
-        .replacen(
-            &format!("module {} {{\n", row.module),
-            "module joinCase {\n",
-            1,
-        )
-        .replacen(
-            "  const BOUND: int\n",
-            &format!("  pure val BOUND = {bound}\n"),
-            1,
-        );
-    let end = text.rfind('}').ok_or_else(|| {
+    let text = instance(&text, row, "joinCase", bound, &f.extra).ok_or_else(|| {
         Refusal(format!(
             "{}: the mutated module holds no closing brace",
             f.name
         ))
     })?;
-    texts.push((
-        "case.qnt".into(),
-        format!("{}{}}}\n", &text[..end], f.extra),
-    ));
+    texts.push(("case.qnt".into(), text));
     Ok(texts)
 }
 
@@ -437,6 +640,9 @@ fn argv(
     _model: Option<&str>,
 ) -> Result<Vec<OsString>, Refusal> {
     let f = case.fields();
+    if f.command == Command::Replay {
+        return replay_of(case).map(|replay| forms::replay_argv(replay.test));
+    }
     if f.command == Command::Typecheck {
         return Ok(forms::typecheck_argv(quint, "joins.qnt"));
     }
@@ -464,5 +670,5 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs,
     argv,
-    binds_traces: Traces::None,
+    binds_traces: Traces::Bound(|case| replay_of(case)?.declaration()),
 };
