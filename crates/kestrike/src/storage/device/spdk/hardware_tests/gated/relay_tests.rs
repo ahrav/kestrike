@@ -281,6 +281,18 @@ fn a_pick_that_unwinds_beside_a_read_of_the_journal_leaves_what_it_pushed_in_the
         assert_eq!(poll(false), (false, vec![done(2, 4096)]), "{name}");
         let record = loaded(0, &[suffix(SESSION, 0, 1, 1)]);
         assert_eq!(counted(&replayed, &record), None, "{name}");
+        if ringed {
+            let ring = std::fs::read(setup.state.join("cell-cut-ring.1")).unwrap();
+            let stated = super::cut::ring::Stated::read(&ring).unwrap();
+            let open: Vec<u16> = (stated.entries.iter())
+                .map(|(_, held)| held.reads)
+                .collect();
+            assert_eq!(
+                open,
+                [1, 0],
+                "{name}: the ring states the pick that unwound, with the third read open, and the pick behind it, with none"
+            );
+        }
         drop(buffers);
     }
 }
