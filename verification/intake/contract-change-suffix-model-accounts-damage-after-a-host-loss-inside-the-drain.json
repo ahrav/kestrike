@@ -7,6 +7,6 @@
     "place": "model",
     "model": "quint/suffix.qnt",
     "reference": "DrainLossAccountsDamage",
-    "reason": "Three searches check it within safety, a witness and a directed run reach a fallBack behind a loss inside the drain, and one mutant breaks each clause: a fallback that asks for no damage, and a stop of all mutations with a record in the open block."
+    "reason": "Three searches check it within safety, a witness and a directed run reach a fallBack behind a loss inside the drain, and three mutants break it: a fallback that asks for no damage, behind a loss with no fault and behind one whose one fault lies below the cut, and a stop of all mutations with a record in the open block."
   }
 }

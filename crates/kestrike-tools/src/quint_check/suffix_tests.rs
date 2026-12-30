@@ -352,7 +352,7 @@ const KEPT_RECORD_CASES: &[Further] = &[
     ),
 ];
 
-/// The cases of a host loss inside the drain: the witness behind the drain's root, the two mutants, and the run with
+/// The cases of a host loss inside the drain: the witness behind the drain's root, the three mutants, and the run with
 /// its twin. The last member of a row is the lines of the model that the case changes.
 const DRAIN_LOSS_CASES: &[Further] = &[
     ("handoff-reach-witnessDrainLostDamaged", "unreached", 5, &[]),
@@ -360,6 +360,14 @@ const DRAIN_LOSS_CASES: &[Further] = &[
         "mutant-drain-loss-drop-without-damage",
         "DrainLossAccountsDamage",
         10,
+        &[
+            r#"Set("lost", "transferred").contains(phase), named, tick("fallBack"), phase' = "dropped","#,
+        ],
+    ),
+    (
+        "mutant-drain-loss-drop-behind-older-damage",
+        "DrainLossAccountsDamage",
+        11,
         &[
             r#"Set("lost", "transferred").contains(phase), named, tick("fallBack"), phase' = "dropped","#,
         ],
@@ -690,6 +698,11 @@ fn each_drain_loss_case_loses_the_host_ahead_of_the_transfer_over_the_model_with
             }
             "mutant-drain-loss-drop-without-damage" => (
                 [&published[..], &["lose", "fallBack"]].concat(),
+                String::new(),
+            ),
+            // Block 0 holds X's INSERT, which the exit's publish at cut 1 took into the checkpoint.
+            "mutant-drain-loss-drop-behind-older-damage" => (
+                [&published[..], &["corrupt(0)", "lose", "fallBack"]].concat(),
                 String::new(),
             ),
             "mutant-drain-loss-with-open-block" => (unsealed.to_vec(), String::new()),

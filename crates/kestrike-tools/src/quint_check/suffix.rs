@@ -438,6 +438,11 @@ const LOWERS_STANDING_CUT: Pairs = &[(
 /// The dropped suffix ends at or below the cut, so a recovery would skip it even if kept and load the same membership.
 /// The model alone hands such a chain over: the code runs a pass of its own over a predecessor's checkpoint.
 const DROPS_CHAIN: Pairs = &[(KEEPS_RECORD, transfer_writes!("[]", "cut", "base"))];
+/// The fallback asks for no damage.
+const DROPS_UNDAMAGED: Pairs = &[(
+    r#"named, damaged, tick("fallBack")"#,
+    r#"named, tick("fallBack")"#,
+)];
 const CERTIFY_MOVES_SEALED_CUT: Pairs = &[(
     r#"tick("certify"), phase' = phase, sameLog, sameRecord,"#,
     concat!(
@@ -489,7 +494,9 @@ const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
      &[DRAIN_ROOT, &["fill(2, 2, true)", "seal", "publish", "lose", "recover"], STOPPED, &["transfer"]], DROPS_CHAIN),
     ("certify-moves-sealed-cut", "TransferKeepsRecord", &[CERTIFIED_BEHIND_STOP], CERTIFY_MOVES_SEALED_CUT),
     ("drain-loss-drop-without-damage", "DrainLossAccountsDamage", &[DRAIN_PUBLISHED, &["lose", "fallBack"]],
-     &[(r#"named, damaged, tick("fallBack")"#, r#"named, tick("fallBack")"#)]),
+     DROPS_UNDAMAGED),
+    ("drain-loss-drop-behind-older-damage", "DrainLossAccountsDamage",
+     &[DRAIN_PUBLISHED, &["corrupt(0)", "lose", "fallBack"]], DROPS_UNDAMAGED),
     ("drain-loss-with-open-block", "DrainLossAccountsDamage", &[UNSEALED, &["lose", "recover"]], &[SEALS_OPEN]),
 ];
 
