@@ -1583,7 +1583,7 @@
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "pub fn lend(&mut self, range: usize) -> Result<Seat<N>, LendRefusal>", "digest": "176050bb37debdf795e19daa4a798bec63fb6d01b3e3f11b471fc822ad2036b8"},
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn lend(&self, range: usize) -> Option<u64>", "digest": "15908022053defc7c0d568a98701f0eeb4a056ecd6bacb1a6c370c3fce723fae"},
         {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn leased(seat: Seat<N>, registration: &mut ArenaRegistration<'_>) -> Self", "digest": "ffd2bcafa282e1a38e3cd043ad0fd44f5a4e6c03c09bd3ed39b09b5671b90a92"},
-        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn turned(&mut self, now: u64, frees: bool) -> Turn", "digest": "8eadf5e467eb101d5a938dca624ed18fd8c68d6b99082479aa4366aa28289e49"}
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn turned(&mut self, now: u64, frees: bool) -> Turn", "digest": "872e8407a50dfb9e9e08232af7420c67e6fa6b4dc16c00248cc236f272014a18"}
       ],
       "note": "`Drive::lend` refuses a drive that closes or whose controller is lost, and `Shared::lend` takes the range from `Free` to `Lent` and numbers its tenure. The holder's `Drive::turn` makes a range `Free` from `Drained` alone, or through `Drive::reap` for a dropped driver, which is the model's `drained`. `SpdkDisk::leased` makes the driver of the seat: `SpdkDisk::lent` installs its record at once, and `Leased` holds the driver of a start that attaches ahead of its records and gives it out for commands behind `Leased::installed` alone. The model has no such wait. The code is the stricter one: behind one undrained range the drive lends no range again, where the model starts a drained sibling. `Drive::waits` holds a later range back as well until the drive's first two root slots held roots at `Drive::over` or the first range's driver reported its format, unless the range held roots of its own. The model has no such wait."
     },
@@ -1654,7 +1654,7 @@
     {
       "model": "quint/siblings.qnt", "kind": "action", "name": "overdue",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn turned(&mut self, now: u64, frees: bool) -> Turn", "digest": "8eadf5e467eb101d5a938dca624ed18fd8c68d6b99082479aa4366aa28289e49"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn turned(&mut self, now: u64, frees: bool) -> Turn", "digest": "872e8407a50dfb9e9e08232af7420c67e6fa6b4dc16c00248cc236f272014a18"},
         {"path": "crates/kestrike/src/storage/device/spdk/holder.rs", "quote": "pub enum SeatPhase", "digest": "adcae624c7160a5c0dd9ef19654d25adc7e2f52cdaaee186437045f291f3267f"}
       ],
       "note": "`Drive::turn` starts each range's bound at its own first sight of the range's stop, or of a lent range once the drive closes, and stores `Overdue` from `Lent` or `Stopping` when the bound passes. The driver's own state stays: one that has not stopped can still submit, and its next quiesce makes no native call and stores `Quiet`. The model holds no time and no `closing`, so its bound passes at any step."
@@ -1676,7 +1676,7 @@
     {
       "model": "quint/siblings.qnt", "kind": "action", "name": "disable",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn turned(&mut self, now: u64, frees: bool) -> Turn", "digest": "8eadf5e467eb101d5a938dca624ed18fd8c68d6b99082479aa4366aa28289e49"},
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn turned(&mut self, now: u64, frees: bool) -> Turn", "digest": "872e8407a50dfb9e9e08232af7420c67e6fa6b4dc16c00248cc236f272014a18"},
         {"path": "crates/kestrike/src/storage/device/spdk/disk.rs", "quote": "pub(super) fn quiesced(&mut self, frees: bool) -> QuiesceStatus", "digest": "0bac2193036543ccb0d274e236b37a6b84dda504f67e52978214dcf30fd03b68"}
       ],
       "note": "DISABLE-LAST: a closing turn of the drive calls the holder's `quiesced` only once no range reads `Lent`, `Stopping` or `Overdue`. The model's step is the disable that a register read proved: `quiesced` starts it at one turn, and at a later one `turned` stores `disabled`. A turn under the process's lock (`Drive::turn`) then frees the pairs and answers `Stopped`; one without it (`Drive::turn_beside`) frees none and answers `Closing` until a turn under the lock. A disable that no register read proves within the bound leaves `Turn::Kept` with every owner quiet, a case the model lacks."
@@ -1684,7 +1684,7 @@
     {
       "model": "quint/siblings.qnt", "kind": "action", "name": "keep",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn turned(&mut self, now: u64, frees: bool) -> Turn", "digest": "8eadf5e467eb101d5a938dca624ed18fd8c68d6b99082479aa4366aa28289e49"}
+        {"path": "crates/kestrike/src/storage/device/spdk/drive.rs", "quote": "fn turned(&mut self, now: u64, frees: bool) -> Turn", "digest": "872e8407a50dfb9e9e08232af7420c67e6fa6b4dc16c00248cc236f272014a18"}
       ],
       "note": "`Drive::turn` answers `Turn::Kept` once a driver can still call the native layer two bounds behind the holder's first sight of its stop, beside a sibling that still serves as well, and sends no disable. `Kept` is no last state of the code: a driver that gives up later lets the next turn start the disable, where the model's kept process ends by a kill alone."
     },
