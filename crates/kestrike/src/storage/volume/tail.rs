@@ -272,9 +272,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(range) = self.descriptor.device_range(place.unit(), 0, UNIT) else {
             unreachable!("the allocator places a unit inside the volume")
         };
-        let index = match self.adjoining_run(range, token) {
+        let index = match self.adjoining_run(range, token, buffer.capacity()) {
             Some(index) => {
-                self.runs[index as usize].len += UNIT;
+                let run = &mut self.runs[index as usize];
+                if run.reach(0) < (run.len + UNIT) as usize {
+                    run.moves_into(buffer);
+                }
+                run.len += UNIT;
                 if self.segment_end == range.start() {
                     self.segment_end = range.end();
                 }
@@ -292,7 +296,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(index)
     }
 
-    fn adjoining_run(&self, range: DeviceRange, token: Option<Token>) -> Option<u32> {
+    fn adjoining_run(&self, range: DeviceRange, token: Option<Token>, wider: usize) -> Option<u32> {
         if self.page_wait_us > 0 {
             return None;
         }
@@ -304,7 +308,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 && run.token == token
                 && run.start + u64::from(run.len) == range.start()
                 && len <= self.class_join(run.small)
-                && (run.buffer.as_ref()).is_some_and(|held| held.capacity() >= len as usize)
+                && run.reach(wider) >= len as usize
         })
     }
 

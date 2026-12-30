@@ -25,8 +25,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::super::allocation::AllocationId;
 use super::super::device::{
     Buffer, DeviceRange, Disk, Failure, IO_UNIT, LIST_HOLDS, ListRun, Listing, NicHold,
-    PoolExhausted, PoolKind, PutClass, ReadShare, Refusal, RefusalReason, Rejected, SMALL_EXTENT,
-    SubmitRefusal, Terminal,
+    PoolExhausted, PoolKind, Pools, PutClass, ReadShare, Refusal, RefusalReason, Rejected,
+    SMALL_EXTENT, SubmitRefusal, Terminal,
 };
 use super::super::extent::ExtentLocator;
 use super::super::fill::{self, FillSerial};
@@ -435,21 +435,42 @@ pub(super) struct Run<'a> {
     pub(super) page: Option<super::tail::Page>,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    /// Moves the run's bytes into `wide`; its own buffer goes back to its pool.
+    pub(super) fn moves_into(&mut self, mut wide: Buffer<'a>) {
+        let Some(held) = self.buffer.as_mut() else {
+            unreachable!("an open run holds its members' bytes")
+        };
+        let len = self.len as usize;
+        wide.bytes_mut()[..len].copy_from_slice(&held.bytes()[..len]);
+        *held = wide;
+    }
+
+    /// Gives the run a buffer of at least `len` bytes, which [`reach`](Self::reach) found within its reach.
+    fn holds(&mut self, pools: &'a Pools, len: usize) {
+        let held = self.buffer.as_ref().map_or(0, |held| held.capacity());
+        if held < len {
+            let Ok(wide) = pools.acquire_unclaimed(PoolKind::ReceiveWrite) else {
+                unreachable!("the reach of a run counts a buffer that stands free")
+            };
+            self.moves_into(wide);
+        }
+    }
+
     /// Whether the segment of `range` joins this run at either end, under a set with `token`: the run holds fewer
     /// than `members` members and at most `bound` bytes with it, and the buffer that takes both has the room, the
-    /// run's own at its end and the segment's, of `capacity` bytes, ahead of its start. With `alone` a run that
-    /// carries a shared tail page takes no segment.
+    /// run's own or the one of `wider` bytes ([`reach`](Self::reach)) at its end and the segment's, of `capacity`
+    /// bytes, ahead of its start. With `alone` a run that carries a shared tail page takes no segment.
     fn accepts(
         &self,
         range: &DeviceRange,
         token: Option<crate::failover::serving::Token>,
         (members, bound, alone): (usize, u32, bool),
-        capacity: usize,
+        (wider, capacity): (usize, usize),
     ) -> bool {
         let len = range.byte_len();
         let total = (self.len + len) as usize;
-        let held = self.buffer.as_ref().map_or(0, |held| held.capacity());
+        let held = self.reach(wider);
         self.state == RunState::Open
             && !(alone && self.page.is_some())
             && self.token == token
@@ -457,6 +478,16 @@ impl Run<'_> {
             && self.len + len <= bound
             && ((self.start + u64::from(self.len) == range.start() && held >= total)
                 || (range.end() == self.start && capacity >= total))
+    }
+
+    /// The bytes that the run can hold behind its start, where a receive-write buffer of `wider` bytes stands free.
+    /// A run keeps the small buffer of the record that opened it until a segment behind it needs more room. A small
+    /// buffer that no segment moved out of goes back at the end of the run's command, as a receive-write one does.
+    pub(super) fn reach(&self, wider: usize) -> usize {
+        self.buffer.as_ref().map_or(0, |held| match held.kind() {
+            PoolKind::ReceiveSmall => held.capacity().max(wider),
+            _ => held.capacity(),
+        })
     }
 
     pub(super) fn idle(members: usize) -> Self {
@@ -964,11 +995,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let (members, join) = (self.write_join as usize / IO_UNIT, self.write_join);
         let alone = self.page_wait_us > 0;
+        let pools = self.table.pools();
+        let wider = pools.unclaimed_len(PoolKind::ReceiveWrite);
         let behind = self.open_runs.iter().copied().find(|&index| {
             let run = &self.runs[index as usize];
             let bound = if run.small { small_join } else { join };
             run.start + u64::from(run.len) == range.start()
-                && run.accepts(&range, token, (members, bound, alone), 0)
+                && run.accepts(&range, token, (members, bound, alone), (wider, 0))
         });
         let Some(index) = behind else {
             return Ok(false);
@@ -979,6 +1012,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // The right is installed ahead of the bytes, whose stores its exchange would wait for.
         let member = seat(self.storage, &mut self.client_writes, record, set, range);
         let run = &mut self.runs[index as usize];
+        run.holds(pools, run.len as usize + IO_UNIT);
         let Some(held) = run.buffer.as_mut() else {
             unreachable!("an open run holds its members' bytes")
         };
@@ -1398,7 +1432,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             true => small_join,
             false => join,
         };
-        let runs = &self.runs;
+        let (runs, pools) = (&self.runs, self.table.pools());
+        let wider = pools.unclaimed_len(PoolKind::ReceiveWrite);
         let capacity = buffer.capacity();
         let alone = self.page_wait_us > 0;
         let joined = self.open_runs.iter().copied().find(|&index| {
@@ -1407,7 +1442,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 &range,
                 record.authority,
                 (members, bound(run), alone),
-                capacity,
+                (wider, capacity),
             )
         });
         if joined.is_none() && (room == 0 || self.idle_runs.is_empty()) {
@@ -1431,11 +1466,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.segment_end = range.end();
         if let Some(index) = joined {
             let run = &mut self.runs[index as usize];
+            let (at, len) = (run.len as usize, len as usize);
+            let behind = run.start + run.len as u64 == range.start();
+            if behind {
+                run.holds(pools, at + len);
+            }
             let Some(held) = run.buffer.as_mut() else {
                 unreachable!("an open run holds its members' bytes")
             };
-            let (at, len) = (run.len as usize, len as usize);
-            if run.start + run.len as u64 == range.start() {
+            if behind {
                 held.bytes_mut()[at..at + len].copy_from_slice(&buffer.bytes()[..len]);
             } else {
                 buffer.bytes_mut()[len..len + at].copy_from_slice(&held.bytes()[..at]);
@@ -1456,9 +1495,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 && run.token == record.authority
                 && run.start + u64::from(run.len) == range.start()
                 && (1..len).contains(&head)
-                && let Some(held) = run.buffer.as_mut()
-                && held.capacity() >= bound as usize
+                && run.reach(wider) >= bound as usize
             {
+                run.holds(pools, bound as usize);
+                let Some(held) = run.buffer.as_mut() else {
+                    unreachable!("an open run holds its members' bytes")
+                };
                 let (at, cut) = (run.len as usize, head as usize);
                 held.bytes_mut()[at..at + cut].copy_from_slice(&buffer.bytes()[..cut]);
                 buffer.bytes_mut().copy_within(cut..len as usize, 0);
@@ -1474,14 +1516,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(index) = self.idle_runs.pop() else {
             unreachable!("the check above found a free run record")
         };
-        if buffer.kind() == PoolKind::ReceiveSmall
-            && buffer.capacity() < join as usize
-            && let Ok(mut held) = self.table.pools().acquire_unclaimed(PoolKind::ReceiveWrite)
-        {
-            let len = member.units as usize * IO_UNIT;
-            held.bytes_mut()[..len].copy_from_slice(&buffer.bytes()[..len]);
-            buffer = held;
-        }
         self.run_opened_us = self.turn_us;
         let run = &mut self.runs[index as usize];
         debug_assert_eq!(run.state, RunState::Idle);
@@ -1639,7 +1673,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn fill_first(&mut self) {
         while let (Some(&first), Some(&next)) = (self.open_runs.front(), self.open_runs.get(1)) {
             let run = &self.runs[first as usize];
-            let held = run.buffer.as_ref().map_or(0, |held| held.capacity());
+            let pools = self.table.pools();
+            let held = run.reach(pools.unclaimed_len(PoolKind::ReceiveWrite));
             let whole = (self.write_join as usize).min(held / IO_UNIT * IO_UNIT) as u32;
             let mixes = !run.small || self.large_from(next) < run.start + u64::from(whole);
             let room = whole.min(self.class_join(!mixes)).saturating_sub(run.len);
@@ -1660,6 +1695,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 return;
             }
             let taken = room.min(self.runs[next as usize].len);
+            let run = &mut self.runs[first as usize];
+            run.holds(pools, (run.len + taken) as usize);
             self.move_head(next, first, taken);
             if self.runs[next as usize].len > 0 {
                 return;
