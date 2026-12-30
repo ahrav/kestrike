@@ -1007,7 +1007,7 @@ how it meets each:
 
   | The zone's store reads | 48 hosts, 3 groups | 4,096 hosts, 256 groups |
   | --- | --- | --- |
-  | 1,000 shards at 7 ms a call, 1.33 s | 2.88 s | 33 ms |
+  | 1,000 shards at 7 ms a call, 1.33 s | 2.89 s | 33 ms |
   | 4,096 shards at 7 ms a call, 5.38 s | 1.53 s | 18 ms |
 
   At 7 ms a group the 256 groups of 4,096 hosts take 1.79 s of each tick,
