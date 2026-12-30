@@ -233,11 +233,17 @@
 //! readings behind its serve time's half: the status of `kill`, the status of `supervised-restart`, and
 //! the child that the kill's note and the restart's line name.
 //!
-//! A case that ends short restores nothing: it leaves the volume bound and, behind `start`, the unit
-//! started. Behind the first case `kestrike-owner stop --config` stops the unit and
+//! A case that ends short restores nothing, and what restores the host follows from the stage the case
+//! reached. A case that ended ahead of its `start`, at the default build's probe or on a mappings file
+//! that stood there, bound nothing: no unit is stopped and nothing is released for it, and such a file
+//! is an earlier run's. From its `start` on the volume can be bound and the unit started:
+//! `kestrike-owner stop --config` stops the unit, and
 //! `kestrike-bind --release --state-dir` of the state directory restores the devices its mappings file
-//! records. Behind the second the host first awaits the deployment owner's containment: a failure behind
-//! the kill releases nothing. The lane's gate reads the deployment owner's abrupt-death evidence for a
+//! records. Under a mark of the running boot that release is refused: the owner's next start under the
+//! mark lifts it where its proofs pass, and where that start is refused the hold-device runbook restores
+//! the host. Behind the second case's kill the host first awaits the deployment owner's containment: a
+//! failure behind the kill stops nothing and releases nothing. The lane's gate reads the deployment
+//! owner's abrupt-death evidence for a
 //! profile that runs, and a run by hand of the second case reads none, so whoever starts it holds that
 //! evidence first.
 
