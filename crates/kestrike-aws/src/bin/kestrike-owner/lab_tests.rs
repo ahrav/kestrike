@@ -1859,7 +1859,10 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
 /// `reset` open no table and create no record of it, and the reset leaves the watermark log's first
 /// record. Under a held lock the seed word fails with nothing
 /// changed and the table sent nothing, and over a table whose open is refused it fails ahead of the lock
-/// with the local record in its place. A configuration whose keys have no coverage pages that the shard
+/// with the local record in its place. On a host whose instance does not read, on one whose mappings
+/// another instance wrote, and over a configuration whose `attachment` and own `host.<n>` lines agree on
+/// another instance than the host's, as a copy of another host's file does, it ends ahead of the table's
+/// open with nothing removed. A configuration whose keys have no coverage pages that the shard
 /// record's create admits ends it with status 2 ahead of the lock, with nothing removed. Under the lock, ahead of its reset's first removal, it asks the
 /// seed's mapping refusals: over a mapping that is recorded anew while the table opens, and over one of a
 /// single reach, it fails with the refusal's line, and the local record, the log and both directories stand
@@ -1922,6 +1925,32 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
         "a refused open removes nothing"
     );
     table.set_away(false, false);
+    // The host's identity, ahead of the table's open. A seed word that held the configuration's instance
+    // to no read of the host would seed the other host's first attach here and print the seed's line.
+    let stood = (snapshot([&files, &state]), table.opens(), table.calls());
+    let words = ["reset", "--config", config, "fresh"];
+    let unread = failed("the host's instance or its boot cannot be read");
+    assert_eq!(invoked(&words, None), unread);
+    const OTHER: &str = "i-0fedcba9876543210";
+    let unheld = failed("the mappings are not this host's from this boot: Instance");
+    assert_eq!(invoked(&words, Some(OTHER)), unheld);
+    let text = std::fs::read_to_string(&path).expect("the configuration");
+    let copied = text.replace(INSTANCE, OTHER);
+    assert_eq!(
+        copied.matches(OTHER).count(),
+        2,
+        "the two lines of the instance"
+    );
+    std::fs::write(&path, copied).expect("the configuration");
+    let another = format!(
+        "kestrike-owner: reset: the configuration's own host is the instance {OTHER}, and this host \
+         reads as {INSTANCE}\n"
+    );
+    assert_eq!(fresh(), (Some(REFUSED), String::new(), another));
+    std::fs::write(&path, text).expect("the configuration");
+    let kept = "an identity the seed refuses: nothing is removed and the table is not opened";
+    let stands = (snapshot([&files, &state]), table.opens(), table.calls());
+    assert_eq!(stands, stood, "{kept}");
     // Keys with no pages that the shard record's create admits: the 4,000,000 entries of 1,000,000 keys
     // stand above the create's ceiling of 3,670,015. A seed word that sized its pages behind its reset
     // would print the entries it removed and the seed's refusal behind them, with status 1.

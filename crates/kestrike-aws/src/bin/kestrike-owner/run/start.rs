@@ -336,8 +336,20 @@ pub(crate) fn on<S: Store + Send>(
 }
 
 pub(crate) fn mapped(state: &Path) -> Result<NvmeBinding, String> {
+    mapped_on(state, None)
+}
+
+/// The volume of the mappings of `state`, with the mappings held to the instance and the boot of `pair`
+/// where it gives them (`Mappings::check_current`), under the words a start refuses such mappings by.
+pub(crate) fn mapped_on(state: &Path, pair: Option<(&str, &str)>) -> Result<NvmeBinding, String> {
     let mappings = Mappings::ruled_at(state);
     let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
+    if let Some((instance, boot)) = pair {
+        let current = mappings.check_current(instance, boot);
+        current.map_err(|other| {
+            format!("the mappings are not this host's from this boot: {other:?}")
+        })?;
+    }
     (mappings.nvme).ok_or_else(|| "the mappings record no volume".to_owned())
 }
 

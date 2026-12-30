@@ -36,7 +36,9 @@
 //!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
 //!   ahead of a cycle is its operator's, and no code checks it.
 //! - `reset --config FILE fresh`, the seed of a fresh volume's records: ahead of the owner lock it reads the
-//!   mapped volume, plans the configuration for it as a start does for a volume with no record, and opens
+//!   host's instance and boot as `init` does, reads the mapped volume from mappings it holds to that pair,
+//!   plans the configuration for it as a start does for a volume with no record, holds the instance of the
+//!   configuration's own host to the host's, and opens
 //!   the configuration's table, and asks whether the configuration's keys have coverage pages that the
 //!   shard record's create admits (`lab_paged`), so a configuration the plan or that sizing refuses,
 //!   mappings that do not read and a table that does not open each end it with nothing removed. Under the lock it first asks the seed's mapping
@@ -289,8 +291,18 @@ impl<S: Store + Send> Lab<'_, S> {
     /// `config` for that volume, which is the layout the seed's record holds and a later `run` reads, the
     /// configuration's own host with its instance, and the opened store, whose limits hold pages for the
     /// configuration's keys.
+    ///
+    /// The host's instance and boot are read first, by the read `init` takes them from. The mappings are
+    /// held to that pair, and the instance of the configuration's own host to that instance: the seed binds
+    /// the shard's first attach to the configuration's instance, and a file that names another host's, a
+    /// copy of that host's file among them, would seed a record that this host's start refuses and that a
+    /// second seed leaves as it stands.
     fn seed(&mut self, config: &Config) -> Result<Seed<S>, u8> {
-        let nvme = crate::run::mapped(&config.state)
+        let Some((shown, boot)) = (self.identity)() else {
+            let unread = "reset: the host's instance or its boot cannot be read";
+            return Err(self.ended(FAILED, unread));
+        };
+        let nvme = crate::run::mapped_on(&config.state, Some((&shown, &boot)))
             .map_err(|failed| self.ended(FAILED, format!("reset: {failed}")))?;
         let plan = Plan::starting(config, CpuSet::empty(), Some(&nvme)).map_err(|refused| {
             let line = format!(
@@ -303,6 +315,13 @@ impl<S: Store + Send> Lab<'_, S> {
             let unlisted = "reset: the configuration names no instance of its own host";
             return Err(self.ended(REFUSED, unlisted));
         };
+        if instance.as_str() != shown {
+            let line = format!(
+                "reset: the configuration's own host is the instance {}, and this host reads as {shown}",
+                instance.as_str()
+            );
+            return Err(self.ended(REFUSED, line));
+        }
         let store = (self.store)(config)
             .map_err(|failed| self.ended(FAILED, format!("reset: {failed}")))?;
         lab_paged(&store, config.keys_max)
