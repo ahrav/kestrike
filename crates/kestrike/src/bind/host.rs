@@ -215,7 +215,32 @@ pub trait Kernel {
     /// Starts `program` as [`start_listing`](Self::start_listing) does, for
     /// a settled listing run: a listing run read again until two of its
     /// runs agree, as `settled_table` in `eni.rs` reads a table again
-    /// until two of its listings do. Its
+    /// until two of its listings do. The input a settled listing run is
+    /// fed holds its commands, one on a line, and `args` say how the
+    /// program takes them, by one rule (`one_command_a_process`). A
+    /// program whose `args` end in the two words `-batch -` takes every
+    /// command on its standard input: one run is one process, fed the
+    /// input, and the first run's process is started by this call. Any
+    /// other program takes one command a process: one run starts the
+    /// program once for each line of the input, the line's words behind
+    /// `args`, with no input, each start behind the end of the process
+    /// before it, and the run's output is those outputs in the lines'
+    /// order. This call then starts no process, and the first one starts
+    /// at the finish. The deadline such a program's runs share, the first
+    /// run's below, is the one a process started by this call would have,
+    /// and holds the input, output and exit waits of each process; the
+    /// start of each process lies outside it. A process of such a run
+    /// that fails, by the rules a plain listing run fails by, ends the
+    /// read with its error, and no further process is started. `ip` asks the kernel for a strict listing only
+    /// where it runs one command of its arguments: under `-batch` it asks
+    /// for one that is not strict, in which the kernel walks each IPv4
+    /// route's cached exceptions, and where a reply ends among those it
+    /// passes over each later route of that destination's leaf, in every
+    /// run alike and with no change of the table. A read of IPv4 routes
+    /// is therefore a program of the second kind, and no part of it runs
+    /// as a batch. Each process of such a run is a listing run of its own
+    /// under the implementation's bounds, the bound on its standard
+    /// output among them. Its
     /// [`finish`](Fed::finish) runs the program again on the same input,
     /// each run started behind the end of the one before, until two runs
     /// that count agree, with no run that counts between them, and hold
@@ -308,9 +333,9 @@ pub trait Kernel {
     /// inside the bound, as where the entry stays away. Two runs that
     /// agree are no snapshot of the table. An entry
     /// that every run lost is left out, and `HostRoutes` in `eni.rs`
-    /// names two ways: two removals where the main and the local table
-    /// share one trie, and, with no change at all, an `ip -batch` listing
-    /// in which a reply ends among a route's cached exceptions.
+    /// names the way: two removals where the main and the local table
+    /// share one trie. A strict listing of IPv4 routes leaves a route
+    /// that stood throughout out only behind such a write to the table.
     ///
     /// `census`, where the caller gives one, holds the runs to the
     /// kernel's own count of the changes to the tables the program lists.
@@ -378,13 +403,17 @@ pub trait Kernel {
     /// [`SysfsKernel`] does. One that answers a listing itself from one
     /// scripted table, which nothing changes between two answers, names its
     /// own [`start_listing`](Self::start_listing): one answer is whole
-    /// there, and it counts as a run does, only under a still `census`.
+    /// there, and it counts as a run does, only under a still `census`;
+    /// for a program that takes one command a process, told by the same
+    /// rule, its one answer is its answers to the input's lines in order.
     /// One that starts its programs through another kernel hands the call
     /// to that kernel's `start_settled_listing`, with `census`.
     ///
     /// # Errors
     ///
-    /// The spawn error.
+    /// The spawn error of the process this call starts. For a program that
+    /// takes one command a process the call starts none and fails for
+    /// none: the finish returns the lookup or spawn error of each process.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
@@ -602,8 +631,9 @@ pub trait Fed {
     /// and hold each line or element of the runs before
     /// them, for one started as a
     /// settled listing run ([`Kernel::start_settled_listing`]). A settled
-    /// listing run starts each further run inside this call, so it also
-    /// returns the lookup or spawn error of such a run, behind a start that
+    /// listing run starts each further run inside this call, and each
+    /// process of a program that takes one command a process, so it also
+    /// returns the lookup or spawn error of such a run or process, behind a start that
     /// succeeded, and the error of a reading of its census that fails. The system kernel answers a read that settled on no
     /// listing as `InvalidData`; another implementation names its own kind.
     fn finish(self: Box<Self>) -> io::Result<String>;
@@ -696,12 +726,28 @@ impl Fed for Running {
     }
 }
 
+/// Whether a settled listing run of a program with `args` takes one
+/// command a process ([`Kernel::start_settled_listing`] states the rule):
+/// the arguments do not end in the two words `-batch -`, under which `ip`
+/// takes every command on its standard input in one process.
+pub(super) fn one_command_a_process(args: &[&str]) -> bool {
+    !args.ends_with(&["-batch", "-"])
+}
+
 /// A settled listing run of [`SysfsKernel`]
-/// ([`Kernel::start_settled_listing`]): its first run, started with it,
-/// the program, arguments and input each further run is started with, and
+/// ([`Kernel::start_settled_listing`]): the program, arguments and input
+/// each run is started with, the deadline its runs share, and
 /// the census its runs are held to, where its caller gave one.
 struct SettledListing<'c> {
-    first: Running,
+    /// The one process of the first run of a program that takes its
+    /// commands on its standard input, started with the settled run. None
+    /// for a program that takes one command a process
+    /// ([`one_command_a_process`]): its processes start at the finish.
+    first: Option<Running>,
+    /// What every run's input, output and exit waits end by: the deadline
+    /// of `first`, or the one a process started with the settled run
+    /// would have.
+    deadline: Instant,
     program: String,
     args: Vec<String>,
     input: String,
@@ -711,9 +757,52 @@ struct SettledListing<'c> {
     ahead: Option<io::Result<[u32; 7]>>,
 }
 
+impl SettledListing<'_> {
+    /// One run of the program with `args`: the listing it prints. `first`
+    /// is the process the settled run started with its own start, where
+    /// this is the first run and the program takes its commands on its
+    /// standard input; every other run of such a program is one process
+    /// started here and fed the input. A program that takes one command a
+    /// process is started once for each line of the input, the line's
+    /// words behind `args`, each as a listing run fed nothing, one behind
+    /// the end of the one before, and the run's listing is their outputs
+    /// in that order. Each process ends by the settled run's deadline. A
+    /// process that fails ends the run with its error, and none is
+    /// started behind it.
+    fn listed(&self, first: Option<Running>, args: &[&str]) -> io::Result<String> {
+        let by_deadline = |words: &[&str]| {
+            Ok::<_, io::Error>(
+                SysfsKernel::listing(&self.program, words, None)?.ending_by(self.deadline),
+            )
+        };
+        if !one_command_a_process(args) {
+            let mut fed = match first {
+                Some(first) => first,
+                None => {
+                    let mut again = by_deadline(args)?;
+                    again.feed(&self.input);
+                    again
+                }
+            };
+            return fed.run();
+        }
+        let mut listed = String::new();
+        for command in self.input.lines() {
+            let words: Vec<&str> = (args.iter().copied())
+                .chain(command.split_ascii_whitespace())
+                .collect();
+            let mut one = by_deadline(&words)?;
+            one.feed("");
+            listed.push_str(&one.run()?);
+        }
+        Ok(listed)
+    }
+}
+
 impl Started for SettledListing<'_> {
     /// Takes the census's reading ahead of the first run, where `input`
-    /// is not empty, then feeds that run, as [`Running`]'s feed does,
+    /// is not empty, then feeds that run's process, as [`Running`]'s feed
+    /// does, where the settled run started one,
     /// and keeps `input` for the runs behind it. The program reads the
     /// kernel from its feed on, so the reading stands ahead of what the
     /// first run lists.
@@ -725,14 +814,16 @@ impl Started for SettledListing<'_> {
         if !input.is_empty() {
             self.ahead = self.census.as_ref().map(|census| census());
         }
-        self.first.feed(input);
+        if let Some(first) = &mut self.first {
+            first.feed(input);
+        }
         self
     }
 }
 
 impl Fed for SettledListing<'_> {
-    /// Finishes the first run, then starts, feeds and finishes the program
-    /// again, one run behind the end of the one before, until two runs
+    /// Finishes the first run, then runs the program
+    /// again ([`listed`](SettledListing::listed)), one run behind the end of the one before, until two runs
     /// that count agree ([`compared`]), with no run that counts between
     /// them, and hold each line or element a run before them printed, in
     /// [`TABLE_LISTINGS`] runs at the most, and returns the later one's
@@ -749,9 +840,9 @@ impl Fed for SettledListing<'_> {
     /// that does. Every run counts where the feed took no
     /// reading of a census. Where it took one, a reading is taken behind
     /// each run, and a run counts where that reading equals the one ahead
-    /// of the run, which the feed or the run before it left. Each further
-    /// run is a listing run given the first run's deadline for its input,
-    /// output and exit waits, so every run has ended, reaped or given up
+    /// of the run, which the feed or the run before it left. Each process
+    /// of each run is a listing run given the settled run's deadline for its input,
+    /// output and exit waits, so every process has ended, reaped or given up
     /// inside its cleanup bound, when this returns. The readings of the
     /// census run between the runs on the calling thread, outside that
     /// deadline.
@@ -759,28 +850,22 @@ impl Fed for SettledListing<'_> {
     /// # Errors
     ///
     /// The error of the first run that fails, as [`Running`]'s finish
-    /// gives it, the spawn error of a further run, or the error of the
+    /// gives it, the lookup or spawn error of a process this call starts, or the error of the
     /// first reading of the census that fails: none is tried again, and a
-    /// reading that failed ahead of the first run leaves that run to its
+    /// reading that failed ahead of the first run leaves a process that
+    /// the settled run's start started to its
     /// drop. `InvalidData` where no two runs that count agreed and held
     /// each line or element an earlier run printed.
     fn finish(mut self: Box<Self>) -> io::Result<String> {
-        let deadline = self.first.deadline();
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
         // The reading ahead of the next run.
         let mut ahead = self.ahead.take().transpose()?;
         // The units of the last run that counts, and the units of every other run so far.
         let mut listed: Option<Vec<Unit>> = None;
         let mut printed = BTreeSet::new();
-        for run in 0..TABLE_LISTINGS {
-            let output = if run == 0 {
-                self.first.run()?
-            } else {
-                let mut again =
-                    SysfsKernel::listing(&self.program, &args, None)?.ending_by(deadline);
-                again.feed(&self.input);
-                again.run()?
-            };
+        for _ in 0..TABLE_LISTINGS {
+            let first = self.first.take();
+            let output = self.listed(first, &args)?;
             let relisted = compared(&output, &self.input);
             let behind = match (&self.census, ahead) {
                 (Some(census), Some(_)) => Some(census()?),
@@ -1228,18 +1313,27 @@ impl Kernel for SysfsKernel {
         Ok(Box::new(Self::listing(program, args, stdout)?))
     }
 
-    /// The first run starts here, a listing run of the tool runner inside
-    /// the runner's bounds. Its finish starts each further run
+    /// The first run of a program that takes its commands on its standard
+    /// input starts here, a listing run of the tool runner inside
+    /// the runner's bounds; a program that takes one command a process
+    /// ([`one_command_a_process`]) starts no process here. The finish starts
+    /// each further run and each process of such a program
     /// (`SettledListing`), and takes the readings of `census` around the
-    /// runs.
+    /// runs. Every run shares the deadline a process started here has.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
         census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
+        let started = Instant::now();
+        let first = match one_command_a_process(args) {
+            true => None,
+            false => Some(Self::listing(program, args, None)?),
+        };
         Ok(Box::new(SettledListing {
-            first: Self::listing(program, args, None)?,
+            deadline: (first.as_ref()).map_or(started + LIMITS.total, Running::deadline),
+            first,
             program: program.to_owned(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             input: String::new(),

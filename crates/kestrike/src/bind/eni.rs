@@ -217,9 +217,10 @@
 //! route another device gains between the read and a route's command is not
 //! seen, and neither is a route that stood through the read while every
 //! run of it left the route out, as each listing of several
-//! replies can while the route table changes under it, and as each can
-//! on a host that nothing changes where a reply ends among a route's
-//! cached exceptions; a route's command
+//! replies can while the route table changes under it. The read's `ip`
+//! processes take one command each and no batch, so each listing is a
+//! strict one, which walks no cached exception of a route, and leaves a
+//! route that stood throughout out only behind a write to the table; a route's command
 //! can still fail on such a
 //! route or write over it (`HostRoutes` lists what the read does not see).
 //! The kernel derives the returned device's other
@@ -267,13 +268,20 @@ use super::names::{self, NamesRefusal};
 /// The ENA PCI vendor and device IDs the pinned driver probes.
 pub(crate) const ENA_PCI: [(u16, u16); 2] = [(0x1d0f, 0xec20), (0x1d0f, 0xec21)];
 pub(crate) const ENA_DRIVER: &str = "ena";
-/// `ip IP_SHOW` prints, one per line, the show commands' output on its
-/// standard input. A capture feeds it the device's IPv4 routes in every
+/// `ip IP_SHOW <command>` prints one show command's output, one entry
+/// per line. The program holds no `-batch`: a settled listing run starts
+/// it once for each command of its input, the command's words behind
+/// these ([`Kernel::start_settled_listing`]), since `ip` asks the kernel
+/// for a strict route listing, which walks no cached exception of a
+/// route, only where it runs one command of its arguments. A capture
+/// feeds the run the device's IPv4 routes in every
 /// table, every IPv4 route of the host and the host's IPv4 rules; a
 /// release's route read feeds it
 /// [`HostRoutes::shows`]. Either input asks for its route listings ahead of
-/// every listing that prints a text as it stands.
-pub(crate) const IP_SHOW: [&str; 4] = ["-4", "-o", "-batch", "-"];
+/// every listing that prints a text as it stands, and the run's output is
+/// the listings in that order. Each listing has to itself the 1 MiB a
+/// tool's run may print.
+pub(crate) const IP_SHOW: [&str; 2] = ["-4", "-o"];
 /// `ip IP_SHOW6` prints one JSON array for each command a capture feeds
 /// it on a host with IPv6, each on a line of its own, read in the closed
 /// form of [`listing`]: the host's links, every IPv6 route of the host and
@@ -1799,7 +1807,11 @@ impl Host {
         let input = input.ok_or(EniError::Unverifiable("ip"))?;
         let input6 = if ipv6 { SHOWS6 } else { "" };
         let input_device = input_device.ok_or(EniError::Unverifiable("ip"))?;
-        // The three programs hold their commands from here, so each reads
+        // The three programs hold their commands from here. The IPv6
+        // program and the address listing read the kernel from this feed
+        // on; the IPv4 program takes one command a process and starts its
+        // first at its finish, the first of the three finishes below, so
+        // each reads
         // the kernel while the others do. Each is finished here,
         // inside the bounds of its run, ahead of the first judgment of
         // any listing: a refusal below returns with no program left to
@@ -1811,11 +1823,13 @@ impl Host {
         // its drop, inside the finish. A refusal above returns ahead of the feed and
         // leaves the three programs to their drops. Where the system kernel's
         // `start_settled_listing` and `start_listing` started them, each
-        // drop kills a listing run, for each of the two programs that list
-        // routes and rules the first run of its settled listing run, and
+        // drop kills a listing run, for the IPv6 program
+        // the first run of its settled listing run, and
         // awaits its reap for up to the cleanup
-        // bound (`Drop for Running` in `tool.rs`); no further run has
-        // started by then. The finish of each of those two runs its program
+        // bound (`Drop for Running` in `tool.rs`); the IPv4 program has
+        // started no process by then, and no further run has
+        // started. The finish of each of the two programs that list routes
+        // and rules runs its program
         // again, one run behind
         // the end of the one before, until two runs that count agree, with
         // no run that counts between them, and hold
@@ -3927,12 +3941,11 @@ pub(crate) fn respells_tos(route: &str, named: &std::collections::BTreeMap<Vec<u
 ///   route of the destination removed between two replies of the first
 ///   run, and a main route of it removed between two replies of the
 ///   second, each make the kernel pass over the same later route, and the
-///   two outputs are equal. A route is also left out of every run on a
-///   host that nothing changes. An `ip -batch` listing is no strict one,
-///   so the kernel walks each route's cached exceptions inside it, and
-///   where a reply ends among them the kernel passes over each later
-///   route of that leaf, in each run alike. A recorded route under
-///   the key of a route left out in one of those ways is replaced, and the replace
+///   two outputs are equal. Each listing of the read is a strict one,
+///   asked by an `ip` that runs that one command and no batch, so the
+///   kernel walks no route's cached exceptions inside it, and such an
+///   omission takes a write to the table. A recorded route under
+///   the key of a route left out in that way is replaced, and the replace
 ///   writes over that route, or is refused where the recorded route stands
 ///   behind it.
 /// - A route of the device under a recorded key in other words than the

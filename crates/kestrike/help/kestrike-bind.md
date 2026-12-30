@@ -322,7 +322,12 @@ seconds of an expiry and a route's flags `linkdown`
 and `dead` apart, and hold each line or element a run
 before them printed. In a printed listing the word behind `dev` is a
 device's name and counts whatever it spells, and a rule's line counts
-as printed. Every run counts but a run of a capture's IPv6
+as printed. A run of the IPv4 listings is one `ip` process for each
+listing, which takes its command as arguments and under no `-batch`:
+`ip` asks the kernel for a strict route listing only so, and a listing
+that is not strict walks each route's cached exceptions and can leave a
+route out behind them, in every run alike, on a host that nothing
+changes. Each such listing may print 1 MiB. Every run counts but a run of a capture's IPv6
 program that the counts below moved across, so in every other read
 the two are two runs in a row. A read of which none do is a failed read as well:
 a bind refuses with `ip`, and the replay of a release fails at its
@@ -896,10 +901,11 @@ ENI in a table other
 than main, apart from the kernel's local-table entries of its addresses,
 refuses the bind with `routes`. So does a main-table route of the ENI
 unless release replays it as the same route. A bind reads the ENI's
-IPv4 routes in two listings of one `ip` run, the listing by device and the
-listing of every table, and refuses with `routes` a route that the second
+IPv4 routes in two listings of one read, the listing by device and the
+listing of every table, each printed by an `ip` process of its own, and refuses with `routes` a route that the second
 names under the ENI and the first does not hold in the same words, apart
-from the kernel's own entries of the ENI's addresses. It runs that `ip`
+from the kernel's own entries of the ENI's addresses. It runs those
+listings
 again until two runs in a row print the same listings and hold each
 line a run before them printed, so a route
 added while it reads makes it read again, two runs that agree and lack
@@ -1129,9 +1135,7 @@ ahead of its own hold of the lock among them (that owner's release
 appends it again where its record holds that route, and no command
 puts it back where its record holds none); a route that stood
 through the read while every run of it left the route out, as each
-listing of a route table that changes while it is listed can, and as
-each can with no change where the kernel passes over a route behind
-another route's cached exceptions (no one change of the table hides a
+listing of a route table that changes while it is listed can (no one change of the table hides a
 route from both of the two runs that agree, and two runs that agree
 are no snapshot of the table); and the route of a
 device whose routes `ip` printed under a name that the ENI holds once
@@ -1172,11 +1176,12 @@ release at its
 `network` step before any route command, with the mappings file kept;
 run the release again, behind the change of the host's state where the
 failure names one. The read is two reads of `ip`, the route listings
-and the link listing. The route listings are run at least twice and six
+and the link listing. The route listings, each an `ip` process of its
+own under no `-batch`, are run at least twice and six
 times at the most, until two runs in a row agree and hold each line a
 run before them printed, and those runs share
 one bound of 30 seconds; the link listing is one run of at most 30
-seconds. Each run prints at most
+seconds. Each listing prints at most
 1 MiB of output, the bound of every tool the bind
 starts: a
 host whose IPv4 routes, or whose links, print more fails the release

@@ -50,7 +50,7 @@ use super::group::VIABLE;
 #[cfg(test)]
 use super::host::{CHUNK, Fed, Host};
 #[cfg(test)]
-use super::host::{Census, Kernel, Started, run_once_finished};
+use super::host::{Census, Kernel, Started, one_command_a_process, run_once_finished};
 #[cfg(test)]
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
 #[cfg(test)]
@@ -2449,17 +2449,25 @@ impl Kernel for FakeKernel {
     /// fed no line prints what a case scripted in `outputs` for the
     /// program and its options alone, with no command behind them, and
     /// nothing where no case did: a real tool fed no command prints
-    /// nothing. `-force -batch -`, which runs every line, is a neighbor
+    /// nothing. A program that takes one command a process
+    /// ([`one_command_a_process`]) and is fed lines runs each line as its
+    /// own command line behind its arguments as well, as a settled
+    /// listing run of the system kernel starts it once for each line: the
+    /// fake answers such a read as the one read of a batch, with one
+    /// entry in `processes`. Fed nothing, such a program runs the one
+    /// command its arguments hold. `-force -batch -`, which runs every line, is a neighbor
     /// read's run of keyed proxy lookups
     /// ([`looked_up`](FakeKernel::looked_up)).
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         if args.contains(&"-force") {
             return self.looked_up(input);
         }
-        let (options, commands): (&[&str], Vec<&str>) = match args {
-            [options @ .., "-batch", "-"] => (options, input.lines().collect()),
-            _ => (args, vec![""]),
-        };
+        let (options, commands): (&[&str], Vec<&str>) =
+            match (one_command_a_process(args), input.is_empty()) {
+                (false, _) => (&args[..args.len() - 2], input.lines().collect()),
+                (true, false) => (args, input.lines().collect()),
+                (true, true) => (args, vec![""]),
+            };
         let mut stdout = String::new();
         self.processes.borrow_mut().push(self.runs.borrow().len());
         if commands.is_empty() {
