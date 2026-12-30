@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-ring-model-a-failed-command-of-two-blocks-ends-the-ring",
+  "kind": "contract-change",
+  "changed": "The transition of suffix-ring-model named abandon, a write of one block that ends with a completion the driver made up. The writer ends a command of several blocks under one terminal, and where that terminal is no posted completion it sends the whole command again. quint/suffix.qnt gains abandonRun(n) under ringStep: an attempt of each of the command's first n pending blocks joins the stray attempts and may still land, each block stays pending for the retry, and the ring reads ended. The record's transition names the step, and its invariant says that a made-up completion of one block or of a command of two ends the ring. The model's earlier text strayed the first block of such a command alone and said so as a limit.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-ring-model",
+    "reason": "The record gains the control suffix-mutant-failed-run-keeps-the-ring, a failed command of blocks 4 and 5 that leaves the ring turning: the retry completes, a publication at cut 6 gives room to 10, block 8 takes the unit of block 4, and the first attempt of block 4 lands over it, which breaks HistoryNotReused. The control stray-keeps-the-ring plants the same fault in abandon and leaves abandonRun as it is, so it passes a model whose failed command of two blocks keeps the ring."
+  }
+}

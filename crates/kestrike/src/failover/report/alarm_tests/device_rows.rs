@@ -46,21 +46,16 @@ fn a_wide_row_fires_on_the_first_of_consecutive_rises_and_on_each_report_at_its_
                 report(VolumeEntry {
                     read_failed: count,
                     write_failed: count,
-                    holds_refused: count,
                     ..controls::owner()
                 })
             })
             .collect();
         accepted("wide counts", &steps)
     };
-    for (id, severity) in [
-        ("read-failed", "ticket"),
-        ("write-failed", "ticket"),
-        ("holds-refused", "page"),
-    ] {
+    for id in ["read-failed", "write-failed"] {
         let on = |counts: &[u32]| {
             let counts: Vec<Option<u32>> = counts.iter().copied().map(Some).collect();
-            places(id, severity, &states(&counts))
+            places(id, "ticket", &states(&counts))
         };
         assert_eq!(on(&[0, 1, 1]), [1], "{id}");
         assert_eq!(on(&[0, 1, 2, 2, 3]), [1, 4], "{id}");
@@ -69,7 +64,7 @@ fn a_wide_row_fires_on_the_first_of_consecutive_rises_and_on_each_report_at_its_
         assert_eq!(on(&[MOST - 1, MOST, MOST]), [1, 2], "{id}");
         assert_eq!(on(&[MOST]), [0], "{id}");
         let unknown = states(&[Some(0), None, None]);
-        assert_eq!(places(id, severity, &unknown), NEVER, "{id}");
+        assert_eq!(places(id, "ticket", &unknown), NEVER, "{id}");
     }
 }
 

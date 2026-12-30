@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-followers-of-one-volume-serve-under-its-leader-model",
+  "kind": "contract-change",
+  "changed": "One new model, quint/following.qnt, with the family following of the Quint runner (crates/kestrike-tools/src/quint_check/following.rs), thirty-six rows of verification/quint/expected.json, a section of quint/README.md and one new obligation record. The record followers-of-one-volume-serve-under-its-leader-model, of the quint job, states six rules and one temporal property of a model of a volume that a leading shard and its followers share between two hosts, over the whole state graph of each instance. Its tests are the typecheck, three searches, the temporal case and thirteen directed runs; its controls are eighteen, fourteen of them one to three text replacements of the model's copy and four of them instances in which a late attach brings a marked host back. The model describes a design that no code of the tree runs: no line that a build of the cache compiles changes, and no other record's invariant, no rule text and no other model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "followers-of-one-volume-serve-under-its-leader-model",
+    "reason": "Before this change no model and no record stated how several shards of one volume follow the tenure of the shard that holds its reservation: the tenure model holds one shard of a volume, and the siblings model two ranges of a drive that one host reaches. The record adds a model check that can fail: quint verify --backend tlc completes following-safety with 108,903 distinct states, a transfer or a flip that goes out ahead of a follower's withdrawal ends violation removedStaysRemoved, and a follow with no Report ahead of it ends violation progress. The check holds for the model alone and stands ahead of the change of the shard record that the design needs."
+  }
+}

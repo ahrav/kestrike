@@ -1,6 +1,7 @@
 //! Window cases bound each reach case at sixteen actions, check twelve directed runs and add one
 //! mutant for each listed invariant. The cases of a caller that lends its memory search the model's
-//! `stepInto`, check one more run and add the four mutants of [`LENT_MUTANTS`].
+//! `stepInto`, check one more run and add the four mutants of [`LENT_MUTANTS`]. The cases of an object
+//! of no byte search the model's `stepEmpty`, check [`EMPTY_RUN`] and add [`EMPTY_MUTANT`].
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -60,6 +61,31 @@ const LENT_RUN: (&str, &[&str], &str) = (
         "take",
     ],
     r#"r.handed == 2 and r.copied == Set(0, 1) and r.aimed == Set() and r.dest.get(0) == "A" and r.dest.get(1) == "A" and r.dest.get(2) == """#,
+);
+
+/// The step that adds the answer to the GET of an object of no byte.
+const EMPTY: &str = "stepEmpty";
+
+/// Each witness is reached under [`EMPTY`].
+const EMPTY_WITNESSES: [&str; 3] = ["witnessEmpty", "witnessEmptyDropped", "witnessEmptyAgain"];
+
+/// The GET leaves and a frame of no fragment completes the request with nothing held. A second such frame
+/// names the kept record, whose final ACK then reaches the owner.
+const EMPTY_RUN: (&str, &[&str], &str) = (
+    "window-run-empty",
+    &["poll(true)", "empty", "empty", "poll(true)"],
+    r#"r.outcome == "Complete" and r.manifest == "Empty" and r.base == 0 and r.held.keys() == Set() and w.kept == "sent" and w.record == "ack""#,
+);
+
+/// A frame of no fragment completes a request whose manifest a fragment bound.
+const EMPTY_MUTANT: (&str, &str, &[&str], forms::Mutation) = (
+    "window-mutant-empty-frame-completes-a-bound-request",
+    "CompleteNeedsAll",
+    &["poll(true)", r#"data(0, "A")"#, "empty"],
+    (
+        "val fits = live(r) and undecided(r) and not(bound(r))",
+        "val fits = live(r) and undecided(r)",
+    ),
 );
 
 /// Each mutant names the invariant that rejects it.
@@ -216,11 +242,31 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
             None,
         )?);
     }
+    let mut empty = forms::safety(FAMILY_NAME)?.fields().clone();
+    empty.name.push_str("-empty");
+    empty.step = Some(EMPTY.into());
+    cases.push(Case::try_from(empty)?);
+    for witness in EMPTY_WITNESSES {
+        let mut f = forms::reach(FAMILY_NAME, witness)?.fields().clone();
+        f.step = Some(EMPTY.into());
+        cases.push(Case::try_from(f)?);
+    }
+    let (name, recipe, outcome) = EMPTY_RUN;
+    cases.extend(forms::directed(FAMILY_NAME, name, recipe, outcome)?);
+    let (name, invariant, recipe, mutation) = EMPTY_MUTANT;
+    cases.push(forms::mutant(
+        FAMILY_NAME,
+        name.into(),
+        invariant,
+        &[recipe],
+        mutation,
+        None,
+    )?);
     Ok(cases)
 }
 
-/// A case that names [`INTO`] searches it; every other case takes the family's command, which passes no
-/// other step.
+/// A case that names [`INTO`] or [`EMPTY`] searches it; every other case takes the family's command,
+/// which passes no other step.
 fn argv(
     case: &Case,
     quint: &OsStr,
@@ -229,7 +275,7 @@ fn argv(
 ) -> Result<Vec<OsString>, Refusal> {
     let f = case.fields();
     match (f.step.as_deref(), f.invariant.as_deref()) {
-        (Some(step), Some(invariant)) if step == INTO => {
+        (Some(step), Some(invariant)) if step == INTO || step == EMPTY => {
             let main = format!("{FAMILY_NAME}Case");
             Ok(forms::verify_argv(
                 quint,

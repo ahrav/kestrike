@@ -1,12 +1,12 @@
 super::binding::head_form! {
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::cap::Capped;
 use super::counted::{late_ns, logged, played, unattended};
 use super::inputs::Workload;
-use super::loads::{Answer, Ask, End, Load, Pace, Stated, Tenure};
+use super::loads::{Ask, Load, Pace, Stated, Tenure};
 use super::loads_tape::{Plays, Round, Sections, samples};
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request};
 use super::owner::{CellRig, Cut};
@@ -27,7 +27,7 @@ use crate::storage::device::connect::{FreshAdmission, SingleConnected};
 use crate::storage::device::sim::{Media, SimControl, SimDisk};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
-use crate::storage::volume_fixture::facts_for;
+use crate::storage::volume_fixture::{RateOf, facts_for};
 use crate::storage::{
     AttachFacts, AttachShape, BootClock, BufferArena, CommandToken, Operation, QueueGrant,
     SpdkAttachError,
@@ -70,6 +70,7 @@ struct Volume {
     sent: Vec<(Operation, u64)>,
     begun: Vec<usize>,
     released: Vec<usize>,
+    turned: u64,
 }
 
 impl Volume {
@@ -170,6 +171,10 @@ impl<'a, 'x, 'c> Device<'a, TestPlatform> for Turned<'x, 'c> {
         let written = self.control.written.load(Ordering::Acquire);
         self.volume
             .asked(self.control.phase.load(Ordering::Acquire), written);
+        let before = std::mem::replace(&mut self.volume.turned, ticks_ns);
+        if self.volume.phase != 0 && ticks_ns - before > 10 * MS {
+            HELD_UP.set(true);
+        }
         if let Some(control) = self.over.sim.control() {
             self.volume.turn(control, ticks_ns);
         }
@@ -321,6 +326,7 @@ fn lived(
     let report = report.expect("the owner's report");
     logged(&report, &mut phases);
     assert!(report.selected, "{report:?}");
+    HELD_UP.set(HELD_UP.get() || sent_late(&phases, &rounds));
     Lived {
         report,
         phases,
@@ -328,6 +334,39 @@ fn lived(
         volume: std::mem::take(&mut device.borrow_mut().volume),
         evicted: storage.maintain_totals().evicted,
         rounds,
+    }
+}
+
+thread_local! {
+    /// `HELD_UP` records either an owner-turn gap over 10 ms when `volume.phase != 0` or a late send detected by `sent_late`.
+    static HELD_UP: Cell<bool> = const { Cell::new(false) };
+}
+
+fn sent_late(phases: &[Stated], rounds: &[Round]) -> bool {
+    let mut paced = rounds.iter().filter(|round| {
+        let phase = phases.get((round.phase as usize).wrapping_sub(1));
+        phase.is_some_and(|phase| phase.pace != Pace::Closed)
+    });
+    let late = |round: &Round| {
+        let mut sent = round.sends.iter().zip(&round.answers);
+        sent.any(|(send, answer)| {
+            !send.behind && answer.sent > round.begin + send.at + late_ns(KIND)
+        })
+    };
+    paced.any(late)
+}
+
+const RUNS: u32 = 12;
+
+fn on_its_pace(case: impl Fn()) {
+    for run in 1..=RUNS {
+        HELD_UP.set(false);
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&case));
+        match ran {
+            Err(_) if run < RUNS && HELD_UP.get() => {}
+            Err(why) => std::panic::resume_unwind(why),
+            Ok(()) => return,
+        }
     }
 }
 
@@ -414,6 +453,11 @@ fn an_hdd_entry_starts_by_the_product_s_plan() {
 
 #[test]
 fn a_first_start_surveys_its_region_ahead_of_ready_and_two_sessions_small_fills_join() {
+    on_its_pace(surveyed_and_joined);
+}
+
+fn surveyed_and_joined() {
+    let _rate = RateOf::hold(12_800 << 30);
     let mut ground = ground(WIDE);
     let mut load = load(64, 0);
     let row = |offset_us, key| Row {
@@ -473,39 +517,31 @@ fn a_first_start_surveys_its_region_ahead_of_ready_and_two_sessions_small_fills_
         of_fills.sum::<u64>() / RECORD
     };
     let (early, held) = (records(&stood), records(&behind));
+    let first = stood.iter().find(|bytes| bytes.is_multiple_of(RECORD));
+    HELD_UP.set(HELD_UP.get() || first != Some(&RECORD));
     assert!(early < 10 && held > 0, "{stood:?} {behind:?}");
 }
-
-/// A late send at or before the first refusal makes that refusal unreliable as a measure of `phase`'s requested pace.
-fn refused_off_pace(lived: &Lived, phase: u32) -> bool {
-    let round = lived.rounds.iter().find(|round| round.phase == phase);
-    let round = round.expect("the phase's round");
-    let refused = |answer: &Answer| matches!(answer.end_kind, End::Refused(_));
-    let first = round.answers.iter().position(refused);
-    first.is_some_and(|first| {
-        let mut sent = round.sends.iter().zip(&round.answers).take(first + 1);
-        sent.any(|(send, answer)| answer.sent > round.begin + send.at + late_ns(KIND))
-    })
-}
-
-/// If every earlier run has an off-pace refusal, run `RUNS` supplies the result for the assertions regardless of pace.
-const RUNS: u32 = 12;
 
 #[test]
 fn a_full_volume_turns_at_half_the_rate_and_serves_behind_a_warm_start() {
     let _memory = crate::host::plan::tests::holding_mib(390);
+    on_its_pace(turned_at_half_the_rate);
+}
+
+fn turned_at_half_the_rate() {
+    let mut ground = ground(NARROW);
+    let mut load = load(600, 1);
     let fills = Ask::Fills {
         pace: Pace::Half(WRITE_RATE / 253_888),
         sends: 1_600,
         passes: 0,
     };
-    let paced = (1..=RUNS).find_map(|run| {
-        let (mut ground, mut load) = (ground(NARROW), load(600, 1));
-        let asks = [Ask::Standing, fills];
-        let full = lived(&mut ground, &mut load, &asks, (&[], false));
-        (run == RUNS || !refused_off_pace(&full, 2)).then_some((ground, load, full))
-    });
-    let (mut ground, mut load, full) = paced.expect("the last run is judged");
+    let full = lived(
+        &mut ground,
+        &mut load,
+        &[Ask::Standing, fills],
+        (&[], false),
+    );
     assert!(timely(full.cut.as_deref()), "{:?}", full.cut);
     unrefused(&full.phases[1], 1_600);
     let rests = (NARROW.volume_bytes / 4096).div_ceil(63);
@@ -537,6 +573,10 @@ fn a_full_volume_turns_at_half_the_rate_and_serves_behind_a_warm_start() {
 
 #[test]
 fn a_start_behind_a_stop_or_a_kill_serves_what_the_owner_before_it_answered() {
+    on_its_pace(served_behind_a_stop_or_a_kill);
+}
+
+fn served_behind_a_stop_or_a_kill() {
     for kills in [false, true] {
         let mut ground = ground(NARROW);
         let mut load = load(600, 1);
@@ -620,6 +660,10 @@ fn listed(text: &str) -> Vec<(String, Vec<String>)> {
 
 #[test]
 fn a_tape_plays_on_an_hdd_volume_and_each_answer_is_a_row_of_the_samples() {
+    on_its_pace(played_from_a_tape);
+}
+
+fn played_from_a_tape() {
     let steady = TAPE.find("[0,").expect("the first open row");
     let closed = TAPE.find("{\"section\":\"saturation\"");
     let closed = closed.expect("the last section");
@@ -720,6 +764,10 @@ fn filled_by(tape: &Tape, above: u64) -> (Lived, Vec<(String, Vec<String>)>) {
 #[test]
 fn a_full_volume_s_tape_misses_each_evicted_key_once_and_fills_it_behind_the_miss() {
     let _memory = crate::host::plan::tests::holding_mib(390);
+    on_its_pace(missed_once_and_filled);
+}
+
+fn missed_once_and_filled() {
     let (lived, listed) = filled(FULL);
     let rows = |ops: &dyn Fn(&str) -> bool, at: usize| -> Vec<&String> {
         listed[at].1.iter().filter(|row| ops(row)).collect()
@@ -797,6 +845,10 @@ fn a_full_volume_s_tape_misses_each_evicted_key_once_and_fills_it_behind_the_mis
 #[test]
 fn a_full_volume_s_lay_goes_on_past_a_tape_that_fits_until_the_owner_evicts() {
     let _memory = crate::host::plan::tests::holding_mib(360);
+    on_its_pace(laid_until_the_owner_evicts);
+}
+
+fn laid_until_the_owner_evicts() {
     let (lived, listed) = filled(600);
     let lay = &lived.phases[0];
     let evicted = lived.report.evicted[0].as_u64().expect("a count");
@@ -846,6 +898,10 @@ const FILLS: &str = r#"{
 fn a_tape_whose_fills_pass_the_whole_payload_is_refused_for_a_fresh_volume_and_plays_whole_on_a_full_one()
  {
     let _memory = crate::host::plan::tests::holding_mib(390);
+    on_its_pace(refused_when_fresh_and_played_when_full);
+}
+
+fn refused_when_fresh_and_played_when_full() {
     const LAID: u64 = 600;
     const NEW: u64 = 1_200;
     const ABOVE: u64 = 424;

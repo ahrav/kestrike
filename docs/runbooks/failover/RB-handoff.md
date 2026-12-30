@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 129 |
+| Revision | 135 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it moved to that standby and the target's warm load ended refused with no request to retire, behind which the target holds with the checkpoint still named and serves nothing, under every recorded cause and under none, unless the cause is `saved` or `limit` and the cold fallback clears the shard record's checkpoint for a cold start of the target's next incarnation (step 4), or that load ended refused with `entries.flip` true, a request to retire that [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request) takes, or it moved to that standby and nothing read gives step 4's service evidence, which is recorded as moved with the service unverified, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -133,6 +133,21 @@
   tenure restarts once (`restarting-transfer-refused`, `restarting-transfer-unknown`), a later tenure ends it
   `Deposed` (TRANSFER-OFF-POLL in `host/duties_roll.rs`).
 
+**A planned restart of a host goes behind the drain of [step 5](#step-5-drain-a-host).** Once a shard's standby
+nominates in one report, the loop ends the owner's attach (`Zone::fences` in `failover/zone_loop/plan.rs`), and an
+owner that comes back behind that starts nowhere: the shard waits out the takeover fence, 620 s at the default
+configuration, however short the restart was. In a simulation of the zone loop, ten hosts with four shards each
+restarted one after another left a shard without service for 737 to 1,028 s in the mean, and with a handoff of
+each owned shard ahead of its host's restart for 14 s. A standby nominates only where its host runs an agent that
+takes syncs, which no program of this tree starts yet.
+
+**A handoff off a host that stays `active` can leave a third attachment on the volume.** Where the loop names
+another host than the former owner as the new standby, the former owner's attach stands with its pair:
+`Zone::ends` in `failover/zone_loop/plan.rs` ends it only where that host reads lost, is `active` in the directory
+no longer, or is stuck. It takes one of the instance's attachments and carries no role, and no row of the alarm
+catalog counts it. The host's drain (step 5) ends it. [Sizing a
+zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attachments for each two roles.
+
 ### Step 1: Prove the target
 
 - **Effect:** READ-ONLY
@@ -198,17 +213,17 @@
   A target whose process runs a standby's wait writes them in its first view period (What the code does): wait out
   that period behind its start and read the line again.
   A target that runs the owner program writes none at any restart: compare the `volume_bytes`, `keys_max`,
-  `object_bytes` and `owners` of its owner file with the owner's: the three keys that size a plan's storage
-  (`SIZING` of the owner's plan) and the count of the owners that share the volume. Send nothing while one
+  `object_bytes`, `owners` and `clock` of its owner file with the owner's: the three keys that size a plan's storage
+  (`SIZING` of the owner's plan), the count of the owners that share the volume and the clock that dates a fill's life. Send nothing while one
   differs, and record that no comparison of the code held this handoff.
-  Read the four keys once on each of the two hosts, at the path that `{owner_inventory}` gives for that host's
+  Read the five keys once on each of the two hosts, at the path that `{owner_inventory}` gives for that host's
   owner file, as the owner's user or as root, since the owner refuses a configuration that its group or others
   can read:
-  `grep -E '^(volume_bytes|keys_max|object_bytes|owners)=' {owner_config}`.
+  `grep -E '^(volume_bytes|keys_max|object_bytes|owners|clock)=' {owner_config}`.
   Each host prints one line for each key that its file holds, and the comparison holds where each key's line is
   equal on the two hosts; record the lines. None of the three sizing keys has a default: the owner's loader
   refuses a file that lacks one of them or holds one twice, so a configuration that it admits prints each of them
-  once. `owners` has the default 1: read a file that prints no such line as `owners=1`, and record that. A file that
+  once. `owners` has the default 1 and `clock` the default `fixture`: read a file that prints no such line as `owners=1` or `clock=fixture`, and record that. A file that
   prints anything else is no such configuration: send nothing, record what it prints and escalate to
   `{escalation_owner}`.
   Behind the end of a loss attempt on the same volume the loop names no host
@@ -302,16 +317,17 @@
 - **Timeout:** the request's deadline, `{handoff_deadline}`: `TBD - BLOCKS EXECUTION` until the owner sets it.
   The value has a floor, the time of the drain it bounds: a transfer that has not withdrawn inside its deadline resumes
   `resumed-deadline`. Where the shard record names a checkpoint of the owner's tenure, the tenure's log stands at
-  most half its delta region above that record's cut, 8,193 blocks under a plan of 4,096 keys or more, and no
+  most half its delta region above that record's cut, 8,193 blocks of a region of 16,387, 32,769 of one of 65,539 and
+  131,073 of one of 262,147 ([The delta region of a volume](../../sizing.md#the-delta-region-of-a-volume)), and no
   capture pass runs at the request, the drain
   runs no capture pass (`publication_stands` in `host/duties_roll.rs`): the floor is the stop of mutations, the
   seal of the journal's open block and one certify of the store. A capture pass under way at the request ends
   unpublished over such a checkpoint (`drop_for_exit` in the same file): it ends on its next turn with no command
-  of it at the device, the request starts behind that end, and a pass whose Publish is sent is waited for. The
+  of it at the device and, where a worker encodes its units, behind that job, the request starts behind that end, and a pass whose Publish is sent is waited for. The
   tenure's time ceiling starts a pass once more than a quarter of its delta region stands above its checkpoint's cut,
-  4,096 blocks under that plan. Where no such checkpoint stands, the drain takes
-  the capture pass that runs already, a transfer as its own and a restart by starting behind it, or starts one. A restart waits for that pass for four fifths of its deadline, 8 seconds of 10 (`Deadline::waits` in `failover/planned/machine.rs`). Then it drops a pass that is unpublished and takes the checkpoint that the record names, the one that the tenure's start loaded among them, while the log leaves the blocks one pass lets in or a quarter of the region (`stands_apart` in `host/duties_roll.rs`). So a restart asked inside the first pass behind a start ends inside the 10 seconds, but for two cases. Past that reach the request waits on for the pass ([A larger owner](../../sizing.md#a-larger-owner) names the loads that pass it). And where `entries.pressure.ancestry` reads 4, which the ticket `chain-at-cap` reports, a tenure over a loaded checkpoint keeps its pass, since the next tenure would find no place for its suffix: a request that ends `resumed-deadline` there is sent again once `entries.checkpoint` names a capture of the tenure. There, and behind a Publish that is sent, the floor is the pass that is left: behind a walk of the
-  pool's slots, one write command and one read-back command, one at a time, for each run of up to 64 units on an
+  4,096, 16,384 or 65,536 blocks of those three regions. Where no such checkpoint stands, the drain takes
+  the capture pass that runs already, a transfer as its own and a restart by starting behind it, or starts one. A restart waits for that pass for four fifths of its deadline, 8 seconds of 10 (`Deadline::waits` in `failover/planned/machine.rs`). Then it drops a pass that is unpublished and takes the checkpoint that the record names, the one that the tenure's start loaded among them, while the log leaves the blocks one pass lets in or a quarter of the region (`stands_apart` in `host/duties_roll.rs`). So a restart asked inside the first pass behind a start ends inside the 10 seconds, but for two cases. Past that reach the request waits on for the pass ([A larger owner](../../sizing.md#a-larger-owner) names the loads that pass it). And where `entries.pressure.ancestry` reads 4, which the ticket `chain-at-cap` reports, a tenure over a loaded checkpoint keeps its pass, since the next tenure would find no place for its suffix: a request that ends `resumed-deadline` there is sent again once `entries.checkpoint` names a capture of the tenure. Asked with no pass under way, a restart takes the tenure's own checkpoint within that same reach and stops fills for its certify alone. Past the reach it runs a pass of its own where the tenure's last pass took less than the deadline has left; otherwise it ends `resumed-deadline` ahead of any stop of fills, and the owner's line names the stage `replay` with the seconds of a pass ([RB-blocker](RB-blocker.md#a-planned-restart-held-on-the-next-starts-composition)): send it again behind the next pass. There, and behind a Publish that is sent, the floor is the pass that is left: behind a walk of the
+  pool's slots, one write command and one read-back command for each run of up to 64 units on an
   EBS volume, of one unit and one more for each 41 residents of the shard:
   `2 * ceil((1 + ceil(residents / 41)) / 64)` commands, 700 for a shard of 917,504 residents, whose units the
   recovery share of 64 MiB a second admits in 2.7 s. A tenure publishes ahead of its journal's bound while
@@ -321,7 +337,7 @@
   publication near the bound such a shard stands in the first case; it stands in the second until that
   publication, and a tenure whose pass lets in more than the whole region stands in the second wherever its log has passed half the
   region above its checkpoint's cut. A roll that comes due while a capture pass runs drops that pass over a checkpoint
-  that stands so, once its other start conditions hold, and waits for the pass's end over any other. An exit that dropped a pass takes the checkpoint it dropped it for where the log has passed the half meanwhile, while the log leaves the blocks one pass lets in or a quarter of the region, and runs a pass of its own past that (`stands_apart` in the same file); the roll's cap of 10 seconds counts from the roll's own start and holds no part of that wait. A restart request that the owner receives inside 60 seconds of a restart's `resumed-deadline` waits for a pass whose Publish is sent, runs no pass over a checkpoint that stands within its reach, and drops a pass whose Publish is unsent there. Its reach is wider than the half: twice the half, 16,386 blocks under that plan, less the blocks one pass lets in at the tenure's pace and the log's margin, 1,024 blocks under that plan, and never less than the half (`stands_apart` in the same file), the widest at which the next tenure's first pass fits the room the restart leaves it. Past that reach the request waits for the pass under way as a first request does. A transfer sent again reads the half. On a rotating disk an exit that meets a slow pass whose Publish is unsent reads the wider reach at its first request ([A larger owner](../../sizing.md#a-larger-owner)).
+  that stands so, once its other start conditions hold, and waits for the pass's end over any other. An exit that dropped a pass takes the checkpoint it dropped it for where the log has passed the half meanwhile, while the log leaves the blocks one pass lets in or a quarter of the region, and past that it runs a pass of its own or, a restart with no time for one, ends as above (`stands_apart` in the same file); the roll's cap of 10 seconds counts from the roll's own start and holds no part of that wait. A restart request that the owner receives inside 60 seconds of a restart's `resumed-deadline` waits for a pass whose Publish is sent, runs no pass over a checkpoint that stands within its reach, and drops a pass whose Publish is unsent there. Its reach is wider than the half: twice the half, 16,386, 65,538 or 262,146 blocks of the three regions, less the blocks one pass lets in at the tenure's pace and the log's margin, 1,024 blocks in each of the three, and never less than the half (`stands_apart` in the same file), the widest at which the next tenure's first pass fits the room the restart leaves it. Past that reach the request waits for the pass under way as a first request does. A transfer sent again reads the half. On a rotating disk an exit that meets a slow pass whose Publish is unsent reads the wider reach at its first request ([A larger owner](../../sizing.md#a-larger-owner)).
   The wait for the command's decision has an escalation bound of its own, counted from the submission's recorded
   time, for which the tree fixes no value: `TBD - BLOCKS EXECUTION` until the owner sets it. No count of ticks
   bounds that wait: a tick that formed no zone view decides no command and leaves each one queued
@@ -1276,7 +1292,8 @@
   returns the shard to the former owner while that standby stays named, and the step rolls forward on the
   target's service. The gate refuses a handoff beside an unreleased action
   on the same host, target or shard, and one whose present owner's entry does not read serving with nothing
-  withheld and no refusal (`owner-not-serving`; `beside` and `usable` in `failover/rollout/gate.rs`). A second
+  withheld and no refusal, or whose standby is taking the shard over (`owner-not-serving`; `beside`, `usable` and
+  `ShardFact::fencing` in `failover/rollout/gate.rs`). A second
   handoff that the loop counts within 3,600 s of the first, with no served tenure of the target read between
   the two, is the shard's second counted change: the loop then names no standby for the shard's standby need
   and its row reads `MoveBound`, until a survey reads a served tenure or 3,600 s pass behind that handoff,

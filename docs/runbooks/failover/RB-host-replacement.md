@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 102 |
+| Revision | 103 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it: the new host takes standby roles as shards need them and owns a shard only behind a takeover or a handoff. So the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (with hosts lost across partitions and `holds.zone_host` true, one shard can still name a standby lost earlier while another keeps its lost owner and shows `SelfSuspect` for its surviving standby; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). Of a host lost without notice, this runbook holds the retirement alone: once no shard record names it owner or standby, [step 4](#step-4-retire-the-old-host) retires it by its part on a host lost with no drain. |
@@ -253,10 +253,11 @@
   Fourth, right behind that read, set the host `active` by a second edit of the directory file. Make the read
   again behind that edit: an agent that restarted between the read and the edit holds no version, and an agent
   that then holds an earlier version than the second edit's is handed the current one ahead of any other act.
-- **Expected invariant:** behind each edit, the next document's `directory_version` reads that edit's version.
-  Between the two edits the host reads `draining` and enrollment gives it no role. The agents take published
-  versions alone, so each version an agent holds was published. Behind an edit, an agent that has not synced since
-  holds an earlier published version.
+- **Expected invariant:** behind each edit, the next document's `directory_version` reads that edit's version. Behind
+  the first one the ticket `host-silent` fires for the new host, since the loop stamps no advance on a host's first
+  report, and ends on the status that reads its second. Between the two edits the host reads `draining` and enrollment
+  gives it no role. The agents take published versions alone, so each version an agent holds was published. Behind an
+  edit, an agent that has not synced since holds an earlier published version.
 - **Timeout:** one tick for each edit. The wait for the agents between the edits: `TBD - BLOCKS EXECUTION`.
 - **Deviation:** a refusal of an edit: follow the README's rule. A `partition` that the first edit wrote wrong is
   corrected by one more edit, which is admitted, and a standby role that the correction puts into its owner's
@@ -448,16 +449,18 @@
   with the instance that the read named. An instance in any other state can run the host's processes again, and a
   read that fails or lists no such instance shows no end: give no `--lost`, set the host `draining` by step 1's
   edit under that step's Target proof, and retire it from `draining` by this step.
-- **Expected invariant:** the old host reads `Lost`; no shard is left without an owner, and no later read of a shard
-  record names the old host owner. Its processes stay stopped: started again while a shard record still names the
-  host standby, their takeover on a nomination refuses `Unfenced` where the owner's latest entry on the active
-  volume record is a live attach with no ended entry and no mark, since the loop reads a retired host lost and starts
-  no fence behind it, and the shard keeps a standby that cannot act until the loop enrolls another. A fence whose end
-  the loop wrote before the retirement still runs to its mark, and behind that mark and those of the record's other displaced hosts their takeover
-  commits and makes the retired host an owner, so this step retires no host whose volume reads show such an entry. Once the production gate
-  opens, the loop ends the host's remaining live attaches outside the owner and standby roles, an attach whose
-  enrolled pair the record holds only once the record's owner serves (`end_deferred` in `failover/zone_loop/plan.rs`;
-  `TBD - BLOCKS EXECUTION` on this tree).
+- **Expected invariant:** the ticket `host-silent` fires for the old host one fresh window behind a stop that ends its
+  reports, and ends on the first status behind the retirement. The old host reads `Lost`; no shard is left without an
+  owner, and no later read of a shard record names the old host owner. Its processes stay stopped: started again while
+  a shard record still names the host standby, their takeover on a nomination refuses `Unfenced` where the owner's
+  latest entry on the active volume record is a live attach with no ended entry and no mark, since the loop reads a
+  retired host lost and starts no fence behind it, and the shard keeps a standby that cannot act until the loop
+  enrolls another. A fence whose end the loop wrote before the retirement still runs to its mark, and behind that mark
+  and those of the record's other displaced hosts their takeover commits and makes the retired host an owner, so this
+  step retires no host whose volume reads show such an entry. Once the production gate opens, the loop ends the host's
+  remaining live attaches outside the owner and standby roles, an attach whose enrolled pair the record holds only
+  once the record's owner serves (`end_deferred` in `failover/zone_loop/plan.rs`; `TBD - BLOCKS EXECUTION` on this
+  tree).
 - **Timeout:** the wait above, then the reads of the Action, then the reclaim times of [RB-attach-slots](RB-attach-slots.md).
 - **Deviation:** The directory edit is refused (a document that counts reads `refused` under
   `directory_read.outcome`; one that reads `unread` takes that rule's escalation and no restore): apply the
