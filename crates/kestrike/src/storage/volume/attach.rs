@@ -1243,7 +1243,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             pages_part,
             lends_large,
             order: super::write::ReadOrder::of(facts),
-            pace: super::pace::Pace::of(facts.kind, geometry.capacity()),
+            pace: super::pace::Pace::of(
+                |length| AttachShape::near_full_rate(facts.kind, length),
+                geometry.capacity(),
+            ),
             following: super::following::Following::on(facts, read.limit()),
             lending,
         })

@@ -53,7 +53,7 @@ fn run(bounds: Bounds, report: u64) -> (Option<SoakFailure>, u32) {
     let arena = arena_with(
         TestPlatform::heap(4096),
         Some(limits),
-        DeviceKind::Ebs,
+        SHAPE.maintenance_pool(DeviceKind::Ebs),
         &SHAPE,
         None,
     )

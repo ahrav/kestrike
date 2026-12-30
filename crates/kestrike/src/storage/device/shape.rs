@@ -40,7 +40,7 @@ use super::super::tail_page::MEMBER_UNITS;
 use super::super::volume::MAX_READ_AHEAD;
 use super::acceptance::serving_selected;
 use super::arena::BufferArena;
-use super::config::PoolKind;
+use super::config::{PoolKind, PoolSpec};
 use super::disk::Disk;
 use super::geometry::{DeviceGeometry, ValidDeviceGeometry};
 use super::identify::{AttachFacts, ReadShare};
@@ -1084,6 +1084,15 @@ impl AttachShape {
             run as u32
         } else {
             buffer_bytes
+        }
+    }
+
+    /// The maintenance pool that an arena of this shape on `kind` holds.
+    pub(crate) fn maintenance_pool(&self, kind: DeviceKind) -> PoolSpec {
+        PoolSpec {
+            kind: PoolKind::Maintenance,
+            count: self.maintenance(),
+            buffer_len: Self::maintenance_bytes(kind, self.buffer_bytes),
         }
     }
 

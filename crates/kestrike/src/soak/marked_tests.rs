@@ -120,7 +120,7 @@ impl Attaching<'static, TestPlatform, Scripted> for Filed<'_> {
         let arena = arena_with(
             platform,
             Some(reservation_limits()),
-            self.steps.kind,
+            shape.maintenance_pool(self.steps.kind),
             shape,
             self.files,
         )?;
@@ -499,7 +499,7 @@ fn parked_and_unwound() {
             let arena = arena_with(
                 TestPlatform::heap(4096),
                 limits,
-                DeviceKind::Ebs,
+                EBS.maintenance_pool(DeviceKind::Ebs),
                 &EBS,
                 files.as_ref(),
             );
@@ -612,7 +612,7 @@ fn an_arena_refused_for_want_of_pages_names_what_stands_in_the_pool_and_no_other
         arena_with(
             platform,
             Some(reservation_limits()),
-            DeviceKind::Ebs,
+            EBS.maintenance_pool(DeviceKind::Ebs),
             &EBS,
             files,
         )
@@ -653,7 +653,7 @@ fn a_start_whose_directory_holds_the_arena_alone_is_refused_ahead_of_its_registr
     let arena = arena_with(
         platform,
         Some(reservation_limits()),
-        DeviceKind::Ebs,
+        EBS.maintenance_pool(DeviceKind::Ebs),
         &EBS,
         Some(&files),
     )
