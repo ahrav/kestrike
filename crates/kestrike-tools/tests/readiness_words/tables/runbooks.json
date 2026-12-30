@@ -6141,7 +6141,7 @@
              "Then, behind the reads of `type -a` and of `--version`, decode once the volume record this tree tracks",
              "The commands below read the store. Enter the commands whole, then type or paste the key on one line where they wait.",
              "export LC_ALL=C && IFS= read -r pk",
-             "Six outcomes leave the record unread or undecoded"]},
+             "Seven outcomes leave the record unread or undecoded"]},
   {"case": "a_committed_store_record_read_names_the_libraries_a_copied_decoder_takes_from_its_host",
    "document": "docs/runbooks/failover/README.md",
    "region": [{"section": "### Reading a store record"}, {"before": "### Reading the clock probe"}],

@@ -3050,6 +3050,9 @@ While the remedy is open, the operator does not:
   correlated hold, so step M3 serves no flip while it stands unread. Read again, and at the timeout escalate to
   `{escalation_owner}` with the rows and the read
   that failed. A read that returns no item for `replacement#<shard>` is a reading: the shard has no receipt.
+  It counts as no unit and as no hold only where the read's `instance:` line holds the `TableId` of the
+  zone's running reconciler ([reading a store record](README.md#reading-a-store-record)): under another
+  `TableId` the receipt is unknown, as behind a read that failed.
   A read that returns no item for `shard#<shard>` beside a receipt leaves that receipt unknown as well:
   escalate to `{escalation_owner}` with both keys. A record that the loop's store client refused is unknown
   though its item decodes. The client holds each read to the key's codec, to the store's namespace and to its
