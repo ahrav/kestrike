@@ -30,6 +30,7 @@ frozen_paths:
   - .github/workflows/agent-checks.yml
   - Cargo.lock
   - Cargo.toml
+  - crates/kestrike-tools/src/quint_check/
   - crates/kestrike-tools/src/tools/verify_receipts.rs
   - crates/kestrike-tools/src/verify_receipts/
   - crates/kestrike/src/failover/planned/machine.rs
@@ -86,8 +87,11 @@ frozen_paths:
   - crates/kestrike/src/storage/volume/write_tests.rs
   - crates/kestrike/src/storage/writable_tests.rs
   - crates/kestrike/src/storage/write_right_interval_tests.rs
+  - quint/joins.qnt
+  - quint/suffix.qnt
   - scripts/rust-lane.sh
   - scripts/tool.sh
   - verification/checkpoint-recovery/findings-policy.md
   - verification/checkpoint-recovery/project.yaml
+  - verification/quint/expected.json
 freeze: driver-commit
