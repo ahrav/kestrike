@@ -98,9 +98,9 @@ fn quint_upload(workflow: &str) -> Option<(&str, &str)> {
     })
 }
 
-/// `Checkout` holds the committed inputs every command but `gate` reads: the catalog, the declared
-/// inventory, and the qualified lanes of the committed inventory split into those without a
-/// target, the fuzz lanes, and those with one.
+/// `Checkout` holds the committed inputs every command but `gate` reads: the catalog, the inventory
+/// as it is committed and as the selector declares it, and the qualified lanes of the committed
+/// inventory split into those without a target, the fuzz lanes, and those with one.
 pub(super) struct Checkout<'a> {
     pub top: &'a Path,
     /// The Quint runner's cases, started from the image this process runs.
@@ -108,6 +108,8 @@ pub(super) struct Checkout<'a> {
     /// The Quint declaration's parse, which the catalog's lookup and [`saved_join_only`] share.
     pub declaration: QuintDeclaration<'a>,
     pub catalog: Value,
+    /// The committed inventory, which the census's classifier declares for itself.
+    pub committed: Value,
     pub inventory: Value,
     pub fuzz: Vec<Text>,
     pub qualified: Vec<Text>,
@@ -121,7 +123,7 @@ fn path(top: &Path, relative: &str) -> PathBuf {
 ///
 /// `read_text` returns the fault of [`evidence::read_committed`], and a `UnicodeDecodeError` fault for
 /// bytes outside UTF-8.
-fn read_text(path: &Path) -> Result<String, Fault> {
+pub(super) fn read_text(path: &Path) -> Result<String, Fault> {
     let bytes = evidence::read_committed(path, READ_LIMIT)?;
     let text = String::from_utf8(bytes)
         .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))?;
@@ -253,6 +255,7 @@ impl<'a> Checkout<'a> {
             quint: Runner::new(Starts::own(top)),
             declaration: QuintDeclaration::new(top),
             catalog,
+            committed: committed.inventory,
             inventory,
             fuzz,
             qualified,
@@ -282,7 +285,7 @@ impl<'a> Checkout<'a> {
         let jobs = self.jobs()?;
         let mut refusals = self.catalog().refusals(&self.catalog, &jobs)?;
         let (census, reported) =
-            census_judgment(self.top, root, &self.catalog, &self.inventory, &self.fuzz)?;
+            census_judgment(self.top, root, &self.catalog, &self.committed, &self.fuzz)?;
         refusals.extend(census);
         Ok((refusals, reported))
     }

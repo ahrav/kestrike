@@ -4652,6 +4652,115 @@ fn a_get_parked_behind_a_fill_expires_at_its_own_deadline_first() {
     );
 }
 
+/// A get of a key through the request driver beside a put of that key, also through the driver, whose writes the owner's device holds so that its fill stays open. The get is submitted once the put's PUT READY stands on the link toward the driver or, with `same_turn`, in the turn of the put's submit; `follow` is the owner's follower caps. The writes are released once the get has ended or has stood undecided for forty rounds. Returns the get's outcome and endpoint, whether it had ended by the time the writes were released, with the put still unpublished, whether it returned the put's exact bytes, and the owner's counts of GETs that joined a fill and of parked GETs that a wake took out of the park, into a read or into the wait for a read seat.
+fn a_get_beside_its_keys_put(
+    follow: super::parked::FollowConfig,
+    same_turn: bool,
+) -> (Outcome, Option<u32>, bool, bool, (u64, u64)) {
+    let sizes = Sizes {
+        owner: super::OwnerConfig {
+            follow,
+            ..FOUR_SLOTS
+        },
+        ..SIZES
+    };
+    let mut shown = None;
+    scene_sized(0x9A2D, slot_zero, &[], sizes, |mut scene| {
+        scene.open(1);
+        let sent = payload(2 * FRAGMENT_LEN as usize, 9);
+        let put = Request::Put {
+            version: CacheVersion(1),
+            metadata_len: 0,
+            body_len: sent.len() as u32,
+            ttl_ms: 60_000,
+        };
+        let producer = scene.submit(key(1), put, &sent, 30_000_000);
+        let early = same_turn.then(|| scene.submit(key(1), Request::Get, &[], 30_000_000));
+        let mut seen = Vec::new();
+        let ready =
+            |seen: &[super::frame::Header]| seen.iter().any(|frame| frame.kind == Kind::PutReady);
+        for _ in 0..200 {
+            if ready(&seen) {
+                break;
+            }
+            scene.round();
+            hold_writes(&scene);
+            sent_by_the_owner(&scene, &mut seen);
+        }
+        assert!(
+            ready(&seen),
+            "premise: the owner granted the put, and its READY stands toward the driver"
+        );
+        let reader = early.unwrap_or_else(|| scene.submit(key(1), Request::Get, &[], 30_000_000));
+        let mut ended = None;
+        for _ in 0..40 {
+            scene.round();
+            hold_writes(&scene);
+            if let Taken::Done(terminal) = scene.take(reader) {
+                ended = Some(terminal);
+                break;
+            }
+        }
+        let ended_before_release = ended.is_some();
+        let open = matches!(scene.take(producer), Taken::Pending);
+        let writes = pending_writes(&scene).len();
+        assert!(
+            open && (ended_before_release || writes > 0),
+            "premise: the put has not published, and where the get stands undecided the device holds the put's writes, so its fill stands open: follow {follow:?}, same turn {same_turn}, put pending {open}, get ended {ended_before_release}, {writes} writes held"
+        );
+        let owner = scene.owner.as_ref().expect("an owner stands");
+        let waits = u64::from(!ended_before_release);
+        let joined = owner.report().parked;
+        assert_eq!(
+            (u64::from(owner.parked_count()), joined.joined, joined.woke),
+            (waits, waits, 0),
+            "ahead of the writes' release a get that stands undecided is parked behind the put's open fill, with one join counted and no wake, and a get that has ended joined none: follow {follow:?}, same turn {same_turn}"
+        );
+        release_writes(&scene);
+        let terminal = ended.unwrap_or_else(|| scene.end(reader, 2_000));
+        let published = scene.end(producer, 2_000);
+        assert_eq!(
+            published.outcome,
+            Outcome::Published,
+            "premise: the put publishes once the device returns its writes"
+        );
+        let parked = (scene.owner.as_ref())
+            .expect("an owner stands")
+            .report()
+            .parked;
+        let exact = terminal.bytes() == sent.as_slice();
+        shown = Some((
+            terminal.outcome,
+            terminal.endpoint,
+            ended_before_release,
+            exact,
+            (parked.joined, parked.woke),
+        ));
+        scene.drain();
+    });
+    shown.expect("the scene ran")
+}
+
+/// A get submitted through the request driver behind its key's put's READY joins the put's fill and reads what the put publishes: it stands undecided while the device holds the put's writes, parked behind the put's open fill with its join counted and no wake, and then ends `Complete` by the owner, with the put's exact bytes, and the owner counts one join and one wake. Two controls stand beside it. Under an owner with joins off the same get ends `Missing` while the fill is open, with no join. And a get submitted in the turn of the put's submit, under the owner with joins on, ends `Missing` with no join as well: its lookup runs at the owner before the put's fill is joinable. The row reads that outcome and the owner's counts, and not the order in which the two operations' first frames leave the driver.
+#[test]
+fn a_get_submitted_behind_its_keys_ready_reads_the_exact_bytes_with_one_join_and_one_wake() {
+    use super::parked::FollowConfig;
+    let rows = [
+        (FOUR_SLOTS.follow, false),
+        (FollowConfig::OFF, false),
+        (FOUR_SLOTS.follow, true),
+    ];
+    assert_eq!(
+        rows.map(|(follow, same_turn)| a_get_beside_its_keys_put(follow, same_turn)),
+        [
+            (Outcome::Complete, Some(0), false, true, (1, 1)),
+            (Outcome::Missing, Some(0), true, false, (0, 0)),
+            (Outcome::Missing, Some(0), true, false, (0, 0)),
+        ],
+        "the get's outcome and endpoint, whether it had ended ahead of the writes' release, whether it returned the put's exact bytes, and the owner's joins and wakes: behind the READY with joins on, behind the READY with joins off, and in the put's own turn with joins on"
+    );
+}
+
 /// The sizes of the scene whose owner runs under [`WIDE_OWNER`]: its one principal runs the owner's whole PUT cap of 32, the table holds each of those PUTs, one get and one entry more, and an object's body is two fragments at the most, so the storage's 512 units hold 32 objects in flight beside its headroom.
 const WIDE: Sizes = Sizes {
     entries: WIDE_OWNER.put.puts + 2,

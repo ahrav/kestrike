@@ -63,6 +63,7 @@ fn checkout(top: &Path) -> Checkout<'_> {
         quint: Runner::new(Starts::own(top)),
         declaration: QuintDeclaration::new(top),
         catalog: catalog(),
+        committed: Value::Null,
         inventory: inventory(),
         fuzz: Vec::new(),
         qualified: Vec::new(),
