@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 43 |
+| Revision | 44 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -86,11 +86,15 @@ one shard on them
 
 The same hold bounds a build that, some time behind a host's restart, takes out the owners that the host stands by
 for. The gate stops the wave once such an owner has been out for longer than one observation window, so the build
-stands by then on each host restarted ahead of it: with a fault 300 seconds behind the restart, on four hosts. At
-three unhealthy owner hosts no standby nominates an owner any more, so only a shard whose owner bears the mark of a
-fence that began ahead of that is still taken over. With the hold kept 400 seconds behind the first restart it stood on one host in
-each of six simulated zones of 8 to 24 hosts, the shards that it took out were taken over, and a `Rollback` brought
-every host back
+stands by then on each host restarted ahead of it: with a fault 300 seconds behind the restart, on four hosts. A
+standby that itself counts three unhealthy hosts, its own host included, nominates no owner on such a report: that would
+take a second kind of observer, and this build has one kind. A silent owner is outside that rule: a standby that gathers
+its quorum can still nominate it, also under the hold. A nomination takes no shard over. The standby writes its ownership
+only once the volume's record bears the mark of a fence on the owner (TAKEOVER-FENCE of the takeover), and the hold
+permits a reconciler that actuates to make that fence; one that only reads makes none. So count neither the
+reports nor a nomination as a takeover, and read the owner in the shard's record.
+With the hold kept 400 seconds behind the first restart such a build stood on one host of a simulated zone of 8 hosts,
+and the four shards that it took out were taken over
 (`failover::zone_loop::tests::bad_build::a_zone_hold_of_40_ticks_behind_the_first_restart_keeps_a_fault_that_shows_at_300_s_to_one_host`).
 Each color goes out by a `Start` of its own: give the next one only once the color before it has
 served as long as a fault should have had to show.
