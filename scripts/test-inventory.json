@@ -777,6 +777,8 @@
             "failover::fencing_tests::a_fence_write_of_a_wide_call_whose_reply_is_lost_is_written_again_by_the_next_pass",
             "failover::fencing_tests::a_fence_write_refused_in_the_middle_of_a_wide_call_leaves_its_page_to_the_next_pass_which_carries_the_entry_that_refused_it",
             "failover::fencing_tests::a_held_pass_behind_throttled_writes_writes_nothing_and_leaves_the_width_narrow",
+            "failover::fencing_tests::a_narrowed_pass_that_gained_nothing_leaves_the_next_pass_to_the_page_it_left_out",
+            "failover::fencing_tests::a_narrowed_pass_under_the_whole_read_that_gained_nothing_writes_the_page_it_left_out_next",
             "failover::fencing_tests::a_page_a_later_tenure_fenced_behind_the_read_ends_the_fence_at_its_next_read_behind_one_pause",
             "failover::fencing_tests::a_page_another_writer_takes_in_every_pass_ends_the_fence_refused_one_span_behind_its_start",
             "failover::fencing_tests::a_page_another_writer_takes_in_six_passes_is_fenced_by_the_seventh_at_a_store_with_a_clock_and_refused_at_one_with_none",

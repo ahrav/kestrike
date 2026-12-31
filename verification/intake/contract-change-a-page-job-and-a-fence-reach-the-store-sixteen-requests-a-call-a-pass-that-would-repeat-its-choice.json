@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call-a-pass-that-would-repeat-its-choice",
+  "kind": "contract-change",
+  "changed": "The clause of a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call on the pages a fence pass chooses. It read that under the reading of every unfenced page the page limit bounds the pages a pass writes, the pages of format 1 it read ahead of the others and each group in page order, and it stated no choice for a pass that carries by the page limit, which carried the lowest pages still unfenced. It reads: a pass chooses from a place of its order on and round it, the first until a pass that left pages out of its choice fences none of the pages it chose and leaves the page limit as it was, behind which the place moves on by the pages that pass chose. A store that keeps throttling the write of the lowest unfenced page therefore keeps no start from the other pages: of two pages whose writes the store throttles for 35 s and for 15 s the fence writes the second at 15.004 s and the first at 35.016 s and ends fenced, where it offered the first alone and ended refused Unresolved one span behind its start. The pages a pass reads, each page's check, the hold of a pass that read a page of format 1 beside one neither fenced nor read, the page limit and how it narrows and doubles, the waits, the span, the limit of 600 s, the request budget and every page write's exact-version condition are as before, and behind a pass that narrowed or widened the limit, or fenced a page, the choice begins where it began. Cases, of failover::fencing_tests: a_narrowed_pass_that_gained_nothing_leaves_the_next_pass_to_the_page_it_left_out and a_narrowed_pass_under_the_whole_read_that_gained_nothing_writes_the_page_it_left_out_next.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call",
+    "reason": "That record holds the fence's rule behind a held pass, and the change adds to it where a choice of pages begins."
+  }
+}

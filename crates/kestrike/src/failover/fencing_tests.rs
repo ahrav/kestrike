@@ -2119,6 +2119,84 @@ fn a_held_pass_behind_throttled_writes_writes_nothing_and_leaves_the_width_narro
     assert_eq!(commits(&store, 4), [2; 4]);
 }
 
+/// A start over two empty pages stored in `formats`, at a store that throttles each write of page 0 that begins in
+/// the first 35 s and each write of page 1 that begins in the first 15 s. With the run it returns each page that a
+/// write call carried to the table, with the double's clock as that call began, and the commits of the two pages.
+fn started_behind_a_throttle_on_each_page(formats: [u16; 2]) -> (Run, Vec<(u16, u64)>, Vec<usize>) {
+    const THROTTLED_US: [u64; 2] = [35_000_000, 15_000_000];
+    let store = blank_in(&formats);
+    let taken = Rc::new(RefCell::new(Vec::new()));
+    let table = taken.clone();
+    let run = started_ruled(&store, 2, move |asked| {
+        let pages = asked.pages.iter();
+        pages
+            .map(|&page| match asked.write {
+                true if asked.now < THROTTLED_US[usize::from(page)] => Say::Held,
+                true => {
+                    table.borrow_mut().push((page, asked.now));
+                    Say::Table
+                }
+                false => Say::Table,
+            })
+            .collect()
+    });
+    (run, taken.take(), commits(&store, 2))
+}
+
+/// A narrowed pass that gained nothing leaves the next pass to the page it left out. The shard holds two format-2
+/// pages, and the store throttles the write of page 0 for 35 s and that of page 1 for 15 s. The first pass carries
+/// both pages and both writes are throttled, so each pass behind it carries one page, page 0 and page 1 in turn,
+/// and takes 21 ms: two store calls and the wait. Page 1's write begins 10 ms into every second pass from the third
+/// on, at 10 ms + 21 ms · n for even n, and the first of those at or behind 15 s is n = 714, at 15.004 s. That write
+/// commits, the next pass follows at once, at 15.014 s, and every pass from there carries page 0, whose write
+/// begins at 15.024 s + 21 ms · j: the first at or behind 35 s is j = 952, at 35.016 s. The start ends fenced with
+/// that call, at 35.026 s, 20 s behind its last gain and 1,668 passes behind its first. A loop whose narrowed pass
+/// carries the lowest unfenced pages offers page 0 alone in every pass behind the first, and ends unresolved at
+/// page 0 once 30 s have passed with no page gained.
+#[test]
+fn a_narrowed_pass_that_gained_nothing_leaves_the_next_pass_to_the_page_it_left_out() {
+    let (run, taken, committed) = started_behind_a_throttle_on_each_page([2, 2]);
+    assert_eq!(run.held(), Ok(all_fenced(run.session, 2)));
+    assert_eq!(taken, [(1, 15_004_000), (0, 35_016_000)]);
+    assert_eq!(run.elapsed_us, 35_026_000);
+    let calls = [vec![2], vec![1; 1_667]].concat();
+    assert_eq!((&run.reads, &run.writes), (&calls, &calls));
+    assert_eq!(run.waits, vec![FENCE_PACE_US as usize; 1_666]);
+    assert_eq!(committed, [2; 2]);
+}
+
+/// The same history under the whole read: over two empty format-1 pages, and over a shard whose page 0 alone
+/// stands in format 1. Each pass reads every unfenced page, both of them until page 1 is fenced (PLACEMENT), and
+/// behind the first pass, whose two writes are throttled, it writes one of the pages it read: page 0 and page 1 in
+/// turn, so the two writes commit at the instants of the format-2 case, behind 715 passes that read two pages and
+/// 953 that read one. A loop whose narrowed pass writes the first format-1 page it read offers page 0 alone and ends
+/// unresolved at page 0 at its span, over either shard; one that takes its turn among the format-1 pages alone
+/// does so over the shard of both formats, where page 0 is the one such page.
+#[test]
+fn a_narrowed_pass_under_the_whole_read_that_gained_nothing_writes_the_page_it_left_out_next() {
+    for formats in [[1, 1], [1, 2]] {
+        let (run, taken, committed) = started_behind_a_throttle_on_each_page(formats);
+        assert_eq!(run.held(), Ok(all_fenced(run.session, 2)), "{formats:?}");
+        assert_eq!(taken, [(1, 15_004_000), (0, 35_016_000)], "{formats:?}");
+        assert_eq!(run.elapsed_us, 35_026_000, "{formats:?}");
+        let reads = [vec![2; 715], vec![1; 953]].concat();
+        assert_eq!(run.reads, reads, "{formats:?}");
+        // Each write call stands behind a read of every page then unfenced.
+        assert_eq!(run.ahead, reads, "{formats:?}");
+        assert_eq!(
+            run.writes,
+            [vec![2], vec![1; 1_667]].concat(),
+            "{formats:?}"
+        );
+        assert_eq!(
+            run.waits,
+            vec![FENCE_PACE_US as usize; 1_666],
+            "{formats:?}"
+        );
+        assert_eq!(committed, [2; 2], "{formats:?}");
+    }
+}
+
 #[test]
 fn a_store_class_that_states_one_request_in_flight_gets_calls_of_sixteen() {
     let record = record_of(64);

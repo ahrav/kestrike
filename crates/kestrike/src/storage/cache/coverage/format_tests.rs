@@ -440,7 +440,7 @@ fn a_page_beyond_the_write_width_refuses_the_shard_ahead_of_any_write() {
     let (mut client, requests) = counted(&store);
     let mut fencing = Fencing::new(&record, &later(), INTERVALS).unwrap();
     let opened = requests.seen();
-    let passed = fencing.fence_pages(&mut client, &[0, 1, 2], 1);
+    let passed = fencing.fence_pages(&mut client, &[0, 1, 2], 1, 0);
     assert_eq!(passed.map(|_| ()), Err(Withdraw::Placement { page: 2 }));
     assert_eq!(
         requests.seen(),
@@ -468,7 +468,7 @@ fn a_pass_at_a_narrow_width_is_held_by_a_format_1_page_it_would_not_write() {
     for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
         store.schedule(arm);
     }
-    let passed = fencing.fence_pages(&mut client, &[0, 1, 2], 1).unwrap();
+    let passed = fencing.fence_pages(&mut client, &[0, 1, 2], 1, 0).unwrap();
     assert!(passed.held_back && passed.prefixed && !passed.every);
     assert_eq!((passed.written, passed.unread, passed.unfenced), (0, 1, 3));
     assert_eq!(
