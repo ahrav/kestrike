@@ -84,19 +84,8 @@ impl Host {
 
     fn turn(&mut self, statuses: &[Status]) -> HostReport {
         for status in statuses {
-            frames::write(status, &mut self.write)
-                .expect("the pipe has room for a turn's statuses");
-        }
-        while let Next::Frame(frame) = frames::next(&mut self.read) {
-            let status = frame.expect("a frame of this link version");
-            match self.volumes.admit(&status, incarnation(1)) {
-                Ok((relayed, _)) => {
-                    relayed.cell.start_sent();
-                    assert!(relayed.cell.publish(*status));
-                    relayed.changed(&status);
-                }
-                Err(dropped) => panic!("{dropped}"),
-            }
+            frames::write(status, &mut self.write).expect("an empty pipe has room for one status");
+            self.reads();
         }
         self.turns += 1;
         let turned = self.sealer.turn(
@@ -108,6 +97,20 @@ impl Host {
         let report = sealed(&self.stage).expect("a report behind each turn");
         assert_eq!(report.sequence, self.turns);
         report
+    }
+
+    fn reads(&mut self) {
+        while let Next::Frame(frame) = frames::next(&mut self.read) {
+            let status = frame.expect("a frame of this link version");
+            match self.volumes.admit(&status, incarnation(1)) {
+                Ok((relayed, _)) => {
+                    relayed.cell.start_sent();
+                    assert!(relayed.cell.publish(*status));
+                    relayed.changed(&status);
+                }
+                Err(dropped) => panic!("{dropped}"),
+            }
+        }
     }
 
     fn record(&mut self, statuses: &[Status]) -> Input {
