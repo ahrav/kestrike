@@ -9,7 +9,9 @@ use std::path::Path;
 
 use super::host::{Host, Start};
 use super::rows::{Recipe, Registry, arguments, key, parsed, quarantined, recipe, replaced, split};
+use crate::hardware_host::bytes_within;
 use crate::json::{Object, Value};
+use crate::plants::LOG_BOUND;
 use crate::python::{self, equal, str_3_9, truthy, type_name};
 use crate::shell;
 use crate::text::{Text, text};
@@ -405,14 +407,16 @@ impl Run<'_> {
     /// The summary's line of the test executable that the artifact record at `artifact` names:
     /// its file name, the first 16 characters of its digest, the attempts made of those asked
     /// for and the last line of the last attempt's summary. `None` where no artifact is named,
-    /// where the record cannot be read or is no JSON, and where it names no executable.
+    /// where the record cannot be read or is no JSON, and where it names no executable. The
+    /// record is read by [`record`]: one that is no regular file, a FIFO among them, and one
+    /// longer than its bound cannot be read.
     fn executable(&self, id: &Text, artifact: Option<&Text>) -> Result<Option<Text>, Stop> {
         let Some(path) = artifact.and_then(Text::to_os) else {
             return Ok(None);
         };
         let (root, parts) = pure(&Text::from_os(&path));
         let path = joined(root, &parts).to_os().expect("a path read back");
-        let Ok(bytes) = std::fs::read(self.host.top.join(path)) else {
+        let Some(bytes) = record(&self.host.top.join(path)) else {
             return Ok(None);
         };
         let Ok(text) = String::from_utf8(bytes) else {
@@ -481,6 +485,19 @@ impl Run<'_> {
             "`"
         )))
     }
+}
+
+/// The bytes of the artifact record at `path`, or none for a record that cannot be read. The read
+/// goes through the host module's bounded reader, [`bytes_within`], which opens by the crate's
+/// opener and reads one byte past [`LOG_BOUND`], the number the plant runner holds for the same
+/// record: the run that wrote the record, and the test it ran, can leave a FIFO at its name, and
+/// a plain read of it would hold the lane and its summary until a writer came. A path that holds
+/// no entry, an entry that is no regular file, a record longer than the bound, an error of the
+/// opener, a failed read and a failed close each give none, and no part of a longer record is
+/// read as one.
+fn record(path: &Path) -> Option<Vec<u8>> {
+    let most = usize::try_from(LOG_BOUND).unwrap_or(usize::MAX);
+    bytes_within(path, most).ok().flatten()
 }
 
 /// The key's member `name`, which the query's answer holds.
