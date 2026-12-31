@@ -1305,8 +1305,9 @@ target, the tool ends 1 behind one line, with no judge's report and no closing
 line. Cargo's `-q` and `-v` end there: Cargo prints no `Running` line under the
 first, and one that holds the command in the target's place under the second.
 The judge computes the shares again from the first
-of the two judged listings and refuses by name a test with an outcome in no
-share, in two or in another than its own. A credited run so holds, for the
+of the two judged listings. It refuses a missing or a further call by the count
+of summary lines, which names no test, and then by name a test with an outcome
+in no share, in two or in another than its own. A credited run so holds, for the
 tests of the judged listing, one passing outcome of each runnable test and one
 ignored outcome of each registered ignore, each in the test's own share. The
 report of a run that this join refuses holds the listings' counts and none of

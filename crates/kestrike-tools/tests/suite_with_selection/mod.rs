@@ -1946,17 +1946,15 @@ fn a_run_in_streams_leaves_the_report_and_the_closing_line_of_one_command_over_t
     assert!(ended.err.ends_with(&closing(0, [0; 4])), "{}", ended.err);
 }
 
-/// The listing ahead of the streams holds five tests here. `sha256sum` gives `a`, `abc`, `b`, `c` and `d`
-/// digests that end in the bytes 0xbb, 0xad, 0x9d, 0xc6 and 0xe4, which leave 1, 2, 1, 0 and 0 modulo
-/// three. Each share's call names its tests in the listing's order behind `-- --exact` and ahead of the
-/// caller's words, and holds one `--` whether the caller gave one or not.
+/// The listing ahead of the streams holds five tests here, `b` ahead of `a` and `d` ahead of `c`.
+/// `sha256sum` gives `a`, `abc`, `b`, `c` and `d` digests that end in the bytes 0xbb, 0xad, 0x9d, 0xc6 and
+/// 0xe4, which leave 1, 2, 1, 0 and 0 modulo three. Each share's call names its tests in the listing's
+/// order, each as a word of its own, behind `-- --exact` and ahead of the caller's words, and holds one
+/// `--` whether the caller gave one or not.
 #[test]
 fn each_share_s_call_names_the_tests_that_the_listing_ahead_of_the_streams_places_in_it() {
-    let listed = ["a", "abc", "b", "c", "d"].map(str::to_owned).to_vec();
-    for (arguments, last) in [
-        (&[][..], ""),
-        (&["--", "--test-threads=2"][..], " --test-threads=2"),
-    ] {
+    let listed = ["b", "abc", "d", "a", "c"].map(str::to_owned).to_vec();
+    for arguments in [&[][..], &["--", "--test-threads=2"][..]] {
         let case = Case::new();
         let mut planned = passing();
         let target = (SPLIT.to_owned(), listed.clone(), Vec::new());
@@ -1964,12 +1962,21 @@ fn each_share_s_call_names_the_tests_that_the_listing_ahead_of_the_streams_place
         let ended = case.judged(&planned, arguments);
         assert_eq!(ended.code, 0, "{}", ended.err);
         let calls = ended.calls();
-        for (stream, tests) in [("tools-0", "c d"), ("tools-1", "a b"), ("tools-2", "abc")] {
+        for (stream, tests) in [
+            ("tools-0", &["d", "c"][..]),
+            ("tools-1", &["b", "a"][..]),
+            ("tools-2", &["abc"][..]),
+        ] {
             let call = calls.iter().find(|(step, _, _)| *step == stream);
             let (_, words, _) = call.expect("the share's call ran");
             let cut = words.iter().position(|word| *word == "--");
-            let words = words[cut.expect("the call holds a cut")..].join(" ");
-            assert_eq!(words, format!("-- --exact {tests}{last}"), "{stream}");
+            let last = arguments.get(1..).unwrap_or_default();
+            let expected = [&["--", "--exact"][..], tests, last].concat();
+            assert_eq!(
+                words[cut.expect("the call holds a cut")..],
+                expected,
+                "{stream}"
+            );
         }
     }
 }
