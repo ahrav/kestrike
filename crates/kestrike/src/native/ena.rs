@@ -173,6 +173,8 @@ pub struct PortReport {
     pub rx_offloads: u64,
     pub tx_offloads: u64,
     pub rx_ring: u16,
+    /// The receive ring wanted from the pool ([`rx_ring_for`]), before the device's maximum bounds it.
+    pub rx_wanted: u16,
     pub tx_ring: u16,
     /// Segments one transmit packet may have.
     pub segments: u16,
@@ -789,6 +791,7 @@ impl<'e> EnaPort<'e> {
                 rx_offloads: RX_OFFLOADS,
                 tx_offloads: TX_OFFLOADS,
                 rx_ring: rx_ring_for(config.rx_buffers, info.rx_desc_lim.nb_max),
+                rx_wanted: rx_ring_for(config.rx_buffers, u16::MAX),
                 tx_ring: TX_RING,
                 segments: CHAIN_SEGMENTS,
                 data_room: 0,
@@ -1578,6 +1581,7 @@ impl EnaPort<'_> {
                 rx_offloads: RX_OFFLOADS,
                 tx_offloads: TX_OFFLOADS,
                 rx_ring: 0,
+                rx_wanted: 0,
                 tx_ring: TX_RING,
                 segments: CHAIN_SEGMENTS,
                 data_room: 0,

@@ -319,7 +319,9 @@ impl Pool {
         entry.tail = tables.tail(slot);
         Ok(Captured {
             visited: ident & word::VISITED != 0,
-            place: self.tail_places().get(slot),
+            // A record without a row has no place: its slot's line of the table stays untouched.
+            place: super::tail_page::tail_len(entry.tail)
+                .and_then(|_| self.tail_places().get(slot)),
         })
     }
     /// The identity of `id`, a member, as its record header carries it, read under the caller's pool hold.
@@ -386,6 +388,7 @@ impl Pool {
             Some(framed) => framed.frame,
             None => suffix.frame(change)?,
         };
+        let before = suffix.published_state();
         let position = suffix.record(now, change, frame)?;
         if removed.is_some() {
             // The caller's capture guard serializes every writer of the word, so a load and a store raise it as
@@ -393,7 +396,14 @@ impl Pool {
             let tail = self.suffix_tail.load(Ordering::Relaxed).max(position + 1);
             self.suffix_tail.store(tail, Ordering::Release);
         }
-        self.suffix_wake(suffix);
+        if suffix.published_state() != before {
+            self.suffix_wake(suffix);
+        } else {
+            debug_assert!(
+                self.suffix_stands(suffix),
+                "a record that changes a published word publishes it"
+            );
+        }
         Ok(())
     }
     pub(super) fn record_pending(
@@ -815,7 +825,8 @@ impl<P: Platform> Storage<P> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
-        Ok(capture.take_saved()?.stating_places(self.tail_payload()))
+        let places = (self.tail_payload(), pool.tail_units().writes());
+        Ok(capture.take_saved()?.stating_places(places))
     }
     /// Runs `submit` for pass `counter` while holding the `capture` mutex, so a membership change attempted during `submit` fails its nonblocking try and the unit's contents stay consistent with the pass.
     ///
@@ -1249,6 +1260,12 @@ impl<P: Platform> Storage<P> {
     /// Stores whether a fill of the owner waits for room.
     pub(crate) fn fills_wait(&self, wait: bool) {
         self.returns.fills.store(wait, Ordering::Relaxed);
+    }
+
+    /// The last value [`fills_wait`](Self::fills_wait) stored.
+    #[cfg(test)]
+    pub(crate) fn told_fills_wait(&self) -> bool {
+        self.returns.fills.load(Ordering::Relaxed)
     }
 
     /// Whether room came back to the pool since the last call that returned true; that call clears the word.

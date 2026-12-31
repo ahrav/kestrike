@@ -2055,13 +2055,21 @@ fn a_put_data_frame_follows_another_exactly_where_it_parses_and_names_the_same_u
             "premise: another first fragment"
         );
         assert!(following_put_data(crc, before, &recut).is_none());
-        let mut ahead = [&sent[..FLAGS_AT], &[PUT_AHEAD], &sent[FLAGS_AT + 1..]].concat();
-        reseal(&mut ahead);
-        let ahead_of = ahead.first_chunk().unwrap();
-        assert!(
-            following_put_data(crc, ahead_of, &ahead).is_none(),
-            "sent ahead"
+        let ahead = [1, index].map(|index| {
+            let mut ahead = Raw::put_data(10, 40_000, index);
+            (ahead.flags, ahead.allocation) = (PUT_AHEAD, 0);
+            ahead.bytes()
+        });
+        let ahead_of = ahead[0].first_chunk().unwrap();
+        assert_eq!(
+            following_put_data(crc, ahead_of, &ahead[1]).map(|frame| frame.header()),
+            parse(crc, &ahead[1], false)
+                .ok()
+                .map(|frame| frame.header()),
+            "both sent ahead"
         );
+        assert!(following_put_data(crc, before, &ahead[1]).is_none());
+        assert!(following_put_data(crc, ahead_of, &sent).is_none());
         let mut stale = sent.clone();
         stale[64] ^= 1;
         assert!(

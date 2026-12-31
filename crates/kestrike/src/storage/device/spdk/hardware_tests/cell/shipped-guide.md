@@ -102,7 +102,12 @@ Read these first:
 - `exit`, `cut` and each phase's `failed`;
 - `selected`: true where the counts of the started owner equal the plan's;
 - `store_ms` and `store`: the store's time as the owner's lane met it;
-- `journal`: the log's state at each phase's begin and end, from the owner;
+- `journal`: the log's state at each phase's begin and end, from the owner. `blocks_in_use` and `blocks_free` together are
+  its region;
+- `phases[i].journal_least_room`: the fewest free blocks of the log in the phase. The owner's hook looks once in a
+  millisecond and holds the head against the end of the look before, so the figure is never above the true one;
+- `phases[i].command_waits`: how often in the phase the owner left received bytes of a PUT waiting since no write command
+  was free for them. It counts looks, so one PUT may stand in it many times;
 - `phases[i].thread`: the owner's thread. `busy_ns` holds each turn that moved a datagram, a drive command, a verdict, an
   upkeep call or the journal's pass, and `own_ns` the cell's own readings. `left_out` states the other turns, and
   `left_out.over_shortest_ns` bounds the work that they may hold: a row adds it to the busy time;
