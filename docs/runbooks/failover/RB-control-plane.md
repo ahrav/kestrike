@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 113 |
+| Revision | 114 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1621,7 +1621,11 @@
     zone, so a shard that read `MoveBound` can change its owner up to twice more. The restart stops no owner
     process and ends no attach.
   - 3: read the alarm in the last line `ClientWithdrawn: the store client's alarm reads ...` of the stopped run
-    (`journalctl -u kestrike-reconciler -n 50`); a `status.json` that disagrees is stale. `Regression`,
+    (`journalctl -u kestrike-reconciler -n 50`); the line decides the stopped run's withdrawal. For a document that
+    step 1 permits reading, record a disagreement, its label, invocation, `tick` and `observed_at_us` with the line's
+    time. The times do not identify the invocation. Take a later-timed disagreement to `{escalation_store}`; without
+    the stopped run's withdrawal line, record the exit's alarm as unread, with the file label and its invocation if
+    the document was read. Do not select a repair or start from the file. `Regression`,
     `Checkpoint` or `Namespace`: do not start. First read the line
     `store table "<table>" at <endpoint>: opened, TableId <id>, state <path>` of the stopped run and of each run that the
     journal holds ahead of it, with each run's line of the times in force
