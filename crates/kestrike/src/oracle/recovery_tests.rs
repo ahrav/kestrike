@@ -2087,12 +2087,16 @@ fn two_labels_of_one_key_are_explained_in_one_legal_order() {
                     let row = history.rows().iter().rfind(|row| row.op == failed.op);
                     row.map(|row| (row.kind, row.label))
                 }
-                verdict @ Verdict::Inconclusive(_) => {
+                Verdict::Inconclusive(Inconclusive::Republished { op }) => {
                     // A's retry may have landed behind B's timed-out
                     // attempt, which may have superseded the first one.
-                    assert!(parts && !restores_first, "{case}: {verdict:?}");
+                    let capture = (history.rows().iter())
+                        .find(|row| row.kind == ActionKind::Captured && row.label == Some(A));
+                    assert_eq!(Some(op), capture.map(|row| row.op), "{case}");
+                    assert!(parts && !restores_first, "{case}");
                     continue;
                 }
+                verdict @ Verdict::Inconclusive(_) => panic!("{case}: {verdict:?}"),
             };
             assert!(!parts || restores_first, "{case}");
             assert_eq!(failed, due.filter(|_| !restores_first), "{case}");
@@ -2785,8 +2789,11 @@ fn a_refusal_of_a_label_that_owes_nothing_is_no_use_of_it() {
 /// first fails at the restore, with its cover timed out or acknowledged,
 /// and the second fails at the end of B. The first form up to the restore
 /// is decided too, with T1's publication timed out: version three lands
-/// there, and no use follows that the publication could explain. Two
-/// activations of one cut fail at T1's hit beside an acknowledged cover.
+/// there, and no use follows that the publication could explain. Beside an
+/// acknowledged cover two activations of one cut are undecided: the cover
+/// rules T1's attempt at version three out in either order of T0's
+/// attempts, so a failure is due at T1's hit, and the reading at T0's
+/// timed-out attempt at B leaves it open.
 /// An acknowledged publication with the witness leaves the key decided
 /// where no row of T1 names the label and where T1 made it itself, and with
 /// no witness a pair that the joint order gives up passes as before. A
@@ -3388,8 +3395,9 @@ fn a_key_whose_label_is_read_twice_beside_a_witness_is_undecided() {
         let account = preserved(history).map(|_| None).unwrap_or_else(told);
         assert_eq!(account, Some(due), "{case}, the account");
     }
-    // T0's timed-out attempt at the other label may have superseded the
-    // first attempt ahead of the second, which the hit may then be.
+    // T1's acknowledged cover rules its attempt at version three out, so
+    // a failure is due at the hit. The reading at T0's timed-out attempt
+    // at B refuses the witnessed attempt and leaves the key undecided.
     judges(
         "two activations beside an acknowledged cover",
         &activated_twice(ACK),
@@ -6586,7 +6594,8 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
     // restores A again, and the visibility end closes; T2 from the same
     // cut names A nowhere. The notice reports the eviction that the second
     // restore undid, and a loss is due. Its response stands behind the
-    // second restore, it reads as a new end, and the omission passes.
+    // second restore, so it reads as a new end as the rows stand, and the
+    // restore overlaps it: undecided.
     let mut s = Script::new();
     s.publish(K, A, BODY);
     s.captured(RECOVERED, (K, A), CUT, (0, 1));
@@ -6597,10 +6606,13 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
     s.restore(K, A, CUT);
     s.close(notice, None);
     s.activate(RECOVERED, Some(T2), Some(CUT));
-    let passed = check(&s.finish());
+    let parted = check(&s.finish());
     assert!(
-        matches!(passed, Verdict::Pass(_)),
-        "a notice that closes behind the restore: {passed:?}"
+        matches!(
+            parted,
+            Verdict::Inconclusive(Inconclusive::Republished { .. })
+        ),
+        "a notice that closes behind the restore: {parted:?}"
     );
     // The same notice ahead of a capture. T0 attempts A, evicts it and
     // opens the visibility end of that eviction, the cut captures A, and
@@ -6921,6 +6933,27 @@ fn an_end_takes_an_entry_out_behind_its_capture_until_a_restore_puts_it_back() {
         let case = format!(
             "a restore that may have brought version seven, {acknowledged}, {ahead}, {notice}"
         );
+        judges(&case, &s.finish(), Due::Undecided);
+    }
+    // A restore of the end's own tenure that overlaps the end: T1
+    // restores A, records the end of a grace, restores A again inside the
+    // end's interval, and T2 omits A. The end counts as the rows stand,
+    // and the restore may stand behind it: undecided, also where T1 hits
+    // A behind both, which shows that the restore stood behind the end.
+    for hits in [true, false] {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.restore(K, A, CUT);
+        let end = s.begin_ended(K, A, super::outcome::VisibilityCause::GraceEnd);
+        s.restore(K, A, CUT);
+        s.close(end, None);
+        if hits {
+            hit(&mut s, K, A);
+        }
+        s.activate(RECOVERED, Some(T2), Some(CUT));
+        let case = format!("a restore inside the end's interval, a hit {hits}");
         judges(&case, &s.finish(), Due::Undecided);
     }
 }
@@ -7913,6 +7946,49 @@ fn a_label_attempted_again_is_judged_in_every_reading_of_its_rows() {
         "a colliding lookup of the other key",
         &s.finish(),
         Due::Undecided,
+    );
+    // The failing row is the one of its operation that names a key. T1
+    // ends A by the release of its slot, whose own row names a resource,
+    // or by a notice: the end shows a live-only version three as the
+    // rows stand, and in the reading at the eviction the cut holds
+    // version five, which the cover removes. Undecided both ways.
+    for released in [true, false] {
+        let mut s = Script::new();
+        publish(&mut s, A, 3, true, true);
+        s.evict(K, A);
+        publish(&mut s, A, 5, false, false);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        invalidate_version(&mut s, 5, ACK);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        if released {
+            s.hold_slot(0, (K, A));
+            s.end_slot_visibility(0, (K, A), super::outcome::VisibilityCause::GraceEnd);
+        } else {
+            s.ended(K, A, super::outcome::VisibilityCause::GraceEnd);
+        }
+        let case = format!("an end of the activated tenure, by a slot's release {released}");
+        judges(&case, &s.finish(), Due::Undecided);
+    }
+    // A capture of A that recorded nothing stands ahead of the eviction:
+    // it names no entry, and the verdict names the later attempt.
+    let mut s = Script::new();
+    publish(&mut s, A, 3, false, false);
+    s.captured(RECOVERED, (K, B), CUT, (0, 1));
+    s.without_information_next();
+    s.captured(RECOVERED, (K, A), CUT, (1, 2));
+    s.evict(K, A);
+    publish(&mut s, A, 5, false, false);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    let history = s.finish();
+    let later = (history.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Publish)
+        .map(|row| row.op)
+        .expect("the later attempt");
+    let undecided = Verdict::Inconclusive(Inconclusive::Republished { op: later });
+    assert_eq!(
+        check(&history),
+        undecided,
+        "a capture that recorded nothing"
     );
 }
 

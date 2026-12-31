@@ -366,7 +366,8 @@
 //!     reading in which the
 //!     earlier publication is refused, and a verdict stands where every
 //!     reading gives it. Or a restore behind an eviction or a notice may
-//!     have brought another publication, so that it is open whether the
+//!     have brought another publication, or a restore of the end's own
+//!     tenure overlaps the end, so that it is open whether the
 //!     end was undone.
 //!
 //!   In each of these:
@@ -462,9 +463,11 @@
 //!   of the key is current across that response, the
 //!   eviction took effect ahead of the fill; where the capture stands
 //!   behind the fill, the omission passes where a loss is due.
-//! - The visibility end of an eviction that closes behind the capture, or
-//!   behind a restore that undid the eviction, reads as a new end: the
-//!   omission passes where a loss is due.
+//! - The visibility end of an eviction that closes behind the capture
+//!   reads as a new end: the omission passes where a loss is due. One
+//!   that closes behind a restore that undid the eviction reads as a new
+//!   end that the restore overlaps, and the key is undecided where a loss
+//!   is due.
 //! - An expiry counts though the deadline that passed was a later
 //!   attempt's and the captured version has none: no restore undoes it,
 //!   and the omission by the next tenure passes where a loss is due.
@@ -970,7 +973,9 @@ fn removals(
 ///   one, acknowledged or pending in `whole`, where a publication that a
 ///   reading refused keeps its outcome, and with a sample that fits. Where
 ///   one stands, the end counts. With `whatever`, the restore undoes the
-///   end whatever it may have brought ([`judge_retention`]).
+///   end whatever it may have brought, and a restore of the end's own
+///   tenure that overlaps the end undoes it as well
+///   ([`judge_retention`]).
 fn undone(
     (rows, whole): (&[&Row], &[&Row]),
     whatever: bool,
@@ -985,7 +990,9 @@ fn undone(
     let ended = log.tag(end);
     let behind = |restore: &Row| {
         let by = log.tag(restore);
-        ended < by || (ended == by && end.interval().1 < restore.interval().0)
+        let (opened, closed) = restore.interval();
+        let across = whatever && end.interval().0 <= closed;
+        ended < by || (ended == by && (end.interval().1 < opened || across))
     };
     let brought = |restore: &Row| {
         !whatever
@@ -4500,7 +4507,9 @@ fn readings<'r>(
         // the cut that its failure is judged on: the failing row's own
         // where it is a capture, else the one that the row's tenure
         // activated.
-        let failing = failure.and_then(|failure| rows.iter().find(|row| row.op == failure.op));
+        let failing = failure.and_then(|failure| {
+            (rows.iter()).find(|row| row.op == failure.op && row.acquired_key().is_some())
+        });
         let other = failing
             .is_some_and(|row| row.acquired_key() == label[0].key() && row.label != label[0].label);
         // A failure is asked about its own key alone, the one that the
@@ -4657,7 +4666,7 @@ fn readings<'r>(
                     .map(|(row, _)| row.op)
             });
             let captured = (rows.iter())
-                .find(|row| row.kind == ActionKind::Captured && named(row))
+                .find(|row| row.kind == ActionKind::Captured && row.records_event() && named(row))
                 .map(|row| row.op);
             readings.extend(later.map(|later| (copies, captured.unwrap_or(later))));
         }
