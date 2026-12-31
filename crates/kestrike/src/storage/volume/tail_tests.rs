@@ -68,8 +68,12 @@ fn records(storage: &Storage<TestPlatform>) -> u64 {
     storage.with_suffix(|log| log.next_seq()).unwrap()
 }
 
+/// `BODY` bytes of `n`. [`bytes`] repeats most of its first line in each later one, so the last `TAIL` bytes come from
+/// a seed of their own: a copy taken a line ahead of them differs.
 fn body(n: u8) -> Vec<u8> {
-    bytes(BODY, u64::from(n))
+    let mut body = bytes(BODY, u64::from(n));
+    body[UNIT - HEADER..].copy_from_slice(&bytes(TAIL, u64::from(n) | 1 << 32));
+    body
 }
 
 fn sent<'s, 'a>(
