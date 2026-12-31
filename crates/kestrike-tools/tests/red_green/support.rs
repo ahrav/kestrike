@@ -1143,13 +1143,17 @@ impl Running {
     }
 
     /// `signal_at` sends `signal` to the run while a stand-in holds `place`. It waits up to 120 s for the
-    /// stand-in's `reached` mark, sends the signal through [`Running::signal`] and creates the `signalled`
-    /// mark, which holds the run's process ID and lets the stand-in go on. The one send is this case's: `self` holds the run unreaped
+    /// stand-in's `reached` mark, sends the signal through [`Running::signal`] and puts the `signalled`
+    /// mark in place, which holds the run's process ID and lets the stand-in go on. The mark is written under
+    /// another name and renamed, so a stand-in that finds it reads the whole ID. The one send is this case's: `self` holds the run unreaped
     /// from its start to [`Running::finish`], so the ID names the run at the send.
     pub fn signal_at(&self, place: &Place, signal: i32) {
         place.await_reached();
         self.signal(signal);
-        write(&place.signalled(), self.pid().to_string());
+        let fresh = place.mark("signalling");
+        write(&fresh, self.pid().to_string());
+        fs::rename(&fresh, place.signalled())
+            .unwrap_or_else(|error| panic!("{}: {error}", fresh.display()));
     }
 
     /// `signal_ahead_of_exit` sends `signal` to the run so that the run finds it recorded when the step
@@ -1288,14 +1292,16 @@ pub fn wait_for(path: &Path) {
     }
 }
 
-/// The extensions of a [`Place`]'s marks: the three of every stand-in, and the three more that a
-/// lessor leaves.
-const PLACE_MARKS: [&str; 6] = [
+/// The extensions of a [`Place`]'s marks: the three of every stand-in, the name under which the
+/// case writes `signalled`, and the four more that a lessor leaves.
+const PLACE_MARKS: [&str; 8] = [
     "reached",
     "signalled",
+    "signalling",
     "released",
     "held",
     "unleasable",
+    "failed",
     "freed",
 ];
 
@@ -1304,8 +1310,9 @@ const PLACE_MARKS: [&str; 6] = [
 /// `signalled`. The stand-in creates the mark `released` once it sees `signalled` and goes on, so
 /// `released` shows that the signal was sent while the stand-in held the place. A lessor, the
 /// stand-in that holds a write lease on a leg's attempt output, leaves `held` once it has its
-/// lease, or `unleasable` on a filesystem that grants none, and `freed` where the run still lived
-/// when it let the lease go behind the signal.
+/// lease, or `unleasable` on a filesystem that grants none, or `failed` with the call and its
+/// error where a call of its own failed, and `freed` where the run still lived when it let the
+/// lease go behind the signal.
 pub struct Place(PathBuf);
 
 impl Place {
@@ -1316,17 +1323,27 @@ impl Place {
         PathBuf::from(path)
     }
 
-    /// `await_reached` waits up to 120 s for the `reached` mark and fails the case otherwise.
+    /// `await_reached` waits up to 120 s for the `reached` mark and fails the case otherwise, and
+    /// at once where a lessor has left its `failed` mark.
     fn await_reached(&self) {
         let reached = self.reached();
         let start = Instant::now();
         while fs::symlink_metadata(&reached).is_err() {
+            self.refuse_failed();
             assert!(
                 start.elapsed() < FINISH,
                 "{} never appeared",
                 reached.display()
             );
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// `refuse_failed` fails the case with the call and the error that a lessor's `failed` mark
+    /// holds: a lessor whose own call failed is a broken fixture, and no filesystem's refusal.
+    fn refuse_failed(&self) {
+        if let Ok(fault) = fs::read_to_string(self.mark("failed")) {
+            panic!("the lessor of {} failed: {fault}", self.0.display());
         }
     }
 
@@ -1349,10 +1366,12 @@ impl Place {
 
     /// `leased` waits up to 120 s until the lessor of this place has decided its lease, and tells
     /// whether it holds one. On a filesystem that grants no write lease the lessor holds nothing
-    /// and the run goes on with no wait at this place.
+    /// and the run goes on with no wait at this place. A lessor whose own call failed fails the
+    /// case here, by [`Place::refuse_failed`].
     pub fn leased(&self) -> bool {
         let start = Instant::now();
         loop {
+            self.refuse_failed();
             if self.mark("unleasable").exists() {
                 return false;
             }

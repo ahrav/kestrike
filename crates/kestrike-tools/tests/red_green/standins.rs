@@ -1318,8 +1318,8 @@ fn the_stub_acts_only_where_it_claims_its_token() {
 }
 
 /// `leased` starts [`lessor`] in its own process group, so that it outlives the stub, and waits
-/// until the lessor holds its write lease on `output` or has left the mark of a lease it cannot
-/// take.
+/// until the lessor has decided its lease: it holds its write lease on `output`, or it has left
+/// the mark of a lease it cannot take or of a call that failed.
 fn leased(output: &Path, marker: &Path) {
     let exe = std::env::current_exe().expect("the test executable is known");
     let mut command = Command::new(exe);
@@ -1333,7 +1333,7 @@ fn leased(output: &Path, marker: &Path) {
     let start = Start::of(&mut command, LESSOR_STARTED);
     drop(command.spawn().expect("the lessor starts"));
     let decided = || {
-        ["held", "unleasable"]
+        ["held", "unleasable", "failed"]
             .iter()
             .any(|kind| marked(marker, kind).exists())
     };
@@ -1374,12 +1374,22 @@ fn held(state: &Path, err: &File) {
 /// The value of `F_SETSIG` in Linux's `fcntl.h`.
 const F_SETSIG: libc::c_int = 10;
 
+/// `LEASE_WAIT` bounds the lessor's retries of a lease that the kernel answers with `EAGAIN`. It
+/// ends ahead of [`WAIT`], within which the stub waits for the lessor's decision, so the stub reads
+/// that decision and not the end of its own wait.
+const LEASE_WAIT: Duration = Duration::from_secs(30);
+
 /// The lessor takes two paths in order: the leg's attempt output and the marker prefix. It takes a
-/// write lease on the output and creates `MARKER.held`, or `MARKER.unleasable` with the error where
-/// the filesystem grants none. The tool's first open of the leased output, which does not wait,
-/// begins the lease's break, and its second open waits for the lessor. Once the break has begun,
-/// the lessor creates `MARKER.reached` and waits up to 60 s for `MARKER.signalled`, which the case
-/// creates behind its signal and which holds the run's process ID. If `MARKER.signalled` exists,
+/// write lease on the output and creates `MARKER.held`. A filesystem that grants no write lease
+/// answers `EINVAL`, and a lease that still answers `EAGAIN` at [`LEASE_WAIT`] is one that cannot
+/// be taken here: the lessor then creates `MARKER.unleasable` with the error. Every other error of
+/// a call, of the lease or of another, is a broken fixture: the lessor creates `MARKER.failed`
+/// with the call and its error, which fails the case that reads it.
+///
+/// The tool's first open of the leased output, which does not wait, begins the lease's break, and
+/// its second open waits for the lessor. Once the break has begun, the lessor creates
+/// `MARKER.reached` and waits up to 60 s for `MARKER.signalled`, which the case puts in place
+/// whole behind its signal and which holds the run's process ID. If `MARKER.signalled` exists,
 /// the lessor creates `MARKER.released`. It then creates `MARKER.freed` where the run still
 /// lives, and lets the lease go: a run that ended at the signal, ahead of its read, is a zombie of
 /// the case by then and leaves no `MARKER.freed`. The tool's open lasts until the lessor lets the
@@ -1398,38 +1408,55 @@ fn lessor() {
     let [output, marker] = args.as_slice() else {
         panic!("the lessor takes an attempt output and a marker: {args:?}");
     };
-    let mark = |kind: &str, text: &str| {
-        fs::write(marked(marker, kind), text).unwrap_or_else(|error| panic!("{kind}: {error}"));
+    // A mark that cannot be written leaves the case to the bound of its own wait.
+    let mark = |kind: &str, text: &str| drop(fs::write(marked(marker, kind), text));
+    let failed = |call: &str, error: &io::Error| mark("failed", &format!("{call}: {error}"));
+    let file = match File::open(output) {
+        Ok(file) => file,
+        Err(error) => return failed("the open of the attempt output", &error),
     };
-    let file = File::open(output).expect("the attempt output opens");
     let descriptor = file.as_raw_fd();
     // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer signal number.
     let signalled = || unsafe { libc::fcntl(descriptor, F_SETSIG, libc::SIGURG) };
     // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer lease type.
     let lease = |kind: libc::c_int| unsafe { libc::fcntl(descriptor, libc::F_SETLEASE, kind) };
     // SAFETY: `file` keeps the descriptor open, and `F_GETLEASE` takes no argument.
-    let held = || unsafe { libc::fcntl(descriptor, libc::F_GETLEASE) } == libc::F_WRLCK;
+    let kind = || unsafe { libc::fcntl(descriptor, libc::F_GETLEASE) };
     let begun = Instant::now();
     loop {
-        assert_eq!(signalled(), 0, "F_SETSIG: {}", io::Error::last_os_error());
+        if signalled() != 0 {
+            return failed("F_SETSIG", &io::Error::last_os_error());
+        }
         if lease(libc::F_WRLCK) == 0 {
             break;
         }
         // The kernel answers `EAGAIN` while another open file description of the output stands,
         // as a copy that a fork of another process holds until its exec.
         let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::EAGAIN) || begun.elapsed() >= WAIT {
-            mark("unleasable", &error.to_string());
-            return;
+        match error.raw_os_error() {
+            Some(libc::EAGAIN) if begun.elapsed() < LEASE_WAIT => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Some(libc::EINVAL | libc::EAGAIN) => return mark("unleasable", &error.to_string()),
+            _ => return failed("F_SETLEASE", &error),
         }
-        std::thread::sleep(Duration::from_millis(10));
     }
     mark("held", "");
     let waited = Instant::now();
-    while held() && waited.elapsed() < WAIT {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    if !held() {
+    let broken = loop {
+        match kind() {
+            libc::F_WRLCK if waited.elapsed() < WAIT => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            libc::F_WRLCK => break false,
+            state if state < 0 => {
+                failed("F_GETLEASE", &io::Error::last_os_error());
+                break false;
+            }
+            _ => break true,
+        }
+    };
+    if broken {
         mark("reached", "");
         let signal = marked(marker, "signalled");
         let waited = Instant::now();
@@ -1447,10 +1474,10 @@ fn lessor() {
             mark("freed", "");
         }
     }
-    assert_eq!(
-        lease(libc::F_UNLCK),
-        0,
-        "the lease is let go: {}",
-        io::Error::last_os_error()
-    );
+    if lease(libc::F_UNLCK) != 0 {
+        failed(
+            "F_SETLEASE to let the lease go",
+            &io::Error::last_os_error(),
+        );
+    }
 }

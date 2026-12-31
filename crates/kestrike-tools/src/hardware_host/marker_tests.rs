@@ -922,9 +922,13 @@ fn a_sentinel_at_and_past_its_bound_leaves_a_marker_the_census_reads_by_profile_
         crate::hit_gate::test_support::fitting(&sentinel, length);
         fs::write(&sentinel, bytes).expect("the sentinel is written");
         let died = Text::from(DIED);
+        // The sweep writes twelve bytes of the marker for each byte of the `case`, so the soft
+        // file-size limit is asked for a marker of the census's bound ahead of the sweep: a
+        // write past the limit ends the whole test process.
+        let marker = custody.join(format!("supervisor-{supervisor}.json"));
+        crate::hit_gate::test_support::fitting(&marker, most);
         let marked = mark_dead_supervisor(&custody, &label, supervisor, &episode, &died, &boot);
         assert_eq!(marked, None, "{length}: the marker is written");
-        let marker = custody.join(format!("supervisor-{supervisor}.json"));
         let written = fs::metadata(&marker).expect("the marker stands").len();
         let written = usize::try_from(written).expect("a length fits usize");
         let custody_text = if named {

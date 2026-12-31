@@ -8,7 +8,7 @@ use super::{USAGE, answer};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
 #[cfg(target_os = "linux")]
-use crate::hardware_host::within::{BESIDE, fifo, partner, released, returned_during};
+use crate::hardware_host::within::{BESIDE, BOUND, fifo, partner, released, returned_during};
 #[cfg(target_os = "linux")]
 use crate::json::Value;
 use crate::paths::tests::Scratch;
@@ -241,7 +241,8 @@ fn named_record(row: &Row<'_>) -> PathBuf {
 /// An artifact record that is a FIFO gives no line of the executable, and the lane waits for no
 /// writer of it: the lane ends as the row's program did over an absent record, with the same
 /// summary. A read whose open waits for a writer is released by a writer the case opens, and
-/// fails the case.
+/// fails the case. The release waits for the pipe's path no longer than the bound of a probe: a
+/// lane that has not reached its record by then leaves no reader to release.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_artifact_record_that_is_a_fifo_gives_no_line_and_its_read_waits_for_no_writer() {
@@ -258,7 +259,11 @@ fn an_artifact_record_that_is_a_fifo_gives_no_line_and_its_read_waits_for_no_wri
                 (ended, summary.ok(), recorded_summary(row))
             })
         },
-        move || partner(&receiver.recv().expect("the lane's thread made the FIFO")),
+        move || {
+            if let Ok(pipe) = receiver.recv_timeout(BOUND) {
+                partner(&pipe);
+            }
+        },
     );
     assert_eq!(ended, Ok(String::new()));
     assert_eq!(summary, Some(recorded));

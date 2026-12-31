@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// The bound: long enough that a probe that does not block ends within it on a loaded host.
-pub(super) const BOUND: Duration = Duration::from_secs(10);
+pub(crate) const BOUND: Duration = Duration::from_secs(10);
 
 /// Runs `probe` on a thread of its own and gives its result, failing the case with `what` when the
 /// probe has not ended within [`BOUND`]. A blocked `probe` retains the descriptors and locks it still

@@ -1459,6 +1459,18 @@ fn an_output_at_the_path_of_this_process_s_own_descriptor_is_the_file_the_descri
         PathBuf::from(format!("/dev/fd/{number}")),
         PathBuf::from(format!("/proc/{}/fd/{number}", std::process::id())),
     ] {
+        // The row's premise: on this host the path names the held file, so the refusal below is
+        // that of a link at a name and of no missing entry.
+        let named = fs::metadata(&path)
+            .map(|status| (status.dev(), status.ino(), status.is_file()))
+            .ok();
+        assert_eq!(
+            named,
+            Some(identity(&held)),
+            "{}: on this host the path names no file, or another than the held one, so the \
+             row cannot show the refusal of a link here",
+            path.display()
+        );
         assert_eq!(
             super::truncated(&path).map(drop),
             Err(refused(&path, looped)),
