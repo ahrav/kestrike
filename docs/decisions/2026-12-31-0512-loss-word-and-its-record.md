@@ -42,7 +42,12 @@ serving turn that fails hands a watch that was given `loss` its turn ahead
 of its fault, and no other watch; behind a publication of the watch that
 failed the loss record's one publication is still tried, since it has a
 name and a staging name of its own; the record's write replaces a record
-at its name and is refused where an entry stands at its staging name.
+at its name and is refused where an entry stands at its staging name. By
+the entry of 2026-12-27 on a record that only an entered owner writes,
+`cell-loss.<ordinal>` stands in `OWNED` of `cell/exercise.rs`, the one
+list from which every reader of such records counts its name; `stop` holds
+no loss record to an open record of its start, and the lookup `earlier` of
+`gated/instants.rs` counts none.
 
 `loss` exits 2 ahead of its watch for a word of no form of a takeover,
 which it reads first as `kill` does, where the cycle holds no start,
