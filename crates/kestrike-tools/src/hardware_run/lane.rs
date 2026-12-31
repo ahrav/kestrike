@@ -416,7 +416,9 @@ impl<'a, C: Clocks> Lane<'a, C> {
     /// `wait_after` polls the `after` role for a `ready` event. Each poll, one [`POLL`] apart, reads
     /// one snapshot of the log's events of that role and this profile. `wait_after` acknowledges the
     /// snapshot's first `ready` event: it appends an `ack` with `acknowledges` set to that event's
-    /// `ordinal` and `case` set to `case.id`, and returns the result of the append. It returns
+    /// `ordinal` and `case` set to `case.id`, and returns the result of the append as [`recorded`]
+    /// reads it: an `ack` whose whole line stands in the log is the acknowledgement it returns,
+    /// also where the append's unlock or close failed behind the line. It returns
     /// `Ok(None)` if a snapshot contains `end` but no `ready`, the clock reaches its first reading plus
     /// `wait`, the interrupt records a signal, or the role has no `after`.
     ///
@@ -453,10 +455,10 @@ impl<'a, C: Clocks> Lane<'a, C> {
                         let mut fields = Object::new();
                         fields.insert("acknowledges", member(event, "ordinal")?.clone());
                         fields.insert("case", Value::String(case.id.clone()));
-                        return self
-                            .observer
-                            .append(&mut self.clocks, &mut record, "ack", fields)
-                            .map_err(Error::Observer);
+                        let appended =
+                            self.observer
+                                .append(&mut self.clocks, &mut record, "ack", fields);
+                        return recorded(appended).map_err(Error::Observer);
                     }
                     Value::String(kind) if *kind == "end" => ended = true,
                     _ => {}
@@ -474,7 +476,9 @@ impl<'a, C: Clocks> Lane<'a, C> {
     /// there. `relay` calls [`Observer::append_after`] for each `splitlines` line that starts with
     /// `observe: `, and splits the rest at its first space into the event's `name` and `detail`; a
     /// rest without a space supplies the whole `name` and an empty `detail`. When the append returns
-    /// `Some(event)`, `relay` returns `Error::Entry` if `observed` holds a non-array value.
+    /// `Some(event)`, or fails at its unlock or its close behind the event's whole line, which
+    /// [`recorded`] reads as that event, `relay` returns `Error::Entry` if `observed` holds a
+    /// non-array value.
     /// Otherwise, `relay` adds `event` to the array, creating it if the member is missing. `relay`
     /// skips a stream when opening, seeking or reading fails, and one whose name holds no regular
     /// file: its open waits on no FIFO.
@@ -500,8 +504,8 @@ impl<'a, C: Clocks> Lane<'a, C> {
     ///
     /// # Errors
     ///
-    /// `relay` returns [`Error::Observer`] on the first append failure, with the offset already past
-    /// every complete line of that read.
+    /// `relay` returns [`Error::Observer`] on the first append that leaves no whole line of its
+    /// event, with the offset already past every complete line of that read.
     pub(super) fn relay(
         &mut self,
         case: &Case,
@@ -551,10 +555,10 @@ impl<'a, C: Clocks> Lane<'a, C> {
                 fields.insert("name", Value::String(Text::from(name)));
                 fields.insert("detail", Value::String(Text::from(detail)));
                 fields.insert("case", Value::String(case.id.clone()));
-                let appended = self
-                    .observer
-                    .append_after(&mut self.clocks, &mut record, "observed", fields)
-                    .map_err(Error::Observer)?;
+                let appended =
+                    self.observer
+                        .append_after(&mut self.clocks, &mut record, "observed", fields);
+                let appended = recorded(appended).map_err(Error::Observer)?;
                 if let Some(event) = appended {
                     match entry.get_mut("observed") {
                         Some(Value::Array(events)) => events.push(Value::Object(event)),
@@ -568,11 +572,32 @@ impl<'a, C: Clocks> Lane<'a, C> {
     }
 }
 
+/// `recorded` reads the result of an append as what the log holds of the event. An append
+/// whose unlock or close failed behind the write of its whole line,
+/// [`ObserverError::Written`], is an event that was recorded: `recorded` gives the event the
+/// variant holds, which is the event of that line, and the lane stores it as it stores the
+/// event of an append that returned. The lane makes no second append for it, which would be a
+/// second event under another ordinal, and no read of the log, whose own unlock can fail as
+/// the append's did. Every other result stays as the append gave it:
+/// [`ObserverError::Write`] among them, behind which a part of the line may stand, so only
+/// `Written` says that the whole line does. Each append whose result the lane reads goes
+/// through this function ahead of what its caller stores and ahead of [`failure`].
+pub(super) fn recorded(
+    appended: Result<Option<Object>, ObserverError>,
+) -> Result<Option<Object>, ObserverError> {
+    match appended {
+        Err(ObserverError::Written { event, .. }) => Ok(Some(event)),
+        appended => appended,
+    }
+}
+
 /// `failure` returns `true` for observer errors the lane records as the case's stop: `Directory`,
-/// `Open`, `Lock`, `Held`, `Clock`, `Read`, `Node` and `Write`, and `Written` over one of them.
+/// `Open`, `Lock`, `Held`, `Clock`, `Read`, `Node` and `Write`. `Written` is none of them: its
+/// event's line stands, [`recorded`] reads it as that event ahead of this function, and a
+/// caller that handed one over would end the role by the error, as a fault, where a stop
+/// would say that the lane could not record an event that the log holds.
 pub(super) fn failure(error: &ObserverError) -> bool {
     match error {
-        ObserverError::Written(error) => failure(error),
         ObserverError::Directory(_)
         | ObserverError::Open(_)
         | ObserverError::Lock(_)
@@ -581,7 +606,8 @@ pub(super) fn failure(error: &ObserverError) -> bool {
         | ObserverError::Read(_)
         | ObserverError::Node(_)
         | ObserverError::Write(_) => true,
-        ObserverError::Interrupted(_)
+        ObserverError::Written { .. }
+        | ObserverError::Interrupted(_)
         | ObserverError::Undecodable { .. }
         | ObserverError::TooLong { .. }
         | ObserverError::Malformed { .. }

@@ -77,7 +77,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use super::entry::object;
-use super::lane::Case;
+use super::lane::{Case, recorded};
 use super::role::{Execution, Halt};
 use crate::environ::Environ;
 use crate::hardware_host::{self as hh, MappingsRead, MappingsRefusal};
@@ -538,7 +538,11 @@ impl Execution<'_> {
     }
 
     /// `after_case` records the case's exit and its exit event, then what its two transcripts
-    /// print. It reads each transcript by its name and holds the file it opens there to the
+    /// print. The entry's `end` is the exit event that the log holds: the event of an append
+    /// that returned, and the event of one whose unlock or close failed behind its whole line,
+    /// as [`recorded`] reads it. An append that leaves no whole line ends the role as a fault,
+    /// with `exit` and no `end` in the entry and no transcript read. It reads each transcript
+    /// by its name and holds the file it opens there to the
     /// handle the lane kept of the file it made for the case: a transcript that the host module's
     /// reader does not return, one longer than the budget of a transcript, and one whose name
     /// holds another file than that one, each fail the
@@ -602,7 +606,7 @@ impl Execution<'_> {
             "exit",
             fields,
         );
-        match appended {
+        match recorded(appended) {
             Ok(event) => entry.insert("end", event.map_or(Value::Null, Value::Object)),
             Err(error) => return Err(self.faulted(Text::from(error.to_string()))),
         }
