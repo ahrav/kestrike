@@ -672,7 +672,7 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   An owner that is lost after that restart changes the record and not the action's end: the record's standby
   takes the shard over at `E + 2`, the attempt counter a completed transfer ends on. That standby is the target
   while no designation behind the restart has named another host. This lost-host takeover rests on the assumptions
-  of `docs/storage-assumptions.md`: FENCE-EXCLUSION with END-foreign beside it (END-foreign alone if a late attach
+  of `docs/storage-assumptions.md`: FENCE-EXCLUSION with END-foreign and NEW-EXCLUSION beside it (those two alone if a late attach
   brings the displaced host back), and FENCE-RETENTION where another instance stays attached through the detach.
   Where the
   gate read the owner's `restarting-transfer-refused` for this operation (`Latched::Refused` in
