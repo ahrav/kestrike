@@ -45,7 +45,9 @@ the cache's own owner.
   no wipe's to clear, and the cell answers it with a reboot or with a `start` whose owner makes the proof of a
   quiet controller. "The crash exercise's cases" states that proof, and a `stop` that ends with 0 follows it.
   A mark of this boot that a removal left at an aside name, `cell-unstopped.<pid>.aside`, is no wipe's to
-  clear either, and the cell answers it with a reboot: an owner's admission refuses a start beside it.
+  clear either, and the cell answers it with a reboot: the owner's proof lifts the mark at its own name alone,
+  and the bind of a later `start` refuses beside the aside entry. A `start` that takes up a standing binding
+  binds nothing and reads no aside name.
   No command or owner uses the directory where
   every command of the cycle has ended, no unit of the cycle is active and no command holds the owner lock: a
   `start` reads the device and binds it for a time in which it holds neither. A directory that no cycle has bound holds
@@ -79,7 +81,9 @@ the cache's own owner.
   in any ASCII case, and judges each entry there and then the mark's own name. A removal that ended between
   its rename and its unlink leaves the mark at such a name. An entry there that holds this boot's id or no
   boot's id, or that does not read as a regular file, refuses the wipe, and the reason, behind
-  `a custody mark stands: `, opens with the entry's name. The admission's judgment holds each entry it reads
+  `a custody mark stands: `, opens with the entry's name. A state directory that does not list for those
+  names refuses the wipe by the same words, with `cell-unstopped: listing: ` and the system's error behind
+  them. The admission's judgment holds each entry it reads
   to the state directory's own mount, so a mark of an earlier boot on another mount, as a file mounted over
   its name is, refuses the wipe as well. The judgment changes no entry. Otherwise it removes each other
   entry, a directory with its tree and a link as the link itself,
