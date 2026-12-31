@@ -278,10 +278,10 @@ other failures, even when standard error is closed or full.
 
 ### The top a tool reads
 
-Eight tools ask Git from the caller's working directory: `tracker-references`, `no-python`,
-`scan-research-artifacts`, `scan-weakened-tests`, `activation-records`, `mutants-diff`, `red-green`
-and `plant-runner`, in its run and in `judge`. Each reads the repository Git finds from that
-directory. `<top>`, the checkout's top that the launcher names, bounds that search: from a working
+Nine tools ask Git from the caller's working directory: `tracker-references`, `no-python`,
+`scan-research-artifacts`, `scan-weakened-tests`, `scan-document-figures`, `activation-records`,
+`mutants-diff`, `red-green` and `plant-runner`, in its run and in `judge`. Each reads the repository
+Git finds from that directory. `<top>`, the checkout's top that the launcher names, bounds that search: from a working
 directory at or below `<top>`, every Git child of the tool that reads the source repository starts
 with the directory above `<top>` first in `GIT_CEILING_DIRECTORIES`, ahead of the caller's entries,
 so Git finds a repository at `<top>` or below it, or none. `Launch` of
@@ -2266,6 +2266,17 @@ write of a standard stream ends with 120. `identity`, and `judge` without `--rev
 read once up to 1 GiB and refused where it nests deeper than 256 levels. The tool trusts the directory
 `--evidence` names and the paths `--jdk`, `--java` and `--jar` name, which it reads and writes by name; each file
 it judges under the evidence directory opens with no link followed below that directory.
+
+## The document-figure scan
+
+```sh
+bash scripts/tool.sh scan-document-figures --base BASE [--head HEAD]
+```
+
+The tool refuses a commit that adds to a page under `docs/` a time, a rate or a share that a run
+read, and lists each one that passed by a mark. [Figures of a run](writing.md#figures-of-a-run) gives
+the rule and the marks, and the tool's help states what it misses. Exit 0 passes, 1 refuses, 2 has no
+verdict and 120 is a failed write.
 
 ## The research-artifact scan
 

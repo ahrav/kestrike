@@ -1,17 +1,15 @@
-use super::{bare, figure, tells};
+use super::{bare, opens, quantity, tells};
 
 fn refused(text: &str) -> bool {
     let read = bare(text);
-    figure(&read) && tells(&read)
+    quantity(&read) && tells(&read)
 }
 
 #[test]
-fn a_sentence_that_tells_of_a_run_beside_a_number_is_a_reading() {
+fn a_sentence_that_tells_of_a_run_beside_a_time_a_rate_or_a_share_is_a_reading() {
     for text in [
         "A pass took 11 ms.",
         "The owner wrote 1,111, 2,222 and 3,333 MB/s.",
-        "The least room left in a region of 4,096 blocks was 111 in one life and 222 in another.",
-        "With puts alone it was 111 in four and 222 in eight.",
         "The owner published 111,111 uploads a second there.",
         "On that volume 90 of 100 reads ended within 2.2 ms in 8 pieces and within 3.3 in 4.",
         "Raw writes in three places read a 99th percentile of 22.2 ms.",
@@ -22,14 +20,22 @@ fn a_sentence_that_tells_of_a_run_beside_a_number_is_a_reading() {
         "On a volume of that rate, plan at most 1,111 PUTs a second.",
         "The 1,111 are 0.2 of the stated operations: an inference from these readings.",
         "On one local drive, 22 of 100 uploads wait.",
+        "On that drive the owner's uploads read 0.22 of raw.",
+        "The owner missed 3 in 100 GETs.",
+        "Of the reads 11 in 1,000,000 were late, and 2 in a thousand of the writes.",
     ] {
         assert!(refused(text), "{text}");
     }
 }
 
 #[test]
-fn a_sentence_with_no_word_of_a_run_is_no_reading() {
+fn a_sentence_with_no_word_of_a_run_or_no_time_rate_or_share_is_no_reading() {
     for text in [
+        "The least room left in a region of 4,096 blocks was 111 in one life and 222 in another.",
+        "The command exits 2 where a digest was read twice.",
+        "The field read 3 from the change that added 4 rows.",
+        "The field read 3 in 4 rows.",
+        "The build put 4 forms on the page and its largest file held 11 MiB.",
         "A call ends within 4,000 microseconds.",
         "A pass is charged 330 microseconds a block.",
         "The stated 1,111 operations bound the plan.",
@@ -53,6 +59,28 @@ fn a_run_told_in_words_or_in_names_holds_no_figure() {
         "The page at https://example.com/11 was read.",
     ] {
         assert!(!refused(text), "{text}");
+    }
+}
+
+#[test]
+fn a_cell_opens_with_its_number_or_holds_it_behind_words() {
+    for cell in [
+        " 11 ",
+        "1,111",
+        "~2.2 us",
+        "2.2 million, by a pass over half of the drive",
+    ] {
+        assert!(opens(&bare(cell)), "{cell}");
+    }
+    for cell in [
+        "",
+        "none",
+        "`11`",
+        "step 11",
+        "11th",
+        "the 4 rows that the page lists",
+    ] {
+        assert!(!opens(&bare(cell)), "{cell}");
     }
 }
 

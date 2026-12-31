@@ -56,11 +56,12 @@ fn help() -> String {
          sentence, heading, table row and line of a fenced block that HEAD adds under docs/. Text\n\
          that stands at the merge base, in any file under docs/ or in any .md file, is free, also\n\
          where it moved or is wrapped anew.\n\n\
-         A sentence is refused where it holds a number in digits and its wording tells of a run: a\n\
-         verb of the past, or a word such as reading or percentile. A table row is refused where one\n\
-         of its cells is such a sentence, and where the head of the number's column or the sentence\n\
-         ahead of the table tells of a run. Code spans, link targets, dates, ordinals and versions\n\
-         hold no number.\n\n\
+         A sentence is refused where it holds a time, a rate or a share in digits and its wording\n\
+         tells of a run: a verb of the past, or a word such as reading or percentile. A table row is\n\
+         refused where a cell holds such a sentence, and where the head of a column or the sentence\n\
+         ahead of the table tells of a run and the cell below it holds a time, a rate or a share or\n\
+         opens with a number. Code spans, link targets, dates, ordinals and versions hold no\n\
+         number.\n\n\
          A mark frees a figure that no run read. It stands on a line of its own directly ahead of a\n\
          paragraph or a table and holds to the next blank line. It is one of\n  \
          {}\n\
@@ -69,13 +70,13 @@ fn help() -> String {
          input          what a run or a case was given: how much, how long, how many\n  \
          tool-time      a time of a tool, a test or a build\n  \
          fault-outcome  the outcome of a fault test, such as how much a crash lost\n  \
-         simulated      a number that a committed case or command gives again, digit for digit,\n                 \
-         at each start, with no drive and no host read\n\
+         simulated      a number that the named committed case gives again, digit for digit, at\n                 \
+         each start, with no drive and no host read\n\
          The tool cannot check a mark, so it lists each sentence and row that passes by one.\n\n\
          {} and {} are refused outside a code\n\
          span, and no mark frees them.\n\n\
          The tool misses a figure in words, a figure in a code span, a figure whose sentence tells\n\
-         of no run by the words the tool knows, and a figure in a picture.\n\n\
+         of no run by the words the tool knows, a count that a run read, and a figure in a picture.\n\n\
          Exit 0 where nothing is refused. Exit 1 with one line on standard output for each refused\n\
          and each marked part, as the verdict, path, line number and text, and the cure on standard\n\
          error. Exit 2 with one line on standard error where the range has no verdict, as where Git\n\
@@ -118,8 +119,8 @@ fn cures(read: &Compared) -> Vec<String> {
         cures.push(format!(
             "take each figure that a run read out of the page and say what holds without it; for a \
              figure that no run read, set one of {} on a line of its own directly ahead of the \
-             paragraph or the table; simulated holds only for a figure that a committed case or \
-             command gives again, digit for digit, at each start",
+             paragraph or the table; simulated names the committed case that gives the figure again, \
+             digit for digit, at each start",
             kinds.join(", ")
         ));
     }

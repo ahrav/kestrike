@@ -51,6 +51,14 @@ static NUMBER: LazyLock<Regex> =
 static APART: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^(?:\d+(?:st|nd|rd|th)|\d+(?:\.\d+){2,})[.,]*$"));
 
+static QUANTITY: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(
+        r"(?i)\d[\d.,]*\s*(?:(?:ns|us|µs|ms|s|(?:nano|micro|milli)?seconds?|min|minutes?|hours?|percent|IOPS|[KMGT]i?B(?:/s| (?:a|per) second))\b|%)|\d[\d.,]*(?:\s+[^\s.;]+){0,4}?\s+(?:a|per) second\b|\d of (?:\d|a hundred\b|its\b|the\b|raw\b)|\d in (?:every )?(?:10{2,}\b|1(?:,0{3})+\b|a (?:hundred|thousand|million)\b)|\bpercentile\b|\bmedian\b",
+    )
+});
+
+static AHEAD: LazyLock<Regex> = LazyLock::new(|| compiled(r"^\s*[~<>]?\s*\d[\w.,]*"));
+
 pub(super) fn compiled(pattern: &str) -> Regex {
     Regex::new(pattern).expect("each pattern of this tool is a constant that its cases compile")
 }
@@ -76,6 +84,16 @@ pub fn figure(bare: &str) -> bool {
     NUMBER
         .captures_iter(bare)
         .any(|found| !APART.is_match(&found["number"]))
+}
+
+/// When `figure(bare)` is true, a time, a rate, a share, or the whole word `percentile` or `median`
+/// anywhere in `bare` qualifies as a quantity.
+pub fn quantity(bare: &str) -> bool {
+    figure(bare) && QUANTITY.is_match(bare)
+}
+
+pub fn opens(bare: &str) -> bool {
+    AHEAD.find(bare).is_some_and(|found| figure(found.as_str()))
 }
 
 pub fn tells(bare: &str) -> bool {

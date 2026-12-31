@@ -61,7 +61,7 @@ fn a_sentence_ends_behind_its_closing_signs_and_at_no_abbreviation() {
 
 #[test]
 fn list_items_and_headings_are_apart_from_the_text_around_them() {
-    let text = "The owner took\n- 11 slots\n- and wrote\n  22 blocks\n## At 33\nit was so\n";
+    let text = "The owner took\n- 11 ms\n- and wrote for\n  22 ms\n## At 33 ms\nit was so\n";
     assert_eq!(readings(text), [3]);
 }
 
@@ -90,6 +90,15 @@ fn a_cell_that_tells_of_a_run_is_a_reading_under_any_head() {
     let text = "| Kind | Limit |\n| --- | --- |\n| `nvme` | its thread, which took 11 us |\n\
                 | `ebs` | 22 commands |\n";
     assert_eq!(readings(text), [3]);
+}
+
+#[test]
+fn a_cell_of_prose_is_judged_sentence_by_sentence() {
+    let text = "| Row | Meaning |\n| --- | --- |\n\
+                | a | The page was read. It ends within 11 ms. |\n\
+                | b | It ends. The page was read in 11 ms. |\n\n\
+                | Step | Reading |\n| --- | --- |\n| a | the 4 rows that the page lists |\n";
+    assert_eq!(readings(text), [4]);
 }
 
 #[test]
@@ -128,9 +137,9 @@ fn a_mark_holds_to_the_next_blank_line() {
 #[test]
 fn a_mark_stands_directly_ahead_of_a_block_in_a_list_a_quotation_or_under_a_heading() {
     for text in [
-        "- One.\n\n  <!-- figures: simulated -->\n  It was 11.\n",
-        "> <!-- figures: simulated -->\n> It was 11.\n",
-        "## Head\n<!-- figures: simulated -->\nIt was 11.\n",
+        "- One.\n\n  <!-- figures: simulated host::a_case -->\n  It was 11.\n",
+        "> <!-- figures: simulated host::a_case -->\n> It was 11.\n",
+        "## Head\n<!-- figures: simulated host::a_case -->\nIt was 11.\n",
     ] {
         let read = page(text);
         let last = read.parts.last().expect("the page holds a sentence");
@@ -146,6 +155,14 @@ fn a_mark_of_another_form_or_place_is_untaken_and_frees_nothing() {
         ("<!-- figures: Bound -->\nIt was 11.\n", 1),
         ("<!--figures: bound-->\nIt was 11.\n", 1),
         ("<!-- figures: bound, input -->\nIt was 11.\n", 1),
+        ("<!-- figures: bound host::a_case -->\nIt was 11.\n", 1),
+        ("<!-- figures: simulated -->\nIt was 11.\n", 1),
+        ("<!-- figures: simulated a_case -->\nIt was 11.\n", 1),
+        ("<!-- figures: simulated MODULE::CASE -->\nIt was 11.\n", 1),
+        (
+            "<!-- figures: simulated host::a_case host::other -->\nIt was 11.\n",
+            1,
+        ),
         ("<!-- figures: bound --> It was 11.\n", 1),
         ("<!-- figures: bound -->\n\nIt was 11.\n", 1),
         ("So it is.\n<!-- figures: bound -->\nIt was 11.\n", 2),
@@ -176,12 +193,12 @@ const FREE: [(Kind, bool, &str); 25] = [
     (
         Kind::Bound,
         true,
-        "The plan was given a limit of 4,096 keys by the code.",
+        "The plan was given a limit of 4,096 keys a second by the code.",
     ),
     (
         Kind::Bound,
         true,
-        "The bound of 1,111 bytes stood in the file from the start.",
+        "The bound of 11 ms stood in the file from the start.",
     ),
     (
         Kind::Input,
@@ -196,7 +213,7 @@ const FREE: [(Kind, bool, &str); 25] = [
     (
         Kind::Input,
         true,
-        "On one drive, two lives of each build and 2,222 uploads flat out.",
+        "On one drive, two lives of each build and 22 minutes of uploads.",
     ),
     (
         Kind::Input,
@@ -205,7 +222,7 @@ const FREE: [(Kind, bool, &str); 25] = [
     ),
     (
         Kind::Input,
-        true,
+        false,
         "Objects of 111 and 2,222 bytes were read in ten pairs.",
     ),
     (
@@ -246,12 +263,12 @@ const FREE: [(Kind, bool, &str); 25] = [
     ),
     (
         Kind::FaultOutcome,
-        true,
+        false,
         "The kill left 11 blocks of the journal torn.",
     ),
     (
         Kind::FaultOutcome,
-        true,
+        false,
         "Behind the cut the start was refused 2 times.",
     ),
     (
@@ -290,7 +307,8 @@ fn five_figures_of_each_free_kind_pass_and_those_that_tell_of_a_run_need_the_kin
         let bare = page(text);
         assert_eq!(bare.parts.len(), 1, "{text}");
         assert_eq!(bare.parts[0].reading, marked, "{text}");
-        let read = page(&format!("{}\n{text}\n", kind.mark()));
+        let mark = kind.mark().replace("MODULE::CASE", "host::a_case");
+        let read = page(&format!("{mark}\n{text}\n"));
         assert_eq!(marks(&read), [(2, Some(kind))], "{text}");
         assert!(read.untaken.is_empty(), "{text}");
     }

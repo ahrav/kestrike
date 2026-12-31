@@ -60,9 +60,8 @@ fn an_added_reading_is_refused_at_the_line_where_it_begins_with_both_cures() {
         "<!-- figures: input -->",
         "<!-- figures: tool-time -->",
         "<!-- figures: fault-outcome -->",
-        "<!-- figures: simulated -->",
-        "simulated holds only for a figure that a committed case or command gives again, digit for \
-         digit, at each start",
+        "<!-- figures: simulated MODULE::CASE -->",
+        "simulated names the committed case that gives the figure again, digit for digit, at each start",
     ] {
         assert!(cure.contains(word), "{word}: {cure}");
     }
@@ -77,10 +76,10 @@ fn a_reading_of_the_base_passes_where_it_moves_or_is_wrapped_anew_and_fails_with
     let base = repo.commit(&[
         (PAGE, "One.\n\nThe pass took\n11 ms on the drive. Two.\n"),
         ("docs/table.md", table),
-        ("AGENTS.md", "- The drive stood still 22 times.\n"),
+        ("AGENTS.md", "- The drive stood still for 22 ms.\n"),
     ]);
     let moved =
-        "Two.\n\n- The pass took 11 ms\n  on the drive.\n\nThe drive stood\nstill 22 times.\n\n";
+        "Two.\n\n- The pass took 11 ms\n  on the drive.\n\nThe drive stood\nstill for 22 ms.\n\n";
     repo.git(&["rm", "-q", "--", "docs/table.md"]);
     repo.commit(&[("docs/other.md", format!("{moved}{table}"))]);
     passes(&repo, &base, "");
@@ -97,7 +96,7 @@ fn each_sentence_and_row_a_mark_frees_is_listed_with_its_kind() {
     let repo = Repo::new("figures-marked");
     repo.commit(&[(
         PAGE,
-        "<!-- figures: simulated -->\nOn a simulated drive the longest upload waited 2.2 s. No \
+        "<!-- figures: simulated host::a_case -->\nOn a simulated drive the longest upload waited 2.2 s. No \
          drive ran.\n\n<!-- figures: tool-time -->\n| Suite | Time read |\n| --- | --- |\n| all | \
          11 min |\n",
     )]);

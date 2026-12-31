@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::wording::{bare, compiled, figure, tells};
+use super::wording::{bare, compiled, opens, quantity, tells};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -35,7 +35,26 @@ impl Kind {
     }
 
     pub fn mark(self) -> String {
-        format!("<!-- figures: {} -->", self.word())
+        let case = if self == Self::Simulated {
+            " MODULE::CASE"
+        } else {
+            ""
+        };
+        format!("<!-- figures: {}{case} -->", self.word())
+    }
+
+    fn read(line: &str) -> Option<Self> {
+        let mark = line.strip_prefix("<!-- figures: ")?.strip_suffix(" -->")?;
+        let (word, case) = mark
+            .split_once(' ')
+            .map_or((mark, None), |(word, case)| (word, Some(case)));
+        let kind = Self::ALL.into_iter().find(|kind| kind.word() == word)?;
+        let held = match (kind, case) {
+            (Self::Simulated, Some(case)) => CASE.is_match(case),
+            (Self::Simulated, None) => false,
+            (_, case) => case.is_none(),
+        };
+        held.then_some(kind)
     }
 }
 
@@ -52,6 +71,8 @@ pub struct Page {
     pub parts: Vec<Part>,
     pub untaken: Vec<(usize, String)>,
 }
+
+static CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"^[a-z]\w*(?:::[a-z]\w*)+$"));
 
 static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled(r"^(?:[-*+]|\d{1,9}[.)])\s+"));
 
@@ -93,22 +114,13 @@ impl Reader {
             return;
         };
         let read = bare(&text);
-        let ends: Vec<usize> = ENDED
-            .captures_iter(&read)
-            .filter(|found| {
-                let before = &read[..found.get_match().start()];
-                !before.ends_with("e.g") && !before.ends_with("i.e")
-            })
-            .map(|found| found.name("next").map_or(text.len(), |next| next.start()))
-            .chain([text.len()])
-            .collect();
         let mut from = 0;
-        for end in ends {
+        for end in ends(&read) {
             if let Some((_, at)) = starts.iter().rev().find(|(start, _)| *start <= from) {
                 line = *at;
             }
             let sentence = &read[from..end];
-            let reading = figure(sentence) && tells(sentence);
+            let reading = reports(sentence);
             self.push(line, text[from..end].trim_end().to_owned(), reading);
             sentence.clone_into(&mut self.lead);
             from = end;
@@ -124,17 +136,38 @@ impl Reader {
             }
             let read = bare(row);
             let cells: Vec<&str> = read.trim_matches('|').split('|').collect();
-            let told: Vec<bool> = cells.iter().map(|cell| tells(cell)).collect();
             let reading = cells.iter().enumerate().any(|(column, cell)| {
                 let headed = heads.get(column).copied().unwrap_or(false);
-                figure(cell) && (told[column] || at > 0 && (introduced || headed))
+                let mut from = 0;
+                let told = ends(cell).into_iter().any(|end| {
+                    let sentence = &cell[from..end];
+                    from = end;
+                    reports(sentence)
+                });
+                told || at > 0 && (introduced || headed) && (quantity(cell) || opens(cell))
             });
             if at == 0 {
-                heads = told;
+                heads = cells.iter().map(|cell| tells(cell)).collect();
             }
             self.push(*line, row.clone(), reading);
         }
     }
+}
+
+fn reports(bare: &str) -> bool {
+    quantity(bare) && tells(bare)
+}
+
+fn ends(bare: &str) -> Vec<usize> {
+    ENDED
+        .captures_iter(bare)
+        .filter(|found| {
+            let before = &bare[..found.get_match().start()];
+            !before.ends_with("e.g") && !before.ends_with("i.e")
+        })
+        .map(|found| found.name("next").map_or(bare.len(), |next| next.start()))
+        .chain([bare.len()])
+        .collect()
 }
 
 fn words(line: &str) -> String {
@@ -167,12 +200,12 @@ pub fn page(text: &str) -> Page {
             if line.trim_start_matches(sign).is_empty() && line.len() >= length {
                 open = None;
             } else {
-                reader.push(number, words(line), figure(line) && tells(line));
+                reader.push(number, words(line), reports(line));
             }
         } else if line.starts_with("<!--") && line.contains("figures") {
             let ahead = reader.prose.is_empty() && reader.mark.is_none() && !next.is_empty();
             reader.sentences();
-            match Kind::ALL.into_iter().find(|kind| kind.mark() == line) {
+            match Kind::read(line) {
                 Some(kind) if ahead => reader.mark = Some(kind),
                 _ => reader.page.untaken.push((number, words(line))),
             }
