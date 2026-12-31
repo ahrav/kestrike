@@ -2,21 +2,24 @@
 //!
 //! Peer 1 uses allocation 0 on both `PUT_AHEAD` frames because it sends PREPARE and fragment 0 before learning the owner's allocation.
 
+use std::collections::HashSet;
+
+use crate::sim::round::Actor;
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{CacheVersion, CommandToken, ExtentReservation, PoolKind, WorkBudget};
+use crate::storage::{CacheVersion, CommandToken, Crc32c, ExtentReservation, PoolKind, WorkBudget};
 
 use super::adapters::drive;
 use super::datagram::HEADER_LEN;
-use super::frame::{Header, Kind, PUT_AHEAD, Status};
+use super::frame::{Header, Kind, PUT_AHEAD, Status, parse};
 use super::frame_tests::reseal;
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::owner::{DropReason, OwnerConfig};
-use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
+use super::owner_tests::{OWNER, PRINCIPALS, client_config, key, payload};
 use super::put::{PutConfig, PutReport};
 use super::put_tests::{
     Feeding, LENDING_FRAGMENTS, Scene, error, fenced_coverage, fragmentable_storage,
     lending_storage, pin_holes, prepare, ready_upload_from, request, scene_over, scene_roomy_over,
-    scene_with, three_extents, versions, written_by,
+    scene_with, scene_with_client, three_extents, versions, written_by,
 };
 use super::put_turn_tests::{THREE, piece, ready};
 use super::serve::ServeConfig;
@@ -129,6 +132,121 @@ fn the_three_frames_of_one_batch_publish_the_object() {
         assert_eq!(ahead(&scene.owner.put_report()), (0, 0, 0, 0));
         assert_eq!(scene.fetch(NAME), object);
     });
+}
+
+#[test]
+fn a_lone_fragment_with_one_wrong_tag_writes_nothing_and_its_next_copy_publishes() {
+    const HEADER_TAG: usize = HEADER_LEN + 5;
+    let unauthenticated = DropReason::Unauthenticated as usize;
+    for (byte, answered) in [(Some(HEADER_TAG), &[][..]), (None, &[Kind::PutReady][..])] {
+        scene_with(acting(OWNER.put.run_wait_us), &PRINCIPALS, |mut scene| {
+            let object = payload(1000, 67);
+            let at = request(1, 1);
+            let (begin, lengths, data, body) = set(&mut scene, at, &object);
+            let (_, _, again, _) = set(&mut scene, at, &object);
+            let mut datagram = scene.sealed(PEER, &data, &body, |_| {});
+            let byte = byte.unwrap_or(datagram.len() - 1);
+            datagram[byte] ^= 1;
+            let before = scene.owner.report();
+            let writes = scene.owner.volume_report().writes_submitted;
+            scene.inject(PEER, &begin);
+            scene.inject(PEER, &lengths);
+            scene.nets[PEER].borrow_mut().inject(1, &datagram);
+            scene.polls(1);
+            let after = scene.owner.report();
+            assert_eq!(
+                (
+                    after.dropped - before.dropped,
+                    after.dropped_by[unauthenticated] - before.dropped_by[unauthenticated]
+                ),
+                (1, 1),
+                "byte {byte}"
+            );
+            assert_eq!(kinds(&scene.replies(PEER)), answered, "byte {byte}");
+            assert_eq!(scene.owner.receive_pool().report().data, 0, "byte {byte}");
+            scene.polls(4);
+            assert_eq!(
+                scene.owner.volume_report().writes_submitted,
+                writes,
+                "byte {byte}"
+            );
+            assert_eq!(scene.live(), 1, "byte {byte}: the upload goes on");
+            scene.inject_edited(PEER, &again, &body, |_| {});
+            scene.turns(12);
+            assert_eq!(scene.owner.put_report().published, 1, "byte {byte}");
+            assert_eq!(scene.fetch(NAME), object, "byte {byte}");
+        });
+    }
+}
+
+#[test]
+fn a_lone_fragment_twice_in_one_batch_is_taken_once_and_its_copy_is_dropped_at_the_session() {
+    let session = DropReason::Session as usize;
+    scene_with(acting(OWNER.put.run_wait_us), &PRINCIPALS, |mut scene| {
+        let object = payload(1000, 68);
+        let at = request(1, 1);
+        let (begin, lengths, data, body) = set(&mut scene, at, &object);
+        let (_, _, again, _) = set(&mut scene, at, &object);
+        let datagram = scene.sealed(PEER, &data, &body, |_| {});
+        let before = scene.owner.report();
+        scene.inject(PEER, &begin);
+        scene.inject(PEER, &lengths);
+        scene.polls(1);
+        for _ in 0..2 {
+            scene.nets[PEER].borrow_mut().inject(1, &datagram);
+        }
+        scene.inject_edited(PEER, &again, &body, |_| {});
+        scene.turns(12);
+        let after = scene.owner.report();
+        assert_eq!(
+            (
+                after.dropped - before.dropped,
+                after.dropped_by[session] - before.dropped_by[session]
+            ),
+            (1, 1)
+        );
+        let replies = scene.replies(PEER);
+        assert_eq!(kinds(&replies), [Kind::PutResult], "{replies:?}");
+        assert_eq!(scene.fetch(NAME), object);
+    });
+}
+
+#[test]
+fn a_lone_fragment_held_while_its_session_is_replaced_writes_nothing() {
+    let session = DropReason::Session as usize;
+    let config = four_uploads(OWNER.put.run_wait_us);
+    scene_over(
+        lending_storage(6, 4, 6),
+        config,
+        &PRINCIPALS,
+        |mut scene| {
+            let held = hold_each_write_command(&mut scene);
+            let object = payload(1000, 69);
+            let at = request(1, 1);
+            let (begin, lengths, data, body) = set(&mut scene, at, &object);
+            let (_, _, late, _) = set(&mut scene, at, &object);
+            let late = scene.sealed(PEER, &late, &body, |_| {});
+            let leases = scene.owner.receive_pool().report().data;
+            scene.inject(PEER, &begin);
+            scene.inject(PEER, &lengths);
+            scene.inject_edited(PEER, &data, &body, |_| {});
+            scene.polls(1);
+            assert_eq!(ahead(&scene.owner.put_report()), (0, 1, 0, 0));
+            assert_eq!(scene.owner.receive_pool().report().data, leases + 1);
+            scene.reopen(PEER);
+            assert_eq!(scene.live(), 1, "peer 0's upload alone");
+            assert_eq!(scene.owner.receive_pool().report().data, leases);
+            let before = scene.owner.report().dropped_by[session];
+            scene.nets[PEER].borrow_mut().inject(1, &late);
+            for command in held {
+                scene.control.release(command);
+            }
+            scene.turns(12);
+            assert_eq!(scene.owner.report().dropped_by[session] - before, 1);
+            assert_eq!(scene.owner.put_report().published, 0);
+            assert!(!scene.visible(NAME));
+        },
+    );
 }
 
 #[test]
@@ -594,6 +712,48 @@ fn fill_of(put: PutConfig, len: usize) -> Fill {
 }
 
 #[test]
+fn a_fill_of_1000_bytes_whose_begin_was_lost_publishes_from_its_first_repeat() {
+    let config = acting(OWNER.put.run_wait_us);
+    scene_with_client(config, client_config(0), 8, &PRINCIPALS, |mut scene| {
+        let (object, crc) = (payload(1000, 67), Crc32c::detect());
+        let start = scene.turn;
+        let client = &mut scene.clients[0];
+        let id = client.put(key(NAME), CacheVersion(0), start * 100, 1_000_000);
+        let id = id.expect("an active session");
+        assert_eq!(client.prepare(id, 0, 1000, 60_000), Ok(()));
+        assert_eq!(client.supply(id, 0, &object), Ok(1000));
+        let (mut left, mut seen) = (Vec::new(), HashSet::new());
+        let outcome = loop {
+            assert!(scene.turn < start + 200, "the upload ends: {left:?}");
+            scene.turn_with(&mut [(Actor::Client(0), &mut |clients, nets, now| {
+                let _ = clients[0].poll(now);
+                nets[0].borrow_mut().retain(1, |bytes| {
+                    let frame = parse(crc, bytes, false).expect("the client's frame");
+                    let header = frame.header();
+                    if !header.kind.is_put() || !seen.insert(header.sequence) {
+                        return true;
+                    }
+                    left.push((header.kind, header.flags));
+                    left.len() > 1
+                });
+            })]);
+            if let Some(outcome) = scene.clients[0].put_outcome(id) {
+                break outcome;
+            }
+        };
+        assert_eq!(outcome, UploadOutcome::Published, "{left:?}");
+        let flight = [
+            (Kind::PutBegin, 0),
+            (Kind::PutPrepare, PUT_AHEAD),
+            (Kind::PutData, PUT_AHEAD),
+        ];
+        assert_eq!(left, [flight, flight].concat());
+        assert!(scene.clients[0].retire(id));
+        assert_eq!(scene.fetch(NAME), object);
+    });
+}
+
+#[test]
 fn a_fill_of_1000_bytes_draws_one_datagram_and_takes_fewer_turns_with_its_bytes_ahead() {
     let (ahead, today) = (fill(1), fill(0));
     assert_eq!((ahead.received, ahead.sent), (3, 1), "{ahead:?}");
@@ -820,12 +980,9 @@ fn each_of_three_holds_ends_in_the_turn_that_its_own_wait_ends() {
     });
 }
 
-#[test]
-fn a_hold_behind_write_commands_no_device_answers_ends_at_run_wait_us_and_the_upload_publishes_behind_them()
- {
-    const WAIT_US: u64 = 2_000;
-    let base = acting(WAIT_US);
-    let config = OwnerConfig {
+fn four_uploads(run_wait_us: u64) -> OwnerConfig {
+    let base = acting(run_wait_us);
+    OwnerConfig {
         request_slots: 6,
         peer_requests: 3,
         serve: ServeConfig {
@@ -838,28 +995,42 @@ fn a_hold_behind_write_commands_no_device_answers_ends_at_run_wait_us_and_the_up
             ..base.put
         },
         ..base
-    };
+    }
+}
+
+/// Peer 0's upload fills the available volume write slots. The device defers each command's response until the caller releases the corresponding token.
+fn hold_each_write_command(scene: &mut Scene<'_, '_>) -> Vec<CommandToken> {
+    let room = scene.owner.volume_write_room();
+    let large = payload(LENDING_FRAGMENTS * FRAGMENT_LEN as usize, 31);
+    let busy = request(1, 1);
+    let lender = ready_upload_from(scene, 0, busy, 10, &large);
+    let mut lending = Feeding::new(0, busy, (lender, 10), &large);
+    lending.fill_to(scene, room);
+    lending.feed(scene, 4);
+    let held: Vec<_> = (written_by(scene, lender).iter())
+        .map(|command| CommandToken::from_raw(command.token))
+        .collect();
+    assert_eq!(
+        (held.len(), scene.owner.volume_write_room()),
+        (room, 0),
+        "premise: peer 0's upload holds each write command the volume admits"
+    );
+    for command in &held {
+        scene.control.hold(*command);
+    }
+    held
+}
+
+#[test]
+fn a_hold_behind_write_commands_no_device_answers_ends_at_run_wait_us_and_the_upload_publishes_behind_them()
+ {
+    const WAIT_US: u64 = 2_000;
     scene_over(
         lending_storage(6, 4, 6),
-        config,
+        four_uploads(WAIT_US),
         &PRINCIPALS,
         |mut scene| {
-            let room = scene.owner.volume_write_room();
-            let large = payload(LENDING_FRAGMENTS * FRAGMENT_LEN as usize, 31);
-            let busy = request(1, 1);
-            let lender = ready_upload_from(&mut scene, 0, busy, 10, &large);
-            let mut lending = Feeding::new(0, busy, (lender, 10), &large);
-            lending.fill_to(&mut scene, room);
-            lending.feed(&mut scene, 4);
-            let held = written_by(&scene, lender);
-            assert_eq!(
-                (held.len(), scene.owner.volume_write_room()),
-                (room, 0),
-                "premise: peer 0's upload holds each write command the volume admits"
-            );
-            for command in &held {
-                scene.control.hold(CommandToken::from_raw(command.token));
-            }
+            let held = hold_each_write_command(&mut scene);
             let object = payload(1000, 72);
             let at = request(1, 1);
             let (begin, lengths, data, body) = set(&mut scene, at, &object);
@@ -880,8 +1051,8 @@ fn a_hold_behind_write_commands_no_device_answers_ends_at_run_wait_us_and_the_up
                 "the bound returns the fragment"
             );
             assert_eq!(scene.replies(PEER), [], "the upload stands");
-            for command in &held {
-                scene.control.release(CommandToken::from_raw(command.token));
+            for command in held {
+                scene.control.release(command);
             }
             scene.turns(6);
             let replies = scene.replies(PEER);

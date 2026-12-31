@@ -141,8 +141,8 @@ int main(void)
 	struct spdk_nvme_cmd cmd = {.opc = SPDK_NVME_OPC_FLUSH, .nsid = 1};
 	union spdk_nvme_cap_register cap = {.raw = 0};
 	union spdk_nvme_vs_register vs = {.raw = 0};
-	volatile uint32_t *tail;
-	uint32_t seen[5];
+	volatile uint32_t *tail, *head;
+	uint32_t seen[5], freed[2];
 	int32_t took[5];
 	int rc = -EAGAIN, round, retried;
 	uint16_t qid;
@@ -195,6 +195,7 @@ int main(void)
 	qid = spdk_nvme_qpair_get_id(qpair);
 	/* CAP.DSTRD is 0, so a queue's two doorbells stand 8 bytes behind the queue before it. */
 	tail = (volatile uint32_t *)(void *)&bar.bytes[0x1000 + 8 * qid];
+	head = tail + 1;
 	if (spdk_nvme_ctrlr_cmd_io_raw(attached, qpair, &cmd, NULL, 0, done, NULL) != 0) {
 		stop("the submit");
 	}
@@ -206,16 +207,19 @@ int main(void)
 	complete(qid, 0, 1, SPDK_NVME_SC_NAMESPACE_NOT_READY);
 	took[2] = spdk_nvme_qpair_reap_completions(qpair, 0);
 	seen[3] = *tail;
+	freed[0] = *head;
 	retried = calls;
 	took[3] = __real_spdk_nvme_qpair_process_completions(qpair, 0);
 	seen[4] = *tail;
 	complete(qid, 1, 2, SPDK_NVME_SC_SUCCESS);
 	took[4] = spdk_nvme_qpair_reap_completions(qpair, 0);
+	freed[1] = *head;
 	printf("tail %u behind the submit; a reap of %d leaves it at %u and a poll of %d rings it to %u; "
 	       "a reap of %d that the library answers with a retry runs %d callbacks and leaves it at "
-	       "%u, and a poll of %d rings it to %u; a reap of %d runs %d callbacks, %d failed\n",
+	       "%u, and a poll of %d rings it to %u; a reap of %d runs %d callbacks, %d failed; the two "
+	       "reaps that took an entry leave the head at %u and %u\n",
 	       seen[0], took[0], seen[1], took[1], seen[2], took[2], retried, seen[3], took[3], seen[4],
-	       took[4], calls, failed);
+	       took[4], calls, failed, freed[0], freed[1]);
 	if (spdk_nvme_ctrlr_free_io_qpair(qpair) != 0) {
 		stop("the queue pair's end");
 	}
@@ -234,21 +238,42 @@ int main(void)
 }
 "#;
 
+pub(crate) fn controller() -> &'static str {
+    PROBE
+        .split_once("/*\n * The I/O queue pair's controller")
+        .unwrap()
+        .0
+}
+
+pub(crate) fn attached() -> &'static str {
+    let (_, from) = PROBE
+        .split_once("int rc = -EAGAIN, round, retried;\n\tuint16_t qid;\n")
+        .unwrap();
+    from.split_once("\tqid = spdk_nvme_qpair_get_id(qpair);\n")
+        .unwrap()
+        .0
+}
+
 fn ran() -> String {
-    let dir = crate::generators_tests::scratch("reap");
-    let files =
-        ["reap_probe.c", "reap_probe.o", "reap_probe", "stub.rs"].map(|name| dir.join(name));
-    let flags = crate::generated_tests::install_answers().cflags;
     let source = std::format!("{}{PROBE}", crate::doorbell_tests::device());
+    printed("reap_probe", &source)
+}
+
+pub(crate) fn printed(stem: &str, source: &str) -> String {
+    let dir = crate::generators_tests::scratch(stem);
+    let files = ["c", "o"].map(|kind| dir.join(stem).with_extension(kind));
+    let files = files
+        .into_iter()
+        .chain([dir.join(stem), dir.join("stub.rs")]);
+    let flags = crate::generated_tests::install_answers().cflags;
     let wrapped: Vec<&str> = crate::doorbell_tests::WRAPPED
         .into_iter()
         .chain(WRAPPED)
         .collect();
-    let binary =
-        crate::registry_tests::compiled_probe(&dir, "reap_probe", &source, &flags, &wrapped);
+    let binary = crate::registry_tests::compiled_probe(&dir, stem, source, &flags, &wrapped);
     let (status, stdout, stderr) =
         crate::doorbell_tests::contained(&dir, &mut Command::new(&binary));
-    for file in &files {
+    for file in files {
         std::fs::remove_file(file).unwrap();
     }
     std::fs::remove_dir(&dir).unwrap();
@@ -273,6 +298,7 @@ fn a_reaping_poll_rings_no_submission_doorbell_and_the_next_ordinary_poll_rings(
         ran(),
         "tail 0 behind the submit; a reap of 0 leaves it at 0 and a poll of 0 rings it to 1; a reap \
          of 1 that the library answers with a retry runs 0 callbacks and leaves it at 1, and a poll \
-         of 0 rings it to 2; a reap of 1 runs 1 callbacks, 0 failed\n"
+         of 0 rings it to 2; a reap of 1 runs 1 callbacks, 0 failed; the two reaps that took an entry \
+         leave the head at 1 and 2\n"
     );
 }

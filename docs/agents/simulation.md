@@ -40,8 +40,8 @@ Thread timing needs separate evidence.
 | Safety bug | The cache serves or publishes bytes other than the object's, loses an object it published or an upload whose publication it acknowledged, admits one wire identity twice, releases custody a device still holds, or crosses a session or owner isolation boundary. | Critical |
 | Correctness bug | The cache breaks any other agreed property: an assertion in cache code fails, a frame states something false, a state machine reaches a state its invariant excludes, or a model invariant fails. | Critical |
 | Minor bug | An agreed property breaks and the effect stays in a report counter, a diagnostic, a status more conservative than the contract states, a document or comment that misstates a contract the code keeps, or the test harness. | Normal; fix it |
-| Availability or performance observation | Every agreed property holds, and the cache refuses, delays or spends more than it could: a typed refusal or a timeout inside the request's deadline, latency, memory, or repeated work. | Owner decides |
-| Design question | The cache does what its agreed contract says, and you propose a different contract. | Owner decides |
+| Availability or performance observation | Every agreed property holds, and the cache refuses, delays or spends more than it could: a typed refusal or a timeout inside the request's deadline, latency, memory, or repeated work. | The lead of the ticket decides |
+| Design question | The cache does what its agreed contract says, and you propose a different contract. | The lead of the ticket decides |
 | Harness result | The run ended `unsuccessful` or `inconclusive`, or the scenario's own goal or generator stopped it. | Fix when it costs coverage |
 
 Classify a violation by the effect its replay shows. When the effects with
@@ -103,12 +103,14 @@ observed makes that behavior the contract unless another of the six places
 forbids it, and your finding is then an observation or a design question.
 
 A bound, deadline or expectation that you introduce is a hypothesis. A run
-that exceeds it is an observation until the owner adopts the bound as a
-property. When two sources disagree, such as a comment and a merged pull
-request's notes, or a merged pull request's disclosure and an obligation
-record, report the disagreement, classify the finding against the source
-that forbids the behavior, and ask the owner which one holds. Correct the
-other text after the owner answers; that correction is a minor bug fix.
+that exceeds it is an observation until the lead of its ticket adopts the
+bound as a property, with the reason in `docs/DECISIONS.md`. When two
+sources disagree, such as a comment and a merged pull request's notes, or a
+merged pull request's disclosure and an obligation record, report the
+disagreement and classify the finding against the source that forbids the
+behavior. The lead of the ticket decides which one holds, behind one read by
+a reviewer of another model family, and records the reason. Correct the
+other text in the same change; that correction is a minor bug fix.
 
 ## Write a profile or scripted history
 
@@ -203,7 +205,8 @@ control's run can end with no effect with every check working, as on a
 member of one owner, so a few such runs alone show no defect. A
 `cluster-order-` control is caught only on a root whose run forms its
 premise, about one run in 23 at depth 3 (13 of the roots 1 to 300 at
-generator version 5 and the default counts), so give its run count and
+generator version 5 and the default counts; about one in a hundred, 3 of
+those roots, at generator version 4), so give its run count and
 report none caught as a candidate minor bug in the harness only from
 about 1,000 finished runs at the default counts, a working value. Count
 the no-effect endings the supervisor lists as uncredited, leave out runs
@@ -360,8 +363,9 @@ contract run. When a defect escaped simulation because the two devices
 differ, add a row and a pin for each side in the fix's pull request. The
 guard `every_listed_difference_is_pinned` checks each pin against the
 obligation catalog, the test inventory and the hardware manifest, and names
-what is missing. The owner approves, in that pull request, each new
-or changed row whose treatment is `Outside`.
+what is missing. A reviewer of another model family than the author's
+approves, in that pull request, each new or changed row whose treatment is
+`Outside`.
 
 ### Replay a control run
 
@@ -1211,10 +1215,10 @@ report it as a candidate.
    the defect fails the test or history again.
 4. Two read-only reviewers on different models judge it independently and
    agree. A split verdict keeps it a candidate at its class; report both
-   verdicts. A verdict that depends on the owner's intent makes it a design
-   question. When that intent is which of two disagreeing sources holds, the
-   finding keeps the class that disagreement gives it until the owner
-   answers.
+   verdicts. A verdict that depends on what is intended makes it a design
+   question, which the lead of the ticket decides. When the question is which
+   of two disagreeing sources holds, the finding keeps the class that
+   disagreement gives it until that decision is recorded.
 5. When a model under `tla/` or `quint/` covers the property, its model case
    passes.
 6. The effect is stated for builds with and without debug assertions, and the
@@ -1253,14 +1257,17 @@ requires.
   same pull request; the protocol contract case fails while a row's pin
   declares no violation. Delete a row when its issue closes for any reason.
 - **Observations and design questions.** Report the finding under its class
-  and state the current contract. A pull request may pin the current behavior
-  with tests and correct documentation.
+  and state the current contract. If a ticket's run gave the finding, its
+  lead decides; otherwise, if a ticket's change gave it, that ticket's lead
+  decides. Where no ticket did, preview and open one for the finding as for a
+  bug, and its lead decides. A pull request may pin the current behavior with
+  tests and correct documentation.
 - **Improvements.** A pull request that improves availability or performance
   proceeds when it preserves every agreed property. Title and describe it as
   an improvement. State each model or obligation-catalog edit it makes, and
   report its cost: memory per unit, work added to a hot path, and
-  model-checking time. A large cost goes to the owner for a decision before
-  the change continues.
+  model-checking time. The lead of the ticket decides on a large cost before
+  the change continues, and records the reason.
 - **Harness results.** Fix the profile, generator or goal when the result
   costs coverage, and report the lost coverage until then.
 
