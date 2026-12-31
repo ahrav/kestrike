@@ -229,7 +229,7 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::owner_fixture::{last_sample, units_free};
 use crate::storage::page_coverage::{Coverage, Entry, Fencing, Interval, page_of};
-use crate::storage::portable::scripted::TEST_EARLIEST;
+use crate::storage::portable::scripted::{TEST_EARLIEST, TEST_WIDTH};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key as StoreKey, Read};
 use crate::storage::store_tests::{client, record_under, shard};
@@ -375,10 +375,10 @@ const BETWEEN: CacheVersion = CacheVersion(20);
 const SECOND_NS: u64 = 1_000_000_000;
 
 /// The latest bound of the physical reading a load with no scripted clock
-/// takes: `ScriptedClock::trusted` reads
-/// `[TEST_EARLIEST, TEST_EARLIEST + 2 ms]`, and recovery measures an
-/// entry's remaining life from the latest bound.
-const LOAD_LATEST_NS: u64 = TEST_EARLIEST + 2_000_000;
+/// takes: the earliest bound of `ScriptedClock::trusted` plus its width,
+/// both the clock's own constants. Recovery measures an entry's remaining
+/// life from the latest bound.
+const LOAD_LATEST_NS: u64 = TEST_EARLIEST + TEST_WIDTH;
 const SECOND_I64: i64 = 1_000_000_000;
 const ENTRIES_REFUSED: &str = "the warm load refused Entries";
 
