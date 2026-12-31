@@ -417,6 +417,7 @@
             "storage::device::spdk::hardware_tests::gated"
           ],
           "tests": [
+            "storage::device::spdk::hardware_tests::batch::run_tests::the_work_line_follows_the_seed_the_row_and_the_counts_and_no_completion_order",
             "storage::device::spdk::hardware_tests::cell::binding::forward_tests::a_clean_stop_whose_last_run_lands_in_the_pick_that_latches_the_loss_leaves_no_owner_file",
             "storage::device::spdk::hardware_tests::cell::binding::forward_tests::the_capped_driver_and_its_table_read_the_loss_the_inner_driver_latches",
             "storage::device::spdk::hardware_tests::cell::binding::quiet_tests::a_function_of_another_pair_at_the_recorded_address_is_refused_ahead_of_any_call_of_it",
@@ -443,6 +444,9 @@
             "storage::device::spdk::hardware_tests::gated::commands_tests::a_killed_owner_s_next_start_in_a_second_boot_opens_warm_and_the_checker_passes",
             "storage::device::spdk::hardware_tests::gated::commands_tests::check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_ordinal",
             "storage::device::spdk::hardware_tests::gated::commands_tests::the_arm_word_event_or_unset_keeps_the_event_s_rule_control_keeps_the_event_and_another_word_is_refused",
+            "storage::device::spdk::hardware_tests::gated::crash_tests::a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_covers_its_ranges",
+            "storage::device::spdk::hardware_tests::gated::crash_tests::a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_judges_each_miss",
+            "storage::device::spdk::hardware_tests::gated::crash_tests::ceiling::a_restart_behind_a_kill_under_the_plan_s_ceiling_takes_every_act_from_the_journal",
             "storage::device::spdk::hardware_tests::gated::hold_tests::a_recorded_attach_of_twelve_members_reads_as_ebs_and_one_of_thirteen_by_its_kind",
             "storage::device::spdk::hardware_tests::gated::hold_tests::an_arming_that_ends_with_no_hold_leaves_its_line_and_no_trip_record",
             "storage::device::spdk::hardware_tests::gated::hold_tests::each_state_holds_its_own_write_among_a_tenure_s_writes",
@@ -2804,6 +2808,7 @@
             "failover::zone_loop::tests::deploy::the_first_survey_of_an_opened_or_reopened_phase_carries_its_gate",
             "failover::zone_loop::tests::deploy::the_gate_halts_on_the_tick_that_latches_a_replacing_shard_s_correlated_hold",
             "failover::zone_loop::tests::deploy::the_listing_hold_and_the_detach_settle_floor_are_one_value",
+            "failover::zone_loop::tests::deploy::the_loop_s_gate_releases_a_transfer_on_the_owner_s_planned_exit_and_keeps_it_on_a_hold_s_exit",
             "failover::zone_loop::tests::deploy::the_phase_tracks_a_delivery_only_while_its_action_is_unreleased",
             "failover::zone_loop::tests::deploy::the_retirement_of_a_host_on_another_report_schema_ends_the_hold_it_caused",
             "failover::zone_loop::tests::deploy::the_sealed_status_carries_the_gate_s_latched_halt",

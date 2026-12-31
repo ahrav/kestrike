@@ -7856,7 +7856,8 @@
         "storage::recovery::capture_unrecorded_leave_tests::an_unrecorded_join_releases_the_pass_and_later_passes_hold_the_suffix_while_they_run",
         "storage::volume::warm::suffix_sim_tests::entry_cap::every_fill_acknowledged_during_the_first_capture_pass_is_served_after_host_loss",
         "storage::volume::warm::suffix_sim_tests::entry_cap::a_replacement_pass_refuses_fills_until_the_suffix_opens_and_publishes",
-        "storage::volume::warm::suffix_sim_tests::entry_cap::a_fill_past_the_entry_cap_during_the_first_pass_leaves_no_pass_that_omits_it"
+        "storage::volume::warm::suffix_sim_tests::entry_cap::a_fill_past_the_entry_cap_during_the_first_pass_leaves_no_pass_that_omits_it",
+        "storage::device::spdk::hardware_tests::io2::pass_tests::a_pass_released_ahead_of_its_proof_ends_early_and_does_not_read_intact"
       ],
       "controls": [
         {
@@ -10870,7 +10871,8 @@
         "failover::zone_loop::tests::deploy::an_admitted_transfer_s_copy_waits_while_no_host_can_complete_on_the_shard_record",
         "failover::zone_loop::tests::deploy::a_gate_of_a_narrow_writer_admits_a_restart_over_a_record_past_its_own_last_lsn",
         "failover::zone_loop::tests::deploy::a_handoff_of_an_owner_that_its_standby_nominates_is_refused_owner_not_serving",
-        "failover::zone_loop::tests::deploy::an_admitted_action_sends_no_request_once_its_owner_s_standby_nominates_the_owner"
+        "failover::zone_loop::tests::deploy::an_admitted_action_sends_no_request_once_its_owner_s_standby_nominates_the_owner",
+        "failover::zone_loop::tests::deploy::the_loop_s_gate_releases_a_transfer_on_the_owner_s_planned_exit_and_keeps_it_on_a_hold_s_exit"
       ],
       "controls": [
         {
@@ -16259,14 +16261,17 @@
     {
       "id": "gated-cell-kill-opens-warm-and-keeps-acknowledged-invalidations",
       "property": "p6-gated-cell-kill-opens-warm",
-      "transition": "device kinds: ebs, through the simulated disk alone; no cell run has happened. Two tenures of the cache's own owner (gated::owner::tenure over the simulated rig, the soak store's files and one medium, under the test build's gates) run the cell's pattern of 12 keys through the cell's channel: the first opens fresh with the custody mark of a first boot id, acknowledges every act of the pattern but its last, which the cell's fill records in the ledger, with the delta region's writes held from the first invalidation of a key the pattern invalidates for good; it is killed as the last act's request reaches it, so no command of its driver completes from then on and its stop is raised with no drain. The custody mark refuses a start in the first boot id and admits one under a second; the second tenure opens behind the store's checkpoint, and check's judgment (exercise::judged_under) reads every key over the channel under the gated words, with the judged start's record cell-gated.2 noting the named checkpoint and no clean stop on record",
+      "transition": "device kinds: ebs, through the simulated disk alone; no cell run has happened. In the listed cases of gated::crash_tests, a tenure over eight keys is killed at a held payload or suffix write, or behind its last act with every act owed, with or without the plan's capture ceiling, and one or two later starts open warm. In gated::commands_tests, two tenures of the cache's own owner (gated::owner::tenure over the simulated rig, the soak store's files and one medium, under the test build's gates) run the cell's pattern of 12 keys through the cell's channel: the first opens fresh with the custody mark of a first boot id, acknowledges every act of the pattern but its last, which the cell's fill records in the ledger, with the delta region's writes held from the first invalidation of a key the pattern invalidates for good; it is killed as the last act's request reaches it, so no command of its driver completes from then on and its stop is raised with no drain. The custody mark refuses a start in the first boot id and admits one under a second; the second tenure opens behind the store's checkpoint, and check's judgment (exercise::judged_under) reads every key over the channel under the gated words, with the judged start's record cell-gated.2 noting the named checkpoint and no clean stop on record",
       "invariant": "I2 and I6 on the cache's own path: the killed owner's next start opens warm with the code opened warm, and the checker passes with rule 2 held across the kill; a hit's bytes take the version the pattern and the ledger issue whose content they equal; the act in flight at the kill is the pattern's last act, an invalidation, which has no ledger line: its key passes with a miss, which the report's missed fills count (a figure of the report and no verdict), and with a hit at the version of the fill it invalidates, and reads check:1 for a hit whose bytes equal no issued version; over a ledger that the byte-match case cuts one act earlier, where a key's second fill is in flight behind the acknowledged invalidation of its first, that key passes with a miss and with a hit at the second fill's version and reads check:2 for a hit at the covered first version; rule 3 under the gated words asks a warm open behind a kill where the start's record names a checkpoint (a planted cold open there reads check:3), and under cut rule 7 passes with the open's generation the ledger's while a planted cold open under a raised generation, whose plant also clears the named checkpoint's note, reads check:7 under the arm event and passes under the arm control, which keeps the declared cut in the history's refusals and in rule 3 and drops rule 7 (Case::verdict_under; Exercise::read reads the arm beside the declared event, held by the arm word's case); with the crate's SHRINKS plant set on the owner's thread around the second of two acknowledged invalidations on the one coverage page, the page holds fewer entries and the checker reads check:2. LIMITS: the kill is modelled in one process, a tenure whose driver's commands are held and whose stop is raised with no drain, over the simulated disk; no device of the cache and no second host is used, and the cell's operator's run of the restart exercise is the evidence on ebs",
       "job": "workspace",
       "tests": [
         "storage::device::spdk::hardware_tests::gated::commands_tests::a_killed_owner_s_next_start_in_a_second_boot_opens_warm_and_the_checker_passes",
         "storage::device::spdk::hardware_tests::gated::commands_tests::a_hit_s_bytes_take_the_issued_version_they_equal_and_bytes_of_none_read_check_1",
         "storage::device::spdk::hardware_tests::gated::commands_tests::check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_ordinal",
-        "storage::device::spdk::hardware_tests::gated::commands_tests::the_arm_word_event_or_unset_keeps_the_event_s_rule_control_keeps_the_event_and_another_word_is_refused"
+        "storage::device::spdk::hardware_tests::gated::commands_tests::the_arm_word_event_or_unset_keeps_the_event_s_rule_control_keeps_the_event_and_another_word_is_refused",
+        "storage::device::spdk::hardware_tests::gated::crash_tests::a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_covers_its_ranges",
+        "storage::device::spdk::hardware_tests::gated::crash_tests::a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_judges_each_miss",
+        "storage::device::spdk::hardware_tests::gated::crash_tests::ceiling::a_restart_behind_a_kill_under_the_plan_s_ceiling_takes_every_act_from_the_journal"
       ],
       "controls": [
         {
@@ -16274,7 +16279,7 @@
           "violation": "check:2"
         }
       ],
-      "reference": "gated-checker-and-warm-kill; the cases of gated::commands_tests"
+      "reference": "gated-checker-and-warm-kill; the listed cases of gated::commands_tests and gated::crash_tests"
     },
     {
       "id": "gated-hold-keeps-or-lands-the-named-write-and-the-held-unit-reads-as-its-hold-requires",
@@ -21777,7 +21782,8 @@
         "storage::device::spdk::reservation_tests::the_no_holder_hold_needs_nobody_holding_beside_recorded_registrants",
         "failover::serving::tests::withdraw_on_each_trigger",
         "failover::fresh::tests::fresh_crash_after_the_bump_holds_the_volume_at_restart",
-        "failover::fresh::tests::fresh_crash_after_register_holds_the_volume_at_restart_without_a_self_preempt"
+        "failover::fresh::tests::fresh_crash_after_register_holds_the_volume_at_restart_without_a_self_preempt",
+        "storage::device::spdk::hardware_tests::io2_duties::tenure_tests::a_tenure_whose_owner_withdrew_ends_as_a_fault"
       ],
       "controls": [
         {
@@ -38009,7 +38015,8 @@
         "storage::volume::warm::sim_tests::an_entry_read_expired_at_a_sample_past_32_bits_of_seconds_serves_its_exact_bytes_when_a_later_load_restores_it",
         "storage::volume::warm::sim_tests::an_entry_read_expired_under_a_reading_whose_width_reaches_past_its_deadline_serves_its_exact_bytes_when_a_later_load_restores_it",
         "storage::portable::recovery_tests::retained_keeps_expired_only_a_pair_at_or_below_the_earliest_bound",
-        "storage::volume::warm::tests::a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused_at_the_conversion"
+        "storage::volume::warm::tests::a_checkpoint_row_that_no_writer_makes_is_omitted_as_a_sound_row_is_or_refused_at_the_conversion",
+        "storage::device::spdk::hardware_tests::batch::run_tests::the_work_line_follows_the_seed_the_row_and_the_counts_and_no_completion_order"
       ],
       "controls": [
         {
