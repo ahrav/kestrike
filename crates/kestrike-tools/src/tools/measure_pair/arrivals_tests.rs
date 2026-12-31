@@ -2,7 +2,7 @@
 //! the rows' stamps, and the command's print of it behind its notes.
 
 use super::super::fixtures::{self, Desk, driver, gate};
-use super::super::run::{Form, Phase, Request, Run, Stage};
+use super::super::run::{Form, Phase, Polled, Request, Run, Stage};
 use super::observed;
 use crate::measure::samples::Outcome;
 
@@ -82,6 +82,7 @@ fn run(debug_assertions: bool, requests: Vec<Request>) -> Run {
             end_us,
             in_flight: 1,
             counters: None,
+            poll: Polled::default(),
         })
         .to_vec(),
         requests,

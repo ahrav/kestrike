@@ -136,6 +136,23 @@ pub(super) struct Phase {
     /// order: the reading ahead of the phase's begin and the one behind its end. `None` for a
     /// file of the earlier form, whose phase lines state no counters.
     pub(super) counters: Option<[Snapshot; 2]>,
+    /// What the phase's two lines state of the thread that turns the client's poll.
+    pub(super) poll: Polled,
+}
+
+/// What a phase's opening and its closing line state of the thread that turns the client's
+/// poll. Each reading is `None` where its line states none: a reading that is missing is
+/// unknown and never 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Polled {
+    /// The cumulative count of the thread's turns at the opening and at the closing line.
+    pub(super) turns: [Option<u64>; 2],
+    /// The thread's cumulative CPU time, in microseconds, at the opening and at the closing
+    /// line.
+    pub(super) cpu_us: [Option<u64>; 2],
+    /// The thread's longest turn of the phase, in microseconds, which a closing line alone
+    /// states.
+    pub(super) longest_us: Option<u64>,
 }
 
 /// The client's counter of GET retries among the counters a phase line names: the count of
