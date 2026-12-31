@@ -85,6 +85,16 @@
 //!   the takeover in the standby's wait whatever witness that wait took. Where a retry finds the shard's
 //!   record naming the standby's host owner, the takeover's write committed, and the nomination looks for
 //!   the service alone.
+//! - STORE-ORDERS: for its report the nomination reads the shard's record twice more and writes nothing
+//!   by either read ([`Nominated`]). The first stands right behind the return of the owner's end, which
+//!   wrote the volume's record and wrote the shard's record back: its version stands at or behind both
+//!   commits. It is returned only behind the mark, whose step refuses a record whose target moved
+//!   (`Reconciler::deposition`), so the record at it named the owner the fence is written for. The
+//!   second stands once the standby's child serves, and is kept only where the record names
+//!   the standby's host owner. The takeover's compare-and-swap is the one commit that changes the owner,
+//!   so it lies above the first version and at or below the second: the store's counter orders the end
+//!   ahead of the takeover with no clock of either host. Both are versions of reads and no commit's own
+//!   version, and a nomination that found the mark standing wrote no end and keeps no first read.
 //! - CANDIDATE-STATED: no agent of a lab host seals a report, so the candidate report the census reads is
 //!   one the nomination states ([`candidate`]): its writer is the standby's host, its recovery gauge shows
 //!   one free slot, and every other gauge reads unavailable. It is no observation of a host.
@@ -128,7 +138,8 @@ use crate::failover::standbys::{Population, Zone};
 use crate::failover::zone_loop::config::DETACH_SETTLE_US;
 use crate::net::ownership::Shard;
 use crate::storage::store::{
-    Client, FileLog, Key, RecordClass, Refusal, Store, StoreError, Tallied, Watermark, WatermarkLog,
+    Client, FileLog, Key, RecordClass, Refusal, Store, StoreError, Tallied, Version, Watermark,
+    WatermarkLog,
 };
 
 /// The name of a nomination's watermark log in the standby's state directory (OWN-LOG).
@@ -166,6 +177,18 @@ pub(crate) struct Beside<'b> {
     pub(crate) listed: &'b mut dyn FnMut() -> Result<Vec<String>, Unlisted>,
     pub(crate) witness: &'b mut dyn FnMut(&Revalidated) -> io::Result<()>,
     pub(crate) serves: &'b mut dyn FnMut() -> io::Result<bool>,
+}
+
+/// What a nomination that ran to a serving child returns: the last witness it wrote, `None` where the
+/// shard's record named the standby's host owner ahead of every witness, and the versions of its two
+/// reads of the shard's record (STORE-ORDERS), each `None` where the nomination has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Nominated {
+    pub(crate) witness: Option<Revalidated>,
+    /// Behind the end of the owner's attach entry, of the round whose mark stood.
+    pub(crate) ended: Option<Version>,
+    /// Once the standby's child serves, where the record names the standby's host owner.
+    pub(crate) owned: Option<Version>,
 }
 
 /// Why a nomination ended short (REFUSAL-ENDS).
@@ -310,7 +333,8 @@ type Stated<'f> = (
 /// Writes the takeover fence of the owner that `target` names, for the standby `host` of `shard`, over
 /// `peers`, the pair's two hosts with the owner's first (FENCE-STATED): the end of that owner's attach
 /// entry, then, behind two listings a settle time apart, its mark. It writes nothing and waits for nothing
-/// where the volume's record holds that owner's mark.
+/// where the volume's record holds that owner's mark. Returns the version of the shard's record read
+/// right behind the end's return (STORE-ORDERS), and `None` where the mark stood.
 ///
 /// # Errors
 ///
@@ -322,12 +346,12 @@ fn fenced<S: Store, L: WatermarkLog>(
     (shard, volume, host): (Shard, VolumeId, Host),
     (target, peers): (Target, &[Peer; 2]),
     (now_us, pause, listed): Stated<'_>,
-) -> Result<(), Unnominated> {
+) -> Result<Option<Version>, Unnominated> {
     let former = target.owner;
     let held = reconciler.read::<VolumeRecord>(Key::Volume(volume));
     let held = held.map_err(Unnominated::Records)?;
     if held.value().deposed(former).is_some() {
-        return Ok(());
+        return Ok(None);
     }
     let lookup = peers[0].instance;
     let mut now = || now_us().ok_or(Unnominated::Clock);
@@ -343,6 +367,8 @@ fn fenced<S: Store, L: WatermarkLog>(
             reconciler.end_deposed(gate, &deposed, Some(lookup), peers, &shown, (&[], &[]))
         });
     ended.map_err(Unnominated::Fence)?;
+    let behind = reconciler.read::<ShardRecord>(Key::Shard(shard));
+    let ended = behind.map_err(Unnominated::Records)?.version();
     let requested = now()?;
     // The earlier listing is dated by a reading behind its return and the later one by a reading ahead
     // of its request, as the reconciler's `Listing` asks: the two are stated a settle time apart.
@@ -369,12 +395,14 @@ fn fenced<S: Store, L: WatermarkLog>(
         .and_then(|deposed| {
             reconciler.mark_deposed(gate, &deposed, peers, &listings, &[], timing, &mut *listed)
         });
-    marked.map_err(Unnominated::Fence)
+    marked.map_err(Unnominated::Fence)?;
+    Ok(Some(ended))
 }
 
 /// Nominates `standby` through `reconciler`, under `gate` (ORDER, RECONCILER-WRITES). Returns once
 /// `beside.serves` reads the standby's record as one whose newest child serves, with the last witness the
-/// nomination wrote, `None` where the shard's record named the standby's host owner ahead of every witness.
+/// nomination wrote, `None` where the shard's record named the standby's host owner ahead of every witness,
+/// and with its two reads of the shard's record (STORE-ORDERS).
 /// The waits for the pair, for the witness's expiry and for the service have no bound of their own:
 /// `beside.pause` ends one by its error, and the caller's deadline bounds the call. The fence's two settle
 /// times are waited whole.
@@ -387,7 +415,7 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
     reconciler: &mut Reconciler<S, L>,
     standby: &Standby<'_>,
     beside: Beside<'_>,
-) -> Result<Option<Revalidated>, Unnominated> {
+) -> Result<Nominated, Unnominated> {
     let Standby {
         shard,
         holder,
@@ -479,7 +507,13 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
         pause().map_err(Unnominated::Look)?;
     }
     let candidate = candidate(&holder);
-    let mut last = None;
+    let (mut last, mut ended) = (None, None);
+    // STORE-ORDERS: the read once the standby's child serves.
+    let owned = |reconciler: &mut Reconciler<S, L>| {
+        let record = reconciler.read::<ShardRecord>(Key::Shard(shard));
+        let record = record.map_err(Unnominated::Records)?;
+        Ok((record.value().owner == host).then_some(record.version()))
+    };
     loop {
         let read = target(reconciler)?;
         if read.owner == host {
@@ -487,7 +521,11 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
             while !serves().map_err(Unnominated::Look)? {
                 pause().map_err(Unnominated::Look)?;
             }
-            return Ok(last);
+            return Ok(Nominated {
+                witness: last,
+                ended,
+                owned: owned(reconciler)?,
+            });
         }
         let reserved = reconciler.reserve(
             gate,
@@ -536,7 +574,7 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
             pair,
             (&mut *now_us, &mut *pause, &mut *listed),
         ) {
-            Ok(()) => {}
+            Ok(version) => ended = version,
             Err(Unnominated::Fence(refused)) if moved(&refused) => continue,
             Err(Unnominated::Fence(ReconcileError::Conflict))
                 if shard_refusals(reconciler) > before =>
@@ -549,7 +587,11 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
         while !serves().map_err(Unnominated::Look)? {
             pause().map_err(Unnominated::Look)?;
         }
-        return Ok(last);
+        return Ok(Nominated {
+            witness: last,
+            ended,
+            owned: owned(reconciler)?,
+        });
     }
 }
 
@@ -589,7 +631,9 @@ pub(crate) fn session<S: Store>(
 /// `instance` is the configuration's lookup of an owner host's instance, `plane` the configured listing of
 /// the volume, which the fence's listings are stated from, and `looks` holds the wait between two looks and
 /// the look at the standby's record, which answers whether its newest child serves. `holder` comes with the
-/// incarnation the host's assignment signs (ENROLLS-AS-SIGNED).
+/// incarnation the host's assignment signs (ENROLLS-AS-SIGNED). Beside the last witness it returns the
+/// versions of the nomination's two reads of the shard's record, the one behind the owner's end and the
+/// one that names the standby's host owner, each `None` where the nomination has none (STORE-ORDERS).
 ///
 /// # Errors
 ///
@@ -606,7 +650,7 @@ pub fn lab_nominate<S: Store, K: crate::failover::attachments::ControlPlane>(
         &mut dyn FnMut() -> io::Result<()>,
         &mut dyn FnMut() -> io::Result<bool>,
     ),
-) -> Result<Option<Revalidated>, String> {
+) -> Result<(Option<Revalidated>, [Option<u64>; 2]), String> {
     use crate::storage::{BootClock, ServingClock};
     let (pause, serves) = looks;
     let mut reconciler = Reconciler::new(session(state, store, &Source::host())?);
@@ -632,8 +676,10 @@ pub fn lab_nominate<S: Store, K: crate::failover::attachments::ControlPlane>(
         witness: &mut |witness| crate::bind::supervise::witnessed(state, witness),
         serves,
     };
-    nominate(gate, &mut reconciler, &standby, beside)
-        .map_err(|refused| format!("nominate: {refused}"))
+    let nominated = nominate(gate, &mut reconciler, &standby, beside);
+    let nominated = nominated.map_err(|refused| format!("nominate: {refused}"))?;
+    let versions = [nominated.ended, nominated.owned].map(|read| read.map(Version::get));
+    Ok((nominated.witness, versions))
 }
 
 #[cfg(test)]

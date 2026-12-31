@@ -23,6 +23,9 @@
 //!   seed word, which asks them ahead of its reset's first removal. `lab_paged` asks whether the seed's
 //!   keys have coverage pages that the shard record's create admits, with no request and no lock, for the
 //!   seed word ahead of the lock.
+//! - [`lab_shard`]: one read of the record of the cell's one shard through the store its caller built,
+//!   with no client, no watermark and no lock: its version, the owner it names and its attempt counter,
+//!   for the word `shard`, which runs beside a unit's child and writes nothing.
 //! - [`lab_nominate`]: the nomination of a standby on a lab pair's second owner host, beside that host's
 //!   waiting owner: the reconciler's three standby writes through the reconciler's own functions, under the
 //!   standby gate its caller passes, over the store its caller built and hands in, the witness of the
@@ -180,6 +183,7 @@ pub use super::owner_store::lab_layout;
 pub use super::owner_store::lab_mapped;
 pub use super::owner_store::lab_paged;
 pub use super::owner_store::lab_seed;
+pub use super::owner_store::lab_shard;
 pub use super::owner_store::lab_store;
 pub use super::provision::lab_provision;
 pub use crate::bind::authority::lab_unlocked_assignment;

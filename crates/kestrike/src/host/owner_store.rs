@@ -501,6 +501,24 @@ pub fn lab_layout<S: Store>(store: &mut S, nvme: &NvmeBinding) -> Result<Option<
     recorded_layout(store, nvme)
 }
 
+/// The record of the cell's one shard as the store holds it at one read, for a lab build's word `shard`:
+/// its version, the owner it names and its attempt counter. The call sends the store that one read, with
+/// no client, no watermark and no lock, and writes nothing.
+///
+/// # Errors
+///
+/// As the text its caller prints to its operator: a read the store did not answer, a store that holds no
+/// such record, and a record that does not decode.
+#[cfg(kestrike_lab)]
+pub fn lab_shard<S: Store>(store: &mut S) -> Result<(u64, Host, u32), String> {
+    const READ: &str = "owner store: the shard's record";
+    let item = store.read(&Key::Shard(shard()));
+    let item = item.map_err(|_| format!("{READ}: the store returned no value"))?;
+    let item = item.ok_or_else(|| format!("{READ}: the store holds none"))?;
+    let record = ShardRecord::decode(&item.value).map_err(|error| format!("{READ}: {error:?}"))?;
+    Ok((item.version.get(), record.owner, record.attempts))
+}
+
 #[cfg(test)]
 #[path = "owner_store_tests.rs"]
 mod tests;

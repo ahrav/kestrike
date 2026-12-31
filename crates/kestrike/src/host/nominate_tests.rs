@@ -5,7 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use super::{Beside, Standby, Unnominated, nominate};
+use super::{Beside, Nominated, Standby, Unnominated, nominate};
 use crate::bind::supervise::WITNESS_US;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{InstanceId, Peer};
@@ -196,9 +196,22 @@ fn nominated_taking<S: Store>(
     store: &Shared,
     over: S,
     traced: Option<&Recorder>,
-    mut at: impl FnMut(&'static str),
+    at: impl FnMut(&'static str),
     took: (u64, u64),
 ) -> (Result<Option<Revalidated>, Unnominated>, Beheld) {
+    let (ended, beheld) = nominated_whole(store, over, traced, at, took);
+    (ended.map(|nominated| nominated.witness), beheld)
+}
+
+/// [`nominated_taking`] with all that the nomination returns: its last witness and its two reads of the
+/// shard's record.
+fn nominated_whole<S: Store>(
+    store: &Shared,
+    over: S,
+    traced: Option<&Recorder>,
+    mut at: impl FnMut(&'static str),
+    took: (u64, u64),
+) -> (Result<Nominated, Unnominated>, Beheld) {
     let (gate, bounds) = (StandbyGate::qualified(), bounds_of(limits()));
     let (now, ended) = (Cell::new(START_US), Cell::new(false));
     let wrote = || {
@@ -768,6 +781,7 @@ fn short<S: Store>(named: &Standby<'_>, over: S) -> Result<Option<Revalidated>, 
             serves: &mut || panic!("a nomination that ends short looks for no service"),
         },
     )
+    .map(|nominated| nominated.witness)
 }
 
 /// ENROLLS-AS-SIGNED. A standby whose assignment signs incarnation 1, as an owner's does and as every
@@ -902,6 +916,42 @@ fn a_write_back_that_lost_its_condition_is_retried_and_a_conflict_of_another_cau
         matches!(&ended, Err(Unnominated::Attach(ReconcileError::Conflict))),
         "{ended:?}"
     );
+}
+
+/// STORE-ORDERS. A nomination returns the versions of its two reads of the shard's record, and the
+/// store's counter orders its end ahead of the takeover's write. The record stands at version 1 as the
+/// fixture creates it. The attach's write-back, the enrollment's and the designation commit versions 2
+/// to 4, and the write-back of the owner's end commits version 5: the read behind the end keeps 5, and
+/// the record at it names host A. The takeover's write, made here in the wait between the two looks for
+/// the service, commits version 6 and names host D: the read at the service keeps 6. A nomination that
+/// read the first version ahead of the end would keep 4, and one that kept the second read whatever
+/// owner it named would keep a version where no takeover's write stands: without that write the second
+/// read is not kept. A nomination over a standing mark writes no end and keeps no first read.
+#[test]
+fn a_nomination_keeps_the_shard_s_version_behind_its_end_and_the_one_that_names_the_standby_owner()
+{
+    use crate::failover::takeover::tests::{rewrite, taken};
+    use crate::storage::store::Version;
+    let store = served();
+    let waits = Cell::new(0_usize);
+    let take = |point: &'static str| {
+        waits.set(waits.get() + usize::from(point == "wait"));
+        if point == "wait" && waits.get() == 1 + 4 + 600 + 1 {
+            rewrite(&store, |record| taken(&record, d_host()));
+        }
+    };
+    let (ended, _) = nominated_whole(&store, store.clone(), None, take, (0, 0));
+    let read = ended.expect("the nomination ran");
+    assert_eq!(read.witness, Some(witness(ATTEMPTS)));
+    assert_eq!((read.ended, read.owned), (Version::new(5), Version::new(6)));
+    assert_eq!(shard_now(&store).owner, d_host());
+    let quiet = served();
+    let (first, _) = nominated_whole(&quiet, quiet.clone(), None, |_| {}, (0, 0));
+    let first = first.expect("the nomination ran");
+    assert_eq!((first.ended, first.owned), (Version::new(5), None));
+    let (again, _) = nominated_whole(&quiet, quiet.clone(), None, |_| {}, (0, 0));
+    let again = again.expect("the second nomination ran");
+    assert_eq!((again.ended, again.owned), (None, None));
 }
 
 /// The poll of the owner A over the records as they stand, as an owner that serves makes it: its Report

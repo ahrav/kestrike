@@ -14,8 +14,8 @@
 //! where the three are set, no write of it ends or stops the process. The line is a notice to the
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
 //! behind a line that was written.
-//! The lab build recognizes sixteen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
-//! `status`, `launch`, `start`, `kill`, `supervised-restart`, `stop`, `nominate`, `stop-proven` and `start-kept`. For an empty argument list, an unknown
+//! The lab build recognizes seventeen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
+//! `status`, `launch`, `start`, `kill`, `supervised-restart`, `stop`, `nominate`, `stop-proven`, `start-kept` and `shard`. For an empty argument list, an unknown
 //! first argument, or `format-set` with trailing arguments, it writes `UNANSWERED` to standard error and exits with
 //! status 2: the
 //! default build's refusal says that the build constructs no host gate, and a lab build's `run` constructs
@@ -63,7 +63,7 @@
 //! the entry shows a regular file. Each line states a digest that was read or
 //! `unread` with its cause. The first is the running supervisor's own digest only where that supervisor
 //! was started from the same file and the file was not replaced since, which the word does not show.
-//! The tenth to the thirteenth word and the last two are the module `exercise`, the commands of the exercise on a lab host pair. `start`
+//! The tenth to the thirteenth word, the fifteenth and the sixteenth are the module `exercise`, the commands of the exercise on a lab host pair. `start`
 //! runs the bind command its words give it, asks the supervisor's unit to start behind a bind that ended at
 //! status 0, and ends once the supervisor's record shows its newest child serving, or waiting at the phase
 //! `Standby` as a host the records name standby or in no role does, and that child's process
@@ -79,7 +79,8 @@
 //! The fourteenth word, `nominate`, is the module `nominate`: on the standby's host of a lab pair, beside
 //! that host's supervised owner, it builds the standby gate from the qualification of the state directory's
 //! verified assignment, which it reads under no owner lock, opens the configuration's table and runs the
-//! nomination of its own host through the lab door. It starts no owner and opens no device.
+//! nomination of its own host through the lab door. It starts no owner and opens no device. The last
+//! word, `shard`, is of that module too: one read of the shard's record, with no lock and no write.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -117,7 +118,7 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
 #[cfg(kestrike_lab)]
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop, nominate, stop-proven and start-kept, and this command line opens with none of them";
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop, nominate, stop-proven, start-kept and shard, and this command line opens with none of them";
 
 /// For an empty argument list, an unknown first argument, or `format-set` with trailing arguments, the lab build
 /// writes `UNANSWERED` to standard error and exits with status 2.

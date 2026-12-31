@@ -2513,6 +2513,20 @@ const STARTED: &str = "in the standby's wait the mark that this command writes s
     run cannot tell from its records which of the two that wait took first; what this nomination does \
     is the designation, the witness and the fence";
 
+/// The premise's clause for a former owner whose processes were not ended and whose unit was not
+/// stopped, written out: it stands in the place of the clause on the loss under `--former-runs`.
+const RUNS: &str = "the caller states that nothing was done on the former owner's host ahead of this \
+    nomination: its processes were not ended and its unit was not stopped; whether that owner served or \
+    was cut off from its store at the nomination is stated by the exercise that ran it and by no line of \
+    this word";
+
+/// What a run behind such an owner does not show, written out: it stands behind the limit.
+const UNSHOWN: &str = "; behind a former owner that ran at the nomination no command of that owner came \
+    back refused by the device, and what ordered the two owners was a poll on the former host and two \
+    clock waits on this host; the former owner's own stop of serving is no write of the store: a run has \
+    of it the status line of its withdrawal and its end line in its supervisor's record, at readings of \
+    that host's boot clock";
+
 /// One `nominate` over `words`, with the table of the configuration's state directory as its store, a
 /// record whose children do not run, and no wait: a word that waited fails its case.
 fn nominate(words: &[&str]) -> (Option<u8>, String, String) {
@@ -2559,15 +2573,17 @@ fn nominate_refuses_another_command_line_and_a_refused_configuration_at_status_2
         usage.starts_with("usage: kestrike-owner nominate --config FILE\n"),
         "{usage}"
     );
-    for part in [PREMISE, LIMIT, STARTED] {
+    for part in [PREMISE, LIMIT, STARTED, RUNS, UNSHOWN] {
         assert!(usage.contains(part), "the usage lacks: {part}");
     }
     assert!(usage.ends_with(statuses), "{usage}");
-    let lines: [&[&str]; 4] = [
+    let lines: [&[&str]; 6] = [
         &["nominate"],
         &["nominate", "--config"],
         &["nominate", "--file", config],
         &["nominate", "--config", config, "fresh"],
+        &["nominate", "--config", config, "--former-runs", "more"],
+        &["nominate", "--former-runs", "--config", config],
     ];
     for words in lines {
         let refused = (Some(REFUSED), String::new(), usage.clone());
@@ -2637,6 +2653,18 @@ fn nominate_reads_the_assignment_beside_a_held_lock_and_ends_with_the_nomination
     let new: Vec<&Path> = new.map(|(path, ..)| path.as_path()).collect();
     assert_eq!(new, [state.join("nominate-watermark")]);
     assert!(before.iter().all(|entry| stood(&after, entry)));
+    // Under `--former-runs` the premise states the former owner's host untouched in the place of its
+    // clause on the loss, and the limit goes on with what such a run does not show.
+    let lost = "the loss was a loss of the owner's processes, not of an instance";
+    let limited = format!("docs/storage-assumptions.md{UNSHOWN}\n");
+    let runs = owned.replacen(lost, RUNS, 1);
+    let runs = runs.replacen("docs/storage-assumptions.md\n", &limited, 1);
+    assert_eq!(
+        (runs.matches(RUNS).count(), runs.matches(UNSHOWN).count()),
+        (1, 1)
+    );
+    let stated = ["nominate", "--config", config, "--former-runs"];
+    assert_eq!(nominate(&stated), failed(&runs));
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
@@ -2785,7 +2813,10 @@ fn nominate_starts_no_nomination_behind_a_standard_error_that_refused_its_three_
 /// service and the `(g, owner, E)` of the last witness's target, in that order, and `witness=none` for a
 /// nomination that wrote no witness. The three numbers of the target differ from one another and from
 /// the two of the child, so a report with fields in another order, or with a member of the target left
-/// out, fails. The case holds the line's text and runs no nomination: no case runs the word to status 0.
+/// out, fails. The versions of the nomination's two reads of the shard's record stand last, `ended=`
+/// ahead of `owned=`, each `none` where the nomination has none: the two numbers differ, so a report that
+/// printed them in the other order, or one of them twice, fails.
+/// The case holds the line's text and runs no nomination: no case runs the word to status 0.
 #[test]
 fn nominate_s_report_names_the_volume_the_child_and_the_last_witness_s_target_in_that_order() {
     use kestrike::failover::detect::host::Revalidated;
@@ -2801,12 +2832,14 @@ fn nominate_s_report_names_the_volume_the_child_and_the_last_witness_s_target_in
     };
     let child = (5, 4_000_123);
     assert_eq!(
-        crate::nominate::reported(volume(SERVED), child, Some(&witness)),
-        "nominate volume=vol-0123456789abcdef0 incarnation=5 serving_us=4000123 witness=7.11.3\n"
+        crate::nominate::reported(volume(SERVED), child, Some(&witness), [Some(12), Some(15)]),
+        "nominate volume=vol-0123456789abcdef0 incarnation=5 serving_us=4000123 witness=7.11.3 \
+         ended=12 owned=15\n"
     );
     assert_eq!(
-        crate::nominate::reported(volume(SERVED), child, None),
-        "nominate volume=vol-0123456789abcdef0 incarnation=5 serving_us=4000123 witness=none\n"
+        crate::nominate::reported(volume(SERVED), child, None, [None, Some(15)]),
+        "nominate volume=vol-0123456789abcdef0 incarnation=5 serving_us=4000123 witness=none \
+         ended=none owned=15\n"
     );
 }
 
@@ -2814,6 +2847,98 @@ const SERVED: &str = "vol-0123456789abcdef0";
 const MADE: &str = "vol-0a";
 const STRAY: &str = "vol-0b";
 const OTHERS: &str = "vol-0c";
+
+/// `shard` prints the version of the shard's record at one read, the owner it names, its attempt counter
+/// and the configuration's own host, and writes nothing. Behind a seed the record stands at version 1,
+/// its first commit, and names host 7, the configuration's own, at `E = 0`, as the seed's own line states
+/// of it ([`SEEDED`]). Behind one write that names host 9 at `E = 3`, version 2 names host 9. Each of
+/// the two runs sends the table one read and no write beside a held owner lock, and changes no entry of
+/// the two directories: a word that took the lock ends on the held one, and one that read through a
+/// store client records a watermark log. The word ends at status 1 by name and prints no line over a
+/// table with no such record, a record that does not decode, a table that is away and one whose open is
+/// refused, and at status 2 with the usage text over another command line.
+#[test]
+fn shard_prints_the_record_s_version_and_owner_at_one_read_beside_a_held_lock_and_writes_nothing() {
+    let _locks = locking();
+    let (files, state, path) = lab_host("shard-read", None);
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    let words = ["shard", "--config", config];
+    let failed = |cause: &str| {
+        let line = format!("kestrike-owner: shard: {cause}\n");
+        (Some(FAILED), String::new(), line)
+    };
+    let unread = "owner store: the shard's record: ";
+    assert_eq!(
+        nominate(&words),
+        failed(&format!("{unread}the store holds none"))
+    );
+    for word in [
+        &["init", "--config", config][..],
+        &["reset", "--config", config, "fresh"],
+    ] {
+        let (status, ..) = invoked(word, Some(INSTANCE));
+        assert_eq!(status, Some(DONE), "{word:?}");
+    }
+    let held = OwnerLock::acquire(&state).expect("the owner lock");
+    let before = (snapshot([&files, &state]), table.calls());
+    let read = |line: &str| (Some(DONE), line.to_owned(), String::new());
+    assert_eq!(
+        nominate(&words),
+        read("shard version=1 owner=7 attempts=0 host=7\n")
+    );
+    let (key, mut raw) = (Key::Shard(shard(1)), Dynamo(table.clone()));
+    let item = raw.read(&key).expect("a read").expect("the seed's record");
+    let mut record = ShardRecord::decode(&item.value).expect("the seed's record");
+    (record.owner, record.attempts) = (OwnerHost::new(9).expect("a host"), 3);
+    let moved = StoreWrite::Exact {
+        expect: item.version,
+        value: record.encode(),
+    };
+    assert!(matches!(raw.write(&key, &moved), Outcome::Committed(_)));
+    assert_eq!(
+        nominate(&words),
+        read("shard version=2 owner=9 attempts=3 host=7\n")
+    );
+    let sent = (before.1.0 + 3, before.1.1 + 1);
+    assert_eq!(
+        (snapshot([&files, &state]), table.calls()),
+        (before.0, sent)
+    );
+    let torn = StoreWrite::Exact {
+        expect: Version::new(2).expect("a version"),
+        value: b"no record".to_vec(),
+    };
+    assert!(matches!(raw.write(&key, &torn), Outcome::Committed(_)));
+    let (status, out, err) = nominate(&words);
+    assert_eq!((status, out.as_str()), (Some(FAILED), ""));
+    let named = format!("kestrike-owner: shard: {unread}");
+    assert!(
+        err.starts_with(&named) && err.matches('\n').count() == 1,
+        "{err}"
+    );
+    table.set_away(true, false);
+    assert_eq!(
+        nominate(&words),
+        failed(&format!("{unread}the store returned no value"))
+    );
+    table.set_away(false, true);
+    assert_eq!(nominate(&words), failed(SHUT));
+    table.set_away(false, false);
+    drop(held);
+    let usage = format!("{}\n", crate::nominate::usage());
+    for words in [
+        &["shard"][..],
+        &["shard", "--config"],
+        &["shard", "--config", config, "--former-runs"],
+    ] {
+        let refused = (Some(REFUSED), String::new(), usage.clone());
+        assert_eq!(nominate(words), refused, "{words:?}");
+    }
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
 
 fn volume(name: &str) -> VolumeId {
     VolumeId::new(name).expect("a volume ID")
