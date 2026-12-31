@@ -12,10 +12,11 @@
 //!   that a damage row of the load names and that neither a later restore read whole nor a later repair of the
 //!   harness restored. Of those units, one that a read of the load's own bootstrap lied about counts ahead of
 //!   both: no restore and no repair takes it out of the count.
-//! - [`OMITTED`]: the members that the oracle's account of the load's activation lists as omitted for a saturated
+//! - [`OMITTED`]: the members that the oracle's account of the load's activation holds as left out for a saturated
 //!   coverage page, summed over the key groups and each entry once, are no more than the entries that the load left
-//!   out ([`Load::left_out`]). The oracle holds each group's history to that count alone, and a group does not see what
-//!   the load left out of another one ([`judge_omitted`]).
+//!   out by the row of its commit. The account holds each such member, also one that a later tenure served or that
+//!   damage excuses. The oracle holds each group's history to that count alone, and a group does not see what the load
+//!   left out of another one ([`judge_omitted`]). The row's count is held to the report's ([`COMMITTED`]).
 //!
 //! A load's damage rows are those behind the cut record of its cut and ahead of its `Activate` row, and those
 //! `activate` wrote directly behind that row for the reads that lied to the load's own bootstrap. The leg counts
@@ -136,7 +137,10 @@ const INSTALLED: &str = "a load's installed count differs from the restores of i
 /// The rule of the failed-units leg.
 const FAILED_UNITS: &str = "a load's failed units differ from the damaged units of its slot";
 /// The rule of the omitted leg.
-const OMITTED: &str = "a load's omitted members are more than the entries its report left out";
+pub(super) const OMITTED: &str =
+    "a load's omitted members are more than the entries its report left out";
+/// The rule that ties the row of a load's commit to the load's note.
+const COMMITTED: &str = "a load's commit row differs from the report noted for the load";
 
 /// What a note lacks when the judgment stops on it: no one `Activate` row of its tenure and cut.
 const NO_ROW: &str = "the report match lacks the one Activate row of a noted load's tenure and cut";
@@ -732,33 +736,48 @@ pub(super) fn judge(events: &[Event], loads: &[Load]) -> Result<(), Verdict> {
     Ok(())
 }
 
-/// Holds the omitted leg of each load of `loads` that names a cut against `accounts`, the oracle's accounts of the
-/// history of `events`, each summed over the key groups.
+/// Holds each [`Event::Loaded`] row of `events` against `loads` and `accounts`, the oracle's accounts of the history of
+/// `events`, each summed over the key groups.
 ///
 /// # Errors
 ///
-/// A `Restart` violation whose rule is [`OMITTED`] for the first load whose activation's account lists more omitted
-/// entries than the load left out ([`Load::left_out`]). Its op is the index of that load's `Activate` row in `events`.
-///
-/// # Panics
-///
-/// As [`Load::judged`] states.
+/// A `Restart` violation at the first row that breaks a rule, whose op is the row's index in `events`: [`COMMITTED`]
+/// where no load of `loads` is noted for the row's tenure and cut, or its report states another count
+/// ([`Load::left_out`]), and [`OMITTED`] where the account of the tenure's activation holds more entries as left out
+/// than the row's count.
 pub(super) fn judge_omitted(
     events: &[Event],
     loads: &[Load],
     accounts: &[Preserved],
 ) -> Result<(), Verdict> {
-    for load in loads {
-        let Some((_, at)) = load.judged(events) else {
+    for (at, event) in events.iter().enumerate() {
+        let Event::Loaded {
+            tenure,
+            cut,
+            left_out,
+        } = event
+        else {
             continue;
         };
-        let own = accounts.iter().filter(|of| of.tenure == load.tenure);
-        let entries: std::collections::HashSet<_> = own.flat_map(|of| &of.omitted).collect();
-        if entries.len() as u64 > load.left_out() {
+        let own = |load: &&Load| (load.tenure, load.cut) == (*tenure, Some(*cut));
+        if loads.iter().find(own).map(Load::left_out) != Some(*left_out) {
+            return Err(violation(at, rule!(COMMITTED)));
+        }
+        if accounts
+            .iter()
+            .any(|of| of.tenure == *tenure && past(of, *left_out))
+        {
             return Err(violation(at, rule!(OMITTED)));
         }
     }
     Ok(())
+}
+
+/// Whether `account`, summed over the key groups, holds more entries as left out by its load than `left_out`, the count
+/// of the load's commit.
+pub(super) fn past(account: &Preserved, left_out: u64) -> bool {
+    let entries: std::collections::HashSet<_> = account.omitted.iter().collect();
+    entries.len() as u64 > left_out
 }
 
 /// The row-unit arms of the injected-damage history under the reader's `plant`: tenure A's cut of 50 objects, the
@@ -778,7 +797,7 @@ fn lost_row_unit(plant: Option<Plant>) -> (World, MetadataOutcome, Vec<u8>) {
 /// A note built by hand: `tenure`'s load of [`CUT`] whose `Activate` row stands at index `at`, over a checkpoint
 /// of the device units 9 to 11, the one the capturing tenure wrote, with a report that counts no install and no
 /// failed unit.
-fn note(tenure: Tenure, at: usize) -> Load {
+pub(super) fn note(tenure: Tenure, at: usize) -> Load {
     Load {
         tenure,
         cut: Some(CUT),

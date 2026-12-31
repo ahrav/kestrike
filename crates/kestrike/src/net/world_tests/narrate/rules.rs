@@ -83,6 +83,7 @@ const ORACLE: &[&str] = &[
     "a hit of a version no linearized fill published",
     "a holder took a completed incarnation",
     "a known attempt result changed",
+    "a load's commit row differs from the report noted for the load",
     "a load's failed units differ from the damaged units of its slot",
     "a load's installed count differs from the restores of its tenure",
     "a load's omitted members are more than the entries its report left out",

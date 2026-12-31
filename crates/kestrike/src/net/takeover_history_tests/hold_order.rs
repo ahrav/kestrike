@@ -454,12 +454,11 @@ fn control_a_saturated_page_with_its_rule_taken_out_fails_as_lost_on_host_loss()
     assert_eq!(violated(judged), (Obligation::Restart, lost));
 }
 
-/// The load's count holds over the whole history. D's load left objects 1 and 2 out for their page, and in this history
-/// it lost object 3 as well, whose page has a row laid by hand. The history of each group of two objects holds no more
-/// omitted members than the two that the load left out, so each passes alone, and the three of both groups do not. The
-/// report also counts a tail member that found no place, which the load's count takes off.
-#[test]
-fn a_member_lost_beside_those_left_out_of_another_group_fails_the_omitted_leg() {
+/// The history of [`PAST_THE_CAP`] in which D's load lost object 3 beside objects 1 and 2, which it left out for their
+/// page: object 3 has a page row laid by hand ahead of D's activation, and D neither restored nor read it. The history
+/// of each group of two objects holds no more members as left out than the two of D's count, and both together hold
+/// three.
+pub(super) fn lost_beside_left_out() -> World {
     let (mut world, seen) = saturating(PAST_THE_CAP);
     assert_eq!(seen.successor, (2, vec![3, 4]), "{seen:?}");
     let activated = |event: &Event| matches!(event, Event::Activate { tenure: D, .. });
@@ -482,14 +481,40 @@ fn a_member_lost_beside_those_left_out_of_another_group_fails_the_omitted_leg() 
     });
     let load = world.loads.last_mut().expect("D's load");
     load.report.warm.installed -= 1;
-    load.report.warm.omitted += 1;
-    load.report.warm.omitted_places += 1;
     for group in world.key_groups() {
         let judged = world.judged_group(&group);
         assert!(judged.is_ok(), "{group:?}: {judged:?}");
     }
-    let more = "a load's omitted members are more than the entries its report left out";
-    assert_eq!(violated(world.judged()), (Obligation::Restart, more));
+    world
+}
+
+const MORE: (Obligation, &str) = (
+    Obligation::Restart,
+    "a load's omitted members are more than the entries its report left out",
+);
+
+/// The load's count holds over the whole history: each group passes alone, and the world's judgment fails. The report
+/// also counts a tail member that found no place, which the load's count takes off.
+#[test]
+fn a_member_lost_beside_those_left_out_of_another_group_fails_the_omitted_leg() {
+    let mut world = lost_beside_left_out();
+    let load = world.loads.last_mut().expect("D's load");
+    load.report.warm.omitted += 1;
+    load.report.warm.omitted_places += 1;
+    assert_eq!(violated(world.judged()), MORE);
+}
+
+/// The leg reads the count of the row that the oracle reads, and holds the load's note to it: a note that states
+/// another count and a row with no note both fail, though the note's own count would hold the three members.
+#[test]
+fn a_row_of_a_commit_that_no_noted_report_bears_out_fails_by_name() {
+    let differs = "a load's commit row differs from the report noted for the load";
+    let mut world = lost_beside_left_out();
+    let load = world.loads.last_mut().expect("D's load");
+    load.report.warm.omitted += 1;
+    assert_eq!(violated(world.judged()), (Obligation::Restart, differs));
+    world.loads.pop();
+    assert_eq!(violated(world.judged()), (Obligation::Restart, differs));
 }
 
 /// A load that refuses its cut for its entries ends ahead of the conversion, and the world has no row of such a
