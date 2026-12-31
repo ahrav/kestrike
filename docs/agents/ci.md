@@ -7411,7 +7411,11 @@ with `refs/remotes/origin/main`. The validator prints `row: rule: detail`;
 the comparison keeps the ledger path, row, rule and full detail. Both judges'
 Cargo commands use the workspace lane's `CARGO_PROFILE_DEV_OPT_LEVEL=1` and
 `CARGO_PROFILE_DEV_DEBUG=line-tables-only` for the nested-input cases. The
-comparison keeps every case's name and outcome from a completed libtest
+other Cargo tests at a tip that selects the judges use those two settings
+too. They can then reuse the library test executable in the same target
+directory. Only the judges override the output settings. A tip that
+selects no judges keeps the pusher's profile for its other Cargo tests.
+The comparison keeps every case's name and outcome from a completed libtest
 report: its header's count equals the outcome lines of its block, each under
 a name of its own, and its one summary's counts match them. A notice that a
 case still runs is read past where that case's outcome follows; a case start
