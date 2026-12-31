@@ -3357,7 +3357,8 @@ pub(crate) fn filled_line<C: Call>(
 
 /// `acts` receives the last start's open record, its ordinal and that record's session as `(open, last, session)`.
 ///
-/// Where the cycle's pattern record stands, `filled_by` exits 2 with [`PATTERN_STANDS`] and sends nothing: at
+/// Where the cycle's pattern record stands, `filled_by` exits 2 with [`PATTERN_STANDS`] and sends no act of the
+/// pattern: at
 /// its read of the record ahead of its connection, behind its refusal of a ledger that holds acts, and once
 /// more under the book that it holds, which finds a record that another fill wrote behind the first look.
 /// The second pattern of a returned host, for which [`super::returned::second`] hands the book, is sent over

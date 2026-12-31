@@ -13,13 +13,14 @@ use super::super::cell::binding::Host;
 use super::super::cell::commands::{self, Var, own_euid};
 use super::super::cell::exercise::{Exercise, record_name};
 use super::super::cell::measure::{clock_us, tagged};
+use super::super::cell::ops::Op;
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Arm, Opening};
 use super::super::cell::state;
 use super::check::{
-    READING_TAG, Read, Witness, check_by, check_under, checked_for, connected, listened, printed,
-    resulted,
+    Held, READING_TAG, Read, Witness, check_by, check_under, checked_for, connected, listened,
+    printed, resulted,
 };
 use super::commands_tests::rebooted;
 use super::crash::filled;
@@ -386,8 +387,9 @@ fn laid(root: &Path, row: usize, entries: &[&str]) -> std::path::PathBuf {
     state
 }
 
-/// NO-CRASH-CYCLE, by the listing. A state directory that holds `cell-armed`, `cell-instant` or `cell-reuse` at
-/// a start's ordinal ends the case with 2 and no line, with the cell's check not run: under either arm, with a
+/// NO-CRASH-CYCLE, by the listing. A state directory that holds `cell-armed`, `cell-instant`, `cell-reuse` or
+/// `cell-ask` at a start's ordinal ends the case with 2 and no line, with the cell's check not run: under
+/// either arm, with a
 /// state's word, with a crash's word under the control arm and with none. The refusal names the record, the
 /// first kind's by its lowest ordinal, and the crash exercise's case. A listing that does not read ends the
 /// case the same way: a name under such a prefix with no ordinal, an ordinal of 0 among them, and an entry at
@@ -415,7 +417,7 @@ fn the_case_exits_2_ahead_of_the_cell_s_check_over_a_record_of_a_crash_exercise_
         "cell-reading",
         "cell-trip",
     ];
-    let rows: [(&str, &[&str], Option<String>); 10] = [
+    let rows: [(&str, &[&str], Option<String>); 11] = [
         ("an armed record", &["cell-armed.1"], stands("cell-armed.1")),
         (
             "an owner's record of a hold or of an ask",
@@ -426,6 +428,11 @@ fn the_case_exits_2_ahead_of_the_cell_s_check_over_a_record_of_a_crash_exercise_
             "a reuse record at a later start",
             &["cell-start.1", "cell-start.2", "cell-reuse.2"],
             stands("cell-reuse.2"),
+        ),
+        (
+            "an ask that no owner answered",
+            &["cell-start.1", "cell-ask.1"],
+            stands("cell-ask.1"),
         ),
         (
             "the first kind's lowest ordinal",
@@ -540,8 +547,13 @@ fn worded(
 /// directory that check holds, with the command's two seams, where the owner's answer to a read of `miss` is
 /// a miss. The cell's check runs with no rule on its caller, so the case runs as any user in any PID
 /// namespace. It returns the exit, the lines, the lines that the cell's check wrote and how often that check
-/// ran.
-fn composed(exercise: &Exercise, var: Var<'_>, miss: Option<u64>) -> (i32, String, String, u32) {
+/// ran, and notes in `sent` the act and the key of each request that the cell's check sent.
+fn composed(
+    exercise: &Exercise,
+    var: Var<'_>,
+    miss: Option<u64>,
+    sent: Option<&RefCell<Vec<(Op, u64)>>>,
+) -> (i32, String, String, u32) {
     let (runs, lines) = (Cell::new(0), RefCell::new(Vec::new()));
     let cell = |_: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
         runs.set(runs.get() + 1);
@@ -551,7 +563,7 @@ fn composed(exercise: &Exercise, var: Var<'_>, miss: Option<u64>) -> (i32, Strin
                 call,
                 miss,
                 other: None,
-                sent: None,
+                sent,
             })
         };
         let answers = listened(seen, Ok(exercise.base.clone()), commands::answering);
@@ -580,7 +592,7 @@ fn armed(exercise: &Exercise, arm: Option<&str>) -> Exercise {
 }
 
 /// NO-CRASH-CYCLE, over a cycle that the crash exercise's own commands left. Its `fill` was given no instant,
-/// so the cycle holds no armed record: the owner's answer to that fill's ask is its one record of a crash
+/// so the cycle holds no armed record: the fill's ask and the owner's answer to it are its records of a crash
 /// exercise. Behind the kill, with the second start serving, the command exits 2 with no line and leaves no
 /// report, with the instant unset, under the control arm and under a state's word. The composition does so
 /// too where the owner answers the read of an owed key with a miss, and the cell's check does not run, so
@@ -605,9 +617,9 @@ fn the_case_exits_2_over_a_crash_exercise_s_cycle_whose_owed_miss_the_crash_exer
     assert_eq!(sent, (0, String::new()), "the crash exercise's fill");
     let stands = |kind: &str| dir.join(record_name(kind, 1)).is_file();
     assert_eq!(
-        ["armed", "instant", "reuse"].map(stands),
-        [false, true, false],
-        "premise: the owner's answer to the fill's ask is the cycle's one record of a crash exercise"
+        ["armed", "instant", "reuse", "ask"].map(stands),
+        [false, true, false, true],
+        "premise: the fill's ask and the owner's answer to it are the cycle's records of a crash exercise"
     );
     let (key, _) = filled(&cycle.ledger())[0];
     let fresh = shape().arena(TestPlatform::heap(4096));
@@ -623,7 +635,7 @@ fn the_case_exits_2_over_a_crash_exercise_s_cycle_whose_owed_miss_the_crash_exer
             let var = worded(exercise, dir, given);
             let mut out = Vec::new();
             let exit = checked_for(&var, (own_euid(), (0, &Host::system())), &mut out);
-            let (over, lines, _, runs) = composed(&armed(exercise, given.0), &var, Some(key));
+            let (over, lines, _, runs) = composed(&armed(exercise, given.0), &var, Some(key), None);
             let report = state::read(dir, &record_name("check", 2)).unwrap();
             let command = (exit, String::from_utf8(out).unwrap());
             (what, command, (over, lines, runs), report)
@@ -646,6 +658,63 @@ fn the_case_exits_2_over_a_crash_exercise_s_cycle_whose_owed_miss_the_crash_exer
         (exit, result["ok"].as_bool(), &result["reason_code"]),
         (0, Some(false), &json!("check:missed-fill")),
         "the crash exercise's check over the same cycle and the same miss: {report}"
+    );
+}
+
+/// NO-CRASH-CYCLE, from inside the cell's check. The words name a state directory that the first look does
+/// not admit, a path at which nothing stands, and the cell's check holds the cycle's own directory, as it
+/// does where the first open fails and its own succeeds. The cycle is the crash exercise's of the case above,
+/// and the owner answers the read of an owed key with a miss. The command's seams list the crash exercise's
+/// records in the directory that the cell's check holds, ahead of its connection: the composition exits 2
+/// with no line, the cell's check ran once and wrote none, no request was sent and no report stands. With no
+/// listing in the seams the cell's check judges the cycle there: it prints a passing `RESULT` over the owed
+/// miss and leaves a report.
+#[test]
+fn the_case_exits_2_from_inside_the_cell_s_check_over_a_crash_exercise_s_cycle_that_its_first_look_did_not_open()
+ {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let rigs = (&mut rig, &mut doubled);
+    let (_, sent, _) = tenure_over(&cycle, rigs, (1, &given), untouched(), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(sent, (0, String::new()), "the crash exercise's fill");
+    assert!(
+        crashless(dir).is_err(),
+        "premise: the cycle holds a record of a crash exercise"
+    );
+    let (key, _) = filled(&cycle.ledger())[0];
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let rigs = (&mut rig, &mut doubled);
+    let commands = |_: &std::sync::atomic::AtomicBool| {
+        let absent = dir.join("no-directory");
+        let var = worded(exercise, &absent, (None, None));
+        let first = Held::admitted(&var, own_euid()).map(|held| held.is_some());
+        let sent = RefCell::new(Vec::new());
+        let over = composed(exercise, &var, Some(key), Some(&sent));
+        let report = state::read(dir, &record_name("check", 2)).unwrap();
+        (first, over, sent.into_inner(), report)
+    };
+    let (second, (first, over, sent, report), _) =
+        tenure_over(&cycle, rigs, (2, &given), untouched(), commands);
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    assert_eq!(
+        first,
+        Ok(false),
+        "premise: the first look admits no directory and refuses nothing"
+    );
+    assert_eq!(
+        (over, sent, report),
+        ((2, String::new(), String::new(), 1), Vec::new(), None),
+        "the exit and the lines, the lines and the runs of the cell's check, the requests it sent, and the \
+         report"
     );
 }
 
@@ -672,7 +741,7 @@ fn the_case_prints_the_cell_s_lines_to_the_byte_over_a_cycle_with_no_record_of_a
         let sent = commands::filled_to(exercise, commands::remote, &mut line);
         let rows = words.map(|(what, given)| {
             let var = worded(exercise, dir, given);
-            (what, composed(&armed(exercise, given.0), &var, None))
+            (what, composed(&armed(exercise, given.0), &var, None, None))
         });
         (sent, rows)
     };
@@ -680,8 +749,8 @@ fn the_case_prints_the_cell_s_lines_to_the_byte_over_a_cycle_with_no_record_of_a
     assert_eq!((first.open, sent), (Opened::Cold, 0), "{first:?}");
     let stands = |kind: &str| dir.join(record_name(kind, 1)).exists();
     assert_eq!(
-        ["armed", "instant", "reuse"].map(stands),
-        [false; 3],
+        ["armed", "instant", "reuse", "ask"].map(stands),
+        [false; 4],
         "premise: the standing fill leaves no record of a crash exercise"
     );
     for (what, (exit, out, cell, runs)) in rows {

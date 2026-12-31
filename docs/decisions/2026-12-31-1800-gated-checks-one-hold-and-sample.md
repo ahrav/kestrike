@@ -39,7 +39,11 @@ option that one command alone sets.
   report, keeps the ledger's lock to its one publication, and still judges
   behind an exit of 1 where the interrupted start was armed with `late`. The
   reading exercise's check lets the cell's check publish and lets every exit
-  other than 0 pass.
+  other than 0 pass, with two exceptions. For a cycle of the event `replace`
+  under the event arm it captures the cell's report under the ledger's lock as
+  well and publishes it behind its own rule (`gated/covered.rs`). And where its
+  seams refuse the cycle from inside the cell's check, it exits 2 whatever that
+  check returned.
 - *The lines.* The crash exercise's check passes the cell's lines through
   whole where its rules add nothing. The reading exercise's check holds them to
   one `RESULT` and prints the format version as text.
@@ -50,10 +54,18 @@ start, where it read it behind. Both are reads, and the digest's read ends no
 check.
 
 **The reading exercise's check refuses a crash exercise's cycle.** Where the
-state directory holds `cell-armed.<ordinal>`, `cell-instant.<ordinal>` or
-`cell-reuse.<ordinal>`, it exits 2 ahead of the cell's check and names
+state directory holds `cell-armed.<ordinal>`, `cell-instant.<ordinal>`,
+`cell-reuse.<ordinal>` or `cell-ask.<ordinal>`, it exits 2 and names
 `gated::crash::check`; a listing of those records that does not read ends it
-with 2 as well. Reason: its rules know no miss that a recovery owes, so its
+with 2 as well. It lists them twice. The first look runs ahead of the cell's
+check, through the directory that the reading exercise's check opens itself,
+so ahead of the ledger's open. The second runs from inside the cell's check,
+in the directory that this check holds, behind the ledger's open and ahead of
+its first request: it ends a check whose first look opened no directory. A
+word that the check refuses ends it ahead of both looks with that word's own
+refusal, which names no record. The ask counts because a crash exercise's
+command alone writes it, and a start that was cut ahead of its owner's answer
+leaves the ask alone. Reason: its rules know no miss that a recovery owes, so its
 pass over such a cycle states nothing of that recovery, and it could print one
 over a lost object. That no such record stands shows nothing of a cycle: an
 exercise leaves these records only as far as it ran. The entry of 2026-12-20
@@ -71,8 +83,13 @@ policy.
 
 **A fill is not retried.** The entry of 2026-12-15 states the refusal for the
 crash exercise's `fill`. The cell's standing fill refuses the same cycle with
-the same words and exit 2: ahead of its connection, and once more under the
-ledger's lock for a record that another fill wrote meanwhile. The rule holds
+the same words and exit 2, and sends no act of the pattern: ahead of its
+connection, and once more under the ledger's lock for a record that another
+fill wrote meanwhile. Where the ledger already holds an act, the standing
+fill's refusal of that ledger stands first and keeps its words; the crash
+exercise's second `fill`, of a successor, refuses an empty ledger in its own
+words, that the ledger holds no act of the first pattern, ahead of its look at
+the pattern record. The rule holds
 for each kind of cell cycle and behind a generation change, whichever fill
 wrote the record. The second pattern of a returned host alone is sent over a
 standing record. Reason: where the pattern record stands over a ledger with no

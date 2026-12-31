@@ -512,8 +512,9 @@ pub(crate) fn recorded<T: DeserializeOwned + Serialize>(
     recorded_within(dir, kind, ordinal, base, state::TEXT_LIMIT)
 }
 
-/// `recorded_within` is [`recorded`] with the bound of the record's text given: it reads at most `limit` bytes
-/// of the entry and holds the text to every check of [`recorded`]. [`recorded`] reads at
+/// `recorded_within` is [`recorded`] with the bound of the record's text given: it takes a text of at most
+/// `limit` bytes, which it holds to every check of [`recorded`], and refuses a longer entry, of which it reads
+/// no more than one byte above the bound. [`recorded`] reads at
 /// [`state::TEXT_LIMIT`], and the reader of a kind whose record can be longer gives that kind's bound.
 ///
 /// # Errors
@@ -890,8 +891,9 @@ const CRASH_CHECK: &str = "storage::device::spdk::hardware_tests::gated::crash::
 
 /// The kinds of the records that a crash exercise leaves at a start's ordinal: the armed record of a start
 /// that was given a crash's instant or point, the record that an owner writes at such a hold and at the ask
-/// of a crash exercise's command, and the record of a `reuse`.
-const CRASH_KINDS: [&str; 3] = ["armed", "instant", "reuse"];
+/// of a crash exercise's command, the record of a `reuse`, and that command's ask itself, which stands alone
+/// where the start was cut ahead of its owner's answer.
+const CRASH_KINDS: [&str; 4] = ["armed", "instant", "reuse", "ask"];
 
 /// `crashless` holds the cycle in `dir` to no record of [`CRASH_KINDS`]. A record's name ends in a start's
 /// ordinal, which is above 0. The check of the reading exercise calls it: that check judges by the cell's rule and by a

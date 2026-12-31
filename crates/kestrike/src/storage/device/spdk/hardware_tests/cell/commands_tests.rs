@@ -11191,7 +11191,10 @@ fn fill_and_check_refuse_a_pattern_record_that_cannot_be_read() {
 #[test]
 fn fill_and_check_refuse_a_workload_at_the_pattern_records_staging_name() {
     let mut cell = Cell::new(Opened::Warm);
+    // The fill runs with no pattern record, so its refusal is the input's own and not the one of a standing
+    // record; the check runs behind the record, which it asks for.
     let pattern = cell.pattern_published();
+    cell.pattern_withdrawn();
     let staged = cell.dir().join("cell-pattern.tmp");
     let workload = include_str!("fixtures/workload.json");
     std::fs::write(&staged, workload).unwrap();
@@ -11202,15 +11205,20 @@ fn fill_and_check_refuse_a_workload_at_the_pattern_records_staging_name() {
         cell.exercise.workload = path;
         let mut mem = Mem::new();
         assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0));
+        assert!(!cell.dir().join("cell-pattern").exists());
+        assert_eq!(
+            state::lodged(&cell.held(), "cell-pattern", pattern.as_bytes()).ok(),
+            Some(true)
+        );
         let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
         assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0));
         assert_eq!(std::fs::read_to_string(&staged).unwrap(), workload);
         let held = std::fs::read_to_string(cell.dir().join("cell-pattern"));
         assert_eq!(held.unwrap(), pattern);
         assert!(!cell.dir().join(LEDGER).exists());
+        cell.pattern_withdrawn();
     }
     cell.exercise.workload = outside;
-    cell.pattern_withdrawn();
     std::fs::remove_file(&staged).unwrap();
     assert_eq!(
         cell.fill(&mut Mem::new()),
@@ -11228,7 +11236,10 @@ fn fill_and_check_refuse_a_peer_input_at_the_pattern_records_staging_name() {
         &[(0, 1)],
     );
     let (open, ledger) = cell.exercise.peer.clone().unwrap();
+    // The fill runs with no pattern record, so its refusal is the input's own and not the one of a standing
+    // record; the check runs behind the record, which it asks for.
     let pattern = cell.pattern_published();
+    cell.pattern_withdrawn();
     let staged = cell.dir().join("cell-pattern.tmp");
     for at in [0, 1] {
         std::fs::copy([&open, &ledger][at], &staged).unwrap();
@@ -11239,6 +11250,12 @@ fn fill_and_check_refuse_a_peer_input_at_the_pattern_records_staging_name() {
         cell.exercise.peer = Some((peer_open, peer_ledger));
         let mut mem = Mem::new();
         assert_eq!((cell.fill(&mut mem), mem.asked), (2, 0), "input {at}");
+        assert!(!cell.dir().join("cell-pattern").exists(), "input {at}");
+        assert_eq!(
+            state::lodged(&cell.held(), "cell-pattern", pattern.as_bytes()).ok(),
+            Some(true),
+            "input {at}"
+        );
         let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
         assert_eq!((exit, out.as_str(), mem.asked), (2, "", 0), "input {at}");
         assert_eq!(std::fs::read(&staged).unwrap(), record);
@@ -11246,9 +11263,9 @@ fn fill_and_check_refuse_a_peer_input_at_the_pattern_records_staging_name() {
         assert_eq!(held.unwrap(), pattern);
         assert!(!cell.dir().join(LEDGER).exists());
         std::fs::remove_file(&staged).unwrap();
+        cell.pattern_withdrawn();
     }
     cell.exercise.peer = Some((open, ledger));
-    cell.pattern_withdrawn();
     let mut mem = Mem::new();
     assert_eq!(
         cell.fill(&mut mem),

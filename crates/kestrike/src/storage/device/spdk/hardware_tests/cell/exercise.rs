@@ -573,10 +573,10 @@ stop ends the unit and releases. start refuses a state directory that does not e
 and creates none. fill exits 0 at the pattern's end, 2 where the ledger already holds an
 act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), 2 where the cycle's pattern
 record stands over a ledger with no act (an earlier fill connected, and the owner may count one acknowledgment
-more than the ledger holds rows; fill then sends nothing, also where it finds that record only behind its
-connect, and the second fill of a returned host alone is sent over a standing record), and 1 where the owner
-refuses, answers under another session than its open record's, the channel ends, or a ledger or a pattern
-record that fill finds behind its connect refuses it. fill
+more than the ledger holds rows; fill then sends no act of the pattern, also where it finds that record only
+behind its connect, and the second fill of a returned host alone is sent over a standing record), and 1 where
+the owner refuses, answers under another session than its open record's, the channel ends, or a ledger or a
+pattern record that fill finds behind its connect refuses it. fill
 and check exit 2 where a record of the cycle that they read is refused: an
 open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, late, instant, loaded, successor, returned
 or gated record, a gated owner's record of its last status or a hold record of the fixture owner's above the
