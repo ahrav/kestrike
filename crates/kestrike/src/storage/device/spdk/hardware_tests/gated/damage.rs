@@ -2032,8 +2032,9 @@ impl Judging<'_> {
                 refused.stated(load).or_else(|| cold.cooled(stale))
             }
         };
-        // A fill behind the step's rows is one that the check itself sent to the cold start. The session of a row does not
-        // tell it: a start that took an earlier session again would pass that session's fills off as its own.
+        // A fill behind the step's rows is one that the check itself sent to the cold start, and each such row names that
+        // start's session. The session alone does not tell it: a start that took an earlier session again would pass that
+        // session's fills off as its own.
         let own = |key: &u64| {
             let place = self.filled(*key).map(|(place, ..)| place);
             place.is_some_and(|place| place >= self.record.lines)
@@ -2213,7 +2214,8 @@ pub(super) fn checking<C: Call>(
 /// # Errors
 ///
 /// The reason why the cycle gets no verdict: a report or lines of the standing check that do not read, a ledger whose
-/// rows ahead of the step do not hold the pattern whole, and the refusal of [`Judging::ruled`].
+/// rows ahead of the step do not hold the pattern whole or are not those of the starts ahead of it, and the refusal of
+/// [`Judging::ruled`].
 fn judged(
     exercise: &Exercise,
     judging: &Judging<'_>,
@@ -2232,12 +2234,21 @@ fn judged(
         .to_owned();
     let (pattern, _) = exercise.loaded()?;
     let rows = usize::try_from(judging.record.lines).ok();
-    let ahead = rows.and_then(|rows| judging.ledger.lines.get(..rows));
+    let split = rows.and_then(|rows| judging.ledger.lines.split_at_checked(rows));
+    let (ahead, behind) = split.ok_or("the ledger has lost rows since the step")?;
+    // The sessions tell where the step stands among the rows, by none of its words: a row that an earlier start took
+    // and that the record leaves out would pass for a fill of the last start's own.
+    let counted = ahead.iter().all(|line| Some(line.session) <= last.ahead)
+        && (behind.iter()).all(|line| Some(line.session) == last.open.session);
+    if !counted {
+        return Err(format!(
+            "the step's record counts {} rows ahead of it, and the ledger's sessions part the starts elsewhere",
+            ahead.len()
+        ));
+    }
     let ahead = Ledger {
         header: judging.ledger.header.clone(),
-        lines: ahead
-            .ok_or("the ledger has lost rows since the step")?
-            .to_vec(),
+        lines: ahead.to_vec(),
     };
     whole(&pattern, &ahead)?;
     let code = result["reason_code"]

@@ -22,7 +22,7 @@ use super::super::cell::exercise::{
     Ended, Exercise, OWNER_LOCK, end_record, last_start, opening, record_name,
 };
 use super::super::cell::inputs::{Base, Reader};
-use super::super::cell::ledger::LEDGER;
+use super::super::cell::ledger::{Book, LEDGER};
 use super::super::cell::measure::{Steps, clock_us};
 use super::super::cell::medium::Medium;
 use super::super::cell::ops::{Class, Op, Request, key_bytes};
@@ -1005,8 +1005,9 @@ fn a_damaged_unit_costs_its_own_entries_and_no_other() {
 ///
 /// Rejects a check that passes a warm open that applied the records behind the damaged one, a cold start behind a
 /// start that recorded no refusal, any refused open whose status holds no entry, a cold start that lost a checkpoint
-/// which its shard record still named, one that serves or opens under the session of the start ahead of the step, and
-/// one that acknowledges a fill of the check and loses it.
+/// which its shard record still named, one that serves or opens under the session of the start ahead of the step, one
+/// that serves an earlier start's refill which the step's record does not count, and one that acknowledges a fill of
+/// the check and loses it.
 #[test]
 fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
     let refused = |change: fn(&mut Value)| move |text: &str| edited(text, change);
@@ -1162,6 +1163,41 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             former,
             (2, None),
             "{word:?}: a cold start's status under the tenure ahead of the step, with its own entry"
+        );
+
+        let mut behind = behind;
+        let place = behind.cycle.dir().join(LEDGER);
+        std::fs::write(&place, &behind.ledger).unwrap();
+        let held = Book::open(behind.cycle.dir(), &behind.cycle.exercise.header());
+        let (_, mut book) = held.unwrap().expect("a ledger");
+        let (key, version, session) = (last.key, last.version, last.session);
+        book.append(Op::Fill, key, version, session).unwrap();
+        drop(book);
+        behind.ledger = std::fs::read(&place).unwrap();
+        let own = behind.record.lines;
+        let counting = |rows: u64, served: &Served| {
+            let count = |text: &str| {
+                let [from, to] = [own, rows].map(|rows| format!("\"lines\":{rows},"));
+                assert_eq!(text.matches(&from).count(), 1, "{text}");
+                Some(text.replacen(&from, &to, 1))
+            };
+            behind.changed(&[("damage", 2, &count)], served)
+        };
+        assert_eq!(
+            counting(own, &revived),
+            (2, None),
+            "{word:?}: a count that leaves out a refill of the start ahead of the step"
+        );
+        assert_eq!(
+            (
+                counting(own + 1, &revived),
+                counting(own + 1, &behind.served)
+            ),
+            (
+                failed("damage-revived"),
+                (0, Some("opened cold".to_owned()))
+            ),
+            "{word:?}: a count that holds it, over a hit of that refill and over none"
         );
     }
     let control = Behind::of(Left::Suffix, Word::None);

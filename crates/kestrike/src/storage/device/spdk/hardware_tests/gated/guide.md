@@ -3879,7 +3879,9 @@ starts it judges:
   tenure is the one behind the accepted open ahead of the step;
 - the last start's session leaves a tenure between it and the accepted open ahead of the step that no judged start
   took: which one was the refused start's is then not told;
-- the ledger's rows ahead of the step, which the record counts, are gone or lack an act of the pattern;
+- the ledger's rows ahead of the step, which the record counts, are gone or lack an act of the pattern, or the count
+  is not where the rows' sessions part the starts ahead of the step from the last one: a row that the count leaves
+  out would pass for a fill of the last start's own;
 - a judged warm start states a clock reading by which the cache holds no entry of an earlier process.
 
 Wrong bytes, and a failure of the standing check, fail the cycle also where a judged start holds no entry. The
