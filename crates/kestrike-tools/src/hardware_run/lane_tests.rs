@@ -1148,8 +1148,9 @@ fn a_fifo_at_a_stream_s_name_is_skipped_with_no_wait_and_the_next_stream_relays(
 /// The lane's reads of a transcript during a case stop at the budget of a transcript. A stream
 /// whose hole reaches five bytes past the budget gives the relay's read the budget's count of
 /// bytes from its start and the five behind them from the budget's offset; a read to the
-/// stream's end returns it whole at the first. The case moves the offset itself: the relay moves
-/// it past whole lines alone, and it stays at the start of a line longer than the budget. The
+/// stream's end returns it whole at the first. The case moves the offset itself; the relay's own
+/// move past a chunk of the full budget that holds no line feed is held by
+/// `the_relay_moves_past_a_line_longer_than_the_budget_and_relays_no_part_of_it`. The
 /// reader of a whole
 /// transcript gives no text of that stream, of which no part is read as the case's output, and
 /// gives the text of a stream within the budget.

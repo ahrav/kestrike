@@ -479,6 +479,14 @@ impl<'a, C: Clocks> Lane<'a, C> {
     /// skips a stream when opening, seeking or reading fails, and one whose name holds no regular
     /// file: its open waits on no FIFO.
     ///
+    /// No part of a line longer than a turn's read is an observation. Where the chunk a turn
+    /// reads is of the full budget of a transcript and holds no line feed, `relay` moves the
+    /// offset past the chunk. A turn reads the byte ahead of its offset with its chunk: where
+    /// that byte is no line feed, the offset stands inside a line whose start an earlier turn
+    /// passed, and `relay` moves past the bytes up to that line's line feed and reads none of
+    /// them as a line. Behind a turn that moved past whole lines the byte is a line feed, so
+    /// the offset alone says where the relay stands.
+    ///
     /// # Errors
     ///
     /// `relay` returns [`Error::Observer`] on the first append failure, with the offset already past
@@ -492,16 +500,33 @@ impl<'a, C: Clocks> Lane<'a, C> {
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
         for (stream, offset) in relayed.iter_mut() {
-            let Some(data) = past(stream, *offset) else {
+            let Some(data) = past(stream, offset.saturating_sub(1)) else {
                 continue;
             };
-            let complete = data
-                .iter()
-                .rposition(|&byte| byte == b'\n')
-                .map_or(&data[..0], |last| &data[..=last]);
-            let length = u64::try_from(complete.len()).unwrap_or(u64::MAX);
-            *offset = offset.saturating_add(length);
-            let text = Text::from(String::from_utf8_lossy(complete).into_owned());
+            let moved = |bytes: usize| u64::try_from(bytes).unwrap_or(u64::MAX);
+            let full = data.len() >= TRANSCRIPT_BYTES;
+            let (ahead, read) = match (*offset, data.split_first()) {
+                (0, _) => (b'\n', &data[..]),
+                (_, Some((ahead, read))) => (*ahead, read),
+                (_, None) => continue,
+            };
+            let inside = match (ahead, read.iter().position(|&byte| byte == b'\n')) {
+                (b'\n', _) => 0,
+                (_, Some(end)) => end + 1,
+                (_, None) => {
+                    *offset = offset.saturating_add(moved(read.len()));
+                    continue;
+                }
+            };
+            let lines = &read[inside..];
+            let last = lines.iter().rposition(|&byte| byte == b'\n');
+            let whole = last.map_or(0, |last| last + 1);
+            let passed = match whole {
+                0 if full && inside == 0 => lines.len(),
+                whole => whole,
+            };
+            *offset = offset.saturating_add(moved(inside + passed));
+            let text = Text::from(String::from_utf8_lossy(&lines[..whole]).into_owned());
             for line in text.splitlines() {
                 let Some(observed) = line
                     .to_str()
@@ -570,9 +595,8 @@ fn member<'e>(event: &'e Object, name: &'static str) -> Result<&'e Value, Error>
 /// gives the rest at its caller's next turns, from the offset the caller moves, and a stream
 /// shorter than the offset gives no byte. The relay and the readiness search of
 /// `hardware_run/supervise.rs` each read a case's streams through it, from an offset of their
-/// own. [`Lane::relay`] moves its offset past whole lines alone, so a line longer than the
-/// budget holds its stream's relay at the line's start until the case ends; the read of that
-/// transcript behind the case then fails the role.
+/// own. [`Lane::relay`] moves its offset past whole lines, and past a chunk of the full budget
+/// that holds no line feed.
 pub(super) fn past(stream: &Path, offset: u64) -> Option<Vec<u8>> {
     let Ok(Opened::File(mut file)) = open_regular(stream) else {
         return None;
