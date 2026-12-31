@@ -458,7 +458,10 @@ pub struct Counters {
 }
 
 /// One reading of the volume's statistics page: the page's counters, or the reason in words of a reading that
-/// gave none, as the raw volume case writes it for one that failed, did not return or was not asked.
+/// gave none, as the raw volume case writes it for one that failed, did not return or was not asked. In a
+/// file of the first unit's form, one of which [`Raw::first_unit`] is true, each reading holds the reader's
+/// own reason, [`STATELESS`] or [`NAMED`], in the place of what the file states: such a reading says
+/// nothing of whether the case's reading returned a page.
 pub type Page = Result<Counters, String>;
 
 /// The states of a reading that gave no page, the closed set of the raw volume case's `state`.
@@ -590,7 +593,8 @@ pub struct Look {
 /// the first. `unanswered` says that the part began while a page command of the case could still be
 /// outstanding: behind a reading that did not return or came out of sequence, the part's own open reading
 /// among them, with no look since that read `ended`. Such a part may hold that one command beside its rows,
-/// which no row shows.
+/// which no row shows. In a file of the first unit's form the reader puts its own reason in both readings,
+/// as [`Page`] states, with no look and `unanswered` unset: the three then state nothing of the run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pages {
     pub open: Page,
@@ -1248,9 +1252,11 @@ impl<R: BufRead> Opened<R> {
     }
 
     /// The file as one that the call names as the first unit's form, the form the raw volume case wrote
-    /// ahead of the member `state` of a failed page line. The name is the call's and rests on the build
-    /// record of the case: a file of that form whose every reading returned a page holds no line that
-    /// shows it. [`read`](Self::read) holds a file so named to the form and reads no reading of it.
+    /// ahead of the member `state` of a failed page line. The name is a volume's file's alone: the call's,
+    /// resting on the build
+    /// record of the case, since a file of that form whose every reading returned a page holds no line that
+    /// shows it. [`read`](Self::read) holds a file so named to the form and reads no reading of it; a wire's
+    /// file, which holds no page line, is refused under the name at its line 1.
     pub fn named_first_unit(mut self) -> Self {
         self.named = true;
         self
@@ -1278,8 +1284,10 @@ impl<R: BufRead> Opened<R> {
     /// # Errors
     ///
     /// A schedule of another workload or seed than the header names, and a header whose `tape_sha256` is not the
-    /// digest of the schedule's tape, each at line 1 and ahead of every part; a file that the call names as
-    /// the first unit's form and that holds no page line, at the line behind its header; and the first line
+    /// digest of the schedule's tape, each at line 1 and ahead of every part; a volume's file that the call
+    /// names as the first unit's form and that holds no page line, at the line behind its header, where a
+    /// line that is no JSON value keeps its own fault, and a wire's file so named at its line 1; and the
+    /// first line
     /// that breaks the file's form or differs from the schedule, as the module's text states.
     pub fn read(self, schedule: &Schedule) -> Result<Raw, Refused> {
         self.read_within(schedule, COUNT_MAX)
@@ -1309,8 +1317,12 @@ impl<R: BufRead> Opened<R> {
         // A volume's file holds both readings of the statistics page at every part, or a page line at none:
         // the line behind the header says which, by its first member.
         let paged = self.which == Which::Volume && self.lines.leads(|name| name == "page")?;
-        // A file of the first unit's form holds both readings at every part.
+        // A file of the first unit's form holds both readings at every part. The line read ahead is read
+        // as a value first, so a line that is no JSON value keeps its own fault.
         if self.named && !paged {
+            if self.which == Which::Volume {
+                self.lines.value()?;
+            }
             return Err(self.lines.refused(
                 "holds no page line, and the call names the file as the first unit's form, which holds both readings of the statistics page at every part",
             ));

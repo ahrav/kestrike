@@ -220,7 +220,7 @@ fn a_driver_s_file_of_the_earlier_form_gives_the_same_lines_and_states_no_counte
 /// closing line, and the saturation's closing count, 7,000 in the fixture, set one under its
 /// opening line's 6,000. Each call ends at exit 1 with one sentence on standard error that
 /// names the file, the line, the phase and the fault, an empty standard output and no entry at
-/// the record's path. The fixture itself, whose eight phase lines each state a count that
+/// the record's path, with `--record` and without it. The fixture itself, whose eight phase lines each state a count that
 /// rises by a thousand, gives its seven lines and its record; so does the file whose
 /// saturation closes on the count it opened with, since a count that does not fall is taken.
 ///
@@ -266,13 +266,16 @@ fn the_command_refuses_a_driver_s_file_by_its_count_of_the_poll_s_turns() {
     for (at, from, to, fault) in faults {
         let mut lines = driver.clone();
         lines[at] = stating(&lines[at], from, to);
-        let ended = desk.lines(&lines, &recorded_at);
-        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
         let line = at + 1;
         let refusal = format!("measure-pair: {path:?}: line {line}: {fault}");
-        assert_eq!(ended.err, [refusal]);
-        let entry = fs::symlink_metadata(&record).expect_err("a refused input creates no record");
-        assert_eq!(entry.kind(), std::io::ErrorKind::NotFound, "{entry}");
+        for words in [&[][..], &recorded_at[..]] {
+            let ended = desk.lines(&lines, words);
+            assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+            assert_eq!(ended.err, std::slice::from_ref(&refusal));
+            let entry =
+                fs::symlink_metadata(&record).expect_err("a refused input creates no record");
+            assert_eq!(entry.kind(), std::io::ErrorKind::NotFound, "{entry}");
+        }
     }
     let mut level = driver.clone();
     let closing = saturation.end;

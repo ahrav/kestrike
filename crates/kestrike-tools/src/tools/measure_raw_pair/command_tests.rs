@@ -255,8 +255,10 @@ fn the_two_words_of_a_pilot_are_taken_in_one_form_each() {
         ("--purpose", "Pilot", purpose),
     ] {
         assert_eq!(stated(&[flag, value]), Err(reason.to_owned()), "{value}");
+        // Through the command the fault is a usage fault; the sentence is held above, where no target
+        // stands ahead of the words.
         let fault = decided("linux", "aarch64", &passed(&[flag, value]));
-        assert_eq!(fault.unwrap_err(), (2, reason.to_owned()), "{value}");
+        assert_eq!(fault.unwrap_err().0, 2, "{value}");
     }
 }
 
@@ -371,11 +373,20 @@ mod on_files {
         let scratch = Scratch::new(label);
         let paths =
             ["workload.json", "volume.samples", "wire.samples"].map(|name| scratch.0.join(name));
-        fs::write(&paths[0], WORKLOAD).unwrap();
-        fs::write(&paths[1], samples(Which::Volume, 3)).unwrap();
-        fs::write(&paths[2], samples(Which::Wire, 3)).unwrap();
-        fs::write(scratch.0.join("reference"), stated(COMMIT, PATCHES)).unwrap();
+        put(&paths[0], WORKLOAD);
+        put(&paths[1], &samples(Which::Volume, 3));
+        put(&paths[2], &samples(Which::Wire, 3));
+        put(&scratch.0.join("reference"), &stated(COMMIT, PATCHES));
         (scratch, paths)
+    }
+
+    /// Writes a case's own file `text` at `path`, and panics ahead of the write where the test process's
+    /// soft file size limit is below its length: a write past the limit would end the whole test executable
+    /// by SIGXFSZ in the place of failing the one case. The check is of a case's fixture alone, and covers
+    /// no file that the command writes.
+    fn put(path: &Path, text: &str) {
+        crate::fixtures::fits(text.len()).expect("the soft RLIMIT_FSIZE admits the fixture file");
+        fs::write(path, text).expect("the fixture file is written");
     }
 
     /// The text of a reference file for `commit` and its patch set's digest `patches`.
@@ -525,7 +536,7 @@ mod on_files {
             (Which::Volume, "volume-5.samples"),
             (Which::Wire, "wire-5.samples"),
         ] {
-            fs::write(scratch.0.join(name), samples(which, 5)).unwrap();
+            put(&scratch.0.join(name), &samples(which, 5));
         }
         let other = judged(
             &workload(),
@@ -1192,7 +1203,7 @@ mod on_files {
         )
         .unwrap();
         paths[1] = scratch.0.join("held.samples");
-        fs::write(&paths[1], armed(Some((7, 2)), false)).unwrap();
+        put(&paths[1], &armed(Some((7, 2)), false));
         let held = judged(
             &workload(),
             &paths[1],
@@ -1256,7 +1267,7 @@ mod on_files {
         assert!(older != timed_out && !older.contains("\"state\""));
         paths[1] = scratch.0.join("timed-out.samples");
         let first = |text: &str, pilot: bool| {
-            fs::write(&paths[1], text).unwrap();
+            put(&paths[1], text);
             let output = judged(
                 &workload(),
                 &paths[1],
@@ -1298,18 +1309,22 @@ mod on_files {
     /// taken out of each failed line, which shows its form, and the fixture with both readings returned at
     /// every part, which holds no failed line and which the call names. Each call that states no pilot ends
     /// at status 1 with one sentence on standard error that names the file, an empty standard output and
-    /// no entry at the record's path: the first file with neither word, by its own lines, and each of the
-    /// two files under `--page-lines first-unit-form`, by the call's name. Each pilot's call ends at status
-    /// 0 with the seven lines of the same rows with no page line, which are the fixture's, and a record
-    /// that names the form with the rule's word and holds no page value in the volume's member.
+    /// no entry at the record's path, with `--record` and without it: the first file with neither word, by
+    /// its own lines, and each of the two files under `--page-lines first-unit-form`, by the call's name.
+    /// The refusal stands behind both files' reads: beside a wire's file with one row moved off the tape,
+    /// each of the three calls ends with the wire's own sentence and names no pilot. Each pilot's call ends
+    /// at status 0 with the seven lines of the same rows with no page line, which are the fixture's, and a
+    /// record that names the form with the rule's word and holds no page value in the volume's member.
     ///
     /// The two words fit no other file. The second file with neither word is a second unit's for the
     /// command, which no line of it gainsays: its lines are printed and its record keeps the page values
     /// and names no form, with `--purpose pilot` alone as without it. Under the form's word a failed page
-    /// line with a `state` and a file with no page line are each refused at status 1, by the line.
+    /// line with a `state` and a file with no page line are each refused at status 1, by the line, whether
+    /// or not the call states a pilot: the reader's refusal of the form's word stands ahead of the purpose.
     ///
     /// The case rejects a command that derives lines for a file of that form whatever the call states,
-    /// which ends each of the three refused calls at status 0 with seven lines.
+    /// which ends each of the refused calls at status 0 with seven lines, one that refuses the form only
+    /// where a record is asked, and one that refuses the form ahead of the wire's read.
     #[test]
     fn lines_gives_a_file_of_the_first_unit_s_form_no_line_and_no_record_unless_the_call_states_a_pilot()
      {
@@ -1319,12 +1334,13 @@ mod on_files {
         let words_of = ["not ended", "ended", "ended", "ended"];
         let quiet = silent(&overdue(), ("unanswered", late), words_of);
         let failed = unstated(&quiet);
-        let returned = paged(&samples(Which::Volume, 3));
+        let plain = samples(Which::Volume, 3);
+        let returned = paged(&plain);
         assert!(!failed.contains("\"state\"") && !returned.contains("\"failed\""));
         paths[1] = scratch.0.join("first-unit.samples");
-        let run = |text: &str, stated: &[&str]| {
-            fs::write(&paths[1], text).unwrap();
-            let mut args = lines(&paths, Some(&record));
+        let run = |text: &str, stated: &[&str], recorded: bool| {
+            put(&paths[1], text);
+            let mut args = lines(&paths, recorded.then_some(record.as_path()));
             args.extend(words(stated));
             let (mut out, mut err) = (String::new(), Vec::new());
             let written = |text: &str| {
@@ -1347,21 +1363,40 @@ mod on_files {
         let named = format!(
             "measure-raw-pair: {path:?}: the call names the file as the first unit's form, {alone}\n"
         );
-        for (text, stated, sentence) in [
+        let unpiloted = [
             (&failed, &[][..], &shown),
             (&failed, &form[..], &named),
             (&returned, &form[..], &named),
-        ] {
-            assert_eq!(run(text, stated), (1, String::new(), sentence.clone()));
+        ];
+        for (text, stated, sentence) in unpiloted {
+            for recorded in [false, true] {
+                let ended = run(text, stated, recorded);
+                assert_eq!(ended, (1, String::new(), sentence.clone()), "{recorded}");
+                assert!(absent(&record), "a refused file leaves no record");
+            }
+        }
+        // The wire's file with its first row moved off the tape: the pair keeps the wire's sentence.
+        let moved = samples(Which::Wire, 3).replacen("[1000,1002,", "[1001,1002,", 1);
+        put(&paths[2], &moved);
+        let off_tape = format!(
+            "measure-raw-pair: {:?}: line 3: is intended at 1001, and the tape gives 1000\n",
+            paths[2]
+        );
+        for (text, stated, _) in unpiloted {
+            assert_eq!(
+                run(text, stated, true),
+                (1, String::new(), off_tape.clone())
+            );
             assert!(absent(&record), "a refused file leaves no record");
         }
+        put(&paths[2], &samples(Which::Wire, 3));
         let word = ",\"page_lines\":\"first-unit-form\",\"parts\":[";
         for (text, stated) in [
             (&failed, &pilot[..]),
             (&failed, &both[..]),
             (&returned, &both[..]),
         ] {
-            let (status, out, err) = run(text, stated);
+            let (status, out, err) = run(text, stated, true);
             assert_eq!((status, out), (0, printed()), "{err}");
             let written = fs::read_to_string(&record).unwrap();
             let (volume, _) = written.split_once(",\"wire\":").unwrap();
@@ -1370,7 +1405,7 @@ mod on_files {
             fs::remove_file(&record).unwrap();
         }
         for stated in [&[][..], &pilot[..]] {
-            let (status, out, err) = run(&returned, stated);
+            let (status, out, err) = run(&returned, stated, true);
             assert_eq!((status, out), (0, printed()), "{err}");
             let written = fs::read_to_string(&record).unwrap();
             assert!(written.contains("\"sequence\":1,") && !written.contains("page_lines"));
@@ -1380,10 +1415,12 @@ mod on_files {
                       unit's form, whose failed page lines hold none";
         let unpaged = "line 2: holds no page line, and the call names the file as the first unit's form, \
                        which holds both readings of the statistics page at every part";
-        for (text, reason) in [(&quiet, stated), (&samples(Which::Volume, 3), unpaged)] {
+        for (text, reason) in [(&quiet, stated), (&plain, unpaged)] {
             let sentence = format!("measure-raw-pair: {path:?}: {reason}\n");
-            assert_eq!(run(text, &both), (1, String::new(), sentence));
-            assert!(absent(&record), "a refused file leaves no record");
+            for words in [&form[..], &both[..]] {
+                assert_eq!(run(text, words, true), (1, String::new(), sentence.clone()));
+                assert!(absent(&record), "a refused file leaves no record");
+            }
         }
     }
 

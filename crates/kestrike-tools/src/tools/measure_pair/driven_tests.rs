@@ -884,10 +884,12 @@ fn the_command_refuses_a_closed_phase_s_row_intended_ahead_of_its_start() {
 /// The rule asks no more. A closing count equal to its opening one reads, as the made file's
 /// load with 0 on both lines does; so does a count that falls from the load's closing line to
 /// the steady phase's opening line, since no order is held between two phases; and so does
-/// the read-back's pair with no count and with a count that falls, since the pair opens no
+/// the read-back's pair with no count on either line, with a count on one line alone and with
+/// a count that falls, since the pair opens no
 /// phase. The same rows in the earlier form, whose phase lines state a stamp alone and no
 /// count, read: that form stands for no candidate, and the rule asks no count of it. Of two
-/// faults the reader names the one that stands first in the file, and a fault of
+/// faults the reader names the one that stands first in the file, a missing count ahead of a
+/// fall and a fall ahead of a missing count alike, and a fault of
 /// a line's form is named ahead of a fault of a count that stands before it.
 ///
 /// The case rejects a reader that holds the member to a whole number alone, which takes all
@@ -970,6 +972,8 @@ fn the_reader_refuses_a_phase_line_with_no_count_of_the_poll_s_turns_and_a_count
     assert!(lines[closes - 1].starts_with("{\"phase\":\"read_back\",\"end_us\":"));
     for pair in [
         [stating(opens, None), stating(closes, None)],
+        [stating(opens, None), stating(closes, Some(27))],
+        [stating(opens, Some(26)), stating(closes, None)],
         [stating(opens, Some(27)), stating(closes, Some(1))],
     ] {
         assert_eq!(read(with(&pair).as_bytes()), whole);
@@ -984,4 +988,16 @@ fn the_reader_refuses_a_phase_line_with_no_count_of_the_poll_s_turns_and_a_count
     assert_ne!(row.1, lines[5]);
     let formless = "line 6: is no row of the phase steady in form 2";
     assert_eq!(refused(&[stating(2, None), row]), Err(formless.to_owned()));
+    // A fall ahead of a missing count, and a missing count ahead of a fall, each in two phases.
+    let fall = "line 4: is the closing line of the phase load whose poll_turns, 5, stands under the 6 \
+                of its opening line";
+    assert_eq!(
+        refused(&[stating(2, Some(6)), stating(5, None)]),
+        Err(fall.to_owned())
+    );
+    let missing = "line 2: is the opening line of the phase load and states no poll_turns";
+    assert_eq!(
+        refused(&[stating(2, None), stating(5, Some(27))]),
+        Err(missing.to_owned())
+    );
 }

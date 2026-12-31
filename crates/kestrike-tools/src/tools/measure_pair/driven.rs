@@ -48,8 +48,8 @@
 //! command's marks is refused, so a line holds a member of a mark's name only as its mark.
 //!
 //! The phases `load`, `steady` and `saturation` follow in that order, each opened by
-//! `{"phase":NAME,"begin_us":N,"counters":C,"handle_counters":H}` and closed by the same
-//! line with `end_us` in the place of `begin_us`, with
+//! `{"phase":NAME,"begin_us":N,"counters":C,"handle_counters":H,"poll_turns":T}` and closed by
+//! the same line with `end_us` in the place of `begin_us`, with
 //! rows `[intended_us,start_us,end_us,op,key,bytes,outcome,compared,attempted_us,owner,order,
 //! in_flight,engine_us]` between the two. `C` is what the client counted of its port at that
 //! bound, read outside the phase's span: an array of six members, the port's five allowance
@@ -57,8 +57,8 @@
 //! link-local traffic, and then the receiving port's count of missed frames, each a whole
 //! number or `null` where the client gave none. `H` is the client's own counters at that
 //! bound, an object of whole numbers under the names the client gives them; a counter the
-//! client does not have is absent, and the reader takes every name. Behind those a phase line
-//! states `poll_turns`, a whole number, the cumulative count of turns of the thread that
+//! client does not have is absent, and the reader takes every name. `T`, the member
+//! `poll_turns`, is a whole number, the cumulative count of turns of the thread that
 //! turns the client's poll, read at the line's bound: a line whose driver has no count states
 //! no such member, and a header whose `members` name it is refused, since the count belongs to
 //! a phase's bound. The reader holds the member to a whole number where a line states it. A
@@ -71,7 +71,8 @@
 //! between two phases. The counts are held once every line stands in its form, so a fault of
 //! a line's form is named ahead of a fault of a count. Between the closing line
 //! of `steady` and the opening line of `saturation` stand an opening and a closing line of the
-//! word `read_back`, of the same members, with no row between them: the two lines bound the
+//! word `read_back`, of the same members but that neither needs a `poll_turns`, with no row
+//! between them: the two lines bound the
 //! read-back's checks and open no phase. The reader holds their stamps to the file's order,
 //! the opening one at or behind the end of `steady`, the closing one at or behind the opening
 //! one and the begin of `saturation` at or behind the closing one, and keeps nothing of them:

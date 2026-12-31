@@ -6178,8 +6178,9 @@ order takes from the build record of the volume case, where every page read retu
 exit 1, that word beside a failed page line with a `state` and beside a file with no page line. For a
 file of that form `lines` prints no line and creates no record, at exit 1, unless the call states
 `--purpose pilot`; with it, the lines are those of the file's rows and the record names the form. A call
-that states neither word beside a first unit's file whose every page read returned reads it as a second
-unit's: the form of such a file is the order's to state.
+without `--page-lines first-unit-form` beside a first unit's file whose every page read returned reads it
+as a second unit's, also where it states `--purpose pilot`: the form of such a file is the order's to
+state, and its pilot states both words.
 
 The tool exits 0 once its output is written whole, 1 for an input that is unread or refused, for a
 reservation that finds no memory and for a record that is not created, a path that holds an entry among

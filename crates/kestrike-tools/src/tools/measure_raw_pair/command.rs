@@ -319,9 +319,9 @@ fault. For a file of that form lines prints no line and creates no record, with 
 on standard error that names the file, unless the call states --purpose pilot; another value of that flag
 is a usage fault. The refusal stands behind the reads of both files, so a pair that is refused for another
 cause keeps that cause's sentence. With --purpose pilot the lines are those of the file's rows, and the
-word changes nothing of a file that is not of that form. A call that states neither word beside a first
-unit's file whose every page read returned reads it as a second unit's: the form of such a file is the
-order's to state.
+word changes nothing of a file that is not of that form. A call without --page-lines first-unit-form
+beside a first unit's file whose every page read returned reads it as a second unit's, also where it
+states --purpose pilot: the form of such a file is the order's to state, and its pilot states both words.
 The wire's file holds no page line.
 Each line of a rate part of the wire's file, its opening line and its closing line, holds one member more
 behind its stamp: counters, an object of client and owner, the allowance counters of the pinger's port and of
@@ -749,9 +749,9 @@ pub fn judged(
     // patches its writer's checkout held. The reference states the commit's own.
     let Reference { commit, patches } = reference;
     if device.commit() != commit || device.patches() != patches {
-        let (built, stated) = (device.commit(), device.patches());
+        let (built, patched) = (device.commit(), device.patches());
         return Err(format!(
-            "{volume:?} and {wire:?} name the commit {built} and state the patch set {stated}, and the \
+            "{volume:?} and {wire:?} name the commit {built} and state the patch set {patched}, and the \
              reference names the commit {commit} with the patch set {patches}"
         ));
     }
@@ -830,13 +830,13 @@ pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<Written, (u8, 
             reference,
             given,
             record,
-            stated: said,
+            stated,
         } => {
-            let stated = input::file(&reference, REFERENCE_BYTES);
-            let stated = stated.and_then(|bytes| Reference::read(&bytes));
-            let stated = stated.map_err(|reason| (1, format!("{reference:?}: {reason}")))?;
+            let ordered = input::file(&reference, REFERENCE_BYTES);
+            let ordered = ordered.and_then(|bytes| Reference::read(&bytes));
+            let ordered = ordered.map_err(|reason| (1, format!("{reference:?}: {reason}")))?;
             let asked = record.is_some();
-            let output = judged(&workload, &volume, &wire, &stated, &given, said, asked);
+            let output = judged(&workload, &volume, &wire, &ordered, &given, stated, asked);
             let output = output.map_err(|reason| (1, reason))?;
             let sentences = [output.notes, output.observed];
             Ok((output.lines, sentences, record.zip(output.record)))

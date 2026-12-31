@@ -3897,11 +3897,16 @@ fn a_file_whose_failed_lines_hold_no_state_holds_its_looks_to_the_case_s_order()
 /// keeps the parts' rows as it reads them from the same file with no name, which is a second unit's for it:
 /// the named file is of the first unit's form and is not stateless. A file whose failed lines hold no
 /// `state` reads under the name as it reads without it, each reading stated as [`STATELESS`]. The name fits
-/// no other file: a failed page line that holds a `state` is refused at its line, here the open reading of
-/// the open part at line 2, and a file with no page line at the line behind its header.
+/// no other file: a failed page line that holds a `state` is refused at its line, the open reading of
+/// the open part at line 2 in one file and the sixth reading alone, behind five that returned a page, in
+/// another, which reads with no name; and a file with no page line is refused at the line behind its
+/// header. A line 2 that is no JSON value keeps its own fault under the name, with whole page lines behind
+/// it: the reader says of no such line that the file holds no page line.
 ///
 /// The case rejects a reader that takes the call's name for nothing: it would keep the page values of the
-/// first file and take the last two.
+/// first file and take the files with a state and the one with no page line. It rejects as well a reader
+/// that looks for a state at the file's first reading alone, and one that names a broken line 2 as a file
+/// with no page line.
 #[test]
 fn a_file_that_the_call_names_as_the_first_unit_s_form_holds_no_state_and_both_readings() {
     let plain = samples(Which::Volume, 3);
@@ -3946,6 +3951,40 @@ fn a_file_that_the_call_names_as_the_first_unit_s_form_holds_no_state_and_both_r
              readings of the statistics page at every part"
         )
     );
+    // A state on a later reading alone: the sixth reading failed with its state, behind five readings
+    // that returned a page.
+    let status = "the page command completed with the status word 0x0004";
+    let sixth = page_lines("close", (8_021_021, 8_021_022, 6));
+    let failed = failed_line("close", "failed", status);
+    let later = held.replacen(&sixth, &failed, 1);
+    assert!(read(Which::Volume, &later).is_ok());
+    let ahead = later.find(&failed).expect("the failed line stands");
+    let at = later[..ahead].matches('\n').count() + 1;
+    assert!(
+        at > 2,
+        "the failed line stands behind readings that returned a page"
+    );
+    let stated = read_named(&later).expect_err("a later state stands under the name");
+    assert_eq!(
+        (stated.line, stated.reason.as_str()),
+        (
+            at,
+            "is a failed page line with a state, and the call names the file as the first unit's form, \
+             whose failed page lines hold none"
+        )
+    );
+    // A line 2 that is no JSON value, with the file's page lines behind it.
+    let (header, parts) = held.split_once('\n').expect("a header line");
+    let broken = format!("{header}\n{{\"page\":\n{parts}");
+    let fault = read_named(&broken).expect_err("a broken line stands under the name");
+    assert_eq!(fault.line, 2);
+    assert!(
+        fault.reason.starts_with("is no JSON value: "),
+        "{}",
+        fault.reason
+    );
+    let unnamed = read(Which::Volume, &broken).expect_err("a broken line is refused");
+    assert_eq!((fault.line, fault.reason), (unnamed.line, unnamed.reason));
 }
 
 /// The reader holds each page line to its form and the stamps of a part's page lines to the case's order.
