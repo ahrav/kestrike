@@ -3066,7 +3066,13 @@ mod format_words {
             ),
             (
                 census("family=Census reads=1-1 writes=1-2\n"),
-                "the rows are no format set: Range(Census)",
+                "the family Census is no row of a set: a row's ranges run low to high, and its reads hold every \
+                 version it writes",
+            ),
+            (
+                census("family=Census reads=2-1 writes=1-1\n"),
+                "the family Census is no row of a set: a row's ranges run low to high, and its reads hold every \
+                 version it writes",
             ),
         ] {
             let (present, target) = (dir.join("present.set"), dir.join("target.set"));
