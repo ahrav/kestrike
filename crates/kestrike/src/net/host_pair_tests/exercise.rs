@@ -4120,8 +4120,8 @@ fn left_service(run: &crate::bind::supervise::Run) -> Option<crate::failover::re
 /// the second child and at the third.
 ///
 /// - The first child behind the killed one serves: the case goes on.
-/// - It ended at status 10 and no mark stands, on a host whose IOMMU class lists no unit: its proofs
-///   passed and lifted the mark. The child behind it decides: it serves, and the case goes on; it ended,
+/// - It ended at status 10 and no mark stood at the read, on a host whose IOMMU class lists no unit:
+///   the read holds that end and no mark, which a proof that passed and lifted the mark leaves. The child behind it decides: it serves, and the case goes on; it ended,
 ///   with or without a service, and the cycle is not met. On a host whose class lists a unit or did not
 ///   read, no owner lays a mark and no start proves under one: the cycle is not met, with the class.
 /// - It ended at status 10 and the mark stands, or the mark did not read: its proof was refused, or is
@@ -4191,13 +4191,13 @@ fn followed(
         (Some(Waited::Exit(10)), None) => return Followed::Mark,
         (Some(Waited::Exit(10)), Some(Some(false))) => match iommu {
             Some(false) => {
-                format!("{second_line}, ended at exit=10 and left no mark: its proofs passed")
+                format!("{second_line}, ended at exit=10 and no mark stood at the read")
             }
             class => {
                 let class = ["unread", "present"][usize::from(class == Some(true))];
                 let what = format!(
-                    "ended at exit=10 and left no mark on a host whose IOMMU class reads {class}: \
-                     a proof under the mark is a host with no IOMMU's alone"
+                    "ended at exit=10 and no mark stood at the read, on a host whose IOMMU class \
+                     reads {class}: a proof under the mark is a host with no IOMMU's alone"
                 );
                 return unmet(format!("{second_line}, {what}"), rest);
             }
@@ -8462,7 +8462,7 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
     };
     let unmet = |words: &str| unmet_with(words, "", 0);
     let third = "the start behind the kill, incarnation=3";
-    let passed = format!("{third}, ended at exit=10 and left no mark: its proofs passed");
+    let passed = format!("{third}, ended at exit=10 and no mark stood at the read");
     let behind = "; a start stands behind the start that was turned down, incarnation=";
 
     // The successor serves: no read of the mark, no stop.
@@ -8581,8 +8581,8 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
     // is no passed proof where the class lists a unit or did not read.
     for (class, word) in [(Some(true), "present"), (None, "unread")] {
         let turned = format!(
-            "{third}, ended at exit=10 and left no mark on a host whose IOMMU class reads {word}: \
-             a proof under the mark is a host with no IOMMU's alone"
+            "{third}, ended at exit=10 and no mark stood at the read, on a host whose IOMMU class \
+             reads {word}: a proof under the mark is a host with no IOMMU's alone"
         );
         assert_eq!(
             run_on(&[&proved], Some(false), Some(0), class, &[]),
