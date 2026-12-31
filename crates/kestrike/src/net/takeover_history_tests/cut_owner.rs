@@ -68,7 +68,7 @@ use super::deposed_commands::{hold_a_write, takeover_around};
 use super::*;
 use crate::failover::evidence::PREEMPT_ABORTED;
 use crate::failover::report::Withdrawal;
-use crate::failover::serving::{Cause, Deposing};
+use crate::failover::serving::Cause;
 use crate::host::cycle::CycleEnd;
 use crate::host::duties::capture_tests::policy_bounded;
 use crate::host::duties::{Open, Periods};
