@@ -69,16 +69,19 @@
 //!
 //! Bounds of the single-reach proof: one call each of `Evidence::opened` and `Evidence::instance` over one survey
 //! row and, where either gave evidence, one call of `single_reach` over a second record, at Kani's default
-//! unwinding. The row holds a shard record of the same generator with any label or none and with its attempt or 0;
-//! one entry, of the owner's host or another, for the record's shard and volume or others, with one of two roles,
-//! the record's tenure, another or none, the metadata of any `MetadataOutcome` or none, any of three phases, a
-//! serving state or none, a readiness or none and either of two ends or none; one attach or ended event of the
-//! owner's host or another at any sequence number, naming either of two instances or none; one terminated instance
-//! of those two; any reading of the owner or none, any parked time and dwell, any judgement, any count of error
-//! views or none, and any loss tick count. The loops of the two forms run over that one entry, one event and one
-//! terminated instance. The second record takes each of its generation, owner, attempt, reach, label, active
-//! volume and shard from the first or draws it anew, and the evidence that judges it is of either form where both
-//! gave one.
+//! unwinding. The row holds a shard record of the same generator with any label or none and with its attempt or 0.
+//! That generator narrows two inputs this proof reads: it draws each volume name from three distinct names, and a
+//! binding, where the record holds one, names one fixed instance. The two forms and the decision read a volume
+//! name and an instance only through equality. Beside the record the row holds one entry, of the owner's host or
+//! another, for the record's shard or another and for the record's volume or any of the three names, with one of
+//! two roles, the record's tenure, another or none, the metadata of any `MetadataOutcome` or none, any of three
+//! phases, a serving state or none, a readiness or none and either of two ends or none; one attach or ended event
+//! of the owner's host or another at any sequence number, naming the fixed instance, one other instance or none;
+//! one terminated instance of those two; any reading of the owner or none, any parked time and dwell, any
+//! judgement, any count of error views or none, and any loss tick count. The loops of the two forms run over that
+//! one entry, one event and one terminated instance. The second record takes each of its generation, owner,
+//! attempt, reach, label, active volume and shard from the first or draws it anew, a volume from the same three
+//! names, and the evidence that judges it is of either form where both gave one.
 //!
 //! Bounds of the two harnesses of `belongs` and `nameable`: both judgments are loop-free and read the shard a
 //! record names and no other field, so no volume name reaches either. The proof makes one call of each judgment,
