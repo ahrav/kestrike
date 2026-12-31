@@ -33,7 +33,9 @@ use kestrike::bind::HeldDirectory;
 use kestrike::failover::loss::Phase;
 use kestrike::failover::records::Host;
 use kestrike::failover::report::ReportError;
-use kestrike::failover::report::status::{Class, MAX_LEN, SCHEMA, StatusKey, StoreAlarm, ZonePart};
+use kestrike::failover::report::status::{
+    Class, MAX_LEN, SCHEMA, Stamp, StatusKey, StoreAlarm, ZonePart,
+};
 use kestrike::failover::rollout::GateReading;
 use kestrike::failover::standbys::Zone;
 #[cfg(doc)]
@@ -658,8 +660,10 @@ pub fn sealed_stamp(
     key.sealed_at(writer, &bytes).map_err(Unstamped::Refused)
 }
 
-/// Returns the part of `zone` in `status.sealed` of the state directory at `state`, or `None` where the status
-/// the file holds has no part of that zone. The read takes no lock of the directory and opens the file by its
+/// Returns the stamp of the status in `status.sealed` of the state directory at `state` and its part of `zone`,
+/// the part `None` where the status
+/// the file holds has no part of that zone. Both are of the one status that the one read accepted. The read
+/// takes no lock of the directory and opens the file by its
 /// path, so it runs beside a service that publishes there: a publish replaces the file whole by a rename, and
 /// the read gives one tick's status. The file passes the checks of [`sealed_stamp`]'s read, and its bytes verify
 /// under `key` as a status of `writer` through a reader that keeps nothing.
@@ -672,7 +676,7 @@ pub fn zone_part(
     writer: Host,
     key: StatusKey,
     zone: Zone,
-) -> Result<Option<ZonePart>, Unstamped> {
+) -> Result<(Stamp, Option<ZonePart>), Unstamped> {
     let bytes = sealed_bytes(&state.join(SEALED))?;
     key.sealed_part(writer, zone, &bytes)
         .map_err(Unstamped::Refused)

@@ -2,7 +2,8 @@
 //! contract, `failover/report/status_contract.json` in `kestrike`.
 //!
 //! A field the contract names `zones.<path>` stands at `<path>` of the view. Each count table holds one member per
-//! label. Each label uses its variant's kebab-case name. [`Field`] takes such a name and gives the member it
+//! label. Each label uses its variant's kebab-case name. [`stamp`] renders the stamp of a sealed status under the
+//! five names the contract holds outside `zones.`. [`Field`] takes a name of either kind and gives the member it
 //! names.
 
 use std::fmt::Debug;
@@ -11,7 +12,7 @@ use kestrike::failover::loss::Health;
 use kestrike::failover::report::Members;
 use kestrike::failover::report::status::{
     ALARMS, ATTACHES, Budgets, CLASSES, CREATES, DECISIONS, ENROLLMENTS, RECEIPTS, RECLAIMS,
-    REFUSED, RESERVATIONS, STANDBYS, STEP_ERRORS, ZonePart, closed_at, health_at, need_at,
+    REFUSED, RESERVATIONS, STANDBYS, STEP_ERRORS, Stamp, ZonePart, closed_at, health_at, need_at,
     verdict_at,
 };
 use kestrike::failover::standbys::{Closed, Need, Zone};
@@ -189,41 +190,75 @@ pub fn view(part: &ZonePart) -> Value {
     })
 }
 
-/// One member of a zone part's view under the name the contract and the runbooks write for it: `zones.` and the
-/// member's path, its names joined by `.`.
+/// The members of a stamp under the names the contract holds outside `zones.`: `sealed_at_us`, `sequence` and
+/// `writer`, the object of `boot`, the nonce in hexadecimal digits, and `host`.
+fn stamped(host: u64, boot: &[u8; 16], sequence: u64, sealed_at_us: u64) -> Value {
+    json!({
+        "sealed_at_us": sealed_at_us,
+        "sequence": sequence,
+        "writer": { "boot": crate::status::hex(boot), "host": host },
+    })
+}
+
+/// The view of `stamp`, the stamp of a sealed status, under the contract's names for its members.
+pub fn stamp(stamp: &Stamp) -> Value {
+    let writer = &stamp.writer;
+    stamped(
+        writer.host.get(),
+        &writer.boot,
+        stamp.sequence,
+        stamp.sealed_at_us,
+    )
+}
+
+/// One member of a sealed status under the name the contract and the runbooks write for it: `zones.` and the
+/// path of a member of a zone part's view, its names joined by `.`, or one of the five names of the stamp.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field(Vec<String>);
 
 impl Field {
-    /// The field `name` names, or `None` for a name of no member. The members are those of [`view`] over
-    /// `ZonePart::blank` with each gauge known, so `used` and `limit` below a gauge are names. Each name can be
-    /// selected on the view of any part, and not every part's view holds a member at it: a gauge that reads
+    /// The field `name` names, or `None` for a name of no member. The members of a part are those of [`view`]
+    /// over `ZonePart::blank` with each gauge known, so `used` and `limit` below a gauge are names. Each name can
+    /// be selected on the view of any part, and not every part's view holds a member at it: a gauge that reads
     /// `null` holds no `used`, and [`Field::of`] gives `null` for a member below it. A blank part has no row,
-    /// and a name leads through objects alone, so no name stands below `zones.rows`.
+    /// and a name leads through objects alone, so no name stands below `zones.rows`. `zones` alone names no
+    /// member: it is the whole part. The members of the stamp are those of [`stamp`].
     pub fn named(name: &str) -> Option<Self> {
-        let path: Vec<String> = (name.strip_prefix("zones.")?.split('.'))
-            .map(str::to_owned)
-            .collect();
-        let known = Members::Known { used: 0, limit: 0 };
-        let mut shape = ZonePart::blank(Zone(0));
-        shape.census = known;
-        shape.attaches.pairs = known;
-        shape.hosts.silent = known;
-        shape.budgets = Budgets {
-            attempts: known,
-            generation: known,
-            lsn: known,
+        let path: Vec<String> = name.split('.').map(str::to_owned).collect();
+        let (shape, members) = match path.split_first()? {
+            (first, members) if first == "zones" => {
+                let known = Members::Known { used: 0, limit: 0 };
+                let mut part = ZonePart::blank(Zone(0));
+                part.census = known;
+                part.attaches.pairs = known;
+                part.hosts.silent = known;
+                part.budgets = Budgets {
+                    attempts: known,
+                    generation: known,
+                    lsn: known,
+                };
+                (view(&part), members)
+            }
+            _ => (stamped(0, &[0; 16], 0, 0), &path[..]),
         };
-        let shape = view(&shape);
-        path.iter()
+        if members.is_empty() {
+            return None;
+        }
+        members
+            .iter()
             .try_fold(&shape, |at, member| at.as_object()?.get(member))?;
         Some(Self(path))
     }
 
-    /// The member this field names in `view`, the view of a part. A member below a gauge that reads `null`
-    /// reads `null`.
-    pub fn of<'a>(&self, view: &'a Value) -> &'a Value {
-        self.0.iter().fold(view, |at, member| match at {
+    /// The member this field names of a status: of `part`, the view of its zone part, for a name under `zones.`,
+    /// and of `stamp`, the view of its stamp, for every other. A member below a gauge that reads `null` reads
+    /// `null`.
+    pub fn of<'a>(&self, stamp: &'a Value, part: &'a Value) -> &'a Value {
+        let (root, members) = match self.0.split_first() {
+            Some((first, members)) if first == "zones" => (part, members),
+            _ => (stamp, &self.0[..]),
+        };
+        members.iter().fold(root, |at, member| match at {
             Value::Null => at,
             _ => &at[member.as_str()],
         })

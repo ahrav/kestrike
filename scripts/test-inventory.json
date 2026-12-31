@@ -11384,6 +11384,8 @@
             "viewers::sealed::sealed_under_a_configuration_of_zone_2_prints_that_zone_s_part_of_a_status_of_two_zones",
             "viewers::sealed::sealed_prints_the_seal_s_part_beside_a_status_json_that_disagrees_with_it",
             "viewers::sealed::a_refused_seal_prints_no_named_field_also_beside_a_status_json",
+            "viewers::sealed::each_name_of_the_seal_s_stamp_prints_that_member_of_the_accepted_status",
+            "viewers::sealed::an_old_seal_is_told_from_a_fresh_one_by_the_stamp_the_word_prints",
             "viewers::report::report_prints_each_entry_of_a_report_of_two_volumes_in_the_report_s_order",
             "running_file::the_running_line_states_the_file_the_process_executes_and_the_unit_s_line_the_file_at_its_path",
             "running_file::replies_that_differ_in_the_invocation_alone_or_in_the_process_id_alone_bind_no_running_file",

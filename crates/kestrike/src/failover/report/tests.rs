@@ -3889,7 +3889,8 @@ fn status_readers(sources: &[(String, String)]) -> Vec<String> {
 /// followed `path` attribute (`clients_closed_tests::reached`) is read as a source outside the status module. The
 /// check reads type names, so a source that holds a decoded status through an inferred type passes it. The module
 /// gives out two things of an accepted status, each through a function of `StatusKey` whose reader keeps nothing:
-/// its seal stamp (`sealed_at`) and one zone's part (`sealed_part`). One non-test source outside the module names
+/// its seal stamp (`sealed_at`) and one zone's part beside the stamp of its status (`sealed_part`). One non-test
+/// source outside the module names
 /// either, the reconciler's status file, among the workspace's `src` trees and the files that a binary takes from
 /// outside them alike: a planted call of each in such a file is found, which a scan of the `src` trees alone
 /// passes. That file hands the part on under one name, `zone_part`, and one further source names it, the

@@ -271,6 +271,129 @@ mod sealed {
         }
     }
 
+    /// Each of the five names the contract holds outside `zones.` is a name `--field` takes: the run ends 0
+    /// and prints, on one line, the member that the contract's view of the sealed case holds there, the
+    /// writer's boot as hexadecimal digits in a JSON string. Over a status that holds no part of the
+    /// configuration's zone each of the five ends 1 on the line of such a status, as a name under `zones.`
+    /// does.
+    #[test]
+    fn each_name_of_the_seal_s_stamp_prints_that_member_of_the_accepted_status() {
+        let scratch = Scratch::new("sealed-stamp");
+        let contract = contract();
+        let config = configured(&scratch, &contract);
+        let names: Vec<&str> = (contract["fields"].as_array().unwrap().iter())
+            .map(|name| name.as_str().unwrap())
+            .filter(|name| *name != "zones" && !name.starts_with("zones."))
+            .collect();
+        let stamp = [
+            "sealed_at_us",
+            "sequence",
+            "writer",
+            "writer.boot",
+            "writer.host",
+        ];
+        assert_eq!(names, stamp);
+        for case in ["one-zone", "held-raised", "two-zones"] {
+            let view = &contract["cases"][case]["view"];
+            publish(&scratch, &sealed_bytes(&contract["cases"][case]), 0o600);
+            for name in stamp {
+                let (code, printed, errors) = ended(&sealed(&scratch, &config, &["--field", name]));
+                assert_eq!((code, errors.as_str()), (Some(0), ""), "{case} {name}");
+                assert_eq!(
+                    printed.matches('\n').count(),
+                    1,
+                    "{case} {name}: {printed:?}"
+                );
+                assert!(printed.ends_with('\n'), "{case} {name}: {printed:?}");
+                let printed: Value = serde_json::from_str(&printed).unwrap();
+                let member = name.split('.').fold(view, |at, key| &at[key]);
+                assert!(!member.is_null(), "{case} {name}");
+                assert_eq!(&printed, member, "{case} {name}");
+            }
+        }
+        let lines = [
+            ("sealed_at_us", "1750000000000000\n"),
+            ("sequence", "1\n"),
+            ("writer.boot", "\"3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c\"\n"),
+            ("writer.host", "723685415333072913\n"),
+            (
+                "writer",
+                "{\"boot\":\"3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c\",\"host\":723685415333072913}\n",
+            ),
+        ];
+        for (name, line) in lines {
+            let output = sealed(&scratch, &config, &["--field", name]);
+            assert_eq!(
+                ended(&output),
+                (Some(0), line.to_owned(), String::new()),
+                "{name}"
+            );
+        }
+        publish(&scratch, &sealed_bytes(&contract["cases"]["empty"]), 0o600);
+        let partless =
+            "kestrike-reconciler: the state directory's status.sealed holds no part of zone 1\n";
+        for name in stamp {
+            let output = sealed(&scratch, &config, &["--field", name]);
+            assert_eq!(
+                ended(&output),
+                (Some(1), String::new(), partless.to_owned()),
+                "{name}"
+            );
+        }
+    }
+
+    /// Two statuses of one writer and one boot, sealed 564 days apart, hold the same part. The word prints
+    /// the same field for both and tells the old seal from the fresh one by the stamp it prints:
+    /// `sealed_at_us` and `sequence` are those of the seal that stands in the state directory, under one
+    /// `writer.boot` and the configuration's `writer.host`.
+    #[test]
+    fn an_old_seal_is_told_from_a_fresh_one_by_the_stamp_the_word_prints() {
+        use kestrike::failover::report::status::{StatusWriter, ZonePart};
+
+        let scratch = Scratch::new("sealed-age");
+        let contract = contract();
+        let config = configured(&scratch, &contract);
+        let writer = Host::new(723_685_415_333_072_913).unwrap();
+        let reconciler_key: [u8; 32] = unhex(contract["key"].as_str().unwrap()).try_into().unwrap();
+        let period = std::num::NonZeroU64::new(10_000_000).unwrap();
+        let mut sealer =
+            StatusWriter::new(writer, StatusKey::derive(&reconciler_key), period).unwrap();
+        let part = ZonePart {
+            tick: 41,
+            ..ZonePart::blank(Zone(1))
+        };
+        let (old, fresh) = (1_750_000_000_000_000_u64, 1_798_729_600_000_000_u64);
+        let mut boots = Vec::new();
+        for (sealed_at_us, elapsed_us, sequence) in [(old, 0, 1), (fresh, 10_000_000, 2)] {
+            let bytes = sealer
+                .seal(core::slice::from_ref(&part), sealed_at_us, elapsed_us)
+                .unwrap();
+            publish(&scratch, &bytes, 0o600);
+            let field = |name: &str| ended(&sealed(&scratch, &config, &["--field", name]));
+            let printed = |text: String| (Some(0), text, String::new());
+            assert_eq!(field("zones.tick"), printed("41\n".to_owned()));
+            assert_eq!(field("sealed_at_us"), printed(format!("{sealed_at_us}\n")));
+            assert_eq!(field("sequence"), printed(format!("{sequence}\n")));
+            assert_eq!(
+                field("writer.host"),
+                printed("723685415333072913\n".to_owned())
+            );
+            let (code, boot, errors) = field("writer.boot");
+            assert_eq!((code, errors.as_str()), (Some(0), ""));
+            let digits = boot
+                .strip_prefix('"')
+                .and_then(|boot| boot.strip_suffix("\"\n"))
+                .unwrap_or_else(|| panic!("{boot:?}"));
+            let hexadecimal = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
+            assert!(
+                digits.len() == 32 && digits.bytes().all(hexadecimal),
+                "{boot:?}"
+            );
+            boots.push(boot);
+        }
+        assert_eq!(boots[0], boots[1]);
+    }
+
     /// The word ends 1, with nothing on standard output and one line on standard error, where the state
     /// directory holds no `status.sealed`, where the file is no private file, where the reader refuses its bytes
     /// and where the accepted status holds no part of the configuration's zone.
@@ -424,7 +547,12 @@ mod sealed {
             "zones",
             "zones.",
             "tick",
-            "sequence",
+            "sealed_at",
+            "sealed_at_us.",
+            "writer.boot.hex",
+            "writer.zone",
+            "zones.sequence",
+            "zones.writer",
             "zones.rows.shard",
             "zones.rows.0",
             "zones.census.used.limit",
@@ -433,8 +561,9 @@ mod sealed {
         ];
         for name in unknown {
             let line = format!(
-                "`--field` names no field of a zone part: {name:?}; a field reads `zones.<path>` as the status \
-                 contract names it, and no name stands below `zones.rows`"
+                "`--field` names no field of a sealed status: {name:?}; a field reads `zones.<path>` as the \
+                 status contract names it, with no name below `zones.rows`, or is one of `sealed_at_us`, \
+                 `sequence`, `writer`, `writer.boot` and `writer.host`"
             );
             for config in [config.as_path(), absent] {
                 let output = sealed(&scratch, config, &["--field", name]);

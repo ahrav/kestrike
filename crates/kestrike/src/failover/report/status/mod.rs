@@ -48,7 +48,7 @@ mod part;
 
 pub(crate) use build::serves;
 pub use build::{Builder, CLEAR_TICKS, Clock, Memory, PageReads, STANDING_US};
-pub use codec::{StatusKey, StatusReader, StatusWriter};
+pub use codec::{Stamp, StatusKey, StatusReader, StatusWriter};
 pub use part::{
     ALARMS, ATTACHES, Alarmed, AttachOutcome, Attaches, BLOCKERS, Budgets, CLASSES, CREATES, Class,
     Create, DECISIONS, Decided, ENROLLMENTS, Enrollment, Events, ExceptionRow, Flags, HOLD_ALARMS,

@@ -1,7 +1,8 @@
 //! The read-only words `sealed` and `report`: each loads its configuration, prints its own lines and returns
 //! its exit code, for the binary to end with.
 //!
-//! [`sealed`] prints the zone part of the sealed status in the state directory, authenticated under the
+//! [`sealed`] prints the zone part of the sealed status in the state directory, or one member of that status,
+//! its stamp's among them, authenticated under the
 //! configuration's writer and status key, and [`report`] prints one host report file, authenticated under the
 //! report key the directory file holds for the report's writer.
 //!
@@ -33,7 +34,8 @@ fn loaded(config: &Path) -> Option<Service> {
 
 /// Runs `sealed` over the configuration at `config`: reads `status.sealed` of its state directory without the
 /// directory's lock and prints the part of the configuration's zone as the JSON of `part::view`, or with
-/// `field` that one member's JSON on one line.
+/// `field` that one member's JSON on one line: a member of the part, or a member of the stamp of the status the
+/// part stands in (`part::stamp`), both of the one status the one read accepted.
 ///
 /// It ends [`cli::EXIT_OK`] for an accepted status it printed. It ends [`cli::EXIT_OPEN`] behind one line on
 /// standard error where the file is absent, cannot be read or is refused (`status::Unstamped`'s words) and
@@ -46,9 +48,9 @@ pub fn sealed(config: &Path, field: Option<&Field>) -> u8 {
     };
     let zone = service.bounds().config().zone;
     let read = status::zone_part(service.state(), service.writer, service.status_key, zone);
-    let part = match read {
-        Ok(Some(part)) => part,
-        Ok(None) => {
+    let (stamp, part) = match read {
+        Ok((stamp, Some(part))) => (stamp, part),
+        Ok((_, None)) => {
             let (sealed, zone) = (status::SEALED, zone.0);
             cli::report(format_args!(
                 "the state directory's {sealed} holds no part of zone {zone}"
@@ -62,7 +64,7 @@ pub fn sealed(config: &Path, field: Option<&Field>) -> u8 {
     };
     let view = part::view(&part);
     let text = match field {
-        Some(field) => format!("{}\n", field.of(&view)),
+        Some(field) => format!("{}\n", field.of(&part::stamp(&stamp), &view)),
         None => format!("{view:#}\n"),
     };
     cli::reported(text.as_bytes(), cli::EXIT_OK, format_args!(""))

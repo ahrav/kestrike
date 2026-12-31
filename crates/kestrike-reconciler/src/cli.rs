@@ -185,7 +185,8 @@ pub enum Command {
     /// word and ends [`EXIT_OPEN`] once that write returns, as for every command.
     FormatSet,
     /// Prints the zone part of the sealed status in the configuration's state directory, or the one member
-    /// `field` names. It reads `status.sealed` without the directory's lock and writes nothing.
+    /// `field` names, of that part or of the status's stamp. It reads `status.sealed` without the directory's
+    /// lock and writes nothing.
     Sealed {
         config: PathBuf,
         field: Option<Field>,
@@ -388,7 +389,7 @@ fn install(args: &[String]) -> Result<Command, String> {
 }
 
 /// The `sealed` command of `args`, the arguments behind the word. A `--field` name is held to the members of a
-/// zone part's view here, ahead of any read.
+/// zone part's view and of a status's stamp here, ahead of any read.
 fn sealed(args: &[String]) -> Result<Command, String> {
     let (config, name) = match args {
         [flag, config] if flag == "--config" => (config, None),
@@ -403,8 +404,9 @@ fn sealed(args: &[String]) -> Result<Command, String> {
     };
     let unknown = |name: &String| {
         format!(
-            "`--field` names no field of a zone part: {name:?}; a field reads `zones.<path>` as the status \
-             contract names it, and no name stands below `zones.rows`"
+            "`--field` names no field of a sealed status: {name:?}; a field reads `zones.<path>` as the status \
+             contract names it, with no name below `zones.rows`, or is one of `sealed_at_us`, `sequence`, \
+             `writer`, `writer.boot` and `writer.host`"
         )
     };
     let field = name

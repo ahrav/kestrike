@@ -69,6 +69,14 @@ const _: () = assert!(PART_LEN == 648 && ROW_LEN == 14 && super::MAX_LEN == 17_6
 #[derive(Clone, Copy)]
 pub struct StatusKey(pub [u8; 32]);
 
+/// The stamp of one accepted status: its writer, the writer boot's sequence and the seal time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    pub writer: WriterId,
+    pub sequence: u64,
+    pub sealed_at_us: u64,
+}
+
 impl StatusKey {
     /// The status key of `reconciler_key` authenticates statuses in an HMAC domain of their own.
     pub fn derive(reconciler_key: &[u8; 32]) -> Self {
@@ -81,9 +89,9 @@ impl StatusKey {
         Ok(status.sealed_at_us)
     }
 
-    /// The part of `zone` in the status `bytes` hold, accepted under this key as a status of `writer` by a reader
-    /// that keeps nothing, so the same bytes give the same part again; `None` where the accepted status holds no
-    /// part of `zone`.
+    /// The stamp of the status `bytes` hold and its part of `zone`, accepted under this key as a status of
+    /// `writer` by a reader that keeps nothing, so the same bytes give the same answer again; the part is `None`
+    /// where the accepted status holds no part of `zone`.
     ///
     /// # Errors
     ///
@@ -93,10 +101,16 @@ impl StatusKey {
         writer: Host,
         zone: Zone,
         bytes: &[u8],
-    ) -> Result<Option<ZonePart>, ReportError> {
+    ) -> Result<(Stamp, Option<ZonePart>), ReportError> {
         let key = |host| (host == writer).then_some(self);
         let status = StatusReader::default().accept(bytes, key)?;
-        Ok(status.zones.into_iter().find(|part| part.zone == zone))
+        let stamp = Stamp {
+            writer: status.writer,
+            sequence: status.sequence,
+            sealed_at_us: status.sealed_at_us,
+        };
+        let part = status.zones.into_iter().find(|part| part.zone == zone);
+        Ok((stamp, part))
     }
 }
 
@@ -577,10 +591,11 @@ pub(super) mod tests {
         }
     }
 
-    /// `sealed_part` gives the part of the zone it is asked for from a status of two zones, `None` for a zone the
-    /// status holds no part of, and the reader's refusal under another writer and under another key. Its reader
-    /// keeps nothing: the same bytes give the same part a second time, where a reader that kept their sequence
-    /// answers `Duplicate`.
+    /// `sealed_part` gives the stamp of the accepted status and the part of the zone it is asked for from a status
+    /// of two zones, `None` for a zone the status holds no part of, and the reader's refusal under another writer
+    /// and under another key. Its reader keeps nothing: the same bytes give the same answer a second time, where a
+    /// reader that kept their sequence answers `Duplicate`. The stamp is the status's own: the writer's second
+    /// seal, one period later, reads sequence 2 and the later seal time under the same boot.
     #[test]
     fn sealed_part_gives_one_zone_s_part_of_an_accepted_status_and_keeps_nothing() {
         let (writer, other) = (Host::new(7).unwrap(), Host::new(8).unwrap());
@@ -590,16 +605,30 @@ pub(super) mod tests {
             ..ZonePart::blank(Zone(zone))
         });
         let period = NonZeroU64::new(1_000).unwrap();
-        let bytes = fixed(writer, [0x3C; 16], key, period)
-            .seal(&parts, 1_750_000_000_000_000, 0)
-            .unwrap();
+        let mut sealer = fixed(writer, [0x3C; 16], key, period);
+        let bytes = sealer.seal(&parts, 1_750_000_000_000_000, 0).unwrap();
+        let stamp = |sequence, sealed_at_us| Stamp {
+            writer: WriterId {
+                host: writer,
+                boot: [0x3C; 16],
+            },
+            sequence,
+            sealed_at_us,
+        };
+        let first_seal = stamp(1, 1_750_000_000_000_000);
         for _ in 0..2 {
             let second = key.sealed_part(writer, Zone(2), &bytes);
-            assert_eq!(second, Ok(Some(parts[1].clone())));
+            assert_eq!(second, Ok((first_seal, Some(parts[1].clone()))));
         }
         let first = key.sealed_part(writer, Zone(1), &bytes);
-        assert_eq!(first, Ok(Some(parts[0].clone())));
-        assert_eq!(key.sealed_part(writer, Zone(3), &bytes), Ok(None));
+        assert_eq!(first, Ok((first_seal, Some(parts[0].clone()))));
+        let absent = key.sealed_part(writer, Zone(3), &bytes);
+        assert_eq!(absent, Ok((first_seal, None)));
+        let later = sealer.seal(&parts, 1_750_000_000_001_000, 1_000).unwrap();
+        assert_eq!(
+            key.sealed_part(writer, Zone(1), &later),
+            Ok((stamp(2, 1_750_000_000_001_000), Some(parts[0].clone())))
+        );
         let unlisted = key.sealed_part(other, Zone(1), &bytes);
         assert_eq!(unlisted, Err(ReportError::Writer));
         let forged = StatusKey([0xC4; 32]).sealed_part(writer, Zone(1), &bytes);
@@ -631,7 +660,8 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(&sealed[..6], b"RSTS\x00\x0d");
         assert_eq!(key.sealed_at(writer, &sealed), Ok(1_750_000_000_000_000));
-        assert_eq!(key.sealed_part(writer, Zone(1), &sealed), Ok(Some(part)));
+        let accepted = key.sealed_part(writer, Zone(1), &sealed);
+        assert_eq!(accepted.map(|(_, part)| part), Ok(Some(part)));
         assert_eq!(key.sealed_at(other, &sealed), Err(ReportError::Writer));
         assert_eq!(forged.sealed_at(writer, &sealed), Err(ReportError::Tag));
         for found in [12_u16, 14] {
