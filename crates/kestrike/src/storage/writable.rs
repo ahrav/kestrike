@@ -1079,7 +1079,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     ///
     /// # Errors
     ///
-    /// In this order, with no byte copied: `ForeignVolume`, `Lost`, `Closed`, `Bootstrapping`, `Revoked`, `LengthExceeded` when `input` runs past the payload, `Closed` for a fill with no write set that its publication handed back bound or ended with an `Incomplete` refusal, `TableFull` while the first extent's locator waits for the pool gate, `PoolExhausted` for the first buffer or the first call's write set, any refusal of the staged submit this call retried first, `Budget` included, then, for a non-empty `input`, `Lost` for a loss the volume reads behind that retry, then `TableFull` or `PoolExhausted` for the next extent's locator or first buffer, or `PoolExhausted` for a later buffer, before any byte was taken.
+    /// In this order, with no byte copied: `ForeignVolume`, `Lost`, `Closed`, `Bootstrapping`, `Revoked`, `Closed` for a fill with no write set that its publication handed back bound or ended with an `Incomplete` refusal, `LengthExceeded` when `input` runs past the payload, `TableFull` while the first extent's locator waits for the pool gate, `PoolExhausted` for the first buffer or the first call's write set, any refusal of the staged submit this call retried first, `Budget` included, then, for a non-empty `input`, `Lost` for a loss the volume reads behind that retry, then `TableFull` or `PoolExhausted` for the next extent's locator or first buffer, or `PoolExhausted` for a later buffer, before any byte was taken.
     ///
     /// # Panics
     ///
@@ -1568,6 +1568,11 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if self.refuted {
             return Err(ReceiveError::Refuted);
         }
+        // Each fill gets one write set. Publication ends that set even when a busy gate returns the fill bound.
+        let fresh = self.staging.is_none();
+        if fresh && (self.bound != 0 || self.spent) {
+            return Err(ReceiveError::Closed);
+        }
         if owed && !input.is_empty() && !stated {
             return Err(ReceiveError::Owed);
         }
@@ -1582,12 +1587,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             && part.is_none_or(|part| part.taken == 0 && part.behind == 0)
             && !owed
             && !stated;
-        let fresh = self.staging.is_none();
         if fresh {
-            // Each fill gets one write set. Publication ends that set even when a busy gate returns the fill bound.
-            if self.bound != 0 || self.spent {
-                return Err(ReceiveError::Closed);
-            }
             let locator = self.locate(0).ok_or(ReceiveError::TableFull)?;
             let whole = self.extent.layout.record_units() as u32;
             let first = match page {
