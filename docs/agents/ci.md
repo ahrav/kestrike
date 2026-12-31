@@ -258,16 +258,16 @@ Pull requests and pushes to `main` run, in dependency order:
    Kestrike's unit tests build as five test targets from one module
    tree: the library's; `net_unit`, which holds the tests of `net` but
    those of the test modules `crates/kestrike/src/net/mod.rs` declares
-   above its `unit_test!` and those of `client`, `owner` and
-   `takeover_history_tests::preserve_replay`, which define
-   their own; and `failover_unit`, which holds the
+   above its `unit_test!` and those of `body_check`, `client`, `owner`,
+   `takeover_history_tests::preserve_replay` and its sibling `join_replay`,
+   which define their own; and `failover_unit`, which holds the
    tests of `failover` but
    those of the seven test modules that define their own `unit_test!`, the
    Quint replays and the two modules of the `isa-aarch64` lane's tests,
    which those lanes run in the library's target by name, and the tests of
    `host`, whose `mod.rs` hands them to that target with no module that
    defines its own; and
-   `storage_unit`, which holds the tests of `storage` but those of the 39
+   `storage_unit`, which holds the tests of `storage` but those of the 42
    modules that define their own `unit_test!`: the SPDK hardware tests with
    the measurement cell and `warm_cycle`, which the hardware lane runs, and
    whose commands the binary `kestrike-measure` runs in each measurement once
