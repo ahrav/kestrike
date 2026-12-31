@@ -214,7 +214,7 @@ esac
 # It asks the Cargo of the toolchain STABLE names and starts with STABLE unset, where it asks none; every other
 # lane and the usage line read STABLE.
 [ "${1:-}" = plants-due ] || STABLE_CARGO=(cargo "+$STABLE")
-REGISTRY_TESTS=4
+REGISTRY_TESTS=5
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
 readonly CONTRACT_CASE
