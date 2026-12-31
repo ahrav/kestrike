@@ -722,9 +722,16 @@ escalate to `{escalation_owner}` with the rows.
   where the refused file is this run's own edit of the hold through step 1, take no repair of the directory file
   from that runbook: its restore is step 1's, by that step's Deviation and Rollback. Where that file is itself a
   restore that step 1's Rollback orders, follow that Rollback, and nothing more of this rule on a null version
-  applies. After the repair, take this review again on a fresh document whose `directory_version` is not null
+  applies.
+  Where the refused file is another run's edit of the hold through step 1, take no repair of the directory file from
+  that runbook either: its restore is that run's, by step 1's Deviation and Rollback, and the refusal goes to this
+  runbook's escalation owner, who decides nothing new.
+  After the repair, take this review again on a fresh document whose `directory_version` is not null
   before relying on the hold.
-  A row prints `need` only in state `Enrolling`, and
+  Where the refused file is no edit of this run and this run still needs the hold, take this review again on a fresh
+  document whose `directory_version` is not null before relying on the hold, whether behind RB-control-plane's repair
+  of the directory file or behind a rollback of that repair: either can leave `holds.operator` false. A row prints
+  `need` only in state `Enrolling`, and
   the operator hold adds no blocker to a row it stops. The zone host hold adds one to one row: while
   `holds.zone_host` reads true and `holds.operator` false, an `Enrolling` row in phase `Unreserved` with the need
   `Standby` whose candidate needs a new attach prints `NoEligibleHost` where it would print no blocker. The same

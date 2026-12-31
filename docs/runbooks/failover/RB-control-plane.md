@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 113 |
+| Revision | 114 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -170,7 +170,10 @@
 - **Effect:** READ-ONLY
 - **Precondition:** an entry point of this runbook fired, or [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard)
   referred `shard-blocked` here at its timeout beside an empty list, with the document's `format`, `zone`, `tick`
-  and `observed_at_us` and the record that no document that differs from it was read inside the window. For the
+  and `observed_at_us` and the record that no document that differs from it was read inside the window.
+  A run that step 2 of [RB-zone-hold](RB-zone-hold.md) or of [RB-zone-return](RB-zone-return.md) referred here on a
+  status document whose `directory_version` reads null meets this precondition as well, with that document, for this
+  step's reads alone: on that referral it takes no other step of this runbook. For the
   comparisons that steps 1 and 2 make with the unit's start, the `systemctl` of `{reconciler_host}` takes
   `--timestamp=unix`, as that of systemd 252 does. A `systemctl` that refuses the option prints no reply: that
   is a reading that failed, and steps 1 and 2 go by their Deviations for one, with no document counted and no

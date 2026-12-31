@@ -510,6 +510,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
     requires it. So a repaired file can leave the hold
     cleared, and while a file is refused the document reports the hold of the directory the loop last admitted
     (`survey` in `failover/zone_loop/plan.rs`).
+    Where the refused file is another run's edit of the hold through step 1 of RB-zone-hold, take no repair of the
+    directory file from [RB-control-plane](RB-control-plane.md): its restore is that run's, by that step's Deviation
+    and Rollback, and the refusal goes to `{escalation_owner}`, who decides nothing new.
     After the repair, read `holds.operator` on a fresh admitted tick and follow step 1 on that sample. Once an
     admitted sample reads true without calling for another read under the lock, run step 2 again, and where a
     row read `Unobserved`, on a tick that read that row's shard.
