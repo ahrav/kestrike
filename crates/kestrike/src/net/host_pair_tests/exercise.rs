@@ -806,7 +806,9 @@
 //! the read found>`, or `kill skipped: the state the kill could alter is not shown to be this cycle's
 //! alone: <what did not read>`. It masks nothing, sends no signal and fails with that line: the run is
 //! no pass, and the host stands as a case that ends ahead of its kill leaves it, with its unit serving
-//! and its binding held. A case that the look ahead of its `start` ended has bound nothing and started
+//! and its binding held, but for one end: a marker whose write is not confirmed behind its create may
+//! stand, whole or in part, its line says so, and the next kill form on the host turns down on it
+//! until it is removed. A case that the look ahead of its `start` ended has bound nothing and started
 //! no unit.
 //!
 //! The reads are of one instant. The reservation binds the lane's sweeps and controllers that run
@@ -6939,25 +6941,34 @@ fn group_marker(marker: &[u8], group: u32, boot: &str) -> bool {
     })
 }
 
+/// What a kill form says of a marker whose write was not confirmed behind its create.
+const MARKER_LEFT: &str = "the marker may stand, whole or in part, and the next kill form on this host \
+                           turns down on it until it is removed";
+
 /// Writes the marker `name` with `line` in the custody directory `custody` and confirms the write: the
 /// file is created by this call alone, synced with its directory, and read back as the line through
 /// the bounded reader of a marker ([`marker_bytes`]).
 ///
 /// # Errors
 ///
-/// What failed. No signal follows a marker whose write is not confirmed.
+/// What failed. No signal follows a marker whose write is not confirmed. A create that failed made
+/// no marker. Behind the create a write, a sync or the read back that fails leaves the marker where
+/// it was created, whole or in part, and the words say so ([`MARKER_LEFT`]): the host then does not
+/// stand as ahead of the kill, since the lane and the next kill form read that marker as another
+/// run's.
 fn marked(custody: &std::path::Path, name: &str, line: &str) -> Result<std::path::PathBuf, String> {
     let marker = custody.join(name);
     let failed = |error: std::io::Error| format!("the marker {}: {error}", marker.display());
+    let left = |error: std::io::Error| format!("{}; {MARKER_LEFT}", failed(error));
     let mut file = std::fs::File::create_new(&marker).map_err(failed)?;
-    file.write_all(line.as_bytes()).map_err(failed)?;
-    file.sync_all().map_err(failed)?;
-    let directory = std::fs::File::open(custody).map_err(failed)?;
-    directory.sync_all().map_err(failed)?;
+    file.write_all(line.as_bytes()).map_err(left)?;
+    file.sync_all().map_err(left)?;
+    let directory = std::fs::File::open(custody).map_err(left)?;
+    directory.sync_all().map_err(left)?;
     match marker_bytes(custody, name) {
         Some(read) if read == line.as_bytes() => Ok(marker),
         _ => Err(format!(
-            "the marker {} does not read back",
+            "the marker {} does not read back; {MARKER_LEFT}",
             marker.display()
         )),
     }
@@ -7155,7 +7166,7 @@ fn stored_in(state: &std::path::Path) -> Option<usize> {
 /// use ([`skipped`]), where a read shows state that is retained or does not show the state to be this
 /// cycle's alone, where the boot's id does not read, or where the marker's write is not confirmed. Its
 /// caller sends no signal behind such a line and prints it. The host stands as a case that ends ahead
-/// of its kill leaves it.
+/// of its kill leaves it, but for a marker that the line names as left ([`MARKER_LEFT`]).
 fn reserve_exclusive(
     profile: &str,
     binary: &str,
@@ -8405,6 +8416,20 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
     assert_eq!(std::fs::read_to_string(&written).unwrap(), marker);
     let again = sent(Ok(line), Ok(kept), Some(boot), &custody).expect_err("a marker that stood");
     assert!(again.starts_with(&format!("{skip}the marker ")), "{again}");
+    // A marker whose write is not confirmed behind its create stays where it was created, whole or
+    // in part, and its words say that the next kill form turns down on it: one longer than its
+    // reader's bound is created and synced and does not read back. A create that failed made no
+    // marker, and its words name the failure alone. Words that said of both that the host stands
+    // as ahead of the kill leave the marker unnamed.
+    let aside = dir.join("left");
+    std::fs::create_dir(&aside).unwrap();
+    let long = "x".repeat(usize::try_from(OPEN_BYTES).unwrap() + 1);
+    let stays = marked(&aside, &name, &long).expect_err("a marker that does not read back");
+    let left = "does not read back; the marker may stand, whole or in part, and the next kill form \
+                on this host turns down on it until it is removed";
+    assert!(stays.ends_with(left), "{stays}");
+    assert!(aside.join(&name).exists(), "the marker stays");
+    assert!(!unwritten.contains("may stand"), "{unwritten}");
     // The reservation that stays to the host's boot is witnessed only by a marker that reads as the
     // line this case wrote ([`kept_lines`]), through the bounded reader. A marker that is gone, and
     // one of another boot, give their row and no witness. A case that printed the witness ahead of
