@@ -437,8 +437,11 @@ fn a_fill_that_a_miss_asks_for_starts_ahead_of_a_row_that_is_due() {
 /// Two gets that miss are due at once, and the front is stepped again once the frames that end both stand in the link. One
 /// poll reads both, so both samples end at the one reading behind it, whatever the first of them costs the front's caller.
 /// That reading is the step's second, behind the one that opens the turn, so no start of the step stands ahead of it. The
-/// fills that the two misses ask for start behind it and leave in the same step. Both gets start at the reading of the
-/// turn that sent them. The caller's own cut at the end of a fill then ends the front, and it answers that cut again.
+/// fills that the two misses ask for start behind it and leave in the same step. Both gets start at the reading that opened
+/// the turn which sent them, by the clock's own list of its readings: the step that sends them reads twice for its first
+/// turn, once for each get and once for the end of the rows, so that reading is its sixth, and neither the one ahead of a
+/// get's flight nor the one behind the sending poll. The caller's own cut at the end of a fill then ends the front, and it
+/// answers that cut again.
 #[test]
 fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
     let sized = mixed(4);
@@ -449,7 +452,7 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
     let (rows, clock) = ([get(0, 0), get(0, 1)], Ticking::default());
     let (plan, tape) = (planned(&sized), Tape::checked(&rows).unwrap());
     let mut front = Front::tape((tape, now_us()), objects, &plan).unwrap();
-    let mut read = Vec::new();
+    let (mut read, mut sent_us, mut read_us) = (Vec::new(), 0, 0);
     watched_over(&plan, &mut |_| {}, &mut |turn| {
         let mut client = turn.client.borrow_mut();
         let ends = frames(&client.net, 0).into_iter();
@@ -470,25 +473,33 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
             assert_eq!(step(&mut |sample| panic!("{sample:?}")), sunk);
             return true;
         }
-        let readings = Cell::new(0);
+        let readings = RefCell::new(Vec::new());
         let take = &mut |sample: Sample| {
-            assert_eq!(readings.get(), 2, "a start ahead of the read of {sample:?}");
+            let count = readings.borrow().len();
+            assert_eq!(count, 2, "a start ahead of the read of {sample:?}");
             read.push((sample.start_us, sample.end_us));
             clock.last_us.set(clock.last_us.get() + 1_000);
             Ok(())
         };
         let clock = &mut || {
-            readings.set(readings.get() + 1);
-            clock.read(0)
+            let at = clock.read(0);
+            readings.borrow_mut().extend(at);
+            at
         };
+        let stood = client.in_flight();
         let step = front.step(&mut client, clock, take);
         assert_eq!(step, Ok(false));
+        match (stood, client.in_flight(), read.len()) {
+            (0, 2, 0) => sent_us = readings.borrow()[5],
+            (2, 2, 2) => read_us = readings.borrow()[1],
+            stands => assert_eq!(stands, (0, 0, 0), "ahead of the session"),
+        }
         let sent = frames(&client.net, 1).into_iter();
         let fills = sent.filter(|frame| frame.kind == Kind::PutBegin).count();
         assert_eq!(fills, read.len(), "the fills that left");
         false
     });
-    assert_eq!(read[0], read[1]);
+    assert_eq!(read, [(sent_us, read_us); 2]);
 }
 
 /// A tape whose rows stand in the order of their times is taken, two rows of one time among them. One whose second row is
