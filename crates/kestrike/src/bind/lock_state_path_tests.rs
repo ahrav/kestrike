@@ -642,11 +642,12 @@ fn a_refused_directory_lock_unlocks_the_lock_file_a_forked_copy_holds_open() {
     );
 }
 
-/// LOCK-END: a share keeps the lock file's lock behind its owner lock's drop, and behind the share's drop a
-/// forked copy of the process, which holds the lock file open, keeps no lock of the file and none of the
-/// directory: one acquisition takes the directory beside the copy. Rejects an owner lock that unlocks at its
-/// own drop beside a share, one whose lock of the file ends at the last close of that open file, and one whose
-/// lock of the directory does.
+/// LOCK-END: the lock file's lock stays while the owner lock or one of its shares lives, whichever of them drops
+/// first: behind a share's drop beside the owner lock, behind the owner lock's drop beside two shares and behind
+/// a share's drop beside the last one. Behind the last share's drop a forked copy of the process, which holds
+/// the lock file open, keeps no lock of the file and none of the directory: one acquisition takes the directory
+/// beside the copy. Rejects a share or an owner lock that unlocks at its own drop beside another, an owner lock
+/// whose lock of the file ends at the last close of that open file, and one whose lock of the directory does.
 #[test]
 fn a_forked_copy_keeps_no_lock_of_the_lock_file_or_of_the_directory_behind_its_parent_s_last_drop()
 {
@@ -656,11 +657,16 @@ fn a_forked_copy_keeps_no_lock_of_the_lock_file_or_of_the_directory_behind_its_p
         || {
             let scene = Scene::new("forked-share");
             let lock = OwnerLock::acquire(&scene.state).unwrap();
-            let share = lock.share();
+            let shares = [(); 3].map(|()| lock.share());
             let copy = Sleeper::forked();
+            let [first, second, last] = shares;
+            drop(first);
+            let beside_the_owner = probed(&scene.state);
             drop(lock);
-            let shared = probed(&scene.state);
-            drop(share);
+            let beside_two_shares = probed(&scene.state);
+            drop(second);
+            let beside_the_last_share = probed(&scene.state);
+            drop(last);
             let file = probed(&scene.state);
             let lock_file = scene.state.join("bind.lock");
             let holds = copy.as_ref().is_some_and(|copy| copy.holds(&lock_file));
@@ -669,11 +675,13 @@ fn a_forked_copy_keeps_no_lock_of_the_lock_file_or_of_the_directory_behind_its_p
                 .map_err(|error| error.kind());
             let killed = copy.is_some_and(Sleeper::killed);
             fs::remove_dir_all(&scene.dir).unwrap();
+            let shared = [beside_the_owner, beside_two_shares, beside_the_last_share];
             assert_eq!(
                 (shared, file, holds, beside, killed),
-                (Entry::Locked, Entry::Free, true, Ok(()), true),
-                "(the lock file beside the share, the lock file behind the share's drop, the copy has the lock \
-                 file open, one acquire beside the copy, the kill ended the copy)"
+                ([Entry::Locked; 3], Entry::Free, true, Ok(()), true),
+                "(the lock file behind a share's drop beside the owner lock, behind the owner lock's drop and \
+                 behind a second share's drop beside the last; the lock file behind the last share's drop, the \
+                 copy has the lock file open, one acquire beside the copy, the kill ended the copy)"
             );
         },
     );
