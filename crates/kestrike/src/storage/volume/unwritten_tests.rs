@@ -280,6 +280,8 @@ struct Lost {
     inserted: CaptureEntry,
     /// The device units that no write attempt of the tenure covers.
     unwritten: Vec<usize>,
+    /// The device units of the volume's payload.
+    payload: std::ops::Range<usize>,
 }
 
 fn publish<'s, 'a>(
@@ -362,6 +364,7 @@ fn lost_over(store: &Media) -> Lost {
         "premise: the changes stand in the blocks from the cut {cut} to the head {head}"
     );
     let attempts = control.attempts();
+    let geometry = storage.pool().descriptor().geometry;
     drop(volume);
 
     let medium = store.borrow();
@@ -392,6 +395,7 @@ fn lost_over(store: &Media) -> Lost {
         seq,
         inserted: inserted.clone(),
         unwritten,
+        payload: geometry.metadata_units() as usize..geometry.volume_units() as usize,
     }
 }
 
@@ -452,7 +456,8 @@ fn loaded_over(store: &Media, records: &Shared) -> Shown {
 }
 
 /// The eligible set is the checkpoint's objects with the three changes above the cut applied. The installed count
-/// stands last, so a load that serves another key fails by the text on that key.
+/// stands last, so a load that serves another key fails by the text on that key, and one that serves a byte of the
+/// fill by the text on the fill.
 fn judged(shown: &Shown, head: u64) {
     let loss = shown.report;
     assert_eq!(
@@ -479,16 +484,7 @@ fn judged(shown: &Shown, head: u64) {
         (head..RESERVED).all(read),
         "the load reads the whole unit of each reserved block that no write reached"
     );
-    let eligible = (1..OUTSIDE).map(|n| match n {
-        REPLACED => Some(second()),
-        REMOVED => None,
-        _ => Some(content(n)),
-    });
     let (within, outside) = shown.served.split_at(usize::from(INSERTED));
-    assert!(
-        eligible.eq(within.iter().cloned()),
-        "each eligible object serves its exact published bytes and the removed one misses: {within:?}"
-    );
     assert!(
         outside == [None],
         "no key outside the eligible set serves: {outside:?}"
@@ -497,6 +493,15 @@ fn judged(shown: &Shown, head: u64) {
     assert!(
         !shown.served.iter().any(of_the_fill),
         "no served byte is a byte of the fill"
+    );
+    let eligible = (1..OUTSIDE).map(|n| match n {
+        REPLACED => Some(second()),
+        REMOVED => None,
+        _ => Some(content(n)),
+    });
+    assert!(
+        eligible.eq(within.iter().cloned()),
+        "each eligible object serves its exact published bytes and the removed one misses: {within:?}"
     );
     assert_eq!(
         loss.installed,
@@ -515,21 +520,22 @@ fn a_warm_load_behind_a_host_loss_serves_the_eligible_set_alone_whatever_bytes_i
         let opens = |mut units: std::ops::Range<usize>, magic: &[u8]| {
             units.all(|unit| store.borrow()[span(unit)].starts_with(magic) == filled)
         };
-        let payload = prefix() as usize;
+        let journal = block_unit(0) as usize..prefix() as usize;
         assert!(
-            opens(0..2, b"IMGCMETA") && opens(block_unit(0) as usize..payload, b"IMGCREC1"),
+            opens(0..2, b"IMGCMETA") && opens(journal, b"IMGCREC1"),
             "premise: each root slot and each journal unit opens with its magic on a filled medium alone"
         );
         let lost = lost_over(&store);
-        let mut unwritten = lost.unwritten.iter().filter(|&&unit| unit >= payload);
+        let payload = |unit: &&usize| lost.payload.contains(*unit);
+        let mut unwritten = lost.unwritten.iter().filter(payload).peekable();
         assert!(
-            unwritten.clone().next().is_some()
+            unwritten.peek().is_some()
                 && unwritten.all(|&unit| {
                     let bytes = &store.borrow()[span(unit)];
                     bytes.iter().all(|&byte| (byte >= 0x80) == filled)
                 }),
-            "premise: some payload unit takes no attempt, and each such unit holds bytes no object stores on a \
-             filled medium alone"
+            "premise: some payload unit of the volume takes no attempt, and each such unit holds bytes no object \
+             stores on a filled medium alone"
         );
         let shown = loaded_over(&store, &lost.records);
         judged(&shown, lost.head);
@@ -559,10 +565,10 @@ fn control_a_forged_record_on_unwritten_units_serves_a_key_outside_the_eligible_
     let store = filled(FILLS[0]);
     let lost = lost_over(&store);
     let storage = storage(1);
-    let units = storage.pool().descriptor().geometry.payload_units();
-    let free = |start: &u64| lost.unwritten.contains(&((prefix() + start) as usize));
-    let start = (0..units).rev().find(free);
-    let start = start.expect("premise: a payload unit no attempt covers");
+    let free = |unit: &usize| lost.unwritten.contains(unit);
+    let unit = lost.payload.clone().rev().find(free);
+    let unit = unit.expect("premise: a payload unit no attempt covers");
+    let start = (unit - lost.payload.start) as u64;
     let entry = CaptureEntry {
         key: object_key(OUTSIDE),
         allocation: (63 << 32) | 1,
@@ -575,7 +581,6 @@ fn control_a_forged_record_on_unwritten_units_serves_a_key_outside_the_eligible_
         session: entry.session,
         version: entry.version,
     };
-    let unit = (prefix() + start) as usize;
     let body = store.borrow()[span(unit)][..40].to_vec();
     let object = [&entry.key[..4], &body].concat();
     let record = identity_bytes(&storage, &identity, &object[..4], &body);

@@ -2494,7 +2494,7 @@ const WL6_HANDED: [Step; 14] = replaced(
     step("judge-handed-restore", always, judge_handed),
 );
 
-const WL7_OMITTED: [Step; 15] = [
+static WL7_OMITTED: [Step; 15] = [
     step("arm", always, arm_warm),
     step("fence-pages", always, fence_pages),
     step("fill-2", always, fill_2),
@@ -3144,8 +3144,9 @@ pub(crate) mod tests {
     use crate::sim::trace::{Infrastructure, Loaded, Outcome, Terminal, load};
 
     use super::super::super::bundle::{admit, run_settled};
+    use super::super::super::relation::Settled;
     use super::super::super::replay::{Refused, Replayed, manifest_of, replay};
-    use super::super::super::{LIMITS, mixed_run, sites_for, ticks};
+    use super::super::super::{LIMITS, completed_step, mixed_run, sites_for, ticks};
     use super::super::tests::{ends_as_it_declares, first_failure, manifest, refuse_next};
     use super::super::{Failure, History, JUDGE, Mixed, Step, always, fill_written, named, step};
     use super::{
@@ -3355,7 +3356,7 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    fn ran(name: &str, root: u64) -> (Option<Failure>, Loaded, Vec<u8>) {
+    fn ran_settled(name: &str, root: u64) -> (Option<Settled>, Loaded, Vec<u8>) {
         let mut manifest = manifest(name);
         manifest.root = root;
         let admitted = admit(&manifest).expect("admitted");
@@ -3363,6 +3364,11 @@ pub(crate) mod tests {
         let (closed, .., settled) = run_settled(admitted, Vec::new(), chooser, ());
         let bytes = closed.sink;
         let loaded = load(&bytes, manifest.capacity().records()).expect("a loadable bundle");
+        (settled, loaded, bytes)
+    }
+
+    fn ran(name: &str, root: u64) -> (Option<Failure>, Loaded, Vec<u8>) {
+        let (settled, loaded, bytes) = ran_settled(name, root);
         (settled.and_then(|settled| settled.first), loaded, bytes)
     }
 
@@ -3767,39 +3773,40 @@ pub(crate) mod tests {
         assert!(departed.is_empty(), "{}", departed.join("\n"));
     }
 
-    /// Whether a manifest of the profile `warm-covered-entry` under `root`
-    /// is admitted as a run of that name and root whose plan holds the
-    /// profile's script, step for step the one of
-    /// `wl7-covered-live-entry-omitted`, and that history's witnesses. A
-    /// recorded run shows neither the root its chooser took nor its marks.
-    fn admits_the_covered_entry(root: u64) -> bool {
+    /// Whether a run of the profile `warm-covered-entry` under `root` took
+    /// that root, ran the script of `wl7-covered-live-entry-omitted` under
+    /// its witnesses and completed that script's last step, which holds every
+    /// witness against the run's marks. A bundle's manifest records the root
+    /// asked for and its configuration the profile's own root, and no record
+    /// of a bundle holds a mark by itself.
+    fn judged_the_covered_entry(settled: &Settled, root: u64) -> bool {
         let family = listed("wl7-covered-live-entry-omitted");
-        let names = |script: &[Step]| script.iter().map(|step| step.name).collect::<Vec<_>>();
-        let mut manifest = manifest(COVERED_ENTRY.name);
-        manifest.root = root;
-        let admitted = admit(&manifest).expect("admitted");
-        let profile = admitted.parts().1;
-        let scenario = super::super::super::bundle::named(COVERED_ENTRY.name, root);
-        let (_, plan, _) = scenario.expect("a cataloged profile");
+        let (profile, plan) = (&settled.profile, &settled.plan);
+        let last = family.script.len() as u32 - 1;
+        let mut reached = settled.reached.iter().flatten();
         (profile.name, profile.root) == (COVERED_ENTRY.name, root)
-            && std::ptr::eq(plan.script, COVERED_ENTRY.script)
-            && names(plan.script) == names(family.script)
+            && std::ptr::eq(plan.script, family.script)
             && plan.witnesses == family.witnesses
+            && reached.any(|turn| completed_step(&turn.event, turn.outcome) == Some(last))
     }
 
     /// The profile `warm-covered-entry` passes with every witness marked on
-    /// the family's pinned roots and on roots 3 to 16: each run is admitted
-    /// with the family's script and witnesses under its own root, ends as
-    /// declared, complete with its required checks, and its bundle replays
-    /// equal. The case runs every root before it fails and names each that
-    /// departed or panicked.
+    /// the family's pinned roots and on roots 3 to 16: each run is one that
+    /// [`judged_the_covered_entry`], ends as declared, complete with its
+    /// required checks, and its bundle replays equal. The case runs every
+    /// root before it fails and names each that departed or panicked.
     #[test]
     fn every_root_of_the_covered_entry_profile_omits_the_entry_and_serves_the_other_key() {
         let mut departed = Vec::new();
         for root in ROOTS.into_iter().chain(3..=16) {
-            let judged = || match admits_the_covered_entry(root) {
-                true => fault(&COVERED_ENTRY, root),
-                false => Some(String::from("is admitted as another run")),
+            let judged = || {
+                let (settled, loaded, bytes) = ran_settled(COVERED_ENTRY.name, root);
+                let settled = settled.expect("a mixed run settles");
+                let first = settled.first.clone();
+                let replayed = || replay(&bytes).map(|replayed| replayed.0);
+                let departure = departure((&COVERED_ENTRY, root), first, &loaded, replayed);
+                let short = || String::from("ran short of the family's script");
+                departure.or_else(|| (!judged_the_covered_entry(&settled, root)).then(short))
             };
             match crate::sim::unwind::caught(judged) {
                 Ok(None) => {}
