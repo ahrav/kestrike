@@ -1511,6 +1511,12 @@ struct Sampled {
 /// for its sample or for an apply, and its caller's apply is one try of the mutex a turn of the owner thread, with
 /// no wait, so no time bounds a run of lost tries.
 ///
+/// A continuation's apply that lands raises the log's certified end no further than the log's durable prefix as
+/// well. Where the cut lies above that prefix the landed apply leaves the log's certified end below the cut the
+/// store holds, and the step sets `short` and counts nothing in `lost`: its caller makes that end stand from the
+/// read this step returns, as behind a lost apply, once the cut's blocks are written. Every other return leaves
+/// `short` as the step found it.
+///
 /// Behind the test of the pair and ahead of every change of the log and every store request, the step returns
 /// `WriteRefused::Layout` with `None` for the signals where `storage.admits_layout(possible.layout())` is `false`,
 /// where `possible.layout().check_floor()` fails, or where the log opened over another layout than
@@ -1529,11 +1535,21 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     storage: &super::Storage<P>,
     bounds: SuffixBounds,
     lost: &mut LostTries,
+    short: &mut bool,
 ) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
     let bounded = bounds.admitted_over(delta_blocks(possible.layout()));
-    step_bounded(client, possible, tenure, storage, (bounds, bounded), lost)
+    step_bounded(
+        client,
+        possible,
+        tenure,
+        storage,
+        (bounds, bounded),
+        (lost, short),
+    )
 }
 
+/// [`suffix_step`] with the bounds taken as admitted, for a case that reads no mark of a continuation that landed
+/// short of its cut: this call drops the mark.
 #[cfg(test)]
 pub(crate) fn suffix_step_under_refused_bounds<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
@@ -1543,7 +1559,14 @@ pub(crate) fn suffix_step_under_refused_bounds<S: Store, L: WatermarkLog, P: sup
     bounds: SuffixBounds,
     lost: &mut LostTries,
 ) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
-    step_bounded(client, possible, tenure, storage, (bounds, Ok(())), lost)
+    step_bounded(
+        client,
+        possible,
+        tenure,
+        storage,
+        (bounds, Ok(())),
+        (lost, &mut false),
+    )
 }
 
 fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
@@ -1552,7 +1575,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     (read, own): (Read<ShardRecord>, Target),
     storage: &super::Storage<P>,
     (bounds, bounded): (SuffixBounds, Result<(), BoundsRefusal>),
-    lost: &mut LostTries,
+    (lost, short): (&mut LostTries, &mut bool),
 ) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
     let held = possible.holds(read.value(), own);
     let tenure = possible.tenure;
@@ -1655,8 +1678,11 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
             let applied = storage.await_suffix(|log| {
                 log.extend(end);
                 log.certified(cut);
+                log.recorded().certified < cut
             });
             count_lost(&mut lost.continuation, &applied);
+            // The log's certified end stops at its durable prefix: a cut above it is not lost and does not stand.
+            *short |= applied == Ok(true);
             return Ok(read);
         }
         let certifies = durable > suffix.certified;

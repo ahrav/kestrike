@@ -132,10 +132,12 @@
 //! the store client, the incarnation ends on the turn that adopts the error, as it does for a Confirm or an Open.
 //!
 //! A step applies each end the store committed to the log under one bounded wait for the capture mutex on the lane
-//! thread, and a wait that ends with it held leaves the log's end below the store's. The duties keep such ends owed
-//! (`owed_ends`): the certified and the reserved end that a committed read of the shard record holds for the tenure's
-//! suffix, each a maximum over what is owed already. Three adoptions set them: a step that lost an apply and
-//! returned its committed read; a roll's acknowledged certify, whose read holds the certified end; and, behind a
+//! thread, and a wait that ends with it held leaves the log's end below the store's. So does a continuation's apply
+//! that lands while a block below its cut is unwritten: the log raises its certified end no further than its durable
+//! prefix. The duties keep such ends owed (`owed_ends`): the certified and the reserved end that a committed read of
+//! the shard record holds for the tenure's suffix, each a maximum over what is owed already. Three adoptions set
+//! them: a step that lost an apply, or whose continuation's apply landed with the log's certified end below the cut,
+//! and returned its committed read; a roll's acknowledged certify, whose read holds the certified end; and, behind a
 //! step that lost an apply and returned a refusal, the next view's read that the duties take for their read. While
 //! an end is owed, each turn of the owner thread that goes on past its adoption, the adopting one included, tries
 //! the capture mutex once ([`Duties::land`]) and raises the log's ends to the owed ones, with no lane job and no
@@ -1204,8 +1206,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 stepped,
                 due,
                 lost,
+                short,
             } => {
-                if self.step_done(owner, (possible, stepped, due, lost), now) {
+                if self.step_done(owner, (possible, stepped, due), (lost, short), now) {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
                 }
             }
@@ -1215,8 +1218,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 stepped,
                 due,
                 lost,
+                short,
             } => {
-                let ended = self.step_done(owner, (possible, stepped, due, lost), now);
+                let ended = self.step_done(owner, (possible, stepped, due), (lost, short), now);
                 let exit = self.page_done(owner, replies, now);
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
@@ -1299,24 +1303,26 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         None
     }
 
-    /// `step_done` returns whether the step's store error withdrew the store client.
+    /// `step_done` returns whether the step's store error withdrew the store client. `short` is the step's mark that
+    /// its continuation's apply landed and left the log's certified end below the cut.
     fn step_done<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
-        (possible, stepped, due, lost): (
+        (possible, stepped, due): (
             PossiblyNamed,
             Result<Read<ShardRecord>, WriteRefused>,
             Option<SuffixDue>,
-            LostTries,
         ),
+        (lost, short): (LostTries, bool),
         now: u64,
     ) -> bool {
         owner.lane_lost(lost);
         let ended = write_withdrew(owner, &stepped, now);
         let adopted = stepped.as_ref().ok().map(|read| *read.value());
-        // An apply that lost its try behind the commit left the log below the store: the committed read
-        // holds the ends, and a step that returned a refusal leaves them to the next view's read.
-        if lost.continuation > 0 || lost.certification > 0 || lost.extension > 0 {
+        // An apply that lost its try behind the commit left the log below the store, and so did a continuation's
+        // apply that landed above the log's durable prefix: the committed read holds the ends, and a step that
+        // returned a refusal leaves them to the next view's read.
+        if short || lost.continuation > 0 || lost.certification > 0 || lost.extension > 0 {
             match &stepped {
                 Ok(read) => self.owe(owner, read.value()),
                 Err(_) => self.owed_from_view = true,

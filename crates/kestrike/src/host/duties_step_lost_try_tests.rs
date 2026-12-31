@@ -4,13 +4,14 @@
 //! the suffix entry, which stands from that commit until the submitting turn returned, and in one case from the
 //! second try behind that commit, so that the step's first apply lands and its second loses. Two cases hand the
 //! duties a step's completion themselves, behind ends they committed to the record. One case holds an INVALIDATE
-//! on the turn that sends the step, so the step shares its lane job with a page write. The property each case
-//! holds: the ends the store committed stand in the log on the turn that adopts the step that lost the try, or on
-//! the first turn whose try lands where the case holds the mutex across that turn as well, and the sample's own
-//! writes are made by a step one turn behind the adoption, with no step period between and where the log shows no
-//! need as well; and the next PUT's reservation reads room in the log there. A certified end above the log's
-//! durable prefix stays owed until its block is written, and a poisoned mutex ends the debt. A control holds that
-//! an end the store did not commit moves no end of the log.
+//! on the turn that sends the step, so the step shares its lane job with a page write. One case takes no mutex: the
+//! apply of its step's continuation lands above the log's durable prefix, where the log's certified end stops. The
+//! property each case holds: the ends the store committed stand in the log on the turn that adopts the step that
+//! lost the try, or on the first turn whose try lands where the case holds the mutex across that turn as well, and
+//! the sample's own writes are made by a step one turn behind the adoption, with no step period between and where
+//! the log shows no need as well; and the next PUT's reservation reads room in the log there. A certified end above
+//! the log's durable prefix stays owed until its block is written, and a poisoned mutex ends the debt. A control
+//! holds that an end the store did not commit moves no end of the log.
 
 use super::super::cover_tests::{entry, hold, key_on, pages};
 use super::*;
@@ -902,6 +903,7 @@ fn a_continuation_s_ends_behind_a_lost_apply_land_the_reserved_end_at_once_and_t
                             continuation: 1,
                             ..LostTries::default()
                         },
+                        short: false,
                     };
                     (duties.writing, duties.stepping) = (true, true);
                     let ahead = storage.with_suffix(|log| (log.head(), log.durable(), log.idle()));
@@ -968,6 +970,115 @@ fn a_continuation_s_ends_behind_a_lost_apply_land_the_reserved_end_at_once_and_t
     });
 }
 
+/// A continuation's apply that landed above the log's durable prefix. The log opens at 23 with its reserved end at
+/// 31. Eight FILLs, each of a key of its own, put one record a block into the log: seven blocks are written, so
+/// the durable prefix stands at 30, and the eighth record stands in the open block when the case fails every
+/// sample of the storage's clock, so the delta writer takes no block from there on. No step by need goes out ahead
+/// of the Publish, so the reserved end stays at 31. The tenure's pass starts over that log: its start seals the
+/// open block, so its cut is 31, the reserved end, with block 30 unwritten, and its Publish drops the tenure's
+/// suffix from the record. The step behind that Publish records the continuation from the cut, the certified end
+/// 31 and the reserved end 39, and its apply lands: the log's reserved end stands at 39 and its certified end
+/// stops at the durable prefix, 30, with no lost try in the lane's counts. The cut stays owed. Once the clock
+/// moves and block 30 is written, the first turn that finds it durable reads the log's certified end at 31, with
+/// no commit of the shard record behind the continuation's. Duties that owe an end only behind a lost try leave
+/// the log's certified end at 30 on that turn.
+#[test]
+fn a_continuation_s_cut_above_the_durable_prefix_stays_owed_behind_its_landed_apply_until_its_block_is_written()
+ {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties_every(&stage, Some(policy_every(NEVER)), 1 << 40);
+        let (storage, shared) = (stage.storage, stage.store.clone());
+        let first = shard_record(&shared).checkpoint;
+        let mut filling = None;
+        let (mut turn, mut filled, mut owed) = (0_u32, 0_u8, false);
+        let (mut sealed, mut continued, mut adopted, mut written) = (None, None, None, None);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                turn += 1;
+                if duties.open != Open::Opened {
+                    return duties.turn(owner, now);
+                }
+                let session = owner.tenure().get();
+                let published = shard_record(&shared).checkpoint != first;
+                if !published {
+                    // No step by need raises the reserved end ahead of the Publish.
+                    duties.need_at = u64::MAX;
+                }
+                if filled < 8 {
+                    // One record a block: a FILL begins once the log is idle with every block written.
+                    tick_fills(storage, now);
+                    if settled_end(storage) == Some(23 + u64::from(filled)) {
+                        let key = 11 + filled;
+                        let done = fill(owner, storage, &mut filling, (key, &content(key, key)));
+                        filled += u8::from(done == Some(Ok(())));
+                    }
+                    if filled == 8 {
+                        set_clock(storage, &[None]);
+                    }
+                }
+                // The pass, the step behind its Publish and the turns the case reads fit between two views.
+                let clear = duties.viewing.is_none() && duties.view_at >= now + 23 * ROUND_US;
+                if filled == 8 && !owed && clear {
+                    sealed = storage
+                        .with_suffix(|log| (log.head(), log.durable(), log.idle()))
+                        .ok();
+                    duties.owe_publication();
+                    owed = true;
+                }
+                if adopted.is_some() {
+                    tick_fills(storage, now);
+                }
+                let durable = storage.with_suffix(|log| log.durable()).ok();
+                let exit = duties.turn(owner, now);
+                let ends = stored(&shared, session).filter(|_| published);
+                if let Some((at, _)) = continued.filter(|_| adopted.is_none()) {
+                    if turn == at + 1 {
+                        let cut = shard_record(&shared).cut;
+                        let reading = Reading::of(&shared, storage, session);
+                        adopted = Some((cut, durable, reading, owner.report().lane_lost));
+                    }
+                } else if continued.is_none() && ends.is_some() {
+                    continued = Some((turn, commits(&shared)));
+                }
+                if adopted.is_some() && durable >= Some(31) && written.is_none() {
+                    written = Some(Reading::of(&shared, storage, session));
+                }
+                let read = written.is_some() || turn > 4_000;
+                exit.or(read.then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            sealed,
+            Some((30, 30, false)),
+            "premise: seven blocks are written and the eighth record stands in the open block 30"
+        );
+        let (_, recorded) =
+            continued.expect("premise: the step behind the Publish recorded a continuation");
+        let (cut, durable, behind, lost) = adopted.expect("the turn that adopts that step");
+        assert_eq!(
+            (cut, durable, behind.store, lost),
+            (31, Some(30), (31, 39), LostTries::default()),
+            "premise: the Publish's cut is 31 with block 30 unwritten, the step behind it recorded the \
+             continuation from the cut to 39, and no apply lost its try"
+        );
+        assert_eq!(
+            (behind.log, behind.commits),
+            ((30, 39), recorded),
+            "the landed apply raised the log's reserved end to the store's and its certified end to the durable \
+             prefix, below the cut"
+        );
+        let landed = written.expect("the first turn that finds block 30 written");
+        assert_eq!(
+            (landed.log, landed.store, landed.commits),
+            ((31, 39), (31, 39), recorded),
+            "on the first turn that finds the cut's block written the log's certified end stands at the cut, \
+             with no commit of the shard record behind the continuation's"
+        );
+    });
+}
+
 /// A step that ends in a refusal behind a committed write returns no committed read. One FILL's record is durable
 /// at 24 and the log's certified end stands at 23. The case commits the certified end 24 to the tenure's record,
 /// as a step's certification does, and hands the duties the completion of that step: its apply of the certified
@@ -1010,6 +1121,7 @@ fn a_certified_end_behind_a_step_that_ended_in_a_store_error_lands_from_the_next
                             certification: 1,
                             ..LostTries::default()
                         },
+                        short: false,
                     };
                     (duties.writing, duties.stepping) = (true, true);
                     assert_eq!(duties.adopt(owner, stepped, now, &mut || now), None);

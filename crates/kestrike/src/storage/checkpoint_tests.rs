@@ -96,7 +96,7 @@ pub(crate) fn suffix_step<S: Store, L: WatermarkLog, P: crate::storage::Platform
     bounds: SuffixBounds,
 ) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
     let lost = &mut LostTries::default();
-    super::suffix_step(client, possible, held, storage, bounds, lost)
+    super::suffix_step(client, possible, held, storage, bounds, lost, &mut false)
 }
 
 pub(crate) fn open_suffix_under_refused_bounds<
@@ -2790,6 +2790,7 @@ fn a_step_loses_no_sample_behind_a_holder_of_the_capture_mutex_for_a_copy_s_time
                 &attached,
                 bounds,
                 &mut lost,
+                &mut false,
             );
             assert!(stepped.is_ok(), "{stepped:?}");
         });
