@@ -9032,6 +9032,9 @@ fn a_park_whose_first_role_read_fails_takes_no_parked_status_at_a_later_read_of_
 enum First {
     /// Lands another shard's name on the volume's record, behind a first role read that returned none.
     Lands,
+    /// [`First::Lands`] behind a refusal whose park begins with no status, an ended target's: the park publishes
+    /// nothing behind the late name either.
+    LandsOnSilence,
     /// Nothing, behind a first role read that returned the name: the caller's stop holds the link's cell as the
     /// link side does, from then on.
     Held,
@@ -9073,6 +9076,7 @@ fn a_park_judges_one_role_read_for_another_shard_s_name_and_keeps_the_status_it_
     let (stops, changed) = (Exit::Stopped, Exit::Rerun(Rerun::RoleChanged));
     let rows = [
         (First::Lands, &stops, &[Some(no_holder); 4][..], None),
+        (First::LandsOnSilence, &stops, &[None; 4][..], None),
         (First::Held, &stops, &[None; 4][..], Some(retire)),
         (First::Stays, &stops, &[Some(retire); 4][..], None),
         (First::Moves, &stops, &[Some(retire); 4][..], None),
@@ -9085,11 +9089,15 @@ fn a_park_judges_one_role_read_for_another_shard_s_name_and_keeps_the_status_it_
         (First::Renamed, &stops, &[Some(retire); 4][..], None),
     ];
     for (first, left, found, unpublished) in rows {
-        let late = first == First::Lands;
-        let world = match late {
-            true => unheld(),
-            false => World::warm(false),
+        let (world, refused) = match first {
+            First::Lands => (unheld(), Some(restart::Check::Unheld)),
+            First::LandsOnSilence => {
+                let ended = restart::Check::Local(restart::Local::Ended);
+                (ended_attach(), Some(ended))
+            }
+            _ => (World::warm(false), None),
         };
+        let late = refused.is_some();
         let link = Rc::new(Link::default());
         let original = Rc::new(Cell::new(None));
         let (lands, carried) = (world.store.clone(), Rc::clone(&original));
@@ -9109,7 +9117,9 @@ fn a_park_judges_one_role_read_for_another_shard_s_name_and_keeps_the_status_it_
                 return;
             }
             match first {
-                First::Lands => name_lands(&behind, holder.volume, another),
+                First::Lands | First::LandsOnSilence => {
+                    name_lands(&behind, holder.volume, another);
+                }
                 First::Held | First::Stays => {}
                 First::Moves => rewrite(&behind, |record| ShardRecord {
                     active: VolumeId::new("vol-0c").unwrap(),
@@ -9160,16 +9170,13 @@ fn a_park_judges_one_role_read_for_another_shard_s_name_and_keeps_the_status_it_
         };
         let ran = incarnation(&world, &link, drive);
         let ending = ran.ending.expect("a restart role runs its sequence");
-        match late {
-            true => {
-                let check = restart::Check::Unheld;
-                assert_eq!(
-                    ending.exit,
-                    Exit::Refused(Refusal::Restart(check)),
-                    "{first:?}"
-                );
-            }
-            false => assert!(
+        match refused {
+            Some(check) => assert_eq!(
+                ending.exit,
+                Exit::Refused(Refusal::Restart(check)),
+                "{first:?}"
+            ),
+            None => assert!(
                 matches!(ending.exit, Exit::Retire(target) if target.attempts == 4),
                 "{first:?}: {:?}",
                 ending.exit
