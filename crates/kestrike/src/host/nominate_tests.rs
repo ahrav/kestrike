@@ -710,6 +710,68 @@ fn a_record_that_leaves_the_pair_behind_the_first_read_ends_the_nomination_by_na
     }
 }
 
+/// PAIR-HELD in the wait for the pair. The standby does not enroll, and at the wait's first pause the
+/// shard's record comes to name host C owner, a host outside the pair, and in a second row another active
+/// volume. The wait's next look ends the nomination by name behind that one pause, with no slot, no
+/// designation and no witness. The pause gives an error from its fourth call on: a wait that read the
+/// volume's record alone goes on to its caller's deadline with no name of the cause, and here ends by the
+/// pause's error.
+#[test]
+fn a_record_that_leaves_the_pair_in_the_wait_for_the_pair_ends_the_wait_by_name() {
+    use crate::failover::records::VolumeId;
+    use crate::failover::takeover::tests::rewrite;
+    let other = VolumeId::new("vol-0fedcba9876543210").expect("a volume ID");
+    let (gate, bounds) = (StandbyGate::qualified(), bounds_of(limits()));
+    for row in ["another owner", "another active volume"] {
+        let store = served();
+        let mut reconciler = Reconciler::new(client(&store));
+        let mut waits = 0;
+        let ended = nominate(
+            &gate,
+            &mut reconciler,
+            &standby(&bounds),
+            Beside {
+                now_us: &mut || Some(START_US),
+                pause: &mut || {
+                    waits += 1;
+                    if waits == 1 {
+                        rewrite(&store, |record| match row {
+                            "another owner" => ShardRecord {
+                                owner: c_host(),
+                                ..record
+                            },
+                            _ => ShardRecord {
+                                active: other,
+                                ..record
+                            },
+                        });
+                    }
+                    match waits {
+                        1..=3 => Ok(()),
+                        _ => Err(std::io::Error::other("the wait for the pair went on")),
+                    }
+                },
+                listed: &mut || panic!("no listing is stated ahead of the pair"),
+                witness: &mut |_| panic!("no witness is written ahead of the pair"),
+                serves: &mut || panic!("no service is looked for ahead of the pair"),
+            },
+        );
+        let named = match (row, &ended) {
+            ("another owner", Err(Unnominated::Moved(owner))) => *owner == c_host(),
+            ("another active volume", Err(Unnominated::Volume(active))) => *active == other,
+            _ => false,
+        };
+        assert!(named, "{row}: {ended:?}");
+        assert_eq!(waits, 1, "{row}");
+        assert_eq!(volume_now(&store).enrolled(d_host()), None, "{row}");
+        assert_eq!(
+            (slot(&store), shard_now(&store).standby),
+            (None, None),
+            "{row}"
+        );
+    }
+}
+
 /// ONE-TIME-NAMESPACE for a nomination, whose witness holds an expiry on its own boot clock that the
 /// standby's wait compares with a reading of its own. In another time namespace than the initial one, a
 /// nomination's session ends with the refusal's text ahead of the log's record: the state directory holds
