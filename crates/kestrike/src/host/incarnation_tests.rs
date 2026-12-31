@@ -10875,3 +10875,119 @@ fn a_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_writ
         assert!(log.borrow().is_empty(), "{own}: {:?}", log.borrow());
     }
 }
+
+/// What the agent of a restarted owner's host took and read beside an incarnation that ends on a planned withdrawal.
+struct WatchedEnd {
+    ran: Ran,
+    /// The phase and the exit label of each status the agent took, in order, with the host's health bit behind the turn
+    /// that took it.
+    took: Vec<(Phase, Option<Label>, bool)>,
+    /// The health bit one microsecond past a restart grace behind the agent's last turn.
+    past: bool,
+    /// The record ahead of the incarnation and behind it.
+    records: (ShardRecord, ShardRecord),
+}
+
+/// One restart of the warm volume through the blocking driver, started under the exit label `label` over a record that
+/// names C standby. At the first serving turn whose owner has an entry to report, the drive's hook applies `events` to
+/// the authority. The host's agent turns in every reading of the turn clock, one microsecond a reading, and once behind
+/// the incarnation, over the status the link's cell holds and the stored record.
+fn watched_end(label: Option<Label>, mut events: Vec<Event>) -> WatchedEnd {
+    use crate::host::duties::transfer_tests::turn_beside_record;
+    let world = World::warm(false);
+    rewrite(&world.store, |record| ShardRecord {
+        standby: Some(c_host()),
+        ..record
+    });
+    let before = shard_now(&world.store);
+    let link: &'static Link = Box::leak(Box::default());
+    let (agent, placement) = agent_of(&world);
+    let (agent, now) = (RefCell::new(agent), Cell::new(0));
+    let took = RefCell::new(Vec::new());
+    let turn = || {
+        now.set(now.get() + 1);
+        let taken = link.status.take();
+        let record = shard_now(&world.store);
+        let mut agent = agent.borrow_mut();
+        drop(turn_beside_record(
+            &mut agent,
+            now.get(),
+            taken.as_slice(),
+            record,
+            &placement,
+        ));
+        if let Some(status) = taken {
+            let healthy = agent.healthy(now.get());
+            took.borrow_mut()
+                .push((status.phase, status.ended, healthy));
+        }
+    };
+    let drive = Drive {
+        ended: label,
+        entered: true,
+        applying: Some(Box::new(move |_, _| std::mem::take(&mut events))),
+        reading: Box::new(|_, _, _| turn()),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, link, drive);
+    turn();
+    let past = agent.borrow().healthy(now.get() + RESTART_GRACE_US + 1);
+    WatchedEnd {
+        ran,
+        took: took.into_inner(),
+        past,
+        records: (before, shard_now(&world.store)),
+    }
+}
+
+/// The agent of a host whose tenure ends on a planned withdrawal, through the blocking driver, takes the last status
+/// under the exit label the run was started under. Under `Held` the host reads unhealthy at that status; under `Rerun`
+/// and under none it reads healthy there and unhealthy once the silence behind it passes the restart grace, in the
+/// phase `Closing` as in the phase `Withdrawn`. No code of the workspace's non-test build sends a serving machine the
+/// close event, as the record `not-constructed:serving-close` of `verification/reach/failover.json` states, so the arms
+/// that end `Closing` hold an event that the drive's hook adds behind the withdrawal.
+#[test]
+fn a_planned_end_through_the_blocking_driver_reads_unhealthy_at_once_under_held_and_past_the_grace_under_any_label()
+ {
+    let withdraws = Event::Withdraw(Withdrawal::Planned);
+    for label in [Some(Label::Held), Some(Label::Rerun), None] {
+        for (phase, events) in [
+            (Phase::Withdrawn, vec![withdraws]),
+            (Phase::Closing, vec![withdraws, Event::Close]),
+        ] {
+            let arm = format!("{phase:?} under {label:?}");
+            let watched = watched_end(label, events);
+            let ending = watched.ran.ending.as_ref().expect("the incarnation ends");
+            let events = watched.ran.events.iter();
+            let turns = events.filter(|event| **event == "turn").count();
+            assert_eq!(
+                (&ending.exit, ending.unpublished.is_some(), turns),
+                (&Exit::Rerun(Rerun::Planned), false, 2),
+                "{arm}: the incarnation's end"
+            );
+            let statuses: Vec<_> = (watched.took.iter())
+                .map(|&(phase, label, _)| (phase, label))
+                .collect();
+            assert_eq!(
+                statuses,
+                [Phase::Starting, Phase::Serving, phase].map(|phase| (phase, label)),
+                "{arm}: the statuses the agent took"
+            );
+            let unheld = label != Some(Label::Held);
+            assert_eq!(
+                (watched.took.last(), watched.past),
+                (Some(&(phase, label, unheld)), false),
+                "{arm}: the last status with the health bit at its receipt, and the bit past the grace"
+            );
+            let serving = watched.took.iter().filter(|took| took.0 == Phase::Serving);
+            let bits: Vec<bool> = serving.map(|&(.., healthy)| healthy).collect();
+            assert_eq!(bits, [true], "{arm}: the health bit at the serving status");
+            let (before, behind) = watched.records;
+            assert_eq!(
+                (before.attempts, behind.attempts, behind.standby),
+                (4, 5, Some(c_host())),
+                "{arm}: the record"
+            );
+        }
+    }
+}

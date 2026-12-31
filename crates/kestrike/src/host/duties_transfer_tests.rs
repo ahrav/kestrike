@@ -7456,3 +7456,217 @@ fn a_request_accepted_behind_a_due_roll_s_drop_starts_over_the_checkpoint_the_ro
          roll dropped"
     );
 }
+
+/// One turn of `agent` at `now` over `statuses`, with a sync of `record` under `placement` and a trusted clock reading
+/// at `now`. Every other input of the turn is empty.
+pub(crate) fn turn_beside_record(
+    agent: &mut crate::host::agent::Agent,
+    now: u64,
+    statuses: &[crate::host::link::Status],
+    record: ShardRecord,
+    placement: &[(
+        crate::failover::records::Host,
+        crate::failover::arbiter::Partition,
+    )],
+) -> crate::host::agent::Outputs {
+    use crate::host::agent::{Inputs, Synced};
+    let inputs = Inputs {
+        statuses,
+        sync: Some(Synced {
+            records: &[record],
+            directory: &crate::host::agent::tests::directory(1, placement),
+        }),
+        clock: crate::failover::detect::tests::clock(now),
+        ..Inputs::NONE
+    };
+    agent.turn(now, inputs)
+}
+
+/// What the agent of the owner's host took and read beside one tenure that ran a planned exit.
+struct WatchedExit {
+    exit: Exit,
+    /// The record the store held at the agent's first turn, and the one it holds behind the tenure.
+    records: (ShardRecord, ShardRecord),
+    /// The phase and the exit label of each status the agent took from the tenure's link, in order, with the host's
+    /// health bit behind the turn that took it.
+    took: Vec<(
+        crate::failover::report::Phase,
+        Option<crate::failover::report::Ended>,
+        bool,
+    )>,
+    /// The health bit behind the tenure, behind three turns in order: over the status the exit turn left, over the
+    /// stored record, and over the `Starting` status of a successor that carries the label `successor`.
+    behind: [bool; 3],
+    /// The label of the tenure's exit.
+    successor: crate::failover::report::Ended,
+}
+
+/// One tenure of the warm volume through the product's duties and the serving loop, linked under the exit label
+/// `label`: once its open settles it receives `request`, and its transfer write meets `answer`. The agent of the
+/// owner's host turns before every owner turn, one round of the stage's clock a turn, over the status the link's cell
+/// holds and the stored record. With `trailing` it syncs, through the tenure and one turn behind it, the record as its
+/// first turn read it.
+fn watched_exit(
+    label: Option<crate::failover::report::Ended>,
+    (request, answer): (Request, Answer),
+    trailing: bool,
+) -> WatchedExit {
+    use crate::failover::report::{Ended, Phase, RecoveryStatus};
+    use crate::host::link::tests::run;
+    use crate::host::link::{Link, Status};
+    use std::cell::RefCell;
+    let volume = warm();
+    let store = volume.0.clone();
+    let owner = record_of(&store).owner;
+    let c = crate::failover::takeover::tests::c_host();
+    let (agent, placement) = crate::host::incarnation::tests::agent_on(owner, c);
+    let link: &'static Link = Box::leak(Box::default());
+    let (agent, now, trails) = (RefCell::new(agent), Cell::new(0), Cell::new(trailing));
+    let (first, last) = (Cell::new(None), Cell::new(None));
+    let took = RefCell::new(Vec::new());
+    let turn = |started: Option<Status>| {
+        now.set(now.get() + crate::host::serve::loop_tests::ROUND_US);
+        let stored = record_of(&store);
+        let read = first.get().unwrap_or(stored);
+        first.set(Some(read));
+        let record = if trails.get() { read } else { stored };
+        let taken = link.status.take();
+        let statuses: Vec<Status> = taken.into_iter().chain(started).collect();
+        let mut agent = agent.borrow_mut();
+        drop(turn_beside_record(
+            &mut agent,
+            now.get(),
+            &statuses,
+            record,
+            &placement,
+        ));
+        let healthy = agent.healthy(now.get());
+        if let Some(status) = taken {
+            took.borrow_mut()
+                .push((status.phase, status.ended, healthy));
+            last.set(Some(status));
+        }
+        healthy
+    };
+    let left = requested_with(
+        (volume, request, at_open),
+        answer,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |slot| {
+            let duties = slot.take().unwrap().linked(super::Linked {
+                link,
+                run: run(7),
+                status_us: super::tests::TEST_VIEW_US,
+                recovery: Some(RecoveryStatus::NO_ATTEMPT),
+                ended: label,
+            });
+            *slot = Some(duties);
+        },
+        |_| {
+            turn(None);
+        },
+    );
+    let ended = turn(None);
+    trails.set(false);
+    let synced = turn(None);
+    let successor = Ended::from(&left.exit);
+    let last: Status = last.get().expect("the agent took a status of the tenure");
+    let starting = Status {
+        ended: Some(successor),
+        ..Status::idle(last.shard, last.volume, run(8), Phase::Starting)
+    };
+    let succeeded = turn(Some(starting));
+    let read = first.get().expect("the agent turned beside the tenure");
+    WatchedExit {
+        exit: left.exit,
+        records: (read, left.record),
+        took: took.into_inner(),
+        behind: [ended, synced, succeeded],
+        successor,
+    }
+}
+
+/// The agent of the owner's host beside a planned exit through the duties, by the exit label its run was started
+/// under. Under `Held` the host reads unhealthy at each `Withdrawn` status while the record the agent syncs still names
+/// the owner with its standby, and healthy again once that record names the target or a successor's `Starting` status
+/// carries the exit's own label. Under `Rerun` and under none it reads healthy at every turn. The four cases are a
+/// requested restart, a transfer the store commits beside a prompt sync and beside a trailing one, and a transfer whose
+/// reply is lost and whose write did not commit. They take three roads of the duties, and none of the three publishes a
+/// `Closing` status. The clock moves 100 microseconds a turn, so no reading here is of the restart grace.
+#[test]
+fn a_planned_exit_under_the_label_held_reads_unhealthy_until_the_record_moves_or_a_successor_starts()
+ {
+    use crate::failover::report::{Ended, Phase};
+    let c = crate::failover::takeover::tests::c_host();
+    let restart: (Request, Answer) = (restart_request, Answer::Commit);
+    let transfer: (Request, Answer) = (transfer_request, Answer::Commit);
+    let lost: (Request, Answer) = (transfer_request, Answer::Unknown { commit: false });
+    // Each case: the request with the store's answer, whether the agent's sync trails, whether the record moves, and
+    // under the label `Held` the health bit at each status and behind the tenure.
+    let cases = [
+        (
+            "restart",
+            (restart, false, false),
+            vec![true, true, false],
+            [false, false, true],
+        ),
+        (
+            "transfer",
+            (transfer, false, true),
+            vec![true; 4],
+            [true; 3],
+        ),
+        (
+            "transfer beside a trailing sync",
+            (transfer, true, true),
+            vec![true, true, false, false],
+            [false, true, true],
+        ),
+        (
+            "lost transfer",
+            (lost, false, false),
+            vec![true, true, false, false],
+            [false, false, true],
+        ),
+    ];
+    for label in [Some(Ended::Held), Some(Ended::Rerun), None] {
+        for (case, (asked, trailing, moves), at_each, behind) in &cases {
+            let arm = format!("{case} under {label:?}");
+            let watched = watched_exit(label, *asked, *trailing);
+            let (read, left) = watched.records;
+            let (exit, ended, stored) = match moves {
+                true => (Exit::Stopped, Ended::Stopped, (c, None, 6)),
+                false => (
+                    Exit::Rerun(crate::host::Rerun::Planned),
+                    Ended::Rerun,
+                    (read.owner, Some(c), 5),
+                ),
+            };
+            assert_eq!(
+                (
+                    watched.exit,
+                    read.attempts,
+                    (left.owner, left.standby, left.attempts)
+                ),
+                (exit, 5, stored),
+                "{arm}: the exit and the record"
+            );
+            let statuses: Vec<_> = (watched.took.iter())
+                .map(|&(phase, label, _)| (phase, label))
+                .collect();
+            let mut wanted = vec![(Phase::Serving, label); 2];
+            wanted.resize(at_each.len(), (Phase::Withdrawn, label));
+            assert_eq!(statuses, wanted, "{arm}: the statuses the agent took");
+            let under = |healthy: bool| healthy || label != Some(Ended::Held);
+            let bits: Vec<bool> = watched.took.iter().map(|&(.., healthy)| healthy).collect();
+            let wanted: Vec<bool> = at_each.iter().map(|&healthy| under(healthy)).collect();
+            assert_eq!(bits, wanted, "{arm}: the health bit at each status");
+            assert_eq!(
+                (watched.behind, watched.successor),
+                (behind.map(under), ended),
+                "{arm}: the health bit behind the tenure"
+            );
+        }
+    }
+}
