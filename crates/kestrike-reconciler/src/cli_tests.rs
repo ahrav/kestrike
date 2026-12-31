@@ -277,8 +277,10 @@ fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_onc
 /// the optional words.
 #[test]
 fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word() {
-    const UNKNOWN: &str = "expected one of `--prior`, `--prior-sha256`, `--retire`, `--lost` and \
-                           `--uncompared`, where another word stands";
+    const FIRST: &str = "expected one of `--prior`, `--prior-sha256`, `--retire`, `--lost` and \
+                         `--uncompared` as word 1 of the optional words, where another word stands";
+    const THIRD: &str = "expected one of `--prior`, `--prior-sha256`, `--retire`, `--lost` and \
+                         `--uncompared` as word 3 of the optional words, where another word stands";
     const RETIRE: &str = "expected a host number behind `--retire`: decimal digits alone, from 1 to \
                           18446744073709551615";
     const LOST: &str = "expected a host number behind `--lost`: decimal digits alone, from 1 to \
@@ -311,14 +313,11 @@ fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word
             vec!["--config", "/cfg", "--directory", "/new"],
             "expected `--candidate` behind the value of `--config`, where another word stands",
         ),
-        ([&head[..], &["--dry-run"]].concat(), UNKNOWN),
-        (
-            [&head[..], &["--retire", "4099", "/kept"]].concat(),
-            UNKNOWN,
-        ),
+        ([&head[..], &["--dry-run"]].concat(), FIRST),
+        ([&head[..], &["--retire", "4099", "/kept"]].concat(), THIRD),
         (
             [&head[..], &["--unknown-marker", "/private/value-marker"]].concat(),
-            UNKNOWN,
+            FIRST,
         ),
         (
             [&head[..], &["--prior"]].concat(),
@@ -367,7 +366,7 @@ fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word
             "expected `--uncompared` at most once",
         ),
     ];
-    let installs: [(Vec<&str>, &str); 10] = [
+    let installs: [(Vec<&str>, &str); 12] = [
         (
             vec![],
             "expected `--config` as the first word after install, where the command line ends",
@@ -427,6 +426,20 @@ fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word
             ]
             .concat(),
             SHA256,
+        ),
+        (
+            [&head[..], &["--sha256", &digest], &tail[..], &["--dry-run"]].concat(),
+            FIRST,
+        ),
+        (
+            [
+                &head[..],
+                &["--sha256", &digest],
+                &tail[..],
+                &["--lost", "4099", "/kept", "--uncompared"],
+            ]
+            .concat(),
+            THIRD,
         ),
     ];
     let rows = (checks.iter().map(|row| ("check", row)))

@@ -210,9 +210,14 @@ fn valueless(flag: &str) -> String {
     format!("expected a value behind `{flag}`, the last word")
 }
 
-/// The line of a word that the optional words of `check` and `install` do not hold.
-const UNKNOWN: &str = "expected one of `--prior`, `--prior-sha256`, `--retire`, `--lost` and `--uncompared`, \
-                       where another word stands";
+/// The line of a word that the optional words of `check` and `install` do not hold, with its place among
+/// them: `place` counts every word behind the leading ones, a flag's value among them, from 1.
+fn unknown(place: usize) -> String {
+    format!(
+        "expected one of `--prior`, `--prior-sha256`, `--retire`, `--lost` and `--uncompared` as word \
+         {place} of the optional words, where another word stands"
+    )
+}
 
 /// The digest that `text` spells behind `flag`, 64 lowercase hexadecimal digits.
 ///
@@ -277,6 +282,7 @@ fn apart(beside: bool) -> Result<(), String> {
 fn words(mut args: &[String]) -> Result<Words, String> {
     let mut words = Words::default();
     let (mut prior, mut sha256) = (None, None);
+    let all = args.len();
     loop {
         match args.first().map(String::as_str) {
             Some("--prior") => {
@@ -293,6 +299,7 @@ fn words(mut args: &[String]) -> Result<Words, String> {
             }
             _ => {}
         }
+        let place = all - args.len() + 1;
         args = match args {
             [] => break,
             [flag, rest @ ..] if flag == "--uncompared" => {
@@ -318,9 +325,9 @@ fn words(mut args: &[String]) -> Result<Words, String> {
             [flag] => {
                 let valued = ["--prior", "--prior-sha256", "--retire", "--lost"];
                 let valued = valued.into_iter().find(|valued| flag == valued);
-                return Err(valued.map_or_else(|| UNKNOWN.to_owned(), valueless));
+                return Err(valued.map_or_else(|| unknown(place), valueless));
             }
-            _ => return Err(UNKNOWN.to_owned()),
+            _ => return Err(unknown(place)),
         };
     }
     words.prior = match (prior, sha256) {
