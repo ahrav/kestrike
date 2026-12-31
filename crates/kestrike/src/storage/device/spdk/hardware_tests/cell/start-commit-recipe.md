@@ -108,7 +108,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `lock_program` | the lock of the program's pages through the platform of the rig's arena, which the owner's open calls behind each attempt that yields a tenure; a refused lock is said in one line and changes no open | no call, no lock and no line: the start commit's platform locks no pages of the program |
 | `acquired_once_free` | under `cfg(test)`, the helper of `hardware_tests/io2/` by which a case takes the owner lock of a state directory and asks again while another holds it | under `cfg(test)`, the start form's own retry over the binding file's `OwnerLock::acquire`, since the start tree holds no module `io2`: it reads the time ahead of its first try and returns that try's answer, unless the answer is `WouldBlock` and less than ten seconds have passed, and then it sleeps 1 ms and tries again |
 | `lifecycle_once_free` | under `cfg(test)`, the helper of `hardware_tests/io2/` by which a case takes the lifecycle lock of a directory and asks again while another holds it | under `cfg(test)`, the same retry over `lifecycle` of `cell/commands.rs` |
-| `posture_refused` | the words by which `pooled` of `cell/device.rs` refuses a start whose DMA posture the crate's own admission, `DmaObserved::admitted` over `DmaObserved::read` under a policy that allows no-IOMMU mode where the caller does, does not admit: `registration: Frames:` and each road the rule of held frames does not show closed, under the allowance, and `registration: Mode:` and the posture otherwise; none where the admission holds | under the caller's allowance alone, the start form's own read of the two roads, since the start commit's crate reads neither, in words that open `registration: Frames:` and name each road it does not show closed. It leaves the roads unread only under a guest IOMMU that reads present, which rules out a physical address for a device, and reads them under every other reading of the guest IOMMU, one that did not read among them, whatever VFIO's no-IOMMU mode reads, since the start commit's registration reads that mode again and holds no check of the roads: `CmaTotal` of `meminfo` must read 0, or the text hold no line of the areas and one `Hugepagesize` line, each a count of kibibytes whose bytes fit a `u64`, and `vm.enable_soft_offline` must read 0, or be absent with `vm.memory_failure_recovery` absent too; a file or a value of the roads that does not read shows no closed road. It holds the root of `proc` and `sys/vm` below it as directories of that mount, each name looked up through the descriptor of the directory held ahead of it with no link followed, so a name that a held directory lacks reads as the kernel's own absence and no other failure does, where the descriptor alias does not resolve as well. It reads each file by the steps of the cell's own checked reader, `reopened` of `cell/state.rs` and `base` and `shown_on` of `cell/measure.rs`: the entry is pinned through the held directory with no link followed, a regular file alone is opened again through the pin's alias, with no wait, and it is read where it stands on the mount of its root; a pin that does not open again is no reading. Where the allowance is clear it reads nothing and refuses nothing. The start form rebuilds no rule of the mode. Itself it refuses, in words that open `registration: Frames:`, a start under the allowance whose guest IOMMU does not read present and whose roads are not both shown closed, whatever VFIO's mode reads. Every other start it leaves to the start commit's registration, which reads the posture again behind the environment's start and refuses at its own mode step each posture that its rule, `DmaMode::select`, does not admit: the rule admits a guest IOMMU with the mode off and, under the allowance alone, no guest IOMMU with the mode on. The head form refuses a posture that the crate's rule does not admit ahead of its environment, in words that open `registration: Mode:`; neither form makes a measured run there |
+| `posture_refused` | the words by which `pooled` of `cell/device.rs` refuses a start whose DMA posture the crate's own admission, `DmaObserved::admitted` over `DmaObserved::read` under a policy that allows no-IOMMU mode where the caller does, does not admit: `registration: Frames:` and each road the rule of held frames does not show closed, under the allowance, and `registration: Mode:` and the posture otherwise; none where the admission holds | under the caller's allowance alone, the start form's own read of the two roads, since the start commit's crate reads neither, in words that open `registration: Frames:` and name each road it does not show closed. It leaves the roads unread only under a guest IOMMU that reads present, which rules out a physical address for a device, and reads them under every other reading of the guest IOMMU, one that did not read among them, whatever VFIO's no-IOMMU mode reads, since the start commit's registration reads that mode again and holds no check of the roads: `CmaTotal` of `meminfo` must read 0, or the text hold no line of the areas and one `Hugepagesize` line, each a count of kibibytes whose bytes fit a `u64`, and `vm.enable_soft_offline` must read 0, or be absent with `vm.memory_failure_recovery` absent too; a file or a value of the roads that does not read shows no closed road. It holds the root of `proc` and `sys/vm` below it as directories of that mount, each name looked up through the descriptor of the directory held ahead of it with no link followed, so a name that a held directory lacks reads as the kernel's own absence and no other failure does, where the descriptor alias does not resolve as well. It reads `meminfo` and the switch by the steps of the cell's own checked reader, `reopened` of `cell/state.rs` and `base` and `shown_on` of `cell/measure.rs`: the entry is pinned through the held directory with no link followed, a regular file alone is opened again through the pin's alias, with no wait, and it is read where it stands on the mount of its root; a pin that does not open again is no reading. `memory_failure_recovery` is never opened: its entry is judged by the metadata that the held `vm` gives for its name. Where the allowance is clear it reads nothing and refuses nothing. The start form rebuilds no rule of the mode. Itself it refuses, in words that open `registration: Frames:`, a start under the allowance whose guest IOMMU does not read present and whose roads are not both shown closed, whatever VFIO's mode reads. Every other start it leaves to the start commit's registration, which reads the posture again behind the environment's start and refuses at its own mode step each posture that its rule, `DmaMode::select`, does not admit: the rule admits a guest IOMMU with the mode off where the environment addresses memory by virtual addresses and, under the allowance alone, no guest IOMMU with the mode on where it addresses memory by physical ones. The head form refuses ahead of its environment each start that the crate's admission does not admit, in words that open `registration: Frames:` where the allowance is set and the reading names roads, and `registration: Mode:` otherwise; neither form makes a measured run there |
 | `posture_through`, which only a build of the cases holds | `posture_refused` under the allowance; the crate's reader takes no root of the descriptor alias from the cell, so the root that a case hands changes no answer | the read of the two roads that `posture_refused` makes under the allowance, with the root that a case hands in the place of the root under which a thread opens a descriptor it holds again: under a root that does not stand, an entry of a held directory is still told from a name the directory lacks, and a file whose pin does not open again gives no reading |
 | `asked_of`, which `cell/device.rs` exports again under its own name for the gated owner | the config a bind step is asked at a table's depth for a count of queue pairs: the queue depth that `queue_depth` of `cell/device.rs` gives, with the pairs, or the harness's own count where none is given, and with no report of a slow command registered, a `timeout_io_us` of none | a config of that queue depth alone, with no word of the pairs and with the harness's own `timeout_io_us`: the start commit's `SpdkConfig` holds `queue_depth`, `timeout_io_us` and `timeout_admin_us` alone, and its `timeout_io_us` is no option |
 | `waiting_runs` | the runs of the attached volume that wait for a flush, which `Local::spent` of `cell/ops.rs` reads where a fill waits for a command in a turn: the turn stages no further waiting fill once the volume has no write room and no waiting run | 0 for every volume: the start commit's volume joins no writes into runs, so none waits there, and the turn stages no further waiting fill once the volume has no write room |
@@ -129,7 +129,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `holding_mib` | under `cfg(test)`, the part of the test process's shared memory that a large case takes, by `host::plan::tests::holding_mib` | under `cfg(test)`, nothing held: the cases of the start commit share no bound of their process's memory |
 | `lends_checked` | the lends that the volume's write commands checked, `lends_checked` of its report, which `Local::waited` of `cell/ops.rs` reads for an arrival | 0: the start commit's volume lends no fill, and no start-form run holds an arrival that reads the count |
 | `invalidated` | `Storage::invalidate_sparing`, which hands each resident's version to the caller ahead of its removal; `Local::invalidate` of `cell/ops.rs` takes the first version it is handed as the journal's resident endpoint | the start commit's `Storage::invalidate` with the same key, tries and budget, which hands no version on: the start form opens no journal, so nothing reads the endpoint |
-| `seated` | `CpuSet::seat_current`, which seats the calling thread on its set under the local memory policy ahead of `cpus` of `cell/owner.rs` | no seat and no error: the start commit's `CpuSet` seats no thread, so the owner's thread keeps the memory policy it was started under |
+| `seated` | `CpuSet::seat_current`, which seats the calling thread on its set under the local memory policy, in `cpus` of `cell/owner.rs` | no seat and no error: the start commit's `CpuSet` seats no thread, so the owner's thread keeps the memory policy it was started under |
 | `cold_lent` | behind a cold open, `Volume::lend_ahead(true)` and `Volume::certify_to(0)`: the tenure's volume lends ahead of its certified end, which starts at 0 | nothing: the start commit's volume lends no fill ahead of a certified end and holds no such end |
 | `cut_keyed` | the key pair that the storage's capture states, written into a clean stop's cut where the capture states one | nothing: the start commit's capture states no key pair and its cut holds none |
 | `returning`, `arena_returning` | `TestPlatform::returning` on the platform of a storage and of an arena that the input check builds for a figure, so the platform's drop unmaps the ranges its kernel backing still maps | nothing: the start commit's test platform holds no such word and its arena names no platform, so the ranges of an input check's storage stay mapped as that platform's drop leaves them |
@@ -219,22 +219,23 @@ case `device_tests::a_volume_attach_states_its_queue_grant_and_is_short_under_th
 rows over a grant and reads the grant of the fixture's facts inside the macro; outside it, it holds in both
 forms that no facts give no grant and that an attach with no grant writes a null `queue`, which is short in the
 head form and not short in the start form.
-The two cases of a start with no IOMMU,
+Two of the three cases of a start with no IOMMU start through `pooled`,
 `device_tests::a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge_page` and
-`device_tests::a_start_with_no_iommu_waits_on_no_fifo_at_a_file_of_its_roads`, each write the function at the
-recorded address into their host inside the macro, with the record's PCI pair, since the head form's `pooled`
+`device_tests::a_start_with_no_iommu_waits_on_no_fifo_at_a_file_of_its_roads`, and each of the two writes the function at the
+recorded address into its host inside the macro, with the record's PCI pair, since the head form's `pooled`
 claims that function ahead of its checks and the start form's `claimed` holds nothing.
 Five files stand whole in the macro behind their `//!` lines, as `cell/counted.rs` stands in it: `cell/ahead.rs`,
 `cell/memory.rs` and `cell/peer.rs`, the peer of the product's own owner with its rings, and their cases' files
-`cell/memory_tests.rs` and `cell/peer_tests.rs`. Only `cell/counted.rs`, `cell/owners.rs` and `cell/shipped.rs`,
+`cell/memory_tests.rs` and `cell/peer_tests.rs`. The five name one another. Beside them only `cell/counted.rs`, `cell/owners.rs` and `cell/shipped.rs`,
 whole in the macro themselves, and two cases of `cell/loads_tests.rs` name them, and those two cases stand in
 the macro as well. `cell/arrival.rs` holds its engine in one body: the buffers, the body checker, the lends and
 the record of a fill that arrives in fragments, with the imports and the constants that the engine alone reads.
 The word, its rules, the turn and the lengths of a body's parts stand outside that body, and the binding file's
 two forms give shared code `Arrival`, `Buffers` and `arrival_over`. `cell/arrival_tests.rs` stands in the
-macro in two bodies, since each case of it drives that engine, with the definition of its macro `over` between
-them; so do the cases of
-`cell/plan_tests/composed/fragments_tests.rs`, but the one that runs with the word unset, and the case of
+macro in two bodies, with the definition of its macro `over` between them. Its cases drive that engine, but
+two: the case of the word and the pace and the case of a kind's turn read what stands outside the engine, and
+they stand in the macro with the rest. The cases of
+`cell/plan_tests/composed/fragments_tests.rs` stand in the macro too, but the one that runs with the word unset, and the case of
 `cell/plan_tests/composed/young_tests.rs` that runs in fragments.
 The macro also holds each case that asks a thing the start commit does not have. The cases of the planned owner
 turn build an `OwnerTurn` by hand, and the start form's `plan_marked` answers that this build plans no owner:
@@ -1994,8 +1995,8 @@ as no pair.
   `pub(super)`, and the second adds the re-exporting line with its `cfg` attribute as this tree's file holds
   both. Neither hunk changes what the start commit does: `WAIT` is a thread's word under `cfg(test)` that makes a
   recovery pool wait at each poll for a running job's terminal, the start commit keeps it private to its volume,
-  and `polled` of `cell/plan_tests/composed/measure.rs` clears it on the measure's thread through that name in
-  both trees, so a baseline's pools and a candidate's poll alike. The archive's extraction puts the three files into the start tree,
+  and `polled` of `cell/plan_tests/composed/measure.rs` clears it on the thread of the composed measure's entry through that name in
+  both trees, so the recovery pools of a composed measure poll alike in a baseline and in a candidate; the cell's own `measure` command clears no wait in either tree. The archive's extraction puts the three files into the start tree,
   and `git apply` reads them there behind the check of their SHA-256 values against the ones this text states.
   This commit's own files may differ from the start commit's in other lines, which the baseline does not take;
   the cases of `cell/` hold the added lines of each hunk of the three patches to one run of lines in this tree's
@@ -2012,10 +2013,10 @@ as no pair.
   and is the head's blob at its path, compared by `git hash-object`, with `cell/binding.rs` held to the head's
   blob of `cell/binding_start.rs`, which the block put in its place: the copy ends the block at a link under
   that name and replaces the entry it finds. The start tree's status, listed down to files with ignored files
-  among them, reads the three modified tracked files and the archive's paths and nothing else: the block takes
-  the SHA-256 of each sorted listing with its own status and compares the two. The three
+  among them, reads the five modified tracked files and the archive's paths and nothing else: the block takes
+  the SHA-256 of each sorted listing with its own status and compares the two. The five
   modified files match the SHA-256 values this text states. A
-  changed byte of an overlaid file, a tracked file changed outside the three, a path the archive did not bring
+  changed byte of an overlaid file, a tracked file changed outside the five, a path the archive did not bring
   or a patch that reached its file otherwise ends the block there, and the overlay is then taken by hand. The
   block runs the same checks again at its second read, with ignored files left out of the status, since the
   start commit's `.gitignore` names the two entries the block leaves in the start tree, the working copy of
@@ -2449,14 +2450,33 @@ as no pair.
   the binder the device-tests check binds with, so a later build that writes the target directory leaves it as
   it stood. The copy is taken behind the binder build's exit: a build that writes the same target directory
   between the two is not seen.
-- The `cell::` cases pass in both builds of the start checkout, and the listing of the ignored cases names
+- The start block runs the `cell::` cases in both builds of the start checkout, and each run has to pass: the
+  block runs under `set -e`, so a run that fails ends it ahead of the listing, the release build and the
+  publishing. Two cases of that filter fail in the start tree:
+  `phases_tests::an_ungated_run_writes_the_bytes_its_build_form_seals` and
+  `phases_tests::an_ungated_run_keeps_its_rows_and_the_restart_s_intended_instants`. Each pins a SHA-256 of an
+  ungated run's samples for the start form, and the start tree's run gives another value: the rows are the
+  same, and their instants are not. While they fail, the block ends at its dev run and publishes nothing. A
+  reader holds the names of the failing cases against these two: a run that fails in these two alone has met
+  this stop and no fault of the lay, and the reader publishes nothing from it and takes none of the block's
+  later lines by hand; any other failing case is a fault of its own. Two cases more need a premise of the
+  host and fail where it is absent:
+  `device_tests::the_bound_rig_holds_var_lib_kestrike_cell_to_root_s_rule_and_admits_it_where_the_real_reader_sees_process_one_s_views`
+  needs a `/var/lib` that passes root's rule, and
+  `holds_tests::the_check_command_judges_the_boots_under_a_word_and_refuses_a_held_cycle_with_none` the
+  system's own view of its host.
+  The listing of the ignored cases names
   nine: `commands::check`, `commands::fill`, `commands::owner`, `commands::start`, `commands::stop`,
   `measure::built_at_the_shipped_tick`, `measure::measure`, `merge::merge` and
-  `plan_tests::composed::measure::measure`. A later tree's ignored listing
+  `plan_tests::composed::measure::measure`. The nine names show which commands of the cell the start form's
+  executable holds, each as an ignored case; they show nothing of whether a case of the filter passes. A later
+  tree's ignored listing
   may hold cases the start form lacks. This tree builds the commands
   of `cell/` in the library's executable and every case of `cell/`, the commands among them, in `cell_unit`,
   so the later block runs the `cell::` cases with `--test cell_unit` in both builds, and its `--lib` builds
   give the executables it probes. The start tree has no such target and builds every case of
   `cell/` in the library's executable, so the start block runs them with `--lib`.
   The test files of `cell/` name the binding file's
-  own items, so the same text runs over either form.
+  own items, so the same text runs over either form. It does not run the same set of cases: the start form
+  expands each `head_form!` body to nothing and compiles no file under `cell/binding/`, so its executable
+  holds fewer cases of `cell/` than `cell_unit` does.

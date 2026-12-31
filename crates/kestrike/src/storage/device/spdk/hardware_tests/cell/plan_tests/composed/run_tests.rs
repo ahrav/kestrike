@@ -330,10 +330,16 @@ fn slotless(ran: &Ran) -> u64 {
 #[test]
 fn a_phase_of_fills_names_more_new_keys_than_the_plan_has_slots_evicts_as_many_and_ends_whole() {
     let population = ruled(531, 8);
-    // A phase of fills lasts two seconds in the head form and four in the start form, so that each names more new keys than the plan has slots in both. The start commit's volume admits the fills' writes into its write share alone (`write_room` of its `storage/volume/write.rs`), where the head's lends them the idle read share's slots, so it acknowledges fewer fills in a span of the run's clock.
-    let seconds = match include_str!("../../binding.rs") != include_str!("../../binding_start.rs") {
+    // A phase of fills lasts two seconds in the head form and four in the start form, so that each names more new keys than the plan has slots in both. The start commit's volume admits the fills' writes into its write share and the metadata slots that no command claims (`write_room` of its `storage/volume/write.rs`), where the head's also lends them the idle read share's slots but one while no read is live and no metadata cell is claimed, so it acknowledges fewer fills in a span of the run's clock.
+    let head_form = include_str!("../../binding.rs") != include_str!("../../binding_start.rs");
+    let seconds = match head_form {
         true => TWO_SECONDS.seconds,
         false => 4,
+    };
+    // The seconds that the record states for a phase of fills and the least time such a phase lasts, by form, in figures of the case's own: an input of another length fails them.
+    let (stated_s, least_us): (u64, u64) = match head_form {
+        true => (2, 2_000_000),
+        false => (4, 4_000_000),
     };
     let asked = Fills {
         seconds,
@@ -372,7 +378,7 @@ fn a_phase_of_fills_names_more_new_keys_than_the_plan_has_slots_evicts_as_many_a
             .map(|at| bodies[class(at % population) as usize])
             .sum();
         assert_eq!(count(&line["fill_bytes"]), drawn, "{phase}");
-        assert!(count(&line["elapsed_us"]) >= 2_000_000, "{phase} {line}");
+        assert!(count(&line["elapsed_us"]) >= least_us, "{phase} {line}");
         assert_eq!((count(&line["open"]), count(&line["rows"])), (0, 0));
         assert_eq!(refused(&line), [], "{phase}");
     }
@@ -390,7 +396,7 @@ fn a_phase_of_fills_names_more_new_keys_than_the_plan_has_slots_evicts_as_many_a
     let settings = serde_json::json!({
         "ends": "refill",
         "fills": ["load", "reads"],
-        "fills_s": seconds,
+        "fills_s": stated_s,
         "spare_slots": 539,
         "min_free_slots": 540,
         "retired_units": 531,
