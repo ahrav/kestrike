@@ -1090,22 +1090,20 @@
     withdrawal require that record and its checked start's opening or first status. If a check fails or a match
     is doubtful, remove nothing, start nothing and escalate with the reply to `{escalation_owner}`.
 
-    A unit that goes to step W1. A stopped unit awaiting
-    [W1](RB-store-degraded.md#step-w1-restore-the-watermark-file) must not start at boot. Under its lock require
-    a whole read showing no R1 hold. Confirm the same inactive or failed run with empty `Job`. Save its reply,
-    `Started` line and `systemctl is-enabled kestrike-reconciler` word (`enabled` or `disabled`). For `enabled`,
-    check for just the shipped link and no `Also=` units. In that case require
-    `sudo systemctl disable kestrike-reconciler` to succeed. For either word require
-    `sync -f /etc/systemd/system` to succeed. Require `is-enabled` to print `disabled` (nonzero). Rule out
-    starts by other units with
-    [R1's start-path reads](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore). Have the host
-    owner rule out outside boot jobs. Recheck the same stopped run with empty `Job`, using `Started` if
-    `InvocationID` is empty. On a failed check report boot protection unproved to `{escalation_owner}` with the
-    readings. Otherwise report this disabled unit to `{escalation_store}` for W1. Manual starts remain possible.
-    Write no R1 hold. After W1, leave a recorded `disabled` unchanged. For a recorded `enabled`, once the start
-    rule passes under lock require `sudo systemctl enable kestrike-reconciler` to succeed. Require the same sync
-    to succeed. Require `is-enabled` to print `enabled`. On failure escalate without starting. Otherwise apply
-    the start rule immediately before starting under that lock.
+    For units stopped over their watermark or active over a known write: under lock with no R1 hold require the
+    expected run and state with empty `Job`. Save reply, `Started` and
+    `systemctl is-enabled --full kestrike-reconciler`. Accept `disabled` as is; for `enabled` require just the
+    shipped wants link and no `Also=` in `systemctl cat kestrike-reconciler`; then require
+    `sudo systemctl disable kestrike-reconciler` to exit 0 naming just that link `Removed`. For either word
+    require that `sync -f /etc/systemd/system/multi-user.target.wants` exits 0, that `is-enabled` prints
+    `disabled` (nonzero), that
+    [R1's start-path reads](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) show no other
+    unit that starts it, and that the unit read and the `Started` line are the recorded ones still. Where all of
+    this holds, the escalation names the unit as disabled, with the word read first. Where one of it fails, the
+    escalation names its boot protection as unproved, with the readings. The disable stops no running unit, bars
+    no start by hand and writes no R1 hold. So the escalation says as well, to the party that deploys: enable,
+    start or restart this unit only on the word of the party that settles the file. This step gives it no start
+    until that word stands in `{evidence_store}`.
 
     The restart of a running unit, which the branch of the `moved-unserved` row alone gives, goes by a read of
     its own. Make the read again directly ahead of it, under the same lock and behind the reads that stand ahead
@@ -2085,8 +2083,8 @@
   or a failed credential read, the line and the escalation; for
   a named fault of the name service or the network path, the line, the two readings and the escalation.
   For a stop by this step's Deviation, its time, both runs' replies and the escalation, and for a start
-  that `{escalation_owner}` gave behind it, its time and who gave it. For a unit disabled for step W1, the
-  record made ahead of the disable and the word read behind it.
+  that `{escalation_owner}` gave behind it, its time and who gave it. For a unit that this step disabled, the
+  record made ahead of the disable, the word read behind it and the party that was told.
 
 ### Step 4: Reconcile provider operations left unknown
 
