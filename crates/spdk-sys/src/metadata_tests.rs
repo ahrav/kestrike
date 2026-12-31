@@ -333,9 +333,10 @@ fn a_missing_static_archive_is_refused_by_path() {
 /// A library that the plan holds as an archive links from the build's checked copy of it, so the
 /// same library named a second time by `-l` would link a file no check read. The plan is refused
 /// by the library's name: ISA-L, a bundled archive, and an archive of the whole-archive scope
-/// that is neither SPDK's nor DPDK's. The refusal reads the system libraries behind the
-/// sanitizer's filter: metadata that names `libasan.a` by path and `-lasan` is refused with no
-/// sanitizer and plans under one, which drops the second name.
+/// that is neither SPDK's nor DPDK's. The last row names the library's archive in SPDK's answer and
+/// the library by `-l` in libdpdk's, under the sanitizer that libdpdk's `-lasan` selects: the
+/// refusal reads both answers as one plan, and under a sanitizer too, whose filter has then taken
+/// the bare `asan` out of the plan.
 #[test]
 fn a_library_that_the_metadata_names_as_an_archive_and_as_a_system_library_is_refused_by_name() {
     let dir = libdir(
@@ -346,22 +347,47 @@ fn a_library_that_the_metadata_names_as_an_archive_and_as_a_system_library_is_re
     let whole = DPDK.replace("-l:librte_eal.a", "-l:librte_eal.a -l:libkestrike_row.a");
     let whole = std::format!("{whole} -lkestrike_row");
     let sanitizer = std::format!("{SPDK} /tmp/build/gcc/libasan.a");
-    for (spdk, dpdk, library) in [
-        (bundled.as_str(), DPDK, "isal"),
-        (SPDK, whole.as_str(), "kestrike_row"),
-        (sanitizer.as_str(), DPDK, "asan"),
+    let across = std::format!("{DPDK} -lisal -lasan");
+    for (spdk, dpdk, active, library) in [
+        (bundled.as_str(), DPDK, None, "isal"),
+        (SPDK, whole.as_str(), None, "kestrike_row"),
+        (sanitizer.as_str(), DPDK, None, "asan"),
+        (SPDK, across.as_str(), Some("address"), "isal"),
     ] {
         assert_eq!(
-            refusal(spdk, dpdk, &dir),
-            std::format!(
+            planned(spdk, dpdk, &dir, active),
+            Err(std::format!(
                 "{library} is an archive of the link plan and a system library by -l{library}, \
                  which would link a file that the build does not check"
+            ))
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Rust links its own runtime under a sanitizer, so the plan leaves the bare `-lasan` out and
+/// holds no archive of the runtime beside it: metadata that names `libasan.a` by its path or in
+/// the whole-archive scope is refused, behind the `-lasan` of libdpdk's answer by which the build
+/// selects the sanitizer. The same answers with no such archive plan.
+#[test]
+fn a_sanitizer_runtime_named_as_an_archive_is_refused_under_a_sanitizer() {
+    let dir = libdir("runtime", &[&ARCHIVES[..], &["asan"]].concat());
+    let selecting = std::format!("{DPDK} -lasan");
+    let bundled = std::format!("{SPDK} /tmp/build/gcc/libasan.a");
+    let whole = selecting.replace("-l:librte_eal.a", "-l:librte_eal.a -l:libasan.a");
+    for (spdk, dpdk) in [(bundled.as_str(), selecting.as_str()), (SPDK, &whole)] {
+        assert_eq!(
+            planned(spdk, dpdk, &dir, Some("address")),
+            Err(
+                "libasan.a is an archive of the link plan, beside the sanitizer runtime that Rust \
+                 links"
+                    .to_string()
             )
         );
     }
-    let sanitized = planned(&sanitizer, DPDK, &dir, Some("address")).unwrap();
-    assert_eq!(sanitized.bundled, names(&["isal", "asan"]));
-    assert_eq!(sanitized.system, names(&["rt", "uuid", "m", "numa", "dl"]));
+    let plan = planned(SPDK, &selecting, &dir, Some("address")).unwrap();
+    assert_eq!(plan.bundled, names(&["isal"]));
+    assert_eq!(plan.system, names(&["rt", "uuid", "m", "numa", "dl"]));
     let _ = fs::remove_dir_all(&dir);
 }
 

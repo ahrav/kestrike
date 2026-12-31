@@ -148,7 +148,8 @@ pub struct LinkPlan {
 /// archive in a whole-archive scope, whether the scope is absent or holds
 /// search paths alone, a token [`classify`] does not recognize, a DPDK
 /// library outside the scope, an archive of the plan that is not a file
-/// in `libdir`, and a library that the plan holds both as an archive, whole or
+/// in `libdir`, under a sanitizer an archive `libasan.a`, whole or bundled,
+/// and a library that the plan holds both as an archive, whole or
 /// bundled, and as a system library.
 pub fn link_plan(
     spdk: &[String],
@@ -213,6 +214,12 @@ pub fn link_plan(
     system.retain(|lib| seen.insert(lib.clone()));
     if sanitizer.is_some() {
         system.retain(|lib| lib != "asan");
+        if archives.iter().chain(&bundled).any(|lib| lib == "asan") {
+            return Err(
+                "libasan.a is an archive of the link plan, beside the sanitizer runtime that Rust links"
+                    .to_string(),
+            );
+        }
     }
     // The build links each archive from its checked copy, by the copy's link name. The library's
     // own name on a second link line resolves by the link's search, to a file no check read.
