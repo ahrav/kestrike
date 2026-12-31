@@ -1686,7 +1686,9 @@ impl FileLog {
 /// [`Watermark::encoded`] lays it out, through the crate's atomic writer, and returns the written file with
 /// the slot of each mark. With [`Published::Over`], the file a converting reload read under that name, the
 /// writer replaces that file and no other: it exchanges the new file with the entry at the name and unlinks
-/// the entry it displaced only where that is the file read (`Mappings::write_kept_over`); a record passes
+/// the entry it displaced only where that is the file read (`Mappings::write_kept_over`). The entry's
+/// identity is shown at the writer's probe of the displaced name, and the unlink is a separate call behind
+/// it, which removes whatever entry the displaced name links then. A record passes
 /// [`Published::Replace`] and replaces whatever file the name links, since the marks it writes are the
 /// client's own.
 ///
@@ -1709,8 +1711,10 @@ impl FileLog {
 /// at the staging name, where the sweep of the log's next open
 /// ([`FileLog::swept`]) keeps it while it holds marks and the log beside it does not load, and that open is
 /// refused; with [`Published::Over`], `AlreadyExists` where an entry stands at the log's displaced name, and
-/// the exchange's own error on a file system that refuses it, each with the file read at the name and nothing
-/// of the record left;
+/// the exchange's own error on a file system that refuses it, each with the file read at the name. Behind
+/// each the writer unlinks its own file, at the staging name behind the first and at the displaced name
+/// behind the second, and nothing of the record is left; a cleanup that fails can leave that file where it
+/// stood, and the error is the same;
 /// `PermissionDenied`, with no rename made and nothing staged, where the new file's mode did not
 /// read back as 0600 ahead of its link; `PermissionDenied`, with the new file in place at the name, where it
 /// is not `owner`'s with mode 0600 or it has a second name at `written`'s look; that look's own error; the

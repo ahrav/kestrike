@@ -1751,6 +1751,11 @@ impl Mappings {
     /// other (REPLACES-READ): a file that another writer put under the name behind the read stands there when
     /// the write returns, with its inode and its bytes, and the write refuses.
     ///
+    /// The rule has two limits. The entry that the exchange displaced is shown to be `read`, by device and
+    /// inode, at the probe of step 4, and the unlink behind the probe is a separate call: it removes whatever
+    /// entry the displaced name links then. And behind a refusal the write unlinks its own file, at the
+    /// staging name or at the displaced name, and a cleanup that fails can leave that file there.
+    ///
     /// The write takes the steps of `write_private` through the staging file's link and the look at the
     /// staging name. Then, in the directory it holds:
     ///
