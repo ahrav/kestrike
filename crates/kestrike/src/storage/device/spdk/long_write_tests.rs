@@ -613,30 +613,37 @@ fn parts(sectors: &[u32]) -> Result<Vec<u32>, RefusalReason> {
 }
 
 #[test]
-fn a_queue_of_64_entries_holds_the_journal_s_longest_write_and_a_pass_s_longest_run_behind_any_reads_and_fills()
+fn a_queue_of_64_entries_holds_the_journal_s_longest_write_and_both_commands_of_a_pass_behind_any_reads_and_fills()
  {
     let count = |parts: &Result<Vec<u32>, RefusalReason>| parts.as_ref().map(Vec::len).ok();
     let (four, one, waits) = (Some(4), Some(1), None);
     let rows = [
         (
-            "r".repeat(8) + "www",
-            [vec![four; 10], vec![waits]].concat(),
+            "p".repeat(8) + &"w".repeat(8),
+            [vec![one; 8], vec![four; 7], vec![waits]].concat(),
         ),
+        ("r".repeat(8) + "ww", [vec![four; 9], vec![waits]].concat()),
         (
-            "w".repeat(12) + &"r".repeat(8),
-            [vec![four; 7], vec![one; 4], vec![waits], vec![one; 8]].concat(),
+            "w".repeat(11) + &"r".repeat(8),
+            [vec![four; 6], vec![one; 4], vec![waits], vec![one; 8]].concat(),
         ),
         (
             "rrrrwwwwwrrrr".to_owned(),
-            [vec![four; 6], vec![one; 3], vec![four; 3], vec![one]].concat(),
+            [
+                vec![four; 5],
+                vec![one; 4],
+                vec![four; 2],
+                vec![Some(3), one],
+            ]
+            .concat(),
         ),
         (
-            "w".repeat(7) + "sssss",
-            [vec![four; 7], vec![one; 4], vec![waits]].concat(),
+            "w".repeat(6) + "sssss",
+            [vec![four; 6], vec![one; 4], vec![waits]].concat(),
         ),
     ];
     for (nth, (order, cut)) in rows.into_iter().enumerate() {
-        for (last, behind) in ["jbm", "bjm", "mjb", "jum"].into_iter().enumerate() {
+        for (last, behind) in ["bujm", "jbum", "mjbu"].into_iter().enumerate() {
             let name = format!("shares-{nth}-{last}");
             let taken = laid(&name, 64, &format!("{order}{behind}"));
             let (shared, kept) = taken.split_at(order.len());
@@ -645,10 +652,10 @@ fn a_queue_of_64_entries_holds_the_journal_s_longest_write_and_a_pass_s_longest_
             let kept: Vec<Option<usize>> = kept.iter().map(count).collect();
             let free = 48 - cut.iter().flatten().sum::<usize>();
             let owed = match (free, last) {
-                (8, 2) => [one, four, waits],
-                (8, _) => [four, four, waits],
-                (_, 2) => [one, four, four],
-                _ => [four, four, one],
+                (12, 2) => [one, four, four, waits],
+                (12, _) => [four, four, four, waits],
+                (_, 2) => [one, four, four, four],
+                _ => [four, four, four, one],
             };
             assert_eq!(kept, owed, "{order}, then {behind}, {free} free");
         }
@@ -659,10 +666,10 @@ fn a_queue_of_64_entries_holds_the_journal_s_longest_write_and_a_pass_s_longest_
 fn eight_reads_leave_in_the_parts_that_a_queue_of_each_length_holds_beside_the_plan_s_writes() {
     let rows: [(u32, [usize; 8], Option<u32>); 5] = [
         (64, [4; 8], Some(16)),
-        (53, [4; 8], Some(16)),
-        (52, [4, 4, 4, 4, 4, 4, 4, 3], Some(16)),
-        (42, [4, 4, 4, 4, 4, 2, 1, 1], Some(16)),
-        (41, [1; 8], None),
+        (58, [4; 8], Some(16)),
+        (57, [4, 4, 4, 4, 4, 4, 4, 3], Some(16)),
+        (47, [4, 4, 4, 4, 4, 2, 1, 1], Some(16)),
+        (46, [1; 8], None),
     ];
     for (entries, cut, writes) in rows {
         let commands = entries - super::limits::completion_cap(entries);
@@ -673,7 +680,7 @@ fn eight_reads_leave_in_the_parts_that_a_queue_of_each_length_holds_beside_the_p
         assert_eq!(taken.collect::<Vec<_>>(), cut, "{entries} entries");
         let shares = AttachShape::shares(DeviceKind::Hdd, commands);
         assert_eq!(shares.map(|shares| shares.writes), writes, "{entries}");
-        let held = shares.map_or(commands, |shares| shares.shared + 8);
+        let held = shares.map_or(commands, |shares| shares.shared + 12);
         assert_eq!(held, commands, "{entries}: the shares are the queue");
     }
 }
@@ -686,42 +693,42 @@ fn a_get_of_one_command_or_two_counts_once_at_a_short_queue_so_no_place_is_kept_
     let rows = [
         (
             64,
-            "p".repeat(8) + &"w".repeat(9),
-            [of(8, 1), of(8, 4), waits.clone()].concat(),
+            "p".repeat(8) + &"w".repeat(8),
+            [of(8, 1), of(7, 4), waits.clone()].concat(),
         ),
         (
-            42,
+            47,
             "p".repeat(8) + "wwwww",
             [of(8, 1), of(4, 4), waits.clone()].concat(),
         ),
         (
             64,
-            "t".repeat(8) + "wwwwwww",
-            [of(8, 2), of(6, 4), waits.clone()].concat(),
+            "t".repeat(8) + "wwwwww",
+            [of(8, 2), of(5, 4), waits.clone()].concat(),
         ),
         (
             64,
-            "p".repeat(7) + &"m".repeat(29) + "r",
-            [of(36, 1), of(1, 4)].concat(),
+            "p".repeat(7) + &"m".repeat(25) + "r",
+            [of(32, 1), of(1, 4)].concat(),
         ),
         (
             64,
-            "b".to_owned() + &"p".repeat(7) + &"w".repeat(9) + "rj",
+            "b".to_owned() + &"p".repeat(7) + &"w".repeat(8) + "ruj",
             [
                 of(1, 4),
                 of(7, 1),
-                of(7, 4),
+                of(6, 4),
                 of(1, 1),
                 waits.clone(),
                 of(1, 1),
-                of(1, 4),
+                of(2, 4),
             ]
             .concat(),
         ),
         (
             64,
-            "ttt".to_owned() + &"w".repeat(18) + "rrrrrjb",
-            [of(3, 2), of(4, 4), of(13, 1), waits, of(5, 1), of(2, 4)].concat(),
+            "ttt".to_owned() + &"w".repeat(17) + "rrrrrbuj",
+            [of(3, 2), of(3, 4), of(13, 1), waits, of(5, 1), of(3, 4)].concat(),
         ),
     ];
     for (nth, (entries, order, owed)) in rows.into_iter().enumerate() {
@@ -739,26 +746,26 @@ fn a_get_with_one_part_left_at_a_short_queue_counts_once_until_that_part_ends() 
     assert_eq!(gets, vec![parts(&[128; 4]); 8]);
     last_parts_behind(&gets);
     assert_eq!(pick(&mut disk, 24), [], "one part of each get is out");
-    for raw in 100..108 {
+    for raw in 100..107 {
         let fill = one(&mut disk, raw, 'w', &mut bytes);
         assert_eq!(fill, parts(&[128; 4]), "fill {raw}");
     }
     let full = Err(RefusalReason::QueueFull);
-    let ninth = one(&mut disk, 108, 'w', &mut bytes);
-    assert_eq!(ninth, full, "8 places are the journal's and a pass's");
+    let eighth = one(&mut disk, 107, 'w', &mut bytes);
+    assert_eq!(eighth, full, "12 places are the journal's and a pass's");
     assert_eq!(tokens(&mut disk, 1), [0], "the first get ended");
-    let ninth = one(&mut disk, 108, 'w', &mut bytes);
-    assert_eq!(ninth, full, "that place is the next get's");
-    let next = one(&mut disk, 109, 'r', &mut bytes);
+    let eighth = one(&mut disk, 107, 'w', &mut bytes);
+    assert_eq!(eighth, full, "that place is the next get's");
+    let next = one(&mut disk, 108, 'r', &mut bytes);
     assert_eq!(next, parts(&[512]), "the next get");
 }
 
 #[test]
 fn a_read_goes_in_the_parts_that_stand_free_and_with_none_free_it_is_refused() {
     for (writes, last) in [
-        (30, parts(&[176, 176, 160])),
-        (31, parts(&[256; 2])),
-        (32, parts(&[512])),
+        (26, parts(&[176, 176, 160])),
+        (27, parts(&[256; 2])),
+        (28, parts(&[512])),
         (47, parts(&[512])),
         (48, Err(RefusalReason::QueueFull)),
     ] {

@@ -120,8 +120,8 @@ pub struct Shares {
 impl Shares {
     const WRITES: u32 = 16;
 
-    pub(crate) fn of(commands: u32, (gets, each): (u32, u32), long: u32) -> Option<Self> {
-        let kept = 2 * long;
+    /// The places for gets and fills where `kept` of the `commands` stay free for the long commands.
+    pub(crate) fn of(commands: u32, (gets, each): (u32, u32), kept: u32) -> Option<Self> {
         let shared = commands.checked_sub(kept)?;
         let writes = shared.saturating_sub(gets * each).max(Self::WRITES);
         (shared >= gets + writes).then_some(Self {
