@@ -28,6 +28,7 @@ use super::super::cell::medium::Medium;
 use super::super::cell::ops::{Class, Op, Request, key_bytes};
 use super::super::cell::owner::{Opened, Shape};
 use super::super::cell::pattern::{Act, Pattern as Acts};
+use super::super::cell::record::IDENTITY;
 use super::super::cell::rules::{Clock, Event, Opening};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
@@ -1656,8 +1657,8 @@ fn other_bytes_than_the_last_fill_s_fail_a_cycle_of_each_word() {
 /// the last ones alone. A step that failed behind its attempt leaves the cycle to no later step, whatever its word.
 ///
 /// Rejects a step that writes a second damage beside one that no record shows, one that lists what its damage takes by
-/// another pattern than the cycle's fill sent, and one ahead of the fill's end, behind which a later start would serve
-/// fills of its own as the recovery's.
+/// another pattern than the cycle's fill sent, one ahead of the fill's end, behind which a later start would serve
+/// fills of its own as the recovery's, and one that writes the cycle's device and names another volume in its record.
 #[test]
 fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_record() {
     let arena = Left::Suffix.arena();
@@ -1746,6 +1747,15 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
     cell.cycle.exercise.event = Event::Replace;
     ended(stepped(&mut cell, idle()), 2, "a cycle with an event");
     cell.cycle.exercise.event = Event::Plain;
+    let other = |text: &str| {
+        let own = "vol0123456789abcdef0";
+        assert_eq!(text.matches(own).count(), 1, "{text}");
+        Some(text.replacen(own, "vol0fedcba9876543210", 1))
+    };
+    let (place, text) = edit(IDENTITY, &other);
+    let what = "a store that names another volume active than the cycle's device";
+    ended(stepped(&mut cell, idle()), 2, what);
+    std::fs::write(place, text).unwrap();
     let armed = record.with_file_name("cell-armed.1");
     std::fs::write(&armed, "").unwrap();
     ended(stepped(&mut cell, idle()), 2, "a cycle with an instant");

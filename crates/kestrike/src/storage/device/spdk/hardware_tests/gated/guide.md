@@ -3692,7 +3692,9 @@ variables of the cell's `start` and one of their own:
 
 ### damage
 
-The step reads the shard record and the volume record from the cycle's store under the owner lock. It takes the seed,
+The step reads the shard record and the volume record from the cycle's store under the owner lock. The volume that the
+shard record names active, the cycle's identity record and the probed device have to state one serial: the step refuses
+another one, so the device that it writes is the volume that its record names. It takes the seed,
 the key count and the workload that the cycle's fill wrote into `cell-pattern` and no others, since it knows a key on
 the device by the pattern alone. It asks that the ledger holds every act of that pattern: over a checkpoint with no
 entry a later start would serve the fills it took itself, and a pass would show no recovery. It reaches the
@@ -3756,8 +3758,9 @@ It prints one line, `DAMAGE` and a JSON object of `word`, `target` (`{"unit": N}
 the last two null for `none`, and exits 0. It exits 2 with nothing written beside an active unit of the cycle, a
 held owner lock and a held lifecycle lock; for a pattern that the cycle's fill did not send or did not end; for a
 cycle with an event, a peer or an instant, a cycle of a takeover, a cycle whose last start left no accepted open of
-the gated owner, one in which a step ran ahead of the next start already, and one that holds an attempt; and for a
-store or a state directory that it cannot take. It exits 1 with no record where the units do not list, where the
+the gated owner, one in which a step ran ahead of the next start already, and one that holds an attempt; for a store
+that names another volume active than the cycle's device; and for a store or a state directory that it cannot take. It
+exits 1 with no record where the units do not list, where the
 attempt does not stand and where a step on the device failed. It exits 1 as well where the record or the line cannot
 be written.
 

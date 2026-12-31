@@ -15,6 +15,8 @@
 //!   `docs/storage-assumptions.md` takes such a reading as no end of a killed owner's open writes, and the step
 //!   claims none. It takes no record, no mark and no earlier start's end as showing a disable.
 //! - NO-VOLUME: the step attaches no volume, commits no record of the store and writes at most one unit.
+//! - ONE-SUBJECT: the volume that the shard record names active, the cycle's identity record and the probed device
+//!   state one serial, so the device that the step writes is the volume that its record names.
 //! - ONE-DAMAGE: an attempt of the step, `cell-struck.<ordinal>`, stands on disk ahead of its one write and stays
 //!   there. No later step runs in a cycle that holds one, so a device that a step wrote and did not show gives the
 //!   cycle no record.
@@ -972,6 +974,8 @@ pub(super) struct Stepping<'c> {
     pub(super) exercise: &'c Exercise,
     pub(super) pattern: &'c Pattern,
     pub(super) stored: Stored,
+    /// The serial of the volume that `stored` names active (ONE-SUBJECT).
+    pub(super) serial: String,
     pub(super) word: Word,
     pub(super) attempt: &'c Attempting<'c>,
 }
@@ -1091,13 +1095,30 @@ fn stored(dir: &Path, lock: &OwnerLock) -> Result<Stored, String> {
     Ok(Stored { shard, layout })
 }
 
+/// The serial of the volume that `shard` names active, which the cycle's identity record has to state (ONE-SUBJECT).
+///
+/// # Errors
+///
+/// The refusal of the identity record, and the reason for one that states another serial.
+fn subject(exercise: &Exercise, shard: &ShardRecord) -> Result<String, String> {
+    let held = identity_serial(&exercise.base.state, &exercise.base)?;
+    let active = shard.active.as_str();
+    match crate::bind::serial_of(active) == Some(held.clone()) {
+        true => Ok(held),
+        false => Err(format!(
+            "the store names {active} active, and the cycle's device is {held}"
+        )),
+    }
+}
+
 /// `stepped` runs the step of `word` in the cycle of `exercise`: its refusals, the store's read, `device` over the
 /// held owner lock, the record and the line. `device` returns behind the device's hand-back.
 ///
 /// It exits 0 behind the line `DAMAGE`. It exits 2 with no write to the device and no record for a state directory
 /// that the cell's rule refuses, a pattern that the cycle's fill did not send, a lifecycle or an owner lock that
 /// another holds, an active unit of the cycle, a cycle with no accepted open ahead of the step or with a step's attempt
-/// or record in place, a ledger that lacks an act of the pattern, a store it cannot read and a device with no target.
+/// or record in place, a ledger that lacks an act of the pattern, a store that it cannot read or that names another
+/// volume active than the cycle's, and a device with no target.
 /// It exits 1 where the units do not list, where the attempt or a device step failed, with no record, and where the
 /// record or the line cannot be written.
 pub(super) fn stepped<U: Units>(
@@ -1143,9 +1164,11 @@ pub(super) fn stepped<U: Units>(
     let ahead = following(&exercise).and_then(|ordinal| {
         let lines = acknowledged(&exercise, &pattern)?;
         let lock = OwnerLock::acquire(dir).map_err(|error| unlocked(error.kind()))?;
-        Ok((ordinal, lines, stored(dir, &lock)?, lock))
+        let stored = stored(dir, &lock)?;
+        let serial = subject(&exercise, &stored.shard)?;
+        Ok((ordinal, lines, (stored, serial), lock))
     });
-    let (ordinal, lines, stored, lock) = match ahead {
+    let (ordinal, lines, (stored, serial), lock) = match ahead {
         Ok(ahead) => ahead,
         Err(why) => return usage(&why),
     };
@@ -1153,6 +1176,7 @@ pub(super) fn stepped<U: Units>(
         exercise: &exercise,
         pattern: &pattern,
         stored,
+        serial,
         word,
         attempt: &|target, range| {
             let name = record_name(ATTEMPT, ordinal);
@@ -1251,11 +1275,10 @@ fn reached(stepping: &Stepping<'_>, lock: OwnerLock) -> Result<Found, Unstruck> 
         let (_, shape) = stepping.exercise.shaped(&workload, Some(pair))?;
         let device = probe(&lock).map_err(|why| format!("{}: {why}", Reader::name("DEVICE")))?;
         fitted(base.bytes, device.size)?;
-        let held = identity_serial(dir, base)?;
-        if device.serial != held {
+        if device.serial != stepping.serial {
             return Err(format!(
-                "the device's serial {} is not the cycle's {held}",
-                device.serial
+                "the device's serial {} is not the cycle's {}",
+                device.serial, stepping.serial
             ));
         }
         let admitted = state_of(&lock).map_err(|error| format!("the state directory: {error}"))?;
