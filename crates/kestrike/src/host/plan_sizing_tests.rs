@@ -5139,13 +5139,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
         let entry = crate::host::recover_reach_tests::mapped(hdd);
         let form = super::super::Form { most, top: true };
         let plan = Plan::regioned(&config, CpuSet::empty(), Some(&entry), form);
-        on_aarch64(plan.expect("the sizing plans").allowance()) as u64
+        let plan = plan.expect("the sizing plans");
+        let allowance = on_aarch64(plan.allowance()) as u64;
+        (allowance, allowance + 8 * GIB + plan.headroom() as u64)
     });
     page.states(&format!(
-        "On 12,800 GiB with objects of 1,024 bytes a start of 8,700,000 keys asks its host for {} bytes over 262,147 \
-         blocks and for {} over 65,539.",
-        grouped(asked[0]),
-        grouped(asked[1])
+        "On 12,800 GiB with objects of 1,024 bytes and an `engine_bytes` of 8,589,934,592, the allowance of a start of \
+         8,700,000 keys is {} bytes over 262,147 blocks and {} over 65,539. With the engine's bytes and the headroom \
+         of a capture pass that start asks its host for {} bytes over the longer region.",
+        grouped(asked[0].0),
+        grouped(asked[1].0),
+        grouped(asked[0].1)
     ));
     page.states(
         "How long it takes behind a full region is simulated alone: no rotating volume was started so. On a simulated \

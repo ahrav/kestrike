@@ -2606,13 +2606,15 @@ second, which carry 134,033 such fills alone. One run each, and no volume ran:
 | 8,700,000 | 31,950 | 75 in 100 | 95,131 | 21 in 100 |
 
 The longer region costs such an owner a longer start behind a crash. On 12,800
-GiB with objects of 1,024 bytes a start of 8,700,000 keys asks its host for
-9,215,740,559 bytes over 262,147 blocks and for 6,571,824,090 over 65,539. How
-long it takes behind a full region is simulated alone: no rotating volume was
-started so. On a simulated device that gave 500,000,000 bytes a second it took
-7.7 s, and 3.9 s over the shorter region. At 16,000,000 keys it took 9.7 s and
-at 17,000,000 it took 10.3, and the plan keeps the longer region there. Each is
-the median of three runs. The plan knows no limit of the host, since an owner's
+GiB with objects of 1,024 bytes and an `engine_bytes` of 8,589,934,592, the
+allowance of a start of 8,700,000 keys is 9,215,740,559 bytes over 262,147
+blocks and 6,571,824,090 over 65,539. With the engine's bytes and the headroom
+of a capture pass that start asks its host for 19,494,860,366 bytes over the
+longer region. How long it takes behind a full region is simulated alone: no
+rotating volume was started so. On a simulated device that gave 500,000,000
+bytes a second it took 7.7 s, and 3.9 s over the shorter region. At 16,000,000
+keys it took 9.7 s and at 17,000,000 it took 10.3, and the plan keeps the longer
+region there. Each is the median of three runs. The plan knows no limit of the host, since an owner's
 file states no rate for `hdd`: a host that carries 125,000,000 bytes a second
 to its volume reads the 1,073,754,112 bytes of the region in 8.6 s.
 
