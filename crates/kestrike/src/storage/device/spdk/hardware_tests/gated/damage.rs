@@ -60,8 +60,9 @@ use super::super::cell::units::{Systemd, Units, named, none_above, prefix};
 use super::super::cell::{state, workload};
 use super::authority::{demanded, unlocked};
 use super::check::{failed_as, stated};
+use super::commands::Cased;
 use super::crash::{Handed, failed, reported, window};
-use super::instants::{line, recorded};
+use super::instants::{Given, line, recorded};
 use super::status;
 use crate::failover::records::{
     FIRST_SLOT_UNIT, Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, UNIT_OVERHEAD, VolumeId,
@@ -1126,6 +1127,12 @@ fn given(var: Var<'_>, host: &Host) -> Result<(Word, Exercise), String> {
     Ok((word, commands::stated_as(var, (0, (own_euid(), host)))?))
 }
 
+/// The binder of the step: a gated start's, whose bind takes the state directory's admission to the kernel's node first
+/// and refuses beside another holder of it.
+pub(super) fn binder(host: Host, dir: &Path) -> Cased {
+    Cased(Binder::new(host, dir.to_path_buf()), Given::default())
+}
+
 /// `reached` runs [`struck`] over the cycle's device by the acts of a `start` and of a `stop`: the start's probe and
 /// bind, which under a custody mark of this boot reuse the standing binding alone, the environment, which starts
 /// behind the proof that such a mark asks for, and the stop's release.
@@ -1136,7 +1143,7 @@ fn given(var: Var<'_>, host: &Host) -> Result<(Word, Exercise), String> {
 fn reached(stepping: &Stepping<'_>, lock: OwnerLock) -> Result<Found, Unstruck> {
     let base = &stepping.exercise.base;
     let dir = base.state.as_path();
-    let binder = Binder::new(Host::system(), base.state.clone());
+    let binder = binder(Host::system(), dir);
     let probe = |lock: &OwnerLock| device_started(base, &binder, lock);
     let ahead = || {
         let route = workload::routed(dir, &base.wc_manifest, "WC_MANIFEST")?;

@@ -3697,8 +3697,10 @@ the key count and the workload that the cycle's fill wrote into `cell-pattern` a
 the device by the pattern alone. It asks that the ledger holds every act of that pattern: over a checkpoint with no
 entry a later start would serve the fills it took itself, and a pass would show no recovery. It reaches the
 device as a `start` and a `stop` do: it probes and binds the device, starts the environment, connects the cell's
-own driver, and hands the device back. It attaches no volume and commits no record of the store. Of the standing
-files of the program that way changes the two module lists and the list of the module's cases alone.
+own driver, and hands the device back. A bind of its own takes the admission of the state directory to the kernel's
+node first, as a gated start's does, and refuses beside another holder of it. The step attaches no volume and commits
+no record of the store. Of the standing files of the program that way changes the two module lists and the list of the
+module's cases alone.
 
 **The disable.** The step's driver connects ahead of its first command, and its connect disables a controller that
 it finds enabled. Behind a kill on a host with no IOMMU the custody mark stands. The step then reuses the standing

@@ -13,13 +13,15 @@ use std::time::{Duration, Instant as Reading};
 
 use serde_json::{Value, json};
 
-use super::super::cell::binding::OwnerLock;
+use super::super::cell::binding::{Host, Manifest, OwnerLock};
 use super::super::cell::channel::{Call, Replied, Reply};
 use super::super::cell::commands::{self, Seen, own_euid};
-use super::super::cell::exercise::{Ended, Exercise, end_record, last_start, opening, record_name};
+use super::super::cell::exercise::{
+    Ended, Exercise, OWNER_LOCK, end_record, last_start, opening, record_name,
+};
 use super::super::cell::inputs::Base;
 use super::super::cell::ledger::LEDGER;
-use super::super::cell::measure::clock_us;
+use super::super::cell::measure::{Steps, clock_us};
 use super::super::cell::ops::{Class, Op, Request, key_bytes};
 use super::super::cell::owner::{Opened, Shape};
 use super::super::cell::pattern::Pattern as Acts;
@@ -1520,6 +1522,45 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
         Some(Target::Lsn(0)),
         "control"
     );
+}
+
+/// The step's bind takes the admission of a gated start's bind ahead of the binder: beside another holder of it, such as
+/// a start's reading that may still hold the kernel's node, it refuses with the owner lock untouched, and with the
+/// admission free it enters the binder, which finds no device under a scratch root.
+///
+/// Rejects a step that binds by the cell's binder alone.
+#[test]
+fn the_step_s_bind_takes_the_admission_of_a_gated_start_s_bind() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let cycle = Cycle::new();
+    let place = |name: &str| cycle.dir().with_extension(name);
+    let (state, wc, root) = (place("binding"), place("wc"), place("host"));
+    std::fs::create_dir(&state).unwrap();
+    let private = |path: &std::path::Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    private(&state, 0o700);
+    let (config, module) = ("aa".repeat(32), "bb".repeat(32));
+    let text = format!(
+        "kernel=6.1.0-wc\nconfig_sha256={config}\npatch=distribution-unpatched\n\
+         module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{module}:4C1D2E3F4A5B6C7D8E9F0A1\n"
+    );
+    std::fs::write(&wc, text).unwrap();
+    private(&wc, 0o600);
+    let manifest = Manifest::read(&wc, std::fs::metadata(&wc).unwrap().uid()).unwrap();
+    let mappings = crate::bind::mappings_tests::sample(None);
+    let bound = || {
+        let host = Host::rooted(&root, &mappings.instance, &mappings.boot);
+        let bound = damage::binder(host, &state).bind("vol0simulated", &manifest, false);
+        let why = bound.expect_err("a scratch host binds nothing").why;
+        (why.contains("cell-node.lock"), state.join(OWNER_LOCK).exists())
+    };
+    let held = super::reading::Admission::taken(&state).unwrap();
+    assert_eq!(bound(), (true, false), "beside another holder");
+    drop(held);
+    // A child process of another case can hold its copy of the released lock until its `exec`.
+    awaited(|| bound() == (false, true));
+    assert_eq!(bound(), (false, true), "with the admission free");
 }
 
 /// The step and the check each read one word of the variable, through the cell's reader, ahead of every other input:
