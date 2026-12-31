@@ -102,6 +102,8 @@ fn a_malformed_seed_list_is_refused_with_code_2_before_quint_starts() {
         &["--seeds=0x1,0x01"],
         &["--seeds=0x1", "--seeds=0x2"],
         &["--seeds", "0x1"],
+        &["--output", "--seeds=0x1, 0x2"],
+        &["--seeds=0x1", "--output", "--seeds=0x2, 0x3"],
     ] {
         let scratch = Scratch::new("grace-seeds");
         let (stub, output) = (scratch.0.join("quint"), scratch.0.join("out"));

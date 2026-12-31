@@ -3915,6 +3915,8 @@ case "${1:-}" in
     export PATH="$QUINT_PREFIX/npm/node_modules/.bin:$QUINT_PREFIX/node/bin:$PATH"
     # `command` starts the pinned program; the bare word names this script's function `quint`.
     step quintversion command quint --version
+    # The variable would hand a replay another checkout's trace writer, whose traces need no run of the pinned Quint.
+    unset -v KESTRIKE_REPLAY_TOOLS
     qualified "$1" "$QUINT_COMMIT" ;;
   campaigns | search | search-nightly) qualified "$1" ;;
   isa-x86-64 | isa-aarch64) isa "$1" ;;

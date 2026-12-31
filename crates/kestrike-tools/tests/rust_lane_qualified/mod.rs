@@ -137,6 +137,10 @@ fn each_qualified_lane_credits_only_its_rows_passed_by_exact_id() {
                 "the suite's search path opens otherwise than with {led:?}"
             );
             assert!(
+                !dumped.contains("KESTRIKE_REPLAY_TOOLS="),
+                "the suite inherits the caller's trace writer"
+            );
+            assert!(
                 summary.contains("- long-run: marks: device_commands 3/4, device_growth 0/0"),
                 "{summary}"
             );

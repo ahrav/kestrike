@@ -5,7 +5,7 @@
 //! Every trace records under `#meta.grace` its recipe, which is empty for a seeded trace, its seed, its number
 //! of steps and the model's digest, and the replay refuses a trace whose digest differs from the model's.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::time::Duration;
 
@@ -55,9 +55,10 @@ pub const RECIPES: [(&str, &[&str]); 7] = [
 ];
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
-    let Some((seeds, args)) = listed(args) else {
+    let mut args = args.to_vec();
+    let Some(seeds) = listed(&mut args) else {
         let traces = fixtures::traces(&MODEL, &RECIPES, RECIPE_SEED, &SEEDS, STEPS);
-        return fixtures::write(&MODEL, top, args, &traces, fixtures::keep);
+        return fixtures::write(&MODEL, top, &args, &traces, fixtures::keep);
     };
     let names: Vec<String> = seeds.iter().map(|seed| format!("seed_{seed:x}")).collect();
     let named: Vec<(&str, u64)> = names.iter().map(String::as_str).zip(seeds).collect();
@@ -65,13 +66,27 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     fixtures::write(&MODEL, top, &args, &traces, fixtures::keep)
 }
 
-/// `listed` reads the first argument that opens with `--seeds=` as comma-separated distinct seeds and
-/// returns them with the other arguments. It returns `None` where no argument opens so and where that one
-/// holds another form, which leaves the argument to the writer's parser and its refusal.
-fn listed(args: &[OsString]) -> Option<(Vec<u64>, Vec<OsString>)> {
+/// `listed` takes the first argument that opens with `--seeds=` out of `args` and returns the seeds it lists.
+/// It returns `None` where no argument opens so and where that one holds another form. Each such argument
+/// that stays is cut ahead of its first blank, since the writer's parser reads a word with a blank as a
+/// value, so as the output's path behind `--output`, and refuses the word without one as an unknown option.
+fn listed(args: &mut Vec<OsString>) -> Option<Vec<u64>> {
     let opens = |arg: &OsString| arg.as_encoded_bytes().starts_with(b"--seeds=");
-    let at = args.iter().position(opens)?;
-    let list = args[at].to_str()?.strip_prefix("--seeds=")?;
+    let first = args.iter().position(opens)?;
+    let seeds = distinct(&args[first]);
+    if seeds.is_some() {
+        args.remove(first);
+    }
+    for arg in args.iter_mut().filter(|arg| opens(arg)) {
+        let word = arg.to_string_lossy().into_owned();
+        *arg = word.split(' ').next().unwrap_or_default().into();
+    }
+    seeds
+}
+
+/// The comma-separated distinct seeds of a `--seeds=LIST`, or `None` for another form.
+fn distinct(arg: &OsStr) -> Option<Vec<u64>> {
+    let list = arg.to_str()?.strip_prefix("--seeds=")?;
     let mut seeds = Vec::new();
     for word in list.split(',') {
         let digits = word.strip_prefix("0x")?;
@@ -85,7 +100,5 @@ fn listed(args: &[OsString]) -> Option<(Vec<u64>, Vec<OsString>)> {
         }
         seeds.push(seed);
     }
-    let mut rest = args.to_vec();
-    rest.remove(at);
-    Some((seeds, rest))
+    Some(seeds)
 }

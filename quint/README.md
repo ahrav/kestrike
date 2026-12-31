@@ -8856,14 +8856,16 @@ simulation worker starts `grace_fixtures --seeds=LIST`, which writes one trace
 of sixteen steps of `step` for each seed of the list and no recipe's trace. Its
 sixteen seeds run from `0x16a00` to `0x106a00`, and no committed trace records
 one of them. They stand `0x10000` apart because the pinned Quint counts its
-draws up from the seed, so two seeds closer together than one run's draws write
-shifted copies of one schedule. The case fails unless each trace replays; it
-then replays the trace of `0x36a00` with the unpin skipped, which must fail at
-the words of its first unpin of a pinned reader. It prints the pairs of action
-and outcome that the traces reached and asserts no set of them. The lane's arm
-installs the pinned Quint and puts its `npm/node_modules/.bin` and `node/bin`
-first on `PATH`; `replay.txt` does not name the two. A hand run of the case
-needs them there as well: `bash scripts/rust-lane.sh quinttools` installs the
+random draws up from the seed, so two runs whose seeds stand closer together
+than one run's draws share some of them. The case fails unless each trace
+records no recipe and replays; it then replays the trace of `0x36a00` with the
+unpin skipped, which must fail at its first unpin of a pinned reader with every
+word as the state before left it. It prints the pairs of action and outcome
+that the traces reached and asserts no set of them. The lane's arm installs the
+pinned Quint, puts its `npm/node_modules/.bin` and `node/bin` first on `PATH`
+and clears `KESTRIKE_REPLAY_TOOLS`, so the checkout's own writer makes the
+traces; `replay.txt` names none of the three. A hand run of the case needs the
+two directories there as well: `bash scripts/rust-lane.sh quinttools` installs the
 tree under `~/.cache/kestrike-quint/`, in the directory that
 `bash scripts/tool.sh lane-read quint-prefix verification/quint/expected.json`
 names.

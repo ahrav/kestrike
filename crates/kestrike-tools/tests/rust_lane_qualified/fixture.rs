@@ -216,6 +216,7 @@ impl<'a> Fixture<'a> {
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("CARGO_PROFILE_DEV_OPT_LEVEL")
             .env_remove("CARGO_PROFILE_DEV_DEBUG")
+            .env("KESTRIKE_REPLAY_TOOLS", "/another/checkout/kestrike-tools")
             .env("STUB_RUN_EXIT", exit.to_string())
             .env("STUB_ENV", lane.path("cargo-calls.txt"))
             .env("STUB_ENV_DUMP", lane.path("cargo-env.txt"));
