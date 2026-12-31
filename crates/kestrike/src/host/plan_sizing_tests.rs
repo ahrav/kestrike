@@ -799,7 +799,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let written = u64::from(wide.layout.entries).div_ceil(unit_entries);
     let pass_ms = written * shared / 1_000_000;
     let regions = {
-        let laid = new_volume(64 * GIB, 8_000_000, 1024).expect("a new volume plans");
+        let laid =
+            Sizing::of(64 * GIB, 8_000_000, 1024, 2 * GIB, None).expect("a new volume plans");
         let kind = crate::host::recover_reach_tests::mapped(DeviceKind::Hdd);
         let disk = Sizing::on_kind(4_370 * GIB, 8_000_000, 1024, 16 * GIB, None, Some(&kind));
         let disk = disk.expect("a new disk plans");
