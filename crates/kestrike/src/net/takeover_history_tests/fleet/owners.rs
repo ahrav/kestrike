@@ -220,8 +220,8 @@ fn read_unit(disk: &mut SimDisk, control: &SimControl, unit: u32) {
     control.post(token);
     let mut picked = Vec::with_capacity(1);
     disk.pick_completions(&mut CompletionSink::new(&mut picked, 1));
-    let tokens: Vec<CommandToken> = picked.iter().map(|completion| completion.token).collect();
-    assert_eq!(tokens, [token], "the read ended");
+    let ended = matches!(picked.as_slice(), [completion] if completion.token == token);
+    assert!(ended, "the read ended");
 }
 
 /// What an incarnation is started with: the fleet's round, the run its supervisor's core gave it, the exit
