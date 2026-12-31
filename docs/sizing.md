@@ -4166,11 +4166,23 @@ tenure at 1,667 changes a second it refused 4,297 of 20,684.
   tenure beside the objects that live at once: 15,363 keys. With less it takes an ended
   object for each new key, and each removal takes a share of a journal
   block. It takes them ahead of the living where its PUTs ask for up to
-  five lifetimes. With ten, or with one that a single PUT in fifty asks for,
-  under 5,000 of 1,000,000 objects stood ended in the mean beside the living
-  ones it evicted, on a simulated volume of either kind. On `ebs` a fill then
-  takes 2.6 to 3.0 microseconds of the owner's maintenance, for 2.3 where no
-  object has a lifetime.
+  five lifetimes. With more it looks for an ended object as far as a call's
+  work goes, and some living ones leave beside ended ones. For each 1,000 fills
+  it evicted, on a simulated volume:
+
+  | Lifetimes | Living objects, `ebs` | Living objects, `nvme` |
+  | --- | --- | --- |
+  | 16 | 0 | 30 |
+  | 32 | 6 | 53 |
+  | 64 | 13 | 81 |
+
+  Those rows are of 1,000,000 keys and 1,000 fills a second, with lifetimes
+  drawn evenly from 300 s to 1,600 s, so that 950,000 objects live at once.
+  With ten lifetimes beside objects that have none, or with one that a single
+  PUT in fifty asks for, under 8,000 of 1,000,000 objects stood ended in the
+  mean beside the living ones it evicted, on either kind. On `ebs` a fill then
+  takes 2.0 to 2.8 microseconds of the owner's maintenance, 3.2 with 64
+  lifetimes, for 1.7 where no object has a lifetime.
 - The rule has no row for deletes, for an owner whose record names no
   standby, for the first tenure behind a takeover, for a cold start, or for
   a rate that changes inside a tenure.

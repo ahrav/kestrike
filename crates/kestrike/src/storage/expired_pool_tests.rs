@@ -602,3 +602,117 @@ fn a_hand_whose_victims_hold_under_the_smallest_extent_of_late_loses_the_count_a
         at.low_units
     );
 }
+
+const FILLS_OF_64: u64 = 280_000;
+
+/// Counts residents that leave before their deadline second across `FILLS_OF_64` fills of new keys. A fill each
+/// 5,332,545 ns yields about 187.53 fills a second. The 64 lifetimes span 10 s to 73 s and average 41.5 s, for an
+/// estimated steady population of about 7,782 living keys, 0.95 of `RESIDENTS`. Each fill gets one maintenance
+/// call with the plan's four-step budget.
+fn living_that_left(write_join: u32) -> u64 {
+    let storage = marked_volume(20_000, RESIDENTS, write_join, 1);
+    let steps = storage.maintain_steps(4);
+    let mut due_s = vec![None; RESIDENTS + 64];
+    let (mut now, mut left) = (SECOND_NS, 0);
+    for n in 0..FILLS_OF_64 {
+        now += 5_332_545;
+        storage.platform.ticks(&[Some(now)]);
+        let deadline = now + (10 + n % 64) * SECOND_NS;
+        let (slot, _) = lay(&storage, n as usize, 100, deadline);
+        assert_eq!(
+            due_s[slot].replace(deadline / SECOND_NS),
+            None,
+            "slot {slot} holds one resident"
+        );
+        let mut report = MaintainReport::default();
+        let mut gone = Vec::new();
+        let call = storage.maintain_into(&mut WorkBudget::new(steps), &mut report, |member| {
+            gone.push(member.allocation.slot_index());
+        });
+        assert!(matches!(call, Ok(None)));
+        for slot in gone {
+            let second = due_s[slot].take().expect("a resident the case laid");
+            left += u64::from(second > now / SECOND_NS);
+        }
+    }
+    left
+}
+
+#[test]
+fn a_full_volume_that_joins_its_writes_takes_an_ended_resident_for_each_fill_of_64_lifetimes() {
+    let left = living_that_left(IO_UNIT as u32);
+    assert!(
+        left * 1_000 <= FILLS_OF_64,
+        "{left} residents left ahead of their deadline in {FILLS_OF_64} fills, each while ended residents stood. \
+         The wrong form reads 16 slots of the table a step for an ended resident and takes the queue's oldest \
+         living resident where those hold none, for one fill in five"
+    );
+}
+
+#[test]
+fn a_full_volume_that_joins_no_writes_takes_an_ended_resident_for_each_fill_of_64_lifetimes() {
+    assert_eq!(living_that_left(0), 0);
+}
+
+#[test]
+fn a_walk_that_met_no_victim_in_16_384_slots_reads_16_a_call_until_it_meets_one_and_no_eviction_waits()
+ {
+    const LEASED: usize = 4_000;
+    let storage = marked_volume(20_000, RESIDENTS, IO_UNIT as u32, 1);
+    storage.platform.ticks(&[Some(SECOND_NS)]);
+    for n in 0..RESIDENTS {
+        let deadline = if n == LEASED {
+            ENDS_S * SECOND_NS
+        } else {
+            u64::MAX
+        };
+        lay(&storage, n, 100, deadline);
+    }
+    let mut reader = storage.register().unwrap();
+    let lease = reader.lookup(&numbered(LEASED), RETRIES, &mut work());
+    assert!(lease.is_ok(), "premise: a lease keeps the one that ends");
+    storage.platform.ticks(&[Some(ENDS_S * SECOND_NS)]);
+    let steps = storage.maintain_steps(4);
+    let mut laid = RESIDENTS;
+    let mut fill_and_call = || {
+        lay(&storage, laid, 100, u64::MAX);
+        laid += 1;
+        let call = storage.maintain(&mut WorkBudget::new(steps));
+        let Ok(Maintained::Open(report)) = call else {
+            panic!("an open call: {call:?}");
+        };
+        assert_eq!(
+            report.evicted + report.expired,
+            1,
+            "fill {laid} has its victim in its own call. A walk that leaves the eviction no visits ends the call \
+             ahead of it: {report:?}"
+        );
+        (report.expiry.visited, report.expired)
+    };
+    let long: usize = (0..200)
+        .map(|_| fill_and_call().0)
+        .take_while(|&visited| visited >= 200)
+        .sum();
+    assert!(
+        (16_384..17_000).contains(&long),
+        "{long} visits in calls of 200 or more, for a walk that is as long as the call funds until 16,384 slots \
+         held no victim"
+    );
+    let most = (0..200).map(|_| fill_and_call().0).max();
+    assert_eq!(
+        most,
+        Some(17),
+        "the oldest member and 16 slots of the walk, for each call that has nothing to take"
+    );
+    drop(lease);
+    let found = (0..600).any(|_| fill_and_call().1 == 1);
+    assert!(
+        found,
+        "premise: a round of 8,256 slots meets the one that ended"
+    );
+    let behind = fill_and_call().0;
+    assert!(
+        behind >= 200,
+        "{behind} visits in the call behind the one that met a victim"
+    );
+}
