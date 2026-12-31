@@ -409,7 +409,11 @@ fn a_profile_s_evidence_gate_runs_a_case_only_with_a_regular_file_and_records_it
 }
 
 /// With the variable that the profile names for the abrupt-death evidence unset, the case is
-/// unrun and its entry holds no `evidence`: the recorded row holds the entry whole. A lane that
+/// unrun and its entry holds no `evidence`: the recorded row holds the entry whole. With the
+/// variable set and empty, as an assignment with no value in the role's environment file sets
+/// it, the case ends with the recorded row's failure and entry: an empty value names no path. A
+/// lane that takes the empty text for a relative path fails the role by other words and leaves
+/// an entry with no `unrun`. A lane that
 /// opens a path of its own for the unset variable leaves the same entry where no regular file
 /// stands there, so the case shows the absence of that open by the source: outside its comments
 /// the module spells no path from the root, the literal closing behind each `"/` of it, as in
@@ -427,6 +431,13 @@ fn a_profile_s_evidence_gate_runs_a_case_only_with_a_regular_file_and_records_it
 fn an_unset_evidence_variable_leaves_the_case_unrun_and_the_module_spells_no_path_to_open() {
     let ran = replayed("evidence-unnamed");
     assert_eq!(ran.entry.get("evidence"), None);
+    let blank = [("KESTRIKE_ABRUPT_DEATH_EVIDENCE", "")];
+    let empty = went("evidence-empty", gated(), &blank, |_| {});
+    assert_eq!(
+        (empty.halt, &empty.failure, &empty.entry),
+        (ran.halt, &ran.failure, &ran.entry),
+        "an empty value ends the case as the recorded row of the unset variable does"
+    );
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hardware_run/case.rs");
     let file = fs::read_to_string(&source).expect("the module's file reads");
     let code = crate::rust_text::code_text(&file, &source).expect("the file's comments close");

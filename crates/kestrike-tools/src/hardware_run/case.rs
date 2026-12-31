@@ -57,8 +57,9 @@
 //! read.
 //!
 //! The abrupt-death evidence is opened only at the path the environment holds under the name of
-//! the profile's `evidence`. With that variable unset the case is unrun, as where the path names
-//! no regular file, and the lane opens no path for it. A relative path under that name fails the
+//! the profile's `evidence`. With that variable unset or empty the case is unrun, as where the path
+//! names no regular file, and the lane opens no path for it: an empty value names no path. A
+//! relative path under that name fails the
 //! role by the words of a relative path input, ahead of any open: the entry would record a path
 //! that names no file without the lane's directory.
 //!
@@ -259,7 +260,7 @@ impl Execution<'_> {
         if let Some(Value::String(evidence)) = self.profile().get("evidence").cloned()
             && !evidence.is_empty()
         {
-            let path = value_of(&environment, &evidence);
+            let path = value_of(&environment, &evidence).filter(|path| !path.is_empty());
             if let Some(path) = path
                 .as_ref()
                 .filter(|path| !path.as_bytes().starts_with(b"/"))
@@ -277,7 +278,8 @@ impl Execution<'_> {
             let (path, file) = match (path.as_ref().map_or(Ok(None), evidence_file), path) {
                 (Ok(Some(file)), Some(path)) => (path, file),
                 (Err(error), Some(path)) => return Err(self.faulted(unread(&path, &error))),
-                // No variable, which names no path to open, or no regular file at its path.
+                // No variable or an empty one, which names no path to open, or no regular file
+                // at its path.
                 _ => {
                     let unrun = text!("no abrupt-death evidence named by ", &evidence);
                     entry.insert("unrun", Value::String(unrun.clone()));
