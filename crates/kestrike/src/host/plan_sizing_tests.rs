@@ -1510,8 +1510,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states("On a volume that states 172,856 operations a second or more, and whose two rates afford eight, a put");
     page.states(
         "On one `io2` volume of 256,000 operations, at nine tenths of its rate with one put in twenty requests of four \
-         sizes, the 99th percentile of a put was 548 microseconds with every large put in four and 480 with every one \
-         in eight. With puts alone at that rate, on a second such volume, it was 703 in four and 1,253 in eight",
+         sizes, the 99th percentile of a put was [held] microseconds with every large put in four and [held] with every \
+         one in eight. With puts alone at that rate, on a second such volume, it was [held] in four and [held] in eight",
     );
     let few = AttachShape::facts(DeviceKind::Ebs).few_cut(
         fast.shape.read_ahead,
@@ -2374,8 +2374,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         work(DeviceKind::Nvme)
     ));
     page.states(
-        "| 600,000 | 0.40 us | 0.38 us | | 9,600,000 | 0.55 us | not read | | 38,400,000 | 0.63 us | 0.49 us | \
-         | 85,721,088 | 0.66 us | 0.51 us |",
+        "| 600,000 | [measured, record held by the campaign] us | [held] us | | 9,600,000 | [held] us | not read | \
+         | 38,400,000 | [held] us | [held] us | | 85,721,088 | [held] us | [held] us |",
     );
     page.states(&format!(
         "On a simulated rotating disk, a full owner of 1,000,000 objects that took 34,000 puts a second \
@@ -2555,12 +2555,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let pressed = AttachShape::pressed_share(DeviceKind::Nvme, None) / 1_000_000;
     page.states(&format!(
         "On one local drive, an owner alone took uploads of 1,000 bytes as fast as it could, each of which evicted \
-         one object, over 15.1 million slots. A pass took 7.3 to 8.1 s, the longest of 19,000,000 uploads took 26 ms \
-         and none was sent again. The least room left in the journal's region of 262,147 blocks was 47,125 in \
-         one life and 31,486 in another. A pass \
+         one object, over 15.1 million slots. A pass took [held] s, the longest of 19,000,000 uploads took [held] ms \
+         and none was sent again. The least room left in the journal's region of 262,147 blocks was [held] in \
+         one life and [held] in another. A pass \
          begins with half of that region left, {} blocks, and while the journal presses it goes at {pressed} MB a \
-         second, writes and read-backs together. The owner published 301,507 uploads a second there. Inside the last \
-         0.84 s of a pass the 99th percentile of hits at half read 109.7 us, for 98.4 of a build whose pressed pass \
+         second, writes and read-backs together. The owner published [held] uploads a second there. Inside the last \
+         [held] s of a pass the 99th percentile of hits at half read [held] us, for [held] of a build whose pressed pass \
          went at 400 MB, too short a time to judge by.",
         grouped(262_147 / 2)
     ));
@@ -4347,7 +4347,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(
         "Such an owner wrote some 4,800 blocks a second. A pass begins with half of the region left, 32,768 \
-         blocks, so 1.8 million objects are the most there, and at 1.78 million the least room read was 296 blocks. \
+         blocks, so 1.8 million objects are the most there, and at 1.78 million the least room read was [held] blocks. \
          Over 262,144 blocks the most are 7.2 million.",
     );
     assert_eq!(
@@ -4369,7 +4369,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(
         "A region of 262,144 blocks was read as well: 14.5 million objects had no fill refused up to the \
-         drive's rate, with 15,263 blocks free at the least.",
+         drive's rate, with [held] blocks free at the least.",
     );
     page.states("A start reads up to 1,074 MB of it back at the drive's pace, and in 5.4 s under a part of 200 MB a second where owners divide the drive.");
     page.states(
@@ -4396,9 +4396,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(
         "| Kind | Region, blocks | Blocks a second | By the plan's count of the units | As read | | --- | --- | --- | --- | \
-         --- | | `nvme`, bodies of one size | 65,536 | 3,734 | 17.5 million | 7.4 million, by a pass at half of the \
+         --- | | `nvme`, bodies of one size | 65,536 | 3,734 | 17.5 million | [held] million, by a pass at half of the \
          drive's rate | | `nvme`, mixed bodies at nine tenths of the drive's rate | 65,536 | 4,800 | 13.6 million | \
-         1.8 million | | `ebs`, no rate stated | 16,384 | 3,400 | 2.4 million | 1.5 million, at some 3,000 blocks a \
+         [held] million | | `ebs`, no rate stated | 16,384 | 3,400 | 2.4 million | [held] million, at some [held] blocks a \
          second | | `hdd` | 65,536 | 340 | 32 million | not read |",
     );
     page.states(
@@ -5899,9 +5899,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(&format!(
         "A large get that finds {0} other reads at the device leaves as one command. With gets and puts asked without a \
-         limit, an owner on that volume then carried 42.2 MB/s, and 41.0 MB/s with every large get in 8 parts, where \
-         raw carried 42.6. With 3 in the place of {0} the gets at nine tenths stayed in whole commands: 90 of 100 \
-         ended within 23.8 ms, where they end within 7.1.",
+         limit, an owner on that volume then carried [held] MB/s, and [held] MB/s with every large get in 8 parts, where \
+         raw carried [held]. With 3 in the place of {0} the gets at nine tenths stayed in whole commands: 90 of 100 \
+         ended within [held] ms, where they end within [held].",
         AttachShape::whole_beside(DeviceKind::Hdd).unwrap()
     ));
     page.states(&format!(
@@ -5910,11 +5910,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(
         "The longer parts go first: on that volume when it was full, with gets asked without a limit, an owner carried \
-         40.4 MB/s with the longer parts first and 17.9 with the shorter ones first, where raw carried 41.9.",
+         [held] MB/s with the longer parts first and [held] with the shorter ones first, where raw carried [held].",
     );
     page.states(
-        "On one `st1` volume of 12,800 GiB, 90 of 100 raw reads of 241,011 bytes ended within 7.24 ms in 8 pieces \
-         and within 9.66 ms in 4, at half of its rate and at nine tenths.",
+        "On one `st1` volume of 12,800 GiB, 90 of 100 raw reads of 241,011 bytes ended within [held] ms in 8 pieces \
+         and within [held] ms in 4, at half of its rate and at nine tenths.",
     );
     let shares = AttachShape::shares(DeviceKind::Hdd, 48).expect("a queue of 64 entries");
     page.states(&format!(
@@ -5941,13 +5941,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert_eq!((41..=43).map(cut).collect::<Vec<_>>(), [false, true, true]);
     page.states("A queue pair of 41 entries or fewer cuts none.");
     page.states(
-        "On one `st1` volume of 12,800 GiB behind 64 entries, at half of its rate, 99 of 100 fills ended within 4.05 ms \
-         with their large writes in parts and within 5.67 ms with each write as one command, where raw writes in 4 parts \
-         ended within 3.59 ms.",
+        "On one `st1` volume of 12,800 GiB behind 64 entries, at half of its rate, 99 of 100 fills ended within [held] ms \
+         with their large writes in parts and within [held] ms with each write as one command, where raw writes in 4 parts \
+         ended within [held] ms.",
     );
     page.states(
         "in one pair of a trial on such a volume, at nine tenths of its rate, 90 of 100 gets of four sizes ended \
-         within 22.8 ms, where raw reads in 4 parts ended within 9.6 ms.",
+         within [held] ms, where raw reads in 4 parts ended within [held] ms.",
     );
     page.states(
         "A second one, asked 15, 20 or 30 s behind the first under the same load or 120,000 fills a second, ended \
@@ -5969,31 +5969,31 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "two owners over 97.5 GB gave 12,440 MB/s ahead of it and 10,749 at 606 million blocks touched a stretch.",
     );
     page.states(
-        "**On a volume of 16,000 operations a second with a standby, plan at most 11,000 PUTs a second.**",
+        "**On a volume of 16,000 operations a second with a standby, plan at most [held] PUTs a second.**",
     );
     page.states(
         "PUTs of 8,076, 8,192, 15,743 and 241,011 bytes in equal parts by count and the second host attached and idle. \
-         Sent all that it takes, the owner wrote 1,085, 1,106 and 1,118 MB/s, where a bare program that sends each \
-         large body in four pieces and each small body alone wrote 2,185 and 2,179.",
+         Sent all that it takes, the owner wrote [held] and [held] MB/s, where a bare program that sends each \
+         large body in four pieces and each small body alone wrote [held].",
     );
     page.states(
-        "Some 15,900 PUTs a second, evenly spaced, were carried for 96 s, and with a queue standing the owner gave out \
-         11,500 to 13,600 a second.",
+        "Some [held] PUTs a second, evenly spaced, were carried for [held] s, and with a queue standing the owner gave out \
+         [held] a second.",
     );
     page.states(
-        "a bare program whose writes the volume joins wrote 3,594 MB/s for the 1,771 to 1,783 of the one above;",
+        "a bare program whose writes the volume joins wrote [held] MB/s for the [held] of the one above;",
     );
     page.states("No volume stated between 16,000 and 256,000 operations was read with two hosts.");
     page.states(
-        "In one run on an i9g.48xlarge, beside one owner on a local drive, it carried 16,938 bodies of 241,011 bytes a \
-         second where 17,000 were asked, 32.7 gigabits, and 14,653 where 20,000 were.",
+        "In one run on an i9g.48xlarge, beside one owner on a local drive, it carried [held] bodies of 241,011 bytes a \
+         second where 17,000 were asked, [held] gigabits, and [held] where 20,000 were.",
     );
     page.states("one start can fill an instance type that passes 625,000,000 bytes a second to its volumes,");
     page.states(
-        "In the runs without it a fill's 99th percentile was 69.1 us with four places and 274 us with one.",
+        "In the runs without it a fill's 99th percentile was [held] us with four places and [held] us with one.",
     );
     page.states(
-        "The drive's own command time: 147.5 of 155 us in the mean at nine tenths of the raw drive's rate",
+        "The drive's own command time: [held] us in the mean at nine tenths of the raw drive's rate",
     );
     let unheld: Vec<u64> = numbers(&page.raw)
         .filter(|number| *number >= 100 && !page.held.contains(number))
