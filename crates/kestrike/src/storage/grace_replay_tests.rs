@@ -719,21 +719,21 @@ fn listed(seeds: &[u64]) -> String {
 ///
 /// # Errors
 ///
-/// A committed trace that records no seed `0xHEX`, or one of `seeds`; other traces than one `seed_<hex>` for each seed; a trace that records another seed than its name's, a recipe, or other than [`SEEDED_STEPS`] steps; a trace that [`replay`] refuses under the faithful driver; and a control trace that unpins no pinned reader, or that the wrong driver fails with another refusal than [`dropped_unpin`]'s.
+/// A committed trace that records no seed `0xHEX`, or one of `seeds`; other traces than one `seed_<hex>` for each seed; a trace that records another seed than its name's, a recipe, or other than [`SEEDED_STEPS`] steps; a trace whose states are those of a committed one or of an earlier seed's; a trace that [`replay`] refuses under the faithful driver; and a control trace that unpins no pinned reader, or that the wrong driver fails with another refusal than [`dropped_unpin`]'s.
 fn judged(seeds: &[u64], traces: &[(String, String)]) -> Result<[String; 3], String> {
-    let recorded = |json: &str, field: &str| -> Result<Value, String> {
-        let trace: Value = serde_json::from_str(json).map_err(|error| error.to_string())?;
-        Ok(trace["#meta"]["grace"][field].clone())
+    let parsed = |json: &str| -> Result<Value, String> {
+        serde_json::from_str(json).map_err(|error| error.to_string())
     };
+    let mut held = Vec::new();
     for (name, json) in FIXTURES {
-        let found = recorded(json, "seed")?;
-        let digits = found.as_str().and_then(|seed| seed.strip_prefix("0x"));
-        let seed = digits.and_then(|digits| u64::from_str_radix(digits, 16).ok());
-        let seed =
-            seed.ok_or_else(|| format!("the committed trace {name} records seed {found}"))?;
+        let mut trace = parsed(json)?;
+        let found = &trace["#meta"]["grace"]["seed"];
+        let seed = numbered(found)
+            .ok_or_else(|| format!("the committed trace {name} records seed {found}"))?;
         if seeds.contains(&seed) {
             return Err(format!("the committed trace {name} records seed {seed:#x}"));
         }
+        held.push((name.to_owned(), trace["states"].take()));
     }
     if traces.len() != seeds.len() {
         return Err(format!("{} traces for {} seeds", traces.len(), seeds.len()));
@@ -746,17 +746,26 @@ fn judged(seeds: &[u64], traces: &[(String, String)]) -> Result<[String; 3], Str
     let (mut steps, mut reached) = (0, BTreeSet::new());
     for &seed in seeds {
         let json = text(seed)?;
-        let found = recorded(json, "seed")?;
-        if found != format!("{seed:#x}") {
+        let mut trace = parsed(json)?;
+        let record = &trace["#meta"]["grace"];
+        if record["seed"] != format!("{seed:#x}") {
+            let found = &record["seed"];
             return Err(format!("seed {seed:#x}: the trace records seed {found}"));
         }
-        if recorded(json, "recipe")? != Value::Array(Vec::new()) {
+        if record["recipe"] != Value::Array(Vec::new()) {
             return Err(format!("seed {seed:#x}: the trace records a recipe"));
         }
-        let found = recorded(json, "steps")?;
-        if found != SEEDED_STEPS {
+        if record["steps"] != SEEDED_STEPS {
+            let found = &record["steps"];
             return Err(format!("seed {seed:#x}: the trace records {found} steps"));
         }
+        let states = trace["states"].take();
+        if let Some((other, _)) = held.iter().find(|(_, held)| *held == states) {
+            return Err(format!(
+                "seed {seed:#x}: the trace holds the states of {other}"
+            ));
+        }
+        held.push((format!("seed_{seed:x}"), states));
         let pairs =
             replay(json, Driver::Faithful).map_err(|error| format!("seed {seed:#x}: {error}"))?;
         steps += pairs.len() - 1;
@@ -789,6 +798,14 @@ fn judged(seeds: &[u64], traces: &[(String, String)]) -> Result<[String; 3], Str
     ])
 }
 
+/// The number of a seed recorded as `0xHEX`, or `None` for another form.
+fn numbered(seed: &Value) -> Option<u64> {
+    let digits = seed.as_str()?.strip_prefix("0x")?;
+    // `from_str_radix` takes a sign, which no seed has.
+    let hex = digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+    u64::from_str_radix(digits, 16).ok().filter(|_| hex)
+}
+
 /// The refusal that [`replay`] owes a driver whose unpin runs nothing: at the trace's first unpin of a reader whose pin the state ahead of it holds, the words are still those of that state.
 fn dropped_unpin(json: &str) -> Result<String, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|error| error.to_string())?;
@@ -805,7 +822,7 @@ fn dropped_unpin(json: &str) -> Result<String, String> {
     Ok(format!("words at {}: {left:?}", ahead + 1))
 }
 
-/// The judge of the traces of other seeds passes a committed seeded trace under a seed and a name of its own. It refuses a seed that a committed trace records, a recorded seed other than the one asked, a trace of a recipe, fewer traces than seeds, and a second seed's trace whose last state alone is wrong. The committed seeds it reads are those of every file of the fixtures' directory.
+/// The judge of the traces of other seeds passes a sound trace of no committed schedule: `step_b` under a seed and a name of its own, its last refused pin asked for the other reader. It refuses a seed that a committed trace records, a recorded seed other than the one asked, a trace of a recipe, fewer traces than seeds, a committed trace's states, one trace's states under two seeds, and a second seed's trace whose last state alone is wrong. The committed seeds it reads are those of every file of the fixtures' directory.
 #[test]
 fn the_judge_of_other_seeds_refuses_a_committed_a_wrong_and_a_missing_seed() {
     let recorded = |name: &str, seed: &str| {
@@ -815,7 +832,13 @@ fn the_judge_of_other_seeds_refuses_a_committed_a_wrong_and_a_missing_seed() {
         trace
     };
     let trace = |name: &str, seed: &str| recorded(name, seed).to_string();
-    let renamed = |seed: &str| vec![("seed_36a00".to_owned(), trace("step_b", seed))];
+    let renamed = |seed: &str| {
+        let mut sound = recorded("step_b", seed);
+        let last = &mut sound["states"][16][STATE]["ev"];
+        assert_eq!(last["res"], "Terminal", "premise: the last pin is refused");
+        last["reader"]["#bigint"] = "0".into();
+        vec![("seed_36a00".to_owned(), sound.to_string())]
+    };
     // State 6 of step_b unpins reader 1. State 5 holds era 2, no certified era and the pins 2 and 1, outside a pass, and era 2 is one below the production's terminal 1 << 63.
     let [seeds, pairs, control] = judged(&[0x36a00], &renamed("0x36a00")).unwrap();
     assert_eq!(seeds, "grace-seeds: 0x36a00: 1 traces replayed, 16 steps");
@@ -832,7 +855,22 @@ fn the_judge_of_other_seeds_refuses_a_committed_a_wrong_and_a_missing_seed() {
         env!("CARGO_MANIFEST_DIR"),
         "/src/storage/grace_replay_fixtures"
     );
-    assert_eq!(fs::read_dir(fixtures).unwrap().count(), FIXTURES.len());
+    let mut files: Vec<String> = fs::read_dir(fixtures)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort_unstable();
+    let mut named = FIXTURES.map(|(name, _)| format!("{name}.itf.json"));
+    named.sort_unstable();
+    assert_eq!(files, named);
+    for (seed, number) in [
+        ("0x06A01", Some(0x6a01)),
+        ("0x+6a01", None),
+        ("0x", None),
+        ("6a01", None),
+    ] {
+        assert_eq!(numbered(&seed.into()), number, "{seed}");
+    }
     let committed = vec![("seed_6a01".to_owned(), trace("step_a", "0x6a01"))];
     assert_eq!(
         judged(&[0x6a01], &committed),
@@ -850,6 +888,17 @@ fn the_judge_of_other_seeds_refuses_a_committed_a_wrong_and_a_missing_seed() {
     assert_eq!(
         judged(&[0x36a00], &[("seed_36a00".to_owned(), directed)]),
         Err("seed 0x36a00: the trace records a recipe".into())
+    );
+    let copied = vec![("seed_36a00".to_owned(), trace("step_b", "0x36a00"))];
+    assert_eq!(
+        judged(&[0x36a00], &copied),
+        Err("seed 0x36a00: the trace holds the states of step_b".into())
+    );
+    let mut twice = renamed("0x36a00");
+    twice.push(("seed_46a00".to_owned(), renamed("0x46a00").remove(0).1));
+    assert_eq!(
+        judged(&[0x36a00, 0x46a00], &twice),
+        Err("seed 0x46a00: the trace holds the states of seed_36a00".into())
     );
     // The last state of step_a holds era 6 inside a pass that began at era 3 and has seen no pin.
     let mut second = recorded("step_a", "0x46a00");

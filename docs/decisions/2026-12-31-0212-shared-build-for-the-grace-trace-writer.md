@@ -10,12 +10,14 @@ suite, so no caller hands the case the writer of another checkout.
 Reason: the lane's row credits the replay's comparison and not the writer.
 The replay refuses a trace whose digest of the model differs from the model's
 text in the checkout, one whose state count is not its recorded steps plus
-one, and one whose recorded event or state differs from what the `grace`
-module did. Ahead of the replay the case refuses a set of traces that is not
-one a seed, a recorded seed other than the one asked, a recorded recipe, and a
-recorded count of steps other than 16. So a stale writer leaves a trace that these checks
-refuse, or one that they accept for what it holds. The lane's judge and its
-credit come from the same shared build.
+one, and one that differs from the `grace` module in what the replay compares:
+the return of each call, the era, the certified era, both pins and the cursor
+of a pass in progress. Ahead of the replay the case refuses a set of traces
+that is not one a seed, a recorded seed other than the one asked, a recorded
+recipe, a recorded count of steps other than 16, and a trace that holds the
+states of a committed one or of another seed's. So a stale writer leaves a
+trace that these checks refuse, or one that they accept for what it holds. The
+lane's judge and its credit come from the same shared build.
 
 This replaces nothing. The entry of 2026-12-08 in
 [Decisions](../DECISIONS.md) that opens "The `quint` lane builds the tools

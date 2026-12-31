@@ -8858,7 +8858,8 @@ sixteen seeds run from `0x16a00` to `0x106a00`, and no committed trace records
 one of them. They stand `0x10000` apart because the pinned Quint counts its
 random draws up from the seed, so two runs whose seeds stand closer together
 than one run's draws share some of them. The case fails unless each trace
-records no recipe and replays; it then replays the trace of `0x36a00` with the
+records no recipe, holds other states than each committed trace and each other
+of the sixteen, and replays; it then replays the trace of `0x36a00` with the
 unpin skipped, which must fail at its first unpin of a pinned reader with every
 word as the state before left it. It prints the pairs of action and outcome
 that the traces reached and asserts no set of them. The lane's arm installs the
