@@ -142,7 +142,10 @@ fn entries_reads_each_print_of_a_file_with_the_rows_it_holds() {
 /// that opens with `build=`, with the digest's 64 digits or with `unread` behind it, is refused at its first
 /// line: a reader that took that line for an entry's head would read the file as a set.
 /// With `build=` and the 64 digits at line 2, `entries` reports `RowRefusal::Line(2)` and [`Declared::read`]
-/// reports `SetRefusal::Digest`.
+/// reports `SetRefusal::Digest`. The refusal of a line out of place prints as one sentence, held here as a
+/// literal: the line's number, the lines of an entry, and the two rules of a row that the rows above break
+/// and its form does not show. A `Display` that printed the refusal's name and number, or the form of a
+/// row alone, would print another text.
 #[test]
 fn entries_refuses_a_line_that_is_no_form_line_no_digest_line_and_no_row() {
     let (carried, spaced) = (format!("{CENSUS}\r"), format!("{CENSUS} "));
@@ -175,6 +178,13 @@ fn entries_refuses_a_line_that_is_no_form_line_no_digest_line_and_no_row() {
             "{other:?}"
         );
     }
+    assert_eq!(
+        RowRefusal::Line(6).to_string(),
+        "line 6 is no line of an entry in its place: an entry is the line format-set=1, then \
+         executable-sha256= with 64 lowercase hexadecimal digits, then its rows family=<name> \
+         reads=<low>-<high> writes=<low>-<high>, with a name of ASCII letters and digits and each bound a \
+         number from 0 to 4294967295 with no sign and no leading zero"
+    );
     let digits = &DIGEST["executable-sha256=".len()..];
     assert_eq!(digits.len(), 64);
     let stated = [

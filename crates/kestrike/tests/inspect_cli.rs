@@ -3041,6 +3041,13 @@ mod format_words {
         let dir = scratch("format-malformed");
         let whole = plain();
         let census = |row: &str| whole.replace(CENSUS, row);
+        // A row of another family than the rows of `Census` below, with reads that run high to low: a
+        // sentence that named one family whatever the refused row would name the wrong one here.
+        let receipt = whole.replace(
+            "family=Receipt reads=1-1 writes=1-1\n",
+            "family=Receipt reads=2-1 writes=1-1\n",
+        );
+        assert_ne!(receipt, whole, "premise: the Receipt row is changed");
         for (text, said) in [
             (
                 census("family=Status reads=1-1 writes=1-1\n"),
@@ -3070,8 +3077,8 @@ mod format_words {
                  version it writes",
             ),
             (
-                census("family=Census reads=2-1 writes=1-1\n"),
-                "the family Census is no row of a set: a row's ranges run low to high, and its reads hold every \
+                receipt,
+                "the family Receipt is no row of a set: a row's ranges run low to high, and its reads hold every \
                  version it writes",
             ),
         ] {
@@ -5619,13 +5626,19 @@ family=SuffixBound reads=1-2 writes=2-2
     /// no terminal shows stands in it; where the text ends ahead of the refused line it says so. A line of
     /// more than 128 bytes is quoted up to the last character that ends within them, behind its length: a
     /// reader that printed the refusal's name and number alone would leave the line and its rule to a second
-    /// read of the file.
+    /// read of the file. A line of exactly 128 bytes with a backslash in it is quoted whole with the
+    /// backslash doubled, and the same line one byte longer is quoted by its first 128: a word that quoted
+    /// 127 bytes or 129 whole, or that escaped a carriage return alone, would print another sentence. A row
+    /// of the form the sentence shows with a bound written `01` is refused by the same sentence, which states
+    /// how a bound is written: a reader that took `01` for 1 would read the file and print a verdict.
     #[test]
     fn compare_ends_2_for_a_file_its_reader_refuses() {
         /// What the sentence says of a line that is no line of an entry in its place, behind the line's number.
         const PLACE: &str = "is no line of an entry in its place: an entry is the line format-set=1, then \
                              executable-sha256= with 64 lowercase hexadecimal digits, then its rows \
-                             family=<name> reads=<low>-<high> writes=<low>-<high>";
+                             family=<name> reads=<low>-<high> writes=<low>-<high>, with a name of ASCII \
+                             letters and digits and each bound a number from 0 to 4294967295 with no sign \
+                             and no leading zero";
         let files = Files::new("refused");
         let whole = print(BUILD_A, ROWS);
         let other = print(BUILD_A, &rows_with(CENSUS, "release=1"));
@@ -5641,6 +5654,14 @@ family=SuffixBound reads=1-2 writes=2-2
         let second_form = whole.replace("format-set=1", "format-set=2");
         assert_ne!(second_form, whole, "premise: the form line is changed");
         let returned = whole.replace('\n', "\r\n");
+        let zeroed = print(
+            BUILD_A,
+            &rows_with(CENSUS, "family=Census reads=01-1 writes=1-1"),
+        );
+        // 100 bytes, a backslash and 27 bytes more: 128 in all, the most that is quoted whole.
+        let bound = format!("{}\\{}", "x".repeat(100), "y".repeat(27));
+        let at_bound = format!("{bound}\n{whole}");
+        let above = format!("{bound}z\n{whole}");
         // 127 bytes, then a character of two bytes that ends at byte 129, then ten bytes more: 139 in all.
         let long = format!("{}\u{e9}{}\n{whole}", "x".repeat(127), "y".repeat(10));
         for (file, refusal) in [
@@ -5685,6 +5706,26 @@ family=SuffixBound reads=1-2 writes=2-2
             (
                 &returned,
                 format!("line 1 {PLACE}; the line reads \"format-set=1\\r\""),
+            ),
+            (
+                &zeroed,
+                format!("line 6 {PLACE}; the line reads \"family=Census reads=01-1 writes=1-1\""),
+            ),
+            (
+                &at_bound,
+                format!(
+                    "line 1 {PLACE}; the line reads \"{}\\\\{}\"",
+                    "x".repeat(100),
+                    "y".repeat(27)
+                ),
+            ),
+            (
+                &above,
+                format!(
+                    "line 1 {PLACE}; the line holds 129 bytes and opens \"{}\\\\{}\"",
+                    "x".repeat(100),
+                    "y".repeat(27)
+                ),
             ),
             (
                 &long,
@@ -5929,7 +5970,8 @@ family=SuffixBound reads=1-2 writes=2-2
             refused(
                 "\"bound\": line 1 is no line of an entry in its place: an entry is the line format-set=1, \
                  then executable-sha256= with 64 lowercase hexadecimal digits, then its rows family=<name> \
-                 reads=<low>-<high> writes=<low>-<high>; the line reads \"\""
+                 reads=<low>-<high> writes=<low>-<high>, with a name of ASCII letters and digits and each \
+                 bound a number from 0 to 4294967295 with no sign and no leading zero; the line reads \"\""
             ),
             "a file at the bound is read, and refused by its first line"
         );
@@ -6441,9 +6483,11 @@ family=SuffixBound reads=1-2 writes=2-2
     /// read it as the record and print `laid=7/7`. A capture that its reader refuses ends 2 as well, with
     /// the sentence that `compare` writes for such a file: it names the capture, states the refusal with the
     /// number the line has in the capture and quotes the line, where a `built` that printed the refusal's
-    /// name and number alone would leave the line and its rule to a second read of the capture. The laid
-    /// files are whole in each run, so a `built` that judged them beside a record it should refuse would
-    /// print lines.
+    /// name and number alone would leave the line and its rule to a second read of the capture. The refused
+    /// capture stands behind a capture that is equal, and the run prints nothing on standard output: a
+    /// `built` that judged each capture as it read it would print the lines of the record and the first
+    /// capture's verdict ahead of the refusal. The laid files are whole in each run, so a `built` that judged
+    /// them beside a record it should refuse would print lines.
     #[test]
     fn built_ends_2_with_no_line_for_a_record_that_is_not_of_its_form_and_for_a_refused_capture() {
         let files = Files::new("built-refused");
@@ -6624,12 +6668,20 @@ family=SuffixBound reads=1-2 writes=2-2
             refused("\"changed\": line 177 is not ended by a line feed")
         );
         let capture = files.write("refused.set", "release=1\n");
+        let equal = OsStr::new("kestrike-bind.set");
         assert_eq!(
-            files.said(&built(&laid, &[capture])),
+            files.said(&built(&laid, &[equal])).0,
+            Some(0),
+            "premise: the capture ahead of the refused one is equal"
+        );
+        assert_eq!(
+            files.said(&built(&laid, &[equal, capture])),
             refused(
                 "\"refused.set\": line 1 is no line of an entry in its place: an entry is the line \
                  format-set=1, then executable-sha256= with 64 lowercase hexadecimal digits, then its rows \
-                 family=<name> reads=<low>-<high> writes=<low>-<high>; the line reads \"release=1\""
+                 family=<name> reads=<low>-<high> writes=<low>-<high>, with a name of ASCII letters and \
+                 digits and each bound a number from 0 to 4294967295 with no sign and no leading zero; the \
+                 line reads \"release=1\""
             )
         );
     }
