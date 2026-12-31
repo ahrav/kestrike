@@ -481,10 +481,12 @@ record() (
   # On x86-64 a second route stands beside the regeneration: the portable install, whose flags select a shipped
   # record on every x86-64 host. The headers of a `-march=native` install name the features of the CPU it was
   # built on, so such an install meets its record on that CPU alone, and the refusal by the header digest names
-  # the portable build for it as well.
+  # the portable build for it as well. The portable build of a sanitized install takes `--enable-asan` beside
+  # its `--target-arch`: the portable sanitized install selects a record of its own, and the build named without
+  # that option gives an install of no sanitizer.
   portable= native=
   if [[ $target == x86_64-* ]]; then
-    portable="crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 into a new, empty PREFIX"
+    portable="crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2${sanitizer:+ --enable-asan} into a new, empty PREFIX"
     [[ $core != native ]] \
       || native=". On x86-64 a -march=native install of another CPU than the record's digests otherwise as well: $portable builds the portable install"
     portable=", or build the portable install, whose record the portable install of every x86-64 host selects: $portable"

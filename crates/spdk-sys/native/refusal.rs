@@ -7,11 +7,22 @@
 use std::path::Path;
 use std::string::String;
 
-/// The build of the portable x86-64 install, whose flags name `-march=x86-64-v2` and select a
-/// shipped record on every x86-64 host. `install.sh build` takes a prefix that is absent or
-/// empty alone.
-const PORTABLE: &str = "crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 \
-                        into a new, empty PREFIX";
+/// The build of the portable x86-64 install for an install of the target line `line`. The
+/// portable install's flags name `-march=x86-64-v2` and select a shipped record on every x86-64
+/// host, and `install.sh build` takes a prefix that is absent or empty alone. A sanitized
+/// install's line holds ` Sanitizer: address. `, and its portable build takes `--enable-asan`
+/// as well: the portable sanitized install selects a record of its own, and the build named
+/// without that option gives an install of no sanitizer.
+fn portable(line: &str) -> String {
+    let sanitized = match line.contains(" Sanitizer: address. ") {
+        true => " --enable-asan",
+        false => "",
+    };
+    std::format!(
+        "crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2{sanitized} into \
+         a new, empty PREFIX"
+    )
+}
 
 /// The refusal of an install of `target` whose flags line `wanted` no record names. `lines` are
 /// the target lines the checkout's records hold for `target`. A regeneration on a host with the
@@ -21,8 +32,9 @@ pub fn unrecorded(wanted: &str, target: &str, lines: &[&String]) -> String {
     let portable = if target.starts_with("x86_64-") {
         std::format!(
             ", or build the portable install, whose record the portable install of every \
-             x86-64 host selects, with {PORTABLE}, and set SPDK_PKG_CONFIG_PATH to \
-             PREFIX/lib/pkgconfig"
+             x86-64 host selects, with {}, and set SPDK_PKG_CONFIG_PATH to \
+             PREFIX/lib/pkgconfig",
+            portable(wanted)
         )
     } else {
         String::new()
@@ -47,7 +59,8 @@ pub fn other_headers(digest: &str, record: &Path, recorded: &str) -> String {
     let portable = if native {
         std::format!(
             ". On x86-64 a -march=native install of another CPU than the record's digests \
-             otherwise as well: {PORTABLE} builds the portable install"
+             otherwise as well: {} builds the portable install",
+            portable(recorded)
         )
     } else {
         String::new()

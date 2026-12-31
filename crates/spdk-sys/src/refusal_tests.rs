@@ -40,6 +40,20 @@ fn an_install_no_record_names_is_sent_to_a_regeneration_and_on_x86_64_to_the_por
              PREFIX/lib/pkgconfig"
         )
     );
+    // A sanitized install's portable build takes the sanitizer's option as well. A text that
+    // named the plain portable build would send its builder to an install of no sanitizer.
+    let sanitized = "Target: x86_64-unknown-linux-gnu. Sanitizer: address. Flags: \
+                     -I<includedir> -include rte_config.h -march=native -mrtm -Inative";
+    assert_eq!(
+        unrecorded(sanitized, "x86_64-unknown-linux-gnu", &[]),
+        "no install record names `Target: x86_64-unknown-linux-gnu. Sanitizer: address. Flags: \
+         -I<includedir> -include rte_config.h -march=native -mrtm -Inative` (recorded for \
+         x86_64-unknown-linux-gnu: []); run crates/spdk-sys/regenerate.sh on a host with this \
+         install, or build the portable install, whose record the portable install of every \
+         x86-64 host selects, with crates/spdk-sys/native/install.sh build PREFIX \
+         --target-arch=x86-64-v2 --enable-asan into a new, empty PREFIX, and set \
+         SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig"
+    );
 }
 
 /// The words of the refusal by the header digest behind the record's name, for every target.
@@ -57,7 +71,8 @@ pub(crate) const ROUTES: &str = " records; read what DPDK's configuration found 
 /// An install whose headers digest otherwise than its record's is told the record, the header
 /// that holds what the build host's library discovery found, and both routes on. The portable
 /// build is named for an x86-64 record of a `-march=native` install alone: the portable
-/// record's install and an AArch64 install have no such second cause.
+/// record's install and an AArch64 install have no such second cause. For the sanitized record
+/// of such an install the portable build is named with `--enable-asan`.
 #[test]
 fn an_install_of_other_headers_is_sent_to_the_build_host_s_lookups_and_both_routes() {
     let digest = "1".repeat(64);
@@ -72,7 +87,18 @@ fn an_install_of_other_headers_is_sent_to_the_build_host_s_lookups_and_both_rout
         )
     };
     let (arm, x86) = ("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu");
+    let sanitized = ". On x86-64 a -march=native install of another CPU than the record's digests \
+                     otherwise as well: crates/spdk-sys/native/install.sh build PREFIX \
+                     --target-arch=x86-64-v2 --enable-asan into a new, empty PREFIX builds the \
+                     portable install";
     for (record, recorded, named) in [
+        (
+            "src/generated/installs/x86_64-unknown-linux-gnu-native-asan",
+            "Target: x86_64-unknown-linux-gnu. Sanitizer: address. Flags: \
+             -I/opt/spdk-v25.05.1-asan/include -include rte_config.h -march=native -mrtm -Inative"
+                .to_string(),
+            sanitized,
+        ),
         (
             "src/generated/installs/aarch64-unknown-linux-gnu-neoverse-v2",
             line(arm, "-mcpu=neoverse-v2"),

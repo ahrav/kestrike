@@ -5542,20 +5542,29 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
     .unwrap();
     let installs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated/installs");
     let named = " -I${includedir} -mcpu=kestrike-stub -march=native";
-    let portable = ", or build the portable install, whose record the portable install of every \
-                    x86-64 host selects: crates/spdk-sys/native/install.sh build PREFIX \
-                    --target-arch=x86-64-v2 into a new, empty PREFIX";
+    // The portable build as the line names it on x86-64, with the option of a sanitized install.
+    let portable = |option: &str| {
+        std::format!(
+            ", or build the portable install, whose record the portable install of every x86-64 \
+             host selects: crates/spdk-sys/native/install.sh build PREFIX \
+             --target-arch=x86-64-v2{option} into a new, empty PREFIX"
+        )
+    };
     let rows = [
         (named, "", Some("kestrike-stub")),
         (named, " -lasan", Some("kestrike-stub-asan")),
         (named, " -lasan2", Some("kestrike-stub")),
         ("", "", None),
     ];
-    let machines = [("aarch64", ""), ("x86_64", portable)];
-    for ((machine, route), (flags, libs, core)) in machines
+    for (machine, (flags, libs, core)) in ["aarch64", "x86_64"]
         .into_iter()
         .flat_map(|machine| rows.map(|row| (machine, row)))
     {
+        let route = match (machine, libs) {
+            ("x86_64", " -lasan") => portable(" --enable-asan"),
+            ("x86_64", _) => portable(""),
+            _ => String::new(),
+        };
         let answering = std::format!(
             "[ \"$*\" != -m ] || {{ echo {machine}; exit; }}\nPATH=${{PATH#*:}} exec uname \"$@\"\n"
         );
