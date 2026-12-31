@@ -46,12 +46,10 @@ they stand here:
   `check verify` fails a run with a `mismatched` get in any phase, so such a run prints
   no `WORK` line.
 - The idle turns' work reaches the busy time. An owner thread whose idle turns carry
-  vector work for more than half its time keeps the fast vector state, so its busy figure
-  falls by up to 5 percent with no line of the hit changed. That size is **working**: no
-  survey of this contract holds a run of it, and it is no threshold of the keep rule. The
-  audit of a kept change that alters what an idle turn does reads whether the gain comes
-  from that state, from the change and from `busy_turns`, `idle_turns` and `span_us` of
-  the `BUSY` line.
+  vector work can hold the processor's fast vector state, and then its busy figure falls
+  with no line of the hit changed. A kept change that alters the work of the idle turns is
+  read for that, from the change and from `busy_turns`, `idle_turns` and `span_us` of the
+  `BUSY` line.
 - The two citations of the harness's verdict on a hit, both in `cell/ops.rs` under
   `crates/kestrike/src/storage/device/spdk/hardware_tests/`. `Local::deliver` compares
   each chunk with its key's pattern. `judge` answers `Hit` only where every chunk
