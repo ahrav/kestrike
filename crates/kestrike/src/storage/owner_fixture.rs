@@ -1645,6 +1645,42 @@ fn writes_from_refuses_a_capture_cleared_behind_an_accepted_write() {
     );
 }
 
+/// `device_byte` and four helpers of the storage tests each refuse a drained storage by their own check, ahead of
+/// any reference into the mapping the finalization released. An accessor's debug assertion refuses one as well, by
+/// a text that names no helper's mapping, and a build without debug assertions does not hold it.
+#[test]
+fn five_storage_test_helpers_refuse_a_drained_storage_ahead_of_its_released_mappings() {
+    use super::attempt_tests::{drained, refusal};
+    let storage = drained(2);
+    let locator = super::extent::ExtentLocator::new(0, 1).expect("a locator");
+    let candidate = Identity::new(0, AllocationId::new(super::tables::SlotIndex(0), 1));
+    let media = super::device::sim::media(MEDIA);
+    let named = crate::failover::records::NamedCheckpoint {
+        slot: 0,
+        session: 1,
+        capture: 1,
+        units: 1,
+    };
+    let checkpoint = (super::store_tests::shard(), named);
+    let refusals = [
+        refusal(|| super::volume_fixture::device_byte(&storage, locator)),
+        refusal(|| super::publish_tests::resolved(&storage, &candidate)),
+        refusal(|| super::warm_sim::checkpoint_entries(&storage, &media, checkpoint)),
+        refusal(|| super::recovery::capture_tests::drain(&storage)),
+        refusal(|| super::grace_tests::cursor(&storage)),
+    ];
+    assert_eq!(
+        refusals,
+        [
+            "a live storage whose control mapping holds the geometry of a device byte",
+            "a live storage whose control mapping holds the slot a candidate resolves to",
+            "a live storage whose control mapping holds the geometry of its checkpoint entries",
+            "a live storage whose control mapping holds the slot records a capture drains",
+            "a live storage whose root mapping holds the grace cursor",
+        ]
+    );
+}
+
 /// `poison_maintenance` and `registration_records` each refuse a drained storage by their own check, ahead of any
 /// reference into the root mapping the finalization released.
 #[test]
