@@ -2886,8 +2886,20 @@ rerun result. Remove `$M` once `corpus-before` is done with and
 
 `cargo test -p sim-host` runs the unit tests and the `host` target, which
 drives the `sim-host` binary against fake `campaign`, `aws`, `git` and
-`cargo` binaries, the system `tar`, a directory in place of the bucket, a
+`cargo` programs, the system `tar`, a directory in place of the bucket, a
 loopback metadata service and a directory tree in place of the cgroup.
+Each fake is the target's own executable, started under the fake's name.
+A case links `aws`, `git` and `cargo` into a directory on its `PATH`. A
+build's `campaign` is a launcher: a shell script of four lines that the
+case writes, which replaces its shell by the fake `campaign` and hands
+on the path it was started under. A store, a fetch and an install of a
+build's `campaign` so carry those few bytes, and the fake runs in the
+process that `sim-host` started.
+The target has no libtest harness, and its runner states how many cases
+run side by side: eight for each thread that `RUST_TEST_THREADS` names,
+or for each of four where it names none, since a case sleeps through the
+stints and gaps it plays. A `--test-threads` word behind `--` stands as
+given.
 A watch case that counts cache entries or cache reads starts its watch
 with `--cache-reserve 0`, so its result is the same on a host with
 little free space; the case of the reserve's refusal reads the free
