@@ -337,11 +337,26 @@ pub(super) fn answer(
 /// ahead of `limit_us`, and an error that names both sessions where a record states `number` under another
 /// session than `session`.
 pub(super) fn answered(
+    at: At<'_>,
+    (number, session): (u64, u64),
+    clock: Clock<'_>,
+    pause: &mut dyn FnMut(Duration),
+) -> Result<Record, String> {
+    let record = awaited(at, (number, session), clock, pause)?;
+    record.ok_or_else(|| unstated(at.2, number))
+}
+
+fn unstated(ordinal: u64, number: u64) -> String {
+    format!("the owner of start {ordinal} stated no record for ask {number} inside the limit")
+}
+
+/// `awaited` is [`answered`] with `None` in the place of the error of a passed limit.
+fn awaited(
     (dir, base, ordinal): At<'_>,
     (number, session): (u64, u64),
     (clock, limit_us): Clock<'_>,
     pause: &mut dyn FnMut(Duration),
-) -> Result<Record, String> {
+) -> Result<Option<Record>, String> {
     loop {
         let record = Record::read(dir, base, ordinal)?;
         let ahead = inside(clock(), limit_us);
@@ -353,12 +368,8 @@ pub(super) fn answered(
                     record.session
                 ));
             }
-            Some(record) if ahead && record.ask == Some(number) => return Ok(record),
-            _ if !ahead => {
-                return Err(format!(
-                    "the owner of start {ordinal} stated no record for ask {number} inside the limit"
-                ));
-            }
+            Some(record) if ahead && record.ask == Some(number) => return Ok(Some(record)),
+            _ if !ahead => return Ok(None),
             _ => pause(WATCH),
         }
     }
@@ -770,11 +781,12 @@ pub(super) fn settled_by(
 /// of [`answer`].
 /// Where less than `ASK_AGAIN` is left to the limit it waits that time and asks no more: the wait then ends at
 /// the limit, and `asked_until` returns the record that stands.
-/// `asked_until` retries only if the clock still reads below `limit_us` after its pause.
+/// `asked_until` retries only if the clock still reads below `limit_us` after its pause. Where the limit passes while an
+/// ask waits for its answer, it returns the answer to the ask ahead of that one, which it read inside the limit.
 ///
 /// # Errors
 ///
-/// As [`answer`].
+/// As [`answer`], but for the limit that passes behind an earlier answer.
 pub(super) fn asked_until(
     at: At<'_>,
     session: u64,
@@ -782,8 +794,15 @@ pub(super) fn asked_until(
     (clock, pause): Timing<'_>,
     fits: &dyn Fn(&Record) -> bool,
 ) -> Result<(Record, bool), String> {
+    let (dir, base, ordinal) = at;
+    let mut earlier = None;
     loop {
-        let record = answer(at, session, (&mut *clock, limit_us), &mut *pause)?;
+        let number = instants::ask(dir, base, ordinal)?;
+        let asked = (number, session);
+        let Some(record) = awaited(at, asked, (&mut *clock, limit_us), &mut *pause)? else {
+            let earlier = earlier.map(|record| (record, false));
+            return earlier.ok_or_else(|| unstated(ordinal, number));
+        };
         if fits(&record) {
             return Ok((record, true));
         }
@@ -796,6 +815,7 @@ pub(super) fn asked_until(
         if !ahead {
             return Ok((record, false));
         }
+        earlier = Some(record);
     }
 }
 

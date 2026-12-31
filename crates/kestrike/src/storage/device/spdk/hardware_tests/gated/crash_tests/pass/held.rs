@@ -2,7 +2,7 @@
 
 use super::super::super::super::cell::inputs::Launch;
 use super::super::super::super::cell::rules::{OPENED_COLD, OPENED_WARM};
-use super::super::super::crash::in_flight;
+use super::super::super::crash::{ASK_AGAIN, WATCH, in_flight};
 use super::super::super::late_completion::SETTLE;
 use super::super::super::pass_commands::{Form, mutating, mutation, settle_command, settling};
 use super::super::super::pass_rules::unanswered;
@@ -25,13 +25,21 @@ impl<C: Call> Call for Stalling<'_, C> {
     }
 }
 
-/// How long the owner's device keeps its commands from the send of that invalidation.
-#[derive(Clone, Copy, PartialEq)]
+/// How long the owner's device keeps its commands from the send of that invalidation, and what the command meets
+/// meanwhile.
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Stall {
     /// Until the owner's record states the invalidation as taken, with its removal unwritten.
     Passes,
-    /// To the end of the tenure. The command reads its limit as passed once the record states the invalidation.
+    /// To the end of the tenure. The command's limit passes ahead of the ask that follows the first answer that states
+    /// the invalidation.
     Stays,
+    /// As `Stays`, but the limit passes while that next ask waits for its answer.
+    Waits,
+    /// As `Stays`, but the limit passes ahead of the command's read of the first such answer.
+    Unread,
+    /// To the end of the tenure. That next ask fails, over a cut entry at its name, with time left.
+    Fails,
 }
 
 /// Runs `mutate` and returns its exit and its output.
@@ -41,16 +49,41 @@ fn mutate(client: &Client<'_>, stall: Option<Stall>) -> (i32, String) {
         let record = Record::read(&base.state, base, client.ordinal).unwrap();
         (record.and_then(|record| record.pass)).is_some_and(|pass| pass.removal.is_some())
     };
+    let stated = || client.stall.load(Ordering::Acquire) && taken();
+    // Whether the command read an answer that states the invalidation, and whether its limit passed.
+    let (answered, passed) = (Cell::new(false), Cell::new(false));
     let mut clock = || {
-        if client.stall.load(Ordering::Acquire) && taken() {
-            if stall == Some(Stall::Stays) {
-                return Some(u64::MAX);
+        match stall {
+            Some(Stall::Passes) if stated() => {
+                client.stall.store(false, Ordering::Release);
             }
-            client.stall.store(false, Ordering::Release);
+            Some(Stall::Unread) if stated() => passed.set(true),
+            _ => {}
         }
-        clock_us()
+        match passed.get() {
+            true => Some(u64::MAX),
+            false => clock_us(),
+        }
     };
-    let timing: Timing<'_> = (&mut clock, &mut |pace| std::thread::sleep(pace));
+    // The command pauses for `ASK_AGAIN` behind each answer that it read, and for `WATCH` ahead of one.
+    let mut pause = |pace| {
+        if pace == ASK_AGAIN && stated() {
+            answered.set(true);
+            match stall {
+                Some(Stall::Stays) => passed.set(true),
+                Some(Stall::Fails) => {
+                    let ask = record_name("ask", client.ordinal);
+                    std::fs::write(client.exercise.base.state.join(ask), "cut").unwrap();
+                }
+                _ => {}
+            }
+        }
+        if pace == WATCH && stall == Some(Stall::Waits) && answered.get() {
+            passed.set(true);
+        }
+        std::thread::sleep(pace);
+    };
+    let timing: Timing<'_> = (&mut clock, &mut pause);
     let connect = |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
         let stalls = stall.map(|_| client.stall);
         commands::remote(exercise, pattern, opening).map(|call| Stalling(call, stalls))
@@ -299,6 +332,40 @@ fn judgments(client: &Client<'_>, stands: &Record, answer: &str) {
     let foreign = client.sent(&mut client.remote(), (Op::Fill, removal.key, 9));
     assert_eq!(foreign.unwrap().replied, Replied::Acked);
     assert_eq!(judged(exercise).0, fails("check:1"));
+}
+
+/// A `mutate` ends with exit 0 where its limit passes behind an answer that states the invalidation as taken, whether
+/// or not a later ask waits then, and in no other row: an ask that failed with time left and no answer inside the limit
+/// each end it above 0 with no line.
+#[test]
+fn a_mutate_whose_last_ask_failed_or_whose_answer_came_behind_its_limit_exits_above_0_with_no_line()
+{
+    let id = "storage::device::spdk::hardware_tests::gated::crash_tests::pass::held::a_mutate_whose_last_ask_failed_or_whose_answer_came_behind_its_limit_exits_above_0_with_no_line";
+    crate::exact_child::run(id, CHILD, || {
+        for (stall, exit) in [(Stall::Waits, 0), (Stall::Unread, 1), (Stall::Fails, 1)] {
+            let (cycle, given) = (Cycle::new(), leaving(Stage::PublishSubmitted));
+            let arena = shape().arena(TestPlatform::heap(4096));
+            let (mut rig, _) = rig(&arena);
+            let armed = (1, &given, true);
+            let (_, mutated) = run(&cycle, (&mut rig, &mut Doubled::new()), armed, |client| {
+                client.fill(&given);
+                client.captured("publish-submitted");
+                let mutated = mutate(client, Some(stall));
+                client.kill.store(true, Ordering::Release);
+                mutated
+            });
+            assert_eq!(mutated.0, exit, "{stall:?}: {}", mutated.1);
+            let stood = passing(&cycle.record(1).unwrap()).removal;
+            assert!(stood.is_some(), "{stall:?}: the owner took it");
+            if exit > 0 {
+                assert_eq!(mutated.1, "", "{stall:?}");
+                continue;
+            }
+            let printed = tagged(&mutated.1, "MUTATED").expect("the line");
+            let printed: Record = serde_json::from_value(printed).unwrap();
+            assert_eq!(passing(&printed).removal, stood, "{stall:?}");
+        }
+    });
 }
 
 /// The pattern of ten keys goes on behind the last act of `mutate`, the invalidation of key 7, with the invalidation of

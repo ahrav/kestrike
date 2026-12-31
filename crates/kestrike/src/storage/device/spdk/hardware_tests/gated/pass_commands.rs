@@ -304,9 +304,10 @@ pub(super) fn mutation(
 ///
 /// It exits 2 ahead of its first act as [`Holding::of`] and [`mutation`] refuse and for a ledger that cannot be
 /// opened. It exits 1 where the record does not show the pass at the armed instant, where an act is not acknowledged
-/// or its row cannot be written, where the acts are not owed at the limit, where the record at the limit does not show
-/// the invalidation taken, and where the line cannot be written. A record that shows it taken and not persisted at the
-/// limit is printed, and the command exits 0.
+/// or its row cannot be written, where the acts are not owed at the limit, where an ask fails or none is answered inside
+/// the limit, where the last record that it read inside the limit does not show the invalidation taken, and where the
+/// line cannot be written. Where that record shows it taken and not
+/// persisted at the limit, the command prints the record and exits 0.
 pub(super) fn mutating<C: Call>(
     exercise: &Exercise,
     state: impl Into<StateDir>,
@@ -358,19 +359,17 @@ fn mutated<C: Call>(
             let timing: Timing<'_> = (&mut *clock, &mut *pause);
             asked = Some(asked_until(at, session, limit_us, timing, &persisted));
         });
-        let stood = match asked {
-            Some(Ok((record, _))) => Some(record),
-            Some(Err(_)) => held.record().map_err(met)?,
+        let (stood, _) = match asked {
+            Some(asked) => asked.map_err(met)?,
             None => return Err(met(reply.err().unwrap_or_default())),
         };
-        record = stood
-            .filter(|record| shows(record).is_some())
-            .ok_or_else(|| {
-                let (last, key) = (held.last, act.key);
-                met(format!(
-                    "the record of start {last} shows no invalidation of key {key} taken"
-                ))
-            })?;
+        let (key, last) = (act.key, held.last);
+        if shows(&stood).is_none() {
+            return Err(met(format!(
+                "the record of start {last} shows no invalidation of key {key} taken"
+            )));
+        }
+        record = stood;
     }
     tagged(out, "MUTATED", instants::line(&record).trim_end())
         .map_err(|error| met(format!("standard output: {:?}", error.kind())))
