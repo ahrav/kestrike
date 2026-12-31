@@ -1067,7 +1067,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("memory.rs".to_owned(), 1),
         ("memory_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 2),
-        ("owner_tests.rs".to_owned(), 9),
+        ("owner_tests.rs".to_owned(), 10),
         ("owner_tests/program_lock.rs".to_owned(), 1),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("owners.rs".to_owned(), 1),

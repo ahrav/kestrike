@@ -272,6 +272,9 @@ policy of the owner's thread and the case of the index key pair of a clean stop'
 the case of a pick that unwinds behind a pushed completion and the case of a second's payload writes by length,
 whose arena the head's volume fixture builds with `arena_classed` (`cell/seconds_tests.rs`), and the case of a record's
 kept bytes (`cell/shape_tests.rs`), which reads the member `kept_bytes` of the plan's volume config.
+The macro holds the case of `cell/owner_tests.rs` on the lines beside the line of a volume in service as well: each of its
+rows turns on an owner line whose format ID was taken out, and a start-form line states none, so the line that
+the case writes there is the one its clean stop authorized.
 `cell/shipped_tests.rs` stands whole in the macro, the case of the checks' node with it,
 which reads `near` of `cell/shipped.rs`.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
@@ -283,7 +286,7 @@ The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_
 `cell/holds_tests/gone.rs`, one in `cell/journal_tests.rs`, one in `cell/lent.rs`, two in
 `cell/loads_tests.rs`, four in `cell/measure.rs`, two in `cell/measure_steps_tests.rs`, five in
 `cell/measure_tests.rs`, one in `cell/memory.rs`, one in `cell/memory_tests.rs`, two in `cell/merge_tests.rs`,
-nine in `cell/owner_tests.rs`, one in `cell/owner_tests/program_lock.rs`, one in `cell/owner_tests/reach.rs`,
+ten in `cell/owner_tests.rs`, one in `cell/owner_tests/program_lock.rs`, one in `cell/owner_tests/reach.rs`,
 one in `cell/owners.rs`, one in `cell/owners_tests.rs`, one in `cell/peer.rs`, one in `cell/peer_tests.rs`, one
 in `cell/phases.rs`, seven in `cell/phases_tests.rs`, two in `cell/plan_tests/composed/fragments_tests.rs`,
 four in `cell/plan_tests/composed/measure_tests.rs`, one in `cell/plan_tests/composed/rig_tests.rs`, two in
