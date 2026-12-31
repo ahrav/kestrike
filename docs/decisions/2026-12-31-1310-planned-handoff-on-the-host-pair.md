@@ -16,9 +16,12 @@ states a cycle.
 - That owner delivers the sealed request to its own inbox. Reason: no
   production command sends one.
 - `handoff` reads the ledger's last row under the ledger's lock and keeps
-  the lock until it returns. Reason: a row between the boundary and the
-  withdrawal would be judged as lost or as kept by chance.
-- From the first Publish to the transfer's exit no checkpoint pass starts.
+  the lock until it has published the record of the handoff for the second
+  time. The line that it prints comes behind the lock. Reason: a row
+  between the boundary and the withdrawal would be judged as lost or as
+  kept by chance.
+- From the first Publish until the planned exit begins its drain no
+  elective checkpoint pass starts. The transfer's own pass follows.
   Reason: a transfer whose capture finds no free slot resumes in place.
 - A tenure that ends by its own committed transfer closes clean with no
   stop request. Every other end with no drain stays a failed one. Reason: a

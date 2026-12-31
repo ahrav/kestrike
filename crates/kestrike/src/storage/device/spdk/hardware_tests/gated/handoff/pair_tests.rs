@@ -33,36 +33,26 @@ use super::super::successor;
 use super::super::successor_tests::{copied, laid};
 use super::acts_tests::{STANDBY, stored, waits};
 use super::check::{Connect, check, remote, unfilled, worded};
-use super::commands::{alone, transfer};
+use super::commands::{Seams, alone, transfer};
 use super::records::{ASK, HANDOFF, Handoff, Row};
 use super::standby;
-use super::tenure::{arming, next_start, requests, turned, withdrew};
+use super::tenure::{arming, next_start, requests, standing, turned, withdrew};
+use crate::failover::records::ShardRecord;
 use crate::host::lane::{PASS_HOOK, PassHook};
 use crate::storage::device::sim::Media;
 use crate::storage::owner_fixture::TestPlatform;
 
-/// The first host's one unit, which the service manager lists until the flag is raised. Where `pauses`, the command's
-/// first listing returns once the unit is gone, as behind a pause that begins at the command's read of the owner's record.
-struct Unit<'g> {
-    name: String,
-    gone: &'g AtomicBool,
-    pauses: bool,
-}
+/// The first host's one unit, which the service manager lists until the flag is raised.
+struct Unit<'g>(String, &'g AtomicBool);
 
 impl Units for Unit<'_> {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
-        if std::mem::take(&mut self.pauses) {
-            assert!(
-                waits(|| self.gone.load(Ordering::Acquire)),
-                "the unit's end"
-            );
-        }
         let live = Live {
-            unit: self.name.clone(),
+            unit: self.0.clone(),
             state: Some("active".to_owned()),
             named: true,
         };
-        Ok((!self.gone.load(Ordering::Acquire))
+        Ok((!self.1.load(Ordering::Acquire))
             .then_some(live)
             .into_iter()
             .collect())
@@ -109,13 +99,15 @@ struct Former {
 }
 
 /// The first host serves and fills, and `handoff` asks its owner for the transfer. The owner's thread stands still from
-/// the ask on until a second `fill` ended. The owner's command writes its end record late, and the unit goes later still.
-/// The case's own lock holds the state directory throughout, so the owner's thread reads the store for the command.
+/// the ask on until a second `fill` ended and the command found no record of the owner. Without `threaded` the command
+/// then stands still in its turn, right behind that read, until the owner's unit is gone. The owner's command writes its
+/// end record late, and the unit goes later still. The case's own lock holds the state directory throughout, so the
+/// owner's thread reads the store for the command.
 fn handed_over(doubled: &mut Doubled, threaded: bool) -> Former {
     let cycle = Cycle::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
-    let (tried, gone) = (AtomicBool::new(false), AtomicBool::new(false));
+    let [tried, gone, looked] = [const { AtomicBool::new(false) }; 3];
     let (exercise, lock) = (&cycle.exercise, &cycle.setup.lock);
     let dir: &Path = cycle.dir();
     let ask = dir.join(record_name(ASK, 1));
@@ -127,21 +119,24 @@ fn handed_over(doubled: &mut Doubled, threaded: bool) -> Former {
     let given = Given::default();
     let left = Mutex::new(Err("the tenure runs".to_owned()));
     let store = |_: &Path| left.lock().unwrap().clone();
+    let found = |record: bool| {
+        if !looked.swap(true, Ordering::AcqRel) {
+            assert!(!record, "the owner stands still until the command looked");
+            let over = threaded || waits(|| gone.load(Ordering::Acquire));
+            assert!(over, "the unit's end");
+        }
+    };
     let commands = |_: &AtomicBool| {
         assert_eq!(fill(exercise, &given), (0, String::new()));
         let (sibling, rows) = (checked(exercise, None), ledger(exercise));
         std::thread::scope(|threads| {
             let asking = threads.spawn(|| {
                 let mut out = Vec::new();
-                let mut unit = Unit {
-                    name: unit_name(&exercise.base, 1),
-                    gone: &gone,
-                    pauses: !threaded,
-                };
+                let mut unit = Unit(unit_name(&exercise.base, 1), &gone);
                 let exit = transfer(
                     exercise,
                     (own_euid(), STANDBY),
-                    (&mut unit, &store),
+                    (&mut unit, &store, &found),
                     (&mut clock_us, &mut |pause| std::thread::sleep(pause)),
                     &mut out,
                 );
@@ -153,6 +148,7 @@ fn handed_over(doubled: &mut Doubled, threaded: bool) -> Former {
             let beside = Book::open(dir, &exercise.header()).err();
             let (filled, _) = fill(exercise, &given);
             assert_ne!(filled, 0, "a fill beside the ask");
+            assert!(waits(|| looked.load(Ordering::Acquire)), "the first look");
             tried.store(true, Ordering::Release);
             let (ran, ended) = asking.join().unwrap();
             (sibling, rows, ran, beside, ended)
@@ -187,6 +183,24 @@ fn handed_over(doubled: &mut Doubled, threaded: bool) -> Former {
         gone,
         media,
     }
+}
+
+/// `handoff` asked once more over the records of `cycle`, whose unit is gone, with `end` as the end record: its exit, and
+/// whether it printed.
+fn again(
+    cycle: &Cycle,
+    end: &str,
+    store: &dyn Fn(&Path) -> Result<ShardRecord, String>,
+) -> (i32, bool) {
+    state::publish(cycle.dir(), &record_name("end", 1), end.as_bytes()).unwrap();
+    let _ = std::fs::remove_file(cycle.dir().join(record_name(ASK, 1)));
+    let gone = AtomicBool::new(true);
+    let mut unit = Unit(unit_name(cycle.base(), 1), &gone);
+    let timing: Timing<'_> = (&mut clock_us, &mut |pause| std::thread::sleep(pause));
+    let (by, mut out) = ((own_euid(), STANDBY), Vec::new());
+    let seams: Seams<'_> = (&mut unit, store, &|_| ());
+    let exit = transfer(&cycle.exercise, by, seams, timing, &mut out);
+    (exit, !out.is_empty())
 }
 
 /// The second host starts over a copy of the former's store and medium, and `asks` runs beside its tenure.
@@ -309,6 +323,13 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
             "the former's one bump and its transfer"
         );
         assert_eq!(handed.checkpoint.unwrap().session, session);
+        // The owner's record and the shard record stay as the landing left them: the end record alone decides.
+        let base = former.cycle.base();
+        let unwound = caused_end_record(base, 1, "Exit::Rerun(Unwound)").unwrap();
+        let unread = |_: &Path| panic!("the store is read behind another end");
+        assert_eq!(again(&former.cycle, &unwound, &unread), (1, false));
+        let clean = end_record(base, 1, Ended::Clean);
+        assert_eq!(again(&former.cycle, &clean, &|_| Ok(handed)), (0, true));
 
         let keys = former.cycle.exercise.keys;
         let filled = filled(&former.rows);
@@ -402,6 +423,13 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
                 remote(exercise, pattern, open)
             };
             assert_eq!(judged(&peered, filling).0, 1, "a fill beside the check");
+            // A `fill` that ended leaves this host a whole ledger of its own, which the control arm would judge it by.
+            std::fs::copy(whole.join(LEDGER), exercise.base.state.join(LEDGER)).unwrap();
+            let control = Exercise {
+                arm: Arm::Control,
+                ..exercise.clone()
+            };
+            assert_eq!(judged(&control, &remote), (2, None), "no first host");
             results
         };
         let of = (&former.cycle, &former.media);
@@ -505,27 +533,24 @@ fn a_tenure_with_no_armed_handoff_takes_nothing_from_the_seams() {
         assert!(ran.is_err());
     };
     unwinds(|cycle| drop(arming(cycle.base(), 2)));
-    assert!(
-        PASS_HOOK.get().is_some() && requests().is_some(),
-        "the first stands"
-    );
+    assert_eq!(standing(), Some((1, 0)), "the first tenure stands");
+    assert!(PASS_HOOK.get().is_some() && requests().is_some());
     unwinds(|_| {
         let _ = requests();
     });
     drop(armed);
     assert!(PASS_HOOK.get().is_none() && requests().is_none());
-    let held: PassHook = &|_, _| false;
+    let held: PassHook = &|_, _| true;
     PASS_HOOK.set(Some(held));
     unwinds(|cycle| drop(arming(cycle.base(), 1)));
-    assert!(
-        PASS_HOOK.take().is_some() && requests().is_none(),
-        "nothing armed"
-    );
+    let left = PASS_HOOK.take().expect("the hook that stood ahead");
+    assert!(left(None, None), "a handoff's hook holds no pass here");
+    assert_eq!(standing(), None, "nothing armed");
 }
 
 /// The second host refuses a store that still names the first host its owner, as a copy that was taken ahead of the
-/// handoff does, and issues no reservation command on the volume. `handoff` takes no end of that first host for a landed
-/// transfer: neither one that states another cause nor a clean one with no request of the ask.
+/// handoff does, and issues no reservation command on the volume. `handoff` takes no clean end of that first host for a
+/// landed transfer where the owner sent no request of the ask.
 #[test]
 fn the_second_host_refuses_a_store_that_names_no_landed_transfer() {
     let (cycle, mut doubled) = (Cycle::new(), Doubled::new());
@@ -535,21 +560,9 @@ fn the_second_host_refuses_a_store_that_names_no_landed_transfer() {
     let fills = |_: &AtomicBool| assert_eq!(fill(exercise, &given), (0, String::new()));
     let (rigs, start) = ((&mut rig, &mut doubled), (1, &given));
     tenure_as(&cycle, rigs, start, untouched(), &Hosting::OWN, fills);
-    let other = caused_end_record(cycle.base(), 1, "Exit::Rerun(Unwound)").unwrap();
-    for end in [other, end_record(cycle.base(), 1, Ended::Clean)] {
-        state::publish(cycle.dir(), &record_name("end", 1), end.as_bytes()).unwrap();
-        let mut unit = Unit {
-            name: unit_name(cycle.base(), 1),
-            gone: &AtomicBool::new(true),
-            pauses: false,
-        };
-        let store = |_: &Path| panic!("the command reads the store behind no transfer");
-        let timing: Timing<'_> = (&mut clock_us, &mut |pause| std::thread::sleep(pause));
-        let (by, mut out) = ((own_euid(), STANDBY), Vec::new());
-        let exit = transfer(exercise, by, (&mut unit, &store), timing, &mut out);
-        assert_eq!((exit, out.len()), (1, 0), "{end}");
-        std::fs::remove_file(cycle.dir().join(record_name(ASK, 1))).unwrap();
-    }
+    let clean = end_record(cycle.base(), 1, Ended::Clean);
+    let unread = |_: &Path| panic!("the store is read behind no transfer");
+    assert_eq!(again(&cycle, &clean, &unread), (1, false));
     let before = doubled.registry().borrow().log.len();
     let (second, tenured, ()) = succeeded((&cycle, &rig.media), &mut doubled, |_| ());
     assert_eq!(

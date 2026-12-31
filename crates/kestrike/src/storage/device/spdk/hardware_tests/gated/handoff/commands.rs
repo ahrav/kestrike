@@ -6,9 +6,10 @@
 //! take and for a state directory or a last start that it refuses. It exits 1 with no line where that state does not come
 //! inside its limit, where the owner refused the ask or ended otherwise, and where the ledger has another writer.
 //!
-//! LEDGER-HELD: `handoff` reads the ledger's last row under the ledger's lock and holds the lock to its return. So the row
-//! is the last act that the former acknowledged ahead of the request, and no `fill` adds one ahead of the withdrawal: a
-//! `fill` that runs meanwhile is refused the ledger with the ledger's own word.
+//! LEDGER-HELD: `handoff` reads the ledger's last row under the ledger's lock and holds the lock until it has published
+//! the record of the handoff for the second time, ahead of its line. So the row is the last act that the former
+//! acknowledged ahead of the request, and no `fill` adds one ahead of the withdrawal: a `fill` that runs meanwhile is
+//! refused the ledger with the ledger's own word.
 
 use std::io::Write;
 use std::path::Path;
@@ -18,7 +19,7 @@ use serde_json::json;
 
 use super::super::super::cell::binding::{Host, OwnerLock};
 use super::super::super::cell::commands::{self, Var, last_open, own_euid, pinned, told};
-use super::super::super::cell::exercise::{Exercise, ending, last_start, record_name, reserved};
+use super::super::super::cell::exercise::{Exercise, ending, record_name, reserved};
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::ledger::Book;
 use super::super::super::cell::measure::{clock_us, inside, tagged};
@@ -66,11 +67,12 @@ pub(super) fn exited(ran: Result<(), Cut>) -> i32 {
     }
 }
 
-/// What `handoff` reads of the host beside the state directory: the cycle's units, and the shard record of the store once
-/// no owner holds it.
+/// What `handoff` reads of the host beside the state directory, the cycle's units and the shard record of the store once
+/// no owner holds it, and what it runs behind each look for the owner's record, which is told whether one stood.
 pub(super) type Seams<'s> = (
     &'s mut dyn Units,
     &'s dyn Fn(&Path) -> Result<ShardRecord, String>,
+    &'s dyn Fn(bool),
 );
 
 /// `stored` reads the shard record of the store in the state directory `dir` under that directory's owner lock.
@@ -87,7 +89,7 @@ fn stored(dir: &Path) -> Result<ShardRecord, String> {
 fn asked(
     exercise: &Exercise,
     (owner, standby): (u32, &str),
-    (units, store): Seams<'_>,
+    (units, store, looked): Seams<'_>,
     (clock, pause): Timing<'_>,
 ) -> Result<String, Cut> {
     let refused = |why: String| (2, why);
@@ -126,6 +128,7 @@ fn asked(
     loop {
         let answer = recorded::<Handoff>(dir, HANDOFF, ordinal, base).map_err(unmet)?;
         let answer = answer.filter(|answer| answer.of == ask.of);
+        looked(answer.is_some());
         if let Some(why) = answer.and_then(|answer| answer.refused) {
             return Err(unmet(format!("the owner sent no request: {why}")));
         }
@@ -206,7 +209,7 @@ pub(in super::super) fn handoff_command(var: Var<'_>) -> i32 {
     let timing: Timing<'_> = (&mut clock_us, &mut |pause: Duration| {
         std::thread::sleep(pause)
     });
-    let seams: Seams<'_> = (&mut units, &stored);
+    let seams: Seams<'_> = (&mut units, &stored, &|_| ());
     transfer(&exercise, (0, &standby), seams, timing, &mut Printed)
 }
 

@@ -5,8 +5,8 @@
 //!
 //! - ARMED-ONLY: [`TENURE`] holds nothing unless [`arming`] installed a tenure on the owner's thread. Each seam then reads
 //!   that thread-local and goes on: a serving turn once, and the duties' build and the serving's close once a tenure.
-//! - SLOT-FREE: from the tenure's first Publish until its planned exit runs, no pass starts. The Publish of the exit's
-//!   drain so finds a checkpoint slot free, where an elective pass could have taken the last one.
+//! - SLOT-FREE: from the tenure's first Publish until its planned exit runs, no elective pass starts. The Publish of the
+//!   exit's drain so finds a checkpoint slot free, where an elective pass could have taken the last one.
 //! - VIEWED-FIRST: the request leaves behind the end of a view that the duties submitted behind the designation. That view
 //!   can have ended with an error, so its end does not show that the duties saw the standby. The duties read a view of
 //!   their own behind a request and admit no transfer to a standby that it does not enroll: that request ends with no
@@ -15,8 +15,9 @@
 //!   sends none.
 //! - ONE-OWNER: one tenure of the armed thread takes the handoff. A second owner that is set up on the thread while the
 //!   tenure stands armed ends in a panic where its duties are built.
-//! - NO-REENTRY: a turn borrows the slot to its end. What it calls, the acts, the store, the state directory and the inbox,
-//!   reads no seam of this module and drops no [`Arming`].
+//! - NO-REENTRY: a turn borrows the slot to its end. So the closure that builds the turn's view, and each callback that the
+//!   store, the publication or the inbox can run on the thread meanwhile, may neither call into this module nor drop the
+//!   [`Arming`]: either panics.
 
 use std::cell::RefCell;
 use std::num::NonZeroU32;
@@ -169,9 +170,9 @@ pub(crate) fn withdrew() -> bool {
     armed(|tenure| tenure.landed) == Some(true)
 }
 
-/// The views that the armed tenure's duties had submitted at its last turn, which a case counts.
-pub(super) fn views() -> Option<u64> {
-    armed(|tenure| tenure.views)
+/// The armed tenure's ordinal and the views that its duties had submitted at its last turn, which the cases read.
+pub(super) fn standing() -> Option<(u64, u64)> {
+    armed(|tenure| (tenure.ordinal, tenure.views))
 }
 
 /// `turned` is the handoff's part of a serving turn, behind the duties' own.

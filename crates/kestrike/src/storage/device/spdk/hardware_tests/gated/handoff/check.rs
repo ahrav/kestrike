@@ -89,6 +89,19 @@ fn inherited(
     Ok(at)
 }
 
+/// Whether an entry stands at `name` in the state directory `dir`.
+///
+/// # Errors
+///
+/// 2 where the look fails.
+fn stands(dir: &Path, name: &str) -> Result<bool, Cut> {
+    match dir.join(name).symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err((2, format!("{name}: {:?}", error.kind()))),
+    }
+}
+
 /// `unfilled` finds no record of a `fill` in the state directory `dir` of the second host (AHEAD-OF-REFILL).
 ///
 /// # Errors
@@ -96,13 +109,9 @@ fn inherited(
 /// 1 where one stands, and 2 where the look for it fails.
 pub(super) fn unfilled(dir: &Path) -> Result<(), Cut> {
     for name in [PATTERN, LEDGER] {
-        match dir.join(name).symlink_metadata() {
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err((2, format!("{name}: {:?}", error.kind()))),
-            Ok(_) => {
-                let why = "stands on the second host: a fill connected beside this check or ahead";
-                return Err((1, format!("{name} {why}")));
-            }
+        if stands(dir, name)? {
+            let why = "stands on the second host: a fill connected beside this check or ahead";
+            return Err((1, format!("{name} {why}")));
         }
     }
     Ok(())
@@ -148,6 +157,11 @@ fn judged(
             (ledger.lines, last + 1, None)
         }
         _ => {
+            let second = record_name(standby::KIND, ordinal);
+            if stands(dir, &second)? {
+                let why = "stands: the second host is judged by its former's ledger alone";
+                return Err(refused(format!("{second} {why}")));
+            }
             let own = Book::open(dir, &exercise.header()).map_err(refused)?;
             let (ledger, book) = own.ok_or_else(|| unmet("the cycle has no ledger".to_owned()))?;
             let inside = ledger.lines.len();

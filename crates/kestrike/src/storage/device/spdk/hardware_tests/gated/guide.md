@@ -3952,7 +3952,9 @@ itself. B starts over a copy of A's store, and its `check` holds it to exactly w
 
 ### A cycle of the exercise
 
-The mark `!` is the definition's: the sibling skips such a step, and its `check` then runs on A, which still serves.
+The mark `!` is the definition's: the sibling skips such a step. Its `check` then runs on A, which still serves, with
+`KESTRIKE_CELL_ARM` as `control` and neither variable of the peer's records. An unset arm reads as `event`, and the check
+refuses A there.
 
 | Step | Host | Act |
 | --- | --- | --- |
@@ -3961,16 +3963,17 @@ The mark `!` is the definition's: the sibling skips such a step, and its `check`
 | `fill` | A | the gated `fill`, with no instant |
 | `!handoff` | A | `handoff` |
 | `!successor` | A, then B | the caller copies A's `soak-store` as [The successor's cases](#the-successors-cases) states, behind A's end, and B runs `handoff_successor` |
-| `check` | A, then B | the caller copies A's `cell-open.<n>`, `ledger` and `cell-handoff.<n>` into one directory on B, and B runs `handoff_check` |
+| `check` | A, then B | the caller copies A's `cell-open.<n>`, `ledger` and `cell-handoff.<n>` into a directory of their own on B, outside B's state directory, and B runs `handoff_check` |
 | `stop` | B, then A | the cell's `stop` |
 
 `handoff_start`, `handoff_successor` and their two owners take the gated `start`'s variables, and exit 2 where
-`KESTRIKE_CELL_TAKEOVER`, `KESTRIKE_CELL_INSTANT` or `KESTRIKE_CELL_POINT` has a value. A's owner starts no checkpoint
-pass behind its first Publish until the transfer's own, so the drain finds a free slot. In the sibling that hold lasts to
-`stop`, so a sibling shows no later Publish.
+`KESTRIKE_CELL_TAKEOVER`, `KESTRIKE_CELL_INSTANT` or `KESTRIKE_CELL_POINT` has a value. A's owner starts no elective
+checkpoint pass from its first Publish until the planned exit begins its drain, whose own pass then finds a free slot. In
+the sibling that hold lasts to `stop`, so a sibling shows no later Publish.
 
 - **`handoff`** takes B's instance ID in `KESTRIKE_CELL_STANDBY_INSTANCE`. It reads the ledger's last row, the boundary,
-  under the ledger's lock and keeps that lock to its return, so no `fill` adds a row meanwhile. It leaves the ask in
+  under the ledger's lock, and keeps that lock until it has published the record of the handoff for the second time. So no
+  `fill` adds a row meanwhile. The line that it prints comes behind the lock. It leaves the ask in
   `cell-handoff-ask.<ordinal>`. A's own process then plays the zone's four acts on the store that it holds open: B's
   attach record, B's enrollment, its slot and its designation. It publishes `cell-handoff.<ordinal>`, which holds the run,
   the cycle, the start, its session, B's instance, the boundary and the tries of each act, and delivers the sealed request
@@ -3986,7 +3989,8 @@ pass behind its first Publish until the transfer's own, so the drain finds a fre
   names. B's owner refuses with the code `carried`, ahead of every device step, a store that names no transfer of its own
   checkpoint's tenure to B, a store of another volume and one that enrolls no pair of B's instance. It leaves
   `cell-successor.<ordinal>` with `start` as `handoff`, the copy's files with their digests, and the former's instance
-  and session.
+  and session. B lists those files behind the opening of its store client, which removes a leftover staging name: such a
+  name in A's list ends the cycle with no result.
 - **`handoff_check`** under the event arm runs on B. It takes the copied `cell-open.<n>` in `KESTRIKE_CELL_PEER_OPEN` and
   the copied ledger in `KESTRIKE_CELL_PEER_LEDGER`, and finds the record of the handoff beside the first. It exits 2
   without them, and for a value in `KESTRIKE_CELL_EVENT` or `KESTRIKE_CELL_BOUNDARY`. It exits 2 as well where the three
@@ -3996,7 +4000,7 @@ pass behind its first Publish until the transfer's own, so the drain finds a fre
   version's exact bytes, and every other key has to miss. An answer that is neither ends the check with exit 1. So does a
   pattern record or a ledger of B's own, ahead of the first read or behind the last, since a `fill` on B can have put B's
   value in the place of A's. Under the control arm it runs on A, takes neither variable and judges A's owner by its whole
-  ledger.
+  ledger. It refuses B there with 2, by the record that B's start left.
 
   It exits 0 behind `RESULT`, which has the six members of [the gated check](#the-case-check), with both spans null, and
   on B `inherited` with `owed`, `hit`, `missed` and an empty `excused`. `reason_code` names the first rule that fails:

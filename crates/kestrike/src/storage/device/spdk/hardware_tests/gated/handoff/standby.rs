@@ -8,12 +8,10 @@ use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
-use super::super::super::cell::commands::told;
-use super::super::super::cell::exercise::{opening, record_name};
+use super::super::super::cell::exercise::record_name;
 use super::super::super::cell::inputs::Base;
 use super::super::super::cell::owner::{FORM, Opened};
 use super::super::super::cell::rules::Opening;
-use super::super::commands::launched_start;
 use super::super::instants::{line, recorded};
 use super::super::successor::{self, CARRIED, Stated, Taking};
 use super::records::{File, files, transferred};
@@ -22,7 +20,7 @@ use crate::failover::records::{AttachmentEvent, ShardRecord, VolumeRecord};
 use crate::storage::store::{Client, Key, Store, WatermarkLog};
 
 /// The kind of the record's name, and the start that it states.
-const KIND: &str = "successor";
+pub(super) const KIND: &str = "successor";
 const START: &str = "handoff";
 
 /// The former by its tenure's session, as the carried store's checkpoint names it, and by the instance that the volume's

@@ -15,7 +15,7 @@ use super::super::owner::{REPORT_PERIOD_US, WINDOW_US};
 use super::super::owner_tests::{Doubled, rig, shape, shard_record};
 use super::super::successor;
 use super::acts::{Acts, standby};
-use super::tenure::{arming, views};
+use super::tenure::{arming, standing};
 use crate::bind::OwnerLock;
 use crate::failover::bounds::Bounds;
 use crate::failover::records::ShardRecord;
@@ -70,7 +70,7 @@ fn the_owner_serves_and_publishes_on_behind_the_four_acts_that_name_its_standby(
         );
         let capture = |record: ShardRecord| record.checkpoint.map(|named| named.capture);
         let turn = || {
-            let seen = views().unwrap();
+            let (_, seen) = standing().unwrap();
             viewed.store(seen, Ordering::Release);
             if go.load(Ordering::Acquire)
                 && before.get().is_none()
