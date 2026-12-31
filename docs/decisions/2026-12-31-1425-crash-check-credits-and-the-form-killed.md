@@ -70,7 +70,6 @@ With the calls in place, the change that brings the handoff need not touch that
 file. If that change does not land, the calls and `gated/handoff/` are removed.
 
 What a reader sees: a cycle no longer passes where its result would rest on a
-coverage or a count of refills with no row, or where a session's own record
-counts an acknowledged invalidation that has no row. The ledger's rows name no
-extent, so the rule on the coverage does not show that a refill covered a
-recorded range.
+coverage or a count of refills with no row. The ledger's rows name no extent,
+so the rule on the coverage does not show that a refill covered a recorded
+range.
