@@ -284,6 +284,25 @@ pub(super) fn answer(
 ) -> Result<Record, String> {
     let (dir, base, ordinal) = at;
     let number = instants::ask(dir, base, ordinal)?;
+    answered(at, (number, session), (clock, limit_us), pause)
+}
+
+/// `answered` is the wait of [`answer`] for an ask that stands: it reads for the record of the start `at` names
+/// that states ask `number`, one `pause` of `WATCH` between two reads, and publishes nothing. It holds the
+/// record to `session` and its reading of the clock to the limit as [`answer`] states both, so a command that
+/// publishes its ask itself, ahead of an act it sends, waits for the answer by the same rules.
+///
+/// # Errors
+///
+/// `answered` returns the refusal of the owner's record, an error where no record that states `number` is read
+/// ahead of `limit_us`, and an error that names both sessions where a record states `number` under another
+/// session than `session`.
+fn answered(
+    (dir, base, ordinal): At<'_>,
+    (number, session): (u64, u64),
+    (clock, limit_us): Clock<'_>,
+    pause: &mut dyn FnMut(Duration),
+) -> Result<Record, String> {
     loop {
         let record = Record::read(dir, base, ordinal)?;
         let ahead = inside(clock(), limit_us);
