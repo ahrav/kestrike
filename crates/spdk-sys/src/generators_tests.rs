@@ -64,13 +64,13 @@ fn a_path_that_is_not_utf_8_is_refused_with_its_bytes() {
 /// gives and returns it, so no case takes a directory from this helper below a root that the rule
 /// refuses. `case` is one fragment of a file's name: [`made`] refuses one that holds `/`.
 ///
-/// A case of this crate that takes a tree or a scratch directory therefore runs only where every
-/// directory from `/` to the resolved output directory belongs to the run's user or to root and
-/// is writable by neither its group nor others, sticky or not. Cargo makes the directories from
-/// the target directory down to the output directory under the build's umask, and this helper
-/// changes no mode, so the build must run under a umask that clears 022. A directory above the
-/// target directory is cleared by the host, by the hand step that `docs/agents/ci.md` gives for
-/// the lanes' cache directories, and not by this helper.
+/// A case of this crate that takes a tree or a scratch directory therefore runs only where the
+/// kernel's overflow id reads and every directory from `/` to the resolved output directory
+/// belongs to the run's user or to root and is writable by neither its group nor others, sticky
+/// or not. Cargo makes the directories from the target directory down to the output directory
+/// under the build's umask, and this helper changes no mode, so the build must run under a umask
+/// that clears 022. A directory above the target directory is cleared by the host, by the hand
+/// step that `docs/agents/ci.md` gives for the lanes' cache directories, and not by this helper.
 pub(crate) fn scratch(case: &str) -> PathBuf {
     made(output(), case)
 }
@@ -171,13 +171,14 @@ fn a_scratch_label_that_holds_a_separator_is_refused_with_nothing_made() {
 /// process of real user `user` whose [`overflow_id`] is `overflow`: one that neither `user` nor
 /// root owns, one whose owner reads as the overflow id, or one whose mode gives its group or
 /// others write access. It reads no sticky bit.
-fn shared(owner: u32, mode: u32, user: u32, overflow: Option<u32>) -> bool {
-    ![user, 0].contains(&owner) || overflow == Some(owner) || mode & 0o022 != 0
+fn shared(owner: u32, mode: u32, user: u32, overflow: u32) -> bool {
+    ![user, 0].contains(&owner) || owner == overflow || mode & 0o022 != 0
 }
 
 /// `judgment` resolves `root` with every link followed and judges each directory of the resolved
 /// path from `/` down to the root itself, each ahead of the one below it: it refuses the first
-/// for which [`shared`] holds under the process's real user id. Behind the walk it resolves the
+/// for which [`shared`] holds under the process's real user id. It refuses every root where
+/// [`overflow_id`] gives no id, ahead of the first directory. Behind the walk it resolves the
 /// resolved root again and refuses a root that now resolves elsewhere. It returns the resolved
 /// root.
 ///
@@ -200,9 +201,7 @@ fn shared(owner: u32, mode: u32, user: u32, overflow: Option<u32>) -> bool {
 ///   host serves, can report this user's id or root's over a directory of another account, and
 ///   the id 0 is the root of the process's user namespace, which need not be the host's. An owner
 ///   with no mapping in that namespace reads as the kernel's overflow id, and the walk refuses
-///   each owner that reads so, also where this user or root does. Where [`overflow_id`] reads no
-///   id, as on a host with no `/proc`, the walk refuses nothing by it, and an unmapped owner
-///   passes where this user or root reads as the same id.
+///   each owner that reads so, also where this user or root does.
 /// - The mode bits are read, and no access control list. A POSIX access list on Linux shows its
 ///   mask in the group bits, which the walk reads. A list kept in another model passes where the
 ///   mode bits pass: an allow entry on macOS, and a list that an NFSv4 server keeps.
@@ -219,10 +218,11 @@ fn shared(owner: u32, mode: u32, user: u32, overflow: Option<u32>) -> bool {
 /// user or of root whose owner reads as the overflow id: that takes a run in which the owner
 /// reads as another id, by a user namespace that maps it, by another value of
 /// `kernel.overflowuid` where it is mapped, or, where this user alone reads so, by another
-/// account. The other texts name a root that does not resolve, a directory whose status cannot be
-/// read, and a resolved root that resolves to another path behind the walk.
+/// account. The other texts name the file that gives no overflow id with the cause, a root that
+/// does not resolve, a directory whose status cannot be read, and a resolved root that resolves
+/// to another path behind the walk.
 fn judgment(root: &Path) -> Result<PathBuf, String> {
-    judgment_between(root, real_user(), &mut |_| {})
+    judgment_between(root, real_user(), overflow_id(), &mut |_| {})
 }
 
 /// `real_user` is the process's real user id, as which [`judgment`] judges.
@@ -237,25 +237,45 @@ fn real_user() -> u32 {
 
 /// `overflow_id` is the id as which the kernel shows an owner that this process's user namespace
 /// maps to none, as [`overflow_id_at`] reads it at `/proc/sys/kernel/overflowuid`.
-fn overflow_id() -> Option<u32> {
+///
+/// # Errors
+///
+/// The error of [`overflow_id_at`].
+fn overflow_id() -> Result<u32, String> {
     overflow_id_at(Path::new("/proc/sys/kernel/overflowuid"))
 }
 
-/// `overflow_id_at` is the id that [`overflow_text`] reads of the file at `path`, and `None`
-/// where that is no regular file that opens or stands on another file system than procfs. The
-/// open waits at no FIFO. The check reads the file system and not which file of it was opened: a
+/// `overflow_id_at` is the id that [`overflow_text`] reads of the file at `path`. The open waits
+/// at no FIFO. The check of procfs reads the file system and not which file of it was opened: a
 /// mount that puts another procfs file at the path has that file's text read as the id.
-fn overflow_id_at(path: &Path) -> Option<u32> {
+///
+/// # Errors
+///
+/// The text, with which [`judgment`] refuses, names `path` and the cause: the system's error where
+/// the file does not open or read, and else that it is no regular file, stands on another file
+/// system than procfs or holds a text that states no id.
+fn overflow_id_at(path: &Path) -> Result<u32, String> {
     use std::io::Read;
     // The largest id is one below `u32::MAX`, ten digits and a line feed.
     const LONGEST: u64 = 11;
-    let file = crate::select::regular(path).ok()??;
+    let unread = |cause: &dyn std::fmt::Display| {
+        format!(
+            "the kernel's overflow id is not read at {}: {cause}; an owner that the user \
+             namespace maps to no id could pass as this user or root, so run where /proc shows \
+             that file",
+            path.display()
+        )
+    };
+    let file = crate::select::regular(path).map_err(|error| unread(&error))?;
+    let file = file.ok_or_else(|| unread(&"it is no regular file"))?;
     if !on_procfs(&file) {
-        return None;
+        return Err(unread(&"it stands on another file system than procfs"));
     }
     let mut text = String::new();
-    file.take(LONGEST + 1).read_to_string(&mut text).ok()?;
+    let read = file.take(LONGEST + 1).read_to_string(&mut text);
+    read.map_err(|error| unread(&error))?;
     overflow_text(&text)
+        .ok_or_else(|| unread(&format!("it opens with {text:?}, which states no id")))
 }
 
 /// `overflow_text` is the id that `text` states: one decimal number with no sign and no leading
@@ -315,28 +335,48 @@ fn an_overflow_id_is_one_plain_decimal_number_and_one_line_feed() {
     }
 }
 
-/// [`overflow_id_at`] takes no id from a regular file off procfs whose text states one, and none
-/// from a FIFO with no writer, at which an open that waits would not return.
+/// A private lineage passes the judgment under the host's overflow id. It is refused by the
+/// file's path and the cause where that file gives no id: one that is absent, a directory, a
+/// regular file off procfs whose text states an id, a file of procfs with another text, and a FIFO
+/// with no writer, at which an open that waits would not return.
 #[test]
 fn a_file_off_procfs_and_a_fifo_state_no_overflow_id() {
     let dir = scratch("overflow");
-    let file = dir.join("overflowuid");
-    fs::write(&file, "65534\n").unwrap();
-    assert_eq!(overflow_id_at(&file), None, "a file off procfs");
-    let fifo = dir.join("fifo");
+    assert_eq!(judgment(&dir).as_ref(), Ok(&dir), "under the host's id");
+    let [absent, off, fifo] = ["absent", "overflowuid", "fifo"].map(|name| dir.join(name));
+    fs::write(&off, "65534\n").unwrap();
     let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
     assert!(made.success(), "mkfifo {}", fifo.display());
-    let read = crate::select_tests::within(move || overflow_id_at(&fifo));
-    assert_eq!(read, None, "a FIFO with no writer");
+    let other = PathBuf::from("/proc/sys/kernel/ostype");
+    for (file, cause) in [
+        (absent, "No such file or directory (os error 2)"),
+        (dir.clone(), "it is no regular file"),
+        (off, "it stands on another file system than procfs"),
+        (other, r#"it opens with "Linux\n", which states no id"#),
+        (fifo, "it is no regular file"),
+    ] {
+        let refusal = format!(
+            "the kernel's overflow id is not read at {}: {cause}; an owner that the user \
+             namespace maps to no id could pass as this user or root, so run where /proc shows \
+             that file",
+            file.display()
+        );
+        let read = crate::select_tests::within(move || overflow_id_at(&file));
+        let walked = judgment_between(&dir, real_user(), read, &mut |_| {});
+        assert_eq!(walked, Err(refusal));
+    }
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// `judgment_between` is [`judgment`] with `user` in the place of the process's real user id and
-/// with `between` called behind each directory that passes, ahead of the read of the one below
-/// it. A directory that is refused, or whose status cannot be read, ends the walk with no call.
+/// `judgment_between` is [`judgment`] with `user` in the place of the process's real user id,
+/// with `overflow` in the place of what [`overflow_id`] gives and with `between` called behind
+/// each directory that passes, ahead of the read of the one below it. A directory that is refused,
+/// or whose status cannot be read, ends the walk with no call, and an error in `overflow` ends the
+/// judgment ahead of the walk.
 fn judgment_between(
     root: &Path,
     user: u32,
+    overflow: Result<u32, String>,
     between: &mut dyn FnMut(&Path),
 ) -> Result<PathBuf, String> {
     let resolve = |path: &Path| {
@@ -344,7 +384,7 @@ fn judgment_between(
             .map_err(|error| format!("the scratch root {}: {error}", path.display()))
     };
     let resolved = resolve(root)?;
-    let overflow = overflow_id();
+    let overflow = overflow?;
     let members: Vec<&Path> = resolved.ancestors().collect();
     for member in members.into_iter().rev() {
         let status =
@@ -500,7 +540,7 @@ fn the_judgment_reads_each_directory_behind_the_judgment_of_the_one_above_it() {
     let [tree, top, mid, leaf] = lineage("walk-order");
     assert_eq!(judgment(&leaf).as_ref(), Ok(&leaf), "the lineage as made");
     let mut read = Vec::new();
-    let walked = judgment_between(&leaf, real_user(), &mut |member| {
+    let walked = judgment_between(&leaf, real_user(), overflow_id(), &mut |member| {
         read.push(member.to_path_buf());
         if member == top {
             fs::rename(&mid, tree.join("kept")).unwrap();
@@ -533,7 +573,7 @@ fn the_judgment_refuses_a_root_that_resolves_elsewhere_behind_the_walk() {
     let link = tree.join("link");
     symlink(&leaf, &link).unwrap();
     assert_eq!(judgment(&link).as_ref(), Ok(&leaf), "the lineage as made");
-    let walked = judgment_between(&link, real_user(), &mut |member| {
+    let walked = judgment_between(&link, real_user(), overflow_id(), &mut |member| {
         if member == top {
             fs::rename(&mid, tree.join("kept")).unwrap();
             symlink(tree.join("other"), &mid).unwrap();
@@ -568,7 +608,8 @@ fn the_judgment_refuses_a_private_lineage_under_another_user_id_by_its_first_dir
              a umask that clears 022",
             [first]
         );
-        assert_eq!(judgment_between(&leaf, other, &mut |_| {}), Err(refusal));
+        let walked = judgment_between(&leaf, other, overflow_id(), &mut |_| {});
+        assert_eq!(walked, Err(refusal));
     } else {
         std::eprintln!("skipped: root or the user id {other} owns every directory of the lineage");
     }
@@ -584,7 +625,7 @@ fn a_root_that_is_gone_behind_its_judgment_is_named_by_its_resolved_path() {
     let [tree, _, _, leaf] = lineage("gone-root");
     let link = tree.join("link");
     symlink(&leaf, &link).unwrap();
-    let walked = judgment_between(&link, real_user(), &mut |member| {
+    let walked = judgment_between(&link, real_user(), overflow_id(), &mut |member| {
         if member == leaf {
             fs::rename(&leaf, tree.join("kept")).unwrap();
         }
@@ -605,32 +646,31 @@ fn a_root_that_is_gone_behind_its_judgment_is_named_by_its_resolved_path() {
 ///
 /// The last rows hold the kernel's overflow id, as which an owner with no mapping reads: a
 /// directory of that owner is shared where the id is root's, and where this user reads as it too.
-/// This user's directory is private beside another overflow id and where no id was read, and so
-/// is root's where this user alone reads as the overflow id.
+/// This user's directory is private beside another overflow id, and so is root's where this user
+/// alone reads as the overflow id.
 #[test]
 fn a_directory_is_shared_by_another_owner_or_by_a_group_or_other_write_bit_sticky_or_not() {
     for (owner, mode, user, overflow, refused) in [
-        (7, 0o40755, 7, Some(9), false),
-        (0, 0o40755, 7, Some(9), false),
-        (8, 0o40755, 7, Some(9), true),
-        (7, 0o40755, 0, Some(9), true),
-        (7, 0o40775, 7, Some(9), true),
-        (7, 0o40757, 7, Some(9), true),
-        (0, 0o40775, 7, Some(9), true),
-        (7, 0o41777, 7, Some(9), true),
-        (0, 0o41777, 7, Some(9), true),
-        (7, 0o41775, 7, Some(9), true),
-        (7, 0o41757, 7, Some(9), true),
-        (7, 0o41755, 7, Some(9), false),
-        (7, 0o40755, 7, None, false),
-        (0, 0o40755, 7, Some(7), false),
-        (7, 0o40755, 7, Some(7), true),
-        (0, 0o40755, 7, Some(0), true),
+        (7, 0o40755, 7, 9, false),
+        (0, 0o40755, 7, 9, false),
+        (8, 0o40755, 7, 9, true),
+        (7, 0o40755, 0, 9, true),
+        (7, 0o40775, 7, 9, true),
+        (7, 0o40757, 7, 9, true),
+        (0, 0o40775, 7, 9, true),
+        (7, 0o41777, 7, 9, true),
+        (0, 0o41777, 7, 9, true),
+        (7, 0o41775, 7, 9, true),
+        (7, 0o41757, 7, 9, true),
+        (7, 0o41755, 7, 9, false),
+        (0, 0o40755, 7, 7, false),
+        (7, 0o40755, 7, 7, true),
+        (0, 0o40755, 7, 0, true),
     ] {
         assert_eq!(
             shared(owner, mode, user, overflow),
             refused,
-            "owner {owner}, mode {mode:o}, user {user}, overflow id {overflow:?}"
+            "owner {owner}, mode {mode:o}, user {user}, overflow id {overflow}"
         );
     }
 }
@@ -836,22 +876,10 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
         ![other, 0].contains(&its)
     });
     let slash_refused = Some(Path::new("/"));
-    // The row that needs the host's overflow id comes last and reads it there, so a host that
-    // hides the file fails at that row, behind every other. It parses the text by itself, so a
-    // reader that finds no id does not pass over the row.
-    let unmapped = std::iter::once_with(|| {
-        let path = Path::new("/proc/sys/kernel/overflowuid");
-        let file = crate::select::regular(path).ok().flatten();
-        let file = file.expect("the row of the overflow id reads the host's");
-        assert!(on_procfs(&file), "{} stands off procfs", path.display());
-        let id = io::read_to_string(io::Read::take(file, 16)).unwrap();
-        (
-            "scratch",
-            id.trim_end().parse().unwrap(),
-            "user",
-            slash_refused,
-        )
-    });
+    // `scratch` above took this file's text for the id, so a plain read waits at nothing here. The
+    // row parses the text by itself and rests on no answer of the reader that it holds.
+    let overflow = fs::read_to_string("/proc/sys/kernel/overflowuid").unwrap();
+    let overflow = overflow.trim_end().parse().unwrap();
     let rows = [
         ("scratch", user, "", None),
         ("standing", user, "", None),
@@ -863,8 +891,9 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
         #[cfg(not(spdk_sys_asan))]
         ("warm", user, "root", slash_refused),
         ("scratch", other, "", first),
+        ("scratch", overflow, "user", slash_refused),
     ];
-    for (kind, id, slash, refused) in rows.into_iter().chain(unmapped) {
+    for (kind, id, slash, refused) in rows {
         let entries = || {
             let entries = fs::read_dir(out).unwrap();
             entries.map(|entry| entry.unwrap().file_name().into_encoded_bytes())
