@@ -101,9 +101,9 @@ fn command(value: &str, below: &[&str]) -> Option<String> {
 /// form and at its own depth: the keys of [`PASSED`], the job's `steps`, the job's `env` with
 /// `EVIDENCE` alone, a step of one of [`ACTIONS`], the condition `always()` and a `run` that
 /// [`command`] reads. It knows no line with a character outside printable ASCII, since YAML and
-/// this reader part a line in other places at a tab, a carriage return or another space, and,
-/// but for a note, none that a quoted text, a list or a map stands open behind, since the job
-/// goes on at any depth there.
+/// this reader part a line in other places at a tab, a carriage return or another space. The line
+/// behind the job is the next job's key or none: a text or a list that goes on at the margin
+/// would hide what the job holds behind it.
 ///
 /// What the workflow states for every job outside its `env` block is not read.
 fn commands(workflow: &str) -> Result<Vec<String>, Fault> {
@@ -125,17 +125,13 @@ fn commands(workflow: &str) -> Result<Vec<String>, Fault> {
         )));
     }
     let own = jobs.skip_while(|line| line.trim_end() != heads).skip(1);
-    let own: Vec<&str> = own
-        .take_while(|line| blank(line) || note(line) || indent(line) > 2)
-        .collect();
+    let inside = |line: &&str| blank(line) || note(line) || indent(line) > 2;
+    let next = own.clone().find(|line| !inside(line));
+    let own: Vec<&str> = own.take_while(inside).collect();
     let printable = |line: &str| line.bytes().all(|byte| matches!(byte, b' '..=b'~'));
-    let whole = |line: &str| {
-        let count = |held: char| line.matches(held).count();
-        let closed = count('[') == count(']') && !line.replace("${{", "").contains('{');
-        closed && count('"') % 2 == 0 && count('\'') % 2 == 0
-    };
-    let readable = |line: &str| printable(line) && (note(line) || whole(line));
-    if let Some(line) = own.iter().find(|line| !readable(line)) {
+    let key = |line: &str| indent(line) == 2 && line.trim_end().ends_with(':');
+    let strange = own.iter().copied().find(|line| !printable(line));
+    if let Some(line) = strange.or(next.filter(|line| !key(line))) {
         return Err(unknown(line));
     }
     let mut commands = Vec::new();

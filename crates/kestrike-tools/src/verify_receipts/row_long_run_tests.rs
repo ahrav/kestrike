@@ -197,7 +197,7 @@ jobs:
             step,
         ),
         ahead(
-            "      - run: env LIMIT=9m bash scripts/rust-lane.sh toolchains\n",
+            "      - run: env --chdir=crates bash scripts/rust-lane.sh toolchains\n",
             step,
         ),
         ahead(
@@ -209,7 +209,7 @@ jobs:
             step,
         ),
         ahead(
-            "      - run: LIMIT=bash scripts/rust-lane.sh toolchains\n",
+            "      - run: timeout 9m 9bash scripts/rust-lane.sh toolchains\n",
             step,
         ),
         ahead("      - run: bash scripts/rust-lane.sh loom\n", step),
@@ -246,15 +246,12 @@ jobs:
             line,
         ),
         last(&format!("{own}      - run: {summary}\n"), two),
-        last(&format!("{own}        name: \"Own\ntext\"\n{heavy}"), line),
+        last(&format!("{own}        name: Own\ntext\n{heavy}"), line),
         last(
             &format!("{own}    needs: [workspace,\npreflight]\n{heavy}"),
             line,
         ),
-        last(
-            &format!("{own}    runs-on: {{group: heavy,\nlabels: x64}}\n{heavy}"),
-            line,
-        ),
+        last(&format!("{own}    runs-on: [linux,\n\tx64]\n{heavy}"), line),
         (swapped, "states the lane's summary ahead of the lane"),
     ] {
         let refused = steps(&workflow).err();
