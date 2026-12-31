@@ -2738,9 +2738,10 @@ assignment. Where the record names no standby, the lab owner program also
 has its configuration file read again ahead of the roll and judged as a
 start judges it: the loader, then the plan (`reread` in
 `crates/kestrike-aws/src/bin/kestrike-owner/run/tenure.rs`, over one load
-of the file). Between the two its reader refuses three files that the plan
+of the file). Between the two its reader refuses four files that the plan
 alone would pass: one that names another `table` or `region` than the
-serving owner's, one that names another `host`, and one whose
+serving owner's, one that names another `host`, one that names another
+`state` directory, and one whose
 `store_request_deadline_us` stands at or under the store client's floor,
 at which the next start's open of the table ends refused. A thread on the
 recovery CPUs reads
