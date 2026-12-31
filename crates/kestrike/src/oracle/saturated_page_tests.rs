@@ -9,7 +9,7 @@ use super::golden::*;
 use super::history::History;
 use super::ids::{ClockSample, KeyId, Label, OpId, Tenure};
 use super::obligation::Obligation;
-use super::outcome::{Outcome, VisibilityCause};
+use super::outcome::{LoadCause, Outcome, VisibilityCause};
 use super::preservation::{NEVER_SERVED, Preserved, preserved};
 use super::rules::{Rule, without};
 use super::script::Script;
@@ -260,4 +260,28 @@ fn a_member_that_its_tenure_shows_resident_is_no_omission() {
             assert_lost(&s.finish(), rule, first, &format!("{what}, {on_page}"));
         }
     }
+}
+
+/// A tenure that stored a coverage page saturated served, so its drop of the cut releases it from no entry: the member
+/// off the page is lost as the one on it is. A page that an earlier tenure stored is no use of the cut.
+#[test]
+fn a_tenure_that_saturates_a_page_has_used_the_cut_that_it_drops() {
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
+    let dropped = |s: &mut Script| s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    let mut s = Script::new();
+    let [first, _] = captured(&mut s);
+    let mut earlier = s.clone();
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.page_saturated(RECOVERED, T1, K);
+    dropped(&mut s);
+    assert_lost(&s.finish(), lost, first, "the tenure's own page");
+
+    saturated(&mut earlier, K);
+    earlier.activate(RECOVERED, Some(T1), Some(CUT));
+    dropped(&mut earlier);
+    let accounts = preserved(&earlier.finish()).unwrap_or_else(|verdict| panic!("{verdict:?}"));
+    let [account] = accounts.as_slice() else {
+        panic!("{accounts:?}");
+    };
+    assert_eq!((account.members, account.dropped), (0, 2));
 }
