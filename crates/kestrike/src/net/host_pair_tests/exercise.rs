@@ -333,8 +333,16 @@
 //! behind `observe:`, and fails where that record names another owner than its host; it then holds that
 //! child's end, an exit under `rerun` or `deposed` with a withdrawal label, and prints
 //! `observe: end volume=V incarnation=N label=L` and `observe: withdrawal=W`. At the end of its hold it
-//! holds that no later child of its host served, stops the unit with `stop-proven`, whose proof it
-//! prints, and releases. That stop is the unit's own, the manager's `SIGTERM` as in the orderly form,
+//! looks for a child at work, holds behind that look that no later child of its host served, and stops
+//! the unit with `stop-proven`, whose proof it prints, and releases. The look stands ahead of the stop
+//! because the word refuses a stop where the record's newest child does not run, as between two
+//! children of the supervisor: the case reads its record a quarter of a second apart, for 30 s at the
+//! most, until the newest child has no end and its process runs, and prints
+//! `observe: child at work ahead of the stop: volume=V incarnation=N looked_ms=M`. Where none comes it
+//! runs no `stop-proven`, prints
+//! `stop skipped: no child of the unit ran with no end inside 30000 ms: unit=U state=S, not asked to stop, and its binding stands`
+//! and fails: the cycle is not met, and the host is held until its next boot. That stop is the unit's
+//! own, the manager's `SIGTERM` as in the orderly form,
 //! and it ends the child the supervisor started behind the withdrawal, which
 //! parks or waits as a standby and, with no IOMMU, holds the mark of the boot until then.
 //! A cycle of this form counts where `check` passes under `KESTRIKE_NOMINATED_LINE`, the carried copy of
@@ -4629,6 +4637,52 @@ fn served_behind(record: &[u8], child: (&str, u64)) -> Option<u64> {
     served.map(|run| run.start.incarnation.get())
 }
 
+/// The most seconds the owner's side of the form with no stop looks for a child at work ahead of its
+/// one `stop-proven`: above the supervisor's backoff at its cap and the bound of a start.
+const STOP_LOOK_SECONDS: u64 = 30;
+
+/// The newest child of the supervisor's record where it has no end and `running` reads its process as
+/// one that runs, with the milliseconds the looks took: `record` gives the record's bytes at each look,
+/// a quarter of a second of `pause` apart, for [`STOP_LOOK_SECONDS`] at the most. `stop-proven` refuses
+/// a stop where the record's newest child does not run, as between two children of the supervisor.
+///
+/// # Errors
+///
+/// The milliseconds the looks took, where none of them gave such a child.
+fn child_at_work(
+    record: &dyn Fn() -> Vec<u8>,
+    running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
+    pause: &dyn Fn(Duration),
+) -> Result<(u64, String, u64), u64> {
+    let mut looked = 0;
+    loop {
+        let newest = crate::bind::supervise::runs(&record()).pop();
+        if let Some(run) = newest.filter(|run| run.end.is_none() && running(run)) {
+            let volume = run.start.volume.as_str().to_owned();
+            return Ok((looked, volume, run.start.incarnation.get()));
+        }
+        if looked >= STOP_LOOK_SECONDS * 1_000 {
+            return Err(looked);
+        }
+        pause(Duration::from_millis(250));
+        looked += 250;
+    }
+}
+
+/// The two reads of the owner's side ahead of its one `stop-proven`, in their order: the look for a
+/// child at work ([`child_at_work`]) and, on the record as it reads behind that look, the hold that no
+/// child behind `child`, the one that served, reached `Serving` ([`served_behind`]). The error is the
+/// incarnation of a later child that served, and `None` where no child was at work inside the bound.
+fn ahead_of_the_stop(
+    record: &dyn Fn() -> Vec<u8>,
+    running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
+    pause: &dyn Fn(Duration),
+    child: (&str, u64),
+) -> Result<(u64, String, u64), Option<u64>> {
+    let found = child_at_work(record, running, pause).map_err(|_| None)?;
+    served_behind(&record(), child).map_or(Ok(found), |later| Err(Some(later)))
+}
+
 /// Whether `line`, the line of the word `shard`, is of a record that names the word's own host owner: its
 /// `owner=` equals its `host=`, each present.
 fn names_its_host(line: &str) -> bool {
@@ -4643,7 +4697,10 @@ fn names_its_host(line: &str) -> bool {
 /// record a quarter of a second apart. At the first look that shows the serving child withdrawn or ended
 /// it runs `shard`, prints its line as read and fails where the record names another owner than this
 /// host; it then holds that child's end ([`stood_down`]) and prints its two lines. At the end of the
-/// hold it holds that no later child served and stops the unit with the proof of an orderly end. That
+/// hold it looks for a child at work and holds behind that look that no later child served
+/// ([`ahead_of_the_stop`]), and stops the
+/// unit with the proof of an orderly end. Where no child runs with no end inside the look's bound it
+/// runs no stop, prints the unit's state and fails with the unit left as it stands. That
 /// stop ends the child that the supervisor started behind the withdrawal, which parks or waits as a
 /// standby and, on a host with no IOMMU, holds the mark of the boot until then. The proof names that
 /// child, which `stop-proven` held as the record's newest with no end and a process that runs, and not
@@ -4687,11 +4744,29 @@ fn stood_down_beside([binary, config, unit, state]: [&str; 4], serving: &str, ho
     };
     eprintln!("observe: {}\nobserve: {}", stood[0], stood[1]);
     std::thread::sleep(hold.saturating_sub(since.elapsed()));
-    let served = served_behind(&record(), child);
-    assert_eq!(
-        served, None,
-        "a later child of this host served behind the nomination"
-    );
+    // The supervisor can stand between two children here, and the word refuses a stop there: the case
+    // looks for a child at work first, and behind the look holds that no later child served.
+    let pause = |span: Duration| std::thread::sleep(span);
+    match ahead_of_the_stop(&record, &crate::bind::supervise::running, &pause, child) {
+        Ok((looked, volume, incarnation)) => eprintln!(
+            "observe: child at work ahead of the stop: volume={volume} incarnation={incarnation} \
+             looked_ms={looked}"
+        ),
+        Err(Some(later)) => {
+            panic!("a later child of this host served behind the nomination: incarnation {later}")
+        }
+        Err(None) => {
+            let show = ["show", "--property=ActiveState", "--value", unit];
+            let (_, state) = ran("systemctl", &show);
+            let (state, looked) = (state.trim_end(), STOP_LOOK_SECONDS * 1_000);
+            let skipped = format!(
+                "stop skipped: no child of the unit ran with no end inside {looked} ms: unit={unit} \
+                 state={state}, not asked to stop, and its binding stands"
+            );
+            eprintln!("{skipped}");
+            panic!("{skipped}: the cycle is not met, and the host is held until its next boot");
+        }
+    }
     let (status, out) = ran(binary, &["stop-proven", "--config", config]);
     // A stop with no proof holds the host until its next boot, as in the orderly forms.
     assert_eq!(status, Some(0), "stop-proven gave no proof: {out}");
@@ -4715,6 +4790,63 @@ fn the_owner_of_a_takeover_serves_stands_down_by_the_record_with_nothing_stopped
 fn the_standby_of_a_takeover_is_nominated_beside_an_owner_that_runs_serves_and_releases_its_volume()
 {
     succeeded(Side::Beside);
+}
+
+/// Ahead of its one `stop-proven` the owner's side of the form with no stop looks for a child at work:
+/// the record's newest child with no end whose process runs. Found at once, the look takes no pause. In
+/// a gap between two children of the supervisor it looks on a quarter of a second at a time and names
+/// the child that started behind the gap: a case that called `stop-proven` there would meet the word's
+/// refusal with its unit at work. A newest child
+/// whose process does not run is no child at work, which a look that read the record alone would take.
+/// Where none comes, the look ends at its bound of [`STOP_LOOK_SECONDS`], behind 120 pauses. The hold
+/// that no later child served is read behind the look: a child that reached `Serving` inside the gap
+/// fails the case, which a hold read ahead of the look would pass.
+#[test]
+fn the_owner_that_runs_looks_for_a_child_at_work_ahead_of_its_stop_and_no_longer_than_its_bound() {
+    let served = "start volume=vol-0a incarnation=3 at_us=100 pid=41 started=9 command=owner run\n";
+    let ended = format!("{served}end volume=vol-0a incarnation=3 at_us=900 exit=3 label=rerun\n");
+    let next = format!(
+        "{ended}start volume=vol-0a incarnation=4 at_us=1900 pid=43 started=12 command=owner run\n"
+    );
+    let pauses = std::cell::Cell::new(0_u32);
+    let pause = |span: Duration| {
+        assert_eq!(span, Duration::from_millis(250));
+        pauses.set(pauses.get() + 1);
+    };
+    let runs = |_: &crate::bind::supervise::Run| true;
+    let at_once = child_at_work(&|| served.as_bytes().to_vec(), &runs, &pause);
+    let found = |looked, child| Ok((looked, "vol-0a".to_owned(), child));
+    assert_eq!((at_once, pauses.get()), (found(0, 3), 0));
+    // The gap: two looks show the ended child as the newest, the third the child behind it.
+    let gap = || match pauses.get() {
+        0 | 1 => ended.as_bytes().to_vec(),
+        _ => next.as_bytes().to_vec(),
+    };
+    assert_eq!(
+        (child_at_work(&gap, &runs, &pause), pauses.get()),
+        (found(500, 4), 2)
+    );
+    for (record, running) in [(&ended, true), (&next, false)] {
+        pauses.set(0);
+        let never = child_at_work(&|| record.as_bytes().to_vec(), &|_| running, &pause);
+        assert_eq!((never, pauses.get()), (Err(30_000), 120), "{record}");
+    }
+    // The hold stands behind the look: a child that reached service inside the gap fails it.
+    let served_in = format!("{next}status volume=vol-0a incarnation=4 at_us=2000 phase=Serving\n");
+    pauses.set(0);
+    let slipped = || match pauses.get() {
+        0 => ended.as_bytes().to_vec(),
+        _ => served_in.as_bytes().to_vec(),
+    };
+    let own = ("vol-0a", 3);
+    assert_eq!(
+        ahead_of_the_stop(&slipped, &runs, &pause, own),
+        Err(Some(4))
+    );
+    let quiet = ahead_of_the_stop(&|| next.as_bytes().to_vec(), &runs, &pause, own);
+    assert_eq!(quiet, Ok((0, "vol-0a".to_owned(), 4)));
+    let idle = ahead_of_the_stop(&|| ended.as_bytes().to_vec(), &runs, &pause, own);
+    assert_eq!(idle, Err(None));
 }
 
 /// The owner's side of the form with no stop holds its own child's end by the record alone:
@@ -4823,7 +4955,10 @@ fn a_takeover_s_cases_name_the_unit_of_a_conf_file_and_read_a_waiting_child_by_i
 /// that took the first line that names the standby's case would read the kill profile's row twice. The
 /// standby's row of the form with no stop holds the same two numbers, and its deadline holds the most
 /// that its case waits at its waiting point, [`NOMINATE_WAIT_SECONDS`], beside the fence's two settle
-/// times, the serve time and the kill form's reserve: a wait of 1,200 s would not fit.
+/// times, the serve time and the kill form's reserve: a wait of 1,200 s would not fit. The owner's row
+/// of that form holds its hold, its look for a child at work of [`STOP_LOOK_SECONDS`], the unit's stop
+/// timeout and the reserve, and the look stands above the supervisor's backoff at its cap and the
+/// bound of a start, 18 s: a look of 10 s could end inside one wait of the supervisor.
 #[test]
 fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its_own_deadline() {
     let manifest = concat!(
@@ -4897,6 +5032,16 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
     );
     assert_eq!((beside, NOMINATE_WAIT_SECONDS), (standby, 600));
     assert!(NOMINATE_WAIT_SECONDS + 2 * 300 + serve + reserve <= beside.0);
+    // The owner's side of that form: its hold, its look for a child at work, the unit's stop timeout and
+    // the reserve end inside its row's deadline, and the look stands above the supervisor's longest wait.
+    let runs = budget(
+        "owner-standby-takeover-unstopped",
+        "the_owner_of_a_takeover_serves_stands_down_by_the_record_with_nothing_stopped_and_releases_its_volume",
+    );
+    assert!(HOLD_SECONDS + STOP_LOOK_SECONDS + stop + reserve <= runs.0);
+    let restart_us = crate::host::supervise::BACKOFF_CAP_US + crate::bind::supervise::START_US;
+    assert_eq!(restart_us, 18_000_000);
+    assert!(STOP_LOOK_SECONDS * 1_000_000 > restart_us);
 }
 
 /// The standby's case of the form with no stop has no waiting point where no minute is given: the word
