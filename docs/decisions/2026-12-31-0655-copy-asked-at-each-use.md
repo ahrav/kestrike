@@ -43,10 +43,11 @@ an add that failed or was stopped: Git writes that file ahead of the checkout,
 so such an add can have registered the worktree. Without the file Git's
 removal refuses the worktree by its own validation and takes nothing.
 
-The question stands at two more places: in the row judge directly behind the
+The question stands at three more places: in the row judge directly behind the
 add, ahead of the copy's first use, and in the pre-push checks directly behind
-the add of a base, ahead of the reading of its marker file. The tip's marker
-is read of the tip's commit, since a check has run in its worktree by then.
+the add of a base, ahead of the reading of its marker file, and once more
+behind the last Git child ahead of the base's build. The tip's marker is read
+of the tip's commit, since a check has run in its worktree by then.
 
 The recursive removal of the pre-push checks runs only where Git's failed, and
 only while the directory that was made stands at the name: a worktree that Git
@@ -71,7 +72,10 @@ Limits: a child that changes a tracked file or `HEAD` and puts it back ahead
 of the question is not seen, and neither is a process that acts between the
 question and the use. The attributes by which the pre-push checks read a
 converted file are the worktree's own by then, and a change that the
-conversion takes back, as of a line's end under `text`, is not seen. A
+conversion takes back, as of a line's end under `text`, is not seen. A checkout
+under a clean or a smudge filter is not judged by the comparison, and this
+repository's attributes set none. The comparison waits for its Git children
+with no look at a signal, so a filter that stalls there holds the hook. A
 worktree that an add
 registered and in which it wrote no `.git` file is not asked of, and Git's
 retry behind the row judge's removal takes that registration.
@@ -86,6 +90,8 @@ of `pointer_sides_tests.rs`,
 `a_copy_that_was_moved_during_its_add_is_handed_to_no_work` of
 `row_copy_tests.rs`,
 `a_worktree_whose_pointer_was_rewritten_is_named_by_that_file_at_each_question`,
+`a_worktree_whose_registration_is_gone_is_named_by_a_file_that_leads_to_another`,
+`a_hard_link_to_the_worktree_s_git_file_is_not_taken_for_it`,
 `the_directory_of_an_add_that_failed_is_asked_of_where_the_worktree_names_it`
 and `a_replaced_directory_is_named_with_none_of_its_entries_read` of
 `devices_tests.rs`,
@@ -97,6 +103,7 @@ and `a_replaced_directory_is_named_with_none_of_its_entries_read` of
 `a_stated_mode_stands_on_the_sibling_ahead_of_the_rename` of `write_tests.rs`,
 and
 `no_check_starts_in_a_worktree_that_an_earlier_check_left_at_other_files_or_another_commit`,
-`a_base_s_worktree_that_does_not_hold_the_base_decides_no_comparison` and
+`a_base_s_worktree_that_does_not_hold_the_base_decides_no_comparison`,
+`a_base_s_worktree_that_is_replaced_while_its_marker_is_read_gets_no_build` and
 `a_directory_that_takes_the_name_of_a_removed_worktree_stays` of
 `crates/kestrike-tools/tests/pre_push_checks/row_place.rs`.

@@ -583,6 +583,41 @@ fn a_base_s_worktree_that_does_not_hold_the_base_decides_no_comparison() {
     assert!(!run.failures().iter().any(compared), "{}", run.stderr);
 }
 
+/// The base's worktree is asked for again behind the last Git child ahead of its build. The stand-in
+/// Git puts an empty directory at the worktree's name while it lists the base's entry of the
+/// validator: the push fails by that directory, the base's check does not start, and nothing is
+/// written into the directory.
+#[test]
+fn a_base_s_worktree_that_is_replaced_while_its_marker_is_read_gets_no_build() {
+    let fx = Fixture::checking();
+    let base = fx.commit(&[
+        ("chaos/ledger.json", "{}\n"),
+        ("chaos/project.yaml", PROJECT),
+        (VALIDATOR_ROOT, "v\n"),
+    ]);
+    let head = fx.commit(&[("chaos/notes.md", "n\n")]);
+    let named = fx.temp.join("base-worktree");
+    let at = named.display();
+    fx.wrap_git_around(&format!(
+        "if [ \"$1 $2 $6\" = 'worktree add {base}' ]; then printf '%s' \"$5\" > '{at}'; fi\n\
+         if [ \"$1 $4\" = 'ls-tree {base}' ] && [ -s '{at}' ]; then\n\
+         tree=$(cat '{at}') && mv \"$tree\" \"$tree-aside\" && mkdir \"$tree\" || exit 9\nfi"
+    ));
+    let run = fx.push(&[(&head, &base)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK], "the tip's check alone starts");
+    let failures = run.failures();
+    assert_eq!(failures.len(), 1, "{}", run.stderr);
+    assert!(
+        failures[0].contains("another entry stands at "),
+        "{}",
+        failures[0]
+    );
+    let replaced = fs::read_to_string(&named).expect("the worktree's path is read");
+    let written = fs::read_dir(replaced).expect("the directory stays");
+    assert_eq!(written.count(), 0, "nothing is written into it");
+}
+
 /// The name of a worktree that Git has removed is free for the next one, so the tool removes nothing
 /// by it. The stand-in Git runs the removal and puts another directory with a file at the name, and
 /// that directory stays, whether Git then reports the removal as made or as failed.

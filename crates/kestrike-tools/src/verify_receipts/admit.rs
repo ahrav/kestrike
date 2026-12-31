@@ -73,11 +73,38 @@ fn depth(line: &str) -> Option<usize> {
     kept.then(|| line.len() - held.len())
 }
 
-/// `quint_upload` is the captured path list of the first step whose inputs hold the name of the
-/// Quint upload, by [`QUINT_UPLOAD`], and the text of `workflow` ahead of it. A step's inputs are the
-/// lines behind its `with:` up to the first that stands no deeper than that key, and the name is one
-/// of theirs where it stands as deep as their first key, wherever it stands among them: a `name:` of
-/// another mapping, or one inside another input's value, is none.
+/// The action whose steps save a job's evidence.
+const UPLOAD: &str = "actions/upload-artifact@";
+
+/// `uploads` says whether the step whose key at `key` blanks stands between `ahead` and `behind` holds
+/// `uses:` with [`UPLOAD`] at the same depth. The step's lines are those around that key which stand
+/// no shallower, from the one that opens the step with a dash, so the inputs of another action's step,
+/// and lines inside a script's text, are none of an upload's.
+fn uploads(ahead: &str, behind: &str, key: usize) -> bool {
+    let opens = |line: &str| {
+        line.get(..key)
+            .is_some_and(|dash| dash.trim_matches(' ') == "-")
+    };
+    let within = |line: &str| depth(line).is_none_or(|depth| depth >= key);
+    let uses = |line: &str| {
+        let own = opens(line) || depth(line) == Some(key);
+        let action = line.get(key..).and_then(|said| said.strip_prefix("uses:"));
+        own && action.is_some_and(|action| action.trim_start().starts_with(UPLOAD))
+    };
+    let mut above = ahead.lines().rev();
+    let first = above.find(|line| uses(line) || opens(line) || !within(line));
+    let mut below = behind
+        .lines()
+        .take_while(|line| !opens(line) && within(line));
+    first.is_some_and(uses) || below.any(uses)
+}
+
+/// `quint_upload` is the captured path list of the first upload step, by [`uploads`], whose inputs
+/// hold the name of the Quint upload, by [`QUINT_UPLOAD`], and the text of `workflow` ahead of it. A
+/// step's inputs are the lines behind its `with:` up to the first that stands no deeper than that
+/// key, and the name is one of theirs where it stands as deep as their first key, wherever it stands
+/// among them: a `name:` of another mapping, or one inside another input's value, is none. A script's
+/// text that holds a whole upload step is read as one.
 fn quint_upload(workflow: &str) -> Option<(&str, &str)> {
     WITH.captures_iter(workflow).find_map(|with| {
         let (behind, key) = (with.get(0)?.end(), with.get(1)?.len());
@@ -88,6 +115,9 @@ fn quint_upload(workflow: &str) -> Option<(&str, &str)> {
                 depth => own = own.or(depth),
             }
             end += line.len();
+        }
+        if !uploads(&workflow[..with.get(0)?.start()], &workflow[end..], key) {
+            return None;
         }
         // The line feed at the end of the key's own line stands ahead of the first input.
         let ahead = behind - 1;

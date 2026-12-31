@@ -843,6 +843,10 @@ fn checks_in(
 /// which the tool's own files for the next one would go, or have left another commit or other files
 /// there, which the next one would judge under the name of this one.
 ///
+/// The comparison waits for each of its Git children with no look at a signal, unlike the hook's
+/// other reads of Git: a signal to the hook alone ends it behind the last of them, so a filter of
+/// Git's that stalls there holds the hook, and the build lock where the hook has taken it.
+///
 /// # Errors
 ///
 /// A signal is recorded.
@@ -881,7 +885,7 @@ fn departed(environ: &Environ, tree: &Path, commit: &Text) -> Option<String> {
 }
 
 /// The comparison opens each file below held directories by Linux's own calls. On another host the
-/// hook starts no check.
+/// hook starts the contract check alone, by [`unrunnable`], with no comparison ahead of it.
 #[cfg(not(target_os = "linux"))]
 fn departed(_: &Environ, _: &Path, _: &Text) -> Option<String> {
     None
@@ -1115,6 +1119,10 @@ fn base_results(
                 }
                 Err(reason) => return Ok(vec![reason]),
             }
+        }
+        // Git has run behind the first question, and the build writes into the worktree by its name.
+        if let Some(why) = unready(environ, &made, base)? {
+            return Ok(vec![why]);
         }
         if let Err(reason) = private_build(top, tree, base)? {
             return Ok(vec![reason]);

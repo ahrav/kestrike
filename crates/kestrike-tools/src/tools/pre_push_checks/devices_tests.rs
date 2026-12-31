@@ -198,6 +198,47 @@ fn named_where_rewritten(config: &str) {
     }
 }
 
+/// The path of the directory that Git keeps for `tree`.
+fn kept_for(tree: &Worktree) -> PathBuf {
+    let kept = tree.registered().map(|kept| kept.path.clone());
+    kept.map_err(|unread| unread.to_string())
+        .expect("it is read")
+}
+
+/// Where the directory that Git keeps for a worktree is gone, the worktree's `.git` still says which
+/// one Git's removal takes. A file that leads nowhere lets the removal run, as it did, and one that
+/// leads to the directory of another worktree is named.
+#[test]
+fn a_worktree_whose_registration_is_gone_is_named_by_a_file_that_leads_to_another() {
+    let scratch = Scratch::new("pre-push-gone");
+    let tree = added(&scratch, "worktree.useRelativePaths=false");
+    fs::remove_dir_all(kept_for(&tree)).expect("the registration goes");
+    assert!(strayed(None, &tree, false).is_none(), "it leads nowhere");
+    let [link, theirs] = ["tree/.git", "other/.git"].map(|name| scratch.0.join(name));
+    fs::copy(theirs, &link).expect("it leads elsewhere");
+    assert_eq!(parted(strayed(None, &tree, false)), Some(link));
+}
+
+/// Git takes the directory above the file that `gitdir` names for the worktree. A hard link to the
+/// worktree's `.git` is that file by its device and inode, and stands in another directory, or in
+/// the worktree under a name that Git does not read: each is named.
+#[test]
+fn a_hard_link_to_the_worktree_s_git_file_is_not_taken_for_it() {
+    let scratch = Scratch::new("pre-push-hard-link");
+    let tree = added(&scratch, "worktree.useRelativePaths=false");
+    let back = kept_for(&tree).join("gitdir");
+    fs::create_dir(scratch.0.join("away")).expect("a directory is made");
+    for name in ["away/.git", "tree/git"] {
+        let linked = scratch.0.join(name);
+        fs::hard_link(scratch.0.join("tree/.git"), &linked).expect("it is linked");
+        fs::write(&back, format!("{}\n", linked.display())).expect("it is written");
+        for needs in [true, false] {
+            let named = parted(strayed(None, &tree, needs));
+            assert_eq!(named.as_ref(), Some(&back), "{name}");
+        }
+    }
+}
+
 /// An add that failed can have registered the worktree, as one does whose checkout ends in an error
 /// behind Git's own files: the `.git` file that it wrote names the directory, and the question is
 /// asked of that directory too, here one whose own file leads elsewhere. A worktree with no `.git`

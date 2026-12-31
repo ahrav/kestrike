@@ -687,7 +687,9 @@ pub(crate) enum Stands {
     Stored,
     /// As a checkout leaves them: a file's bytes can be the blob's as the attributes of the path
     /// convert them, and a submodule's entry, whose files no checkout of the commit writes, is passed
-    /// over.
+    /// over. A checkout under a clean or a smudge filter is not judged by it: a file that the filter
+    /// left unconverted passes, and one that a smudge filter alone wrote is refused. This repository's
+    /// attributes set no filter.
     CheckedOut,
 }
 

@@ -987,6 +987,10 @@ fn the_admission_answers_from_the_upload_step_whose_name_opens_with_the_quint_up
             "with:\n          note:\n            name: evidence-quint-",
             passed_over,
         ),
+        (
+            "run: |\n          uses: actions/cache@v4\n          with:\n            retention-days: 14\n            name: evidence-quint-${{ github.run_id }}-${{ github.run_attempt }}\n            path: |\n              ${{ steps.prepare.outputs.path }}/shards\n        with:\n          name: other-",
+            passed_over,
+        ),
         ("with:\n        name: evidence-quint-", passed_over),
         ("with:\n      name: evidence-quint-", passed_over),
         (
