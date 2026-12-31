@@ -329,6 +329,10 @@ unsafe impl<D: Disk> Disk for Spent<D> {
         self.live("long_write");
         self.0.long_write()
     }
+    fn long_read(&self) -> u32 {
+        self.live("long_read");
+        self.0.long_read()
+    }
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         self.live("reservation_limits");
         self.0.reservation_limits()
@@ -354,6 +358,10 @@ unsafe impl<D: Disk> Disk for Spent<D> {
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         self.live("pick_completions");
         self.0.pick_completions(sink);
+    }
+    fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize {
+        self.live("pick_arrived");
+        self.0.pick_arrived(sink)
     }
     fn drained(&self) -> bool {
         self.live("drained");

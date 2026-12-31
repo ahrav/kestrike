@@ -1,6 +1,6 @@
 //! Several owners beside a driver that its caller builds: one simulated link for each endpoint behind one [`Mux`], an arena of the caller's pools with its receive view, a release board for each endpoint, and the owners' side, which the caller turns.
 //!
-//! The scene is [`linked`](super::linked)'s for more than one endpoint. No owner stands until the caller launches one, under the shard and the tenure it names, so a standby announces its slot's shard at a higher tenure than the owner it takes over from. The caller owns the order of a round: it turns its driver, then calls [`OwnersSide::turn`], which advances each link and polls each owner that stands.
+//! The scene is [`linked`](super::linked)'s for more than one endpoint. No owner stands until the caller launches one, under the shard and the tenure it names, so a standby announces its slot's shard at a higher tenure than the owner it takes over from, and the caller ends an owner where its case has the owner's process stop. The caller owns the order of a round: it turns its driver, then calls [`OwnersSide::turn`], which advances each link and polls each owner that stands.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -66,6 +66,24 @@ impl OwnersSide<'_> {
         (station.owner, station.control) = (Some(owner), Some(control));
     }
 
+    /// Ends the owner at `endpoint` as a process that stops, which closes, drains in turns of the owners' side and shuts down, as [`OwnerSide::relaunch`](super::OwnerSide::relaunch) ends one, and starts none in its place: what the driver sends to the address from then on vanishes. The driver takes no turn meanwhile.
+    pub(crate) fn end(&mut self, endpoint: usize, now_us: u64) {
+        let standing = "an owner stands at the endpoint";
+        let owner = self.stations[endpoint].owner.as_mut().expect(standing);
+        let _ = owner.close(now_us);
+        for _ in 0..1_000 {
+            let owner = self.stations[endpoint].owner.as_ref().expect(standing);
+            if owner.blockers().is_none() {
+                break;
+            }
+            self.turn(now_us);
+        }
+        let station = &mut self.stations[endpoint];
+        let ended = station.owner.take().expect(standing);
+        assert!(ended.shutdown().is_ok(), "the closed owner drained");
+        (station.control, station.coverage) = (None, None);
+    }
+
     /// One turn of the owners' side at `now_us`: each link's advance, and for each owner that stands its device's tick and its poll with its coverage of the INVALIDATEs it holds. What the driver sent before the call reaches its owner in it, and what an owner sends is on its link for the driver's next receive behind the next call's advance. What the driver sent to an address where no owner stands vanishes.
     pub(crate) fn turn(&mut self, now_us: u64) {
         for station in &mut self.stations {
@@ -87,17 +105,19 @@ impl OwnersSide<'_> {
     }
 }
 
-/// Links of seed `seed` to `endpoints` endpoints, with a spare storage for one owner at each, for a driver that `body` builds: the driver's side is an arena of `pools`, its receive view with `reserve` control buffers and a release board of the fixtures' request slots for each endpoint. Each direction of each link carries 64 datagrams. An owner a launch starts grants the fixtures' first principal PUT and holds a fenced coverage.
+/// Links of seed `seed` to `endpoints` endpoints, with a spare storage for one owner at each, for a driver that `body` builds: the driver's side is an arena of `pools`, its receive view with `reserve` control buffers and a release board of the fixtures' request slots for each endpoint. Each direction of each link carries 64 datagrams. An owner a launch starts grants the fixtures' first principal PUT and holds a fenced coverage, and its store holds bodies up to the scenes' cap, or up to `store_body` where that is more.
 pub(crate) fn linked_owners(
     seed: u64,
     pools: &[PoolSpec],
     reserve: u32,
     endpoints: usize,
+    store_body: u32,
     body: impl FnOnce(LinkedOwners<'_>),
 ) {
     let _sessions = crate::storage::restart_sessions();
+    let body_cap = LIMITS.body_cap.max(store_body) as usize;
     let homes: Vec<_> = (0..endpoints)
-        .map(|at| home(seed + at as u64, LIMITS.body_cap as usize))
+        .map(|at| home(seed + at as u64, body_cap))
         .collect();
     // Declared behind every arena a device of the scene stands over, so each device's pending commands are dropped ahead of its arena.
     let controls = Controls::default();

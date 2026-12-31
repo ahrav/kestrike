@@ -9,7 +9,9 @@
 //!
 //! Discovery reads only the install's static pkg-config metadata, from
 //! `SPDK_PKG_CONFIG_PATH` (default `/usr/local/lib/pkgconfig`), through the
-//! reader of `native/answer.rs`: it starts each query, holds the answer to
+//! reader of `pkg-config`'s answers, the tools crate's
+//! `src/tools/native_install/reader.rs`, which this script includes by its path:
+//! it starts each query, holds the answer to
 //! the closed form that file states as a table, and fails the build by the
 //! query's name for every other answer, so each step below takes an answer's
 //! words and splits none. The variable is unset only where it is absent: a
@@ -23,9 +25,18 @@
 //! prerequisite, when the metadata, an archive, the pinned version or the
 //! headers the checked-in bindings were generated from are absent or differ,
 //! and reruns when the metadata, a linked archive or an installed header
-//! changes.
+//! changes. The headers differ where the digest of the install's headers is
+//! not the selected record's, by the stream the paragraph on the header check
+//! below states, and the check claims no more. The `cc` that `PATH` names must
+//! be GCC, whose form of a listing alone `native/header-digest.sh` reads: the
+//! build fails by row L1 of that script's table for a driver whose probe fails
+//! or answers otherwise than GCC's does, and the row proves no more of the
+//! driver. A change
+//! of `PATH` alone, and a header that appears in the crate directory, where a
+//! compiler looks for a forced include first, rerun no script: the script's
+//! next run reads them.
 //!
-//! The build reads the symbols of the ENA driver's archive for the two marks
+//! The build reads the symbols of the ENA driver's archive for marks
 //! that patches of `native/patches` define: one beside the driver's two reads
 //! of extended statistics, one beside the reset of its failed probe. It hands
 //! the crate each mark's name and whether the linked archive defines it, which
@@ -33,12 +44,19 @@
 //! as `ENA_PROBE_MARK` and `ENA_PROBE_MARKED`, and the crate compiles with
 //! `cfg(spdk_sys_ena_probe_marked)` where the archive defines the probe's
 //! mark, under which its case on the driver's failed probe is compiled. An
-//! archive without a mark, as an install of an earlier patch set
-//! holds it, fails no build: a start of the main crate that attaches a port
-//! over a driver without a mark notes so in one line for each mark it
-//! lacks. A
-//! listing that `nm` cannot give fails the build, as each listing of the
-//! build's checks of a patch does.
+//! archive that `nm` cannot list fails the build.
+//!
+//! The build checks one archive symbol per patch in `metadata::MARKED_PATCHES`:
+//! the three marks in the ENA driver's archive and
+//! `eal_memalloc_set_page_hold` in the EAL's archive. An install lacks a
+//! patch when the linked archive does not define the patch's symbol. Cargo
+//! sets `PROFILE` to `debug` for `dev` and its derived profiles, and to
+//! `release` for `release` and its derived profiles. When `PROFILE` is
+//! `debug`, the build continues and prints one `cargo::warning` line that
+//! names each absent patch file. For every other value of `PROFILE`, the
+//! build stops with the same line before it writes the shim, the published
+//! copies or the link plan. Only the required archive symbols and `PROFILE`
+//! determine the build's response.
 //!
 //! The build hands the crate two digests of a patch set, which the library
 //! holds as `INSTALL_PATCHES` and `COMMIT_PATCHES`. The install's is the
@@ -133,8 +151,9 @@
 //! names fails the build. The header digest is taken with the install's
 //! prefix replaced by the record's in each quoted path that opens with it,
 //! so an install that holds the record's headers under another prefix passes
-//! this check, and one whose headers differ in a byte outside the quoted
-//! lead of such a path fails the build. A path that a header holds as a
+//! this check. The digest is the SHA-256 of the stream of each header's
+//! name, a NUL byte and the header's bytes, and the check claims no more
+//! than that the install's stream is the record's. A path that a header holds as a
 //! fixed literal under one of the two prefixes is read the same way, and
 //! "Prerequisite install" of `src/lib.rs` states which installs that refuses
 //! and which it accepts.
@@ -149,7 +168,9 @@
 //! than the build host, the build does none of this: it emits that record's
 //! generated output, `cfg(spdk_sys_asan)` where the record states the
 //! sanitizer, the commit's patch set with no install's, the ENA driver's
-//! two marks as absent and a library that does not exist.
+//! marks as absent and a library that does not exist.
+//! A bindings-only build skips archive inspection and patch checks. A link of
+//! the crate fails there, since the named library is missing.
 
 use std::env;
 use std::ffi::OsStr;
@@ -164,7 +185,7 @@ use std::process::{Child, Command, Stdio};
 // bytes. `LANE` and `listed` are dead code here: they serve the word `answer` of the tool
 // `native-install`, which looks up the query a script asks.
 #[expect(dead_code)]
-#[path = "native/answer.rs"]
+#[path = "../kestrike-tools/src/tools/native_install/reader.rs"]
 mod answer;
 #[path = "native/metadata.rs"]
 mod metadata;
@@ -241,7 +262,7 @@ fn main() {
         println!("cargo::rerun-if-changed={}", directory.display());
     }
 
-    // `native/answer.rs` starts the queries and holds each answer to its closed form, and
+    // The reader starts the queries and holds each answer to its closed form, and
     // `metadata::answers` names the words the build keeps of each.
     let asked = answer::asked(OsStr::new(&pc_path), &answer::BUILD);
     let metadata::Answers {
@@ -471,7 +492,8 @@ fn main() {
         .and_then(|symbols| {
             check_nvme_listener(&nvme_archive, &symbols)?;
             metadata::check_doorbell_request(&nvme_archive.installed, prefix.as_bytes(), &symbols)?;
-            metadata::check_kept_controllers(&nvme_archive.installed, prefix.as_bytes(), &symbols)
+            metadata::check_kept_controllers(&nvme_archive.installed, prefix.as_bytes(), &symbols)?;
+            metadata::check_reap_completions(&nvme_archive.installed, prefix.as_bytes(), &symbols)
         })
         .unwrap_or_else(|reason| fail(&reason));
     let env_archive = archive("spdk_env_dpdk");
@@ -489,14 +511,24 @@ fn main() {
             metadata::check_ena_metrics_result(&ena_archive.installed, prefix.as_bytes(), &code)
         })
         .unwrap_or_else(|reason| fail(&reason));
-    // The marks are read in the copy of the driver's archive that the link takes. An archive that
-    // lacks one is an older install's and fails nothing here.
     let symbols = archive_symbols(&ena_archive).unwrap_or_else(|reason| fail(&reason));
     emit_ena_marks(
         metadata::ena_marked(&symbols, metadata::ENA_STATISTICS_MARK),
         metadata::ena_marked(&symbols, metadata::ENA_PROBE_MARK),
         metadata::ena_marked(&symbols, metadata::ENA_START_MARK),
     );
+    let eal = archive_symbols(&archive(metadata::EAL_ARCHIVE)).unwrap_or_else(|e| fail(&e));
+    let listings = [
+        (metadata::ENA_ARCHIVE, symbols.as_str()),
+        (metadata::EAL_ARCHIVE, eal.as_str()),
+    ];
+    let absent = metadata::absent_patches(&listings);
+    let profile = env::var("PROFILE").unwrap_or_default();
+    match metadata::lacking(&absent, &profile, &prefix) {
+        Ok(None) => {}
+        Ok(Some(line)) => println!("cargo::warning={line}"),
+        Err(line) => fail(&line),
+    }
     let linked = out.join(COPIES);
     println!("cargo::rustc-link-search=native={}", linked.display());
     let mut recorded = String::new();
@@ -864,7 +896,7 @@ fn bindings_only(name: &str, target: &str) {
     println!("cargo::rustc-link-lib=static=spdk_sys_bindings_only");
 }
 
-/// Hands the crate the name of each of the ENA driver's two marks and whether the linked driver's
+/// Hands the crate the name of each of the ENA driver's marks and whether the linked driver's
 /// archive defines it: the name once more for an archive that does, and no bytes for one that
 /// does not. Where the archive defines the probe's mark the crate compiles with
 /// `cfg(spdk_sys_ena_probe_marked)`, under which its case on the driver's failed probe stands.
@@ -950,6 +982,13 @@ fn checks_cpu(target: &str) -> bool {
 /// the final link drop unused shims, and `-pipe` overlaps each source's
 /// assembly with its compilation. Compiler stderr becomes cargo warnings
 /// only when every source compiles.
+///
+/// `native/header-digest.sh` starts its compiler in the form of these
+/// compiles: in the crate directory, with `-Inative` ahead of the install's
+/// flags and the source by its path under `native/`. A change of one of the
+/// three here changes it there, since a forced include must be one file to
+/// both; the script does not search the build's copy of the output, which
+/// these compiles search between `-Inative` and the flags.
 fn compile_shim(
     out: &Path,
     generated: &Path,

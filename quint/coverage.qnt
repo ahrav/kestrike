@@ -12,6 +12,13 @@
 /// `hold` takes it alone, also while a write of its page awaits its reply; a later `cover` writes every entry held on
 /// the page, and `answer` answers each at any step behind that write's reply, the tenure's withdrawal included.
 ///
+/// Key `WIDE` has three versions and the other keys one. `purge` is an INVALIDATE of the versions `lo` to `hi` of
+/// a key, and `hold` is the purge of one version. A key's entries fold into one hull: the purge takes each version
+/// that lies between two entries of the key into the coverage with the versions it names. It leaves a resident of
+/// the key in place where its version lies above `hi` and the coverage with the new interval, its hull and a page
+/// that the hold saturates included, does not cover it. `step` holds the choices of version 1 alone; `stepVersions`
+/// adds the purge of the wide key by versions and the fills of its higher versions.
+///
 /// With `FENCED_FIRST`, tenure 1 starts with both pages fenced by acknowledged requests 1 and 2.
 module coverage {
   const BOUND: int
@@ -20,6 +27,9 @@ module coverage {
   pure val PAGES = Set(0, 1)
   pure val KEYS = Set(1, 2, 3)
   pure val VERSIONS = Set(1)
+  /// The key that has three versions, and its versions.
+  pure val WIDE = 3
+  pure val WIDE_VERSIONS = Set(1, 2, 3)
   pure val CPAGE = 1
   pure val REQUESTS = 6
   type Page = { fence: int, ver: int, entries: Set[(int, int)], sat: bool }
@@ -61,8 +71,16 @@ module coverage {
   pure val EMPTY = { fence: 0, ver: 0, entries: Set(), sat: false }
   pure val FIRST_PAGE = { fence: 1, ver: 1, entries: Set(), sat: false }
   pure val NONE = { entries: Set(), sat: Set() }
-  pure val PAIRS = tuples(KEYS, VERSIONS)
+  pure val PAIRS = tuples(KEYS, VERSIONS).union(tuples(Set(WIDE), WIDE_VERSIONS))
   pure def pageOf(k: int): int = (k - 1) % 2
+  /// Whether the hull of the entries of key `k` takes version `v` in: a lower and a higher version of the key
+  /// stand among them.
+  pure def hulled(entries: Set[(int, int)], k: int, v: int): bool =
+    entries.exists(e => e._1 == k and e._2 < v) and entries.exists(e => e._1 == k and e._2 > v)
+  /// The entries a page holds: one for each key, the hull of the key's versions.
+  pure def spans(entries: Set[(int, int)]): int = entries.map(e => e._1).size()
+  /// The entries of the wide key.
+  pure def wide(c: Cov): Set[(int, int)] = c.entries.filter(e => e._1 == WIDE)
   pure def covered(c: Cov, k: int, v: int): bool = c.entries.contains((k, v)) or c.sat.contains(pageOf(k))
   /// The `(k, v)` pairs that page `p` blocks: its entries, or every pair on it when saturated.
   pure def blocked(p: int, pg: Page): Set[(int, int)] = if (pg.sat) PAIRS.filter(e => pageOf(e._1) == p) else pg.entries
@@ -72,6 +90,10 @@ module coverage {
   def tenures = 1.to(TENURES)
   def live(t: int): bool = tenures.contains(t) and not(withdrawn.contains(t))
   def awaiting(t: int, p: int): bool = pending.exists(r => r.t == t and r.page == p)
+  /// An INVALIDATE of one version that writes at once, and a repeat of one, judge nothing by a version: the key has
+  /// one, or the tenure holds no resident and no entry of another version of the wide key.
+  def plain(t: int, k: int): bool = k != WIDE or (wide(cov.get(t)).forall(e => e._2 == 1)
+    and resident.forall(r => r._1 != t or r._2 != WIDE or r._3 == 1))
 
   action init = {
     val start = if (FENCED_FIRST) FIRST_PAGE else EMPTY
@@ -140,9 +162,10 @@ module coverage {
     val pg = known.get(t).get(p)
     val grown = pg.entries.union(Set((k, v)))
     val value = if (pg.sat) { ...pg, ver: pg.ver + 1 }
-      else if (grown.size() > CPAGE) { ...pg, entries: Set(), sat: true, ver: pg.ver + 1 }
+      else if (spans(grown) > CPAGE) { ...pg, entries: Set(), sat: true, ver: pg.ver + 1 }
       else { ...pg, entries: grown, ver: pg.ver + 1 }
     all {
+      plain(t, k),
       live(t), fenced.get(t) == PAGES, not(awaiting(t, p)), nextId <= REQUESTS, tick,
       submit({ id: nextId, t: t, kind: "cover", page: p, at: pg.ver, value: value, k: k, v: v }),
       cov' = cov.set(t, extend(cov.get(t), p, value)),
@@ -157,20 +180,30 @@ module coverage {
     val done = blocked(p, known.get(t).get(p))
     cov.get(t).entries.filter(e => pageOf(e._1) == p and not(done.contains(e)))
   }
-  /// INVALIDATE(k, v) that a tenure holds for a later write, also beside a write of the page that awaits its reply.
-  /// The entry enters the coverage and evicts the tenure's resident of `(k, v)`, with no store request. Where the
-  /// entries of the page pass `CPAGE`, the coverage can take the page as saturated, ahead of any write that says so.
-  action hold(t: int, k: int, v: int, full: bool): bool = {
-    val held = cov.get(t).entries.union(Set((k, v)))
-    val over = held.filter(e => pageOf(e._1) == pageOf(k)).size() > CPAGE
+  /// INVALIDATE of the versions `lo` to `hi` of key `k` that a tenure holds for a later write, also beside a write of
+  /// the page that awaits its reply, with no store request. The coverage takes the named versions and, as the fold of
+  /// the key's entries into one hull, each version between two of them. The tenure tests each resident of the key
+  /// ahead of the hold, against the coverage as the hold will leave it: one stays where its version lies above `hi`
+  /// and that coverage, with the hull and a page that the hold saturates, does not cover it. Where the entries of the
+  /// page pass `CPAGE`, the coverage can take the page as saturated, ahead of any write that says so.
+  action purge(t: int, k: int, lo: int, hi: int, full: bool): bool = {
+    val named = PAIRS.filter(e => e._1 == k and lo <= e._2 and e._2 <= hi)
+    val taken = cov.get(t).entries.union(named)
+    val held = taken.union(PAIRS.filter(e => e._1 == k and hulled(taken, k, e._2)))
+    val over = spans(held.filter(e => pageOf(e._1) == pageOf(k))) > CPAGE
+    val after = { entries: held, sat: if (full) cov.get(t).sat.union(Set(pageOf(k))) else cov.get(t).sat }
     all {
-      live(t), fenced.get(t) == PAGES, not(cov.get(t).entries.contains((k, v))), full implies over, tick,
-      cov' = cov.set(t, { entries: held, sat: if (full) cov.get(t).sat.union(Set(pageOf(k))) else cov.get(t).sat }),
-      resident' = resident.exclude(Set((t, k, v))), refused' = refused,
+      live(t), fenced.get(t) == PAGES, named != Set(), not(named.subseteq(cov.get(t).entries)), full implies over,
+      tick,
+      cov' = cov.set(t, after),
+      resident' = resident.filter(r => r._1 != t or r._2 != k or (r._3 > hi and not(covered(after, k, r._3)))),
+      refused' = refused,
       keepStore, pending' = pending, nextId' = nextId, fenced' = fenced, known' = known, withdrawn' = withdrawn,
       keepRetries, keepGhosts,
     }
   }
+  /// INVALIDATE(k, v) that a tenure holds for a later write: the purge of that one version.
+  action hold(t: int, k: int, v: int, full: bool): bool = purge(t, k, v, v, full)
   /// One write of page `p` that carries every entry the tenure holds on it. The page lists them all, or is saturated
   /// where they pass `CPAGE`: an entry's size is its key's, so the count alone does not choose. The request names no
   /// entry, `k` and `v` 0, and its reply answers none: `answer` does.
@@ -182,7 +215,7 @@ module coverage {
     val covers = extend(cov.get(t), p, value)
     all {
       live(t), fenced.get(t) == PAGES, not(awaiting(t, p)), nextId <= REQUESTS, carried != Set(),
-      full implies grown.size() > CPAGE, tick,
+      full implies spans(grown) > CPAGE, tick,
       submit({ id: nextId, t: t, kind: "cover", page: p, at: pg.ver, value: value, k: 0, v: 0 }),
       cov' = cov.set(t, covers), keepFills,
       fenced' = fenced, known' = known, withdrawn' = withdrawn, keepRetries, keepGhosts,
@@ -256,6 +289,7 @@ module coverage {
       and results.get(i).page == pg)
     val answers = blocked(p, pg).contains((k, v))
     all {
+      plain(t, k),
       live(t), fenced.get(t) == PAGES, wrote != Set(), answers, tick,
       acks' = acks.union(if (wrote == Set()) Set({ t: t, k: k, v: v, id: 0 })
         else wrote.map(i => { t: t, k: k, v: v, id: i })),
@@ -343,6 +377,19 @@ module coverage {
     nondet i = 1.to(REQUESTS).oneOf()
     any { applyId(i), rejectId(i), replyId(i), timeoutId(i), saturateId(i) },
   }
+  /// The steps of `step`, the purge of the wide key by versions, and the fills and the answers of that key's
+  /// higher versions.
+  action stepVersions = any {
+    step,
+    nondet t = tenures.oneOf()
+    nondet lo = WIDE_VERSIONS.oneOf()
+    nondet hi = WIDE_VERSIONS.oneOf()
+    nondet full = Set(true, false).oneOf()
+    purge(t, WIDE, lo, hi, full),
+    nondet t = tenures.oneOf()
+    nondet v = WIDE_VERSIONS.exclude(VERSIONS).oneOf()
+    any { fill(t, WIDE, v), answer(t, WIDE, v) },
+  }
 
   /// Every acknowledged INVALIDATE rests on a write of the tenure's own, whose success the host learned from its
   /// reply, that committed with the tenure's fence and whose page value blocks the entry, and the tenure fenced
@@ -379,8 +426,13 @@ module coverage {
   /// Every adoption rests on a request whose success the host learned from its reply; a commit whose reply timed out
   /// is unknown to the host.
   val NoAdoptionFromUnknown = adoptions.forall(a => succeeded.contains(a.basis))
+  /// What an INVALIDATE of the wide key leaves of the tenure's residents of that key is uncovered by the coverage
+  /// that holds its interval: it lies outside the hull of the key's entries, on a page that the hold did not
+  /// saturate. A step that changes the tenure's entries of the wide key is such an INVALIDATE.
+  val SparedIsAdmitted = tenures.forall(t => wide(cov.get(t)) != wide(prevCov.get(t)) implies
+    resident.forall(r => (r._1 == t and r._2 == WIDE) implies not(covered(cov.get(t), WIDE, r._3))))
   val safety = NoAckBeforeAuthoritative and CoverageNeverDecreases and FencedCoverageComplete and NoCoveredResidency
-    and FenceOrder and NoAdoptionFromUnknown
+    and FenceOrder and NoAdoptionFromUnknown and SparedIsAdmitted
 
   val witnessFencedAll = tenures.exists(t => t > 1 and fenced.get(t) == PAGES)
   val witnessCarryForward = tenures.exists(t => fenced.get(t) == PAGES and acks.exists(a => a.t < t))
