@@ -1387,9 +1387,18 @@ fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake(
 /// A frame of the parked request arrives in every turn, so an answer stands
 /// queued behind the pacer in the turn that publishes the fill. That turn's
 /// wake takes the request out of the park and into the list of the GETs
-/// that wait for bytes, and no PARKED frame leaves for it in the 60 turns
-/// behind the wake, in which no frame of it arrives. The standing read then
-/// ends, and the request reads the published record.
+/// that wait for bytes. The device holds the standing read through the 60
+/// turns behind the wake, in which no frame of the request arrives: no
+/// PARKED frame leaves for it there, and no DATA of it, since the standing
+/// read's bytes are out. The case then releases the standing read and reads
+/// the turn of each frame against the turn of the release: the request's
+/// first DATA leaves in no turn ahead of it. An owner that took the
+/// standing read's bytes off its count while the device held the read
+/// would seat the request and send its DATA inside the hold. Each DATA of
+/// the request carries the record the upload published, told by its key and
+/// its two lengths from the older object's record, the scene's only other
+/// one, which the standing read reads: 16,384 bytes of body and none of
+/// metadata under the upload's key, against 24,476 under the older key.
 #[test]
 fn a_wake_that_waits_for_its_bytes_empties_the_answer_queued_in_its_turn() {
     scene_with(PACED, &PRINCIPALS, |mut scene| {
@@ -1452,7 +1461,7 @@ fn a_wake_that_waits_for_its_bytes_empties_the_answer_queued_in_its_turn() {
             let before = scene.owner.report();
             let duplicate = scene.get(1, at, NAME);
             scene.inject(1, &duplicate);
-            let sent = sent_in(&mut scene, 1);
+            let sent = sent_at(&mut scene, 1);
             if parked(&scene) == 0 {
                 let (queued, shared, ..) = counts(&scene, &before);
                 woke = Some((queued + shared, sent));
@@ -1465,18 +1474,29 @@ fn a_wake_that_waits_for_its_bytes_empties_the_answer_queued_in_its_turn() {
             (1, [1, 0]),
             "premise: an answer stood queued in the wake's turn, and the woken GET waits for its bytes"
         );
-        sent.extend(sent_in(&mut scene, 60));
+        sent.extend(sent_at(&mut scene, 60));
         assert!(
-            sent.iter().all(|sent| sent.kind != Kind::Parked),
+            sent.iter().all(|(_, sent)| sent.kind != Kind::Parked),
             "the wake empties the answer queued in its turn: {sent:?}"
         );
+        let released = scene.turn;
         scene.control.release(token);
-        let sent = sent_in(&mut scene, 400);
+        sent.extend(sent_at(&mut scene, 400));
+        let data: Vec<_> = (sent.iter())
+            .filter(|(_, sent)| (sent.kind, sent.request) == (Kind::Data, at))
+            .collect();
+        let first = data.first().map(|(turn, _)| *turn);
         assert!(
             scene.owner.get_waits() == [0, 0]
-                && (sent.iter()).any(|sent| (sent.kind, sent.request) == (Kind::Data, at))
-                && sent.iter().all(|sent| sent.kind != Kind::Error),
-            "the request leaves the list behind the standing read's bytes and reads its record: {sent:?}"
+                && first.is_some_and(|first| first >= released)
+                && sent.iter().all(|(_, sent)| sent.kind != Kind::Error),
+            "the request leaves the list behind the standing read's bytes: its first DATA leaves in the turn {first:?}, and the standing read was released in the turn {released}: {sent:?}"
+        );
+        let published = (key(NAME), 0, object.len() as u32);
+        assert!(
+            (data.iter())
+                .all(|(_, sent)| (sent.key, sent.metadata_len, sent.body_len) == published),
+            "each DATA of the request carries the record the upload published, by its key, its metadata's length and its body's: {data:?}"
         );
     });
 }

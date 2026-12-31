@@ -73,8 +73,17 @@ fn cancel(at: u64) -> Vec<(u64, Kind)> {
 
 /// The frames the owner sends in a run, each with its time and the session
 /// it is admitted under, given the wire IDs of the watched GET and of the
-/// second GET.
+/// second GET. A run hands the core each frame [`under`] that session.
 type Frames = fn(u64, u64) -> Vec<(u64, Admitted, Header)>;
+
+/// `frame` as the session table admits it under `session`: an admitted
+/// frame carries its session's epoch, which is never zero.
+fn under(session: Admitted, frame: &Header) -> Header {
+    Header {
+        epoch: session.epoch,
+        ..*frame
+    }
+}
 
 /// The PARKED frame that names the request of wire ID `wire` for `key`.
 fn parked(wire: u64, key: [u8; 32]) -> Header {
@@ -148,6 +157,7 @@ fn run_refusing(
     while now <= until_us {
         client.core.expire(&mut client.requests, now);
         for (_, session, header) in frames.iter().filter(|(at, _, _)| *at == now) {
+            let header = &under(*session, header);
             match header.kind {
                 Kind::Data => deliver_at(&mut client, &pool, crc, *session, header, 0, now),
                 Kind::Parked => client.parked(*session, header),
@@ -403,7 +413,7 @@ fn a_get_at_the_retry_counts_end_ends_three_resends_behind_its_last_answer() {
     client
         .core
         .seed_attempts(&mut client.requests, id, u32::MAX);
-    client.parked(SESSION, &parked(wire, KEY));
+    client.parked(SESSION, &under(SESSION, &parked(wire, KEY)));
     let mut sent = Vec::new();
     let mut timers = Vec::new();
     let mut now = 0;

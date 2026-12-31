@@ -595,7 +595,7 @@ fn negative_control_a_core_that_queues_an_answer_for_each_frame_fails_the_check_
     a_ring_queues_one_live_answer_for_a_request_behind_every_poll();
 }
 
-/// A body's run spends what its frames would one by one: a token of its peer and, of the egress, its bytes for each frame that leaves, none for one that a prefix leaves out, and it stops at the frame whose token or bytes are not there. The expected buckets are fresh ones charged frame by frame.
+/// A body's run spends what its frames would one by one: a token of its peer and, of the egress, its bytes for each frame that leaves, none for one that a prefix leaves out, and it stops at the frame whose token or bytes are not there. Fresh buckets charged frame by frame give the count the run stages. The buckets behind the send are stated from the frames that left and by no refund: the pacer holds its burst less a token for each of them, and the shaper stands as the one the core began with behind one charge of their bytes. A refund that gave back nothing, or other bytes than its frame's, fails each row whose send left a staged frame.
 #[test]
 fn a_run_charges_the_pacer_and_the_shaper_for_the_frames_that_leave_and_stops_at_the_refused_one() {
     const COUNT: u32 = 20;
@@ -625,6 +625,7 @@ fn a_run_charges_the_pacer_and_the_shaper_for_the_frames_that_leave_and_stops_at
                     }
                 }
                 let mut pacer = Pacer::new(config.rate_per_sec, tokens, now);
+                let unspent = shaper;
                 let GetOutcome::Read { id, .. } = core.get(session(64), &get(1, 1, 64), now) else {
                     panic!("premise: the GET starts a read");
                 };
@@ -655,12 +656,20 @@ fn a_run_charges_the_pacer_and_the_shaper_for_the_frames_that_leave_and_stops_at
                     shaped || tokens < u64::from(COUNT),
                     "{case}"
                 );
-                for index in taken..admitted {
-                    pacer.refund();
-                    shaper.refund(wire(index as u32));
-                }
-                assert_eq!(core.serve.pacers[0], pacer, "{case}");
-                assert_eq!(core.serve.shaper, shaper, "{case}");
+                let egress: u64 = (0..taken as u32).map(wire).sum();
+                assert_eq!(
+                    core.serve.pacers[0].parts(),
+                    (
+                        config.rate_per_sec,
+                        tokens * 1_000_000,
+                        (tokens - taken as u64) * 1_000_000,
+                        now
+                    ),
+                    "{case}: the pacer's rate, its burst and its tokens in millionths, and the time of its last refill"
+                );
+                let mut charged = unspent;
+                assert!(charged.take(now, egress), "{case}");
+                assert_eq!(core.serve.shaper, charged, "{case}");
                 core.check_indexes();
                 // A bucket full again admits the rest from the first fragment that did not leave.
                 let later = now + Shaper::CONTROL_US;
