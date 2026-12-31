@@ -51,7 +51,7 @@ fn standing_sizing(volume: u64, keys: u64, object: u64) -> Result<Sizing, Refuse
 
 fn standing_within(volume: u64, keys: u64, object: u64, engine: u64) -> Result<Sizing, Refused> {
     let config = configured(volume, keys, object, engine).expect("the sizing configures");
-    Sizing::planned(&config, standing(&config)?)
+    Sizing::planned(&config, standing(&config)?, None)
 }
 
 fn mapped_plan(config: &Config, kind: DeviceKind) -> Plan {
@@ -206,7 +206,7 @@ fn a_sizing_of_a_kind_holds_the_figures_of_a_start_over_each_controller_of_that_
             ..crate::host::recover_reach_tests::mapped(row.kind)
         };
         let start = Plan::starting(&config, recovery, Some(&mapped));
-        let start = Sizing::planned(&config, start.expect("the start plans"));
+        let start = Sizing::planned(&config, start.expect("the start plans"), None);
         assert_eq!(sized(Some(&kind)), start.unwrap(), "{row:?}");
         starts += 1;
     }
@@ -4195,7 +4195,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
             let plan = plan.expect("the sizing plans");
             let rate = plan.region_blocks_a_second();
             (
-                Sizing::planned(config, plan).expect("the plan's figures"),
+                Sizing::planned(config, plan, None).expect("the plan's figures"),
                 rate,
             )
         };
