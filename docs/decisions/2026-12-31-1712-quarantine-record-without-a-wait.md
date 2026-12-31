@@ -15,7 +15,9 @@ line of the summary, so the lane needs no error of the open; but a FIFO
 at the record's name, which the row's run or the test it ran can leave
 in the evidence directory, held the lane and its summary until a writer
 came, under no deadline of the tool, and a record of any length was
-read whole. The runner's record of one attempt holds under 64 KiB.
+read whole. The bound is the lane's rule as a reader and a guard of its
+memory: the runner writes its record with no cap, and its record of one
+attempt holds under 64 KiB.
 
 What a user of the lane reads differently:
 
@@ -24,8 +26,15 @@ What a user of the lane reads differently:
 - A device at the record's name gives no line, where it was read.
 - A record longer than 16 MiB gives no line, where it was read whole
   and judged. A record of exactly the bound reads as before.
+- A record on which another process holds a write lease gives no line,
+  at once, where the read waited for the lease's holder.
 - A directory, a socket and an absent file at the record's name give no
   line, as they did.
 
-The lane's ending does not change with any of these: a record that
-cannot be read is no refusal and makes no row red.
+The lane's ending can change with a record that is no longer read. A
+record that cannot be read is no refusal and makes no row red, but a
+record that was read could end the lane at exit 1: one that is JSON and
+no object, one nested deeper than the parser reads, and one whose
+executable holds a path or a digest of the wrong kind. Such a record
+past the bound, or behind a FIFO or a device at the record's name, now
+gives no line, and the lane goes on to the ending its rows give.

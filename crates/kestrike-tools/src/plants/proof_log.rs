@@ -25,9 +25,11 @@ pub(super) const HEAD_LABEL: &str = "head-";
 /// The label of a rerun on a plant: this text, then the plant's id.
 pub(super) const PLANT_LABEL: &str = "plant-";
 
-/// The most bytes a rerun's record may hold; the helper's record of one attempt holds under 64 KiB.
-/// The record is the runner's `artifact.json`, and the number is the one bound of that record,
-/// which stands with the runner's contract in `red_green/runner.rs` for each of its readers.
+/// The most bytes of a rerun's record that the plant runner accepts; its read takes one byte more
+/// to decide. The bound is this reader's rule and a guard of its memory: the helper writes its
+/// record with no cap, and its record of one attempt holds under 64 KiB. The record is the
+/// runner's `artifact.json`, and the number is the one bound of that record, which stands with the
+/// runner's contract in `red_green/runner.rs` for each of its readers.
 pub(super) const LOG_BOUND: u64 = crate::red_green::runner::ARTIFACT_BYTES;
 
 /// A rerun's record as a score names it: its path from the work directory, and the SHA-256 of its

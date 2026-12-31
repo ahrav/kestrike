@@ -5,9 +5,12 @@ writes in its directory through one open, `output` of
 `crates/kestrike-tools/src/test_run/supervise.rs`: a step's two
 outputs and a case's two transcripts, which `truncated` makes, and the
 record `artifact.json`, which `Run::save` writes. The open waits for no
-reader of a FIFO, follows no link at the name and gives a regular file
-alone. The flags end two waits, for a FIFO's other end and for the
-holder of a lease on the file; they set no deadline on a filesystem's
+reader of a FIFO and gives a regular file alone. It follows no link at
+the name, but for one spelling: `/proc/self/fd/<number>`, the path of
+one of the descriptors this process holds, which it follows and holds
+to a regular file. The flags end two waits, for a FIFO's other end and
+for the holder of a lease on the file, a read lease or a write lease;
+they set no deadline on a filesystem's
 or a device driver's own open, and what stands at the name is read
 from the opened descriptor, behind the open. The fault controller's
 open of its case log, `open_case_log` of

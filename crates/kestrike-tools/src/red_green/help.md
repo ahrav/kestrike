@@ -151,10 +151,10 @@ leg and the outcome:
 - either leg: a red base or a green head whose own `artifact.json` or attempt
   output is missing from the receipt or unreadable has its own reason. An
   `artifact.json` that is no regular file counts as unreadable; the command
-  waits for no writer where a FIFO stands at its name. The command reads at
-  most 16 MiB of `artifact.json` and at most 64 MiB of each attempt output;
-  a longer file counts as unreadable, and no part of it is read as
-  evidence.
+  waits for no writer where a FIFO stands at its name. The command accepts
+  at most 16 MiB of `artifact.json` and at most 64 MiB of each attempt
+  output, and reads one byte more of a file to decide; a longer file counts
+  as unreadable, and no part of it counts as evidence.
 
 The receipt is the directory `target/red-green/RUN/` in the invoking checkout,
 or `DIR/RUN/` under `--artifacts`, which this run creates; `RUN` is `local-`,

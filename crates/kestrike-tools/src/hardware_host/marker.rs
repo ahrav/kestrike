@@ -238,10 +238,12 @@ pub(super) fn too_deep(value: &Value) -> bool {
 /// [`MARKER_BYTES`](super::custody::MARKER_BYTES): [`mark_dead_supervisor`] writes the sentinel's
 /// `case` into the supervisor's marker twice, inside `custody` and as `case`, and the marker's line
 /// writes each byte outside the printable ASCII as an escape, six bytes for a DEL byte. The two
-/// copies of a `case` that fills this bound so take at most twelve times the bound, 384 KiB,
-/// which with the marker's other members stays well below the marker's bound: the census reads the
-/// sweep's marker by its profile and role whatever a case wrote at its supervisor's sentinel. A
-/// sentinel that the lane writes holds the names of one case, some hundreds of bytes.
+/// copies of a `case` that fills this bound so take at most twelve times the bound, 384 KiB, of
+/// the marker's 1 MiB. The bound limits the sentinel's share of a marker and no other part of it:
+/// the custody sentence, the episode and the label that the sweep's caller hands in have no bound.
+/// With those of the lane, some hundreds of bytes, the census reads the sweep's marker by its
+/// profile and role whatever a case wrote at its supervisor's sentinel. A sentinel that the lane
+/// writes holds the names of one case, some hundreds of bytes.
 const SENTINEL_BYTES: usize = 32 << 10;
 
 /// The text `case` of the sentinel at `path`, or none where the sentinel cannot be read, is no regular

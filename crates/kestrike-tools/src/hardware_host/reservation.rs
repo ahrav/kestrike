@@ -96,14 +96,15 @@ pub fn reserve_host(directory: &Path) -> io::Result<Option<Reservation>> {
 /// The open of the lock file at `path`, for reading and writing, made with mode 0644 when absent.
 /// It holds the rule of the crate's opener for an open that writes, as the open of a run's output
 /// files does. `O_NOFOLLOW`: a link at the name fails the open with `ELOOP`. `O_NONBLOCK`: a lease
-/// that another process holds on the file fails the open at once with `EWOULDBLOCK`, where a plain
-/// open waits for the lease's holder ahead of the lock attempt, which itself does not wait.
-/// `O_NOCTTY`: a terminal at the name does not become the controlling terminal. The opened
-/// descriptor decides what stands at the name: a FIFO, which an open for reading and writing takes
-/// with no other end, and a device are refused, so the lock is taken on a regular file alone.
-/// `O_NONBLOCK` stays set on the open file description, which a child started with the reservation
-/// inherits; the descriptor names a regular file, which locks, reads and writes the same with the
-/// flag.
+/// that another process holds on the file, a read lease or a write lease since the open writes,
+/// fails the open at once with `EWOULDBLOCK`, where a plain open waits for the lease's holder
+/// ahead of the lock attempt, which itself does not wait. `O_NOCTTY`: a terminal at the name does
+/// not become the controlling terminal. The opened descriptor decides what stands at the name: a
+/// FIFO, which an open for reading and writing takes with no other end, and a device that opens
+/// are refused, so the lock is taken on a regular file alone; a device whose open fails gives the
+/// open's own error. `O_NONBLOCK` stays set on the open file description, which a child started
+/// with the reservation inherits; the descriptor names a regular file, which locks, reads and
+/// writes the same with the flag.
 ///
 /// # Errors
 ///

@@ -4,12 +4,14 @@ The lane's tools open a file of a run for reading through
 `open_regular` of `crates/kestrike-tools/src/ownership.rs`, which waits
 for no writer of a FIFO, keeps a terminal from becoming the controlling
 terminal and gives a file only where the opened descriptor names a
-regular file. Five opens keep flags and a look at the descriptor of
+regular file. Six opens keep flags and a look at the descriptor of
 their own and stand with it in one row of
 [Rules held twice](../agents/tools.md#rules-held-twice): the observer
 log's, the custody marker's and the fault controller's read of the
-mappings file, and the two opens for writing of
-[the decision on a run's opens](2026-12-31-0654-run-opens-and-bounded-reads.md).
+mappings file, the two opens for writing of
+[the decision on a run's opens](2026-12-31-0654-run-opens-and-bounded-reads.md),
+and the host reservation's open of its lock file, of
+[the decision on the reservation's lock](2026-12-31-1720-reservation-lock-opens-without-a-wait.md).
 One helper of the cases states the rule once. A case holds the opener
 and each of those opens to it, but for the controller's open of its
 case log, which stands behind a whole run and is held by a case of its
@@ -68,7 +70,12 @@ What a user of the lane reads differently:
   of up to six bytes: under one bound for both, a sentinel within it
   gave a marker past it, which the next census read as one that cannot
   be read, with no profile, role or episode in its line. The two copies
-  of a `case` that fills 32 KiB take at most 384 KiB. The marker's
+  of a `case` that fills 32 KiB take at most 384 KiB. The bound limits
+  the sentinel's share of a marker and no other part of it: the custody
+  sentence, the episode and the label that the sweep's caller hands in
+  have no bound, and the case of a filled sentinel shows the most that
+  one byte of a sentinel adds to a marker, not the longest marker. The
+  marker's
   number is the lane's own for a listing of a case and stands far above
   the markers of the lane's own cases, which hold some hundreds of
   bytes and some twenty for each member of a group. No writer holds a
@@ -87,11 +94,12 @@ returned to its thread, by the kernel's count for a thread (`rchar` of
 `crates/kestrike-tools/src/hardware_host/within_tests.rs`), to the
 bound and one byte, with a page for the reads beside them. Reason: the
 count holds the census and the sweep themselves at the cost of two
-reads of a short record around the call. A file that has no end can
-stand at a marker's name through a link alone, which the sentinel's
-open does not follow, and a read that runs on at such a file ends in no
-failed assertion; a counting reader handed in would hold a helper and
-neither caller. A kernel built without task I/O accounting keeps no
+reads of a short record around the call. The census's opener and the
+sentinel's open give a regular file alone, and a regular file has an
+end: a read to the end returns at every file that can stand at either
+name, so a case that waits for the call alone shows nothing of the
+read; a counting reader handed in would hold a helper and neither
+caller. A kernel built without task I/O accounting keeps no
 such count, and the cases fail there by name, as the two other case
 files of the crate that read the count do.
 

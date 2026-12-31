@@ -1,4 +1,4 @@
-# 2026-12-31. `red-green` reads a leg's evidence with no wait for a writer and within a bound
+# 2026-12-31. `red-green` opens a leg's artifact with no wait for a writer and reads a leg's evidence within a bound
 
 `evidence` of `crates/kestrike-tools/src/red_green/evidence.rs` opens a
 leg's `artifact.json` through `open_regular` of
@@ -14,13 +14,16 @@ FIFO at its name held the command until a writer came, under no
 deadline of the tool, and the function's own text said so. The three
 files stand in a directory that the leg's runner and the test it runs
 can write, each was taken whole at any length, and the readings of a
-leg hold all three in memory together. A file past its bound was not
-written by the run it claims to record. The runner's record of one
-attempt holds under 64 KiB, and the plant runner reads the same record
-within the same 16 MiB. The runner reads an attempt's standard output
-within the same 64 MiB and ends as a rejected input past it, so a leg
-that reports a verdict wrote no longer one; the standard error is the
-other transcript of the same child.
+leg hold all three in memory together.
+
+The bounds are the reader's rule: they guard the memory of the command
+that reads a leg and say nothing of what a run may write. The runner
+writes its record and an attempt's standard error with no cap. It reads
+an attempt's standard output alone within the same 64 MiB and ends as a
+rejected input past it. So a leg whose record or whose standard error
+passes its bound is unreadable here though its runner reported a
+verdict. The runner's record of one attempt holds under 64 KiB, and the
+plant runner reads the same record within the same 16 MiB.
 
 What a user of `red-green` reads differently:
 
@@ -33,16 +36,28 @@ What a user of `red-green` reads differently:
   sentence of a missing file, a link to itself and a path through a
   file among them, where the plain open gave the kernel's own sentence
   for each.
-- An `artifact.json` on which another process holds a lease is
+- An `artifact.json` on which another process holds a write lease is
   unreadable at once, with the open's `EWOULDBLOCK`, where the open
-  waited for the lease's holder. The attempt outputs keep their second
-  open, which waits for a lease to break.
+  waited for the lease's holder. An open for reading is refused under a
+  write lease alone; a read lease lets it through. The attempt outputs
+  keep their second open, which waits for a write lease to break.
 - An `artifact.json` longer than 16 MiB and an attempt output longer
   than 64 MiB are unreadable, `<path>: longer than <bound> bytes`, and
   no part of such a file is searched or hashed. A red base or a green
   head with such a file is refused for its missing evidence, where it
-  was judged.
+  was judged. A leg whose test wrote more than 64 MiB to standard error
+  is such a leg: its runner reads no standard error, reported its
+  verdict, and the leg is refused here.
 - A file of exactly its bound reads as before.
+
+What stays open: one open of the three files still waits by name. An
+attempt output is opened first with no wait. Where that open fails with
+`EWOULDBLOCK` and the status of the path shows a regular file, as under
+another process's write lease, a second open of the same name waits for
+the lease to break. A FIFO put at that name between the status and the
+second open holds the command until a writer comes, under no deadline
+of the tool. The artifact's open and an output's first open wait for no
+writer.
 
 The two numbers stood in modules that build on Linux alone: the record's
 bound as `LOG_BOUND` of `crates/kestrike-tools/src/plants/proof_log.rs`,

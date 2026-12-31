@@ -9,9 +9,12 @@
 //! followed; the kind comes from the file opened for the read, so an output that is a link is read at its
 //! target. An announcement that holds a NUL names no artifact.
 //!
-//! No read of the three files waits for a writer of a FIFO, each takes a regular file alone, and
-//! each stops one byte past a bound: [`ARTIFACT_BYTES`] for the artifact and [`OUTPUT_BYTES`] for an
-//! attempt output. No part of a longer file is returned.
+//! Each read takes a regular file alone and stops one byte past a bound: [`ARTIFACT_BYTES`] for the
+//! artifact and [`OUTPUT_BYTES`] for an attempt output. No part of a longer file is returned. The
+//! artifact's open and the first open of an attempt output wait for no writer of a FIFO. One open
+//! still waits by name: the second open of an attempt output, made where the first failed with
+//! `EWOULDBLOCK` and the status of the path showed a regular file, as under another process's write
+//! lease. A FIFO put at that name between the status and the open holds it until a writer comes.
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -121,7 +124,7 @@ fn within(file: File, most: u64) -> io::Result<Vec<u8>> {
 ///
 /// The sentence of a missing file where the opener finds no entry at `path`, a link to itself
 /// among them; `the entry is no regular file`; the opener's own error, `EWOULDBLOCK` under
-/// another process's lease among them; and the errors of [`within`].
+/// another process's write lease among them; and the errors of [`within`].
 pub(crate) fn record(path: &Path) -> io::Result<Vec<u8>> {
     match open_regular(path) {
         Ok(Opened::File(file)) => within(file, ARTIFACT_BYTES),
@@ -167,14 +170,15 @@ fn output(path: &Path) -> io::Result<Option<Vec<u8>>> {
 /// artifact is opened by its resolved name through the crate's opener, so an `artifact.json` that is
 /// a FIFO is unreadable and the call waits for no writer of it.
 ///
-/// Each of the three files is read within a bound, and a file past its bound is unreadable: it was
-/// not written by the run it claims to record. The artifact is read within [`ARTIFACT_BYTES`], the
-/// number the plant runner holds for the same record, which holds under 64 KiB for a run of one attempt.
-/// Each attempt output is read within [`OUTPUT_BYTES`]: the runner reads an attempt's standard
-/// output within that number and ends as a rejected input past it, so a leg that reports a verdict
-/// wrote no longer one, and the standard error, the other transcript of the same child, takes the
-/// same number. The returned readings hold the artifact and each present attempt output in memory
-/// together, at most the three bounds.
+/// Each of the three files is read within a bound, and a file past its bound is unreadable. The
+/// bounds are this reader's rule and a guard of its memory, not the runner's: the runner writes its
+/// record and an attempt's standard error with no cap, and reads an attempt's standard output alone
+/// within [`OUTPUT_BYTES`], ending as a rejected input past it. So a leg whose record or whose
+/// standard error is longer than its bound is unreadable though its runner reported a verdict. The
+/// artifact is read within [`ARTIFACT_BYTES`], the number the plant runner holds for the same
+/// record, which holds under 64 KiB for a run of one attempt; each attempt output is read within
+/// [`OUTPUT_BYTES`]. The returned readings hold the artifact and each present attempt output in
+/// memory together, at most the three bounds.
 ///
 /// # Errors
 ///

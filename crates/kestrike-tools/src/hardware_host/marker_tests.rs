@@ -896,10 +896,13 @@ fn a_sentinel_is_read_within_its_own_bound_and_one_byte_past_it_names_no_case() 
 
 /// The sweep writes the sentinel's `case` into the supervisor's marker twice, inside `custody`
 /// and as `case`, and the marker's line writes a DEL byte as an escape of six bytes, the most a
-/// byte of a sentinel becomes. A sentinel that fills its bound with a `case` of DEL bytes gives
-/// the longest marker a sentinel can: twelve bytes for each byte of the `case`, which stays
-/// within the 1 MiB that the census reads of a marker, so the census names the marker's profile
-/// and role. A sentinel of four times the bound names no case, and the census names its marker's
+/// byte of a sentinel becomes. A sentinel that fills its bound with a `case` of DEL bytes shows
+/// the most that a sentinel adds to a marker: twelve bytes for each byte of the `case`, which
+/// with this case's short label, episode and custody sentence stays within the 1 MiB that the
+/// census reads of a marker, so the census names the marker's profile and role. It is the worst
+/// growth for a byte of a sentinel and not the longest marker: the label, the episode and the
+/// custody sentence that a caller hands in have no bound. A sentinel of four times the bound
+/// names no case, and the census names its marker's
 /// profile and role as well: a read that takes such a sentinel writes its `case` twice, the
 /// marker passes the census's bound, and the census reads the sweep's own marker as one that
 /// cannot be read.
