@@ -1414,10 +1414,8 @@ fn not_run_lines(sources: &[(String, String)]) -> Vec<(&str, Vec<&str>)> {
 /// [`REQUIRE_BODY`] requires its body. A line that a case writes itself passes under the variable with the body
 /// not run, so no source under `bind/` holds a literal that opens with the line's words, but for the places this
 /// case counts: the two of `not_run`'s own body; the two that
-/// [`a_not_run_path_fails_the_case_s_child_where_the_body_is_required`] expects of it; an outcome of
-/// `release_record_states_tests.rs` that no stream is given, whose case fails on the premises the text names;
-/// and the one place that owes the fixture its road, `refuses` of `walk/refused_attributes_tests.rs`, which
-/// writes the line itself and returns `false`, so that its two cases pass under the variable with no body run.
+/// [`a_not_run_path_fails_the_case_s_child_where_the_body_is_required`] expects of it; and an outcome of
+/// `release_record_states_tests.rs` that no stream is given, whose case fails on the premises the text names.
 /// The failure names each file whose count is another, with its literals.
 #[test]
 fn the_binder_s_cases_say_not_run_through_the_fixture_alone() {
@@ -1429,7 +1427,6 @@ fn the_binder_s_cases_say_not_run_through_the_fixture_alone() {
         ("bind/fixture.rs", 2),
         ("bind/fixture_tests.rs", 2),
         ("bind/release_record_states_tests.rs", 1),
-        ("bind/walk/refused_attributes_tests.rs", 1),
     ];
     let found = not_run_lines(&scanned);
     let counted: Vec<_> = (found.iter())
