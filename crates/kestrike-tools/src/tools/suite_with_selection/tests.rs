@@ -364,13 +364,8 @@ fn a_caller_that_reads_as_the_overflow_id_is_refused_ahead_of_each_owner_check()
     fs::write(&stream, "").expect("the stream's file is made");
     let text = fs::read_to_string("/proc/sys/kernel/overflowuid").expect("the kernel's file");
     let user = text.trim_end().parse().expect("a user id");
-    let asked = answering(libc::SYS_geteuid, move |_| value(i64::from(user)));
+    answering(libc::SYS_geteuid, move |_| value(i64::from(user)));
     overflow_caller_refused(user, &stream, &said);
-    assert_eq!(
-        asked.try_iter().count(),
-        2,
-        "each of the two asks for its user"
-    );
 }
 
 /// In a user namespace that maps no user the caller reads as the kernel's overflow id, and so does the

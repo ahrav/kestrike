@@ -635,7 +635,8 @@ mod linux {
     /// traces stays, once it has ended, until the tool has read its end, and the kernel reports the
     /// command's own end behind that of its last thread. So `collected` first takes what the kernel
     /// reports of each thread, by the ids that `/proc/PID/task` lists. The kernel reports nothing of a
-    /// thread that the tool does not trace.
+    /// thread that the tool does not trace. Where that directory cannot be listed, the look reads the
+    /// command alone.
     ///
     /// The ids name the command and its threads by the two premises of [`send`], of which `collected`
     /// checks neither: the tool is the command's one waiter and has not read its end, and the kernel
