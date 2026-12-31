@@ -1023,7 +1023,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::MediaEffect => \"permitted-media-effect\","},
         {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn submit_write(", "digest": "ffd45daa5bc1f36eba428a915d877fdcce40a9737f3e734426fd733880cdf88e"},
-        {"path": "crates/kestrike/src/storage/record/header.rs", "quote": "pub(crate) fn admits(found: &RecordIdentity, named: &RecordIdentity, reader: u64) -> bool", "digest": "83db2b0e7e3c3180caa7b54ef39b823f784ac9a54a655264bdc9a0df47dbd763"},
+        {"path": "crates/kestrike/src/storage/record/header.rs", "quote": "pub(crate) fn admits(found: &RecordIdentity, named: &RecordIdentity, reader: u64) -> bool", "digest": "2b3c234b55b232d090caa303a4fbab373c62a02c63ff5d60d933f966ed6805af"},
         {"path": "crates/kestrike/src/storage/record/predicate.rs", "quote": "pub(crate) fn accepts(", "digest": "6da4ebd6e7c9932dda64d072c051182b70a8d113448a26610773ef94a7048340"}
       ],
       "note": "The old process's write is one `submit_write` made before the death, or one member of a joined one, and the device lands it. `header::admits`, through `predicate::accepts`, keeps a late landing to its own identity: a header whose identity differs from the entry the index names fails the check. The model lands a late write as one whole unit. In every recovery profile of the simulator a process-death cut, the model's `Crash`, lands each outstanding write whole (`whole` in `sim/cut/enumerate.rs`); only the torn profile's controller-reset cut lands a sector prefix of one, which the model's late landing does not take."

@@ -86,7 +86,7 @@ pub use geometry::{
     EnabledShard, GeometryError, IndexConfig, IndexInventory, Ratio, SHARD_CONTROL_ALIGN,
     SHARD_CONTROL_BYTES, ShardGeometry, ShardIndex, ShardLimits, ValidatedIndex, shard_room,
 };
-pub(crate) use hash::{BucketRun, FixedPass, KeyPair, Prefetch, reduce};
+pub(crate) use hash::{BucketRun, FixedPass, KeyPair, Prefetch, reduce, same_key};
 pub use hash::{HASH_CHARGE, HASH_STATE_BYTES, Key, KeyHasher, KeyRoute, RouteError};
 pub(crate) use lanes::LANES;
 

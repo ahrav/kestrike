@@ -159,7 +159,7 @@ impl<'s, P: Platform> PreparedLookup<'s, P> {
     /// This context when it is for `key`, else `None`, so a route serves
     /// only the key it was prepared for.
     pub(crate) fn for_key(&self, key: &Key) -> Option<&Self> {
-        (self.key == *key).then_some(self)
+        crate::index::same_key(&self.key, key).then_some(self)
     }
 
     /// Whether the context was prepared for `storage`.
@@ -399,7 +399,7 @@ impl<'s, P: Platform> Preparation<'s, P> {
         let slot = &mut self.ring[position % SLOTS];
         let route = match slot {
             Some(entry) if entry.ordinal == ordinal => {
-                let route = (entry.key == *key).then_some(entry.route);
+                let route = crate::index::same_key(&entry.key, key).then_some(entry.route);
                 *slot = None;
                 route
             }
