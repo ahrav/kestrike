@@ -452,7 +452,9 @@ fn fills_inside_the_cut() -> Room {
 /// unknown write and records no withdrawal. So a load of PUTs reaches the device of a cut-off owner only for as
 /// long as the journal's room behind the last committed end lasts: behind it a PUT ends refused ahead of any
 /// claim, and no write of it is in flight at a preempt. A journal whose room the store's refusals did not bound
-/// would admit every fill, and the case would fail at its reading of a refusal.
+/// gets its room back: over a store that is whole the reading refuses a PUT while the log awaits room and admits
+/// one again once the room is back, and the case would fail at its assertion that no reading admits a PUT behind
+/// the first refusal.
 #[test]
 fn the_journal_of_a_cut_off_owner_stops_admitting_puts_behind_one_step_of_unknown_outcome() {
     let room = fills_inside_the_cut();
