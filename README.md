@@ -21,9 +21,9 @@ Kestrike is a hardware-oriented cache that stores objects on a block device.
 The comment at the head of each program's source file states what the program
 takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
 `kestrike-client`, `kestrike-inspect`, `kestrike-record`, `kestrike-soak` and
-`kestrike-measure`, `crates/kestrike-aws/src/bin/kestrike-owner/main.rs`
+`kestrike-measure`. `crates/kestrike-aws/src/bin/kestrike-owner/main.rs`
 is the file of `kestrike-owner`, and
-`crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs` that of
+`crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs` is that of
 `kestrike-end-to-end`, the end-to-end benchmark's program, which runs the
 measuring driver over a hosted client. Of these programs, `kestrike-bind`,
 `kestrike-record` and `kestrike-soak` answer `--help` and exit 0, with the text
