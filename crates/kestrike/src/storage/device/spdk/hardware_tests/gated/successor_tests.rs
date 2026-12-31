@@ -278,6 +278,12 @@ fn a_successor_takes_the_carried_store_s_volume_warm_and_serves_what_the_former_
     assert_eq!(result["reason_code"], OPENED_WARM, "{result}");
 
     warm(&took.setup, 1).unwrap();
+    let start = record(&took.setup, "cell-gated.1");
+    assert_eq!(
+        start.get("recovery"),
+        Some(&serde_json::Value::Null),
+        "{start}"
+    );
     let open = record(&took.setup, "cell-open.1");
     assert_eq!(
         (&open["open"], &open["authority"], &open["coverage"]),
@@ -2100,11 +2106,12 @@ fn a_restart_is_refused_where_a_start_between_it_and_its_takeover_left_an_ending
 
 /// The same history with another record of start 2's owner as the one that survives, alone and empty: the
 /// ready record behind its accepted open, the took record of an owner that held the device when it was cut,
-/// or the end record of one that ended. Each proves an entered owner of start 2 by its name and refuses the
+/// the end record of one that ended, or the loaded record of one that was cut ahead of its open record. Each
+/// proves an entered owner of start 2 by its name and refuses the
 /// restart by that name.
 #[test]
 fn a_restart_is_refused_by_each_record_that_the_owner_of_a_start_between_left() {
-    for kind in ["ready", "took", "end"] {
+    for kind in ["ready", "took", "end", "loaded"] {
         let name = format!("cell-{kind}.2");
         let restart = restart_behind(|setup| {
             started(setup, 2, SECOND_BOOT);

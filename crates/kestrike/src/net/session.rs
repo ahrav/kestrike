@@ -236,6 +236,14 @@ pub enum RekeyError {
     Keys(KeyError),
 }
 
+/// The rule of a re-key on the endpoint's request table: `Busy` with `census` while any request is active or draining.
+pub(super) fn quiescent(census: RequestCensus) -> Result<(), RekeyError> {
+    match census.live() {
+        0 => Ok(()),
+        _ => Err(RekeyError::Busy { census }),
+    }
+}
+
 /// The sessions of one endpoint with its fixed peers.
 pub struct Sessions {
     role: Role,
@@ -777,14 +785,31 @@ impl Sessions {
     ) -> Result<Admitted, SessionReject> {
         let (peer, header) = (frame.peer(), frame.header());
         let admitted = self.named(peer, &header)?;
-        let at = usize::from(peer.0);
+        self.mark_sequence(usize::from(peer.0), header.sequence)?;
+        Ok(admitted)
+    }
+
+    /// [`admit_checked`](Self::admit_checked) for a frame whose header names the session that `admit_checked` just admitted another frame of the same peer under: the sequence and the replay window alone.
+    ///
+    /// # Errors
+    ///
+    /// As for the sequence in [`admit_checked`](Self::admit_checked).
+    pub(super) fn admit_further(
+        &mut self,
+        frame: &Authenticated<'_, '_>,
+    ) -> Result<(), SessionReject> {
+        self.mark_sequence(usize::from(frame.peer().0), frame.header().sequence)
+    }
+
+    #[inline(always)]
+    fn mark_sequence(&mut self, at: usize, sequence: u64) -> Result<(), SessionReject> {
         let Some(active) = self.peers[at].active.as_mut() else {
             return Err(SessionReject::Mismatch);
         };
         let bits = &mut self.bits[at * self.words..][..self.words];
-        match accept(bits, &mut active.newest, header.sequence) {
-            Ok(()) => Ok(admitted),
-            Err(SessionReject::Stale) if header.sequence != 0 => Ok(admitted),
+        match accept(bits, &mut active.newest, sequence) {
+            Ok(()) => Ok(()),
+            Err(SessionReject::Stale) if sequence != 0 => Ok(()),
             Err(reject) => Err(self.refused(reject)),
         }
     }
@@ -961,9 +986,7 @@ impl Sessions {
             nonce, [0; 16],
             "a boot nonce comes from `nonce_from`, which refuses zero"
         );
-        if census.live() > 0 {
-            return Err(RekeyError::Busy { census });
-        }
+        quiescent(census)?;
         ring.replace(entries, key_epoch).map_err(RekeyError::Keys)?;
         for state in &mut self.peers {
             state.pending = None;

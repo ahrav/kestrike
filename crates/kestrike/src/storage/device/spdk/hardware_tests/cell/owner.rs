@@ -30,7 +30,7 @@ use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
     BufferArena, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
-    Platform, QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig,
+    QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig,
     ValidatedBufferConfig, WarmSource,
 };
 
@@ -429,6 +429,18 @@ impl Shape {
         &self,
         warm: bool,
     ) -> Result<(Layout, crate::storage::ValidatedConfig, ValidatedIndex), String> {
+        let bare = || self.plan_sharing(warm, false);
+        match self.values().shared_tails {
+            true => self.plan_sharing(warm, true).or_else(|_| bare()),
+            false => bare(),
+        }
+    }
+
+    fn plan_sharing(
+        &self,
+        warm: bool,
+        shared_tails: bool,
+    ) -> Result<(Layout, crate::storage::ValidatedConfig, ValidatedIndex), String> {
         let layout = self.layout()?;
         let payload = self.payload(&layout)?;
         let largest = self.largest()?;
@@ -445,12 +457,13 @@ impl Shape {
         volume.metadata_commands = values.metadata_commands;
         super::binding::joined(&mut volume, values.write_join)?;
         if let Some(parts) = self.record.as_ref().and_then(Record::parts) {
-            volume.payload_parts = parts;
+            super::binding::parted(&mut volume, parts);
         }
-        (volume.best_fit, volume.hold_full) = (values.best_fit, values.hold_full);
+        super::binding::fitted(&mut volume, values.best_fit, values.hold_full);
         if values.kept_tails {
             volume.kept_bytes = values.kept_bytes;
         }
+        volume.shared_tails = shared_tails;
         volume.block_roots = self.roots()?;
         const GUARDED: usize = 2;
         let jobs = (crate::storage::checkpoint::WINDOWS + GUARDED) as u32;
@@ -502,7 +515,7 @@ impl Shape {
                     .unwrap_or(0),
             ),
             lease_limit: lease_limit(held),
-            object_rights: (held + 1).max(8),
+            object_rights: (held + 1 + usize::from(shared_tails)).max(8),
             reader_limit: 2,
             volume,
         };
@@ -534,7 +547,7 @@ impl Shape {
             format!("storage: {:?}", crate::storage::InitError::Envelope(error))
         })?;
         let validated = match values.kept_tails {
-            true => crate::host::plan::keeping(config, validated, &index, total).1,
+            true => super::binding::kept(config, validated, &index, total),
             false => validated,
         };
         Ok((layout, validated, index))
@@ -1780,10 +1793,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     })();
     match attempt {
         Ok(tenure) => {
-            if let Err(unlocked) = rig.arena().platform().lock_program() {
-                let line = format_args!("cell: the program's pages stay unlocked: {unlocked}");
-                super::said::said(line);
-            }
+            super::binding::lock_program(rig.arena());
             (record, Some(tenure))
         }
         Err(refused) => {
@@ -1909,10 +1919,12 @@ fn staged<D: crate::storage::Disk>(
     let staging = |refusal: StageRefusal| Cut::new(format!("checkpoint {refusal:?}"));
     let mut cut = CutCopy::new();
     for _ in 0..storage.pool().records().len() {
-        if let Some(entry) = storage.capture_next(counter).map_err(capture)? {
-            let copied = cut.push(&entry, &budget);
-            copied.map_err(|refusal| staging(StageRefusal::Encode(refusal)))?;
-        }
+        let mut copied = Ok(());
+        let walked = storage.capture_walk(counter, 1, |entry, captured| {
+            copied = cut.push_captured(entry, captured, &budget);
+        });
+        walked.map_err(|unvisited| capture(unvisited.error))?;
+        copied.map_err(|refusal| staging(StageRefusal::Encode(refusal)))?;
     }
     cut.save(storage.capture_saved(counter).map_err(capture)?);
     if let Some(pair) = storage.capture_key_pair() {

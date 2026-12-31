@@ -19,7 +19,8 @@
 //! first argument, or `format-set` with trailing arguments, it writes `UNANSWERED` to standard error and exits with
 //! status 2: the
 //! default build's refusal says that the build constructs no host gate, and a lab build's `run` constructs
-//! both gates. The serving composition of `kestrike::host` stands
+//! both gates; a lab build's `supervise` makes a host gate as well, for the agent of its supervisor's shell
+//! (`supervised_agent` of `kestrike::bind`). The serving composition of `kestrike::host` stands
 //! behind the host gate and the standby gate, whose lab constructors compile under the lab cfg alone. No
 //! manifest, Cargo configuration,
 //! workflow or unit file sets that cfg, so no shipped build of this binary is an owner. On 64-bit Linux, the one
@@ -119,7 +120,8 @@ const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the wo
 /// line, but for a run whose release was held, which keeps the lock to its end. Under the lock `run` writes
 /// the lines its incarnation and its port hand to its two handoffs, whose drain threads write them, the one
 /// line of a process it keeps, and the native environment its own log. `supervise` appends its record's lines and
-/// replaces the open file while a child of its own runs. Each such write can meet a
+/// replaces the open file while a child of its own runs and, where its shell built an agent, replaces the
+/// file `report` of the state directory with each report the agent seals. Each such write can meet a
 /// file at its size limit, a pipe whose reader closed, or a terminal that
 /// stops a background writer. With the three ignored, a write at the limit or to the closed pipe fails as a
 /// write and one to the terminal goes through, the lab line's among them: none of the three signals ends or

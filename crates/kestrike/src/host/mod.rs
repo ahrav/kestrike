@@ -64,8 +64,9 @@
 //!   (HELD-RESTART-LATCH in [`agent`]) clears on that `Starting` status when the exit label is absent or differs
 //!   from `held`. The restart grace begins when the agent first accepts a `Starting` status labelled `held`
 //!   or a notice of a later incarnation whose statuses its caller does not read (`Inputs::unread` in
-//!   [`agent`]): the latch persists until the grace expires or a later volume status or sync clears the
-//!   latch, so a report can carry the earlier latch past the new incarnation's bump.
+//!   [`agent`]): the latch persists until the grace expires, a later volume status or sync clears the
+//!   latch, or the agent's caller says that the volume's store was erased (`Agent::erased`), so a report
+//!   can carry the earlier latch past the new incarnation's bump.
 //! - ONE-EXIT: an incarnation's recovery attempt ends through exactly one [`Exit`]. The exits that park keep the
 //!   process running with no device while it rereads its role, and the process leaves the park through
 //!   `Rerun::RoleChanged` with no second attempt; the others end the process, and its next incarnation derives its
@@ -121,6 +122,8 @@ macro_rules! unit_test {
 }
 
 pub mod agent;
+#[cfg(any(test, kestrike_lab))]
+mod built_here;
 pub mod cause;
 pub mod config;
 pub mod cycle;
@@ -145,6 +148,9 @@ pub mod panic_note;
 pub mod plan;
 #[cfg(any(test, kestrike_lab))]
 mod provision;
+pub mod range_process;
+pub mod range_serves;
+pub mod range_tenure;
 pub mod ranges;
 pub mod recover;
 pub mod renewal;
@@ -157,9 +163,12 @@ mod supervise_kani;
 #[cfg(any(test, kani))]
 mod supervise_rules;
 pub mod time_namespace;
+pub mod turns;
 
 pub use crate::net::serving::StopWord;
 pub use agent::Agent;
+#[cfg(kestrike_lab)]
+pub use built_here::{BuiltElsewhere, BuiltHere};
 pub use duties::Duties;
 pub use exit::{Exit, Refusal, Rerun};
 pub use gate::HostGate;

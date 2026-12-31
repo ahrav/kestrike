@@ -27,6 +27,7 @@ use super::release::{
 };
 use super::reserve::take_return_visits;
 use super::tables::SlotState;
+use super::tail_page::settle_tail_unit;
 use super::test_platform::TestPlatform;
 use super::word;
 use super::{ExtentLease, ExtentReservation, Resident};
@@ -44,6 +45,11 @@ pub(super) fn storage_bodied(
     slot_count: usize,
     body_cap: usize,
 ) -> Storage<TestPlatform> {
+    let volume = crate::storage::test_volume(units * IO_UNIT, slot_count);
+    storage_over(volume, body_cap)
+}
+
+fn storage_over(volume: super::VolumeConfig, body_cap: usize) -> Storage<TestPlatform> {
     let config = StorageConfig {
         page_size: PAGE,
         engine_budget: 1 << 27,
@@ -52,7 +58,7 @@ pub(super) fn storage_bodied(
         lease_limit: 1024,
         object_rights: 64,
         reader_limit: 4,
-        volume: crate::storage::test_volume(units * IO_UNIT, slot_count),
+        volume,
     };
     let placement = PlacementConfig { control_home: 0 };
     Storage::initialize(
@@ -509,6 +515,90 @@ fn quiet_traffic_drains_every_eligible_member_within_its_bound() {
         storage.pool_report().unwrap().ledger.unwrap().slots.retired,
         0
     );
+}
+
+fn sharing(units: usize, slot_count: usize, shared_tails: bool) -> Storage<TestPlatform> {
+    let mut volume = crate::storage::test_volume(units * IO_UNIT, slot_count);
+    volume.shared_tails = shared_tails;
+    storage_over(volume, 200)
+}
+
+fn spent(budget: &WorkBudget, allowance: usize) -> usize {
+    allowance - budget.remaining()
+}
+
+#[test]
+fn a_least_call_over_shared_pages_returns_the_slots_of_a_call_over_none_when_no_slot_has_a_page() {
+    const MEMBERS: usize = 24;
+    let calls = |shares: bool, parks: fn(usize) -> bool| {
+        let storage = sharing(MEMBERS + 2, MEMBERS + 1, shares);
+        for slot in 0..MEMBERS {
+            match parks(slot) {
+                true => park_at(&storage, slot),
+                false => retire_at(&storage, slot),
+            }
+        }
+        let minimum = storage.service_minimum();
+        let mut calls = Vec::new();
+        while (0..MEMBERS).any(|slot| state(&storage, slot) != SlotState::Free) {
+            assert!(calls.len() < MEMBERS, "each call returns a slot");
+            let (report, _, spent) = serve(&storage, minimum);
+            calls.push((report.serviced, spent));
+        }
+        (minimum, calls)
+    };
+    for parks in [|_| false, |_| true, |slot| slot % 3 == 0] as [fn(usize) -> bool; 3] {
+        let ((least, off), (over, on)) = (calls(false, parks), calls(true, parks));
+        assert!(least < over, "premise: the least holds a page's return");
+        assert!(off.len() > 1, "premise: one call returns a part: {off:?}");
+        assert_eq!(on, off);
+    }
+}
+
+#[test]
+fn a_least_call_returns_each_slot_it_begins_together_with_its_page() {
+    const MEMBERS: usize = 24;
+    for parks in [|_| false, |_| true, |slot| slot % 3 == 0] as [fn(usize) -> bool; 3] {
+        let storage = sharing(4 * MEMBERS + 2, MEMBERS + 1, true);
+        let pool = storage.live_pool().unwrap();
+        let free = || storage.pool_report().unwrap().ledger.unwrap().raw.free;
+        let whole = free();
+        let pages: Vec<_> = (0..MEMBERS)
+            .map(|slot| {
+                let mut budget = WorkBudget::new(1 << 10);
+                let page = storage.open_tail_unit(1, &mut None, &mut budget).unwrap();
+                pool.claim_next(slot);
+                let owner = storage.reserve(Some(0), Some(8), &mut budget).unwrap();
+                assert_eq!(owner.id().slot_index(), slot, "premise");
+                pool.tail_places().join(owner.id(), page);
+                let held = parks(slot).then(|| pool.lock().unwrap());
+                drop(owner);
+                drop(held);
+                let mut access = pool.lock().unwrap();
+                settle_tail_unit(&mut access.tables(), pool, page, 0, false);
+                access.release();
+                page
+            })
+            .collect();
+        assert_eq!(free(), whole - 2 * MEMBERS * IO_UNIT);
+        let minimum = storage.service_minimum();
+        let (mut left, mut calls) = (MEMBERS, 0);
+        while left > 0 {
+            let mut budget = WorkBudget::new(minimum);
+            let report = storage.service(&mut budget).unwrap();
+            assert!(report.serviced > 0, "{left} slots left: {report:?}");
+            assert!(spent(&budget, minimum) <= minimum);
+            for (slot, &page) in pages.iter().enumerate() {
+                let returned = state(&storage, slot) == SlotState::Free;
+                let holds = u8::from(!returned);
+                assert_eq!(pool.tail_units().read(page), (holds, false), "slot {slot}");
+            }
+            left -= report.serviced;
+            assert_eq!(free(), whole - 2 * left * IO_UNIT);
+            calls += 1;
+        }
+        assert!(calls > 1, "premise: one call returns a part");
+    }
 }
 
 /// A fragmented layout: one-unit objects at units 0 to 3 of a five-unit

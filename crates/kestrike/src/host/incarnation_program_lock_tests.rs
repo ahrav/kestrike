@@ -143,3 +143,44 @@ fn a_standby_s_wait_writes_no_wait_of_the_connect_that_an_earlier_attempt_of_the
     assert_eq!(ran.status.connect_us(), Some(118_000));
     assert_eq!(ran.lines.1, b"");
 }
+
+#[test]
+fn a_slow_connect_fires_its_ticket_from_the_sixth_doubled_start_and_the_tenth_start_is_the_first_refused()
+ {
+    use crate::failover::report::VolumeEntry;
+    use crate::failover::report::alarm_tests::{entry_rows, fired_on_entries};
+    let (ids, _) = entry_rows();
+    let rows = |connect_us: u64| {
+        let (world, link) = (World::warm(false), Link::default());
+        let drive = Drive {
+            connect_us,
+            entered: true,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        assert!(
+            ran.ending
+                .is_some_and(|ending| ending.unpublished.is_none())
+        );
+        let first = link.status.take();
+        let last = link.status.take().or(first).expect("a published status");
+        let entry = VolumeEntry {
+            phase: Some(last.phase),
+            ended: last.ended,
+            ..last.entry.expect("the last status holds an entry")
+        };
+        ids.iter()
+            .filter(|id| fired_on_entries(id, &[entry]) > 0)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(118_000), [""; 0]);
+    let doubled: Vec<Vec<String>> = (0..10).map(|start| rows(90_000 << start)).collect();
+    let quiet = Vec::<String>::new();
+    let slow = vec!["connect-slow".to_owned()];
+    let refused = vec!["hold-device".to_owned()];
+    let mut expected = vec![quiet; 5];
+    expected.extend(vec![slow; 4]);
+    expected.push(refused);
+    assert_eq!(doubled, expected);
+}

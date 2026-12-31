@@ -5,20 +5,25 @@ use std::sync::atomic::Ordering;
 
 use super::{
     AskedTwice, CLASSED_KEYS, LIMITS, PUTS as PUTS_REPORT, Peer, QUEUE, ROUND_US, Round, SLOTS,
-    SOURCES, Upload, Volume, configured, get, lab, object_key, planned, planned_on, put, standing,
-    tenure, turning_key,
+    SOURCES, Upload, Volume, configured, get, hdd_puts, lab, object_key, planned, planned_on, put,
+    standing, tenure, turning_key, uploads,
 };
 use crate::bind::DeviceKind;
 use crate::host::Exit;
 use crate::host::config::Config;
-use crate::host::plan::{Plan, Refused, lowered};
+use crate::host::plan::{FULL_UPLOADS, Plan, Refused, lowered};
 use crate::host::recover::Role;
 use crate::net::link::LinkEnd;
 use crate::net::{
     Client, GetRefused, Outcome as Fetched, OwnerConfig, RequestId, Status, UploadOutcome,
 };
 use crate::storage::device::Operation;
-use crate::storage::{AttachShape, CacheVersion, DriverGrant, PoolKind, ReportShare};
+use crate::storage::{AttachShape, CacheVersion, DriverGrant, PUTS_MAX, PoolKind, ReportShare};
+
+const _: () = match AttachShape::facts(DeviceKind::Ebs).puts_all {
+    Some(all) => assert!(FULL_UPLOADS <= all - PUTS_MAX),
+    None => panic!(),
+};
 
 pub(super) fn crowded(config: Config, count: u8) -> Config {
     let client = |peer: u8| Peer {
@@ -82,6 +87,9 @@ fn plans() -> [(&'static str, Config, Option<DeviceKind>); 5] {
 
 #[test]
 fn one_client_holds_every_get_and_each_of_two_owns_half_of_its_even_share_on_every_kind() {
+    let all = hdd_puts();
+    let small = (all - 32) / 2;
+    let own = 16 + small;
     let rows: [[[u32; 16]; 2]; 5] = [
         [
             [10, 10, 12, 12, 10, 1, 1, 2, 4, 2, 0, 0, 4, 8, 8, 0],
@@ -109,10 +117,40 @@ fn one_client_holds_every_get_and_each_of_two_owns_half_of_its_even_share_on_eve
         ],
         [
             [
-                136, 136, 264, 264, 136, 1, 1, 128, 256, 128, 224, 112, 256, 8, 8, 0,
+                8 + own,
+                8 + own,
+                8 + all,
+                8 + all,
+                8 + own,
+                1,
+                1,
+                own,
+                all,
+                own,
+                all - 32,
+                small,
+                all,
+                8,
+                8,
+                0,
             ],
             [
-                134, 134, 264, 264, 130, 1, 1, 128, 256, 128, 224, 112, 256, 8, 6, 4,
+                6 + own,
+                6 + own,
+                8 + all,
+                8 + all,
+                2 + own,
+                1,
+                1,
+                own,
+                all,
+                own,
+                all - 32,
+                small,
+                all,
+                8,
+                6,
+                4,
             ],
         ],
     ];
@@ -167,6 +205,9 @@ fn an_owner_whose_driver_keeps_fewer_commands_states_the_uploads_of_its_lower_sh
 #[test]
 fn more_clients_own_half_of_an_even_share_each_and_every_other_get_is_common() {
     let [ebs, stated, nvme, hdd, classed] = plans();
+    let all = hdd_puts();
+    let small = (all - 32) / 5;
+    let own = 6 + small;
     let rows = [
         (
             &ebs,
@@ -210,9 +251,24 @@ fn more_clients_own_half_of_an_even_share_each_and_every_other_get_is_common() {
             &classed,
             5,
             [
-                54, 54, 264, 264, 51, 1, 1, 50, 256, 50, 224, 44, 256, 8, 4, 3,
+                4 + own,
+                4 + own,
+                8 + all,
+                8 + all,
+                1 + own,
+                1,
+                1,
+                own,
+                all,
+                own,
+                all - 32,
+                small,
+                all,
+                8,
+                4,
+                3,
             ],
-            6,
+            all - 5 * own,
         ),
     ];
     for ((name, config, kind), clients, expected, over) in rows {
@@ -691,8 +747,18 @@ fn five_clients_hold_128_gets_and_30_puts_at_once_and_a_request_past_a_client_s_
 }
 
 fn fast(clients: u8, volume_iops: u64, volume_bytes_per_sec: u64) -> (Config, Plan) {
+    let rates = (volume_iops, volume_bytes_per_sec);
+    fast_over((CLASSED_KEYS, 4_096), clients, rates)
+}
+
+fn fast_over(
+    (keys_max, object_bytes): (u64, u64),
+    clients: u8,
+    (volume_iops, volume_bytes_per_sec): (u64, u64),
+) -> (Config, Plan) {
     let config = Config {
-        keys_max: CLASSED_KEYS,
+        keys_max,
+        object_bytes,
         volume_iops: Some(volume_iops),
         volume_bytes_per_sec: Some(volume_bytes_per_sec),
         ..lab().0
@@ -703,15 +769,17 @@ fn fast(clients: u8, volume_iops: u64, volume_bytes_per_sec: u64) -> (Config, Pl
 }
 
 #[test]
-fn a_session_of_an_ebs_volume_that_outruns_its_owner_holds_a_share_of_64_uploads_beside_its_gets() {
+fn a_session_of_an_ebs_volume_that_outruns_its_owner_holds_a_share_of_128_uploads_beside_its_gets()
+{
     const BYTES: u64 = 884_736_000;
+    const FULL_BYTES: u64 = 1_416_036_352;
     let rows = [
-        (1, 128 + 64, 128),
-        (2, 96 + 32, 128),
-        (5, 76 + 12, 50),
-        (8, 72 + 8, 32),
-        (16, 68 + 4, 16),
-        (48, 81 + 1, 5),
+        (1, 128 + 104, 128),
+        (2, 96 + 64, 128),
+        (5, 76 + 25, 50),
+        (8, 72 + 16, 32),
+        (16, 68 + 8, 16),
+        (48, 81 + 2, 5),
     ];
     for (clients, slots, places) in rows {
         let owner = fast(clients, 256_000, 4_194_304_000).1.owner;
@@ -722,9 +790,12 @@ fn a_session_of_an_ebs_volume_that_outruns_its_owner_holds_a_share_of_64_uploads
         );
     }
     for (operations, bytes, bound) in [
-        (54_000, BYTES, true),
-        (53_999, BYTES, false),
-        (54_000, BYTES - 1, false),
+        (172_856, FULL_BYTES, Some(64)),
+        (172_855, FULL_BYTES, Some(32)),
+        (172_856, FULL_BYTES - 1, Some(32)),
+        (54_000, BYTES, Some(32)),
+        (53_999, BYTES, None),
+        (54_000, BYTES - 1, None),
     ] {
         let plan = fast(2, operations, bytes).1;
         let gets = plan.shaped().gets;
@@ -733,14 +804,65 @@ fn a_session_of_an_ebs_volume_that_outruns_its_owner_holds_a_share_of_64_uploads
         assert!(places > 100, "premise: {places} places");
         assert_eq!(
             uploads,
-            if bound { 32 } else { places },
+            bound.unwrap_or(places),
             "{operations} operations and {bytes} bytes a second"
         );
     }
 }
 
 #[test]
-fn a_fast_volume_s_driver_that_keeps_48_commands_leaves_a_session_its_share_of_64_uploads() {
+fn a_fast_volume_takes_128_uploads_up_to_an_object_bytes_of_8_128_and_refuses_a_body_one_byte_over_it()
+ {
+    let rates = (256_000, 4_194_304_000);
+    for (object_bytes, bound) in [(8_128, 64), (8_129, 32), (253_888, 32)] {
+        let owner = fast_over((CLASSED_KEYS, object_bytes), 2, rates).1.owner;
+        assert_eq!(
+            owner.caps.slots - owner.follow.peer_followers,
+            bound,
+            "an owner of objects of up to {object_bytes} bytes"
+        );
+    }
+    let (config, plan) = fast_over((CLASSED_KEYS, 8_128), 2, rates);
+    for (body, ended) in [
+        (8_128, UploadOutcome::Published),
+        (8_129, UploadOutcome::Failed(Status::TooLarge)),
+    ] {
+        LIMITS.set(Some(config.limits));
+        let outcomes = uploads(&plan, config.volume_bytes, (1, body), false);
+        LIMITS.set(None);
+        assert_eq!(outcomes, [ended], "a body of {body} bytes");
+    }
+}
+
+#[test]
+fn a_session_of_a_fast_volume_with_few_small_places_holds_its_client_s_or_its_share_of_64_uploads()
+{
+    for (keys, small, clients, uploads) in [
+        (400_000, 147, 2, 64),
+        (300_000, 98, 2, 49),
+        (300_000, 98, 4, 24),
+        (300_000, 98, 1, 64),
+        (229_312, 64, 2, 32),
+        (200_000, 49, 2, 32),
+        (200_000, 49, 16, 4),
+        (98_240, 0, 2, 24),
+    ] {
+        let plan = fast_over((keys, 4_096), clients, (256_000, 4_194_304_000)).1;
+        assert_eq!(
+            plan.shaped().small_puts,
+            small,
+            "premise: the small places over {keys} keys"
+        );
+        assert_eq!(
+            plan.owner.caps.slots - plan.owner.follow.peer_followers,
+            uploads,
+            "{keys} keys and {clients} clients"
+        );
+    }
+}
+
+#[test]
+fn a_fast_volume_s_driver_that_keeps_48_commands_leaves_a_session_its_share_of_128_uploads() {
     let (_, plan) = fast(2, 256_000, 4_194_304_000);
     let driver = DriverGrant {
         queue: 48,
@@ -753,9 +875,9 @@ fn a_fast_volume_s_driver_that_keeps_48_commands_leaves_a_session_its_share_of_6
     assert!(lower.put.peer_puts > 100, "premise: {:?}", lower.put);
     assert_eq!(
         lower.caps.slots,
-        kept.gets - (kept.gets / 2).div_ceil(2) + 32
+        kept.gets - (kept.gets / 2).div_ceil(2) + 64
     );
-    assert_eq!((plan.owner.put.ahead, lower.put.ahead), (33, 33));
+    assert_eq!((plan.owner.put.ahead, lower.put.ahead), (65, 65));
 }
 
 fn published_beside_gets(offered: usize) -> (u64, Vec<UploadOutcome>) {
@@ -828,10 +950,10 @@ fn published_beside_gets(offered: usize) -> (u64, Vec<UploadOutcome>) {
 }
 
 #[test]
-fn clients_that_offer_128_uploads_each_to_a_fast_volume_publish_as_many_as_with_32_and_none_is_refused()
+fn clients_that_offer_128_uploads_each_to_a_fast_volume_publish_as_many_as_with_64_and_none_is_refused()
  {
-    let _memory = super::holding_mib(470);
-    let (held, _) = published_beside_gets(32);
+    let _memory = super::holding_mib(540);
+    let (held, _) = published_beside_gets(64);
     let (offered, ended) = published_beside_gets(128);
     assert_eq!(
         ended,
@@ -840,7 +962,7 @@ fn clients_that_offer_128_uploads_each_to_a_fast_volume_publish_as_many_as_with_
     );
     assert!(
         100 * offered >= 95 * held,
-        "{offered} published with 128 offered by each client, {held} with 32"
+        "{offered} published with 128 offered by each client, {held} with 64"
     );
 }
 

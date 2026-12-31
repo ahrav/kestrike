@@ -21,7 +21,8 @@
 //!   line. The lock's acquisition writes in the state directory what ONE-READ of `keyed` lists, as every
 //!   acquisition of it does.
 //! - `agent` is the host agent of the supervisor's process, built behind that read: it takes the statuses
-//!   of the volume's cell and seals them into a host report each status period.
+//!   of the volume's cell and seals them into a host report each status period, and drops what it holds
+//!   of the volume where the record reads emptied, as a `reset` of the store leaves it.
 //! - `report` is the report file of the state directory ([`REPORT_NAME`]), which holds the latest seal.
 //! - `exercise` is what a lab exercise's commands do beside a running supervisor, in another process: the
 //!   kill of the process that the record's newest child names, through a descriptor opened for its
@@ -37,7 +38,8 @@
 //! the closed-gates rule of `gates_closed_tests` holds each gate's constructors); it numbers
 //! no incarnation and decides no backoff, which are the core's (CORE-DECIDES of `shell`); it persists
 //! nothing but the two record files and the report file, beside what that acquisition does, and reads none
-//! of the three back into a start (`record`, `report`); it signals through a
+//! of the three back into a start (`record`, `report`): of its record it reads the last byte at its
+//! open and the length, the length also for its agent (EMPTYING-TOLD of `record`); it signals through a
 //! child's process descriptor alone and sends no `SIGKILL` (DESCRIPTOR-ONLY of `shell`).
 //!
 //! What the calling process owes the shell, and what it does behind an error that leaves a child, which is

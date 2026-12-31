@@ -116,8 +116,25 @@ pub(crate) fn sequence_storage_retiring(
     (read_ops, puts, fills): (u32, u32, usize),
     (charges, units): (u64, u64),
 ) -> Storage<TestPlatform> {
+    sequence_storage_changed(
+        body_cap,
+        shape,
+        (read_ops, puts, fills),
+        (charges, units),
+        |_| {},
+    )
+}
+
+pub(crate) fn sequence_storage_changed(
+    body_cap: usize,
+    shape: Shape,
+    (read_ops, puts, fills): (u32, u32, usize),
+    (charges, units): (u64, u64),
+    joins: impl FnOnce(&mut super::VolumeConfig),
+) -> Storage<TestPlatform> {
     let mut config = sequence_config_reading(64, shape, read_ops);
     config.body_cap = body_cap;
+    joins(&mut config.volume);
     if fills > config.lease_limit / 2 {
         config.lease_limit = 2 * fills + read_ops as usize;
     }
@@ -369,6 +386,12 @@ fn sized_config(
     config
 }
 
+thread_local! {
+    /// While `UNPLACED` is `true`, a warm load leaves the members of a part in the order of their installs, as a build
+    /// ahead of the order in parts did.
+    pub(crate) static UNPLACED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The PUTs the default fixtures cover: their `low_units` is the structural
 /// floor of this many promises, [`storage`]'s index grants this many fill
 /// records, and the owner tests' `OWNER.put.puts` equals it.
@@ -495,11 +518,21 @@ pub(crate) fn storage_filling_watched(
     slots: usize,
     min_free_slots: usize,
 ) -> Storage<TestPlatform> {
+    storage_filling_allowed(fills, slots, min_free_slots, 8)
+}
+
+/// [`storage_filling_watched`] whose retired allowance is `allowed` charges of its largest object.
+pub(crate) fn storage_filling_allowed(
+    fills: usize,
+    slots: usize,
+    min_free_slots: usize,
+    allowed: u64,
+) -> Storage<TestPlatform> {
     let shape = Shape { units: 512, slots };
     let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, shape);
     config.lease_limit = config.lease_limit.max(2 * fills + 4);
     config.volume.maintenance = None;
-    let allowance = 8 * largest_charge(&config);
+    let allowance = allowed * largest_charge(&config);
     let marks = floor_marks(&config, PUTS, allowance);
     config.volume.maintenance = Some(super::VolumeWatermarks {
         min_free_slots,
@@ -527,6 +560,16 @@ pub(crate) fn storage_joining(write_join: u32) -> Storage<TestPlatform> {
     config.lease_limit = config.lease_limit.max(2 * PUTS as usize);
     config.volume.write_join = write_join;
     indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots)
+}
+
+pub(crate) fn storage_sharing_tails(object_rights: usize) -> Storage<TestPlatform> {
+    let mut config = prefixed(sized_config((object_rights, CHUNK_LEN, 0, 64), 4, FIXTURE));
+    config.lease_limit = config.lease_limit.max(2 * PUTS as usize);
+    config.volume.shared_tails = true;
+    config.volume.kept_tails = FIXTURE.slots;
+    let storage = indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots);
+    storage.pool().tail_units().formed();
+    storage
 }
 
 fn indexed(config: &StorageConfig, batch_max: usize, slots: usize) -> Storage<TestPlatform> {
@@ -660,6 +703,22 @@ pub(crate) fn set_clock(storage: &Storage<TestPlatform>, samples: &[Option<u64>]
 
 pub(crate) fn ask_sweep(storage: &Storage<TestPlatform>) {
     storage.live_pool().unwrap().ask_sweep();
+}
+
+pub(crate) fn sweep_owed(storage: &Storage<TestPlatform>) -> usize {
+    let owed = &storage.live_pool().unwrap().sweep_owed;
+    owed.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn sweep_from_a_resident(storage: &Storage<TestPlatform>) {
+    let live = storage.live_pool().unwrap();
+    let resident = live.records().iter().position(|record| {
+        let ident = record.ident.load(std::sync::atomic::Ordering::Relaxed);
+        super::word::state(ident) == SlotState::Resident
+    });
+    let mut access = live.lock().unwrap();
+    access.tables().state.cursor_expiry = resident.expect("a resident");
+    access.release();
 }
 
 /// Holds shard 0's gate until the guard drops, so its next try refuses `Contended`.

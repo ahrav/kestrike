@@ -43,6 +43,7 @@ fn readers(sources: &[(String, String)]) -> Vec<String> {
 
 #[test]
 fn reach_tokens_appear_only_under_the_five_reader_modules() {
+    let _memory = crate::host::plan::tests::holding_mib(350);
     let sources = workspace();
     let records = "crates/kestrike/src/failover/records.rs";
     assert!(

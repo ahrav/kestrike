@@ -92,7 +92,7 @@ fn texts(value: &Value, what: &str) -> Result<Vec<Text>, Fault> {
         .collect()
 }
 
-fn selector_fault(error: selector::Error) -> Fault {
+pub(super) fn selector_fault(error: selector::Error) -> Fault {
     match error {
         selector::Error::Refused(refusal) => Fault::new("Refusal", refusal.reason().clone()),
         selector::Error::Fault(words) => Fault::new("ValueError", words),

@@ -110,35 +110,37 @@ fn rolled(rolls: Rolls) -> Read {
 
 #[test]
 fn owners_that_start_again_by_themselves_inside_one_window_cost_a_sound_wave_no_tick_of_the_hold() {
-    for hosts in [8, 24, 96] {
-        for cap in [1, 3] {
-            for window in [1, 3] {
-                let longest = window as usize + 1;
-                for (out, away) in [
-                    (1, 0),
-                    (1, 1),
-                    (1, longest),
-                    (longest, 0),
-                    (longest, longest),
-                ] {
-                    let rolls = Rolls {
-                        hosts,
-                        window,
-                        cap,
-                        out,
-                        away,
-                    };
-                    let read = rolled(rolls);
-                    let ended = (read.admitted, read.done, read.halt, read.alarmed);
-                    assert_eq!(
-                        ended,
-                        (hosts as usize, 2, None, false),
-                        "{rolls:?}: {read:?}"
-                    );
-                    let unheld = with_plant(Plant::PairHoldUnread, || rolled(rolls));
-                    assert_eq!(read, unheld, "{rolls:?}: the wave with the hold unread");
-                }
-            }
+    let zones: Vec<_> = [8, 24, 96]
+        .into_iter()
+        .flat_map(|hosts| [1, 3].map(|cap| (hosts, cap)))
+        .flat_map(|(hosts, cap)| [1, 3].map(|window| (hosts, cap, window)))
+        .collect();
+    crate::failover::sim::on_threads(zones.len(), |at| {
+        let (hosts, cap, window) = zones[at];
+        let longest = window as usize + 1;
+        for (out, away) in [
+            (1, 0),
+            (1, 1),
+            (1, longest),
+            (longest, 0),
+            (longest, longest),
+        ] {
+            let rolls = Rolls {
+                hosts,
+                window,
+                cap,
+                out,
+                away,
+            };
+            let read = rolled(rolls);
+            let ended = (read.admitted, read.done, read.halt, read.alarmed);
+            assert_eq!(
+                ended,
+                (hosts as usize, 2, None, false),
+                "{rolls:?}: {read:?}"
+            );
+            let unheld = with_plant(Plant::PairHoldUnread, || rolled(rolls));
+            assert_eq!(read, unheld, "{rolls:?}: the wave with the hold unread");
         }
-    }
+    });
 }

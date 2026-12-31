@@ -1,12 +1,7 @@
 #![cfg(target_os = "linux")]
 
-use std::fs;
-
-use kestrike_tools::json::{self, Value};
-
-use crate::quint_check::tree;
-use crate::quint_family_cli::member;
-use crate::quint_starting_cli::{SILENT, declared, listing, run};
+use crate::quint_endbind_cli::listed_as_registered;
+use crate::quint_starting_cli::{SILENT, run};
 
 #[rustfmt::skip]
 const CASES: [(&str, &str); 104] = [
@@ -116,66 +111,9 @@ const CASES: [(&str, &str); 104] = [
     ("displaced-replay", "ok"),
 ];
 
-fn named() -> Vec<&'static str> {
-    CASES.iter().map(|(name, _)| *name).collect()
-}
-
-fn array(text: &str) -> Vec<Value> {
-    match json::parse_unique(text) {
-        Ok(Value::Array(rows)) => rows,
-        other => panic!("the text is an array: {other:?}"),
-    }
-}
-
 #[test]
-fn the_tool_lists_the_family_s_cases_at_their_place_with_the_outcomes_the_registry_pins() {
-    let pairs: Vec<&str> = named()
-        .into_iter()
-        .flat_map(|name| ["--case", name])
-        .collect();
-    let (code, out, err) = listing(&pairs);
-    assert_eq!((code, err.as_str()), (Some(0), ""));
-    let registry = fs::read_to_string(tree().join("verification/quint/expected.json"))
-        .expect("the registry reads");
-    let Ok(Value::Object(registry)) = json::parse_unique(&registry) else {
-        panic!("the registry is an object");
-    };
-    let Value::Object(pins) = member(&registry, "cases") else {
-        panic!("the registry holds its cases");
-    };
-    let listed = array(&out);
-    assert_eq!(listed.len(), CASES.len());
-    for (case, (name, outcome)) in listed.iter().zip(CASES) {
-        let Value::Object(case) = case else {
-            panic!("a listed case is an object");
-        };
-        assert_eq!(json::text(member(case, "name")), format!("\"{name}\""));
-        assert_eq!(declared(case), outcome, "{name}");
-        let Value::Object(pin) = member(pins, name) else {
-            panic!("the registry pins {name}");
-        };
-        let pinned = json::text(member(pin, "outcome"));
-        assert_eq!(pinned, format!("\"{outcome}\""), "{name}");
-        let counted = outcome.starts_with("ok ");
-        assert_eq!(pin.get("distinct").is_some(), counted, "{name}");
-    }
-
-    let (code, out, err) = listing(&["--fields"]);
-    assert_eq!((code, err.as_str()), (Some(0), ""));
-    let whole: Vec<String> = array(&out)
-        .iter()
-        .map(|case| match case {
-            Value::Object(case) => json::text(member(case, "name"))
-                .trim_matches('"')
-                .to_owned(),
-            other => panic!("a listed case is an object: {other:?}"),
-        })
-        .collect();
-    let first = whole.iter().position(|name| name.starts_with("displaced-"));
-    let first = first.expect("the listing holds the family");
-    let behind = first + CASES.len();
-    assert_eq!(whole[first..behind], named());
-    assert_eq!(whole[behind], "shell-typecheck");
+fn the_tool_lists_the_family_s_cases_with_the_outcomes_the_registry_pins() {
+    listed_as_registered("displaced", &CASES, "tail-", Some("shell-typecheck"));
 }
 
 #[test]

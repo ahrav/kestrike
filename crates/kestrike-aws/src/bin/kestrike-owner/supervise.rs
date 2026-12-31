@@ -28,7 +28,7 @@
 //!   `kestrike-owner: supervise: agent none: CLASS` once on standard error, builds no agent and
 //!   supervises as it does with one. Every end is followed by the next start,
 //!   behind the policy's backoff, or with no wait behind a planned end of a run of 50 s or longer, but two: a
-//!   refusal of the child's command line, configuration, key file or a value of its start, and the end of
+//!   refusal of the child's command line, configuration, key file, host or a value of its start, and the end of
 //!   its store cycle. Behind either the supervision ends with the child's status, and the next start is an
 //!   operator's. A child runs the executable that stands at this executable's path at that start. The shell
 //!   opens the state directory by its path once, behind the admission: a directory that the same user or
@@ -444,7 +444,7 @@ pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) 
         Ok(Stopped::Last(code)) if *code == i32::from(REFUSED) => {
             let line = format!(
                 "the child ended with status {code}, a refusal of its command line, its configuration, its \
-                 key file or a value of its start: no next child is started, and the next start follows its \
+                 key file, its host or a value of its start: no next child is started, and the next start follows its \
                  operator's correction"
             );
             (REFUSED, Some(line))
