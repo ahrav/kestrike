@@ -71,6 +71,7 @@ test_module! { mod purge_above; }
 mod readmitted;
 mod report_match;
 mod second_load;
+mod spent_page;
 mod stale_owner;
 mod store_fault;
 
@@ -734,6 +735,8 @@ struct World {
     /// [`open`] starts and no other: a tenure started beside it, as a fleet's is ([`Serving::started`]), keeps
     /// its device's own bound.
     capture_bound: Option<usize>,
+    /// Whether the client of each tenure [`open`] starts holds the owner's PUT grant and a buffer to upload from.
+    uploads: bool,
     untrusted: bool,
 }
 
@@ -1024,6 +1027,7 @@ impl World {
             repairs: Vec::new(),
             image,
             capture_bound: None,
+            uploads: false,
             untrusted: false,
         }
     }
@@ -3707,6 +3711,8 @@ struct Grounds {
     buffers: crate::storage::BufferArena<TestPlatform>,
     packets: [crate::storage::BufferArena<TestPlatform>; 2],
     releases: Releases,
+    /// The buffer a client uploads from, for a tenure whose client may PUT ([`World::uploads`]).
+    uploads: Option<crate::storage::BufferArena<TestPlatform>>,
     /// The clock a fleet tenure's recovery fencer times its device steps on, which outlives the tenure as its arena
     /// does.
     fencer: fleet::owners::FencerClock,
@@ -3742,6 +3748,7 @@ impl Grounds {
                 super::packet::test_arena(32, 16384),
             ],
             releases: Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
+            uploads: None,
             fencer: fleet::owners::FencerClock::default(),
         }
     }
@@ -3856,7 +3863,8 @@ fn serve_rounds<R>(
     mut round: impl for<'w> FnMut(&mut World, &mut Serving<'w>),
     body: impl for<'w> FnOnce(&mut World, &mut Serving<'w>, MetadataOutcome) -> R,
 ) -> R {
-    let grounds = Grounds::over(storage(1));
+    let mut grounds = Grounds::over(storage(1));
+    grounds.uploads = (world.uploads).then(|| crate::storage::owner_fixture::arena(1));
     let pools = Pools::new(&grounds);
     let mut serving = open(world, (&grounds, &pools), taken, source, 0);
     // Every tenure's bootstrap, a nested one's included, runs unarmed; the guard is armed once the loop ends, and
@@ -3952,7 +3960,7 @@ fn open<'w>(
         principals: &PRINCIPALS[..1],
         entries: &entries()[..1],
         epoch: 1,
-        put: &[],
+        put: &PRINCIPALS[..usize::from(grounds.uploads.is_some())],
     };
     // Each successor's owner and client take their boot nonces from the count of successors served.
     world.served += 1;
@@ -4027,13 +4035,16 @@ impl<'w> Serving<'w> {
             scripted,
             "the owner's boot nonce is the one scripted for the world's count of successors served"
         );
+        let sources = grounds.uploads.as_ref().map_or_else(Box::default, |arena| {
+            super::sources(arena, 1, &mut EngineBudget::new(1 << 20)).expect("a source slot")
+        });
         let client = super::owner_tests::configured_client(
             0,
             super::owner_tests::client_config(0),
             &pools.client,
             &grounds.releases,
             client_end,
-            Box::default(),
+            sources,
             boot_nonce(world.served, 2),
             Arc::clone(&world.routes),
         );
