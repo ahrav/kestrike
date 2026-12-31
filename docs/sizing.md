@@ -840,24 +840,25 @@ the pass can outlast the cap on a loaded volume. Beside any other pass a transfe
 half, and so does a restart request 60 seconds or more behind the resume for the
 first four fifths of its deadline.
 
-Another session ran a restart request, and a second one 22 s behind it, at
-seven instants of an owner of 7,142,858 objects of 2,048 bytes on the
-plan's simulated EBS volume, under 300 changes a second, with every request
-reading the half. Its passes took 23.44 s and followed one another 1.21 s
-apart. At four instants both requests ended `resumed-deadline`: the second
-met the next pass with 14 to 20 s left, and by that session's arithmetic
-the head stood about 8,400, 9,000, 9,600 and 10,200 blocks above the cut.
-A pass of that owner lets in 7,032 blocks at 300 a second, so its wider
-reach is 8,330 blocks where the tenure's projection counts that pace and
-that pass, 137 above the half. By that figure none of the four stands inside
-it, so there a restart drops the pass at four fifths of its deadline alone. A slower pace widens it: at 200 changes a second such a
-pass lets in 4,688 blocks and the reach is 10,674. A third request sent at the
-second resume meets the same pass with at most 7.3 s left and ends behind
-its Publish. The projection reads the fastest of the tenure's last windows
-and its last pass's measured time, so it can count more than those figures
-and leave a narrower reach. These figures are
-arithmetic over that session's rows: no run of the wider reach on an owner
-of that size stands behind them.
+Another session ran a restart request, and a second one 22 s behind it, at seven
+instants of an owner of 7,142,858 objects of 2,048 bytes on the plan's simulated
+EBS volume, under 300 changes a second, with every request reading the half. Its
+passes took 23.44 s and followed one another 1.21 s apart. At four instants both
+requests ended `resumed-deadline`: the second met the next pass with 14 to 20 s
+left, and by that session's arithmetic the head stood about 8,400, 9,000, 9,600
+and 10,200 blocks above the cut. A pass of that owner lets in 7,032 blocks at
+300 a second, so its wider reach is 8,330 blocks where the tenure's projection
+counts that pace and that pass, 137 above the half. By that figure none of the
+four stands inside it, so there a restart drops the pass at four fifths of its
+deadline alone. A slower pace widens it: at 200 changes a second such a pass
+lets in 4,688 blocks and the reach is 10,674. A third request sent at the second
+resume meets the same pass with at most 7.3 s left and ends behind its Publish.
+The projection reads the fastest of the tenure's last windows and its last
+pass's measured time, so it can count more than those figures and leave a
+narrower reach. These figures are arithmetic over that session's rows, of a
+volume that kept 16,387 delta blocks: no run of the wider reach on an owner of
+that size stands behind them. A new volume takes 65,539 for those keys, and all
+four stand inside its half of 32,769.
 
 The time of a pass that an exit waits for holds a turn of the owner for each
 41 key slots of its walk

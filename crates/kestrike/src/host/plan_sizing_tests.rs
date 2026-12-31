@@ -863,6 +863,16 @@ fn the_sizing_page_states_the_plan_s_figures() {
         reach(300) - half
     ));
     assert_eq!([reach(300), reach(200)], [8_330, 10_674]);
+    let fresh = Sizing::of(64 * GIB, 7_142_858, 2_048, 2 * GIB, None).expect("a new volume plans");
+    assert!(met.iter().all(|above| *above <= fresh.delta_blocks / 2));
+    page.states(&format!(
+        "These figures are arithmetic over that session's rows, of a volume that kept {} delta blocks: no run of \
+         the wider reach on an owner of that size stands behind them. A new volume takes {} for those keys, and \
+         all four stand inside its half of {}.",
+        grouped(room),
+        grouped(fresh.delta_blocks),
+        grouped(fresh.delta_blocks / 2)
+    ));
     page.states(&format!(
         "at 200 changes a second such a pass lets in {} blocks and the reach is {}.",
         grouped(lets(200)),
