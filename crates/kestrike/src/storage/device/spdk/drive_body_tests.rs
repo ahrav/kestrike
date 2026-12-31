@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 
 use super::*;
@@ -596,17 +597,37 @@ fn under_its_body_an_owner_stops_by_plan_and_ends_by_a_panic_with_fills_and_hits
     );
 }
 
+thread_local! {
+    static LIFE: RefCell<Option<Arc<()>>> = const { RefCell::new(None) };
+}
+
+#[derive(Default)]
+struct Lives([Arc<()>; 2]);
+
+impl Lives {
+    /// The calling thread counts as one of `owner` until the thread ends.
+    fn enter(&self, owner: usize) {
+        LIFE.set(Some(Arc::clone(&self.0[owner])));
+    }
+
+    fn live(&self, owner: usize) -> bool {
+        Arc::strong_count(&self.0[owner]) > 1
+    }
+}
+
 struct Quiet {
     dir: std::path::PathBuf,
     asks: bool,
     leaks: bool,
     unwinds: bool,
+    falls: bool,
     deaf: bool,
     unmapped: bool,
     bare: bool,
     released: AtomicBool,
     places: [AtomicU64; 2],
     began: [AtomicU64; 2],
+    lives: Lives,
     ends: std::sync::Mutex<Vec<(usize, bool)>>,
     said: std::sync::Mutex<Vec<String>>,
 }
@@ -626,18 +647,25 @@ impl Quiet {
             asks,
             leaks,
             unwinds: false,
+            falls: false,
             deaf: false,
             unmapped: false,
             bare: false,
             released: AtomicBool::new(false),
             places: [AtomicU64::new(0), AtomicU64::new(0)],
             began: [AtomicU64::new(0), AtomicU64::new(0)],
+            lives: Lives::default(),
             ends: std::sync::Mutex::default(),
             said: std::sync::Mutex::default(),
         }
     }
     fn unwinding(mut self) -> Self {
         self.unwinds = true;
+        self
+    }
+
+    fn falling(mut self) -> Self {
+        self.falls = true;
         self
     }
 
@@ -657,11 +685,8 @@ impl Quiet {
     }
 
     fn works(&self, asked: bool) -> bool {
-        let begun = self.begun();
-        let ends = self.ends.lock().unwrap();
-        let ended = |owner: usize| ends.iter().filter(|(by, _)| *by == owner).count() as u64;
-        let ends = |owner: usize| !(self.deaf && owner == 1) && ended(owner) < begun[owner];
-        begun.contains(&0) || (asked && [0, 1].into_iter().any(ends))
+        let ends = |owner: usize| !(self.deaf && owner == 1) && self.lives.live(owner);
+        self.begun().contains(&0) || (asked && [0, 1].into_iter().any(ends))
     }
 
     fn begun(&self) -> [u64; 2] {
@@ -693,6 +718,10 @@ impl owner_body::Owner for Quiet {
 
     fn place(&self, owner: usize, _: Kept) -> Result<(), String> {
         let earlier = self.places[owner].fetch_add(1, Ordering::AcqRel);
+        assert!(
+            !(self.falls && owner == 0),
+            "planted in the first part of owner 0's first start"
+        );
         let planted = self.unwinds && owner == 1 && earlier == 1;
         assert!(
             !planted,
@@ -737,6 +766,7 @@ impl owner_body::Owner for Quiet {
     }
 
     fn tenure<'l>(&self, held: Held<'l, '_, '_, Self>) -> Tenure<(), ()> {
+        self.lives.enter(held.owner);
         let earlier = self.began[held.owner].fetch_add(1, Ordering::AcqRel);
         let asked = self.asks && held.owner == 1 && earlier == 0;
         while self.deaf && held.owner == 1 && !self.released.load(Ordering::Acquire) {
@@ -932,6 +962,7 @@ where
         holder,
         ranges: &ranges,
         policy: Policy::new(terms, None).unwrap(),
+        ended: None,
         time: &crate::host::time_namespace::Source::INITIAL,
         stop: &stop,
         now_us: &mut now_us,
@@ -1397,10 +1428,12 @@ struct Waits {
     clock: AtomicU64,
     gave: AtomicU64,
     given: AtomicBool,
+    ended: AtomicBool,
     asks: bool,
     quits: Option<usize>,
     carried: std::sync::Mutex<Vec<(usize, Option<usize>)>>,
     began: [AtomicU64; 2],
+    lives: Lives,
     seen: std::sync::Mutex<Vec<Seen>>,
 }
 
@@ -1454,13 +1487,16 @@ impl Waits {
         let (proof, stuck) = match how {
             Silent::Drops => {
                 drop(disk);
-                self.given.store(true, Ordering::Release);
+                self.ended.store(true, Ordering::SeqCst);
+                self.given.store(true, Ordering::SeqCst);
                 let cause = Some("its last close: Draining { outstanding: 1 }".to_owned());
                 let place = Place::Volume;
                 (None, vec![Stuck { place, cause }])
             }
             Silent::Stops => {
                 let stopped = Devices::<Lease<'_>, Burst<'_, EnaPort<'_>>>::driver(&lending, disk);
+                self.ended.store(true, Ordering::SeqCst);
+                self.given.store(true, Ordering::SeqCst);
                 (
                     Some(stopped.expect("the disable proves the stop")),
                     Vec::new(),
@@ -1510,6 +1546,7 @@ impl crate::host::several::Serves<TestPlatform, Scripted, Leased> for Waits {
         self.seen.lock().unwrap().push(seen);
         let carried = (frame.owner, crate::host::panic_note::owner());
         self.carried.lock().unwrap().push(carried);
+        self.lives.enter(frame.owner);
         self.began[frame.owner].fetch_add(1, Ordering::AcqRel);
         if let Some(how) = self.silent.filter(|_| frame.owner == 0) {
             return self.silent(frame, how);
@@ -1705,9 +1742,10 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
     let stopped = || [0, 1].map(|owner| owner_body::Owner::port_stopped(&ranged, owner));
     let (up, under, passed) = (Cell::new(false), Cell::new(false), Cell::new(0));
     let behind = [Cell::new(None::<u64>), Cell::new(None)];
-    let works = || {
+    let works = |asked: bool| {
         let gives = ground.silent.is_some() && !serves.given.load(Ordering::Acquire);
-        gives || begun().contains(&0)
+        let ends = |owner: usize| serves.lives.live(owner);
+        gives || begun().contains(&0) || (asked && [0, 1].into_iter().any(ends))
     };
     let ran = looped_by(
         crate::host::several::guarded(drive, ranged.serial(), &said),
@@ -1717,9 +1755,15 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
             under.set(under.get() || (inside && held));
             frames.turned.store(inside, Ordering::Release);
             let serving = begun().iter().all(|began| *began > 0);
-            let step = match (works(), behind[0].get()) {
+            let step = match (works(false), behind[0].get()) {
                 (true, _) => 1,
-                (false, None) => 100_000,
+                (false, None) => {
+                    serves.given.store(false, Ordering::SeqCst);
+                    if serves.ended.load(Ordering::SeqCst) {
+                        serves.given.store(true, Ordering::SeqCst);
+                    }
+                    100_000
+                }
                 (false, Some(_)) => 0,
             };
             let now = match serving {
@@ -1754,7 +1798,7 @@ fn served(case: &str, ground: Ground<'_>) -> Served {
             let asks = serving && (again || !ground.again) && ground.silent.is_none();
             stop.store(asks, Ordering::Release);
         },
-        |_| works(),
+        works,
         |owners| {
             let ran = several.run(&admitted, owners, &ranged, &said);
             ran.unwrap_or_else(|unstarted| panic!("the counts agree: {unstarted:?}"))
@@ -2312,38 +2356,56 @@ fn a_contained_panic_of_an_owner_whose_port_is_not_known_stopped_reads_a_lost_po
 }
 
 #[test]
+fn an_owner_that_never_started_is_said_to_start_no_more_behind_a_port_that_is_not_proven_stopped() {
+    let (drive, _registration) = leased_drive("several-never-started");
+    let quiet = Quiet::new(false, false).falling().bare();
+    let ran = looped(drive, &quiet, |_| {});
+    let places = [0, 1].map(|owner: usize| quiet.places[owner].load(Ordering::Acquire));
+    assert_eq!(
+        (&ran.held[..], places),
+        (&[0][..], [1, 0]),
+        "premise: owner 0 unwound in its first start, and owner 1 never started"
+    );
+    let said = quiet.said.lock().unwrap().clone();
+    let own: Vec<&String> = said
+        .iter()
+        .filter(|line| line.starts_with("owner 1 "))
+        .collect();
+    assert!(
+        own.len() == 1
+            && own[0]
+                .starts_with("owner 1 starts no more: the port of owner 0 is not proven stopped, "),
+        "{said:?}"
+    );
+}
+
+#[test]
 fn an_owner_whose_thread_does_not_end_is_named_four_drain_bounds_behind_the_stop_of_all() {
     use crate::host::several::waited;
 
     let (drive, _registration) = leased_drive("several-deaf");
     let quiet = Quiet::new(false, false).deaf();
-    let mut since = 0_u32;
+    let (mut since, mut reads, mut ended) = (0_u32, Vec::new(), Vec::new());
     let ran = looped(drive, &quiet, |stop| {
         stop.store(quiet.begun() == [1, 1], Ordering::Release);
-        if quiet.ends.lock().unwrap().is_empty() {
+        if quiet.works(true) {
             return;
         }
         since += 1;
-        let said = quiet.said.lock().unwrap().clone();
-        match since {
-            1_100 => assert_eq!(
-                said,
-                Vec::<String>::new(),
-                "110 s behind the stop nothing is said"
-            ),
-            1_300 => {
-                assert_eq!(
-                    said,
-                    [waited(1, 120)],
-                    "the owner whose thread still runs is named once"
-                );
-                let ended = quiet.ends.lock().unwrap().clone();
-                assert_eq!(ended, [(0, true)], "premise: the other owner ended whole");
-                quiet.released.store(true, Ordering::Release);
-            }
-            _ => {}
+        if [1_100, 1_300].contains(&since) {
+            reads.push(quiet.said.lock().unwrap().clone());
+        }
+        if since == 1_300 {
+            ended = quiet.ends.lock().unwrap().clone();
+            quiet.released.store(true, Ordering::Release);
         }
     });
+    assert_eq!(
+        reads,
+        [vec![], vec![waited(1, 120)]],
+        "110 s behind the stop nothing is said, and 130 s behind it the owner whose thread still runs is named once"
+    );
+    assert_eq!(ended, [(0, true)], "premise: the other owner ended whole");
     assert_eq!(ran.over, crate::host::owners::Over::Requested);
     assert_eq!(*quiet.said.lock().unwrap(), [waited(1, 120)]);
 }
@@ -2433,8 +2495,33 @@ fn a_lent_driver_s_stop_gives_its_proof_once_the_device_answered_and_none_past_f
     assert_eq!(
         (calls.get(), STOP_BOUND_US),
         (5, 4 * DRAIN_BOUND_US),
-        "the stop reads its clock at its start and behind each of four polls, one drain bound apart"
+        "the stop reads its clock at its start and ahead of each of four polls, one drain bound apart"
     );
+    finish();
+}
+
+#[test]
+fn an_owner_that_stands_past_its_bound_between_two_looks_finds_its_answered_driver_proven() {
+    use crate::host::several::{STOP_BOUND_US, stopped};
+
+    let mut drive = local_drive("several-stood");
+    let mut ending = owner(&mut drive, 0);
+    opened(&mut ending, 1);
+    finish();
+    stall();
+    let (clock, looked) = (Cell::new(0_u64), count(Call::Poll));
+    let now_us = || {
+        if clock.get() == 0 && count(Call::Poll) > looked {
+            answering();
+            clock.set(STOP_BOUND_US);
+        }
+        clock.get()
+    };
+    let proof = stopped(&mut ending.disk, now_us, || {});
+    assert_eq!(clock.get(), STOP_BOUND_US, "premise: the owner stood");
+    let proof = proof.expect("the device answered while the owner stood");
+    ending.registration.device_stopped(proof).unwrap();
+    assert_eq!(ending.registration.devices(), 0);
     finish();
 }
 

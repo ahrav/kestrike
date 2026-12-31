@@ -1333,7 +1333,7 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
                 }
                 let own = match transfers(&planned) {
                     true => None,
-                    false => self.own_cut(owner),
+                    false => self.own_cut(owner).map(|(_, cut)| cut),
                 };
                 let kept = roll.kept.or(own);
                 match self.publication_stands(owner, &record, (again, kept)) {

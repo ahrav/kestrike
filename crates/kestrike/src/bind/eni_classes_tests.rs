@@ -1,8 +1,8 @@
 use super::binder::{BindError, BindRequest, EniRequest};
 use super::binder_tests::{ALLOWLISTED, PEERS, neighbors_untouched, new_binder, untouched};
 use super::eni::{EniClass, EniClasses, EniError};
-use super::fake_links::{self, Address};
-use super::fake_routes::{self, Hop, READ6, Route, Rule};
+use super::fake_links::{self, Address, Link};
+use super::fake_routes::{self, Hop, READ4, READ6, Route, Rule};
 use super::fixture::{ENI, ENI_MAC, FakeKernel, FakeMetadata, Fixture};
 
 pub(super) const ROUTES: &str = "ip -4 -o route show table all dev ens6";
@@ -34,6 +34,40 @@ fn labeled() -> Address {
 /// A rule that selects by a device whose name holds a newline, as `ip`
 /// prints it: the words behind the newline stand on a line no index leads.
 const RULE_WITH_A_NEWLINE: &str = "100:\tfrom all iif x\nwords behind a newline\n";
+/// The name of that rule's device.
+const NAME_WITH_A_NEWLINE: &str = "x\nwords behind a newline";
+
+/// Scripts `kernel` to print `rules` as its IPv4 rule listing. Where the
+/// text ends with [`RULE_WITH_A_NEWLINE`], whose printed line the
+/// fixture's kernel cannot cut into a rule's members, it scripts as well
+/// what the capture's program of the links and the IPv4 rules prints on
+/// the same host: the kernel's three rules, the rule of [`POLICY_RULE`]
+/// where `rules` holds it, and that rule with its device's name as one
+/// string; and a link listing in which the fixture's other device holds
+/// that name, as the device a rule selects by does.
+fn set_rules(kernel: &FakeKernel, rules: &str) {
+    set(kernel, RULES, Some(rules.into()));
+    let Some(ahead) = rules.strip_suffix(RULE_WITH_A_NEWLINE) else {
+        return;
+    };
+    let own = |priority, table| Rule::lookup(priority, table).protocol(2);
+    let mut listed = vec![own(0, 255), own(32766, 254), own(32767, 253)];
+    if ahead.ends_with(POLICY_RULE) {
+        let policy = Rule::lookup(32765, 10001).from("10.0.1.5", None);
+        listed.push(policy.protocol(0));
+    }
+    let stray = format!(
+        ",{{\"priority\":100,\"src\":\"all\",\"iif\":{},\"protocol\":\"0\"}}]\n",
+        fake_links::quoted(NAME_WITH_A_NEWLINE)
+    );
+    let listed = fake_routes::rules_json(&listed).replacen("]\n", &stray, 1);
+    set(kernel, READ4[1], Some(listed));
+    let links = [
+        Link::ether(5, "ens5", "0a:00:00:00:00:01").altname(NAME_WITH_A_NEWLINE),
+        fake_links::ens6(),
+    ];
+    set(kernel, READ4[0], Some(fake_links::json_numeric(&links)));
+}
 
 fn listed(entries: &[&str]) -> EniClass {
     EniClass {
@@ -111,7 +145,7 @@ fn the_capture_returns_its_first_refusal_over_the_listings_of_a_configured_secon
         let kernel = FakeKernel::new(&fixture.host);
         set(&kernel, ROUTES, routes);
         set_addresses(&kernel, &[address]);
-        set(&kernel, RULES, Some(rules.into()));
+        set_rules(&kernel, rules);
         let state = fixture.host.net_state(&kernel, "ens6");
         assert_eq!(state.map(drop), expected, "{name}");
     }
@@ -293,7 +327,7 @@ fn a_class_reads_none_only_where_the_capture_read_its_listings_whole() {
         let kernel = FakeKernel::new(&fixture.host);
         set(&kernel, ROUTES, Some(format!("{MAIN}{POLICY}{LOCAL}")));
         set_addresses(&kernel, &[address]);
-        set(&kernel, RULES, Some(rules.into()));
+        set_rules(&kernel, rules);
         let (state, classes) = read(&fixture, &kernel);
         assert_eq!(state, Err(EniError::Unverifiable(refusal)), "{name}");
         assert_eq!(classes, EniClasses::default(), "{name}");
@@ -440,10 +474,7 @@ fn a_device_event_at_the_classes_reading_leaves_the_bind_s_result() {
 }
 
 pub(super) const COMPLETE: &str = "ip -4 -o route show table all";
-/// The entry the kernel lists at the root of an IPv6 table that holds no route to `::/0`, as one line of
-/// `proc/net/ipv6_route`.
-pub(super) const ROOT6: &str = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 \
-                                00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n";
+pub(super) use super::fixture::ROOT6;
 const LINK_LOCAL6: &str = "fe80000000000000081122fffe334455 03 40 20 80     ens6\n";
 /// The ENI's link-local address of [`LINK_LOCAL6`], as `ip` prints it.
 const ADDRESS6: &str = "fe80::811:22ff:fe33:4455";
@@ -1070,6 +1101,11 @@ fn a_name_is_an_altname_field_s_and_a_word_ends_at_ascii_white_space() {
             let expected = match family == RULES {
                 true => {
                     set(&kernel, RULES, Some(format!("{HOST_RULES}{rule}\n")));
+                    // A rule that names no name of the ENI selects by a device the host holds: a
+                    // name that no link held would refuse the capture for the rule's attachment.
+                    if !names {
+                        fixture.netdev(device, "0000:00:09.0", "0a:00:00:00:00:09", 0x1003);
+                    }
                     rule.replacen('\t', " ", 1)
                 }
                 false => {

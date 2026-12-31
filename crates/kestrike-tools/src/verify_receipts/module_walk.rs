@@ -45,16 +45,15 @@ const SINGLE_VALUED: [&str; 8] = [
 
 static ATTRIBUTES: LazyLock<Regex> = LazyLock::new(|| compiled(ATTRIBUTE));
 
-/// An `include!(` at a line's start through the quote of its file's name.
-static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r#"(?m)^[ \t]*(?:(?:::)?(?:core|std)::)?include!\({SPACE}*""#
-    ))
-});
+/// The call of the standard library's `include!` by its rooted path, which no macro of a crate takes,
+/// at a line's start through the quote of its file's name.
+static INCLUDE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r#"(?m)^[ \t]*::core::include!\({SPACE}*""#)));
 
-/// The file's name in code, from its quote through the `;` of the call.
+/// The file's name in code, from its quote through the `;` of the call: one with no escape, which
+/// the compiler decodes and this walk does not.
 static INCLUDED: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r#"\A"([^"]+)"{SPACE}*\){SPACE}*;"#)));
+    LazyLock::new(|| compiled(&format!(r#"\A"([^"\\]+)"{SPACE}*\){SPACE}*;"#)));
 
 /// Blank and attributes alone, the whole text between an attribute and the call under it.
 static ATTRIBUTES_BELOW: LazyLock<Regex> =
@@ -520,7 +519,9 @@ fn item_conditions(read: &Read, item: &Item) -> Vec<String> {
 /// `path_values` returns the `path` values above `item` and a flag indicating whether any
 /// `path` attribute is plain: `#[path = "file"]` itself, where a value inside `cfg_attr` holds
 /// only in the builds that meet its condition. A value is the text between the quotes of a
-/// string, escapes as written.
+/// string. A cooked string with an escape, which the compiler decodes and this walk does not, gives
+/// no value, and a plain one leaves its item without a place. An attribute whose `#` stands apart
+/// from its `[` is not read: its item keeps the default place.
 fn path_values(read: &Read, item: &Item) -> (Vec<String>, bool) {
     let masked = read.masked();
     let lines = item.attributes();
@@ -535,7 +536,10 @@ fn path_values(read: &Read, item: &Item) -> (Vec<String>, bool) {
             let Some(value) = read.source.views.string(at).filter(|_| edge && quoted) else {
                 continue;
             };
-            values.push(value.to_owned());
+            let escaped = text.as_bytes().get(found.end()) == Some(&b'"') && value.contains('\\');
+            if !escaped {
+                values.push(value.to_owned());
+            }
             plain |= PLAIN_VALUE
                 .find(text)
                 .is_some_and(|opened| start + opened.end() == at);

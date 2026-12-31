@@ -3,7 +3,7 @@
 use super::auth::{AuthError, FRESH_FIRST_BLOCKS, KeyRing};
 use super::auth_tests::{CLIENT_NONCE, get, rings, sealed};
 use super::datagram::{HEADER_LEN, MAX_DATAGRAM, PeerId};
-use super::frame::tests::{CORPUS, vector};
+use super::frame::tests::{corpus_file, vector};
 use super::frame::{
     Direction, FrameError, HEADER_TAG_INPUT_LEN, HEADER_TAG_LABEL, Header, HeaderTagInput, Kind,
     MacInput, parse, put_body_at,
@@ -394,7 +394,7 @@ fn the_first_fragment_of_a_cut_upload_of_several_carries_a_pad_and_no_other_fram
     let (_, client) = rings();
     let (first, body) = cut_first(&client);
     assert_eq!(first.len(), 192 + 16 + SHORT + 8_072);
-    let seed = std::fs::read(format!("{CORPUS}/cut-put-data-first")).expect("the seed");
+    let seed = corpus_file("cut-put-data-first");
     assert_eq!(seed, first, "the fuzz seed of a padded frame is this frame");
     assert_eq!(first.len(), MAX_DATAGRAM);
     assert_eq!(first[208..208 + SHORT], [0; SHORT], "the pad as sealed");

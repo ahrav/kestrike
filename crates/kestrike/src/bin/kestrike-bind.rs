@@ -1099,7 +1099,11 @@ fn unverifiable(what: &str) -> Option<String> {
              another of its addresses, that address's brd or the last address of its prefix"
         }
         "deprecated" => "an IPv4 address of the interface is deprecated",
-        "ipv6" => "the interface holds an IPv6 address other than one link-local address",
+        "ipv6" => {
+            "the interface holds an IPv6 address other than one link-local address, or an IPv6 \
+             address arrived on it between the tool's two reads of its addresses, where a second \
+             bind can pass"
+        }
         "text" => {
             "a line behind the routes of the IPv4 ip listing opens with no index, as the words \
              behind a newline in the device name of an IPv4 rule print, or an alternative name \
@@ -1109,8 +1113,8 @@ fn unverifiable(what: &str) -> Option<String> {
             "the IPv4 route listings show no route with no encapsulation that lists a table, or \
              the IPv6 route listing holds a route with no table, or, in a network namespace \
              that holds an IPv6 address, or that holds none while the kernel's own listing of \
-             its IPv6 routes holds a route or could not be read, no route outside the main \
-             table, as where the host's table names file names a table all"
+             its IPv6 routes holds a route, no route outside the main table, as where the \
+             host's table names file names a table all"
         }
         "network" => UNSHOWN,
         "name" => {
@@ -1169,9 +1173,10 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
                 "a route of the interface of --eni {eni} lies outside what a release restores, \
                  a route of the host stands beside one of its routes or could leave with the \
                  interface or its addresses, the IPv4 listing of every table holds a route \
-                 under the interface's name that the IPv4 listing by device does not, or a \
-                 route of a listing could not be read; kestrike-bind --help states the routes a \
-                 bind admits"
+                 under the interface's name that the IPv4 listing by device does not, the \
+                 kernel's own listing of its IPv6 routes, /proc/net/ipv6_route, holds a line on \
+                 the interface that the IPv6 ip listing does not account for, or a route of a \
+                 listing could not be read; kestrike-bind --help states the routes a bind admits"
             ),
             classes,
         ),
@@ -1179,10 +1184,14 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
             &format!(
                 "a word behind the priority of an IPv4 rule that the capture read is the name of \
                  the interface of --eni {eni}, a word of one of its altnames or one of its \
-                 addresses, as a table's or a protocol's name can be, or the iif or oif of an \
-                 IPv6 rule is, whole, that name or one of its altnames, or its src or dst the \
-                 interface's link-local address, or a rule of the IPv6 listing stands outside \
-                 the form the tool takes"
+                 addresses, as a table's or a protocol's name can be, or the iif or oif of a \
+                 rule of either family is, whole, that name or one of its altnames, or the src \
+                 or dst of an IPv6 rule is the interface's link-local address, or the iif or oif \
+                 of a rule of either family stands without the kernel's mark of a detached name \
+                 and no link of the link listing of that rule's own ip process holds that name, \
+                 as a rule made by an alternative name that was then taken off its device does \
+                 until the rule is removed or a device holds the name again, or a rule of a \
+                 JSON rule listing stands outside the form the tool takes"
             ),
             classes,
         ),
@@ -6714,7 +6723,9 @@ mod tests {
                  release restores, a route of the host stands beside one of its routes or could \
                  leave with the interface or its addresses, the IPv4 listing of every table \
                  holds a route under the interface's name that the IPv4 listing by device does \
-                 not, or a route of a listing could not be read",
+                 not, the kernel's own listing of its IPv6 routes, /proc/net/ipv6_route, holds a \
+                 line on the interface that the IPv6 ip listing does not account for, or a route \
+                 of a listing could not be read",
             ),
             (
                 EniError::Unverifiable("rules"),
@@ -6722,9 +6733,14 @@ mod tests {
                 "a word behind the priority of an IPv4 rule that the capture read is the name of \
                  the interface of --eni eni-0123456789abcdef0, a word of one of its altnames or \
                  one of its addresses, as a table's or a protocol's name can be, or the iif or \
-                 oif of an IPv6 rule is, whole, that name or one of its altnames, or its src or \
-                 dst the interface's link-local address, or a rule of the IPv6 listing stands \
-                 outside the form the tool takes; of that interface",
+                 oif of a rule of either family is, whole, that name or one of its altnames, or \
+                 the src or dst of an IPv6 rule is the interface's link-local address, or the \
+                 iif or oif of a rule of either family stands without the kernel's mark of a \
+                 detached name and no link of the link listing of that rule's own ip process \
+                 holds that name, as a rule made by an alternative name that was then taken off \
+                 its device does until the rule is removed or a device holds the name again, or \
+                 a rule of a JSON rule listing stands outside the form the tool takes; of that \
+                 interface",
             ),
         ];
         let empty = EniClasses {
@@ -6941,12 +6957,16 @@ mod tests {
                 "is the broadcast address of another of its addresses",
             ),
             ("deprecated", "is deprecated"),
-            ("ipv6", "an IPv6 address other than one link-local address"),
+            (
+                "ipv6",
+                "an IPv6 address other than one link-local address, or an IPv6 address arrived on \
+                 it between the tool's two reads of its addresses, where a second bind can pass",
+            ),
             ("text", "opens with no index"),
             (
                 "tables",
-                "or that holds none while the kernel's own listing of its IPv6 routes holds a route or \
-                 could not be read, no route outside the main table",
+                "or that holds none while the kernel's own listing of its IPv6 routes holds a route, \
+                 no route outside the main table",
             ),
             (
                 "network",
@@ -9891,7 +9911,15 @@ mod tests {
         }
         let id = "tests::a_move_that_can_start_no_helper_thread_writes_its_last_line_alone";
         let dir = state_scratch("unhelped-move");
-        drop(kestrike::bind::OwnerLock::acquire(&dir).expect("premise: the directory's lock file"));
+        // The case makes the lock's file and takes no lock. A child that a sibling case starts holds
+        // every open file of this process until it executes, so a lock taken and dropped here could
+        // stand on behind the drop, and the child's move takes this lock.
+        std::os::unix::fs::OpenOptionsExt::mode(
+            std::fs::OpenOptions::new().write(true).create_new(true),
+            0o600,
+        )
+        .open(dir.join(LOCK_NAME))
+        .expect("premise: the directory's lock file");
         std::fs::write(dir.join("mappings.tmp"), b"cut").unwrap();
         let (status, stdout) = child(
             id,

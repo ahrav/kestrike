@@ -5056,8 +5056,9 @@ impl Gate {
     /// When `unpaired` holds and the first retry answers `Verifying`, `advance` returns `Held` with `Reason::Store`.
     /// When `self.wave` is `None` and an unreleased action remains, `advance` returns `Held` with `Reason::Store` if
     /// `withholds` holds and `Verifying` otherwise.
-    /// When no action is unreleased and the hosts of [`Gate::outlived`] alone keep the wave from its end, `advance`
-    /// returns `Held` with `Reason::OwnerNotServing`: only a person brings such an owner back.
+    /// When no action is unreleased, `advance` returns `Held` with `Reason::OwnerNotServing` if a candidate on a host of
+    /// [`Gate::outlived`] is refused and each candidate on another host is refused `HostCap`: only a person brings such
+    /// an owner back. A standing move, or an exit that a report shows in progress, can hold the cap of the others.
     fn advance(
         &mut self,
         observation: &Observation<'_>,
@@ -5523,7 +5524,8 @@ impl Gate {
     /// alone, so a shard it gains holds no slot before its restart's admission. Basic evidence counts at the
     /// generation it was read at, full evidence at every generation. The transfers: the unreleased transfers and each
     /// reported exit in progress the gate did not admit.
-    /// Flight counts the host of each action in [`Gate::abandoned`] and counts the action as a transfer if it is one.
+    /// Flight counts the host of each action in [`Gate::abandoned`] and counts the action as a transfer if it is one, but
+    /// for the restarts that OUTLIVED (`gate/way_back.rs`) lets out, on at most as many hosts as the host cap.
     pub fn flight(&self, observation: &Observation<'_>) -> Flight {
         let observation = &*observation.keyed();
         self.flight_without(observation, None)

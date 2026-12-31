@@ -1,7 +1,8 @@
 //! The IPv6 routes and rules a scripted `ip` lists: a typed description of
 //! each route, of each next hop and of each rule, and the JSON `ip` prints
 //! for them under `ip -6 -json -details -N`, in a `route show table all`
-//! and in a `rule show`.
+//! and in a `rule show`; and the IPv4 rules of a case's printed listing
+//! as `ip -4 -json -details -N rule show` prints them ([`rules4_json`]).
 //!
 //! The JSON follows the member order of iproute2's writer from 6.2.0 to
 //! 6.10.0. A route prints its type, its destination, an encapsulation,
@@ -10,7 +11,8 @@
 //! hops last; `-details` prints the type, the table, the protocol and the
 //! scope whatever they hold, and `-N` each as its number in a string. A
 //! rule prints its priority, `not`, its source, its destination, the
-//! devices it selects by, its table and its protocol. A build of each of
+//! devices it selects by, each with the mark of a detached device behind
+//! its name where the kernel gives one, its table and its protocol. A build of each of
 //! the tags of 6.2.0, 6.3.0 and 6.10.0 printed, for a host with one
 //! device that holds a link-local address, the two listings of
 //! [`LISTED`], with the fixture's names and address in the place of the
@@ -253,7 +255,8 @@ pub(super) fn json(routes: &[Route]) -> String {
     format!("[{}]\n", routes.join(","))
 }
 
-/// One rule of an IPv6 rule listing.
+/// One rule of a JSON rule listing, of either family: the tool's writer
+/// prints an IPv4 rule and an IPv6 rule by the same members.
 #[derive(Debug, Clone)]
 pub(super) struct Rule {
     priority: u32,
@@ -264,6 +267,15 @@ pub(super) struct Rule {
     dst: Option<(String, Option<u32>)>,
     iif: Option<String>,
     oif: Option<String>,
+    /// Whether the kernel marks each device the rule selects by as
+    /// detached, which the tool prints as the member `iif_detached` or
+    /// `oif_detached` behind the device's name: no device holds the name.
+    /// The member's value as it prints: `null`, as the tool prints it, or
+    /// the value a case gives it.
+    detached: Option<&'static str>,
+    /// Whether the name the rule selects by left its device: the rule
+    /// stays attached to that device's index, and no link holds the name.
+    left: bool,
     table: u32,
     /// The protocol's number: 2 for a rule the kernel wrote. A rule the
     /// fixture adds carries 3, as one added under `protocol boot`; the
@@ -283,6 +295,8 @@ impl Rule {
             dst: None,
             iif: None,
             oif: None,
+            detached: None,
+            left: false,
             table,
             protocol: 3,
         }
@@ -316,6 +330,33 @@ impl Rule {
         self
     }
 
+    /// Marks each device the rule selects by as detached.
+    pub(super) fn detached(self) -> Self {
+        self.marked("null")
+    }
+
+    /// Gives each device the rule selects by the mark of a detached device
+    /// with `value`, a JSON value as it prints, in the mark's place.
+    pub(super) fn marked(mut self, value: &'static str) -> Self {
+        self.detached = Some(value);
+        self
+    }
+
+    /// Takes the name the rule selects by off its device: the rule prints
+    /// as attached, and [`devices`](Self::devices) gives no link for it.
+    pub(super) fn left(mut self) -> Self {
+        self.left = true;
+        self
+    }
+
+    /// The name of each device the rule selects by that a link of the host
+    /// holds: none for a rule that is detached or whose name left.
+    pub(super) fn devices(&self) -> impl Iterator<Item = &str> {
+        let held = !(self.detached.is_some() || self.left);
+        let names = [self.iif.as_deref(), self.oif.as_deref()];
+        names.into_iter().flatten().filter(move |_| held)
+    }
+
     pub(super) fn protocol(mut self, protocol: u32) -> Self {
         self.protocol = protocol;
         self
@@ -341,9 +382,15 @@ impl Rule {
         }
         if let Some(iif) = &self.iif {
             let _ = write!(rule, ",\"iif\":{}", quoted(iif));
+            if let Some(mark) = self.detached {
+                let _ = write!(rule, ",\"iif_detached\":{mark}");
+            }
         }
         if let Some(oif) = &self.oif {
             let _ = write!(rule, ",\"oif\":{}", quoted(oif));
+            if let Some(mark) = self.detached {
+                let _ = write!(rule, ",\"oif_detached\":{mark}");
+            }
         }
         let _ = write!(
             rule,
@@ -363,9 +410,216 @@ pub(super) fn host_rules() -> Vec<Rule> {
     ]
 }
 
-/// What `ip -6 -json -details -N rule show` prints for `rules`: one array
-/// and a newline.
+/// What `ip -json -details -N rule show` prints for `rules` under `-6`
+/// or `-4`: one array and a newline.
 pub(super) fn rules_json(rules: &[Rule]) -> String {
     let rules: Vec<String> = rules.iter().map(Rule::object).collect();
     format!("[{}]\n", rules.join(","))
+}
+
+/// The command lines of a capture's program of the links and the IPv4
+/// rules, on a host with IPv6 and on one without: the host's links and
+/// the host's IPv4 rules.
+pub(super) const READ4: [&str; 2] = [
+    "ip -4 -json -details -N link show",
+    "ip -4 -json -details -N rule show",
+];
+
+/// The command line of a capture's printed listing of the IPv4 rules. The
+/// text a case scripts for it is the fixture's table of IPv4 rules, which
+/// the fixture's kernel prints as JSON for [`READ4`] as well
+/// ([`rules4_json`]).
+pub(super) const RULES4_PRINTED: &str = "ip -4 -o rule show";
+
+/// The number `-N` prints for each table a printed rule of a case names:
+/// the kernel's three, and three that a case's host names in its own
+/// file, which the fixture's host numbers from 100 on.
+const TABLES: [(&str, u32); 6] = [
+    ("local", 255),
+    ("main", 254),
+    ("default", 253),
+    ("inet", 100),
+    ("nop", 101),
+    ("ens6", 102),
+];
+/// The number `-N` prints for each protocol a printed rule of a case
+/// names: `static`, and two that a case's host names in its own file,
+/// one of them with no-break spaces in the name, which the fixture's
+/// host numbers from 200 on.
+const PROTOCOLS: [(&str, u32); 3] = [
+    ("static", 4),
+    ("lookup\u{a0}main\u{a0}proto\u{a0}x", 200),
+    ("ens6", 201),
+];
+/// The number `-N` prints for each action of a rule other than a table
+/// lookup, a jump and `nop`: the route type of that name.
+const ACTIONS: [(&str, u32); 3] = [("blackhole", 6), ("unreachable", 7), ("prohibit", 8)];
+/// The three rules a host holds until one is added, as the printed
+/// listing shows them with its tab as a space: the kernel wrote them, and
+/// their protocol is its own, 2. The tool prints no `proto` for that
+/// protocol and none for the protocol 0 of a rule added with no such
+/// word, so the reader gives every other line with no `proto` the 0.
+const KERNEL_RULES: [&str; 3] = [
+    "0: from all lookup local",
+    "32766: from all lookup main",
+    "32767: from all lookup default",
+];
+
+/// What `ip -4 -json -details -N rule show` prints for the rules of
+/// `printed`, the text `ip -4 -o rule show` prints for the same table,
+/// one rule a line: one array and a newline. The reader follows
+/// `print_rule` of iproute2 6.10.0, which writes both forms, for the
+/// words the cases' rule texts hold, in the tool's order: the priority,
+/// `not`, `from`, `to`, `fwmark`, `iif` and `oif`, each with the kernel's
+/// mark `[detached]` behind its name, `lookup` with
+/// `suppress_prefixlength`, `realms`, then `goto`, `nop` or an action's
+/// name, and `proto`. Under `-N` a table, a protocol and an action print
+/// as their numbers in strings ([`TABLES`], [`PROTOCOLS`], [`ACTIONS`]),
+/// and under `-details` each rule prints its protocol.
+///
+/// # Panics
+///
+/// On a line the reader cannot cut by those words: a word of the tool's
+/// that no case's rule held so far, a name of a host's file the reader
+/// has no number for, and the line of a rule that selects by a name with
+/// white space, which the tool prints as it stands. A case that scripts
+/// such a rule scripts its JSON listing, [`READ4`]`[1]`, as well.
+pub(super) fn rules4_json(printed: &str) -> String {
+    let lines = printed.lines().filter(|line| !line.trim().is_empty());
+    let rules: Vec<String> = lines.map(rule4).collect();
+    format!("[{}]\n", rules.join(","))
+}
+
+/// The JSON object of the one rule that `line` prints ([`rules4_json`]).
+fn rule4(line: &str) -> String {
+    let refused = |what: &str| -> ! {
+        panic!(
+            "the fixture's reader of a printed IPv4 rule cannot cut {what} of the line {line:?}: \
+             script the JSON listing `{}` for this case as well",
+            READ4[1]
+        )
+    };
+    let numbered = |names: &[(&str, u32)], word: &str| {
+        let named = names.iter().find(|(name, _)| *name == word);
+        (named.map(|(_, number)| *number)).or_else(|| word.parse().ok())
+    };
+    let prefix = |rule: &mut String, name: &str, prefix: &str| match prefix.split_once('/') {
+        Some((address, length)) => {
+            let _ = write!(
+                rule,
+                ",\"{name}\":{},\"{name}len\":{length}",
+                quoted(address)
+            );
+        }
+        None => {
+            let _ = write!(rule, ",\"{name}\":{}", quoted(prefix));
+        }
+    };
+    let mut words = line.split_ascii_whitespace().peekable();
+    let priority = (words.next())
+        .and_then(|word| word.strip_suffix(':'))
+        .and_then(|digits| digits.parse::<u32>().ok());
+    let mut rule = format!(
+        "{{\"priority\":{}",
+        priority.unwrap_or_else(|| refused("the priority"))
+    );
+    if words.next_if_eq(&"not").is_some() {
+        rule.push_str(",\"not\":null");
+    }
+    match (words.next(), words.next()) {
+        (Some("from"), Some(source)) => prefix(&mut rule, "src", source),
+        _ => refused("the source"),
+    }
+    if words.next_if_eq(&"to").is_some() {
+        let destination = words.next().unwrap_or_else(|| refused("the destination"));
+        prefix(&mut rule, "dst", destination);
+    }
+    if words.next_if_eq(&"fwmark").is_some() {
+        let mark = words.next().unwrap_or_else(|| refused("the mark"));
+        match mark.split_once('/') {
+            Some((mark, mask)) => {
+                let _ = write!(
+                    rule,
+                    ",\"fwmark\":{},\"fwmask\":{}",
+                    quoted(mark),
+                    quoted(mask)
+                );
+            }
+            None => {
+                let _ = write!(rule, ",\"fwmark\":{}", quoted(mark));
+            }
+        }
+    }
+    for selector in ["iif", "oif"] {
+        if words.next_if_eq(&selector).is_some() {
+            let name = words.next().unwrap_or_else(|| refused("a device's name"));
+            let _ = write!(rule, ",\"{selector}\":{}", quoted(name));
+            if words.next_if_eq(&"[detached]").is_some() {
+                let _ = write!(rule, ",\"{selector}_detached\":null");
+            }
+        }
+    }
+    if words.next_if_eq(&"lookup").is_some() {
+        let table = words.next().and_then(|table| numbered(&TABLES, table));
+        let table = table.unwrap_or_else(|| refused("the table"));
+        let _ = write!(rule, ",\"table\":\"{table}\"");
+        if words.next_if_eq(&"suppress_prefixlength").is_some() {
+            let length = words.next().and_then(|length| length.parse::<u32>().ok());
+            let length = length.unwrap_or_else(|| refused("the suppressed prefix length"));
+            let _ = write!(rule, ",\"suppress_prefixlen\":{length}");
+        }
+    }
+    if words.next_if_eq(&"realms").is_some() {
+        let realms = words.next().unwrap_or_else(|| refused("the realms"));
+        let digits = |realm: &str| !realm.is_empty() && realm.bytes().all(|b| b.is_ascii_digit());
+        match realms.split_once('/') {
+            Some((from, to)) if digits(from) && digits(to) => {
+                let _ = write!(rule, ",\"flow_from\":\"{from}\",\"flow_to\":\"{to}\"");
+            }
+            None if digits(realms) => {
+                let _ = write!(rule, ",\"flow_to\":\"{realms}\"");
+            }
+            _ => refused("the realms"),
+        }
+    }
+    match words.peek().copied() {
+        Some("goto") => {
+            words.next();
+            let target = words.next().and_then(|target| target.parse::<u32>().ok());
+            let _ = write!(
+                rule,
+                ",\"goto\":{}",
+                target.unwrap_or_else(|| refused("the target of the jump"))
+            );
+        }
+        Some("nop") => {
+            words.next();
+            rule.push_str(",\"nop\":null");
+        }
+        Some(action) => {
+            if let Some((_, number)) = ACTIONS.iter().find(|(name, _)| *name == action) {
+                words.next();
+                let _ = write!(rule, ",\"action\":\"{number}\"");
+            }
+        }
+        None => {}
+    }
+    let protocol = match words.next_if_eq(&"proto") {
+        Some(_) => (words.next())
+            .and_then(|protocol| numbered(&PROTOCOLS, protocol))
+            .unwrap_or_else(|| refused("the protocol")),
+        None => {
+            let spaced = line.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+            if KERNEL_RULES.contains(&spaced.as_str()) {
+                2
+            } else {
+                0
+            }
+        }
+    };
+    if let Some(word) = words.next() {
+        refused(&format!("the word {word:?}"));
+    }
+    let _ = write!(rule, ",\"protocol\":\"{protocol}\"}}");
+    rule
 }

@@ -465,16 +465,24 @@
 //!   `Contained`, a failed put of any status and a put that may have
 //!   published among them, it rests 5 ms and submits the same key, version
 //!   and bytes as a new write, while that leaves time ahead of the step's
-//!   deadline. It ends at the first `Published` or at that limit, with the
-//!   last attempt's ending as its answer, and its reply states the count
-//!   of its attempts as `attempts` and, for a put that did not publish,
+//!   deadline. It ends at the first attempt that ends `Published` with the
+//!   same session read ahead of its submit and behind its completion, as
+//!   stated below; at an attempt that ends `Stopped` or `Contained`; at a
+//!   submit the table refuses for another cause than want of a free
+//!   entry; or at that limit. Its answer is the ending of its last attempt
+//!   that ended `Published`, or of its last attempt where none did: the
+//!   put fact and its `us` are of that attempt, which need not be the
+//!   last. Its reply states the count of its attempts as `attempts`
+//!   and, for a put that did not publish,
 //!   the owner's status of its latest attempt that ended `Failed` as
 //!   `refused`, whatever the last attempt's ending: an attempt the limit
-//!   cut says nothing of the owner. An attempt is one
-//!   request the word waited out to its ending: a submit the table refused
+//!   cut says nothing of the owner. An attempt is one turn of the word at
+//!   its put, to one ending: a submit the table refused
 //!   for want of a free entry, and a request that ended with nothing sent,
 //!   are offered again after 1 ms inside the attempt and counted with it,
-//!   and the word rests 5 ms between two attempts. Where the client still
+//!   an attempt that drew such refusals alone among them,
+//!   and the word rests 5 ms between two attempts, whatever the first of
+//!   them ended as. Where the client still
 //!   holds the session of an owner that is gone, the first attempt behind
 //!   the change goes out on that session and ends undecided, and a later
 //!   one is served once the client holds a session of the owner that
@@ -489,7 +497,23 @@
 //!   completion, so an attempt that was offered again reads it ahead of
 //!   its last submit. The service states the session only
 //!   where both reads hold the same one: a session that came between the
-//!   two is one that need not have published the put.
+//!   two is one that need not have published the put. Behind an attempt
+//!   that ended `Published` and whose two reads differ, `put` rests 5 ms
+//!   and puts the same object again, as behind an attempt that did not
+//!   publish, until one attempt holds one session at both reads, and the
+//!   service states that attempt's owner. A further attempt is a new
+//!   write. Where it publishes, it costs the rest and one more put of the
+//!   object. It need not publish: an owner can refuse it, as one whose
+//!   index shard's fill serials are spent does, and `put` then puts again
+//!   until the step's limit and answers with the attempt that published.
+//!   More than one further attempt can publish, and the session that both
+//!   reads hold in the end need not be another owner's. Where the word
+//!   ends ahead of an attempt that publishes with one session at both
+//!   reads, the service keeps the put with its endpoint and no session:
+//!   at a stop, a containment, a submit the table refuses for another
+//!   cause than want of a free entry, and at the step's limit, which asks
+//!   a limit that ends within the rest behind the second read or ahead of
+//!   the first later attempt that publishes so.
 //! - `get` reads the fill set and each object a `put` of this start
 //!   published, writes nothing, and passes where each get ended `Complete`
 //!   with the object's exact bytes. It starts no read at or behind the
@@ -754,7 +778,7 @@
 //! which a unit's journal can hold where the attempt was made and the
 //! stream took it; each line is best effort, and even a write the stream
 //! took need not appear in that journal:
-//! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
+//! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending; custody stays held until the host is contained`.
 //! A client asked to contain makes the same one attempt at its own line:
 //! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
 //! The starter of a contained start parks as well, behind its reply to a
@@ -823,6 +847,7 @@
 //! A `format-set` ignores SIGXFSZ ahead of its set: a set that meets that limit fails as a write, and the step exits 2.
 //! A `stop` that runs its words keeps the disposition and the mask it was started with, which those words inherit.
 //! For a stop asked for ahead of ready: the rest of the bring-up,
+//! the second count,
 //! the `ready` record's publication, up to two seconds for the `READY`
 //! line and up to two seconds of notify, four seconds at most for the two,
 //! all of which run before the release begins. Then the
@@ -832,8 +857,12 @@
 //! the pools' release, none under a deadline of the program; the
 //! `--teardown-ms` deadline, which is armed only behind those; up to two
 //! seconds, behind that deadline's disarm, for the native libraries'
-//! queued log lines; the arena's
-//! release, the third count, the `end` record and up to two seconds for
+//! queued log lines; the count
+//! ahead of the arena's release, under no deadline of the program; the
+//! arena's release; where the release held with no stop of the port
+//! accepted, the start's own clear of the function and its wait of about
+//! a second; the third count, the `end` record and up to two
+//! seconds for
 //! the last lines, with a
 //! margin. None of these bounds how long a stop takes: each waits on the
 //! host to schedule the process and on its I/O to make progress, the four

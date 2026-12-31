@@ -50,7 +50,7 @@ use super::group::VIABLE;
 #[cfg(test)]
 use super::host::{CHUNK, Fed, Host};
 #[cfg(test)]
-use super::host::{Census, Kernel, Started, run_once_finished};
+use super::host::{Census, Kernel, Started, one_command_a_process, run_once_finished};
 #[cfg(test)]
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
 #[cfg(test)]
@@ -95,6 +95,11 @@ const ENI_IF: &str = "if6";
 /// A `proc/net/rt6_stats` the fixture's tables hold still under, in the kernel's format.
 #[cfg(test)]
 pub(super) const RT6_STATS: &str = "0001 0001 0000 0001 0000 0000 0000\n";
+/// The entry the kernel lists at the root of an IPv6 table that holds no route to `::/0`, as one line of
+/// `proc/net/ipv6_route`.
+#[cfg(test)]
+pub(super) const ROOT6: &str = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 \
+                                00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n";
 /// The two header lines of `proc/net/dev`, in the kernel's format.
 #[cfg(test)]
 pub(super) const NET_DEV_HEADER: &str = "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n";
@@ -930,10 +935,26 @@ impl Fixture {
         symlink(&group, self.host.pci(bdf).join("iommu_group")).unwrap();
     }
 
+    /// Writes `text` as the file `relative` of the fixture's tree, behind
+    /// [`routed6`](Self::routed6) for that path.
     pub(super) fn file(&self, relative: &str, text: &str) {
         let path = self.root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
+        self.routed6(&path);
         fs::write(path, text).unwrap();
+    }
+
+    /// A kernel that holds an IPv6 address table holds an IPv6 route table
+    /// beside it. Where `path` is an `if_inet6` a case is about to write
+    /// and no `ipv6_route` stands beside it, the fixture writes the route
+    /// table of a namespace with no IPv6 route there, the root entries of
+    /// its main and its local table ([`ROOT6`]). A case that needs a host
+    /// whose route table cannot be read removes it behind its write.
+    pub(super) fn routed6(&self, path: &Path) {
+        let routes = path.with_file_name("ipv6_route");
+        if path.ends_with("net/if_inet6") && !routes.exists() {
+            fs::write(routes, ROOT6.repeat(2)).unwrap();
+        }
     }
 
     /// `mounts` accepts the same table format as [`mountinfo`] and writes
@@ -1707,7 +1728,9 @@ pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &'static s
 /// The command lines of the route read a restore of the fixture's ENI runs
 /// between its addresses and its routes, in the order it runs them: the
 /// ENI's routes by its interface index and every IPv4 route of the host,
-/// from one process, and the host's links, from a second. The last two
+/// which the fake kernel answers as one read, one entry of its count of
+/// processes, where the system kernel starts a process for each, and the
+/// host's links, from a further process. The last two
 /// name no device.
 #[cfg(test)]
 pub(super) const ROUTE_READ: [&str; 3] = [
@@ -1826,6 +1849,13 @@ pub(super) struct FakeKernel {
     /// each other device a route here names.
     pub(super) routes6: RefCell<Vec<fake_routes::Route>>,
     pub(super) rules6: RefCell<Vec<fake_routes::Rule>>,
+    /// The link of each device whose address listing a case scripted
+    /// through [`fake_links::script_addresses`], by the device's name. A
+    /// host shows a device's names alike in each listing of it, so the
+    /// link listing of a capture's program of the links and the IPv4
+    /// rules shows such a device as its address listing does
+    /// ([`links4`](Self::links4)).
+    pub(super) addressed: RefCell<HashMap<String, fake_links::Link>>,
     /// Each run that was started holding an open file
     /// ([`Kernel::run_holding`]): its input, and the inode of that file.
     pub(super) holding: RefCell<Vec<(String, u64)>>,
@@ -1891,16 +1921,19 @@ impl FakeKernel {
 
     /// The links a capture's IPv6 program lists: the fixture's devices
     /// and, behind them, one link for each other device an IPv6 route of
-    /// the fixture names, in the routes' order, at the interface indexes
-    /// from 1001 on.
+    /// the fixture names, in the routes' order, and then for each other
+    /// device an IPv6 rule of the fixture selects by and is attached to
+    /// ([`fake_routes::Rule::devices`]), in the rules' order, at the
+    /// interface indexes from 1001 on.
     fn links6(&self) -> Vec<fake_links::Link> {
         let mut links = self.links();
-        for route in self.routes6.borrow().iter() {
-            for name in route.devices() {
-                if links.iter().all(|link| link.name != name) {
-                    let index = 1001 + u32::try_from(links.len()).unwrap();
-                    links.push(fake_links::Link::ether(index, name, "0a:00:00:00:10:01"));
-                }
+        let (routes, rules) = (self.routes6.borrow(), self.rules6.borrow());
+        let named = (routes.iter().flat_map(|route| route.devices()))
+            .chain(rules.iter().flat_map(|rule| rule.devices()));
+        for name in named {
+            if links.iter().all(|link| link.name != name) {
+                let index = 1001 + u32::try_from(links.len()).unwrap();
+                links.push(fake_links::Link::ether(index, name, "0a:00:00:00:10:01"));
             }
         }
         links
@@ -1914,6 +1947,45 @@ impl FakeKernel {
             0 => Some(fake_links::json_numeric(&self.links6())),
             1 => Some(fake_routes::json(&self.routes6.borrow())),
             _ => Some(fake_routes::rules_json(&self.rules6.borrow())),
+        }
+    }
+
+    /// The links a capture's program of the links and the IPv4 rules
+    /// lists: the host's links as its IPv6 program lists them
+    /// ([`links6`](Self::links6)), each device whose address listing a
+    /// case scripted through [`fake_links::script_addresses`] as that
+    /// listing shows it, at its place among the others or behind them
+    /// where the host held no device of that name. No link stands for a
+    /// name an IPv4 rule selects by: a name that no device of the host
+    /// holds is held by no link, as on a host whose device lost it.
+    fn links4(&self) -> Vec<fake_links::Link> {
+        let mut links = self.links6();
+        for (name, scripted) in self.addressed.borrow().iter() {
+            match links.iter_mut().find(|link| link.name == *name) {
+                Some(link) => *link = scripted.clone(),
+                None => links.push(scripted.clone()),
+            }
+        }
+        links.sort_by_key(|link| link.index);
+        links
+    }
+
+    /// What the fixture's own tables print for `line`, one of the two
+    /// listings of a capture's program of the links and the IPv4 rules
+    /// ([`fake_routes::READ4`]): its links, and its IPv4 rules, which are
+    /// the rules of the printed listing a case scripted, or of the
+    /// fixture's own, in the tool's JSON ([`fake_routes::rules4_json`]):
+    /// the kernel holds one table of rules and the tool prints it in two
+    /// forms. `None` for another line.
+    pub(super) fn listed4(&self, line: &str) -> Option<String> {
+        match fake_routes::READ4.iter().position(|read| *read == line)? {
+            0 => Some(fake_links::json_numeric(&self.links4())),
+            _ => {
+                let outputs = self.outputs.borrow();
+                let printed = outputs.get(fake_routes::RULES4_PRINTED);
+                let printed = printed.and_then(Option::as_deref).unwrap_or_default();
+                Some(fake_routes::rules4_json(printed))
+            }
         }
     }
 
@@ -1988,6 +2060,7 @@ impl FakeKernel {
             at_finish: Cell::new(false),
             routes6: RefCell::new(vec![fake_routes::Route::local("::1", "lo")]),
             rules6: RefCell::new(fake_routes::host_rules()),
+            addressed: RefCell::new(HashMap::new()),
             holding: RefCell::new(Vec::new()),
             before_write: RefCell::new(None),
             journal: RefCell::new(None),
@@ -2114,35 +2187,63 @@ impl FakeKernel {
         Err(io::Error::other(said))
     }
 
-    /// One process of `program` with `args` that is fed `input`, with
-    /// `bound` bytes as the most it prints. `-batch -` runs each input
+    /// One read of `program` with `args` that is fed `input`, with
+    /// `bound` bytes as the most a process of it prints. `-batch -` runs each input
     /// line as its own command line, after the other options, and stops at
     /// the first that fails. A batch that is
     /// fed no line prints what a case scripted in `outputs` for the
     /// program and its options alone, with no command behind them, and
     /// nothing where no case did: a real tool fed no command prints
-    /// nothing. `-force -batch -`, which runs every line, is a neighbor
+    /// nothing. A program that takes one command a process
+    /// ([`one_command_a_process`]) and is fed lines runs each line as its
+    /// own command line behind its arguments as well, as a settled
+    /// listing run of the system kernel starts it once for each line: the
+    /// fake answers such a read as the one read of a batch, with one
+    /// entry in `processes`. Fed nothing, such a program runs the one
+    /// command its arguments hold. `-force -batch -`, which runs every line, is a neighbor
     /// read's run of keyed proxy lookups
     /// ([`looked_up`](FakeKernel::looked_up)), which is answered ahead of
-    /// the bound. Every other process that prints more
-    /// than `bound` bytes fails as `FileTooLarge`, behind its
+    /// the bound. Every other batch is one process and has the bound for
+    /// all its commands: where their outputs together pass `bound` bytes
+    /// it fails as `FileTooLarge`, behind its
     /// commands, as the tool runner stops a tool that prints past the
-    /// bound of its run.
+    /// bound of its run. A program that takes one command a process has
+    /// the bound for each command by itself where the read came in by the
+    /// settled entry (`settled`, from
+    /// [`start_settled_listing`](Kernel::start_settled_listing)), as each
+    /// command is then a process of the system kernel's: the first command
+    /// whose output passes `bound` bytes ends the read as `FileTooLarge`,
+    /// ahead of every later command. A plain run or listing of such a
+    /// program is one process of the system kernel's, and has the one
+    /// bound for all it prints.
     fn run_bounded(
         &self,
         program: &str,
         args: &[&str],
         input: &str,
         bound: usize,
+        settled: bool,
     ) -> io::Result<String> {
         if args.contains(&"-force") {
             return self.looked_up(input);
         }
-        let (options, commands): (&[&str], Vec<&str>) = match args {
-            [options @ .., "-batch", "-"] => (options, input.lines().collect()),
-            _ => (args, vec![""]),
-        };
+        let (options, commands): (&[&str], Vec<&str>) =
+            match (one_command_a_process(args), input.is_empty()) {
+                (false, _) => (&args[..args.len() - 2], input.lines().collect()),
+                (true, false) => (args, input.lines().collect()),
+                (true, true) => (args, vec![""]),
+            };
         let mut stdout = String::new();
+        // Where the output of the process in hand starts: a batch and a plain run are one process,
+        // and a settled read of a program that takes one command a process starts one for each
+        // command.
+        let (each, mut from) = (settled && one_command_a_process(args), 0);
+        let past = || {
+            io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "the process printed past the standard-output bound of its run",
+            )
+        };
         self.processes.borrow_mut().push(self.runs.borrow().len());
         if commands.is_empty() {
             let unfed = std::iter::once(program)
@@ -2154,6 +2255,12 @@ impl FakeKernel {
             }
         }
         for command in commands {
+            if each {
+                if stdout.len() - from > bound {
+                    return Err(past());
+                }
+                from = stdout.len();
+            }
             let line = std::iter::once(program)
                 .chain(options.iter().copied())
                 .chain(command.split_whitespace())
@@ -2195,19 +2302,21 @@ impl FakeKernel {
                     stdout.push_str(&fake_links::json(&self.links()));
                 }
                 // The three listings of a capture's IPv6 program that no case scripted show the
-                // fixture's own links, IPv6 routes and IPv6 rules.
-                None => stdout.push_str(&self.listed6(&line).unwrap_or_default()),
+                // fixture's own links, IPv6 routes and IPv6 rules, and the two of its program of
+                // the links and the IPv4 rules the fixture's links and the rules of its printed
+                // IPv4 rule listing.
+                None => {
+                    let listed = self.listed6(&line).or_else(|| self.listed4(&line));
+                    stdout.push_str(&listed.unwrap_or_default());
+                }
             }
             if let Some(phase) = stopped {
                 self.restore_network(&line);
                 replay_control::after(phase, &line, true);
             }
         }
-        if stdout.len() > bound {
-            return Err(io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                "the process printed past the standard-output bound of its run",
-            ));
+        if stdout.len() - from > bound {
+            return Err(past());
         }
         Ok(stdout)
     }
@@ -2290,12 +2399,16 @@ impl FakeKernel {
 }
 
 /// A run `FakeKernel::start` defers to `feed`, so the scripted output and
-/// the recorded run belong to the moment the input arrives.
+/// the recorded run belong to the moment the input arrives. `settled`
+/// says that the run came in by the settled entry, which has the bound of
+/// a tool's output for each command
+/// ([`run_bounded`](FakeKernel::run_bounded)).
 #[cfg(test)]
 struct Deferred<'k> {
     kernel: &'k FakeKernel,
     program: String,
     args: Vec<String>,
+    settled: bool,
 }
 
 #[cfg(test)]
@@ -2305,7 +2418,9 @@ impl Started for Deferred<'_> {
         Self: 's,
     {
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
-        Box::new(Ran(self.kernel.run(&self.program, &args, input)))
+        let bound = super::tool::LIMITS.stdout;
+        let ran = (self.kernel).run_bounded(&self.program, &args, input, bound, self.settled);
+        Box::new(Ran(ran))
     }
 }
 
@@ -2396,8 +2511,14 @@ impl Fed for CountedAnswer<'_> {
 }
 
 #[cfg(test)]
-impl Kernel for FakeKernel {
-    fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+impl FakeKernel {
+    /// The start of `program` with `args`, noted in `starts`: a run
+    /// deferred to its feed, or to its finish where `at_finish` is set.
+    /// `settled` says that the start is a settled listing run's, whose
+    /// deferred run has the bound of a tool's output for each command
+    /// ([`run_bounded`](FakeKernel::run_bounded)); a run at its finish goes
+    /// through [`run`](Kernel::run) and has one bound from either entry.
+    fn started<'k>(&'k self, program: &str, args: &[&str], settled: bool) -> Box<dyn Started + 'k> {
         let started = std::iter::once(program).chain(args.iter().copied());
         let trace = match args.contains(&"-force") {
             true => &self.lookup_starts,
@@ -2405,19 +2526,29 @@ impl Kernel for FakeKernel {
         };
         (trace.borrow_mut()).push(started.collect::<Vec<_>>().join(" "));
         if self.at_finish.get() {
-            return Ok(run_once_finished(self, program, args, None));
+            return run_once_finished(self, program, args, None);
         }
-        Ok(Box::new(Deferred {
+        Box::new(Deferred {
             kernel: self,
             program: program.to_owned(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-        }))
+            settled,
+        })
+    }
+}
+
+#[cfg(test)]
+impl Kernel for FakeKernel {
+    fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+        Ok(self.started(program, args, false))
     }
 
     /// The fake answers each listing from its one scripted table, which no
     /// other program writes between two answers, so one answer is whole: a
     /// settled listing run is its plain listing run, held to `census`
-    /// ([`one_answer`]). It stands in `starts`
+    /// ([`one_answer`]), with the bound of a tool's output for each
+    /// command of a program that takes one command a process, as each is
+    /// a process of the system kernel's settled read. It stands in `starts`
     /// and in `processes` as one entry, which is one read and not one
     /// process: the system kernel starts the program of a settled listing
     /// run at least twice.
@@ -2427,7 +2558,7 @@ impl Kernel for FakeKernel {
         args: &[&str],
         census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        Ok(one_answer(self.start_listing(program, args, None)?, census))
+        Ok(one_answer(self.started(program, args, true), census))
     }
 
     /// A directory at `path` stands for a group file another process holds.
@@ -2524,7 +2655,7 @@ impl Kernel for FakeKernel {
     ) -> io::Result<String> {
         let process = self.processes.borrow().len();
         self.wide.borrow_mut().push((process, stdout));
-        self.run_bounded(program, args, input, stdout)
+        self.run_bounded(program, args, input, stdout, false)
     }
 
     /// The fake starts no process: it notes the run's input with the inode
@@ -2542,11 +2673,11 @@ impl Kernel for FakeKernel {
         self.run(program, args, input)
     }
 
-    /// The fake's run of one process ([`run_bounded`](FakeKernel::run_bounded))
+    /// The fake's read ([`run_bounded`](FakeKernel::run_bounded))
     /// under the bound the tool runner captures of a tool's standard
-    /// output (`LIMITS` in `tool.rs`).
+    /// output (`LIMITS` in `tool.rs`), one bound for all the run prints.
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
-        self.run_bounded(program, args, input, super::tool::LIMITS.stdout)
+        self.run_bounded(program, args, input, super::tool::LIMITS.stdout, false)
     }
 
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {

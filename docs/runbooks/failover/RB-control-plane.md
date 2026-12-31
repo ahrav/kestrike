@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 108 |
+| Revision | 113 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -32,7 +32,8 @@
   A stopped unit raises two tickets, `status-late` and then `status-absent`. Each fires once for the silence and
   names the zone and no shard. `fence-overdue` and `shard-unserved` count in a running loop and stay quiet. On
   this tree the reconciler takes no step of the fence, so no standby takes a shard over whether the unit runs or
-  not, and a stopped reconciler changes no ownership.
+  not, and a stopped reconciler changes no ownership. A person who stops the unit to take its zone out goes by
+  [a zone taken out of service](#a-zone-taken-out-of-service).
 - A failed listing is no evidence: it neither vetoes nor moves state (NO-OBSERVATION in `failover/poll.rs`). The
   owner's report reads `entries.enumeration` `unlisted`.
 - The loop reads a listing whole or not at all. A host that the tick has no instance evidence for reads `Unknown`,
@@ -43,6 +44,11 @@
 - The service exits 0 on a stop, 1 on an open or clock failure, 2 on a refused configuration, 3 on a withdrawn
   store client and 4 on a refused state directory. The unit restarts it after 75 s on every exit but 2, 3, 4 and 126
   (`crates/kestrike-reconciler/kestrike-reconciler.service`, [the reconciler guide](../../agents/reconciler.md#exit-codes)).
+  The unit is `Type=exec`: the service manager counts a start as made, writes its `Started` record and reads the
+  unit `active` only once the program was executed, and it reads the unit `activating` until then. A start that
+  it did not count, of a file that could not be executed or of a program that ended with a failing status before
+  the service manager had read its `execve`, ends the start command above 0 and leaves a `Failed to start`
+  record and no `Started` one; the unit starts again 75 s behind such a start by the same rule.
 - A restart of the loop delays a takeover and loses none: in 576 runs of the fleet, one lost host was taken over
   behind every restart of the loop. A run keeps each takeover's fence in its own memory, and the fence marks
   the lost owner's entry two settle periods and two ticks behind its detach, 620 s at the default
@@ -249,7 +255,7 @@
     document, and the closing reading below stands for it. This step holds a document to the unit by those two words alone
     and compares no time of a document with the unit's start. A date that this step's Action prints for a time, from
     `systemctl status` or from `journalctl`, stands in the time zone of the shell that asks: hold no such text against a
-    document. An `InvocationID` that differs reads as a restart; a unit in any other state than `active` is stopping,
+    document. An `InvocationID` that differs reads as a restart; a unit in any other state than `active` is starting, stopping,
     stopped or waiting for its restart, and a stopped unit keeps the `InvocationID` and the start of its last run only
     while the service manager keeps the unit loaded: where it ended `failed`, or where another loaded unit refers to it,
     as `multi-user.target` does to an enabled unit. In both cases no document counts and this branch is not taken: read the unit
@@ -1045,14 +1051,15 @@
     - `Main process exited, code=exited, status=<n>/<NAME>`: exit `<n>`, by rows 6 to 8.
     - `Main process exited, code=killed` or `code=dumped`: a death by a signal, row 8.
     - `Stopping` and then `Deactivated successfully.`: a stop, row 7.
-    - `Deactivated successfully.` with no `Stopping` line ahead of it: a signal that the service manager
-      counts as a clean end (SIGHUP, SIGINT, SIGTERM or SIGPIPE) ended the run, and the journal holds no
-      line of it at its default level. Take row 8 and record the signal as unread.
+    - `Deactivated successfully.` with no `Stopping` line ahead of it: the run ended at exit 0 behind a SIGTERM
+      or SIGINT that the program caught, which is row 7's end, or a signal that the service manager counts as a
+      clean end (SIGHUP, SIGINT, SIGTERM or SIGPIPE) ended it. The journal holds no line of either at its
+      default level and tells neither from the other. Take row 8 and record which of the two it was as unread.
     - Anything else, and a read that does not count: the exit is unread. Start and repair nothing, and
       escalate to `{escalation_owner}` with what the command printed.
 
-    A `Dependency failed` or `Failed to start` record behind the ending shows a start that made no run:
-    start nothing and escalate to `{escalation_owner}` with the records.
+    A `Dependency failed` or `Failed to start` record behind the ending shows a start that the service manager
+    did not count as made: start nothing and escalate to `{escalation_owner}` with the records.
 
     The wait, for row 4. Make the read again every 15 s. Where the reply still fits row 4 at 300 s behind
     the first reply that did (the unit's `TimeoutStopSec`; a job that waits in the queue has no time limit
@@ -1062,7 +1069,7 @@
     The unit's own restart, for rows 6 to 8. A reply of those rows that reads `activating` with
     `auto-restart` shows a unit that waits for its own restart (`RestartSec`, 75 s) behind the run that the
     reply holds. It gets no start: `sudo systemctl start` then waits for the scheduled restart, and its own
-    exit shows nothing of the run that then starts. This step's Timeout runs from the read that prints
+    exit shows of the run that then starts only whether the service manager counted its start as made. This step's Timeout runs from the read that prints
     `active` under another `InvocationID`. Where no read prints that 75 s and two tick periods behind this
     reply, make the read once more: a reply that still reads `auto-restart` under the same `InvocationID`
     is escalated to `{escalation_owner}` with both replies, and every other reply goes by the table.
@@ -1101,7 +1108,7 @@
     to 4 and 126 or by a signal stand in a row only where the journal read prints the later run's `Started`
     line as the first one behind the earlier run's ending. Where the recorded reply holds an
     `InvocationID`, the journal read with `INVOCATION_ID=<InvocationID>` behind
-    `UNIT=kestrike-reconciler.service` prints the records of that run alone, its `Started` line first. A
+    `UNIT=kestrike-reconciler.service` prints the records of that run alone, with its `Started` line where its start counted. A
     later run that stands in no row with the
     recorded one is a first run, by the row of its own reply.
   - 1, or a stop: where the ended run's line reads `store table ...: DescribeTable call failed` with
@@ -1812,7 +1819,10 @@
     it. Move nothing:
     the item on a kept staging entry in [RB-bind-volume](RB-bind-volume.md) step 3's Deviation moves an entry
     with `kestrike-bind --move-kept`, which takes a directory that holds a `bind.lock`, and this directory
-    holds none. Escalate to `{escalation_owner}` with the journal's line.
+    holds none. Escalate to `{escalation_owner}` with the journal's line. This branch permits one read of the entry,
+    ahead of the escalation: `sudo stat -c '%n %F %U %a %h %s %y' -- {state_dir}/watermark {state_dir}/<name>`,
+    with the line's `<name>` as one shell word. It opens neither file and follows no link. Send its output with the
+    line, and open, copy and decode neither file.
     Put no file in the place of `watermark` and none under a staging name.
     A line `removed the staging entry "<name>" in <directory>: <proof>` of the same run reports an entry the
     sweep removed and asks no act.
@@ -1971,7 +1981,7 @@
     raised the running process's limit, or where a build that sets no limit of its own ran under a unit file
     that sets none ([the reconciler guide](../../agents/reconciler.md#deployment)): a dump
     holds the directory's keys, the key that seals the status and the role's credentials, so leave what the
-    host kept of it on `{reconciler_host}`, send it to nobody and name it to `{escalation_owner}`. The unit restarts by itself after 75 s; when it is stopped,
+    host kept of it on `{reconciler_host}`, send it to nobody and name it to `{escalation_owner}`. The unit restarts by itself after 75 s, unless a stop ended the run; when it is stopped,
     start it once, by the start rule above. When the next run also ends by exit 1, by another
     status of this branch or by a signal, the
     same one or another (a panic after a kill, say), and the two stand in a row, this step's Deviation judges the two runs, with both runs'
@@ -2352,6 +2362,46 @@ Read the journal back to the time the clock was set right. The line of any run s
 run: a later run reads the low stamp that the refused run wrote and prints no line. A run of an earlier build
 prints none ([the reconciler guide](../../agents/reconciler.md#status-output)).
 
+### A zone taken out of service
+
+A zone that a person takes out on purpose keeps its unit stopped by a hold in `{hold_file}`. Step 3 reads that file
+ahead of each start and starts nothing under a hold, so the two tickets of the stopped unit bring no start.
+
+Take the zone out in this order:
+
+1. Choose how far the drain goes. A host set `draining` returns to `active` by one edit of the directory. A host
+   set `retired` returns by none, and the line that admits its retirement does not say so. Retire only a host that
+   leaves for good.
+2. Where a host of the zone will stop while the zone is out, record the zone's origin request rate as
+   `{origin_baseline}`, with its window, and the zone's shard records as `{zone_baseline}`, as the entry conditions
+   of [RB-zone-return](RB-zone-return.md) state them: the way back compares both. Then set the zone's hold by
+   [RB-zone-hold step 1](RB-zone-hold.md#step-1-set-or-clear-the-flag), and drain the hosts in the directory by
+   one edit ([editing the directory file](README.md#editing-the-directory-file)).
+3. Tell the holders of the zone's alarms ahead of the stop. `need-fresh` fires at the third status behind a
+   retirement. `status-late` fires 20 s and `status-absent` 60 s behind the last status. Both stand until the next
+   accepted status, and so does each row that stood at the last one, the page `volume-lost` among them.
+4. Stop and disable the unit by the Action of
+   [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore), for this
+   zone's unit, with that step's pass over the hosts that its hold file names and its read of `Table.TableId`,
+   which the way back needs. Record in that step's Evidence that the run takes the zone out, the reason and the
+   person who ends it: the hold line names the run alone, and whoever takes the two tickets escalates by it.
+5. Keep `{state_dir}` as it stands and run no `init`. While the unit is stopped, `sealed` reads the last tick
+   and exits 0, and prints nothing of its age. `verdict` reads the zone's volumes from the provider when it runs: it
+   exits 0 with the volumes as they stand then, and 5 where the listing fails. No row fires for a volume that goes
+   bad while the zone is out, so `verdict` is the read that shows one.
+
+Bring the zone back in this order:
+
+1. Tell the holder of `volume-lost`: where a volume reads lost, the row pages again about one tick behind the start.
+2. End the hold and start the unit by step R1's Rollback, with no `init` and ahead of each edit below: the run
+   then takes the drained file as its first directory and prints each edit as a change of it. A start that exits
+   4 because the state directory is gone or holds no watermark goes to
+   [RB-store-degraded step W1](RB-store-degraded.md#step-w1-restore-the-watermark-file) by step 3's branch for that status.
+3. Set the hosts from `draining` to `active` by one edit.
+4. Where hosts of the zone stopped, return them and clear the zone's hold by [RB-zone-return](RB-zone-return.md),
+   from its step 1, with the two readings of the way out as its baselines. Where none stopped, that runbook has no
+   entry: clear the hold by [RB-zone-hold step 1](RB-zone-hold.md#step-1-set-or-clear-the-flag).
+
 ## A report the reconciler refused
 
 `report-forged` (page, from the telemetry guide): the loop refused a host report whose tag failed under the report
@@ -2423,7 +2473,8 @@ directory and the host disagree on, after a key change on one side, or a report 
   ([reading the reconciler status](README.md#reading-the-reconciler-status)): read both on the documents of
   this step, and record them beside the `verdicts` reading.
 - **Timeout:** from the edit's end, two report periods for a new refusal to count and three for the acceptance to
-  show, since the first accepted report after the key change sets the baseline alone and can come a tick late.
+  show, 20 s and 30 s at a report period of 10 s, since the first accepted report after the key change sets the
+  baseline alone and can come a tick late.
 - **Deviation:** the report refused again: escalate to `{escalation_security}`. The edit itself refused: take
   [the repair of a refused edit](README.md#the-repair-of-a-refused-edit) under the same `{directory_lock}`, to that
   repair's own end.
