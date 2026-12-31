@@ -795,6 +795,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(ceiling_ns / shared * unit_entries),
         ceiling_ns / 1_000_000_000
     ));
+    page.states(&format!(
+        "Over more than {} entries it spans the six reports of the ticket `publication-stuck`, which then names a \
+         sound owner",
+        grouped(ceiling_ns / shared * unit_entries)
+    ));
     let wide = standing_within(64 * GIB, 8_000_000, 1024, 2 * GIB).expect("8,000,000 keys plan");
     let written = u64::from(wide.layout.entries).div_ceil(unit_entries);
     let pass_ms = written * shared / 1_000_000;

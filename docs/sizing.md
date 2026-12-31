@@ -678,31 +678,33 @@ stated, the engine charge is 3,110,305,136 bytes, the start's allowance about
 about 16,785 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
-`engine_bytes` opens warm over a volume that the same `keys_max` laid out.
-On a simulated device, owners of 8,000,000 and of 20,000,000 keys started
-cold, loaded a checkpoint of every key, wrote a checkpoint of their own and
-started warm from it. No device has run an owner above the first table's
-keys. The plan's times stand as they were: the delta region's blocks, the
-roll cap and the capture ceiling are constants, and the pace of a capture
-pass's unit writes is a constant of the device kind, so a pass over more
-entries takes longer in proportion. A unit's write and its read-back take
-8,192 bytes of the recovery share, and the share sets the interval between
-unit writes. A pass on an EBS volume and on a rotating disk writes one unit
-of 41 entries each 122,071 nanoseconds, under a share of 64 MiB a second.
-On a rotating disk it does so while the journal presses it, while a stop, a
-roll or the tenure's first publication waits for it, and where a slower pass
-would let in half the delta region or more at the tenure's own pace. Any other
-pass there takes 2 MiB a second, one unit each 3,906,250 nanoseconds: 39 s for
-410,000 entries, and above 629,760 entries longer than the capture ceiling.
-Above 3,358,679 entries its paced writes alone pass the roll cap of 10
-seconds. Above 20,152,197 entries the
-paced writes alone pass the capture ceiling of 60 seconds, and passes run
-back to back where each lets in more than a quarter of the region's blocks,
-above 273 blocks a second over a region of 65,536 and 1,092 over one of
-262,144; an owner of fewer changes starts a pass once for
-each quarter of the region ([How a tenure ends](#how-a-tenure-ends)). On an NVMe device a unit comes each 40,960 nanoseconds, and
-each 15,360 while the journal presses, so the two counts are 10,009,740 and
-60,058,563.
+`engine_bytes` opens warm over a volume that the same `keys_max` laid out. On a
+simulated device, owners of 8,000,000 and of 20,000,000 keys started cold,
+loaded a checkpoint of every key, wrote a checkpoint of their own and started
+warm from it. No device has run an owner above the first table's keys. The
+plan's times stand as they were: the delta region's blocks, the roll cap and the
+capture ceiling are constants, and the pace of a capture pass's unit writes is a
+constant of the device kind, so a pass over more entries takes longer in
+proportion. A unit's write and its read-back take 8,192 bytes of the recovery
+share, and the share sets the interval between unit writes. A pass on an EBS
+volume and on a rotating disk writes one unit of 41 entries each 122,071
+nanoseconds, under a share of 64 MiB a second. On a rotating disk it does so
+while the journal presses it, while a stop, a roll or the tenure's first
+publication waits for it, and where a slower pass would let in half the delta
+region or more at the tenure's own pace. Any other pass there takes 2 MiB a
+second, one unit each 3,906,250 nanoseconds: 39 s for 410,000 entries, and above
+629,760 entries longer than the capture ceiling. Above 3,358,679 entries its
+paced writes alone pass the roll cap of 10 seconds. Above 20,152,197 entries the
+paced writes alone pass the capture ceiling of 60 seconds, and passes run back
+to back where each lets in more than a quarter of the region's blocks, above 273
+blocks a second over a region of 65,536 and 1,092 over one of 262,144; an owner
+of fewer changes starts a pass once for each quarter of the region ([How a
+tenure ends](#how-a-tenure-ends)). A pass started ahead of the journal's bound
+reads the publication owed until it ends. Over more than 20,152,197 entries it
+spans the six reports of the ticket `publication-stuck`, which then names a
+sound owner ([RB-route-recovery](runbooks/failover/RB-route-recovery.md)). On an
+NVMe device a unit comes each 40,960 nanoseconds, and each 15,360 while the
+journal presses, so the two counts are 10,009,740 and 60,058,563.
 
 On an EBS volume and on a rotating disk the same pace bounds the fills
 beside a pass. A tenure of 8,000,000 keys holds at most the 65,539 blocks of
