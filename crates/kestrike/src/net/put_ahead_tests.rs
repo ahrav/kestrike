@@ -1368,6 +1368,57 @@ fn a_flagged_set_replayed_in_every_order_at_a_live_upload_begins_no_second_one()
     }
 }
 
+/// Both clients name the same key, the same request number and allocation 0, so the sending client alone tells their
+/// frames apart.
+#[test]
+fn two_clients_that_send_ahead_for_one_key_store_the_bytes_of_the_one_told_it_published() {
+    let object = |peer: usize| payload(1000, 74 + peer as u64);
+    for places in (0..1_u32 << 6).filter(|places| places.count_ones() == 3) {
+        for turns in [0, 1, 6] {
+            scene_with(acting(OWNER.put.run_wait_us), &PRINCIPALS, |mut scene| {
+                let at = request(1, 1);
+                let mut sets = [0, PEER].map(|peer| {
+                    let (begin, lengths, data, body) =
+                        set_of(&mut scene, (peer, NAME), at, &object(peer));
+                    [(begin, Vec::new()), (lengths, Vec::new()), (data, body)].into_iter()
+                });
+                let mut published = Vec::new();
+                let mut told = |scene: &mut Scene<'_, '_>| {
+                    for peer in [0, PEER] {
+                        let replies = scene.replies(peer);
+                        let results = kinds(&replies)
+                            .into_iter()
+                            .filter(|kind| *kind == Kind::PutResult);
+                        published.extend(results.map(|_| peer));
+                    }
+                };
+                for place in 0..6 {
+                    let peer = (places >> place & 1) as usize;
+                    let (header, body) = sets[peer].next().expect("three frames of each client");
+                    scene.inject_edited(peer, &header, &body, |_| {});
+                    for _ in 0..turns {
+                        scene.turns(1);
+                        told(&mut scene);
+                    }
+                }
+                for _ in 0..40 {
+                    scene.turns(1);
+                    told(&mut scene);
+                }
+                let case = format!("order {places:06b}, {turns} turns between two frames");
+                assert_eq!(
+                    scene.owner.put_report().published,
+                    published.len() as u64,
+                    "{case}: each published upload is told to its client"
+                );
+                let last = *published.last().expect("one of the two uploads publishes");
+                scene.reopen(0);
+                assert_eq!(scene.fetch(NAME), object(last), "{case}: {published:?}");
+            });
+        }
+    }
+}
+
 #[test]
 fn a_whole_upload_sent_ahead_whose_write_waits_for_a_later_turn_draws_no_ready_and_no_ack() {
     let narrow = OwnerConfig {
