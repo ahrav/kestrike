@@ -5542,9 +5542,18 @@ family=SuffixBound reads=1-2 writes=2-2
 
     /// Of the files it reads as text, `compare` ends 2, with no verdict, only for one its reader refuses, the
     /// listed file or the printed one: a line that is no family row, a family named a second time in its
-    /// entry, and a range that runs high to low. The sentence names the file and the refused line.
+    /// entry, and a range that runs high to low. The sentence names the file, states the refusal with the
+    /// number of the refused line and quotes that line with its bytes escaped, so a carriage return that
+    /// no terminal shows stands in it; where the text ends ahead of the refused line it says so. A line of
+    /// more than 128 bytes is quoted up to the last character that ends within them, behind its length: a
+    /// reader that printed the refusal's name and number alone would leave the line and its rule to a second
+    /// read of the file.
     #[test]
     fn compare_ends_2_for_a_file_its_reader_refuses() {
+        /// What the sentence says of a line that is no line of an entry in its place, behind the line's number.
+        const PLACE: &str = "is no line of an entry in its place: an entry is the line format-set=1, then \
+                             executable-sha256= with 64 lowercase hexadecimal digits, then its rows \
+                             family=<name> reads=<low>-<high> writes=<low>-<high>";
         let files = Files::new("refused");
         let whole = print(BUILD_A, ROWS);
         let other = print(BUILD_A, &rows_with(CENSUS, "release=1"));
@@ -5559,15 +5568,59 @@ family=SuffixBound reads=1-2 writes=2-2
         let early = format!("{CENSUS}\n{whole}");
         let second_form = whole.replace("format-set=1", "format-set=2");
         assert_ne!(second_form, whole, "premise: the form line is changed");
+        let returned = whole.replace('\n', "\r\n");
+        // 127 bytes, then a character of two bytes that ends at byte 129, then ten bytes more: 139 in all.
+        let long = format!("{}\u{e9}{}\n{whole}", "x".repeat(127), "y".repeat(10));
         for (file, refusal) in [
-            (&other, "Line(6)"),
-            (&twice, "Repeated(29)"),
-            (&downward, "Range(6)"),
-            (&orphan, "Line(1)"),
-            (&undigested, "Line(2)"),
-            (&ended, "Line(30)"),
-            (&early, "Line(1)"),
-            (&second_form, "Line(1)"),
+            (
+                &other,
+                format!("line 6 {PLACE}; the line reads \"release=1\""),
+            ),
+            (
+                &twice,
+                "line 29 names a family that an earlier row of its entry names; the line reads \
+                 \"family=Census reads=1-1 writes=1-1\""
+                    .to_owned(),
+            ),
+            (
+                &downward,
+                "line 6 states a range that runs high to low; the line reads \
+                 \"family=Census reads=2-1 writes=1-1\""
+                    .to_owned(),
+            ),
+            (
+                &orphan,
+                format!("line 1 {PLACE}; the line reads \"{BUILD_A}\""),
+            ),
+            (
+                &undigested,
+                format!(
+                    "line 2 {PLACE}; the line reads \"family=ShardRecord reads=2-4 writes=2-4\""
+                ),
+            ),
+            (
+                &ended,
+                format!("line 30 {PLACE}; the text ends ahead of that line"),
+            ),
+            (
+                &early,
+                format!("line 1 {PLACE}; the line reads \"family=Census reads=1-1 writes=1-1\""),
+            ),
+            (
+                &second_form,
+                format!("line 1 {PLACE}; the line reads \"format-set=2\""),
+            ),
+            (
+                &returned,
+                format!("line 1 {PLACE}; the line reads \"format-set=1\\r\""),
+            ),
+            (
+                &long,
+                format!(
+                    "line 1 {PLACE}; the line holds 139 bytes and opens \"{}\"",
+                    "x".repeat(127)
+                ),
+            ),
         ] {
             assert_eq!(
                 compare(&files, file, &whole),
@@ -5790,7 +5843,11 @@ family=SuffixBound reads=1-2 writes=2-2
         }
         assert_eq!(
             files.said(&["listed".as_ref(), "bound".as_ref()]),
-            refused("\"bound\": Line(1)"),
+            refused(
+                "\"bound\": line 1 is no line of an entry in its place: an entry is the line format-set=1, \
+                 then executable-sha256= with 64 lowercase hexadecimal digits, then its rows family=<name> \
+                 reads=<low>-<high> writes=<low>-<high>; the line reads \"\""
+            ),
             "a file at the bound is read, and refused by its first line"
         );
         let mode = |name: &str, mode: u32| {

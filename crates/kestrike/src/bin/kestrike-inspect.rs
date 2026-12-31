@@ -817,7 +817,7 @@ mod formats {
     use std::process::ExitCode;
 
     use kestrike::failover::rollout::Family;
-    use kestrike::failover::rollout::print::{self, Entry};
+    use kestrike::failover::rollout::print::{self, Entry, RowRefusal};
     use kestrike::failover::zone_loop::directory::MAX_HOSTS;
     use kestrike::version;
 
@@ -863,9 +863,34 @@ mod formats {
         }
     }
 
-    /// The entries of the file of sets at `path`.
+    /// The most bytes of a refused line that a refusal quotes whole. Each line of an entry holds fewer: a
+    /// digest line holds 82, and a row holds a family's name and four numbers of at most ten digits.
+    const QUOTED: usize = 128;
+
+    /// The entries of the file of sets at `path`. A refusal names the file, states the reader's refusal as its
+    /// sentence and quotes the refused line as `Debug` escapes it, so a byte that a terminal does not show,
+    /// as a carriage return, stands in the sentence. A line of more than [`QUOTED`] bytes is quoted up to the
+    /// last character that ends within them, behind its length.
     fn entries(path: &Path) -> Result<Vec<Entry>, String> {
-        print::entries(&file(path)?).map_err(|refusal| format!("{path:?}: {refusal:?}"))
+        let text = file(path)?;
+        print::entries(&text).map_err(|refusal| {
+            let (RowRefusal::Line(number)
+            | RowRefusal::Range(number)
+            | RowRefusal::Repeated(number)) = refusal;
+            // The reader counts the lines of the same split from 1, and refuses a form line that ends the
+            // text at the line behind it, where no line stands.
+            match text.split_terminator('\n').nth(number - 1) {
+                None => format!("{path:?}: {refusal}; the text ends ahead of that line"),
+                Some(line) if line.len() <= QUOTED => {
+                    format!("{path:?}: {refusal}; the line reads {line:?}")
+                }
+                Some(line) => format!(
+                    "{path:?}: {refusal}; the line holds {} bytes and opens {:?}",
+                    line.len(),
+                    &line[..line.floor_char_boundary(QUOTED)]
+                ),
+            }
+        })
     }
 
     fn listed(path: &Path) -> Verdict {

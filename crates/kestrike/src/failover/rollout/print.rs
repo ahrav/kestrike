@@ -92,6 +92,26 @@ pub enum RowRefusal {
     Repeated(usize),
 }
 
+impl fmt::Display for RowRefusal {
+    /// The refusal as a sentence that names its line and, for a line out of place, the lines of an entry.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Line(number) => write!(
+                f,
+                "line {number} is no line of an entry in its place: an entry is the line {}, then {} with 64 \
+                 lowercase hexadecimal digits, then its rows family=<name> reads=<low>-<high> writes=<low>-<high>",
+                version::form_line(),
+                version::DIGEST
+            ),
+            Self::Range(number) => write!(f, "line {number} states a range that runs high to low"),
+            Self::Repeated(number) => write!(
+                f,
+                "line {number} names a family that an earlier row of its entry names"
+            ),
+        }
+    }
+}
+
 /// A line of a file of sets, read by itself (ENTRY-LINES).
 enum Line<'a> {
     Form,
