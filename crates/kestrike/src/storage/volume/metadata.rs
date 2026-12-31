@@ -56,7 +56,7 @@ pub(super) const READS: usize = 2;
 pub(super) const UNITS: [usize; 2] = [READS, READS + 1];
 
 /// The bootstrap assumes this 30-second working bound. The longest wait of a healthy bootstrap command in twenty runs on one device was 0.669 ms on an instance's NVMe disk and 381.024 ms on an `st1` volume; no other device type is measured.
-pub(super) const BOOTSTRAP_COMMAND_BOUND_US: u64 = 30_000_000;
+pub(crate) const BOOTSTRAP_COMMAND_BOUND_US: u64 = 30_000_000;
 
 /// [`BOOTSTRAP_COMMAND_BOUND_US`] in the nanoseconds [`Platform::now_ticks`] counts.
 pub(super) const BOOTSTRAP_COMMAND_BOUND_NS: u64 = BOOTSTRAP_COMMAND_BOUND_US * 1_000;
