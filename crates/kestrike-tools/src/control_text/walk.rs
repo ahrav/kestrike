@@ -347,8 +347,8 @@ impl Declared {
         let held = self.held.saturating_add(bytes as u64);
         if let Some(ceiling) = self.ceiling.filter(|ceiling| held > *ceiling) {
             let words = format!(
-                "the reader retains more than {ceiling} bytes of prepared source over its \
-                 lookups"
+                "the reader would retain more than {ceiling} bytes of prepared source over \
+                 its lookups"
             );
             return Err(too_large(file, words));
         }

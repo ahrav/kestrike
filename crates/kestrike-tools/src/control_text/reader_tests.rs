@@ -1490,10 +1490,10 @@ fn the_second_answer_for_an_id_reads_the_selection_that_the_first_kept() {
     assert_eq!(text(&mut reader), "");
 }
 
-/// One reader retains, over all its walks and builds, what it copies of the source it
-/// reads: the text and the mask of each scope it keeps and of each scope text whose
-/// declarations it has read, and the runs, the inline bodies and the paths that the index
-/// of a name's declarations holds. The sum is bound. A lookup that would take the reader
+/// One reader's charge, over all its walks and builds, is the text and the mask of each
+/// scope it keeps and of each scope text whose declarations it has read, and the runs of
+/// attributes, the inline bodies and the paths that the index of a name's declarations
+/// holds. That sum is bound. A lookup that would take the reader
 /// past its ceiling is a fault that names the file of the scope that passes it, and the
 /// scopes of that lookup are not kept, while what the walk read on the way stays read and
 /// charged. Eight modules that one file stands for by a `#[path]` each are eight scopes of
@@ -1545,7 +1545,7 @@ fn one_reader_s_retained_source_is_bound_over_its_walks_and_names_the_scope_past
     let past = |refused: PathError, file: &str, ceiling: u64| {
         assert_eq!(refused.path(), top.0.join("crates").join(file));
         assert_eq!(refused.error().kind(), ErrorKind::FileTooLarge);
-        let words = format!("the reader retains more than {ceiling} bytes of prepared source");
+        let words = format!("the reader would retain more than {ceiling} bytes of prepared source");
         assert!(refused.error().to_string().contains(&words), "{refused}");
     };
     let ceiling = rooted + 4 * scope + indexed;

@@ -11,22 +11,29 @@ records it credited.
    refused with the path, the file of a `#[path]` attribute and a link
    at a module's default place among them. The lookup asks the one
    containment check that holds a sibling file to its package,
-   `included` of `roots.rs`, with the checkout's top (`in_checkout`).
+   `contained` of `roots.rs`, with the checkout's top (`in_checkout`).
    The top reaches the walk on the root it starts from
    (`Root::within`), and `libtest_root` of
    `crates/kestrike-tools/src/verify_receipts/witnesses.rs` asks the
-   check for a lane's root. The walk closes its own descriptor of a
-   module file ahead of the check, so the read stays within the four
-   descriptors that the read of one source takes. The root is read by
-   its path first, so a fault of the root's own read or of a sibling it
-   includes comes ahead of this refusal.
+   check for a lane's root. The check of a module file is of the
+   descriptor the walk reads it through and opens the checkout's top
+   alone beside it, so the read of a module that one candidate file
+   stands for stays within the four descriptors that the read of one
+   source takes. A reader asks for each root and for each module file
+   once: its sources stand still while it lives, the ground on which it
+   already reads a sibling file once, and a refused file is asked again
+   each time. The root is read by its path first, so a fault of the
+   root's own read or of a sibling it includes comes ahead of this
+   refusal.
 2. A walk refuses, with the file that holds the declarations, a module
    on the way to the test that the lookup's build declares twice
    (`compiled_once` of `walk.rs`). A declaration that the gate passes
    and whose file is absent counts as one of the build's for a lookup;
    the listing walk keeps its fault of the absent file. Two
-   declarations of the last module stay two scopes, which each reader
-   of the scopes refuses.
+   declarations of the last module stay two scopes where each has a
+   text, which each reader of the scopes refuses. A declaration of the
+   last module whose file is absent gives no scope, as before this
+   change, so beside it the other declaration answers alone.
 3. A read refuses an including file of a tools package that holds no
    regular file `build.rs` at its top (`Generated::supplied` of
    `generated.rs`). It asks for that file at the default place and
@@ -44,16 +51,18 @@ and charged. The value is 128 times the 8 MiB of one root's splice.
 
 ## Reason
 
-Each form is one that a lookup took for a test of the cited target
-where the build compiles another text or none, and the count of a
-walk's scopes alone bound what a reader kept.
+Items 2 and 3 are forms that a lookup took for a test of the cited
+target where the build compiles another text or none. For item 1, a
+file outside the checkout is no part of the tree that the admission
+judges, whatever the build compiles. And nothing bound what one reader
+kept over its walks.
 
 ## The measured peak
 
 The reader of one admission over the committed catalog ends under the
 bound. Its count only rises, so the end is the peak. The bound stops a
 read that runs away and is no budget of the tree, whose cited sources
-grow with each landing: the next power of two below would leave that
+grow as records are added: the next power of two below would leave that
 growth too little room and turn every admission red in time, and a
 bound of 64 MiB refuses the committed catalog as it stands. The
 figures, with the command, the trees and the host's kind, stand in the
@@ -62,8 +71,9 @@ this decision, outside this repository.
 
 ## Limits
 
-1. A module header that does not open its line is no declaration to the
-   walk, so a second declaration written so is not counted.
+1. A module header that does not open its line, and one whose `mod` and
+   name are parted by U+200E or U+200F, is no declaration to the walk,
+   so a second declaration written so is not counted.
 2. The bare call of `src/tools/mod.rs` is taken for the standard
    library's macros on the word of the seal cases under
    `crates/kestrike-tools/tests/measure/`. The reader asks nothing of a
@@ -75,8 +85,16 @@ this decision, outside this repository.
    `crates/kestrike-tools/src/verify_receipts/source.rs` is a second
    containment check, which this decision leaves.
 4. The presence of `build.rs` is no proof that the script writes the
-   list.
-5. The listing reader's holder of declarations, one for each lane root,
+   list. The script asked for is the one of the including file's own
+   package, also where another package's root reaches that file by a
+   `path` attribute.
+5. A declaration that the gate passes counts as the build's also where
+   an attribute macro erases its item, so such a pair is refused though
+   it builds.
+6. The fault of a module declared twice names the file at the place
+   where the second header's line starts, which is the sibling's where
+   a sibling is spliced ahead of the header on that line.
+7. The listing reader's holder of declarations, one for each lane root,
    counts its source and is not bound.
 
 ## Standing sentences
@@ -92,7 +110,7 @@ It adds one sentence to the entry of 2026-12-20 that opens "The lookup
 from one root that `verify-receipts admit` places and reads a control's
 test with owns a function's whole run of attributes": the lookup places
 no function inside a macro call's input, so a record that cites such a
-function reads as `nonexistent-test` before any text of it is read.
+function reads as `nonexistent-test` before its control's text is taken.
 
 It replaces no sentence. The refusal of a module on the way that opens
 with an inner `path` attribute, which the entry of 2026-12-26 under

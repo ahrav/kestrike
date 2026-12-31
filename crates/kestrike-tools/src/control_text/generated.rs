@@ -334,10 +334,10 @@ impl Generated {
         Ok(text)
     }
 
-    /// Whether the build supplies this file's list to the including file at `path` of
-    /// `package`: asked ahead of the list. The read asks for a regular file `build.rs` at
-    /// the package's top, the default place of a build script. It reads neither the
-    /// manifest's `build` key nor a line of the script.
+    /// Whether a regular file `build.rs` stands at the script's default place, the top of
+    /// `package`, for the including file at `path`: asked ahead of the list. The read asks
+    /// for that file alone. It reads neither the manifest's `build` key nor a line of the
+    /// script.
     ///
     /// # Errors
     ///
@@ -393,8 +393,8 @@ impl Generated {
 /// In the declarations, the attribute would apply only to the first module, so `spliced`
 /// refuses every outer attribute. It refuses the file the same way where the include's path
 /// opens with `::core` and the file gives that name to another crate ([`ALIASING`]), and,
-/// ahead of the listing, where the file's package holds no regular file `build.rs` at its
-/// top, which the build needs to write the list.
+/// ahead of the listing, where the reader finds no regular file `build.rs` at the script's
+/// default place, the top of the file's package.
 pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
     spliced_with(text, path, nested)
 }
