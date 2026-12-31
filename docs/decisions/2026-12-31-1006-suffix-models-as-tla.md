@@ -4,8 +4,10 @@
 Quint 0.33.0 writes of `suffixClosed` in `quint/suffix.qnt` and of `attempt`
 in `quint/attempt.qnt`, with the two modules of Apalache that they extend and
 a configuration and a witness configuration for each. Nobody edits them.
-`quint-check compiled` makes them again and compares every byte, and the Quint
-lane starts it once a run.
+`quint-check compiled` makes the six `.tla` files again and compares each byte of
+them, and the Quint lane starts it once a run. It compares neither the four
+configurations nor what else stands in the two directories. The license of
+Apalache's two modules stands beside the directories, as `tla/APALACHE-LICENSE`.
 
 Reason: the formal contract's binary starts Quint's symbolic checker for a
 target of the backend `quint`, which cannot take these two models, and it
@@ -25,6 +27,8 @@ of their suite.
 
 Apalache's `Variants.tla` links a code review in a comment. The committed copy
 names that review in square brackets, as the guide on comments asks of a
-quotation, and the command makes the same replacement ahead of its comparison.
+quotation, and says there that the line was changed. The command makes the same
+replacement ahead of its comparison, and fails where the module does not hold
+that line exactly once. It does not compare the review's number.
 The check for tracker references gains no exception for a file of another
 project.

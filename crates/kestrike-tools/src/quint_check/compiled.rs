@@ -1,6 +1,7 @@
 //! `quint-check compiled` makes each TLA+ text of [`TEXTS`] again from its Quint module, takes the two modules
-//! that the text extends out of Apalache's jar, [`quoted`], and compares each of these files with the one under
-//! `tla/` byte for byte. What it makes stays under `--output`.
+//! that the text extends out of Apalache's jar, [`quoted`], and compares each of these six files with the one
+//! under `tla/` byte for byte. It reads the working tree, and neither the configurations beside the texts nor
+//! another file there. What it makes stays under `--output`.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
@@ -24,10 +25,13 @@ const ABOUT: &str =
 /// The modules that Quint's output extends beside TLC's own, by their names in [`LIBRARY`] of Apalache's jar.
 const EXTENDED: [&str; 2] = ["Apalache.tla", "Variants.tla"];
 const LIBRARY: &str = "tla2sany/StandardModules";
-/// A link of [`EXTENDED`] to a code review, up to its number. No tracked file holds one, by the guide's
-/// "Tracker references", so the committed copy names the work in its place, as a quotation does.
-const REVIEW: &str = "https://github.com/tlaplus/tlaplus/pull/";
-const REVIEWED: &str = "[a code review of the TLA+ tools]";
+/// The module of [`EXTENDED`] with one line that links a code review, and that line up to the review's number. No
+/// tracked file holds such a link, by the guide's "Tracker references", so the committed copy holds [`NAMING`]
+/// in the line's place.
+const LINKED: &str = "Variants.tla";
+const LINKING: &str = "    \\* See the discussion in https://github.com/tlaplus/tlaplus/pull/";
+const NAMING: &str =
+    "    \\* See the discussion in [a code review of the TLA+ tools; this line was changed here]\n";
 
 struct Text {
     /// The directory of the text, which holds its extended modules too, since TLC looks for them there.
@@ -58,8 +62,9 @@ const TEXTS: [Text; 2] = [
     },
 ];
 
-/// `run` returns 0 where every file is the same, 1 behind one line for each file that differs or behind the one
-/// line of a failure, 2 for a refused command line, and 120 where a stream takes no write.
+/// `run` returns 0 where every file is the same, 1 behind one line for each file that differs and the one line of
+/// a failure, 2 for a refused command line, and 120 where a stream takes no write. The line of a file stands
+/// ahead of the next text's compile, so a failure there hides no difference found.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let refused = |text: &str, code| emit(io::stderr().as_fd(), text).map_or(120, |()| code);
     let options = match parse(TOOL, ABOUT, args) {
@@ -67,14 +72,15 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         Parsed::Help(help) => return emit(io::stdout().as_fd(), &help).map_or(120, |()| 0),
         Parsed::Refused { code, text } => return refused(&text, code),
     };
-    match differences(top, &options) {
-        Ok(lines) if lines.is_empty() => 0,
-        Ok(lines) => refused(&lines.concat(), 1),
-        Err(reason) => refused(&format!("{TOOL}: {reason}\n"), 1),
+    let mut code = 0;
+    let differs = |line: String| code = refused(&line, 1).max(code);
+    match compare(top, &options, differs) {
+        Ok(()) => code,
+        Err(reason) => refused(&format!("{TOOL}: {reason}\n"), 1).max(code),
     }
 }
 
-fn differences(top: &Path, options: &Options) -> Result<Vec<String>, String> {
+fn compare(top: &Path, options: &Options, mut differs: impl FnMut(String)) -> Result<(), String> {
     let output = Path::new(&options.output);
     mkdir(output)?;
     let output = fs::canonicalize(output).map_err(|error| at(output, error))?;
@@ -82,7 +88,6 @@ fn differences(top: &Path, options: &Options) -> Result<Vec<String>, String> {
         .join(format!("apalache-dist-{}", declared_apalache(top)?))
         .join("apalache/lib/apalache.jar");
     let source = top.join("quint");
-    let mut lines = Vec::new();
     for text in &TEXTS {
         let made = output.join(text.main);
         mkdir(&made)?;
@@ -93,7 +98,7 @@ fn differences(top: &Path, options: &Options) -> Result<Vec<String>, String> {
             let held = top.join(text.directory).join(name);
             let made = made.join(name);
             if let Some(line) = differing(&read(&held)?, &read(&made)?) {
-                lines.push(format!(
+                differs(format!(
                     "{}/{name}: line {line} differs from the text made again, {}\n",
                     text.directory,
                     made.display()
@@ -101,7 +106,7 @@ fn differences(top: &Path, options: &Options) -> Result<Vec<String>, String> {
             }
         }
     }
-    Ok(lines)
+    Ok(())
 }
 
 fn start(program: &OsStr, args: &[OsString], made: &Path, printed: &Path) -> Result<(), String> {
@@ -127,21 +132,22 @@ fn extended(jar: &Path, made: &Path) -> Result<(), String> {
     start("jar".as_ref(), &args, made, &made.join("jar.txt"))?;
     for name in EXTENDED {
         let taken = made.join(LIBRARY).join(name);
-        let module = String::from_utf8(read(&taken)?).map_err(|error| at(&taken, error))?;
-        write_new(&made.join(name), quoted(&module).as_bytes(), false)?;
+        let mut module = String::from_utf8(read(&taken)?).map_err(|error| at(&taken, error))?;
+        if name == LINKED {
+            let reason = "the module holds its line that links a code review not exactly once";
+            module = quoted(&module).ok_or_else(|| at(&taken, reason))?;
+        }
+        write_new(&made.join(name), module.as_bytes(), false)?;
     }
     Ok(())
 }
 
-/// `module` with [`REVIEWED`] in the place of each link to a code review.
-fn quoted(module: &str) -> String {
-    let mut parts = module.split(REVIEW);
-    let mut quoted = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        quoted.push_str(REVIEWED);
-        quoted.push_str(part.trim_start_matches(|digit: char| digit.is_ascii_digit()));
-    }
-    quoted
+/// `module` with [`NAMING`] in the place of its one line that is [`LINKING`] and a number.
+fn quoted(module: &str) -> Option<String> {
+    let (ahead, behind) = module.split_once(LINKING)?;
+    let (number, rest) = behind.split_once('\n')?;
+    let whole = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
+    (whole && !rest.contains(LINKING)).then(|| [ahead, NAMING, rest].concat())
 }
 
 fn compiled(quint: &OsStr, source: &Path, text: &Text, made: &Path) -> Result<(), String> {

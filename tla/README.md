@@ -2293,7 +2293,8 @@ neither runs them.
 
 They stand here for a checker that takes TLA+ and no Quint. Each directory is whole
 for TLC: the text, the two modules that it extends beside TLC's own, and two
-configurations that differ in their one invariant.
+configurations that differ in their one invariant. The command compares the text
+and the two modules, and neither the configurations nor what else stands there.
 
 | Text | `BOUND` | Property | `Witness.cfg` |
 |---|---|---|---|
@@ -2301,10 +2302,10 @@ configurations that differ in their one invariant.
 | `suffixCase.tla` | 18 | `suffixCase_attempt_StaleAttemptServesNoHit` | `suffixCase_attempt_neverRecoveredOldBytesRefused` |
 
 A search under the first configuration ends with no violation. One under
-`Witness.cfg` ends at a violation, which is the witness state that the property's
-runs have to reach. A schedule ends at `BOUND`, so both leave deadlocks unchecked.
+`Witness.cfg` ends at a violation, which shows a run that reaches the state that
+the property is about. A schedule ends at `BOUND`, so both leave deadlocks unchecked.
 
-`Apalache.tla` and `Variants.tla` are Apalache 0.62.1's own files, under the
-[Apache License 2.0](https://github.com/apalache-mc/apalache/blob/v0.62.1/LICENSE).
-One comment of `Variants.tla` differs: it names a code review in square brackets
-where Apalache's file links it.
+`Apalache.tla` and `Variants.tla` are Apalache 0.62.1's own files, under the Apache
+License 2.0, whose text in Apalache's archive is [APALACHE-LICENSE](APALACHE-LICENSE).
+One line of `Variants.tla` was changed: it names a code review in square brackets
+where Apalache's file links it, and says there that it was changed.

@@ -88,7 +88,7 @@ case "$1 $2 $3" in
   "scripts/tool.sh judge-tlc installed")
     [ -z "${STUB_JAR_DIFFERS:-}" ] || { echo "judge-tlc: the jar $7 differs" >&2; exit 2; }
     exit 0 ;;
-  "scripts/tool.sh quint-check compiled") printf '%s\n' "$@"; exit "${STUB_COMPILED:-0}" ;;
+  "scripts/tool.sh quint-check compiled") echo "$*" >> "$STUB_CALLS.compiled"; exit "${STUB_COMPILED:-0}" ;;
   "scripts/tool.sh judge-quint artifact")
     [ -z "${STUB_ARTIFACT:-}" ] || { printf '%s\n' "$STUB_ARTIFACT" >&2; exit 2; }
     echo quint-shard-1-42-1; exit 0 ;;
@@ -253,8 +253,9 @@ fn the_runner_takes_the_lanes_own_tools_build_and_declared_jar_over_inherited_on
     }
 }
 
-/// One start a run compares the TLA+ texts with their Quint modules: a single run's and the first shard's.
-/// The second shard starts no comparison. A text that differs ends the lane ahead of the models.
+/// One start a run compares the TLA+ texts with their Quint modules: a single run's and the first shard's,
+/// with the Quint that the runner gets and a directory of the lane's own tools build. The second shard starts
+/// no comparison. A text that differs ends its own run or shard ahead of the models.
 #[test]
 fn a_run_and_the_first_shard_alone_compare_the_tla_texts_ahead_of_the_models() {
     let rows = [
@@ -270,8 +271,12 @@ fn a_run_and_the_first_shard_alone_compare_the_tla_texts_ahead_of_the_models() {
             command.env("STUB_COMPILED", if differs { "1" } else { "0" });
             let step = lane.run(command);
             let row = format!("{words:?}, differs: {differs}: {}", shown(&step));
-            let log = lane.path("evidence/quint-compiled.txt");
-            assert_eq!(log.is_file(), compares, "{row}");
+            let started = lane.path("calls.compiled");
+            let started = (!absent(&started)).then(|| read(&started));
+            assert_eq!(started.is_some(), compares, "{row}");
+            if let Some(started) = &started {
+                assert_eq!(started.lines().count(), 1, "{row}: {started}");
+            }
             if compares && differs {
                 assert_eq!(step.code, Some(1), "{row}");
                 assert_eq!(calls(&lane), "identity\ntools\n", "{row}");
@@ -280,8 +285,34 @@ fn a_run_and_the_first_shard_alone_compare_the_tla_texts_ahead_of_the_models() {
             } else {
                 assert_eq!(step.code, Some(0), "{row}");
                 assert!(calls(&lane).starts_with(REACHED), "{row}");
+                if let Some(started) = started {
+                    let argv = lane.read("evidence/quint.argv");
+                    let quint = argv.lines().nth(4).expect("the runner's --quint");
+                    let (directory, _) = built(&lane, &root);
+                    let directory = directory.display();
+                    let expected = format!(
+                        "scripts/tool.sh quint-check compiled --quint {quint} --output {directory}/compiled\n"
+                    );
+                    assert_eq!(started, expected, "{row}");
+                }
             }
         }
+    }
+}
+
+/// The lane takes the words of its usage alone. The judge's reader takes a number in further spellings, so one
+/// of the first shard would run that shard's models with no comparison ahead of them.
+#[test]
+fn a_shard_index_in_another_spelling_ends_the_quint_lane_ahead_of_its_evidence() {
+    for word in ["00", "+0", " 0", "0_0", "2", "0\n"] {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        written(&lane.path("evidence/results.json"), "earlier\n");
+        let step = lane.run(quint(&lane, &root, &["quint", word]));
+        assert_eq!(step.code, Some(2), "{word:?}: {}", shown(&step));
+        assert_eq!(step.stderr, "usage: rust-lane.sh quint [0|1|join]\n");
+        assert_eq!(calls(&lane), "", "{word:?}");
+        assert_eq!(lane.read("evidence/results.json"), "earlier\n");
     }
 }
 

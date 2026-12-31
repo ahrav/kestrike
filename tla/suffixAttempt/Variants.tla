@@ -34,7 +34,7 @@ UNIT == "U_OF_UNIT"
  *)
 Variant(__tagName, __value) ==
     \* Default untyped implementation.
-    \* See the discussion in [a code review of the TLA+ tools]
+    \* See the discussion in [a code review of the TLA+ tools; this line was changed here]
     [ t \in { __tagName } |-> __value ]
 
 (**

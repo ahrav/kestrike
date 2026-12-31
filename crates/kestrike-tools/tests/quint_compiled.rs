@@ -1,7 +1,8 @@
 #![cfg(target_os = "linux")]
 //! `quint-check compiled` holds the TLA+ texts under `tla/` to what Quint and Apalache's jar hand it. The
-//! stand-ins `quint` and `jar` hand out copies of the checkout's own files, so an unchanged copy passes and a
-//! copy with one byte changed is named. No case starts Quint: the lane's run does.
+//! stand-ins `quint` and `jar` hand out copies of the checkout's own files, [`LINK`] put back into the jar's
+//! `Variants.tla`, so an unchanged copy passes and a copy with one byte changed is named. No case starts Quint:
+//! the lane's run does.
 
 use std::fs;
 use std::path::Path;
@@ -11,15 +12,22 @@ use crate::paths::tests::Scratch;
 use crate::pre_push_checks::push::top;
 use crate::restart::executable;
 
+const TOOL: &str = "quint-check compiled";
+
 const TEXTS: [(&str, &str); 2] = [
     ("tla/suffixClosed", "suffixClosed.tla"),
     ("tla/suffixAttempt", "suffixCase.tla"),
 ];
 
+/// What the committed `Variants.tla` holds in the place of the jar's link to a code review, and such a link up to
+/// its number.
+const NAMED: &str = "[a code review of the TLA+ tools; this line was changed here]";
+const LINK: &str = "https://github.com/tlaplus/tlaplus/pull/";
+
 /// Quint writes the module between lines of the server that it starts.
 const QUINT: &str = r#"#!/bin/bash
 printf '%s\n' "$*" | sed 's/localhost:[0-9]*/localhost:PORT/' >> "$STUB_STARTS"
-while [ "$1" != --main ]; do shift; done
+while [ $# -gt 0 ] && [ "$1" != --main ]; do shift; done
 echo 'Output directory: /elsewhere'
 cat "$STUB_TEXTS/$2.tla" || exit 3
 echo 'It took me 0 days'
@@ -31,6 +39,13 @@ case "$3" in "$QUINT_HOME"/apalache-dist-*/apalache/lib/apalache.jar) ;; *) exit
 mkdir -p tla2sany/StandardModules
 for name in "${@:4}"; do cp "$STUB_TEXTS/${name##*/}" "$name" || exit 6; done
 "#;
+
+/// The text of the copy `file` with its first `old` as `new`.
+fn swap(file: &Path, old: &str, new: &str) {
+    let text = fs::read_to_string(file).expect("the copy is read");
+    assert!(text.contains(old), "premise: the copy holds {old:?}");
+    fs::write(file, text.replacen(old, new, 1)).expect("the copy is changed");
+}
 
 /// Runs the tool with the stand-ins behind `change`, which gets the directory of the copies, and returns the
 /// exit status, both streams and the command lines that `quint` was started with.
@@ -46,6 +61,7 @@ fn compared(change: impl FnOnce(&Path)) -> (Option<i32>, String, String) {
             fs::copy(held, texts.join(name)).expect("the committed file is copied");
         }
     }
+    swap(&texts.join("Variants.tla"), NAMED, &format!("{LINK}12"));
     change(&texts);
     executable(&bin.join("quint"), QUINT);
     executable(&bin.join("jar"), JAR);
@@ -74,8 +90,6 @@ fn compared(change: impl FnOnce(&Path)) -> (Option<i32>, String, String) {
     )
 }
 
-/// The jar's `Variants.tla` links a code review where the committed copy names it, so the first case hands out
-/// the link.
 #[test]
 fn the_committed_texts_pass_where_quint_and_the_jar_hand_out_the_same_bytes() {
     let starts = "compile --target tlaplus --main suffixClosed --server-endpoint localhost:PORT suffix.qnt\n\
@@ -83,15 +97,7 @@ fn the_committed_texts_pass_where_quint_and_the_jar_hand_out_the_same_bytes() {
                   StaleAttemptServesNoHit,neverRecoveredOldBytesRefused --server-endpoint localhost:PORT \
                   case.qnt\n";
     let expected = (Some(0), String::new(), starts.to_owned());
-    let linked = |texts: &Path| {
-        let copy = texts.join("Variants.tla");
-        let text = fs::read_to_string(&copy).expect("the copy is read");
-        let link = ["https://github.com/tlaplus/tlaplus/pull", "12"].join("/");
-        let own = text.replace("[a code review of the TLA+ tools]", &link);
-        assert_ne!(own, text, "premise: the committed copy names the review");
-        fs::write(&copy, own).expect("the copy is changed");
-    };
-    assert_eq!(compared(linked), expected);
+    assert_eq!(compared(|_| ()), expected);
 }
 
 #[test]
@@ -121,13 +127,15 @@ fn a_file_that_differs_in_one_byte_is_named_with_its_first_line_that_differs() {
             "__x := __e == __x # __e",
             vec![(closed, "suffixClosed"), (attempt, "suffixCase")],
         ),
+        (
+            "Variants.tla",
+            "[ t \\in { __tagName } |-> __value ]",
+            "[ t \\in { __tagName } |-> __tagName ]",
+            vec![(closed, "suffixClosed"), (attempt, "suffixCase")],
+        ),
     ];
     for (name, old, new, held) in rows {
-        let (code, err, _) = compared(|texts| {
-            let copy = texts.join(name);
-            let text = fs::read_to_string(&copy).expect("the copy is read");
-            fs::write(&copy, text.replacen(old, new, 1)).expect("the copy is changed");
-        });
+        let (code, err, _) = compared(|texts| swap(&texts.join(name), old, new));
         let lines: String = held
             .into_iter()
             .map(|(directory, main)| {
@@ -141,15 +149,57 @@ fn a_file_that_differs_in_one_byte_is_named_with_its_first_line_that_differs() {
 
 #[test]
 fn a_start_that_fails_or_prints_no_module_is_no_pass() {
-    let empty =
-        "quint-check compiled: MADE/suffixClosed/quint.txt: Quint wrote no module suffixClosed\n";
+    let removed = |texts: &Path, name: &str| {
+        fs::remove_file(texts.join(name)).expect("the copy is removed");
+    };
     let (code, err, _) = compared(|texts| {
         fs::write(texts.join("suffixClosed.tla"), "").expect("the copy is emptied");
     });
-    assert_eq!((code, err.as_str()), (Some(1), empty));
-    let (code, err, _) = compared(|texts| {
-        fs::remove_file(texts.join("suffixClosed.tla")).expect("the copy is removed");
-    });
+    let empty = "MADE/suffixClosed/quint.txt: Quint wrote no module suffixClosed";
+    assert_eq!((code, err), (Some(1), format!("{TOOL}: {empty}\n")));
+    let (code, err, _) = compared(|texts| removed(texts, "suffixClosed.tla"));
     assert_eq!(code, Some(1));
     assert!(err.ends_with("/quint ended with exit status: 3\n"), "{err}");
+    let (code, err, starts) = compared(|texts| removed(texts, "Apalache.tla"));
+    assert_eq!((code, starts), (Some(1), String::new()));
+    let extractor = format!("{TOOL}: jar ended with exit status: 6\n");
+    assert!(err.ends_with(&extractor), "{err}");
+}
+
+/// A compile of the second text that fails hides no difference of the first.
+#[test]
+fn a_difference_is_named_ahead_of_a_later_failure() {
+    let (code, err, _) = compared(|texts| {
+        swap(
+            &texts.join("suffixClosed.tla"),
+            "BOUND == 12",
+            "BOUND == 13",
+        );
+        fs::remove_file(texts.join("suffixCase.tla")).expect("the copy is removed");
+    });
+    assert_eq!(code, Some(1));
+    let (differs, failed) = err.split_once('\n').expect("two lines");
+    assert!(
+        differs.starts_with("tla/suffixClosed/suffixClosed.tla: line "),
+        "{err}"
+    );
+    assert!(
+        failed.ends_with("/quint ended with exit status: 3\n"),
+        "{err}"
+    );
+}
+
+/// The committed copy differs from the jar's module in one line that the tool expects. A module with no such
+/// line, with two, or with no number behind the link is another module than the one the copy was made from.
+#[test]
+fn a_module_that_links_its_code_review_not_exactly_once_is_no_pass() {
+    let link = format!("{LINK}12");
+    let twice = format!("{link}\n    \\* See the discussion in {link}");
+    for other in ["another text", LINK, &twice] {
+        let (code, err, starts) = compared(|texts| swap(&texts.join("Variants.tla"), &link, other));
+        let reason = "MADE/suffixClosed/tla2sany/StandardModules/Variants.tla: the module holds its line \
+                      that links a code review not exactly once";
+        let expected = (Some(1), format!("{TOOL}: {reason}\n"), String::new());
+        assert_eq!((code, err, starts), expected, "{other:?}");
+    }
 }
