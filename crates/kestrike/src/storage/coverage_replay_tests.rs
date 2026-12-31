@@ -293,9 +293,8 @@ fn page_of(k: i64) -> i64 {
 
 /// The key that the model's key `k` stands for, on page [`page_of`] `k`.
 fn object(k: i64) -> [u8; 32] {
-    let mut key = [k as u8; 32];
-    key[..8].copy_from_slice(&(k as u64 - 1).to_le_bytes());
-    key
+    let nth = (k - 1) / i64::from(PAGES);
+    super::page_coverage::key_on(page_of(k) as u16, record().pages, nth as usize)
 }
 
 fn entry((k, v): (i64, i64)) -> ([u8; 32], Interval) {
@@ -1475,6 +1474,7 @@ fn a_page_that_repeats_an_entry_reads_as_no_model_value() {
             fence: FENCES[1],
             entries: encode_entries(&[entry; 2][..held]),
             saturated: false,
+            ..CoveragePage::default()
         };
         let (expect, value) = (Version::new(3).unwrap(), value.encode());
         let write = Write::Exact { expect, value };

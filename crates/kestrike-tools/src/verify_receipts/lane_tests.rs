@@ -676,6 +676,30 @@ fn two_declarations_whose_inner_cfgs_one_build_compiles_are_two_scopes_and_a_fau
     }
 }
 
+/// A root handed over as its file writes it is walked without its interpreter line: the line hides no
+/// inner `cfg` below it, and a test below it is one of the root. A root in which the mask opens a
+/// literal elsewhere than the compiler does is refused with its path.
+#[test]
+fn a_root_as_its_file_writes_it_is_walked_without_its_interpreter_line() {
+    let scratch = Scratch::new("lane-raw-root");
+    let source = scratch.0.join("lib.rs");
+    let test = "#[test]\nfn t() {}\n";
+    let gated = ["", " /*"].map(|end| format!("#!/bin/tool{end}\n#![cfg(any())] // */\n{test}"));
+    let live = format!("#!/bin/tool \"\n{test}");
+    let parted = format!("quiet!(\"a\"r\"b\");\n{test}");
+    for arch in Arch::LANE {
+        for text in &gated {
+            let views = LaneRoot::new(text, &scratch.0, &source).scope_views(&[], arch);
+            assert!(views.unwrap().is_none(), "{text}");
+        }
+        let root = LaneRoot::new(&live, &scratch.0, &source);
+        assert_eq!(root.lane_compiles("t", arch, false), Ok(true));
+        let views = LaneRoot::new(&parted, &scratch.0, &source).scope_views(&[], arch);
+        let fault = views.map(|_| ()).unwrap_err().to_string();
+        assert!(fault.contains(&source.display().to_string()), "{fault}");
+    }
+}
+
 /// An include inside a scope that the build leaves out stays as written whatever its file:
 /// each module here also includes a file that does not stand, and the left-out module's is
 /// neither opened nor refused. The module the build compiles is refused for its first
@@ -685,7 +709,7 @@ fn the_sibling_file_of_a_last_scope_is_opened_by_the_build_that_compiles_the_sco
     let scratch = Scratch::new("lane-sibling-left-out");
     let source = scratch.0.join("src");
     std::fs::create_dir(&source).unwrap();
-    let text = "mod wide {\n    #![cfg(target_arch = \"x86_64\")]\n    include!(\"wide_part.rs\");\n    include!(\"absent.rs\");\n}\nmod narrow {\n    #![cfg(target_arch = \"aarch64\")]\n    include!(\"narrow_part.rs\");\n    include!(\"absent.rs\");\n}\n";
+    let text = "mod wide {\n    #![cfg(target_arch = \"x86_64\")]\n    ::core::include!(\"wide_part.rs\");\n    ::core::include!(\"absent.rs\");\n}\nmod narrow {\n    #![cfg(target_arch = \"aarch64\")]\n    ::core::include!(\"narrow_part.rs\");\n    ::core::include!(\"absent.rs\");\n}\n";
     let returned: &[u8] = b"// note\r#[test]\nfn held() {}\n";
     written(
         &scratch,
@@ -741,7 +765,7 @@ fn a_gate_the_lane_cannot_weigh_is_refused_with_the_file_that_holds_its_declarat
     written(
         &scratch,
         &[
-            ("src/lib.rs", b"include!(\"mod.rs\");\n"),
+            ("src/lib.rs", b"::core::include!(\"mod.rs\");\n"),
             ("src/mod.rs", tree.as_bytes()),
             ("src/known.rs", known.as_bytes()),
         ],
@@ -781,7 +805,7 @@ fn the_lookups_of_one_root_read_each_sibling_once_and_share_one_charge() {
     let scratch = Scratch::new("lane-sibling-shared");
     let source = scratch.0.join("src");
     std::fs::create_dir(&source).unwrap();
-    let text = "mod a {\n    include!(\"part.rs\");\n    mod x {\n        #[test]\n        fn t() {}\n    }\n}\nmod b {\n    include!(\"first.rs\");\n}\nmod c {\n    include!(\"second.rs\");\n}\nmod d {\n    include!(\"third.rs\");\n}\n";
+    let text = "mod a {\n    ::core::include!(\"part.rs\");\n    mod x {\n        #[test]\n        fn t() {}\n    }\n}\nmod b {\n    ::core::include!(\"first.rs\");\n}\nmod c {\n    ::core::include!(\"second.rs\");\n}\nmod d {\n    ::core::include!(\"third.rs\");\n}\n";
     let half = vec![b' '; (4 << 20) + 1];
     written(
         &scratch,
@@ -881,7 +905,7 @@ fn a_last_scope_is_counted_and_spliced_by_the_build_that_compiles_it_alone() {
         let padding = "/".repeat(3 << 20);
         let wide = format!("{padding}\n");
         let text = format!(
-            "mod cpu {{\n    #![cfg(target_arch = \"{}\")]\n    include!(\"wide.rs\");\n{padding}\n}}\nmod cpu {{\n    #[test]\n    fn t() {{}}\n{padding}\n}}\n",
+            "mod cpu {{\n    #![cfg(target_arch = \"{}\")]\n    ::core::include!(\"wide.rs\");\n{padding}\n}}\nmod cpu {{\n    #[test]\n    fn t() {{}}\n{padding}\n}}\n",
             other(arch).name()
         );
         written(
@@ -1292,8 +1316,12 @@ fn an_inline_module_named_with_a_combining_mark_is_read_by_its_brace_group() {
     }
 }
 
+/// The compiler discards a module file's interpreter line ahead of its lexer, so what the line
+/// opens hides nothing below it: the gate behind the line leaves the module out of each build. A
+/// file in which the mask and the compiler part at a literal is a fault with its path, and one
+/// that spells an `r` between two quotes is read.
 #[test]
-fn an_interpreter_line_that_opens_a_comment_or_a_literal_below_it_is_a_fault_of_the_file() {
+fn a_module_file_is_read_without_its_interpreter_line_and_refused_where_the_mask_parts() {
     let scratch = Scratch::new("lane-interpreter-line");
     written(
         &scratch,
@@ -1311,38 +1339,45 @@ fn an_interpreter_line_that_opens_a_comment_or_a_literal_below_it_is_a_fault_of_
                 b"#!/usr/bin/env tool // note\n#![cfg(any())]\n#[test]\nfn t() {}\n",
             ),
             ("first.rs", b"#!/usr/bin/env tool\n#[test]\nfn t() {}\n"),
+            (
+                "parted.rs",
+                b"quiet!(\"a\"r\"\\\" /* \");\n#[test]\nfn t() {}\n// */ \"\n",
+            ),
+            (
+                "listed.rs",
+                b"const L: [&str; 2] = [\"r\",\"\\\" /* \"];\n#[test]\nfn t() {}\n// */ \"\n",
+            ),
         ],
     );
     let source = scratch.0.join("lib.rs");
-    let declared = "mod m;\nmod quoted;\nmod plain;\nmod first;\n";
+    let declared = "mod m;\nmod quoted;\nmod plain;\nmod first;\nmod parted;\nmod listed;\n";
     let root = LaneRoot::new(declared, &scratch.0, &source);
-    let words = "the file's interpreter line opens a comment or a literal that ends below it";
-    let told_so = |fault: &Fault, module: &str| {
-        let reason = told(fault).1;
-        let named = reason.ends_with(&format!("/{module}.rs'"));
-        reason.starts_with(words) && named && !unweighed(fault) && !no_scope(fault)
-    };
-    for module in ["m", "quoted"] {
+    for module in ["m", "quoted", "plain"] {
         let test = format!("{module}::t");
-        let compiled = Arch::LANE.map(|arch| {
-            let answer = root.lane_compiles(&test, arch, false);
-            answer.map_err(|fault| told_so(&fault, module))
-        });
-        assert_eq!(compiled, [Err(true), Err(true)], "{module}");
-        let found = Arch::LANE.map(|arch| {
-            let answer = root.lane_witness(module, arch);
-            answer.map_err(|fault| told_so(&fault, module))
-        });
-        assert_eq!(found, [Err(true), Err(true)], "{module}");
+        let compiled = both(|arch| root.lane_compiles(&test, arch, false));
+        assert_eq!(compiled, (false, false), "{module}");
+        let found = both(|arch| root.lane_witness(module, arch));
+        assert_eq!(found, (None, None), "{module}");
     }
-    let compiled = both(|arch| root.lane_compiles("plain::t", arch, false));
-    assert_eq!(compiled, (false, false));
-    assert_eq!(both(|arch| root.lane_witness("plain", arch)), (None, None));
-    let compiled = both(|arch| root.lane_compiles("first::t", arch, false));
-    assert_eq!(compiled, (true, true));
-    let witness = Some("first::t".to_owned());
-    let found = both(|arch| root.lane_witness("first", arch));
-    assert_eq!(found, (witness.clone(), witness));
+    for module in ["first", "listed"] {
+        let test = format!("{module}::t");
+        let compiled = both(|arch| root.lane_compiles(&test, arch, false));
+        assert_eq!(compiled, (true, true), "{module}");
+        let found = both(|arch| root.lane_witness(module, arch));
+        assert_eq!(found, (Some(test.clone()), Some(test)), "{module}");
+    }
+    let words = "the file holds an `r` ahead of a quote that the compiler reads into the token";
+    let told_so = |fault: Fault| {
+        let reason = told(&fault).1;
+        let named = reason.ends_with("/parted.rs'");
+        reason.starts_with(words) && named && !unweighed(&fault) && !no_scope(&fault)
+    };
+    for arch in Arch::LANE {
+        let compiled = root.lane_compiles("parted::t", arch, false);
+        assert_eq!(compiled.map_err(told_so), Err(true));
+        let found = root.lane_witness("parted", arch);
+        assert_eq!(found.map_err(told_so), Err(true));
+    }
 }
 
 #[test]
@@ -1352,7 +1387,7 @@ fn an_included_file_is_read_without_its_interpreter_line_as_the_compiler_reads_i
     for package in &packages {
         std::fs::create_dir_all(package.join("src")).unwrap();
     }
-    let root = b"//! docs\ninclude!(\"part.rs\");\n";
+    let root = b"//! docs\n::core::include!(\"part.rs\");\n";
     let ghost =
         b"#!/usr/bin/env tool \"\nconst HEAD: &str = \"\n;\n#[test]\nfn ghost() {}\n// \";\n";
     written(
@@ -1367,18 +1402,22 @@ fn an_included_file_is_read_without_its_interpreter_line_as_the_compiler_reads_i
             ),
         ],
     );
-    let refused = placed_root(&packages[0], false).unwrap_err().to_string();
-    let words = "the file's interpreter line opens a comment or a literal that ends below it";
-    assert!(
-        refused.contains(words) && refused.contains("/quoted/src/part.rs"),
-        "{refused}"
-    );
-    let (_, read) = placed_root(&packages[1], false).unwrap().unwrap();
-    let source = packages[1].join("src");
-    let lib = source.join("lib.rs");
-    let plain = LaneRoot::new(&read.text, &source, &lib).with_siblings(&read);
-    let compiled = both(|arch| plain.lane_compiles("t", arch, false));
-    assert_eq!(compiled, (true, true));
+    // The compiler holds `ghost` in a string, which the line of `quoted` closes to a mask.
+    let absent = "the crate root declares no fn ghost for ghost".to_owned();
+    for (package, test, built) in [
+        (&packages[0], "ghost", Err(absent)),
+        (&packages[1], "t", Ok(true)),
+    ] {
+        let (_, read) = placed_root(package, false).unwrap().unwrap();
+        let source = package.join("src");
+        let lib = source.join("lib.rs");
+        let root = LaneRoot::new(&read.text, &source, &lib).with_siblings(&read);
+        for arch in Arch::LANE {
+            let compiled = root.lane_compiles(test, arch, false);
+            let compiled = compiled.map_err(|fault| told(&fault).1.to_owned());
+            assert_eq!(compiled, built, "{test}");
+        }
+    }
 }
 
 #[test]

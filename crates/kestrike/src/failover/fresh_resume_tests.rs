@@ -6,8 +6,8 @@ use super::*;
 use crate::failover::fresh::resume::Hold;
 use crate::failover::poll::Verdict;
 use crate::failover::records::{
-    ATTEMPTS_MAX, Ancestry, CreationSource, Lineage, Modification, NamedCheckpoint, Reach, Record,
-    Suffix,
+    ATTEMPTS_MAX, Ancestry, CreationSource, Lineage, Modification, NamedCheckpoint, PageFormat,
+    Reach, Record, Suffix,
 };
 use crate::net::ownership::ShardGeneration;
 use crate::storage::LSN_LIMIT;
@@ -535,6 +535,19 @@ fn device_rows() -> Vec<(&'static str, Arrange, Judged, usize)> {
             |hold| *hold == Hold::Malformed,
             0,
         ),
+        // In format 2 the page is well formed: its format alone makes it name other keys than the tenure's.
+        row(
+            "a page 0 of format 1 that reads saturated and holds no entry",
+            |ended, _| {
+                malform(&ended.store, |page| {
+                    page.format = PageFormat::Prefix;
+                    page.saturated = true;
+                    page.entries = Vec::new();
+                });
+            },
+            |hold| *hold == Hold::Malformed,
+            0,
+        ),
         row(
             "a Report that fails",
             |ended, _| ended.card.fail = Some("report"),
@@ -841,13 +854,13 @@ fn control_a_resume_that_skips_the_page_check_is_caught_by_the_fenced_page_oracl
 #[test]
 fn a_resume_keeps_the_invalidations_an_earlier_generation_acknowledged() {
     use crate::storage::CacheVersion;
-    use crate::storage::page_coverage::{Interval, encode_entries};
+    use crate::storage::page_coverage::{Interval, encode_entries, key_on};
     let mut ended = ended(2);
     let inherited = session(generation() - 1, 4);
     let mut originals = Vec::new();
-    for page in 0..shard_record(0).pages.get() {
-        let mut key = [0; 32];
-        key[..8].copy_from_slice(&u64::from(page).to_le_bytes());
+    let pages = shard_record(0).pages;
+    for page in 0..pages.get() {
+        let key = key_on(page, pages, 0);
         let interval = Interval::new(CacheVersion(5), CacheVersion(9)).unwrap();
         let original = CoveragePage {
             fence: inherited,
@@ -856,6 +869,7 @@ fn a_resume_keeps_the_invalidations_an_earlier_generation_acknowledged() {
                 1 => Vec::new(),
                 _ => encode_entries(&[(key, interval)]),
             },
+            ..CoveragePage::default()
         };
         let held = original.clone();
         edited(

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 266 |
+| Revision | 267 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for an owner that no rollback restarts, the shard serves on its own host on the earlier build, or the procedure ends at step B1's blocked shell or restart or at its escalation; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the volume, which names the last serving build only behind step M1's check that the two digests are equal. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; the retained bytes' root format IDs print in the `roots:` line of `kestrike-inspect --image`, as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, an owner that no rollback restarts, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -4875,11 +4875,27 @@ the entry and the page, or for `Fencing(PageCap)`, which names no page, with the
 host's fencing bound (`intervals` of its host inputs, or 1 where that input reads 0), as on a successor host of a single-reach
 shard that runs a smaller bound than an earlier tenure did ([RB-retirement](RB-retirement.md#a-single-reach-shard)): that page's bytes are valid, the
 remedy is the host's setting, and the page stays as it is; name the bound in the escalation. A page that reads
-saturated and also holds entries refuses as `Malformed` whatever the host's bound: it is a damaged page, and its
-remedy is the rewrite of the page that this section states, under the same escalation. The page that takes a damaged
-one's place is a saturated page at its fence or above: what the damaged page blocked cannot be read from it, so the
+saturated and also holds entries is a damaged page, and the first test of the fence that it fails names its
+refusal (`Fencing::checked`, the coverage layer's check of a read page). That order holds among the checks of a
+page once the store client has recorded the marks its reads raised: where that write of the client's watermark
+log fails, the fence answers the log's failure as a store error ahead of any page's refusal, and the host takes
+the store hold. Under a fence above the tenure's session
+it answers as that newer fence, and the host exit parks or ends `Deposed` as this paragraph states for one.
+Stored in page format 1 in a shard of more than one page, it answers `Placement` ahead of the page's form: the
+last paragraph of this section states that refusal and its remedy, which rewrites no page. Every other such page
+refuses as `Malformed` whatever the host's bound, and its remedy is the rewrite of the page that this section
+states. For this page escalate to `{escalation_owner}` with the host's refusal where it is at hand, the stored
+page record with its format, and the entry where a report holds one: a restart over a record of shared reach
+that parks on the refusal publishes no entry. The page that takes the place of a damaged page that is rewritten is a
+saturated page at its fence or above: what the damaged page blocked cannot be read from it, so the
 store client refuses a page of entries there (`SuccessorRule::Blocked`, and `SuccessorRule::Saturation` over a page
-that reads saturated). A coverage refusal that
+that reads saturated). A damaged page that refuses as `Malformed` can stand in page format 1, in a shard of one
+page, and no client of this build writes that replacement over it: the store client writes page format 2 alone
+and refuses a page of that format over one stored in format 1 (`SuccessorRule::Blocked`), and a tenure's fence,
+the one write that changes a stored page's format, is not reached for a page that failed the fence's checks. The
+rewrite of such a page is blocked as this section states for every rewrite: escalate with the host's refusal
+where it is at hand, the stored page record, whose format `kestrike-record` prints as `format: 1`, and the entry
+where a report holds one. A coverage refusal that
 carries a store error and ended `Exit::Held` pages `hold-store` ([the store hold](#a-restart-held-on-a-store-error)).
 A coverage refusal of none of those classes that carries no store class, `entries.recovery.check` `coverage` or,
 at a fresh activation, `unresolved-page`, on each start in a row, is a fence that ended with a page unfenced:
@@ -4890,6 +4906,38 @@ one page end it the same way, and
 (`FENCE_SPAN_US`), and the next start of that host fences again: read the earlier owner's host as
 [step 2](#step-2-read-the-owners-recovery-fields) reads an owner. [RB-store-degraded step 3](RB-store-degraded.md#step-3-verify-the-backlog-drains)
 states the write capacity and the read capacity a start asks of the table, and the act.
+
+The host exit parks a refusal of class `Placement` as well. What such a park publishes follows its sequence
+(ONE-EXIT in `host/incarnation.rs`). A restart over a record of shared reach publishes no status for the
+refusal, and no report carries an entry of it: the refusal's class, the check `coverage` with the next step
+`hold`, stands in the owner process's own recovery state alone. The host's last status is the one that stood
+ahead of the refusal: `Starting`; `Recovering` where an earlier pass of the start's fence gained a page; or a
+`Parked` status with no entry, where the park's first read of the role finds another shard's name. A standby's takeover that meets the page behind its write reruns as a restart and parks the same way.
+A restart over a record of single reach parks on a status whose entry reads the check `coverage`, which
+[the next section](#a-record-that-no-host-can-complete-on) reads. No field of a report names the class or the
+page. So read the refusal on the host and the pages in the store: the page number stands in the host's own
+refusal; where that is not at
+hand, read each page of the shard with `kestrike-record`, which prints `format: 1` for the page above its
+`saturated` and `entries` lines ([reading a store record](README.md#reading-a-store-record)). The page is
+stored in page format 1, which
+placed a key on the page its first eight bytes name, and it holds entry bytes or reads saturated in a shard of
+more than one page. This build places a key by a hash of the whole key, under page format 2, so it could give
+that page another meaning (`keeps_meaning`, the coverage layer's table of the page formats) and refuses the
+shard. The refusal reads no key and comes ahead of the checks of the page's form: it shows that the page's
+record decoded, and not that its entries are well formed. The build wrote no page of a shard whose pages all
+stood in format 1, unless a write of format 1 that an earlier tenure left outstanding committed on a page
+behind the start's read of it: the pages that the start had fenced by then stand in format 2 beside that page.
+A later start over the shard that this leaves, with pages in both formats, writes its fence to pages of each
+pass that reads no page of format 1, at most that pass's width of them and charged as any pass, and the pass
+that reads that page ends the start with no write of its own:
+so a `Placement` refusal does not show that the refusing start wrote no page.
+A start over a shard that holds a format-1 page fences it only by a pass that reads every page not yet fenced,
+so a store table that answers fewer reads a pass than the shard has unfenced pages ends each start with a page
+unfenced, as the paragraph above states it for the other classes; under a store with a clock only a pass that
+read a format-1 page beside a page neither fenced nor read in it is charged no store call. The remedy is a new shard: no page is
+rewritten, no entry is placed again, and no setting of the host ends the refusal. Escalate to
+`{escalation_owner}` with the host's refusal where it is at hand, the shard's page records and the record's page
+count, and with the entry where a report holds one.
 
 ## A record that no host can complete on
 
