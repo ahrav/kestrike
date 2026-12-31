@@ -373,6 +373,8 @@ pub(super) struct Replay<'s, 'a> {
     checkpoint: Vec<CaptureEntry>,
     /// The publication proof that `complete` took of a pass whose changes the suffix log recorded.
     proof: Option<CutIntact>,
+    /// The pass gave its side list and stays in flight.
+    stands: bool,
 }
 
 impl<'s, 'a> Replay<'s, 'a> {
@@ -390,6 +392,7 @@ impl<'s, 'a> Replay<'s, 'a> {
             saved: Vec::new(),
             checkpoint: Vec::new(),
             proof: None,
+            stands: false,
         }
     }
 
@@ -457,28 +460,57 @@ impl<'s, 'a> Replay<'s, 'a> {
     /// tenure whose suffix log recorded each change behind the start, under which the pass gives its publication proof.
     /// With none, a change released the pass, which then refuses a unit of its cut ahead of the unit's submission.
     fn complete(&mut self, tenure: Option<(Shard, u64)>) -> Result<(), String> {
+        self.walked(tenure.is_some())?;
+        if let Some(tenure) = tenure {
+            self.proof = Some(self.proved(tenure)?);
+        }
+        self.finish()
+    }
+
+    /// Takes the side list of the pass that walked each slot, whose checkpoint is what the scans emitted joined with that
+    /// list. The pass stays in flight, and it submits a unit of its cut exactly where the suffix log `recorded` each change
+    /// behind the start.
+    fn walked(&mut self, recorded: bool) -> Result<u32, String> {
         let storage = self.storage;
         let counter = self.counter.ok_or("complete without a pass")?;
         let mut submitted = false;
         let unit = storage.submit_capture_unit(counter, || submitted = true);
-        match (unit, tenure) {
-            (Ok(()), None) => return Err("complete of a pass the storage would publish".into()),
-            (Err(CaptureError::Released), None) if submitted => {
+        match (unit, recorded) {
+            (Ok(()), false) => return Err("complete of a pass the storage would publish".into()),
+            (Err(CaptureError::Released), false) if submitted => {
                 return Err("complete submitted a unit of a released pass".into());
             }
-            (Ok(()), Some(_)) | (Err(CaptureError::Released), None) => {}
+            (Ok(()), true) | (Err(CaptureError::Released), false) => {}
             (Err(error), _) => return Err(format!("complete {error:?}")),
         }
         let saved = storage.capture_saved(counter);
         let saved = saved.map_err(|error| format!("complete {error:?}"))?;
         self.saved = saved.into_iter().collect();
-        if let Some(tenure) = tenure {
-            let proof = storage.cut_intact(tenure, counter);
-            self.proof = Some(proof.map_err(|error| format!("proof {error:?}"))?);
-        }
-        finish_test_capture(storage, counter).map_err(|error| format!("finish {error:?}"))?;
         self.checkpoint = (self.emitted.iter().chain(&self.saved).cloned()).collect();
-        Ok(())
+        self.stands = true;
+        Ok(counter)
+    }
+
+    /// The publication proof of the pass in flight under `tenure`.
+    pub(super) fn proved(&self, tenure: (Shard, u64)) -> Result<CutIntact, String> {
+        let counter = self.counter.ok_or("proof without a pass")?;
+        let proof = self.storage.cut_intact(tenure, counter);
+        proof.map_err(|error| format!("proof {error:?}"))
+    }
+
+    /// Ends the pass in flight.
+    pub(super) fn finish(&mut self) -> Result<(), String> {
+        let counter = self.counter.ok_or("finish without a pass")?;
+        self.stands = false;
+        finish_test_capture(self.storage, counter).map_err(|error| format!("finish {error:?}"))
+    }
+
+    /// Takes the model's `complete` as the owner's walk ends: the side list is taken, and the pass stays in flight for its
+    /// units and its Publish until [`finish`](Self::finish). It returns the pass's counter and the checkpoint's entries.
+    pub(super) fn complete_walk(&mut self) -> Result<(u32, &[CaptureEntry]), String> {
+        let counter = self.walked(true)?;
+        self.turn += 1;
+        Ok((counter, &self.checkpoint))
     }
 
     /// Runs `step`, which takes the model to its next turn.
@@ -744,8 +776,8 @@ impl<'s, 'a> Replay<'s, 'a> {
         }
         let passing = text(st, "phase") == "capture" && !abandoned;
         // A pass that is abandoned, finished or not started has no cursor to read.
-        if passing && cursor != Ok(n(st, "cursor") as usize)
-            || text(st, "phase") != "capture" && cursor != Err(CaptureError::Idle)
+        if (passing || self.stands) && cursor != Ok(n(st, "cursor") as usize)
+            || text(st, "phase") != "capture" && !self.stands && cursor != Err(CaptureError::Idle)
         {
             return Err("cursor".into());
         }

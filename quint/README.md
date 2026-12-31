@@ -6035,7 +6035,8 @@ ties the module to the code: the records `return-under-closed-admission-recovers
 A case over `suffix` takes the text of that module alone, the file up to the line
 that closes it, and so do the digests of its replay traces. Changing the body of
 `suffixClosed` while keeping its opening line therefore moves no copy, digest or
-pinned count of the first module. The traces of capture with suffix pin the whole file, so
+pinned count of the first module. The traces of capture with suffix and those of a
+pass to its Publish's settlement pin the whole file, so
 a change to `suffixClosed` changes the `suffix_sha256` they must record.
 
 ### Stale attempt at a reused unit
@@ -7217,6 +7218,39 @@ Confirm that names the checkpoint of a Publish with an unknown outcome: the
 replay shows what the call does and nothing on when it is right. The coverage
 model's resident set is read at a fill alone.
 
+### The replay of a pass to its Publish's settlement
+
+`crates/kestrike/src/storage/join_pass_replay_fixtures/` holds four traces of
+the unchanged `passPublication`, 88 steps together, one for each of its
+witnesses: `witnessLostBeforeCommit` (19 steps),
+`witnessUnknownPublishRecovered` (22), `witnessLostAfterCommit` (25) and
+`witnessAppliedBehindLoss` (22). They pin `joins.qnt`, `capture.qnt`,
+`suffix.qnt` and `prefix.qnt`. `joins_fixtures --pass-publication` writes them,
+and the `join-replay-pass-publication` case makes them again and replays them,
+as above.
+
+`crates/kestrike/src/storage/join_pass_replay_tests.rs` drives the storage, the
+volume and the log of the replay of capture with suffix through them, with the
+checkpoint slots of the same medium and one possibly named set. The capture
+driver takes the walk, the prefix driver makes the Publish, and the suffix
+driver compares the log and the load. A unit goes to the medium and back by a
+copy, under the storage's own admission of a unit of the pass.
+
+Where the tenure learns the success, one `publish` call spans the model's
+`submit`, `apply` and `succeed`. In the two traces whose reply is given up the
+store keeps the write as it received it, and the double applies it at the
+`apply`: ahead of the host's loss in one, and in the other once the client, the
+set, the stage and the storage that made it are gone. The load behind each loss
+runs over the parts of a second tenure and installs nothing.
+
+The unknown reply comes ahead of the commit in both, since the model takes no
+`unresolved` of a committed Publish. So no trace shows a Publish that commits
+first and whose reply is lost behind the commit.
+
+The replay is a simulation result for these four schedules. The volume's own
+unit commands, a unit that fails or lands late, a refused placement and the
+owner's order of the calls stand outside it.
+
 ### What the joins establish
 
 The joins' safety searches are exhaustive behind the first steps that a
@@ -7282,8 +7316,8 @@ Where an acknowledged INVALIDATE removed the member, the warm successor leaves
 it out at its test of the fenced coverage, which the module does not hold:
 NEW-EXCLUSION is a premise on the device, and `join-coverage-preserve-safety`
 checks apart from the journal that a recovery loads no entry which the
-successor's fenced coverage covers (`CoveredExcluded`). No replay reaches the
-module yet, so no check ties a step of it to the code.
+successor's fenced coverage covers (`CoveredExcluded`). [One replay](#the-replay-of-a-pass-to-its-publishs-settlement)
+ties the module to the code, on four schedules.
 
 The coverage-preserve projection checks that the recovering tenure's fenced
 coverage covers every invalidation recovery excludes (`ExclusionCovered`), and

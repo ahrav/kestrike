@@ -161,7 +161,7 @@ use super::recovery::{
 use super::store::Client;
 use super::store::sim::{MemLog, Shared};
 use super::store_tests::shard;
-use crate::failover::records::{Layout, NamedCheckpoint, Suffix};
+use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
 
 #[path = "suffix_manifest_replay_tests.rs"]
@@ -728,6 +728,8 @@ pub(super) struct Replay {
     pub(super) counter: Option<u32>,
     /// The floor that the last publish handed the log.
     floor: Option<u64>,
+    /// The prefix model's driver makes each Publish and compares the tenure's set, which can hold a second slot.
+    pub(super) shared: bool,
     /// The appends the log took, whose records it numbers from 0.
     appended: u64,
     /// The ids live at this state, which are the capture's members. The driver takes an id as its member's insertion
@@ -757,6 +759,7 @@ impl Replay {
             brought: BTreeMap::new(),
             counter: None,
             floor: None,
+            shared: false,
             appended: 0,
             members: BTreeSet::new(),
             open: None,
@@ -1086,11 +1089,21 @@ impl Replay {
         if committed.value().checkpoint != Some(written) {
             return Err("the record names another checkpoint than the stage".into());
         }
-        let floor = settled_floor(world.possible, committed.value()).ok_or("unsettled floor")?;
+        self.settled(world, committed.value())?;
+        Ok(written)
+    }
+
+    /// Hands the log the floor that `committed` settles, the record that an acknowledged Publish left.
+    pub(super) fn settled(
+        &mut self,
+        world: &mut World<'_>,
+        committed: &ShardRecord,
+    ) -> Result<(), String> {
+        let floor = settled_floor(world.possible, committed).ok_or("unsettled floor")?;
         let floor = floor + u64::from(matches!(self.driver, Driver::FloorAhead));
         world.log().covered(floor);
         self.floor = Some(floor);
-        Ok(written)
+        Ok(())
     }
 
     /// Appends the record of `m` and compares the log's answer with the model's. Behind an append the log takes, the
@@ -1489,7 +1502,7 @@ impl Replay {
         }
         // The record names a checkpoint at every driven state, and what follows reads its slot.
         let named = record.checkpoint.ok_or("unnamed record")?;
-        if world.possible.slots() != [named.slot] {
+        if !self.shared && world.possible.slots() != [named.slot] {
             return Err("possibly named slots".into());
         }
         // The model raises its capacity from the cut it publishes, as `covered` does from the floor it is handed.

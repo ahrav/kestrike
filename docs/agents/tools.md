@@ -743,9 +743,9 @@ opening recognizable does not move those first-module copies or digests. The cas
 whole file. The two readers of a model's credited properties (`crates/kestrike-tools/src/judge_quint/properties.rs`
 and `crates/kestrike-tools/src/verify_receipts/models.rs`) take a copy of either extent as the file's own,
 and they look a property up over the whole file, so no value of the second module takes the name of one of
-the first. `quint/joins.qnt` is read apart from this: its typecheck and its two replays copy the whole file, and each other case
-one projection. A trace of the joins pins `joins.qnt` and the two source models of its projection by their whole files, so a
-change of the second module of `quint/suffix.qnt` moves each trace of capture with suffix too. The suffix family also lists the cases over `quint/attempt.qnt`. Each takes that file
+the first. `quint/joins.qnt` is read apart from this: its typecheck and its three replays copy the whole file, and each other case
+one projection. A trace of the joins pins `joins.qnt` and the source models of its projection by their whole files, so a
+change of the second module of `quint/suffix.qnt` moves each trace of capture with suffix and of a pass's publication too. The suffix family also lists the cases over `quint/attempt.qnt`. Each takes that file
 whole beside the first module of `quint/suffix.qnt`, and the two readers of credited properties, which
 look a family's properties up in the file of the family's name, credit none of its own.
 

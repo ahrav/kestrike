@@ -1,6 +1,7 @@
 //! Replays the committed traces of one projection of the joins, `captureSuffix` of `quint/joins.qnt`, against one
 //! storage: its capture pass, its suffix log and the store's record, driven through the capture model's and the suffix
-//! model's drivers together.
+//! model's drivers together. The child module `pass` replays those of a second projection, `passPublication`, over the same
+//! world and through the prefix model's driver as well.
 //!
 //! Each trace under `join_replay_fixtures` is one directed run, from the initial state to the first state at which its
 //! witness holds: five runs, 82 steps together. The storage is the capture replay's, three slots over four payload
@@ -114,17 +115,21 @@ struct Run {
 }
 
 macro_rules! runs {
-    ($($witness:literal: $steps:literal, $recipe:literal;)*) => {
+    ($directory:literal; $($witness:literal: $steps:literal, $recipe:literal;)*) => {
         [$(Run {
             witness: $witness,
-            json: include_str!(concat!("join_replay_fixtures/", $witness, ".itf.json")),
+            json: include_str!(concat!($directory, "/", $witness, ".itf.json")),
             steps: $steps,
             recipe: $recipe,
         }),*]
     };
 }
 
+#[path = "join_pass_replay_tests.rs"]
+mod pass;
+
 static RUNS: [Run; 5] = runs![
+    "join_replay_fixtures";
     "witnessSavedExcluded": 18, "a7342920688f582fd5290305fd8cebf7dec509f3aaf01f1537ad9c211c5d251f";
     "witnessSavedKept": 16, "6925b1fad7fde02a4098148aa467288c08f59fdadd3845106da04441727bbfce";
     "witnessReuseAfterDurable": 25, "e602def5e553d80876b3cbcdea61a2a9f126909969d15db277cf71aacff59088";
@@ -238,13 +243,13 @@ impl Step {
     }
 }
 
-/// The trace with its ITF values plain, once its record names the digest of each of [`MODELS`] and a step for each state
-/// behind the first.
-fn pinned(json: &str) -> Result<Value, String> {
-    let [(_, joins), sources @ ..] = MODELS;
+/// The trace with its ITF values plain, once its record names the digest of each of `models`, `joins.qnt` first, and a step
+/// for each state behind the first.
+fn pinned(json: &str, models: &[(&str, &[u8])]) -> Result<Value, String> {
+    let ((_, joins), sources) = models.split_first().expect("the joint text");
     let trace = parsed(json, "joins", joins)?;
     for (member, source) in sources {
-        if trace["#meta"]["joins"][member] != digest(source) {
+        if trace["#meta"]["joins"][*member] != digest(source) {
             return Err(format!("fixture {member}"));
         }
     }
@@ -282,10 +287,11 @@ struct Recovered {
     conflict: bool,
 }
 
-/// What outlives the tenure: the store's client and the possibly named set, the media, the suffix driver and what stands
-/// for the joint ghosts.
+/// What outlives the tenure: the store with its client and the possibly named set, the media, the suffix driver and what
+/// stands for the joint ghosts.
 struct Host {
     driver: Driver,
+    store: Shared,
     client: Client<Shared, MemLog>,
     possible: PossiblyNamed,
     own: Target,
@@ -306,7 +312,7 @@ impl Host {
     /// A store whose record names an empty checkpoint, with the session that the client activated over it, and media that
     /// hold that checkpoint beside an unwritten region.
     fn seeded(driver: Driver, limits: LoadLimits) -> Result<(Self, Session), String> {
-        let (_, client, held, session) = suffix::activated(SESSION)?;
+        let (store, client, held, session) = suffix::activated(SESSION)?;
         let layout = suffix::replay_layout();
         let named = held.value().checkpoint;
         let first = named.expect("the seeded record names one");
@@ -315,6 +321,7 @@ impl Host {
         media.borrow_mut()[slots..image.len()].copy_from_slice(&image[slots..]);
         let host = Self {
             driver,
+            store,
             client,
             possible: PossiblyNamed::new((session.shard(), session.get()), layout, named),
             own: session.target(),
@@ -712,14 +719,14 @@ impl Host {
     /// Loads the checkpoint that the stored record names, with the record's suffixes, from the media as the next tenure's
     /// reader does, and compares what the load gives with what the model's `recover` gives in the joint state `st`. The
     /// load installs nothing. `storage` supplies the record layout and the metadata-prefix length used to locate payload
-    /// extents.
+    /// extents. It returns whether the load is whole: with no damage, nothing withheld and every entry installable.
     fn recovered(
         &mut self,
         storage: &Storage<TestPlatform>,
         limits: LoadLimits,
         st: &State<'_>,
         model: &Recovered,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let record = *read(&mut self.client).value();
         let suffixes = match self.driver {
             Driver::SuffixUnread => &[],
@@ -841,7 +848,8 @@ impl Host {
                 .ok_or_else(|| "checkpoint entries".to_owned())
         });
         kept.map_err(|error| format!("suffix: {error}"))?;
-        self.ghosts(st)
+        self.ghosts(st)?;
+        Ok(whole)
     }
 }
 
@@ -859,15 +867,15 @@ fn event<'e>(act: &'e str, ahead: &'e str) -> &'e str {
     }
 }
 
-/// Whether the joint state `st` is the one of turn `turn`, which `act` produced behind the suffix model's event `ahead`.
-fn stepped(st: &State<'_>, turn: usize, act: &str, ahead: &str) -> Result<(), String> {
+/// Whether the joint state `st` is the one of turn `turn`, which `act` produced with the suffix model's event `ev`.
+fn stepped(st: &State<'_>, turn: usize, act: &str, ev: &str) -> Result<(), String> {
     if st.joint["turn"] != turn {
         return Err("turn".into());
     }
     if text(st.joint, "act") != act {
         return Err(format!("the storage took {act}"));
     }
-    match st.suffix.ev == event(act, ahead) {
+    match st.suffix.ev == ev {
         true => Ok(()),
         false => Err("suffix: event".into()),
     }
@@ -880,7 +888,7 @@ fn stepped(st: &State<'_>, turn: usize, act: &str, ahead: &str) -> Result<(), St
 /// `fixture` and what is refused, for a trace whose text, record or models do not stand; else the first disagreement,
 /// behind the index of its state.
 fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
-    let trace = pinned(json)?;
+    let trace = pinned(json, &MODELS)?;
     let at = |i: usize| move |error: String| format!("state {i}: {error}");
     let recipe = trace["#meta"]["joins"]["recipe"].as_array().unwrap();
     let recipe: Vec<_> = (1..)
@@ -919,14 +927,15 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
                 }
             }
         };
-        stepped(&after, i, &act, &before.suffix.ev).map_err(at(i))?;
+        stepped(&after, i, &act, event(&act, &before.suffix.ev)).map_err(at(i))?;
         let agreed = match (&tenure, step) {
             (Some(tenure), _) => tenure.agree(&mut host, &after, Some(step)),
             (None, _) if after.capture != before.capture => {
                 Err("capture: the lost host's memory".into())
             }
             (None, Step::Recover) => suffix::state_under(&trace, i, SUFFIX)
-                .and_then(|model| host.recovered(&storage, limits, &after, &model)),
+                .and_then(|model| host.recovered(&storage, limits, &after, &model))
+                .map(drop),
             (None, _) => host.lost(&after),
         };
         agreed.map_err(at(i))?;
@@ -991,7 +1000,7 @@ fn committed_join_traces_replay() {
         let replayed = replay(run.json, Driver::Faithful);
         let acts = replayed.unwrap_or_else(|error| panic!("{}: {error}", run.witness));
         assert_eq!(acts.len(), run.steps, "{}", run.witness);
-        let trace = pinned(run.json).unwrap();
+        let trace = pinned(run.json, &MODELS).unwrap();
         let recipe = trace["#meta"]["joins"]["recipe"].to_string();
         assert_eq!(digest(recipe.as_bytes()), run.recipe, "{}", run.witness);
         let first = (0..=run.steps).find(|&i| holds(run.witness, &trace, i));
@@ -1277,7 +1286,7 @@ fn a_saved_entry_that_the_identity_map_lacks_holds_no_witness() {
     });
     let taken = replay(&unnamed, Driver::Faithful).unwrap();
     assert_eq!(taken.len(), run.steps);
-    let trace = pinned(&unnamed).unwrap();
+    let trace = pinned(&unnamed, &MODELS).unwrap();
     let held = (0..=run.steps).find(|&i| holds(run.witness, &trace, i));
     assert_eq!(held, None);
 }

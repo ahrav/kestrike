@@ -530,6 +530,7 @@
 {"family": "join", "name": "join-pass-publication-mutant-replay-from-earlier-cut", "after": "join-pass-publication-mutant-publish-before-read-back"},
 {"family": "join", "name": "join-replay-capture-suffix", "after": "join-pass-publication-mutant-replay-from-earlier-cut"},
 {"family": "join", "name": "join-replay-coverage-preserve", "after": "join-replay-capture-suffix"},
+{"family": "join", "name": "join-replay-pass-publication", "after": "join-replay-coverage-preserve"},
 {"family": "suffix", "name": "suffix-mutant-reuse-ahead-of-the-publication", "after": "suffix-mutant-stray-keeps-the-ring"},
 {"family": "suffix", "name": "suffix-mutant-completed-lands-later", "after": "suffix-mutant-reuse-ahead-of-the-publication"},
 {"family": "suffix", "name": "suffix-mutant-ended-ring-raises-at-a-publication", "after": "suffix-mutant-completed-lands-later"},

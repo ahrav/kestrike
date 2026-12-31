@@ -46,7 +46,7 @@ fn holds(name: &str) -> bool {
 fn every_case_gives_the_recorded_fields_argv_and_texts_while_their_models_are_recorded() {
     let mut cases = vec![forms::typecheck("join").unwrap()];
     cases.extend((FAMILY.module.cases)(None).unwrap());
-    assert_eq!(cases.len(), 52);
+    assert_eq!(cases.len(), 53);
     cases.retain(|case| !names_tests::added(&case.fields().name));
     assert_eq!(cases.len(), 26);
     holds_recording(&FAMILY, &cases, &RECORDED, holds);
@@ -931,18 +931,18 @@ struct Replayed {
     test: &'static str,
     fixtures: &'static str,
     /// The files that a trace pins, `joins.qnt` first.
-    files: [&'static str; 3],
+    files: &'static [&'static str],
     /// The replayed witnesses in the traces' order, each with the steps of its recipe.
     witnessed: &'static [(&'static str, u64)],
 }
 
-const REPLAYED: [Replayed; 2] = [
+const REPLAYED: [Replayed; 3] = [
     Replayed {
         case: "join-replay-capture-suffix",
         projection: "capture-suffix",
         test: "storage::join_replay_tests::generated_join_traces_replay",
         fixtures: "crates/kestrike/src/storage/join_replay_fixtures",
-        files: ["joins.qnt", "capture.qnt", "suffix.qnt"],
+        files: &["joins.qnt", "capture.qnt", "suffix.qnt"],
         witnessed: &[
             ("witnessSavedExcluded", 18),
             ("witnessSavedKept", 16),
@@ -956,12 +956,25 @@ const REPLAYED: [Replayed; 2] = [
         projection: "coverage-preserve",
         test: "net::takeover_history_tests::join_replay::generated_join_traces_replay",
         fixtures: "crates/kestrike/src/net/takeover_history_tests/join_replay_fixtures",
-        files: ["joins.qnt", "coverage.qnt", "preserve.qnt"],
+        files: &["joins.qnt", "coverage.qnt", "preserve.qnt"],
         witnessed: &[
             ("witnessAckedExcludedRetained", 18),
             ("witnessSuccessorRefusesAcked", 19),
             ("witnessFailedCasRetained", 17),
             ("witnessLostReplyExcluded", 18),
+        ],
+    },
+    Replayed {
+        case: "join-replay-pass-publication",
+        projection: "pass-publication",
+        test: "storage::join_replay_tests::pass::generated_pass_traces_replay",
+        fixtures: "crates/kestrike/src/storage/join_pass_replay_fixtures",
+        files: &["joins.qnt", "capture.qnt", "suffix.qnt", "prefix.qnt"],
+        witnessed: &[
+            ("witnessLostBeforeCommit", 19),
+            ("witnessUnknownPublishRecovered", 22),
+            ("witnessLostAfterCommit", 25),
+            ("witnessAppliedBehindLoss", 22),
         ],
     },
 ];
@@ -983,14 +996,17 @@ fn replays() -> Vec<(Case, &'static Replayed)> {
 }
 
 #[test]
-fn each_replay_names_its_test_and_hands_over_the_three_files_as_they_stand() {
+fn each_replay_names_its_test_and_hands_over_its_pinned_files_as_they_stand() {
     for (replay, row) in replays() {
         let argv = DISPATCH.command(&replay, OsStr::new("quint"), Path::new("/e"), None, None);
         assert_eq!(argv, Ok(forms::replay_argv(row.test)));
         let whole = |file: &str| std::fs::read_to_string(source().join(file)).unwrap();
-        let wanted = row.files.map(|file| (file.into(), whole(file)));
+        let wanted = row
+            .files
+            .iter()
+            .map(|file| ((*file).to_owned(), whole(file)));
         let given = DISPATCH.inputs(&replay, &source()).unwrap();
-        assert_eq!(given, wanted.into_iter().collect::<Vec<(String, String)>>());
+        assert_eq!(given, wanted.collect::<Vec<_>>());
     }
 }
 
@@ -1034,17 +1050,17 @@ fn each_replay_declares_a_trace_for_each_witness_with_its_steps() {
 fn each_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
     for (replay, row) in replays() {
         let first = (row.witnessed[0].0, "joins", "joins.qnt");
-        bound(&replay, first, &row.files);
+        bound(&replay, first, row.files);
     }
 }
 
-/// A trace pins the whole of `joins.qnt` and of both sources: a line behind the last module of any of them, which no
-/// case text of the projection holds, refuses the replay. After the digest check, the replay opens the three files again
+/// A trace pins the whole of `joins.qnt` and of each source: a line behind the last module of any of them, which no
+/// case text of the projection holds, refuses the replay. After the digest check, the replay opens the files again
 /// to copy them. With the checkout unchanged, it hands over the pinned bytes, including a carriage return. The judge
 /// rereads the inputs and refuses a recorded digest or retained copy that differs from what it reads. The reads are not
 /// an atomic snapshot.
 #[test]
-fn a_change_of_any_of_the_three_pinned_files_refuses_the_replay() {
+fn a_change_of_any_pinned_file_refuses_the_replay() {
     use crate::quint_check::sweep_tests::staged;
 
     for (replay, row) in replays() {
@@ -1056,12 +1072,15 @@ fn a_change_of_any_of_the_three_pinned_files_refuses_the_replay() {
         for (witness, _) in row.witnessed {
             staged(&committed, format!("{witness}.itf.json"), &fixtures).unwrap();
         }
-        for file in row.files {
+        for &file in row.files {
             staged(&source(), file, &quint).unwrap();
         }
-        assert_eq!(DISPATCH.inputs(&replay, &quint).unwrap().len(), 3);
+        assert_eq!(
+            DISPATCH.inputs(&replay, &quint).unwrap().len(),
+            row.files.len()
+        );
         let first = row.witnessed[0].0;
-        for file in row.files {
+        for &file in row.files {
             let kept = std::fs::read_to_string(quint.join(file)).unwrap();
             let changed = format!("{kept}// one line more\r\n");
             std::fs::write(quint.join(file), &changed).unwrap();

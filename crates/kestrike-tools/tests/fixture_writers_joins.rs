@@ -17,7 +17,7 @@ struct Projection {
     fixtures: &'static str,
     /// Each witness with the steps of its recipe.
     witnesses: &'static [(&'static str, usize)],
-    files: [&'static str; 3],
+    files: &'static [&'static str],
 }
 
 const CAPTURE_SUFFIX: Projection = Projection {
@@ -30,7 +30,7 @@ const CAPTURE_SUFFIX: Projection = Projection {
         ("witnessLostMidPass", 11),
         ("witnessRefusedInPass", 12),
     ],
-    files: ["joins.qnt", "capture.qnt", "suffix.qnt"],
+    files: &["joins.qnt", "capture.qnt", "suffix.qnt"],
 };
 
 const COVERAGE_PRESERVE: Projection = Projection {
@@ -42,7 +42,19 @@ const COVERAGE_PRESERVE: Projection = Projection {
         ("witnessFailedCasRetained", 17),
         ("witnessLostReplyExcluded", 18),
     ],
-    files: ["joins.qnt", "coverage.qnt", "preserve.qnt"],
+    files: &["joins.qnt", "coverage.qnt", "preserve.qnt"],
+};
+
+const PASS_PUBLICATION: Projection = Projection {
+    mode: &["--pass-publication"],
+    fixtures: "crates/kestrike/src/storage/join_pass_replay_fixtures",
+    witnesses: &[
+        ("witnessLostBeforeCommit", 19),
+        ("witnessUnknownPublishRecovered", 22),
+        ("witnessLostAfterCommit", 25),
+        ("witnessAppliedBehindLoss", 22),
+    ],
+    files: &["joins.qnt", "capture.qnt", "suffix.qnt", "prefix.qnt"],
 };
 
 /// The recipe of `witnessLostMidPass`, as its case text ends.
@@ -63,7 +75,7 @@ const LOST_MID_PASS: &str = "  action recipe = any {
 ";
 
 /// Replies with the committed trace of the work directory's name, less the writer's own record, and refuses a work
-/// directory without the case text and the three models.
+/// directory without the case text and the models.
 const STAND_IN: &str = r#"#!/bin/sh
 set -eu
 root=$(dirname "$0")
@@ -120,7 +132,7 @@ fn answered(projection: &Projection, reply: impl Fn(String, usize) -> String) ->
     (scratch, done)
 }
 
-/// Writes the traces of `projection`, holds each to its committed bytes and each run's directory to its three models, and
+/// Writes the traces of `projection`, holds each to its committed bytes and each run's directory to its models, and
 /// returns the scratch directory with the runs' output under `out`.
 fn written(projection: &Projection) -> Scratch {
     let (scratch, done) = answered(projection, |committed, _| committed);
@@ -138,7 +150,7 @@ fn written(projection: &Projection) -> Scratch {
             written == committed(projection, witness),
             "{witness} differs from its committed trace"
         );
-        for file in projection.files {
+        for &file in projection.files {
             let laid = fs::read(output.join(witness).join(file)).unwrap();
             assert!(
                 laid == model(file),
@@ -171,8 +183,9 @@ fn model(file: &str) -> Vec<u8> {
 }
 
 #[test]
-fn each_committed_joint_trace_is_written_byte_for_byte_beside_its_three_models() {
+fn each_committed_joint_trace_is_written_byte_for_byte_beside_its_models() {
     written(&COVERAGE_PRESERVE);
+    written(&PASS_PUBLICATION);
     let scratch = written(&CAPTURE_SUFFIX);
     let output = scratch.0.join("out");
     // The case text is the projection's module of `joins.qnt` under another name and with its bound set, with the recipe
@@ -191,7 +204,7 @@ fn each_committed_joint_trace_is_written_byte_for_byte_beside_its_three_models()
 #[test]
 fn a_run_whose_last_step_leaves_the_turn_is_refused() {
     let turn = |at: usize| format!("\"turn\":{{\"#bigint\":\"{at}\"}}");
-    for projection in [&CAPTURE_SUFFIX, &COVERAGE_PRESERVE] {
+    for projection in [&CAPTURE_SUFFIX, &COVERAGE_PRESERVE, &PASS_PUBLICATION] {
         let (scratch, ended) = answered(projection, |committed, steps| {
             assert_eq!(committed.matches(&turn(steps)).count(), 1);
             committed.replace(&turn(steps), &turn(steps - 1))
@@ -272,7 +285,7 @@ fn a_missing_source_or_projection_module_starts_no_quint() {
         let (quint, output) = (scratch.0.join("stand-in"), scratch.0.join("out"));
         write_script(&quint, STAND_IN);
         fs::create_dir(scratch.0.join("quint")).unwrap();
-        for file in CAPTURE_SUFFIX.files {
+        for &file in CAPTURE_SUFFIX.files {
             let text = match file == edited {
                 true => text.clone(),
                 false => Some(model(file).into_bytes()),

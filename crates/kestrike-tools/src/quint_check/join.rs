@@ -393,7 +393,7 @@ const PROJECTIONS: &[Row] = &[
 ];
 
 /// The committed traces of a projection: each is a directed run of the projection's module over the unchanged text of
-/// `joins.qnt` and of both sources, for one of its witnesses.
+/// `joins.qnt` and of each source, for one of its witnesses.
 pub(crate) struct Replay {
     /// The [`Row::name`] of the projection.
     projection: &'static str,
@@ -618,7 +618,122 @@ pub(crate) const COVERAGE_PRESERVE: Replay = Replay {
     ],
 };
 
-const REPLAYS: &[&Replay] = &[&CAPTURE_SUFFIX, &COVERAGE_PRESERVE];
+/// The pass's units go in the code's order, each written and read back ahead of the next. The model takes no `unresolved` of
+/// a committed Publish, so a tenure that never learns the commit gives the reply up ahead of it.
+pub(crate) const PASS_PUBLICATION: Replay = Replay {
+    projection: "pass-publication",
+    fixtures: "crates/kestrike/src/storage/join_pass_replay_fixtures",
+    test: "storage::join_replay_tests::pass::generated_pass_traces_replay",
+    sources: &[
+        Source {
+            file: "capture.qnt",
+            member: "capture_sha256",
+        },
+        Source {
+            file: "suffix.qnt",
+            member: "suffix_sha256",
+        },
+        Source {
+            file: "prefix.qnt",
+            member: "prefix_sha256",
+        },
+    ],
+    scheduler: "  action step = any {
+    nondet s = Set(0, 1).oneOf()
+    nondet u = Set(1, 2).oneOf()
+    any { bind(s, u), publish(s), remove(s), release(s) },
+    nondet u = STAGE.oneOf()
+    any { writeUnit(u), readBack(u) },
+    nondet i = 1.to(P::CAPTURES).oneOf()
+    any { apply(i), succeed(i), unresolved(i) },
+    start, scan, place, submit, read, confirm, seal, land, blockDone, certify, extend, lose, recover,
+  }
+",
+    witnesses: &[
+        (
+            "witnessLostBeforeCommit",
+            TWO_PUBLISHED,
+            &[
+                "start",
+                "scan",
+                "scan",
+                "scan",
+                "place",
+                "writeUnit(0)",
+                "readBack(0)",
+                "writeUnit(1)",
+                "readBack(1)",
+                "lose",
+                "recover",
+            ],
+        ),
+        (
+            "witnessUnknownPublishRecovered",
+            TWO_PUBLISHED,
+            &[
+                "start",
+                "scan",
+                "scan",
+                "scan",
+                "place",
+                "writeUnit(0)",
+                "readBack(0)",
+                "writeUnit(1)",
+                "readBack(1)",
+                "submit",
+                "unresolved(1)",
+                "apply(1)",
+                "lose",
+                "recover",
+            ],
+        ),
+        (
+            "witnessLostAfterCommit",
+            TWO_PUBLISHED,
+            &[
+                "start",
+                "remove(0)",
+                "seal",
+                "blockDone",
+                "scan",
+                "scan",
+                "scan",
+                "place",
+                "writeUnit(0)",
+                "readBack(0)",
+                "writeUnit(1)",
+                "readBack(1)",
+                "submit",
+                "apply(1)",
+                "succeed(1)",
+                "lose",
+                "recover",
+            ],
+        ),
+        (
+            "witnessAppliedBehindLoss",
+            TWO_PUBLISHED,
+            &[
+                "start",
+                "scan",
+                "scan",
+                "scan",
+                "place",
+                "writeUnit(0)",
+                "readBack(0)",
+                "writeUnit(1)",
+                "readBack(1)",
+                "submit",
+                "unresolved(1)",
+                "lose",
+                "apply(1)",
+                "recover",
+            ],
+        ),
+    ],
+};
+
+const REPLAYS: &[&Replay] = &[&CAPTURE_SUFFIX, &COVERAGE_PRESERVE, &PASS_PUBLICATION];
 
 impl Replay {
     /// The name of the lane case. It opens with no case family of the acceptance record, which binds the searches of a
