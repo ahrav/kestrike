@@ -4415,7 +4415,7 @@ fn restart_followed(
 /// # Errors
 ///
 /// What the record holds in that child's place: no reading, no child, a newer child, that child's
-/// end, a phase behind its service, or a process that is not shown to run.
+/// end, a custody line, a phase behind its service, or a process that is not shown to run.
 fn still_served(
     runs: Option<&[crate::bind::supervise::Run]>,
     served: u64,
@@ -4429,6 +4429,9 @@ fn still_served(
     let child = format!("the child that served behind the kill, incarnation={served}");
     match (number == served, newest.end.as_ref()) {
         (true, None) if serves_now(newest, running) => Ok(()),
+        (true, None) if newest.custody => Err(format!(
+            "{child}, keeps its custody and serves nothing ahead of the case's stop"
+        )),
         (true, None) => Err(match left_service(newest) {
             Some(phase) => format!(
                 "{child}, left its service with no end ahead of the case's stop: its phase reads \
@@ -9294,6 +9297,17 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
         still_served(Some(&children(&parked)), 4, &|_| true),
         Err(format!(
             "{child}, left its service with no end ahead of the case's stop: its phase reads Parked"
+        ))
+    );
+    // A child that keeps its custody is named so, in the words of the look ahead of the kill.
+    let kept = format!(
+        "{good}line volume=vol-0a incarnation=4 at_us=130 text=custody kept\n{}",
+        serves(4)
+    );
+    assert_eq!(
+        still_served(Some(&children(&kept)), 4, &|_| true),
+        Err(format!(
+            "{child}, keeps its custody and serves nothing ahead of the case's stop"
         ))
     );
     let later = format!("{ended}{}{}", start(5), serves(5));
