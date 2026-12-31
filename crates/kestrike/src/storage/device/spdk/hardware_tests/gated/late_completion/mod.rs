@@ -22,7 +22,7 @@ macro_rules! unit_test {
 
 pub(crate) use count::{Counts, Keeping, Late, Micros, TIMEOUT, Timed, Timeout, timeout};
 pub(crate) use delay::{Delayed, instant_us};
-pub(crate) use form::{Form, Settled, digest, unreached, unstated};
+pub(crate) use form::{Form, SETTLE, Settled, digest, unreached, unstated};
 pub(crate) use rig::{Kept, Start, boot_micros, kept};
 pub(crate) use waits::{SETTLE_RESERVE, Waiting, disagreeing, quieting, settling, stated, wall_us};
 

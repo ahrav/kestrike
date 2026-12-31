@@ -6,7 +6,9 @@
 //! commands of `late` between them. In the form `killed` of that exercise the first tenure's `reuse` asks for
 //! the owner's record with a refill in flight, prints the instant at the record that names a write outstanding,
 //! goes on refilling until a call of its pass ends with an error of the channel, which the kill leaves, and
-//! states the cycle's form only behind such an end.
+//! states the cycle's form only behind such an end. Behind a start that was armed at an instant of the capture pass,
+//! `capture`, `mutate` and `settle` ([`super::pass_commands`]) stand between `fill` and `kill`, and `check` applies
+//! [`pass_rules`] behind the rules below.
 //!
 //! Invariants:
 //!
@@ -87,8 +89,8 @@
 //!   neither, `check` prints `RESULT` only for a cycle whose records it can place, and then leaves the standing
 //!   verdict as it reads unless `check:missed-fill` fails a verdict that holds. Such a cycle is no result where
 //!   the judged start was given an instant and has no interrupted start, unless a carried miss that fails a
-//!   verdict that holds stands ahead of that refusal; where an interrupted start of the cycle was armed at an
-//!   instant of the capture pass; where the interrupted start was armed
+//!   verdict that holds stands ahead of that refusal; where an interrupted start of the cycle ahead of the latest
+//!   one was armed at an instant of the capture pass; where the interrupted start was armed
 //!   with an instant and its owner left no record, or the record shows that the instant was not reached, a
 //!   stream whose last act the ledger holds among them; where the reuse left a recorded range uncovered, or
 //!   states a coverage that no refill row of its own start's session backs; where
@@ -185,14 +187,17 @@ use super::hold::Removed;
 use super::instant::Instant as State;
 use super::instants::{self, Armed, Given, Instant, Record, recorded};
 use super::late_completion::{self, Settled};
+use super::pass::Loaded;
+use super::pass_rules;
 use super::takeover::{self, Form, Taken, Taking};
 
 const SECOND: &str = "second-fill";
 /// The period at which a command reads the state directory for the owner's record.
 pub(super) const WATCH: Duration = Duration::from_millis(10);
-/// The least time between two asks of a command that asks again: a `fill` that waits for every acknowledged act
-/// to be owed, and `settle` in the form `settled`, which waits for a record with no command outstanding. A
-/// change of the value moves both periods.
+/// The least time between two asks of one wait of a command that asks again: a `fill` that waits for every acknowledged
+/// act to be owed, `settle` in the form `settled`, which waits for a record with no command outstanding, and `mutate`
+/// and `settle` of a cycle whose pass is held. The first ask of a wait follows a former wait's answer, or the answer to
+/// a release, with no pause. A change of the value moves each of these periods.
 pub(super) const ASK_AGAIN: Duration = Duration::from_millis(100);
 /// `reuse` reserves 8 state-directory entries: its record, its asks, the settle record that the pass of a first
 /// tenure in the form `killed` writes, and a staging name for each.
@@ -332,12 +337,27 @@ pub(super) fn answer(
 /// `answered` returns the refusal of the owner's record, an error where no record that states `number` is read
 /// ahead of `limit_us`, and an error that names both sessions where a record states `number` under another
 /// session than `session`.
-fn answered(
+pub(super) fn answered(
+    at: At<'_>,
+    (number, session): (u64, u64),
+    clock: Clock<'_>,
+    pause: &mut dyn FnMut(Duration),
+) -> Result<Record, String> {
+    let record = awaited(at, (number, session), clock, pause)?;
+    record.ok_or_else(|| unstated(at.2, number))
+}
+
+fn unstated(ordinal: u64, number: u64) -> String {
+    format!("the owner of start {ordinal} stated no record for ask {number} inside the limit")
+}
+
+/// `awaited` is [`answered`] with `None` in the place of the error of a passed limit.
+fn awaited(
     (dir, base, ordinal): At<'_>,
     (number, session): (u64, u64),
     (clock, limit_us): Clock<'_>,
     pause: &mut dyn FnMut(Duration),
-) -> Result<Record, String> {
+) -> Result<Option<Record>, String> {
     loop {
         let record = Record::read(dir, base, ordinal)?;
         let ahead = inside(clock(), limit_us);
@@ -349,12 +369,8 @@ fn answered(
                     record.session
                 ));
             }
-            Some(record) if ahead && record.ask == Some(number) => return Ok(record),
-            _ if !ahead => {
-                return Err(format!(
-                    "the owner of start {ordinal} stated no record for ask {number} inside the limit"
-                ));
-            }
+            Some(record) if ahead && record.ask == Some(number) => return Ok(Some(record)),
+            _ if !ahead => return Ok(None),
             _ => pause(WATCH),
         }
     }
@@ -732,21 +748,64 @@ pub(super) fn streamed<C: Call>(
     Ok(())
 }
 
-/// `settled` asks for the owner's record, at most once in `ASK_AGAIN`, until it counts each of the `acked` acts
-/// as owed. It waits by its `pause` alone: one of `ASK_AGAIN` between two asks, beside those of [`answer`].
-/// Where less than `ASK_AGAIN` is left to the limit it waits that time and asks no more: the wait then ends at
-/// the limit, and `settled` returns the error of the count that stands.
-/// `settled` retries only if the clock still reads below `limit_us` after its pause.
+/// `settled` asks for the owner's record until it counts each of the `acked` acts as owed, inside one limit read at
+/// the call, as [`settled_by`] does.
 pub(super) fn settled(
     at: At<'_>,
-    (acked, session): (u64, u64),
+    counted: (u64, u64),
     (clock, pause): Timing<'_>,
 ) -> Result<(), String> {
     let limit_us = window(clock, at.1.limit_s)?;
+    settled_by(at, counted, limit_us, (clock, pause)).map(drop)
+}
+
+/// `settled_by` returns the first record that [`asked_until`] reads with each of the `acked` acts counted as
+/// acknowledged and owed, and the error of the count that stands at `limit_us`.
+pub(super) fn settled_by(
+    at: At<'_>,
+    (acked, session): (u64, u64),
+    limit_us: u64,
+    timing: Timing<'_>,
+) -> Result<Record, String> {
+    let owes = |record: &Record| (record.acked, record.owed) == (acked, acked);
+    match asked_until(at, session, limit_us, timing, &owes)? {
+        (record, true) => Ok(record),
+        (record, false) => Err(format!(
+            "the owner's record counts {} of {acked} acknowledged acts as owed at the limit",
+            record.owed
+        )),
+    }
+}
+
+/// `asked_until` asks for the owner's record, at most once in `ASK_AGAIN`, until `fits` takes one, and returns the
+/// last record with whether it fits. It waits by its `pause` alone: one of `ASK_AGAIN` between two asks, beside those
+/// of [`answer`].
+/// Where less than `ASK_AGAIN` is left to the limit it waits that time and asks no more: the wait then ends at
+/// the limit, and `asked_until` returns the record that stands.
+/// `asked_until` retries only if the clock still reads below `limit_us` after its pause. Where the limit passes while an
+/// ask waits for its answer, it returns the answer to the ask ahead of that one, which it read inside the limit.
+///
+/// # Errors
+///
+/// As [`answer`], but for the limit that passes behind an earlier answer.
+pub(super) fn asked_until(
+    at: At<'_>,
+    session: u64,
+    limit_us: u64,
+    (clock, pause): Timing<'_>,
+    fits: &dyn Fn(&Record) -> bool,
+) -> Result<(Record, bool), String> {
+    let (dir, base, ordinal) = at;
+    let mut earlier = None;
     loop {
-        let record = answer(at, session, (&mut *clock, limit_us), &mut *pause)?;
-        if (record.acked, record.owed) == (acked, acked) {
-            return Ok(());
+        let number = instants::ask(dir, base, ordinal)?;
+        let asked = (number, session);
+        let Some(record) = awaited(at, asked, (&mut *clock, limit_us), &mut *pause)? else {
+            let earlier = earlier.map(|record| (record, false));
+            return earlier.ok_or_else(|| unstated(ordinal, number));
+        };
+        if fits(&record) {
+            return Ok((record, true));
         }
         let left = clock().and_then(|now| limit_us.checked_sub(now));
         let mut ahead = left.is_some_and(|left| left > 0);
@@ -755,11 +814,9 @@ pub(super) fn settled(
             ahead = inside(clock(), limit_us);
         }
         if !ahead {
-            return Err(format!(
-                "the owner's record counts {} of {acked} acknowledged acts as owed at the limit",
-                record.owed
-            ));
+            return Ok((record, false));
         }
+        earlier = Some(record);
     }
 }
 
@@ -780,7 +837,11 @@ impl StateDir {
     /// For `Of`, [`outside_state`] checks `inputs` against `dir` before [`commands::state_held`] opens the
     /// directory. For `Held`, [`outside_state`] checks `inputs` against the caller's directory, which `held`
     /// returns for any `dir`.
-    fn held(self, dir: &Path, inputs: &[(&str, &Path)]) -> Result<std::fs::File, String> {
+    pub(super) fn held(
+        self,
+        dir: &Path,
+        inputs: &[(&str, &Path)],
+    ) -> Result<std::fs::File, String> {
         match self {
             Self::Of(owner) => {
                 outside_state(dir, inputs).and_then(|()| commands::state_held(dir, owner))
@@ -1409,10 +1470,7 @@ impl Interrupted {
     ///
     /// `halved` returns the error of [`halfway`] for such a record.
     fn halved(&self, keys: u64) -> Result<(), String> {
-        let claims = |record: &&Record| {
-            let parked = record.ask.is_none() && record.pass.is_none();
-            parked || !record.ranges.is_empty()
-        };
+        let claims = |record: &&Record| record.parked() || !record.ranges.is_empty();
         let claim = self.record.as_ref().filter(claims);
         claim.map_or(Ok(()), |record| halfway(record, self.ordinal, keys))
     }
@@ -2013,6 +2071,16 @@ pub(super) struct Reads {
 }
 
 impl Reads {
+    /// The word of the owner's answer to the first read of `key`: `None` for one that is neither a miss nor a hit and
+    /// for a key that was not read.
+    fn answer(&self, key: u64) -> Option<&'static str> {
+        match (self.missed.contains(&key), self.hit.contains(&key)) {
+            (true, _) => Some("miss"),
+            (false, true) => Some("hit"),
+            (false, false) => None,
+        }
+    }
+
     /// Whether the tap saw what a standing scan that finished shows: a connection, a read of each key of the
     /// pattern, and no key that a request named and that the standing check owes a read of. That check owes
     /// a read of a key behind a read of it that ended with no reply or with an answer it does not take, which
@@ -2548,7 +2616,9 @@ pub(super) struct Stream {
 
 /// `unreached` names why a cycle behind `interrupted` is no result, where it is none: the start was armed with an
 /// instant and its owner left no record; the instant is a held one and the record names another word or 0
-/// device operations of the instant's kind; the instant is `streaming` and the record does not read asked with
+/// device operations of the instant's kind; the instant is one of the capture pass and the record does not show the
+/// pass there ([`pass_rules::unshown`]), or no reuse record stands; the instant is `streaming` and the record does not
+/// read asked with
 /// an ask's number, a number that is not held to the fill's own ask; the reuse
 /// record covers fewer ranges than the record names and names no hit with other bytes, at which
 /// a reuse ends, where the record's coverage counts as [`earned`] reads it against the ledger's fills under
@@ -2589,6 +2659,14 @@ pub(super) fn unreached(
         return Some(format!(
             "start {start} was armed with {word}, and its owner kept the counts of late"
         ));
+    }
+    if let Some(stage) = instant.pass() {
+        let unread = || {
+            format!(
+                "no reuse ran behind start {start}, which was armed at an instant of the capture pass"
+            )
+        };
+        return pass_rules::unshown(start, stage, record).or_else(|| reused.is_none().then(unread));
     }
     if instant.held() && record.instant != word {
         return Some(format!(
@@ -3029,9 +3107,13 @@ fn unpublished(exercise: &Exercise, start: u64, tapped: &Reads) -> bool {
 /// start that names no act in flight and counts one acknowledged act more than its session has rows leaves the
 /// invalidation in flight: the owner acknowledged an act whose row the kill cost the ledger. So does a hold's
 /// record of that start whose act in flight is that invalidation, by its word, its key and its version, an
-/// answer to an
-/// ask, which is older than the cut, a record of another session, and an absent one: the owner may have
+/// answer to an ask, which is older than the cut, a record of another session, and an absent one: the owner may have
 /// applied the invalidation behind its last acknowledgment.
+///
+/// Ahead of all this stands an invalidation that an interrupted start's record states as taken and that has no ledger
+/// row ([`pass_rules::unanswered`]): it is read from the record and binds behind every row. A record that states a pass
+/// and no such invalidation leaves none in flight: the pattern's next act is then one that the owner did not take, and
+/// a miss of its key is judged as the miss of every other filled key is.
 ///
 /// That count above the rows excuses a miss of the invalidation's key, and the callers stand [`unplaced`]
 /// beside this reading. Where a reuse record or a check report stands at that start's own ordinal the
@@ -3059,6 +3141,17 @@ pub(super) fn in_flight(
     ledger: &Ledger,
     interrupted: &[Interrupted],
 ) -> Result<Option<(usize, u64)>, String> {
+    let taken = |start: &Interrupted| pass_rules::unanswered(start.record.as_ref(), ledger);
+    if let Some(removal) = interrupted.iter().find_map(taken) {
+        return Ok(Some((ledger.lines.len(), removal.key)));
+    }
+    let passes = |start: &Interrupted| {
+        let record = start.record.as_ref();
+        record.is_some_and(|record| record.pass.is_some())
+    };
+    if interrupted.iter().any(passes) {
+        return Ok(None);
+    }
     let lacking = unwritten(pattern, ledger).filter(|act| act.op == Op::Invalidate);
     let placed = lacking.and_then(|act| Some((pattern.steps().position(|step| step == act)?, act)));
     let Some((rows, act)) = placed else {
@@ -3068,7 +3161,7 @@ pub(super) fn in_flight(
     let writer = last.map(|line| line.session);
     let mut parked = false;
     for start in interrupted {
-        let hold = (start.record.as_ref()).filter(|record| record.ask.is_none());
+        let hold = (start.record.as_ref()).filter(|record| record.parked());
         let Some(hold) = hold.filter(|_| writer.is_some() && start.session == writer) else {
             continue;
         };
@@ -3854,7 +3947,7 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// every interrupted start of the cycle, the reuse record of
 /// every recovery of the cycle, the ledger and the standing check's report, and returns the report
 /// `cell-check.<ordinal>` as [`ruled`] returns it, with the `RESULT` object and the `CLOCK` text to
-/// print.
+/// print. Ahead of the choice between the two it asks [`pass_rules::unopened`], whose refusal is one of the history's.
 ///
 /// A hit with other bytes in the reuse record of any recovery of the cycle, as [`changed`] reads those records,
 /// fails the cycle with `check:1`: `judged` takes the standing verdict as a failure of rule 1 then, whatever
@@ -3973,7 +4066,8 @@ pub(super) fn judged(
         }
         None => Ok(all),
     };
-    let interruptions = Interrupted::all(dir, base, (last, &opening))
+    let interruptions = pass_rules::unopened(dir, base, last)
+        .and_then(|()| Interrupted::all(dir, base, (last, &opening)))
         .and_then(|all| all.iter().try_for_each(halved).map(|()| all))
         .and_then(settled);
     let held = Held {
@@ -4108,6 +4202,12 @@ pub(super) fn judged(
             .truncate(ledger.lines.len().saturating_sub(own));
         let read = (&passed, stream_of(&pattern, ledger), lacking);
         let opens = accepted_opens(dir, base, last)?;
+        let staged =
+            (interrupted.last()).and_then(|latest| Some((latest, latest.instant()?.pass()?)));
+        let loaded = match (staged, opening.open) {
+            (Some(_), Opened::Warm | Opened::Cold) => Loaded::read(dir, base, last)?,
+            _ => None,
+        };
         let (report, verdict) = ruled(
             (&interrupted, &opens),
             reused.as_ref(),
@@ -4115,6 +4215,14 @@ pub(super) fn judged(
             missed,
             (result, report),
         );
+        let (report, verdict) = match staged {
+            None => (report, verdict),
+            Some(held) => {
+                let removal = pass_rules::unanswered(held.0.record.as_ref(), ledger);
+                let removal = removal.map(|removal| (removal, reads.answer(removal.key)));
+                pass_rules::ruled(held, (&opening, loaded), removal, (report, verdict))
+            }
+        };
         // An acknowledged invalidation that left no row cuts a cycle in which nothing fails. A failure that
         // the cycle read stands ahead of it: a miss of an owed fill fails with the invalidation's key excused.
         let (report, verdict) = match (unrowed, verdict) {
@@ -4205,12 +4313,7 @@ fn invalidated(
             };
             asked.iter().any(reached)
         };
-        let read = |key: &u64| (reads.missed.contains(key), reads.hit.contains(key));
-        let answer = match key.as_ref().map(read) {
-            Some((true, _)) => Some("miss"),
-            Some((false, true)) => Some("hit"),
-            Some((false, false)) | None => None,
-        };
+        let answer = key.and_then(|key| reads.answer(key));
         super::point::Invalidated {
             key,
             named: removal.key.clone(),
@@ -4245,8 +4348,8 @@ pub(crate) fn ledger_named(dir: &Path) -> Result<(), String> {
 /// `withheld` names the rule that withholds a result for a cycle behind `interrupted`, where one does, in the
 /// order [`ruled`] holds them: an interrupted start that opened under the session of another interrupted start
 /// or of another start of `opens`; a ledger row under a session that no start of `opens` names, as [`unbound`]
-/// reads the rows; any interrupted start that was armed at an instant of the pass, since the rules read a parked
-/// owner and an owner that holds its pass serves on behind its record; what [`unreached`] names for the latest
+/// reads the rows; an interrupted start ahead of the latest one that was armed at an instant of the pass, since
+/// [`pass_rules`] judge the recovery behind the latest one alone; what [`unreached`] names for the latest
 /// interrupted start and `reused`, its reuse record;
 /// an interrupted session that holds ledger rows and whose owner left no record; and an interrupted session
 /// whose rows cannot be placed against its record's acknowledged acts. The doc of [`ruled`] states each rule.
@@ -4326,7 +4429,7 @@ fn withheld_by(
             };
             let (rows, ordinal) = (acts + behind, start.ordinal);
             let held = format!("the ledger holds {rows} rows of the session of start {ordinal}");
-            if record.ask.is_none() && rows > acked {
+            if record.parked() && rows > acked {
                 return Some(format!(
                     "{held}, more than the {acked} acts that its owner acknowledged ahead of its hold"
                 ));
@@ -4365,12 +4468,13 @@ fn withheld_by(
         })
     };
     let on_pass = || {
-        interrupted.iter().find_map(|interrupted| {
+        let ahead = |start: &&Interrupted| start.ordinal != latest.ordinal;
+        interrupted.iter().filter(ahead).find_map(|interrupted| {
             let instant = interrupted.instant().filter(|instant| instant.pass().is_some())?;
             let (start, word) = (interrupted.ordinal, instant.word());
             Some(format!(
                 "start {start} was armed with {word}, an instant of the capture pass, and no rule of this \
-                 check judges a cycle behind one"
+                 check judges a cycle with a later interruption behind one"
             ))
         })
     };
@@ -4409,8 +4513,8 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// of another start or of counts that no `reuse` writes is; where an interrupted start
 /// opened under the session of another interrupted start or of another start of `opens`, so that session's
 /// rows and its debt cannot be told apart between them; where a ledger row stands under a session that no
-/// start of `opens` names, as [`unbound`] reads the rows, so no rule places the row; where an interrupted start was
-/// armed at an instant of the capture pass; where
+/// start of `opens` names, as [`unbound`] reads the rows, so no rule places the row; where an interrupted start ahead
+/// of the latest one was armed at an instant of the capture pass; where
 /// `unreached` names a reason, a coverage that the ledger's fills do not back among them: the report's
 /// `covered` is the admitted record's coverage as [`earned`] counts it; where an interrupted session holds
 /// ledger rows and its owner left no record, so
@@ -4448,8 +4552,9 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 ///
 /// A session's rows are placed where they number its record's acknowledged acts, and where they number one
 /// fewer and end inside its fill's rows: a kill can cost the ledger the row of the last acknowledgment and no
-/// other. Rows above the acknowledged acts are placed behind an answer to an ask, whose owner served on and
-/// acknowledged more, and are placed nowhere behind a hold's record: a parked owner acknowledges no further
+/// other. Rows above the acknowledged acts are placed behind an answer to an ask and behind the record of a held
+/// pass, whose owner served on and acknowledged more, and are placed nowhere behind the record of a parked owner
+/// ([`Record::parked`]): it acknowledges no further
 /// act in its tenure, so a row above its count is no row of an act it acknowledged. The fill's rows of a
 /// session are the pattern's acts that the ledger holds as its first rows and, behind a pattern that this
 /// session wrote whole, at most the armed rounds of the fill's own stream: a pattern that the ledger holds
@@ -5496,4 +5601,22 @@ fn reuse() {
 #[ignore = "needs a cell: root, a disposable EBS volume that gated start bound behind a kill, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn check() {
     commands::run(check_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a bound EBS volume whose owner a gated start launched with an instant of the capture pass and a fill filled, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
+fn capture() {
+    commands::run(super::pass_commands::capture_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a bound EBS volume whose owner holds its capture pass behind the case capture and a fill that left the mutation unsent, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
+fn mutate() {
+    commands::run(super::pass_commands::mutate_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a bound EBS volume whose owner holds its capture pass behind the case capture, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_SETTLE"]
+fn settle() {
+    commands::run(super::pass_commands::settle_command);
 }

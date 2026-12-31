@@ -20,9 +20,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 
 use super::super::cell::exercise::record_name;
+use super::super::cell::inputs::Base;
 use super::super::cell::ops::Op;
 use super::super::cell::owner::FORM;
-use super::instants::{Turn, end, line};
+use super::instants::{Turn, end, line, recorded};
 use crate::failover::records::NamedCheckpoint;
 use crate::host::lane::{LANE_HOOK, PASS_HOOK, Point};
 
@@ -110,7 +111,9 @@ impl From<NamedCheckpoint> for Named {
 ///
 /// `stage` is null while the pass moves between two of its points, and `unit` stands beside `unit-written` alone:
 /// the stage's units below it are written and read back. Beside an answer the two name the point that the last turn
-/// to ask for the hold read, which the pass can have left; a hold's record alone shows that the pass stands there. The
+/// to ask for the hold read, which a pass that is not held can have left. An answer at the armed instant shows the hold
+/// as the hold's own record does, but for the turns behind a release's answer, on which the released pass is at that
+/// instant until it leaves it, and at `unit-written` again behind each later unit but the last. The
 /// answer to a release that the owner takes states neither. `ahead` is the checkpoint of this tenure that the store
 /// named ahead of the ordered pass, and with no pass ordered the one it names. `published` is the checkpoint that
 /// the ordered pass committed: at `publish-committed` by the read that the lane's store write returned, ahead of
@@ -480,14 +483,18 @@ pub(crate) struct Loaded {
 impl Loaded {
     pub(super) const KIND: &'static str = "loaded";
 
-    /// Refuses a second owner of start `ordinal` where an entry of any type stands at the record's name: one owner
-    /// wrote it behind its first Publish.
-    pub(super) fn unwritten(dir: &Path, ordinal: u64) -> Result<(), String> {
-        let name = record_name(Self::KIND, ordinal);
-        match std::fs::symlink_metadata(dir.join(&name)) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            _ => Err(format!("an owner of start {ordinal} has run: {name}")),
-        }
+    /// The checkpoint that the record of start `ordinal` names. Such a record stands beside each accepted open.
+    ///
+    /// # Errors
+    ///
+    /// [`recorded`]'s refusal, and an error where no record stands.
+    pub(super) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Named>, String> {
+        let record: Option<Self> = recorded(dir, Self::KIND, ordinal, base)?;
+        let record = record.ok_or_else(|| {
+            let name = record_name(Self::KIND, ordinal);
+            format!("{name} does not stand beside the accepted open of its start")
+        })?;
+        Ok(record.checkpoint)
     }
 
     /// The record's name and its text for start `ordinal` of `(run, cycle)`.

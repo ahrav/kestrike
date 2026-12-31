@@ -7,6 +7,7 @@ use std::time::{Duration, Instant as Reading};
 
 use super::super::cell::commands::{Put, put};
 use super::super::cell::exercise::{DISK, fill, record_name};
+use super::super::cell::inputs::{Base, Launch};
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::Opened;
@@ -296,6 +297,131 @@ fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_end
         let stage = record.pass.expect("an armed tenure's record").stage;
         assert_eq!((record.ask, stage, held()), expected, "{across}");
     }
+}
+
+/// A wipe of the state directory can leave an ask at the name of a start whose ordinal a later launch takes again.
+#[test]
+fn an_order_of_another_launch_is_answered_and_starts_no_pass_and_releases_no_hold() {
+    let setup = owner_setup();
+    let launched = |id: Option<&str>| Base {
+        launch: id.map(|id| Launch {
+            id: id.repeat(16),
+            state: (1, 2),
+        }),
+        ..based(&setup.state)
+    };
+    let (dir, base) = (setup.state.clone(), launched(Some("a1")));
+    let storage = crate::storage::owner_fixture::storage(8);
+    assert_eq!(storage.with_suffix(opened).ok(), Some(true));
+    let instant = Some(Instant::Pass(PassStage::WalkDone));
+    let park = Box::new(|| panic!("a hold of the pass parks no owner"));
+    let _watching = watching(Watch::of(&dir, &base, (1, KEYS), instant, park).unwrap());
+    let hook = PASS_HOOK.get().unwrap();
+    let publish = |name: &str, bytes: &[u8]| super::super::cell::state::publish(&dir, name, bytes);
+    let now = Cell::new(0);
+    let look = || {
+        now.set(now.get() + ASK_PERIOD_US);
+        turned(|| Turn {
+            now_us: now.get(),
+            dir: &dir,
+            publish: &publish,
+            ..still(&storage, Counts::default(), 0)
+        });
+        Record::read(&dir, &base, 1).unwrap().expect("a record")
+    };
+    let ordered = |by: &Base, order: Order| {
+        let number = ordering(&dir, by, 1, Some(order)).unwrap();
+        assert_eq!(look().ask, Some(number), "{order:?}: the ask is answered");
+    };
+    let idle = || hook(Some(Point::Idle), named_first());
+    let held = || hook(Some(Point::WalkDone), named_first());
+    let others = [None, Some("b2")].map(launched);
+    assert!(idle(), "no pass starts without an order");
+    for other in &others {
+        ordered(other, Order::Start);
+        assert!(idle(), "{:?}", other.launch);
+    }
+    ordered(&base, Order::Start);
+    assert!(!idle(), "the order of the owner's own launch");
+    assert!(held());
+    assert_eq!(look().ask, None, "the hold's record");
+    for other in &others {
+        ordered(other, Order::Release);
+        assert!(held(), "{:?}", other.launch);
+    }
+    ordered(&base, Order::Release);
+    assert!(!held(), "the release of the owner's own launch");
+}
+
+/// A release needs a published record of the hold, whatever became of its own answer, and changes nothing while the
+/// order of a start stands or its pass runs.
+#[test]
+fn a_release_ends_no_hold_whose_record_failed_and_none_that_the_ordered_pass_has_yet_to_reach() {
+    let walked = Some(Point::WalkDone);
+    for recorded in [false, true] {
+        let mut pass = Pass::new(PassStage::WalkDone);
+        pass.plant();
+        let hook = PASS_HOOK.get().unwrap();
+        assert!(hook(Some(Point::Idle), named_first()));
+        let mut order = |order: Order, number: u64| {
+            assert!(pass.ordered(order, number), "{order:?}");
+            pass.answered(true);
+        };
+        order(Order::Start, 1);
+        order(Order::Release, 2);
+        assert!(!hook(Some(Point::Idle), named_first()), "the order stands");
+        assert!(!hook(None, named_first()), "its pass runs");
+        order(Order::Release, 3);
+        assert!(
+            hook(walked, named_first()),
+            "no early release has an effect"
+        );
+        assert_eq!(pass.unrecorded(), Some(PassStage::WalkDone));
+        pass.record(recorded, 3);
+        assert!(pass.ordered(Order::Release, 4));
+        pass.answered(true);
+        assert_eq!(hook(walked, named_first()), !recorded, "{recorded}");
+        Pass::uproot();
+    }
+}
+
+/// The duties adopted the Publish, so the lane that the gate still counts as held kept nothing back.
+#[test]
+fn a_hold_of_the_lane_behind_which_the_duties_read_a_later_checkpoint_states_no_stage() {
+    let mut pass = Pass::new(PassStage::PublishCommitted);
+    pass.plant();
+    let (hook, lane) = (PASS_HOOK.get().unwrap(), LANE_HOOK.get().unwrap());
+    let later = NamedCheckpoint {
+        slot: 0,
+        capture: 2,
+        ..named_first().unwrap()
+    };
+    assert!(hook(Some(Point::Idle), named_first()));
+    assert!(pass.ordered(Order::Start, 1));
+    pass.answered(true);
+    assert!(!hook(None, named_first()));
+    let (ended, ends) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let reached = std::panic::AssertUnwindSafe(|| lane(Point::PublishCommitted(later)));
+        let _ = ended.send(std::panic::catch_unwind(reached).is_err());
+    });
+    let begun = Reading::now();
+    while pass.unrecorded().is_none() {
+        assert!(begun.elapsed() < SPAN, "the lane holds");
+        std::thread::yield_now();
+    }
+    let committed = Some(later.into());
+    let stated = |pass: &Pass| (pass.stated(0).stage, pass.stated(0).published);
+    assert_eq!(
+        stated(&pass),
+        (Some(PassStage::PublishCommitted), committed)
+    );
+    assert!(!hook(None, Some(later)));
+    assert_eq!(stated(&pass), (None, committed), "the duties read it");
+    pass.end();
+    // A lane that nothing wakes would block a join for good.
+    assert_eq!(ends.recv_timeout(SPAN), Ok(true), "the end wakes the lane");
+    Pass::uproot();
 }
 
 #[test]
@@ -1749,6 +1875,10 @@ fn a_record_is_read_only_as_its_writer_s_one_line_of_its_own_start() {
     let numbered = |number: u64| format!("\"ask\":{number}");
     let standing = super::super::cell::state::read(&dir, "cell-ask.1").unwrap();
     let standing = standing.unwrap();
+    assert!(
+        !standing.contains("order"),
+        "an ask with no order: {standing}"
+    );
     publish("cell-ask.1", &standing.replace(&numbered(1), &numbered(0)));
     assert_eq!(
         ask(&dir, &base, 1),
@@ -2555,6 +2685,10 @@ fn a_removal_is_persisted_from_the_prefix_that_covers_the_journal_as_the_owner_t
             (removes, 0, 0, false, [None; 3], "the act is sent"),
             (removes, 0, 1, false, bare, "a take of no resident"),
         ],
+        vec![
+            (removes, 0, 0, false, [None; 3], "unread: the act is sent"),
+            (removes, 0, 1, true, bare, "a take behind an unread turn"),
+        ],
     ];
     for rows in tenures {
         let mut pass = Pass::new(PassStage::PublishSubmitted);
@@ -2584,6 +2718,61 @@ fn a_removal_is_persisted_from_the_prefix_that_covers_the_journal_as_the_owner_t
             assert_eq!(stated, removal, "{what}");
         }
     }
+}
+
+/// The owner's record reads a removal's place against the persisted prefix of its turn, which the journal's head
+/// lies past while a sealed block waits for its write.
+#[test]
+fn the_record_states_a_removal_persisted_against_the_prefix_and_not_the_journal_s_head() {
+    use crate::storage::recovery::delta::Cause;
+    use crate::storage::recovery::delta_tests::{remove, wide};
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    assert_eq!(storage.with_suffix(opened).ok(), Some(true));
+    let instant = Some(Instant::Pass(PassStage::PublishSubmitted));
+    let park = Box::new(|| panic!("a hold of the pass parks no owner"));
+    let _watching = watching(Watch::of(&dir, &base, (1, KEYS), instant, park).unwrap());
+    let publish = |name: &str, bytes: &[u8]| super::super::cell::state::publish(&dir, name, bytes);
+    let now = Cell::new(0);
+    let turn = |held_invalidations: usize| {
+        now.set(now.get() + ASK_PERIOD_US);
+        let flight = Some(Request {
+            op: Op::Invalidate,
+            key: 3,
+            version: 1,
+            class: 0,
+        });
+        let acts = Counts {
+            taken: 1,
+            acked: 0,
+            flight,
+        };
+        turned(|| Turn {
+            now_us: now.get(),
+            dir: &dir,
+            publish: &publish,
+            ..still(&storage, acts, held_invalidations)
+        });
+    };
+    turn(0);
+    let sealed = storage.with_suffix(|log| {
+        let removed = remove(&wide(0, 0, 1), Cause::Invalidate);
+        (log.append(1, &removed).is_ok(), log.seal_cut())
+    });
+    assert_eq!(sealed.ok().map(|(appended, _)| appended), Some(true));
+    let number = ask(&dir, &base, 1).unwrap();
+    turn(1);
+    let record = Record::read(&dir, &base, 1).unwrap().expect("an answer");
+    assert_eq!(record.ask, Some(number));
+    assert!(record.journal.persisted < record.journal.head, "{record:?}");
+    let removal = record.pass.and_then(|pass| pass.removal);
+    let persisted = removal.map(|removal| removal.persisted);
+    assert_eq!(
+        persisted,
+        Some(false),
+        "the removal's block is not written: {record:?}"
+    );
 }
 
 #[test]

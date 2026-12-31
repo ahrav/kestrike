@@ -8,8 +8,11 @@ use super::super::instants::{ASKED, ordering};
 use super::super::owner::{BRINGING, CAPTURE, WINDOW_US};
 use super::super::owner_tests::{shard_read, shard_record, tenured_by};
 use super::super::pass::{Loaded, Named, Order, Passing, Removal, Stage};
+use super::super::pass_commands::capturing;
 use super::*;
 use crate::storage::ServingClock;
+
+mod held;
 
 /// The deadline of a case that holds a lane's thread, in a child of its own: a lane that nothing wakes blocks its
 /// owner's join, and no watchdog of the tenure ends that.
@@ -54,6 +57,8 @@ struct Client<'c> {
     acts: &'c Acts,
     ordinal: u64,
     kill: &'c AtomicBool,
+    /// Raised, it keeps every device command of the owner until it falls.
+    stall: &'c AtomicBool,
     serving_us: &'c AtomicU64,
 }
 
@@ -95,6 +100,29 @@ impl Client<'_> {
         self.until("the hold", |record| record.ask.is_none())
     }
 
+    /// Runs `capture` until it relayed the hold at `word` and paused three times behind it, with its limit passed from
+    /// then on, and returns the record that it relayed, which stands as the owner's.
+    fn captured(&self, word: &str) -> Record {
+        let (relayed, waits) = (Cell::new(false), Cell::new(0));
+        let mut out = Relayed(&relayed, Vec::new());
+        let mut clock = || match waits.get() < 3 {
+            true => clock_us(),
+            false => Some(u64::MAX),
+        };
+        let mut pause = |pace| {
+            waits.set(waits.get() + u32::from(relayed.get()));
+            std::thread::sleep(pace);
+        };
+        let timing: Timing<'_> = (&mut clock, &mut pause);
+        let exit = capturing(self.exercise, own_euid(), timing, &mut out);
+        assert_eq!(waits.get(), 3, "the command stands until its limit");
+        let record = self.until("the hold", |record| record.ask.is_none());
+        let lines = format!("\nHELD {}\n\nINSTANT {word}\n", line(&record).trim_end());
+        let out = String::from_utf8(out.1).unwrap();
+        assert_eq!((exit, out), (0, lines));
+        record
+    }
+
     fn fill(&self, given: &Given) {
         let (exit, out) = fill(self.exercise, given);
         assert_eq!((exit, out.as_str()), (0, ""), "the fill relays no instant");
@@ -128,6 +156,20 @@ impl Client<'_> {
     }
 }
 
+/// The output of `capture`, which raises its flag with the line `INSTANT`.
+struct Relayed<'r>(&'r Cell<bool>, Vec<u8>);
+
+impl std::io::Write for Relayed<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.set(bytes.starts_with(b"\nINSTANT "));
+        self.1.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn run<T: Send>(
     cycle: &Cycle,
     (rig, doubled): (&mut Sim<'_>, &mut Doubled),
@@ -136,10 +178,23 @@ fn run<T: Send>(
 ) -> (Tenured, T) {
     cycle.started(ordinal, given);
     let flag = || Arc::new(AtomicBool::new(false));
-    let (kill, stop) = (flag(), flag());
-    killable(rig, Arc::clone(&kill), Arc::clone(&stop), untouched());
+    let (kill, stop, stall) = (flag(), flag(), flag());
+    let stalled = Arc::clone(&stall);
+    let mut kept = Vec::new();
+    let device: Device = Box::new(move |control| {
+        if stalled.load(Ordering::Acquire) {
+            for token in control.ready(crate::storage::device::sim::Stage::Execute) {
+                control.hold(token);
+                kept.push(token);
+            }
+        } else {
+            kept.drain(..).for_each(|token| control.release(token));
+        }
+    });
+    killable(rig, Arc::clone(&kill), Arc::clone(&stop), device);
     let park: Box<dyn FnMut()> = Box::new(|| panic!("a hold of the pass parked its owner"));
-    let of = (ordinal, KEYS);
+    let keys = cycle.exercise.keys;
+    let of = (ordinal, keys);
     let watch = Watch::of(cycle.dir(), cycle.base(), of, given.instant, park).unwrap();
     let _watching = watching(watch);
     let (requested, open) = (AtomicBool::new(false), AtomicBool::new(false));
@@ -157,13 +212,14 @@ fn run<T: Send>(
                 acts,
                 ordinal,
                 kill: &kill,
+                stall: &stall,
                 serving_us: &serving_us,
             })
         });
         let turns = PacedTicks::default();
         let run = Run {
             pattern: counted(acts),
-            keys: KEYS,
+            keys,
             stop: Some(&stop),
             requested: Some(&requested),
             stops_at_open: false,
@@ -172,6 +228,7 @@ fn run<T: Send>(
             serving_clock: &|| Box::new(Read(Paced::open(), Arc::clone(&serving_us))),
             ticks_ns: &|| turns.read(),
             threaded,
+            launch: cycle.base().launch.as_ref().map(|launch| launch.id.clone()),
             ..Run::of(ordinal)
         };
         let tenured = tenured_by(rig, doubled, &cycle.setup, run);
@@ -216,6 +273,13 @@ fn loaded(cycle: &Cycle, ordinal: u64) -> Option<Named> {
         .checkpoint
 }
 
+/// States `checkpoint` as the one that start 2 loaded.
+fn loads(exercise: &Exercise, checkpoint: Named) {
+    let base = &exercise.base;
+    let (name, text) = Loaded::of((&base.run, base.cycle, 2), Some(checkpoint));
+    state::publish(&base.state, &name, text.as_bytes()).unwrap();
+}
+
 fn stored(cycle: &Cycle) -> Option<Named> {
     shard_record(&cycle.setup).checkpoint.map(Named::from)
 }
@@ -241,7 +305,7 @@ fn a_pass_holds_at_each_of_its_five_instants_while_reads_are_served_and_the_next
                     client.fill(&given);
                     let mut remote = client.remote();
                     let idle = client.ask(None);
-                    let held = client.hold();
+                    let held = client.captured(word);
                     let read = client.reads_whole(&mut remote) + client.reads_whole(&mut remote);
                     let still = client.ask(None);
                     client.kill.store(true, Ordering::Release);
@@ -271,24 +335,42 @@ fn a_pass_holds_at_each_of_its_five_instants_while_reads_are_served_and_the_next
             let fresh = shape().arena(TestPlatform::heap(4096));
             let mut rig = rebooted(&rig, &fresh);
             let behind = (2, &given, false);
-            let (second, (record, kept, reused, checked)) =
+            let (second, (record, kept, reused, checked, stale)) =
                 run(&cycle, (&mut rig, &mut doubled), behind, |client| {
                     let kept = client.reads_whole(&mut client.remote());
                     let record = client.ask(Some(Order::Start));
                     let exercise = client.exercise;
                     let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
-                    (record, kept, reused, check(exercise))
+                    loads(exercise, ahead.unwrap());
+                    let stale = check(exercise);
+                    loads(exercise, named.unwrap());
+                    (record, kept, reused, check(exercise), stale)
                 });
             assert_eq!(second.open, Opened::Warm, "{word}: {second:?}");
             stops_clean(&second);
             assert_eq!(loaded(&cycle, 2), named, "{word}: what loaded");
             assert_eq!(2 * kept, read, "{word}: every owed fill is a hit");
             assert_eq!(record.pass, None, "{word}: a later start arms none");
-            assert_eq!((reused, checked), (0, (1, String::new())), "{word}");
+            assert_eq!((reused, checked.0), (0, 0), "{word}: {}", checked.1);
+            let result = tagged(&checked.1, "RESULT").expect("a RESULT line");
+            assert_eq!(result["ok"], true, "{word}: {result}");
+            // The checkpoint ahead of the pass is the one to load at each instant but the commit's.
+            let stale = tagged(&stale.1, "RESULT").expect("a RESULT line");
+            let committed = stage == Stage::PublishCommitted;
+            assert_eq!(stale["ok"], !committed, "{word}: {stale}");
+            let failed = stale["reason_code"] == "check:checkpoint";
+            assert_eq!(failed, committed, "{word}: {stale}");
             let report = cycle.report(2);
-            let why = report["no_result"].as_str().unwrap_or_default();
-            let rule = format!("start 1 was armed with {word}, an instant of the capture pass");
-            assert!(why.starts_with(&rule), "{report}");
+            assert_eq!(report["result"], result, "{word}");
+            let recovery = json!({
+                "word": word,
+                "stage": word,
+                "named": named,
+                "open": "warm",
+                "loaded": named,
+                "removal": null,
+            });
+            assert_eq!(report["pass"], recovery, "{word}");
         }
     });
 }
@@ -580,6 +662,64 @@ fn a_fill_that_leaves_the_mutation_lets_a_fill_and_an_unanswered_invalidation_la
     });
 }
 
+/// The interrupted start's open record is lost behind a kill at a held Publish, and every other record of it stands. A
+/// check that looks for the interruption by the open records alone finds none, and would hand on the standing verdict,
+/// also where the recovery serves the key whose removal the owner's record states as persisted.
+#[test]
+fn lost_open_record_of_a_held_publish() {
+    let id = "storage::device::spdk::hardware_tests::gated::crash_tests::pass::lost_open_record_of_a_held_publish";
+    crate::exact_child::run(id, CHILD, || {
+        let given = Given {
+            leaves: true,
+            ..given(Stage::PublishSubmitted)
+        };
+        let cycle = Cycle::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let sent = KEYS as usize - 1;
+        let acts: Vec<Act> = cycle.acts.steps().skip(sent).take(2).collect();
+        let [last, gone] = [acts[0], acts[1]].map(|act| (act.op, act.key, act.version));
+        let armed = (1, &given, true);
+        run(&cycle, (&mut rig, &mut doubled), armed, |client| {
+            client.fill(&given);
+            client.hold();
+            let mut remote = client.remote();
+            client.sent(&mut remote, last).unwrap();
+            std::thread::scope(|threads| {
+                let ends = threads.spawn(|| client.sent(&mut remote, gone).unwrap());
+                client.asks_until("the persisted removal", |pass| {
+                    pass.removal.is_some_and(|removal| removal.persisted)
+                });
+                assert_eq!(ends.join().unwrap().replied, Replied::Error);
+            });
+            client.kill.store(true, Ordering::Release);
+        });
+        let fresh = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &fresh);
+        let (plain, exercise) = (Given::default(), &cycle.exercise);
+        let next = (2, &plain, false);
+        let (second, ()) = run(&cycle, (&mut rig, &mut doubled), next, |client| {
+            let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+            assert_eq!(reused, 0);
+            let dir = &exercise.base.state;
+            std::fs::remove_file(dir.join(record_name("open", 1))).unwrap();
+            for served in [false, true] {
+                if served {
+                    let again = (Op::Fill, gone.1, gone.2);
+                    client.sent(&mut client.remote(), again).unwrap();
+                }
+                assert_eq!(check(exercise), (1, String::new()), "served: {served}");
+                let report = state::read(dir, &record_name("check", 2)).unwrap().unwrap();
+                let why = "the pass of start 1 left a mark, and cell-open.1 does not stand";
+                assert!(report.contains(why), "served: {served}: {report}");
+            }
+        });
+        assert_eq!(second.open, Opened::Warm, "{second:?}");
+        stops_clean(&second);
+    });
+}
+
 #[test]
 fn an_earlier_start_armed_at_an_instant_of_the_pass_withholds_the_result_and_a_pass_without_its_word_is_refused()
  {
@@ -609,7 +749,31 @@ fn an_earlier_start_armed_at_an_instant_of_the_pass_withholds_the_result_and_a_p
         judged();
         std::fs::write(&third, stray).unwrap();
         let stray = judged();
+        // An armed word of the judged start changes nothing: a start behind an interruption arms none.
+        arm(dir, base, 3, Instant::Pass(Stage::WalkDone));
+        assert_eq!(judged(), stray, "start 3 stands behind an interruption");
+        std::fs::remove_file(dir.join(record_name("armed", 3))).unwrap();
         std::fs::remove_file(third).unwrap();
+        // Start 2 stands behind start 1's accepted open, where a tenure arms no hold: a pass that its record
+        // states is refused beside its armed word as well.
+        let open = state::read(dir, &record_name("open", 2)).unwrap().unwrap();
+        let open: Value = serde_json::from_str(open.trim_end()).unwrap();
+        let session = open["session"].as_u64().expect("an accepted open");
+        let mut second = answer.clone();
+        (second.session, second.acked, second.owed) = (session, 0, 0);
+        second.pass = Some(Passing {
+            ahead: Some(named(1, session, 1, 2)),
+            ..pass
+        });
+        let second = line(&second).replacen("\"ordinal\":1,", "\"ordinal\":2,", 1);
+        std::fs::write(dir.join(record_name("instant", 2)), second).unwrap();
+        arm(dir, base, 2, Instant::Pass(Stage::WalkDone));
+        let behind = judged();
+        for kind in ["instant", "armed"] {
+            std::fs::remove_file(dir.join(record_name(kind, 2))).unwrap();
+        }
+        let later = "cell-instant.2 states a pass, and start 2 stands behind start 1";
+        assert!(behind.contains(later), "{behind}");
         arm(dir, base, 1, Instant::Pass(Stage::WalkDone));
         let armed = judged();
         let name = record_name("instant", 1);
@@ -633,10 +797,17 @@ fn an_earlier_start_armed_at_an_instant_of_the_pass_withholds_the_result_and_a_p
 fn an_entry_at_the_loaded_record_s_name_keeps_its_bytes_and_refuses_the_open_and_a_second_owner() {
     let cycle = Cycle::new();
     let entry = cycle.dir().join(record_name(Loaded::KIND, 1));
-    assert_eq!(Loaded::unwritten(cycle.dir(), 1), Ok(()));
+    assert_eq!(commands::unentered(cycle.dir(), 1), Ok(()));
     std::fs::write(&entry, b"cut").unwrap();
-    let refusal = "an owner of start 1 has run: cell-loaded.1".to_owned();
-    assert_eq!(Loaded::unwritten(cycle.dir(), 1), Err(refusal));
+    let refusal = "an owner of start 1 has run".to_owned();
+    assert_eq!(commands::unentered(cycle.dir(), 1), Err(refusal));
+    let link = cycle.dir().join(record_name(Loaded::KIND, 2));
+    std::os::unix::fs::symlink("gone", &link).unwrap();
+    assert!(
+        commands::unentered(cycle.dir(), 2).is_err(),
+        "a link to nothing is an entry"
+    );
+    std::fs::remove_file(link).unwrap();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &cycle.setup, Run::of(1));

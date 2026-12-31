@@ -1369,7 +1369,8 @@ fn the_owner_s_unit_sets_both_words_where_the_start_names_an_instant_and_unsets_
 }
 
 /// The owner's command reads the words as its start does. It exits 2 ahead of every custody step for an instant
-/// outside the nine names, for `root-slot-landed` and beside a writes record of another cycle or of its own
+/// outside the nine names, for `root-slot-landed`, for an entry of any type at the name of its own start's loaded
+/// record and beside a writes record of another cycle or of its own
 /// start. With a named instant it takes the custody steps `admitted`, `bound` and `release`, and a tenure refused
 /// ahead of its driver begins no record.
 #[test]
@@ -1379,6 +1380,7 @@ fn the_gated_owner_refuses_its_instant_ahead_of_every_custody_step() {
         eprintln!("skipped: the owner's rows need the host's PID namespace");
         return;
     }
+    eprintln!("ran: the owner's rows, in the host's PID namespace");
     crate::exact_child::run(
         "storage::device::spdk::hardware_tests::gated::instant_tests::the_gated_owner_refuses_its_instant_ahead_of_every_custody_step",
         std::time::Duration::from_secs(120),
@@ -1403,6 +1405,11 @@ fn the_gated_owner_refuses_its_instant_ahead_of_every_custody_step() {
                 assert_eq!(owned(&cycle), (2, Vec::new()), "{word}");
             }
             worded_as(&mut cycle, None, Some("segment-write"));
+            let loaded = cycle.state.join(record_name("loaded", 1));
+            std::os::unix::fs::symlink("gone", &loaded).unwrap();
+            assert_eq!(owned(&cycle), (2, Vec::new()), "a loaded record's entry");
+            assert!(!cycle.state.join(record_name("tenure", 1)).exists());
+            std::fs::remove_file(loaded).unwrap();
             let foreign = header("made-run-1", 3, Instant::SegmentWrite);
             drop(Writes::begin(&cycle.state, &foreign).unwrap());
             assert_eq!(owned(&cycle), (2, Vec::new()), "another cycle's record");
