@@ -213,6 +213,7 @@ use super::candidates::{
     ConstraintsOf, Derived, Start, constraints, key_ops, landings, placements,
 };
 use super::coverage::Cover;
+use super::evidence::Evidence;
 use super::history::History;
 use super::ids::{ClockSample, CutId, KeyId, OpId, Ordinal, Tenure};
 use super::key_model::expired;
@@ -769,17 +770,29 @@ pub(super) fn damages(
 /// the activation, and so names an earlier tenure, and no row of the
 /// activated tenure shows the entry resident: a restore of it from the cut,
 /// a hit or an expired lookup of it, or an end of it, as an eviction is.
+/// The row counts under the hypothesis or the profile and identity of the
+/// activation's own row, as the recovery ledger judges a fact within one
+/// scope, and a qualified row counts where its evidence observed its
+/// profile's boundary.
 pub(super) fn omitted(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
     entry: &Row,
 ) -> bool {
+    let activated = |row: &&&Row| row.kind == ActionKind::Restart && Some(row.op) == activation.op;
+    let scope = (rows.iter().find(activated)).and_then(|row| row.evidence.scope());
+    let counts = |row: &Row| match row.evidence {
+        Evidence::Qualified(qualified) => qualified.accepted(),
+        _ => true,
+    };
     let saturated = rows.iter().any(|row| {
         row.kind == ActionKind::PageSaturated
             && row.records_event()
             && row.key() == entry.key()
             && row.responded < Some(activation.at)
+            && row.evidence.scope() == scope
+            && counts(row)
     });
     let resident = rows.iter().any(|row| {
         let shown = match row.kind {

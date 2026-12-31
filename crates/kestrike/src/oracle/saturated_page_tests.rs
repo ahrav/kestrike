@@ -5,6 +5,7 @@
 //! excuse it. The row accounts for no other member.
 
 use super::checker::check;
+use super::evidence::{Evidence, Qualified};
 use super::golden::*;
 use super::history::History;
 use super::ids::{ClockSample, KeyId, Label, OpId, Tenure};
@@ -284,4 +285,37 @@ fn a_tenure_that_saturates_a_page_has_used_the_cut_that_it_drops() {
         panic!("{accounts:?}");
     };
     assert_eq!((account.members, account.dropped), (0, 2));
+}
+
+/// The row counts for an activation of its own scope alone, and under a qualified profile only where its evidence
+/// observed the profile's boundary: a page write that was submitted and never completed saturates no page.
+#[test]
+fn a_saturated_page_row_counts_in_the_scope_of_its_activation_and_behind_its_boundary() {
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
+    let written = qualified(1, None, 0);
+    let boundary = "submission";
+    let submitted = Qualified {
+        boundary,
+        ..written
+    };
+    let cases: [(Evidence, Evidence, bool); 5] = [
+        (RECOVERED.into(), RECOVERED.into(), true),
+        (B_OR_MISS.into(), RECOVERED.into(), false),
+        (submitted.into(), RECOVERED.into(), false),
+        (submitted.into(), written.into(), false),
+        (written.into(), written.into(), true),
+    ];
+    for (row, load, counts) in cases {
+        let mut s = Script::new();
+        let [first, _] = captured(&mut s);
+        s.page_saturated(row, Tenure::INITIAL, K);
+        s.activate(load, Some(T1), Some(CUT));
+        s.restore(J, C, CUT);
+        s.lookup(K, MISSING, None);
+        hit(&mut s, J, C);
+        match counts {
+            true => assert_eq!(accounts(&s.finish()), [(T1, 2, 1, vec![(K, A)])]),
+            false => assert_lost(&s.finish(), lost, first, &format!("{row:?} {load:?}")),
+        }
+    }
 }
