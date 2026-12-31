@@ -23905,7 +23905,15 @@ fn a_gated_open_whose_start_s_record_is_unread_is_refused_ahead_of_any_request()
         let mut call = mem;
         let mut clock = || Some(3_000_000);
         let held = (ledger, &mut book);
-        judged_under(&scene, None, held, Some(&mut call), &mut clock, Arm::Event)
+        judged_under(
+            &scene,
+            None,
+            held,
+            Some(&mut call),
+            &mut clock,
+            Arm::Event,
+            None,
+        )
     };
     assert_eq!(
         judged(&parsed, &mut mem),
@@ -24874,6 +24882,7 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
             Some(&mut call),
             &mut clock,
             arm,
+            None,
         )
     };
     for arm in [Arm::Control, Arm::Event] {

@@ -89,14 +89,20 @@ const PASSED: [&str; 10] = [
 
 pub(crate) type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()>;
+/// What a caller of [`checked`] hands to have that check's refills recorded ([`Seam::noting`]): `checked` calls
+/// it with the start it judges, the session that the refills go under and the keys of the misses that it is
+/// about to refill.
+pub(crate) type Note<'n> = &'n mut dyn FnMut(u64, u64, &[u64]) -> Result<(), String>;
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
 /// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
 /// `Option` of a [`Publish`] is a seam that keeps no hold: for a caller that hands `None` or
-/// `Some(publisher)` the ledger's lock is let go as `checked` returns.
+/// `Some(publisher)` the ledger's lock is let go as `checked` returns. Such a seam, and one of
+/// [`Seam::keeping`] alone, asks for no record of the check's refills, and `checked` writes none.
 pub(crate) struct Seam<'p> {
     publisher: Option<Publish<'p>>,
     kept: Option<&'p mut Option<Kept>>,
+    note: Option<Note<'p>>,
 }
 
 /// What [`checked`] leaves a caller that hands [`Seam::keeping`], where it exits 0: the ledger that its
@@ -134,8 +140,12 @@ impl Kept {
 
 impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
     fn from(publisher: Option<Publish<'p>>) -> Self {
-        let kept = None;
-        Self { publisher, kept }
+        let (kept, note) = (None, None);
+        Self {
+            publisher,
+            kept,
+            note,
+        }
     }
 }
 
@@ -149,8 +159,23 @@ impl<'p> Seam<'p> {
     /// caller's from there: no other command opens the ledger until the caller drops the `Book`. Where
     /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns.
     pub(crate) fn keeping(publisher: Publish<'p>, kept: &'p mut Option<Kept>) -> Self {
-        let (publisher, kept) = (Some(publisher), Some(kept));
-        Self { publisher, kept }
+        let (publisher, kept, note) = (Some(publisher), Some(kept), None);
+        Self {
+            publisher,
+            kept,
+            note,
+        }
+    }
+
+    /// This seam with `note`: where `checked` is about to refill a miss, it first calls `note`, under the
+    /// ledger's lock and ahead of the first refill's send, with the start it judges, the session of that
+    /// start's open and the keys of the misses that it is about to refill. An error of `note` ends the check
+    /// with 1, with no refill sent. A caller records the keys through it: behind an acknowledged refill a
+    /// later check of the start reads a hit where this one read a miss.
+    #[cfg(test)]
+    pub(crate) fn noting(self, note: Note<'p>) -> Self {
+        let note = Some(note);
+        Self { note, ..self }
     }
 }
 
@@ -3839,7 +3864,11 @@ pub(crate) fn checked<'p, C: Call>(
     publisher: impl Into<Seam<'p>>,
 ) -> i32 {
     let _said = super::said::Deferred::begin();
-    let Seam { publisher, kept } = publisher.into();
+    let Seam {
+        publisher,
+        kept,
+        note,
+    } = publisher.into();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
         reserved(&base.state, "check", CHECK_RESERVE)?;
@@ -3941,8 +3970,13 @@ pub(crate) fn checked<'p, C: Call>(
     };
     let call = call.as_mut().map(|call| call as &mut dyn Call);
     let rows = ledger.lines.len();
+    let mut noted = note.map(|note| move |session: u64, keys: &[u64]| note(last, session, keys));
+    let noting = noted
+        .as_mut()
+        .map(|noted| noted as super::exercise::Noting<'_>);
     let held = (ledger, &mut book);
-    match super::exercise::judged_under(&scene, boundary, held, call, clock, exercise.arm) {
+    let arm = exercise.arm;
+    match super::exercise::judged_under(&scene, boundary, held, call, clock, arm, noting) {
         Ok((result, unanswered, invalidated, ledger)) => {
             let result = super::returned::ruled(result, returned);
             let result = super::replace::ruled(result, changed);

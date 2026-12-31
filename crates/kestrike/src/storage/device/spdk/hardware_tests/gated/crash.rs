@@ -1502,6 +1502,88 @@ pub(super) fn stated(reuse: Option<instants::Reuse>, tally: &Reused) -> Result<u
     Ok(reuse.covered)
 }
 
+/// The record `cell-missed.<ordinal>` of the checks of start `ordinal`: the session of that start's accepted
+/// open and the keys whose first read by a standing check of the start missed and that the check then
+/// refilled, each once and in rising order. [`checking`] has its standing check write it under the ledger's
+/// lock, ahead of the first refill's send ([`Missed::noted`]). Behind an acknowledged refill the key is
+/// served, so a later `check` of the start reads a hit where this one read the miss of a fill that the
+/// recovery owed. The record stays behind the command's publication, and each later `check` of the start
+/// judges its keys beside its own reads ([`ruled`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Missed {
+    form: u64,
+    run: String,
+    cycle: u64,
+    ordinal: u64,
+    session: u64,
+    keys: BTreeSet<u64>,
+}
+
+impl Missed {
+    /// `read` returns the keys that the record of start `ordinal` names, held as [`instants::recorded`] holds
+    /// a record of the cycle, and no key where no entry stands at that name. Its bound follows the exercise's
+    /// count of keys, as the bound of [`Reused::read`] does: beside [`state::TEXT_LIMIT`] it holds one list of
+    /// `exercise.keys` keys, each key below that count with a comma behind it.
+    ///
+    /// # Errors
+    ///
+    /// `read` returns an error that names the record and none of its text: each error of
+    /// [`instants::recorded_within`], a record that names another session than `session`, the session of the
+    /// start's accepted open, and a record that names a key at or above the exercise's count of keys. A record
+    /// that stands and does not read is refused, and never read as one that names no key.
+    fn read(exercise: &Exercise, ordinal: u64, session: u64) -> Result<BTreeSet<u64>, String> {
+        let base = &exercise.base;
+        let key = exercise.keys.to_string().len() + 1;
+        let keys = usize::try_from(exercise.keys).unwrap_or(usize::MAX);
+        let limit = state::TEXT_LIMIT.saturating_add(keys.saturating_mul(key));
+        let kind = instants::MISSED;
+        let record: Option<Self> =
+            instants::recorded_within(&base.state, kind, ordinal, base, limit)?;
+        let Some(record) = record else {
+            return Ok(BTreeSet::new());
+        };
+        let name = record_name(kind, ordinal);
+        if record.session != session {
+            return Err(format!(
+                "{name} names session {}, and start {ordinal} opened under session {session}",
+                record.session
+            ));
+        }
+        if record.keys.last().is_some_and(|key| *key >= exercise.keys) {
+            return Err(format!(
+                "{name} names a key that the exercise's pattern does not hold"
+            ));
+        }
+        Ok(record.keys)
+    }
+
+    /// `noted` writes the record of start `ordinal` with `keys` beside the keys that the record already
+    /// names, by one replacing publication. The standing check calls it under the ledger's lock, so one
+    /// writer at a time reads the record and writes it.
+    ///
+    /// # Errors
+    ///
+    /// The error of [`Missed::read`] for a record that stands, and the kind of the publication's error with
+    /// the record's name. Behind an error of the read the record that stood is the one that stands.
+    fn noted(exercise: &Exercise, ordinal: u64, session: u64, keys: &[u64]) -> Result<(), String> {
+        let base = &exercise.base;
+        let mut all = Self::read(exercise, ordinal, session)?;
+        all.extend(keys);
+        let record = Self {
+            form: FORM,
+            run: base.run.clone(),
+            cycle: base.cycle,
+            ordinal,
+            session,
+            keys: all,
+        };
+        let name = record_name(instants::MISSED, ordinal);
+        state::publish(&base.state, &name, instants::line(&record).as_bytes())
+            .map_err(|error| format!("{name}: {:?}", error.kind()))
+    }
+}
+
 /// `tried` reads each of `keys` once in order, leaves a key that misses as it is and refills a key whose hit holds
 /// the pattern's bytes at its row's version. It notes each key in the tally ahead of the key's read, in that
 /// order. It ends at the first hit with other bytes. With `covering` it asks
@@ -2918,7 +3000,8 @@ fn unfinished(
 /// untrusted ([`Opening::emptied`]) it refills such a key only where that last row stands under another session
 /// than the open's and the key is not the one of the first act of the pattern that the ledger lacks
 /// ([`unwritten`]). It asks the ledger for the row's room ahead of each request. Where the ledger refuses
-/// the room of the first of them, the standing check ends with every read answered and no refill sent, as a
+/// the room of the first of them, or the record of the misses that it would refill is refused ahead of them
+/// ([`Missed::noted`]), the standing check ends with every read answered and no refill sent, as a
 /// scan with no key to refill does: the tap cannot tell the two, and this reading does. It reads the last
 /// start's open record, that start's clean stop and the ledger as the standing check read them, and only where
 /// the tap saw a first read miss and no refill sent.
@@ -3904,7 +3987,8 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// given an instant and stands behind no interrupted start, or the refusal of a record or of a ledger that has
 /// left its name, the
 /// failed listing of the reuse records and a reuse record whose evidence was not read among them, also for a
-/// last start that stands behind no interrupted start, and the error of [`in_flight`] for a hold's record that
+/// last start that stands behind no interrupted start, the refusal of a record of the start's checks that
+/// stands and does not read ([`Missed::read`]), and the error of [`in_flight`] for a hold's record that
 /// names another act in flight than the pattern's first act with no ledger row, with the error of [`unplaced`]
 /// ahead of it: a hold's record that counts more acknowledged acts than its session's rows, with no act in
 /// flight, beside a reuse record or a check report of its tenure and a ledger that lacks an act of the
@@ -4058,6 +4142,12 @@ pub(super) fn judged(
             true => Reused::read(exercise, last)?,
             false => None,
         };
+        // The keys that a standing check of the judged start missed and refilled, this check's among them.
+        // Behind a refused open the standing check refills no key and writes no record.
+        let earlier = match opening.session.filter(|_| accepted) {
+            Some(session) => Missed::read(exercise, last, session)?,
+            None => BTreeSet::new(),
+        };
         let ledger = held.ledger()?;
         let unrowed = unplaced(dir, &pattern, ledger, &interrupted)?;
         let flight = in_flight(&pattern, ledger, &interrupted)?;
@@ -4077,7 +4167,7 @@ pub(super) fn judged(
             (&interrupted, &opens),
             reused.as_ref(),
             read,
-            missed,
+            (missed, &earlier),
             (result, report),
         );
         // An acknowledged invalidation that left no row cuts a cycle in which nothing fails. A failure that
@@ -4393,7 +4483,13 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// also where that read found the key: `reuse` read the miss behind the same recovery, and a miss of an owed
 /// fill fails the cycle at whichever of the two reads it was met. The report counts such a key in
 /// `missed_failing` or `missed_passing` and outside `missed_noted`, which holds what the standing check's own
-/// reads missed. [`misses`] takes the rows
+/// reads missed. A key of `earlier`, the keys that the record of the judged start's checks names ([`Missed`]),
+/// is judged as a key whose first read by the standing check missed, by [`misses`] and by the rule on a
+/// credited key behind `late`, and is counted
+/// like a key that the reuse record names as missed, outside `missed_noted`: a standing check of the start
+/// read its miss and refilled it, so a later check of the start reads a hit of it, and the miss of an owed
+/// fill fails the cycle at every `check` of its start. The owed fill that the ledger lacks is no filled key,
+/// so no check refills it and no record names it. [`misses`] takes the rows
 /// of each interrupted start's session inside its `owed`, and every row of the session of a clean start: a start
 /// of `opens` below the latest interrupted one that is no interrupted start, whose tenure ended in a clean stop
 /// that settled each act its owner acknowledged. A fill of a tenure that stopped clean so stays owed behind each
@@ -4470,7 +4566,7 @@ pub(super) fn ruled(
     (interrupted, opens): (&[Interrupted], &[(u64, u64)]),
     reused: Option<&Reused>,
     (ledger, stream, lacking): (&Ledger, Stream, Option<Lacking>),
-    missed: &BTreeSet<u64>,
+    (missed, earlier): (&BTreeSet<u64>, &BTreeSet<u64>),
     (mut result, mut report): (Value, Value),
 ) -> (Value, Result<Value, String>) {
     let latest = interrupted.last().expect("an interrupted start");
@@ -4491,9 +4587,12 @@ pub(super) fn ruled(
     let (noted, counted) = (failing + passing, report["missed_fills"].as_u64());
     // A key that the admitted reuse record names as missed and that the standing check's first read found:
     // `reuse` read that miss behind the same recovery, so it is judged as a miss of the standing check's read
-    // is, beside the count held to `missed_fills`, which holds only what that check's own reads missed.
+    // is, beside the count held to `missed_fills`, which holds only what that check's own reads missed. A key
+    // that the record of the start's checks names is judged the same way: an earlier check of the start read
+    // its miss and refilled it, so this check's read found it.
     let found: BTreeSet<u64> = (reused.into_iter())
         .flat_map(|reused| reused.missed.iter().copied())
+        .chain(earlier.iter().copied())
         .filter(|key| !missed.contains(key))
         .collect();
     let (unserved, excused) = misses(ledger, &sessions, &found, flight);
@@ -4504,11 +4603,13 @@ pub(super) fn ruled(
     // such key once, so one that an owed fill binds fails once, and the count held to `missed_fills` stays.
     // The record's word alone charges no miss: the key is charged only where the ledger holds the row of its
     // refill, as `backed` reads it. A credited key with no such row charges nobody, and `unfilled` then cuts
-    // the cycle where nothing else fails.
+    // the cycle where nothing else fails. A key that the record of the start's checks names counts as one
+    // that the standing check's first read missed: an earlier check of the start read that miss.
     let gone: BTreeSet<u64> = match reused.filter(|_| late) {
         Some(reused) => {
             let refilled = backed(reused, &credited(reused), ledger, opens);
-            refilled.intersection(missed).copied().collect()
+            let read = |key: &&u64| missed.contains(key) || earlier.contains(key);
+            refilled.iter().filter(read).copied().collect()
         }
         None => BTreeSet::new(),
     };
@@ -4759,6 +4860,16 @@ thread_local! {
 /// publication: two `check` commands of a state directory never publish at one time, and the report's staging
 /// name is one writer's from its check of the staging file to its rename.
 ///
+/// The standing check repairs what it judges: behind an admitted cold open it refills each first miss of a
+/// filled key, and a later `check` of the start then reads a hit. So `checking` has it record those misses,
+/// through [`commands::Seam::noting`]: under the ledger's lock and ahead of its first refill's send the
+/// standing check writes `cell-missed.<ordinal>` for the start it judges ([`Missed`]). The record stays behind
+/// the command's publication, and the rules of each later `check` of the start judge its keys beside that
+/// check's own reads ([`ruled`]), so a miss of an owed fill fails the cycle at every `check` of its start. A
+/// record that stands and does not read is no result: the standing check exits 1 ahead of a refill that it
+/// would record, and [`judged`] refuses the cycle with an outer error. A `check` that comes to the ledger's
+/// lock behind this one's release runs as it would alone, with that record standing.
+///
 /// Behind the standing check's return it publishes at most one report under the final name
 /// `cell-check.<ordinal>`, so no entry of this command stands there while its judgment runs:
 ///
@@ -4889,7 +5000,11 @@ pub(crate) fn checking<C: Call>(
     let seams = (heard, tapped);
     let publisher: commands::Publish<'_> = &mut hold;
     let mut kept = None;
-    let seam = commands::Seam::keeping(publisher, &mut kept);
+    // The standing check records the misses that it is about to refill, under the ledger's lock and ahead of
+    // its first refill's send.
+    let mut note =
+        |start: u64, session: u64, keys: &[u64]| Missed::noted(&exercise, start, session, keys);
+    let seam = commands::Seam::keeping(publisher, &mut kept).noting(&mut note);
     #[cfg(test)]
     if let Some(ahead) = AHEAD.take() {
         ahead();

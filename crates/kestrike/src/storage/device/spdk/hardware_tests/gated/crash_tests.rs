@@ -9313,7 +9313,7 @@ fn a_binding_invalidation_behind_the_fill_of_a_clean_tenure_excuses_the_miss_of_
             (&[interrupted], &opens),
             None,
             (&rows_of(rows), whole, None),
-            &missed,
+            (&missed, &BTreeSet::new()),
             (result, report),
         );
         let verdict = verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
@@ -9566,7 +9566,7 @@ fn a_reuse_record_s_coverage_counts_only_behind_the_fills_of_its_exact_hits_unde
             (&interrupted, &[(1, SESSION), (2, recovery)]),
             Some(reused),
             (&rows_of(&rows), whole, None),
-            &BTreeSet::new(),
+            (&BTreeSet::new(), &BTreeSet::new()),
             (result, report),
         );
         let verdict = verdict.map(|result| result["reason_code"].clone());
@@ -9665,7 +9665,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
             (starts, &opens_of(starts, read.0)),
             reused,
             read,
-            &missed,
+            (&missed, &BTreeSet::new()),
             (result, report),
         );
         let reason = verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
@@ -9717,7 +9717,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         (&held, &opens_of(&held, read.0)),
         Some(&ended),
         read,
-        &missed,
+        (&missed, &BTreeSet::new()),
         (result, report),
     );
     assert_eq!(
@@ -9743,7 +9743,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
             (&held, &opens_of(&held, read.0)),
             Some(&reused),
             read,
-            &missed,
+            (&missed, &BTreeSet::new()),
             (result, report),
         );
         let refusal = verdict.expect_err("a reuse record that is not the interrupted start's");
@@ -9771,7 +9771,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
             (&starts, &opens_of(&starts, read.0)),
             None,
             read,
-            &unmissed,
+            (&unmissed, &BTreeSet::new()),
             (result, report),
         )
         .1
@@ -9800,7 +9800,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
             (recorded, &opens_of(recorded, read.0)),
             None,
             read,
-            &unmissed,
+            (&unmissed, &BTreeSet::new()),
             (result, report),
         )
         .1
@@ -9948,7 +9948,7 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
                 (&interrupted, &opens_of(&interrupted, read.0)),
                 reused,
                 read,
-                &unmissed,
+                (&unmissed, &BTreeSet::new()),
                 (result, report),
             );
             let verdict =
@@ -9999,7 +9999,7 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
             (&own, &opens_of(&own, read.0)),
             Some(&foreign),
             read,
-            &unmissed,
+            (&unmissed, &BTreeSet::new()),
             (result, report),
         );
         verdict.map(|result| result["reason_code"].clone())
@@ -10034,7 +10034,13 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
         let report = json!({"missed_fills": 0, "result": result});
         let read = (&unbound, four, None);
         let opens = [(1, SESSION), (2, SESSION + (1 << 32))];
-        let (_, verdict) = ruled((&own, &opens), reused, read, &unmissed, (result, report));
+        let (_, verdict) = ruled(
+            (&own, &opens),
+            reused,
+            read,
+            (&unmissed, &BTreeSet::new()),
+            (result, report),
+        );
         verdict.map(|result| result["reason_code"].clone())
     };
     for standing in ["opened warm", "check:3"] {
@@ -10086,7 +10092,7 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
             (&starts, &opens_of(&starts, read.0)),
             None,
             read,
-            &unmissed,
+            (&unmissed, &BTreeSet::new()),
             (result, report),
         )
         .1
@@ -10194,7 +10200,7 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
             (&starts, &opens_of(&starts, read.0)),
             None,
             read,
-            &unmissed,
+            (&unmissed, &BTreeSet::new()),
             (result, report),
         )
         .1;
@@ -10245,7 +10251,7 @@ fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behi
             (&starts, &opens_of(&starts, read.0)),
             None,
             read,
-            &unmissed,
+            (&unmissed, &BTreeSet::new()),
             (result, report),
         )
         .1
@@ -10345,7 +10351,7 @@ fn a_ledger_one_row_short_owes_the_fill_it_lacks_and_a_miss_of_that_key_fails_ou
             (&starts, &opens_of(&starts, &ledger)),
             None,
             (&ledger, stream, lacking),
-            &missed.iter().copied().collect(),
+            (&missed.iter().copied().collect(), &BTreeSet::new()),
             (result, report),
         );
         let verdict = verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
@@ -10595,7 +10601,7 @@ fn a_reuse_record_whose_counts_no_reuse_writes_is_refused_and_names_no_hit_with_
             (held, &opens_of(held, read.0)),
             Some(reused),
             read,
-            &BTreeSet::new(),
+            (&BTreeSet::new(), &BTreeSet::new()),
             (result, report),
         );
         (
@@ -10709,7 +10715,7 @@ fn a_reuse_record_that_states_every_range_covered_beside_other_bytes_or_a_furthe
             (held, &opens_of(held, read.0)),
             Some(reused),
             read,
-            &BTreeSet::new(),
+            (&BTreeSet::new(), &BTreeSet::new()),
             (result, report),
         );
         (
@@ -10819,7 +10825,7 @@ fn two_interrupted_starts_under_one_session_are_no_result_and_under_two_sessions
             (starts, opens),
             reused,
             (ledger, stream, None),
-            &missed,
+            (&missed, &BTreeSet::new()),
             (result, report),
         );
         (
@@ -11288,7 +11294,7 @@ fn session_rows_above_a_hold_s_acknowledged_acts_are_no_result_and_stay_placed_b
             (&starts, &opens_of(&starts, read.0)),
             reused,
             read,
-            &unmissed,
+            (&unmissed, &BTreeSet::new()),
             (result, report),
         )
         .1;
@@ -15653,6 +15659,7 @@ fn kill_exits_1_behind_a_release_whose_settle_step_admitted_another_directory_th
 }
 
 mod ceiling;
+mod missed;
 mod pass;
 mod point;
 mod start;

@@ -2778,7 +2778,7 @@ fn ruled_behind(
         (std::slice::from_ref(cycle), &opens),
         reused,
         rows,
-        missed,
+        (missed, &std::collections::BTreeSet::new()),
         standing,
     )
 }
@@ -3573,7 +3573,7 @@ fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late
             (std::slice::from_ref(cycle), &opens),
             Some(&refilled),
             (&ledger, sent, None),
-            &missed,
+            (&missed, &std::collections::BTreeSet::new()),
             (passing, report),
         );
         verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()))
@@ -4023,6 +4023,33 @@ fn behind_late_a_credited_key_that_the_standing_check_missed_fails_the_cycle_and
         (fails(), [json!(1), json!(1), json!(0)], Some(json!([4]))),
         "key 4, whose fill the interrupted session does not owe: the round had its refill acknowledged and \
          the standing check missed it, so the cycle fails and the report names the key"
+    );
+    // The same key where an earlier check of the start read its miss, refilled it and recorded it, and this
+    // check's own read found it: the record's key counts as the miss, outside the count that is held to the
+    // standing check's `missed_fills`.
+    let recorded = {
+        let (none, earlier) = (std::collections::BTreeSet::new(), [4].into());
+        let result = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 0, "result": result});
+        let (record, ledger) = (crediting(4), rows(4));
+        let opens = [(cycle.ordinal, SESSION), (cycle.ordinal + 1, SESSION + 1)];
+        let (report, verdict) = ruled(
+            (std::slice::from_ref(&cycle), &opens),
+            Some(&record),
+            (&ledger, STREAM, None),
+            (&none, &earlier),
+            (result, report),
+        );
+        let verdict = verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
+        let counts = ["missed_noted", "missed_failing", "missed_passing"];
+        let counts = counts.map(|member| report[member].clone());
+        (verdict, counts, report.get("missed_refilled").cloned())
+    };
+    assert_eq!(
+        recorded,
+        (fails(), [json!(0), json!(1), json!(0)], Some(json!([4]))),
+        "key 4 where the record of the start's checks names it and this check's read found it: the cycle \
+         fails as it failed at the check that read the miss"
     );
     assert_eq!(
         judged(3, &[4]),
@@ -8108,7 +8135,7 @@ fn the_judge_reads_a_writer_s_cycle_by_the_record_that_its_settle_record_names_a
             (std::slice::from_ref(&cycle), &opens),
             Some(&judged),
             (&ledger, stream, None),
-            &missed,
+            (&missed, &std::collections::BTreeSet::new()),
             (result, report),
         );
         let verdict = verdict.map(|result| result["ok"].clone());

@@ -981,7 +981,8 @@ pub(crate) const START_RESERVE: usize = 64;
 /// staging name.
 pub(crate) const FILL_RESERVE: usize = 8;
 /// `CHECK_RESERVE` budgets 8 state-directory entries for `check`: the ledger, which `check` creates where none
-/// stands, the report `cell-check.<ordinal>` and that report's staging name.
+/// stands, the report `cell-check.<ordinal>` and that report's staging name, and, for a `check` whose caller
+/// has it record the misses that it refills, that record and its staging name.
 pub(crate) const CHECK_RESERVE: usize = 8;
 /// `OWNER_RESERVE` budgets 13 state-directory entries for an owner's tenure: eleven names (the tenure, took, open,
 /// ready and end records, the custody mark, the owner socket, the owner file, its scope record, the release's
@@ -2143,7 +2144,7 @@ pub(crate) fn judged(
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> Result<(Value, u64), String> {
-    judged_under(scene, None, held, call, clock, Arm::Event)
+    judged_under(scene, None, held, call, clock, Arm::Event, None)
         .map(|(result, missed, ..)| (result, missed))
 }
 
@@ -2152,11 +2153,17 @@ pub(crate) fn judged(
 /// acknowledged, each as the book appended it and in that order.
 pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>, Ledger);
 
+/// What a caller of [`judged_under`] hands to have the check's refills recorded: it is called once, under the
+/// ledger's lock and ahead of the first refill's send, with the session that the refills go under and the
+/// keys of the misses that the check is about to refill, and its error ends the check ahead of that send.
+pub(crate) type Noting<'n> = &'n mut dyn FnMut(u64, &[u64]) -> Result<(), String>;
+
 /// `judged_under` is `judged` under `arm` and `boundary`. A scene of `Composition::Cache` holds the event
 /// `successor`, a peer and a boundary together or none of the three. Ahead of its other checks and of any request,
 /// `judged_under` returns `boundary::UNMARKED` where the boundary alone is missing and `GATED_SUCCESSOR` for any
 /// other part of the three, then `UNREAD` for a warm or cold open of that composition whose checkpoint note is
-/// unread.
+/// unread. Where it is about to refill a miss, it first hands `noting` the keys of those misses, and returns the
+/// error of that call with no refill sent.
 pub(crate) fn judged_under(
     scene: &Scene<'_>,
     boundary: Option<Boundary<'_>>,
@@ -2164,6 +2171,7 @@ pub(crate) fn judged_under(
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
     arm: Arm,
+    noting: Option<Noting<'_>>,
 ) -> Result<Judgment, String> {
     let (pattern, open) = (scene.pattern, scene.open);
     let given = (scene.peer.is_some(), boundary.is_some());
@@ -2274,6 +2282,12 @@ pub(crate) fn judged_under(
             .filter(|&key| !emptied || (theirs[key as usize] && Some(key) != cut))
             .filter_map(|key| Some((key, fills[key as usize]?)))
             .collect();
+        // Behind an acknowledged refill a later read of the key is a hit, so the misses that are about to be
+        // refilled are handed on ahead of the first send.
+        if let (Some(noting), Some(own), false) = (noting, own, missed.is_empty()) {
+            let keys: Vec<u64> = missed.iter().map(|&(key, _)| key).collect();
+            noting(own, &keys)?;
+        }
         for &(key, version) in &missed {
             if let Some(own) = own {
                 book.room(Op::Fill, key, version, own)?;
