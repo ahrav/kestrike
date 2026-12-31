@@ -2073,6 +2073,28 @@ fn a_window_behind_a_recorded_drop_is_refused() {
     let _ = windowed(&world, &[1, 2], &(before + 2..before + 3));
 }
 
+/// The window of a tenure leaves an earlier tenure's activation out and keeps the pages that it stored saturated, as
+/// pages stored below every activation: the later tenure omitted both members for them.
+#[test]
+fn a_window_keeps_the_pages_that_an_earlier_tenure_stored_saturated() {
+    use crate::net::takeover_history_tests::account;
+    let mut world = World::new(4, false);
+    let (cut, before) = (CUT, world.events.len());
+    let [earlier, later] = [10, 12].map(|a| Tenure { g: 3, a });
+    for tenure in [earlier, later] {
+        let named = Some(cut);
+        world.events.push(Event::Activate { tenure, cut: named });
+        world.events.push(Event::Loaded { tenure, cut });
+        if tenure == earlier {
+            (world.events).extend([1, 2].map(|n| Event::PageSaturated { n, tenure }));
+        }
+    }
+    let window = before + 4..world.events.len();
+    let account = account(preserved(&windowed(&world, &[1, 2], &window)));
+    assert_eq!((account.tenure, account.members), (later, 2));
+    assert_eq!(account.omitted.len(), 2);
+}
+
 #[test]
 #[should_panic(expected = "no load refused on a journal block")]
 fn a_window_that_holds_a_refusal_row_is_refused() {

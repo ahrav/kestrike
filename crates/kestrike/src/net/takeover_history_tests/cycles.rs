@@ -2826,7 +2826,8 @@ fn sampled(
 }
 
 /// The history the oracle judges for the tenure whose events are `window` and the objects of `group`: every
-/// publication, capture, invalidation and damage row before the tenure, recorded below every activation, then the
+/// publication, capture, invalidation, saturated page and damage row before the tenure, recorded below every
+/// activation, then the
 /// tenure's own events. The oracle admits at most `MAX_KEYS` keys and a bounded number of rows a history, so a run
 /// is judged one tenure and one group at a time: an earlier tenure's activation, load end, restores and reads are left
 /// out, and its effects stay as effects below the judged tenure, which is how the retained set reads them.
@@ -2859,6 +2860,10 @@ fn windowed(
             Event::Publish { n, label, .. } => {
                 let tenure = None;
                 Event::Publish { n, label, tenure }.record(&mut script);
+            }
+            Event::PageSaturated { n, .. } => {
+                let tenure = Tenure::INITIAL;
+                Event::PageSaturated { n, tenure }.record(&mut script);
             }
             Event::Invalidate { n, .. } => {
                 Event::Invalidate { n, tenure: None }.record(&mut script)
