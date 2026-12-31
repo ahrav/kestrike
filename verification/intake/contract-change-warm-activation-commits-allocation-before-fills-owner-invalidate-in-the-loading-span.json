@@ -1,7 +1,7 @@
 {
   "id": "contract-change-warm-activation-commits-allocation-before-fills-owner-invalidate-in-the-loading-span",
   "kind": "contract-change",
-  "changed": "One clause of the invariant of warm-activation-commits-allocation-before-fills in verification/obligations.json. Before: \"and under a cold one runs its removal, holds its entry and queues its pair;\" Now: \"and under a cold one runs its removal, holds its entry and queues its pair; Owner::invalidate refuses Contended in that span of a warm bootstrap as well and removes nothing, and behind the load no client's GET hits a version of a key for which that call answered Ok;\"",
+  "changed": "One clause of the invariant of warm-activation-commits-allocation-before-fills in verification/obligations.json. Before: \"and under a cold one runs its removal, holds its entry and queues its pair;\" Now: \"and under a cold one runs its removal, holds its entry and queues its pair; Owner::invalidate likewise refuses Contended and removes nothing in the warm-load rounds the case samples, and behind the load no client's GET hits a version of a key for which that call answered Ok;\"",
   "property_action": {
     "action": "none",
     "reason": "The owner's second road into the removal now answers as the first did in the same span; the clause names it, and no property is added."
