@@ -1151,12 +1151,13 @@ What the read does not see:
     files at every read, as a ring can whose lock another holds at each of them, a ring busy with submissions
     or a ring whose `fdinfo` another process reads at that moment, a second bind on the host among them; or a
     task's table showed a sign of a moved ring in every pass, a descriptor that vanished, rings at other
-    numbers, or a ring whose `fdinfo` entry was missing while its descriptor stood. Run step 2 and this step
-    again. The readers of one bind's reading end it under the reads label for no read of their own: they read
-    the records of rings one at a time (`rings_of` in `bind/rings.rs`), so none meets another's read of a ring
-    that two processes hold, and a number that another file took behind the tool's read of its link is a ring
-    that left its number, which the tool's passes read on behind. From Linux 6.14 a whole printing of a ring
-    whose
+    numbers, a ring whose `fdinfo` entry was missing while its descriptor stood, or a ring that left its number
+    between the tool's read of its link and its reads of its `fdinfo`. Run step 2 and this step again. The
+    readers of one bind's reading end it under the reads label for no read of their own: they read the records
+    of rings one at a time (`rings_of` in `bind/rings.rs`), so none meets another's read of a ring that two
+    processes hold, and a number that another file took behind the tool's read of its link is a ring that left
+    its number, which the tool's passes read on behind and which ends a reading, under the passes label, only
+    where a ring leaves its number so in every pass. From Linux 6.14 a whole printing of a ring whose
     registered files are empty slots alone and whose table of registered buffers holds no slot shows a count of
     registered files above zero with no slot line behind it. The tool takes that record for a listing that may
     be short, and refuses each run under the reads label while the ring stands, on a host whose release

@@ -247,7 +247,13 @@ const RING: &str = "anon_inode:[io_uring]";
 /// among them, for which the kernel holds the lock while it prints. A
 /// reader of the pass's own round is no such holder: the readers of a
 /// round read the records of rings one at a time, as [`Host::rings_of`]
-/// states.
+/// states. A record can show no table with no holder of the lock as
+/// well: from Linux 6.14 the kernel lists a table's filled slots alone,
+/// so an idle ring whose registered files are empty slots alone, and
+/// whose table of registered buffers holds no slot, prints a count above
+/// zero with no slot line, which reads as [`Table::Short`] at every read
+/// where the release does not read as one that prints the count only
+/// under the lock, as [`Scan`] states.
 const READS: usize = 8;
 /// Interrupted reads in a row of one ring's `fdinfo`, with no byte read
 /// between them, at which [`Reader::table`] returns the interrupt. A
@@ -507,11 +513,12 @@ impl Host {
     ///
     /// A reader calls `matches` inside its read of a record, so `matches`
     /// runs under the lock. While it runs, no other reader of the call
-    /// reads a ring's record: a `matches` that waits for another reader of
-    /// the call to read one waits for a reader that waits on it, and the
-    /// time a `matches` takes is time the call's other readers wait. The
-    /// lock is this call's own, so a reading of the rings that `matches`
-    /// starts takes another lock and is held by no reader of this call.
+    /// reads a ring's record: a `matches` that waits for another reader's
+    /// read of a record waits for a reader that waits on it, and the time
+    /// a `matches` takes is time that each other reader waits where it
+    /// stands at a record. The lock is this call's own, so a reading of
+    /// the rings that `matches` starts takes another lock and is held by
+    /// no reader of this call.
     ///
     /// # Errors
     ///
@@ -725,8 +732,11 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     /// A link that still reads as a ring's is a ring whose table the pass
     /// did not read. Behind a missing record the pass counts as moved
     /// whatever `gone` holds, so [`files`](Self::files) makes another.
-    /// Behind reads that showed no table the pass fails: a holder outside
-    /// the round held the ring's lock at each of them.
+    /// Behind reads that showed no table the pass fails on those reads: at
+    /// each of them a holder outside the round held the ring's lock, or
+    /// the record is that of an idle table the kernel prints as a count
+    /// with no slot line, which no later read shows otherwise, as
+    /// [`READS`] states.
     ///
     /// A link that has vanished, or that names no ring any more, is a ring
     /// that left the number: the record was opened by its path behind the
@@ -843,8 +853,10 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     /// between two, so no other reader of its round stands inside a read
     /// of a ring's record meanwhile, as [`Host::rings_of`] states. A read
     /// that shows no table then met a holder of the ring's lock outside
-    /// the round, or the record of a file that took the ring's number,
-    /// which [`pass`](Self::pass) tells apart by the number's link as well.
+    /// the round, read a table the kernel lists short with no holder, as
+    /// [`READS`] states, or read the record of a file that took the ring's
+    /// number, which [`pass`](Self::pass) tells from the other two by the
+    /// number's link.
     ///
     /// # Errors
     ///

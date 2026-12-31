@@ -849,7 +849,8 @@ impl Host {
     /// process no earlier one listed; `"rings-threads"` when its
     /// bound on listing a process's threads holds no exact pair of
     /// listings; `"rings-reads"` when every read it allows of one ring's
-    /// `fdinfo` showed no whole listing of the ring's registered files;
+    /// `fdinfo` showed no whole listing of the ring's registered files
+    /// and the ring's number still read as a ring's behind those reads;
     /// `"rings-passes"` when every pass it allows over one task's table
     /// showed a sign of a moved ring; `"rings-unread"` for
     /// any other failed or malformed read, an unreadable descriptor table
