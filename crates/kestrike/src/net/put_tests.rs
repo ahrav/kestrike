@@ -5664,6 +5664,17 @@ fn fits_holds_each_bound_of_a_put_s_data_phase_at_its_edge() {
         base.fits((peers, slots), (data_cap, writes, segment_len, true)),
         "the base fits a volume that joins"
     );
+    for (what, put, slots, expected) in [
+        ("PUTs in a table of 65,535 slots", base, 65_535, true),
+        ("PUTs in a table of 65,536 slots", base, 65_536, false),
+        ("no PUT in a table of 65,536 slots", putless, 65_536, true),
+    ] {
+        assert_eq!(
+            put.fits((peers, slots), (data_cap, writes, segment_len, false)),
+            expected,
+            "{what}"
+        );
+    }
 }
 
 #[test]
