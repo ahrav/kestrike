@@ -2743,6 +2743,24 @@ fn owed_rows(first: u64) -> super::super::cell::ledger::Ledger {
     }
 }
 
+/// The ledger of [`owed_rows`] behind a `reuse` of the judged start: one fill more of each key of `refilled`
+/// under that start's session, which [`ruled_behind`] opens as `SESSION + 1`. Each is the row that `reuse`
+/// appends behind a refill that the owner acknowledged.
+fn refilled_rows(first: u64, refilled: &[u64]) -> super::super::cell::ledger::Ledger {
+    let mut ledger = owed_rows(first);
+    for &key in refilled {
+        let seq = ledger.lines.len() as u64;
+        ledger.lines.push(super::super::cell::ledger::Line {
+            seq,
+            op: Op::Fill,
+            key,
+            version: 1,
+            session: SESSION + 1,
+        });
+    }
+    ledger
+}
+
 /// `ruled` for a cycle with one interrupted start, as the rule-level cases state one: that start alone, its
 /// accepted open and the judged start's, the stream of [`STREAM`] and no act that the ledger lacks.
 fn ruled_behind(
@@ -2824,7 +2842,8 @@ fn reuse_record(keys: std::ops::Range<u64>, unacked: &[u64]) -> Reused {
 #[test]
 fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_with_no_write_outstanding_are_no_result()
  {
-    let ledger = owed_rows(0);
+    // The ledger holds the row of the one refill that a record of this case counts acknowledged, key 2's.
+    let ledger = refilled_rows(0, &[2]);
     let refilled = reuse_record(0..3, &[]);
     let cut = |record: Option<Record>, settled: Option<(Form, u64)>| {
         let interrupted = interrupted(record, settled);
@@ -3033,7 +3052,8 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
 
 #[test]
 fn the_check_s_report_states_the_form_and_the_owner_s_counts_with_the_late_writes_apart() {
-    let (ledger, missed) = (owed_rows(0), std::collections::BTreeSet::new());
+    // The ledger holds the row of the one refill that the round of this case had acknowledged, key 0's.
+    let (ledger, missed) = (refilled_rows(0, &[0]), std::collections::BTreeSet::new());
     let rule = |interrupted: &Interrupted, reused: Option<&Reused>| {
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
@@ -3227,7 +3247,8 @@ enum Read {
 #[test]
 fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_failing_judgment_and_that_ahead_of_the_event_s_rules()
  {
-    let empty = owed_rows(0);
+    // The ledger holds the rows of the three refills that the round of this case had acknowledged.
+    let empty = refilled_rows(0, &[0, 1, 2]);
     let lost = owed_rows(4);
     let none = std::collections::BTreeSet::new();
     let owed = std::collections::BTreeSet::from([4]);
@@ -3479,7 +3500,8 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
 #[test]
 fn a_settle_record_of_the_form_settled_over_a_record_that_names_a_command_outstanding_is_no_result()
 {
-    let ledger = owed_rows(0);
+    // The ledger holds the rows of the three refills that the round of this case had acknowledged.
+    let ledger = refilled_rows(0, &[0, 1, 2]);
     let refilled = reuse_record(0..3, &[]);
     let judged = |record: &Record, form: Form| {
         let cycle = interrupted(Some(record.clone()), Some((form, 2)));
@@ -3707,26 +3729,155 @@ fn a_late_reuse_record_holds_its_refills_to_its_exact_hits_and_one_fewer_only_wh
     let mut unsent = reuse_record(0..0, &[]);
     unsent.acked = Some(1);
     assert_eq!(admits(&cycle, &unsent), Err("the refills"));
-    let judged = |reused: &Reused| {
-        let result = json!({"ok": true, "reason_code": "opened warm"});
-        let report = json!({"missed_fills": 0, "result": result});
-        let missed = std::collections::BTreeSet::new();
-        let (_, verdict) = ruled_behind(
-            &cycle,
-            Some(reused),
-            &owed_rows(0),
-            &missed,
-            (result, report),
-        );
-        verdict.map(|result| result["ok"].clone())
+    let none = std::collections::BTreeSet::new();
+    let passing = || json!({"ok": true, "reason_code": "opened warm"});
+    type Rows = super::super::cell::ledger::Ledger;
+    let verdict_of = |verdict: Result<Value, String>| {
+        verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()))
     };
-    assert_eq!(judged(&equal), Ok(json!(true)), "premise: the cycle passes");
-    let refused = judged(&unsent);
+    let judged = |reused: &Reused, ledger: &Rows, result: Value| {
+        let report = json!({"missed_fills": 0, "result": result});
+        let (_, verdict) = ruled_behind(&cycle, Some(reused), ledger, &none, (result, report));
+        verdict_of(verdict)
+    };
+    let passes = Ok((json!(true), json!("opened warm")));
+    let fails = |rule: &str| Ok((json!(false), json!(rule)));
+    let refused = judged(&unsent, &owed_rows(0), passing());
     assert!(
         refused.as_ref().is_err_and(|why| {
             why.contains("counts 1 refills acknowledged and 0 left unacknowledged beside 0 hits")
         }),
         "an acknowledged refill behind no exact hit: {refused:?}"
+    );
+
+    // The count of acknowledged refills is held to the ledger's fills under the judged start's session. A credit
+    // is bound to its own key: the credited keys are the first keys of the record's list, as many as it counts
+    // refills acknowledged, that it names neither missed nor unanswered nor left with no acknowledgment. A cycle
+    // whose ledger holds such a fill of fewer of them than the record counts is no result, and the reason names
+    // both counts.
+    let uncredited = |verdict: &Result<(Value, Value), String>, (counted, held): (u64, u64)| {
+        verdict.as_ref().is_err_and(|why| {
+            why.contains(&format!("counts {counted} refills acknowledged"))
+                && why.contains(&format!("holds a fill of {held} of those keys"))
+                && why.contains("start 2")
+        })
+    };
+    // `equal` counts one refill acknowledged, of key 2. The ledger of `owed_rows` holds the four fills of the
+    // interrupted session alone, the one of key 2 among them, and no row under the judged start's session.
+    let alone = judged(&equal, &owed_rows(0), passing());
+    assert!(
+        uncredited(&alone, (1, 0)),
+        "the fills of the interrupted session alone support no refill of the judged start: {alone:?}"
+    );
+    assert_eq!(
+        judged(&equal, &refilled_rows(0, &[2]), passing()),
+        passes,
+        "one fill of the credited key under the judged start's session: the cycle passes"
+    );
+    // A fill under the judged start's session of a key that the record does not credit, as the standing
+    // check's own refill of that key writes it, stands in for no credited key's row. Key 3: the pass did not
+    // read it, the owner left its read unanswered, as the first read of the pass, or the pass ended at that
+    // read's own error, which lists the key last and names it in no list. Key 0: an exact hit whose refill the
+    // record names as left with no acknowledgment. Key 2 of `ended`, the pass that ended at the error of that
+    // key's refill and credits key 1 alone. Each record passes over the same ledger with the row of its
+    // credited key.
+    let mut unanswered = equal.clone();
+    unanswered.keys.insert(0, 3);
+    (unanswered.unanswered, unanswered.read) = (vec![3], 4);
+    let mut erred = equal.clone();
+    erred.keys.push(3);
+    erred.read = 4;
+    let strays = [
+        ("which the pass did not read", &equal, 3, 2),
+        ("whose read the owner left unanswered", &unanswered, 3, 2),
+        ("at whose read the pass ended", &erred, 3, 2),
+        (
+            "whose refill the owner left with no acknowledgment",
+            &equal,
+            0,
+            2,
+        ),
+        ("at whose refill the pass ended", &ended, 2, 1),
+    ];
+    for (what, record, stray, credited) in strays {
+        let unheld = judged(record, &refilled_rows(0, &[stray]), passing());
+        assert!(
+            uncredited(&unheld, (1, 0)),
+            "a fill of key {stray}, {what}: {unheld:?}"
+        );
+        assert_eq!(
+            judged(record, &refilled_rows(0, &[stray, credited]), passing()),
+            passes,
+            "premise, key {stray}: the record passes over the row of key {credited}, which it credits"
+        );
+    }
+    // A key that the pass read as a miss ahead of two of its exact hits. The interrupted session filled key 4
+    // behind the four acts that its record owes, so the miss fails no judgment, and the standing check
+    // refilled the key under the judged start's session: that row supports no refill of the pass.
+    let mut missing = equal.clone();
+    missing.keys.insert(1, 4);
+    (missing.missed, missing.read) = (vec![4], 4);
+    let unowed = |refilled: &[u64]| {
+        let mut ledger = refilled_rows(0, refilled);
+        let fill = |session: u64| super::super::cell::ledger::Line {
+            key: 4,
+            session,
+            ..ledger.lines[0]
+        };
+        let (owed, refill) = (fill(SESSION), fill(SESSION + 1));
+        ledger.lines.insert(4, owed);
+        ledger.lines.push(refill);
+        for (seq, line) in (0..).zip(&mut ledger.lines) {
+            line.seq = seq;
+        }
+        ledger
+    };
+    let missed = judged(&missing, &unowed(&[]), passing());
+    assert!(
+        uncredited(&missed, (1, 0)),
+        "a fill of a key that the pass read as a miss: {missed:?}"
+    );
+    assert_eq!(
+        judged(&missing, &unowed(&[2]), passing()),
+        passes,
+        "premise: the same record passes over the row of its credited key"
+    );
+    // Two refills acknowledged, of the keys 1 and 2: two rows of one key hold one of them.
+    let two = reuse_record(0..3, &[0]);
+    assert_eq!(two.acked, Some(2));
+    let doubled = judged(&two, &refilled_rows(0, &[2, 2]), passing());
+    assert!(
+        uncredited(&doubled, (2, 1)),
+        "two rows of key 2: {doubled:?}"
+    );
+    assert_eq!(
+        judged(&two, &refilled_rows(0, &[1, 2]), passing()),
+        passes,
+        "a row of each credited key"
+    );
+    // The rule is one of the event, asked where no judgment fails. Over the ledger with no row of the judged
+    // start's session a standing verdict that fails prints as it reads, a pass that ended at a hit with other
+    // bytes behind its one acknowledged refill fails the cycle, and so does an owed fill that missed: over
+    // the ledger whose interrupted session owes the fill of key 4, the same round five keys higher.
+    let failing = json!({"ok": false, "reason_code": "check:3"});
+    assert_eq!(judged(&equal, &owed_rows(0), failing), fails("check:3"));
+    let met = ended_at(reuse_record(0..2, &[0]), 2);
+    assert_eq!((met.acked, met.other.as_slice()), (Some(1), &[2][..]));
+    assert_eq!(judged(&met, &owed_rows(0), passing()), fails("check:1"));
+    let lost = std::collections::BTreeSet::from([4]);
+    let report = json!({"missed_fills": 1, "result": passing()});
+    let round = raised(&equal, 5);
+    let (_, verdict) = ruled_behind(
+        &cycle,
+        Some(&round),
+        &owed_rows(4),
+        &lost,
+        (passing(), report),
+    );
+    assert_eq!(
+        verdict_of(verdict),
+        fails("check:missed-fill"),
+        "an owed fill that missed fails the cycle ahead of the rule on the refill's rows"
     );
 }
 
@@ -6712,7 +6863,8 @@ impl<C: Call> Call for Ending<'_, C> {
 fn a_hit_with_other_bytes_ahead_of_any_end_of_the_standing_scan_fails_the_cycle_and_the_same_end_behind_no_such_hit_is_no_result()
  {
     use super::super::cell::ledger::FAILED_SYNCS;
-    use super::crash_tests::{Changing, later as opened_behind, refuse, second_session};
+    use super::super::cell::pattern::Fate;
+    use super::crash_tests::{Changing, Stale, later as opened_behind, refuse, second_session};
     let given = late(SCALED_TIMEOUT_US);
     let cycle = Cycle::new();
     let exercise = &cycle.exercise;
@@ -6771,35 +6923,60 @@ fn a_hit_with_other_bytes_ahead_of_any_end_of_the_standing_scan_fails_the_cycle_
                 let (bare, _, _) = through(end, None);
                 (hit, report, bare, requests, unspent)
             });
-            // The same hit ahead of a bare error behind a refused open of the last start: start 3, whose
-            // open names no session, so the standing check adopts the owner of start 2 and holds its answers
-            // to no session.
+            // Behind a refused open of the last start, start 3, the standing check adopts the owner of start 2
+            // and holds its answers to no session. Each scan ends at the bare error in answer to the read of
+            // `later`. Three run behind an open record that names no session: one behind other bytes in the
+            // hit of `key`, one behind no such hit, and one behind a hit of `twice` with the intact bytes of
+            // its first version, which the ledger's second fill of the key superseded. The fourth is the first
+            // again behind an open record that names a session of its own, another than that owner's.
             let session = second_session(dir);
             let planted = opened_behind(exercise, (3, session), false);
             refuse(dir, 3);
-            let requests = RefCell::new(Vec::new());
-            let adopted = check_through(exercise, |exercise, acts, opening| {
-                let call = Changing {
-                    call: commands::remote(exercise, acts, opening)?,
-                    miss: None,
-                    other: Some(key),
-                    sent: Some(&requests),
-                };
-                Ok(Erring {
-                    call,
-                    session,
-                    unread: Some(later),
-                    unfilled: Vec::new(),
-                    failing: None,
-                    foreign: None,
-                })
-            });
-            let report = state::read(dir, &record_name("check", 3)).unwrap();
+            let twice = (0..later).find(|&key| cycle.acts.fate(key) == Fate::Twice);
+            let twice =
+                twice.expect("a key below the last filled one that the pattern fills twice");
+            let first = cycle.acts.issued(twice) - 1;
+            let behind_refused = |other: Option<u64>, hit: Option<(u64, Vec<u8>)>| {
+                let requests = RefCell::new(Vec::new());
+                let checked = check_through(exercise, |exercise, acts, opening| {
+                    let call = Stale {
+                        call: commands::remote(exercise, acts, opening)?,
+                        hit,
+                    };
+                    let call = Changing {
+                        call,
+                        miss: None,
+                        other,
+                        sent: Some(&requests),
+                    };
+                    Ok(Erring {
+                        call,
+                        session,
+                        unread: Some(later),
+                        unfilled: Vec::new(),
+                        failing: None,
+                        foreign: None,
+                    })
+                });
+                let name = record_name("check", 3);
+                let report = state::read(dir, &name).unwrap();
+                let _ = std::fs::remove_file(dir.join(&name));
+                (checked, report, requests.into_inner())
+            };
+            let unnamed = behind_refused(Some(key), None);
+            let bare = behind_refused(None, None);
+            let stale = behind_refused(None, Some((twice, cycle.acts.content(twice, first))));
+            let name = record_name("open", 3);
+            let open = state::read(dir, &name).unwrap().expect("the open record");
+            let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
+            let own = session + 2;
+            (open["generation"], open["session"]) = ((own >> 32).into(), own.into());
+            state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+            let named = behind_refused(Some(key), None);
             for name in &planted {
                 std::fs::remove_file(dir.join(name)).unwrap();
             }
-            let _ = std::fs::remove_file(dir.join(record_name("check", 3)));
-            let adopted = (adopted, report, requests.into_inner());
+            let adopted = (unnamed, bare, stale, named, twice);
             (sent.0, (key, later), scans, adopted)
         });
     assert_eq!(
@@ -6850,7 +7027,8 @@ fn a_hit_with_other_bytes_ahead_of_any_end_of_the_standing_scan_fails_the_cycle_
         "a hit with other bytes read ahead of an end of the standing scan fails the cycle, and at these \
          ends the check printed no failing RESULT: {unjudged:?}"
     );
-    let (adopted, report, requests) = adopted;
+    let (unnamed, bare, stale, named, twice) = adopted;
+    let (checked, report, requests) = unnamed;
     // The connection answers the read of `later` itself, with the bare error, and hands it on to no owner.
     let below = (0..later).map(|read| (Op::Get, read));
     assert!(
@@ -6858,11 +7036,40 @@ fn a_hit_with_other_bytes_ahead_of_any_end_of_the_standing_scan_fails_the_cycle_
         "premise: behind the refused open the standing check read key {key} and ended at the read of key \
          {later}: {requests:?}"
     );
+    // What the check of start 3 left behind such a scan: its exit and `RESULT`, which states the refused open,
+    // and the hits with other bytes and the read with no answer that its report of the unfinished scan names.
+    let left = |(checked, report, _): &(Checked, Option<String>, Vec<(Op, u64)>)| {
+        let report = report.as_deref().map(|report| {
+            let report: Value = serde_json::from_str(report.trim_end()).unwrap();
+            assert_eq!(report["scan"], json!("unfinished"), "{report}");
+            (report["other"].clone(), report["scan_ended_at"].clone())
+        });
+        let refused = checked.1["open"] == json!("refused");
+        (fails_on_bytes(checked.0, &checked.1) && refused, report)
+    };
     assert_eq!(
-        (adopted, report),
+        left(&(checked, report, requests)),
+        (true, Some((json!([key]), json!(later)))),
+        "behind a refused open of the last start whose record names no session, a hit with other bytes that \
+         the standing check read through the owner that still listens fails the cycle ahead of the bare \
+         error, and the report says that the scan did not finish"
+    );
+    assert_eq!(
+        (bare.0, bare.1),
         ((1, Value::Null), None),
-        "behind a refused open of the last start the tap notes no hit, since that open names no session \
-         that a hit could come under: the check ends as the standing check did, with no RESULT and no report"
+        "the same scan behind no such hit ends as the standing check did, with no RESULT and no report"
+    );
+    assert_eq!(
+        left(&stale),
+        (true, Some((json!([twice]), json!(later)))),
+        "behind the same open the tap keeps the version of a hit, so the intact bytes of the first version of \
+         key {twice}, which the ledger's second fill superseded, fail the cycle as a hit with other bytes"
+    );
+    assert_eq!(
+        left(&named),
+        (true, Some((json!([key]), json!(later)))),
+        "behind a refused open whose record names a session of its own, the hit with other bytes that came \
+         under the adopted owner's session fails the cycle as well"
     );
 }
 
@@ -6997,6 +7204,7 @@ fn behind_an_emptied_open_a_refused_room_of_an_owed_refill_fails_the_cycle_on_a_
 #[test]
 fn an_unfinished_scan_fails_a_hit_at_the_version_that_its_key_s_last_invalidation_covers_with_check_2()
  {
+    use super::crash_tests::{Stale, later as opened_behind, refuse, second_session};
     let given = late(SCALED_TIMEOUT_US);
     let cycle = Cycle::of(12);
     let (exercise, acts) = (&cycle.exercise, &cycle.acts);
@@ -7048,10 +7256,34 @@ fn an_unfinished_scan_fails_a_hit_at_the_version_that_its_key_s_last_invalidatio
             let call = commands::remote(exercise, acts, opening)?;
             Ok(cut_short(call, opening, (None, last)))
         });
-        (sent.0, Some((gone, twice, served, own)))
+        // The served removal behind a refused open of the last start: start 3, whose open record names no
+        // session, so the standing check reads the same hit through the owner of start 2 and ends at the
+        // same bare error.
+        let session = second_session(dir);
+        let planted = opened_behind(exercise, (3, session), false);
+        refuse(dir, 3);
+        let hit = Some((gone, acts.content(gone, version)));
+        let adopted = check_through(exercise, |exercise, acts, opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            Ok(Erring {
+                call: Stale { call, hit },
+                session,
+                unread: Some(last),
+                unfilled: Vec::new(),
+                failing: None,
+                foreign: None,
+            })
+        });
+        let name = record_name("check", 3);
+        let report = state::read(dir, &name).unwrap();
+        let _ = std::fs::remove_file(dir.join(&name));
+        for name in &planted {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        (sent.0, Some((gone, twice, served, own, (adopted, report))))
     });
     assert_eq!(sent, 0, "premise: the fill sent the pattern: {second:?}");
-    let (gone, twice, (cut, report, finished), own) =
+    let (gone, twice, (cut, report, finished), own, adopted) =
         scans.expect("an invalidated key and a key filled twice below the pattern's last key");
     let removal = |(exit, result): &Checked| {
         (*exit, result["ok"].as_bool(), &result["reason_code"])
@@ -7077,6 +7309,20 @@ fn an_unfinished_scan_fails_a_hit_at_the_version_that_its_key_s_last_invalidatio
         (1, Value::Null),
         "the owner's own hit of key {twice}, at the version that the ledger filled behind the key's \
          invalidation, ahead of the same bare error fails neither rule"
+    );
+    let (adopted, report) = adopted;
+    assert!(
+        removal(&adopted) && adopted.1["open"] == json!("refused"),
+        "behind a refused open of the last start whose record names no session, the tap keeps the version \
+         of the hit that the standing check read through the owner that still listens, so the same served \
+         removal ahead of the bare error fails the cycle with check:2: {adopted:?}"
+    );
+    let report = report.expect("the check report of start 3");
+    let report: Value = serde_json::from_str(report.trim_end()).unwrap();
+    assert_eq!(
+        (&report["scan"], &report["other"], &report["invalidated"]),
+        (&json!("unfinished"), &json!([]), &json!([gone])),
+        "the report of start 3 names the hit at the invalidated version: {report}"
     );
 }
 

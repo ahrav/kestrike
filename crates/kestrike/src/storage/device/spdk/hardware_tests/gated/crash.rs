@@ -1774,7 +1774,9 @@ pub(crate) fn reusing<C: Call>(
 /// each refill that its owner acknowledged: the key, the version and the reply's session;
 /// and, for a cycle behind `late` whose scan does not finish, the keys whose hit the owner's integrity check
 /// refused or whose bytes are the pattern's at no version the pattern fills the key with, for each other hit
-/// under the open record's session the version whose bytes it holds, and the key of the
+/// the version whose bytes it holds, each of the two under the session that the standing check holds its
+/// answers to, which is the open record's behind an accepted open and none behind a refused one, and the key
+/// of the
 /// first read that ended with an error, a refusal or no reply, at which a standing scan ends. For the one
 /// standing exit of 1 that is judged no further, the one behind a scan that finished, it holds what such a scan
 /// shows: the count of the pattern's keys, once a connection was made, the keys that a request named and that
@@ -1814,16 +1816,19 @@ impl Reads {
 /// `Tap` is the `Call` the standing check reads through. It hands each request to its connection and returns
 /// the reply unchanged, and notes the key of each read whose first answer is a miss, each refill that the
 /// owner acknowledges, the key of each hit with other
-/// bytes that came under `session`, the open record's, the version of each other hit that came under it,
+/// bytes that came under `pinned`, the version of each other hit that came under it,
 /// the key of the first read that ended with no answer, and what a scan that finished shows
 /// ([`Reads::scanned`]). `pinned` is the session the standing check holds each answer to a read to: the open
-/// record's, and none behind a refused open.
+/// record's, and none behind a refused open, whether its record names a session or none. There that check
+/// reads through the owner that still listens, whichever session its replies name, and the tap keeps each
+/// hit as that check takes it: a hit with other bytes, and one at a version that the ledger superseded or
+/// invalidated, is a read of the cycle's first invariant, and no state of the open record takes it from the
+/// judgment.
 /// `fills` holds, for each key, the versions the pattern fills it with: the ledger's rows name no other.
 struct Tap<'n, C> {
     call: C,
     reads: &'n RefCell<Reads>,
     pattern: Pattern,
-    session: Option<u64>,
     pinned: Option<u64>,
     fills: BTreeMap<u64, Vec<u64>>,
 }
@@ -1839,7 +1844,6 @@ impl<'n, C> Tap<'n, C> {
             call,
             reads,
             pattern: pattern.clone(),
-            session: opening.session,
             pinned: (opening.session).filter(|_| opening.open != Opened::Refused),
             fills,
         }
@@ -1910,10 +1914,12 @@ impl<C: Call> Call for Tap<'_, C> {
             let refill = (request.key, request.version, reply.session);
             reads.refilled.push(refill);
         }
-        let own = Some(reply.session) == self.session;
+        // A hit is kept where the standing check takes its answer: under the session it pins, and behind a
+        // refused open, which pins none, under whichever session the reply names.
+        let pinned = self.pinned.is_none_or(|session| session == reply.session);
         match self
             .held(request.key, &reply.replied)
-            .filter(|_| read && own)
+            .filter(|_| read && pinned)
         {
             Some(Ok(version)) => {
                 reads.versions.insert(request.key, version);
@@ -1930,7 +1936,6 @@ impl<C: Call> Call for Tap<'_, C> {
         // The standing check takes a hit or a miss in answer to a read, under the session it pins. It owes a
         // read of the key behind every other answer, at which its scan ends, and behind a refill, which it
         // follows with a read of the refilled key.
-        let pinned = self.pinned.is_none_or(|session| session == reply.session);
         let taken = read && pinned && matches!(reply.replied, Replied::Hit { .. } | Replied::Miss);
         match taken {
             true => reads.owed.remove(&request.key),
@@ -1948,19 +1953,54 @@ impl<C: Call> Call for Tap<'_, C> {
 /// counted no refill because that start was not armed with `late`. A `reuse` that ended at a hit with other
 /// bytes is judged, whatever it refilled. One acknowledged refill is a lower bound: the count names no extent,
 /// so it does not show that a refill covered the extent of a write the interrupted tenure held.
-fn unfilled(reused: Option<&Reused>) -> Option<String> {
+///
+/// The record's count is held to `ledger`. [`refill`] appends a fill's row under the session of its start's
+/// open behind each acknowledgment, ahead of the count's rise, so the ledger holds such a row for each refill
+/// that a `reuse` counts. `opens` names that session for the record's start, the judged one. A credit is bound
+/// to its own key. The credited keys are the exact hits whose refill the owner acknowledged: the first keys
+/// of the record's list, as many as it counts refills acknowledged, that it names neither missed nor
+/// unanswered nor left with no acknowledgment. A pass that ended at the error of a read or of a refill lists
+/// that key last and names it in no list, so the key is none of them. A fill under
+/// another session, the interrupted start's among them, is no row of a refill of this pass, and a fill of
+/// another key stands in for no credited key's row: under the judged start's session it is the standing
+/// check's own refill of that key. Where fewer of the credited keys hold a fill under that session than the
+/// record counts refills acknowledged, the count is one that no `reuse` wrote beside that ledger, and the
+/// cycle is no result. The bound is a lower one here too: the standing check's refill of a credited key
+/// appends its row under the same session.
+fn unfilled(reused: Option<&Reused>, ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
     let Some(reused) = reused else {
         return Some("no reuse ran behind the cycle's last start".to_owned());
     };
     if !reused.other.is_empty() {
         return None;
     }
-    let why = match reused.acked {
-        Some(0) => "the cycle's last reuse had no refill acknowledged",
-        Some(_) => return None,
-        None => "the cycle's last reuse counted no refill: its start was not armed with late",
+    let acked = match reused.acked {
+        Some(0) => return Some("the cycle's last reuse had no refill acknowledged".to_owned()),
+        Some(acked) => acked,
+        None => {
+            let why = "the cycle's last reuse counted no refill: its start was not armed with late";
+            return Some(why.to_owned());
+        }
     };
-    Some(why.to_owned())
+    let start = reused.ordinal;
+    let session =
+        (opens.iter()).find_map(|&(ordinal, session)| (ordinal == start).then_some(session));
+    let aside = [&reused.missed, &reused.unanswered, &reused.unacked];
+    let credited = (reused.keys.iter()).filter(|key| aside.iter().all(|keys| !keys.contains(key)));
+    let count = usize::try_from(acked).unwrap_or(usize::MAX);
+    let credited: BTreeSet<u64> = credited.take(count).copied().collect();
+    let rows =
+        (ledger.lines.iter()).filter(|line| line.op == Op::Fill && Some(line.session) == session);
+    let held: BTreeSet<u64> = (rows.map(|line| line.key))
+        .filter(|key| credited.contains(key))
+        .collect();
+    let held = held.len() as u64;
+    (held < acked).then(|| {
+        format!(
+            "the cycle's last reuse counts {acked} refills acknowledged, and the ledger holds a fill of {held} \
+             of those keys under the session of start {start}"
+        )
+    })
 }
 
 /// The reason a cycle is no result where the start `start` was armed with `instant` and its owner left no
@@ -2399,7 +2439,8 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
 /// that it exited 1, printed no `RESULT` and wrote no report: a hit with other bytes that was read ahead of
 /// that end fails the cycle, as the first
 /// point of the late order of [`ruled`] has it. `tapped` holds the keys of such hits that the standing check
-/// read through its [`Tap`], the version of each other hit it read under the open record's session, and the
+/// read through its [`Tap`], the version of each other hit it read, each under the session that the standing
+/// check held its answers to, which is none behind a refused open, and the
 /// key of the read its scan ended at. `unfinished` holds each of those other hits to the standing check's
 /// rule on a hit's bytes, against the ledger as it reopens it in the pinned directory, once, under the ledger's
 /// lock, which it holds through its reads and its one publication: the ledger holds a fill
@@ -3906,8 +3947,10 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// record prints its failing `RESULT`: an owed fill that missed, as [`misses`] counts it over the ledger, the
 /// sessions and the flight, and a standing verdict that fails another rule than rule 1 or rule 2. Fourth, the
 /// rules of the event cut, and the cycle is no result: the precondition of the form, which [`unreached`] names
-/// behind the record's rules, and [`unfilled`]: no `reuse` ran behind the judged start, or its last `reuse`
-/// had no refill acknowledged. Any other cycle passes as the standing verdict reads. So behind `late` a rule
+/// behind the record's rules, and [`unfilled`]: no `reuse` ran behind the judged start, its last `reuse`
+/// had no refill acknowledged, or that `reuse` counts more refills acknowledged than the ledger holds fills,
+/// under the judged start's session, of the keys that it credits. Any other cycle passes as the
+/// standing verdict reads. So behind `late` a rule
 /// of the event hides no failure that the cycle read behind a record that stands, while behind every other
 /// instant an instant that was not reached cuts ahead of a missed fill.
 ///
@@ -3973,8 +4016,10 @@ pub(super) fn ruled(
             .or(differ)
             .or_else(|| {
                 let fails = result["ok"].as_bool() != Some(true) || failing > 0;
-                let event =
-                    || unreached(latest, reused, stream, ledger).or_else(|| unfilled(reused));
+                let event = || {
+                    unreached(latest, reused, stream, ledger)
+                        .or_else(|| unfilled(reused, ledger, opens))
+                };
                 (!fails).then(event).flatten()
             }),
         false => foreign
