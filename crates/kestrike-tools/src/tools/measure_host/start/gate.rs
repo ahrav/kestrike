@@ -63,7 +63,7 @@ impl Gate {
     }
 
     /// Whether the owner behind the first `started` starts now: it waits for the first word of the one
-    /// ahead, which an owner writes once its drive is bound.
+    /// ahead.
     pub(super) fn starts(&self, started: usize) -> bool {
         let bound = started
             .checked_sub(1)
