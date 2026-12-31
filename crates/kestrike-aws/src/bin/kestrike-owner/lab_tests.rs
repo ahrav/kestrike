@@ -2629,8 +2629,9 @@ const RUNS: &str = "the caller states that nothing was done on the former owner'
     this word";
 
 /// What a run behind such an owner does not show, written out: it stands behind the limit.
-const UNSHOWN: &str = "; behind a former owner that ran at the nomination no command of that owner came \
-    back refused by the device, and what ordered the two owners was a poll on the former host and two \
+const UNSHOWN: &str = "; behind a former owner that ran at the nomination the caller's premise is that no \
+    command of that owner came back refused by the device, and no line of this word shows it; what \
+    ordered the two owners was a poll on the former host and two \
     clock waits on this host; the former owner's own stop of serving is no write of the store: a run has \
     of it the status line of its withdrawal and its end line in its supervisor's record, at readings of \
     that host's boot clock";
@@ -2674,8 +2675,9 @@ fn nominate_refuses_another_command_line_and_a_refused_configuration_at_status_2
     let table = tabled(&state);
     let before = snapshot([&files, &state]);
     let usage = format!("{}\n", crate::nominate::usage());
-    let statuses = "\nstatuses:\n  0  the nomination ran, and the supervisor's record shows a child that \
-                    serves\n  1  the word ended short behind a configuration it accepted\n  2  the \
+    let statuses = "\nstatuses:\n  0  nominate: the nomination ran, and the supervisor's record shows a \
+                    child that serves; shard: the record's line was printed\n  1  the word ended short \
+                    behind a configuration it accepted\n  2  the \
                     command line or the configuration is refused: no table was opened and nothing was \
                     written\n";
     assert!(
@@ -3106,6 +3108,7 @@ fn shard_prints_the_record_s_version_and_owner_at_one_read_beside_a_held_lock_an
     }
     let held = OwnerLock::acquire(&state).expect("the owner lock");
     let before = (snapshot([&files, &state]), table.calls());
+    let opens = table.opens();
     let read = |line: &str| (Some(DONE), line.to_owned(), String::new());
     assert_eq!(
         nominate(&words),
@@ -3132,6 +3135,7 @@ fn shard_prints_the_record_s_version_and_owner_at_one_read_beside_a_held_lock_an
         (snapshot([&files, &state]), table.calls()),
         (before.0, sent)
     );
+    assert_eq!(table.opens(), opens + 2, "one open a run");
     let torn = StoreWrite::Exact {
         expect: Version::new(2).expect("a version"),
         value: b"no record".to_vec(),

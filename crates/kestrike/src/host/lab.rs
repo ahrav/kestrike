@@ -24,7 +24,8 @@
 //!   keys have coverage pages that the shard record's create admits, with no request and no lock, for the
 //!   seed word ahead of the lock.
 //! - [`lab_shard`]: one read of the record of the cell's one shard through the store its caller built,
-//!   with no client, no watermark and no lock: its version, the owner it names and its attempt counter,
+//!   with no client, no watermark and no lock: its version, the owner it names, its attempt counter and
+//!   its active volume, held to the shard of its key and to the store read,
 //!   for the word `shard`, which runs beside a unit's child and writes nothing.
 //! - [`lab_nominate`]: the nomination of a standby on a lab pair's second owner host, beside that host's
 //!   waiting owner: the reconciler's three standby writes through the reconciler's own functions, under the

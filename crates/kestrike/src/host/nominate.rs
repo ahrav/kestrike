@@ -89,8 +89,9 @@
 //!   the service alone.
 //! - STORE-ORDERS: for its report the nomination reads the shard's record twice more and writes nothing
 //!   by either read ([`Nominated`]). The first stands right behind the return of the owner's end, which
-//!   wrote the volume's record and wrote the shard's record back: its version stands at or behind both
-//!   commits. It is returned only behind the mark, whose step refuses a record whose target moved
+//!   wrote the volume's record and wrote the shard's record back: its version stands at or behind the
+//!   write-back's, and behind the volume's write by this module's own order alone, since a version is
+//!   one record's own counter. It is returned only behind the mark, whose step refuses a record whose target moved
 //!   (`Reconciler::deposition`), so the record at it named the owner the fence is written for. The
 //!   second stands once the standby's child serves, and is kept only where the record names
 //!   the standby's host owner over this host's volume: a record that holds another active volume at

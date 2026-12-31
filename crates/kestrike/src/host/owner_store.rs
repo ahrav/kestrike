@@ -2,7 +2,7 @@
 //! checked against the watermark log of the locked state directory. The store is the one two owner hosts
 //! read; the module names no store class and builds none, so a library case reaches it over the store's test
 //! double and a lab build of the owner binary over the table it opened. The module compiles for tests and
-//! under the lab cfg alone, and the door's five functions, under the lab cfg alone, are the one way a binary
+//! under the lab cfg alone, and the door's six functions, under the lab cfg alone, are the one way a binary
 //! reaches it. It constructs no gate and opens no device.
 //!
 //! Invariants:

@@ -20,8 +20,9 @@
 //!   once the supervisor's record of the state directory shows a child that serves, and prints that child
 //!   with the versions of its two reads of the shard's record (`STORE-ORDERS` of the lab door's module).
 //!   With `--former-runs` the premise line holds [`RUNS`] and the limit line goes on with [`UNSHOWN`].
-//! - `shard --config FILE`: one read of the shard's record through the configuration's table
-//!   (`lab_shard`), printed with the configuration's own host. It takes no lock and writes nothing.
+//! - `shard --config FILE`: the open of the configuration's table and one read of the shard's record
+//!   through it (`lab_shard`), printed with the configuration's own host and the record's active
+//!   volume. It takes no lock and writes nothing.
 //!
 //! What the word keeps:
 //!
@@ -79,7 +80,7 @@
 //!   take lines that no stream took for written.
 //!
 //! The statuses are the three of the words `supervise` and `status`: 0 for a nomination that ran to a
-//! serving child, 1 for a word that ended short behind a configuration it accepted, the nomination's
+//! serving child and for a `shard` that printed its line, 1 for a word that ended short behind a configuration it accepted, the nomination's
 //! refusal among its causes, and 2 for a command line or a configuration that is refused, with no table
 //! opened and nothing written.
 
@@ -131,9 +132,11 @@ pub(crate) const RUNS: &str = "the caller states that nothing was done on the fo
     of this nomination: its processes were not ended and its unit was not stopped; whether that owner \
     served or was cut off from its store at the nomination is stated by the exercise that ran it and by \
     no line of this word";
-/// What a run behind such an owner does not show, beside [`LIMIT`].
-pub(crate) const UNSHOWN: &str = "; behind a former owner that ran at the nomination no command of that \
-    owner came back refused by the device, and what ordered the two owners was a poll on the former host \
+/// What a run behind such an owner does not show, beside [`LIMIT`]: the first clause is the caller's
+/// premise, which neither word shows and no rule of the client's check holds.
+pub(crate) const UNSHOWN: &str = "; behind a former owner that ran at the nomination the caller's premise \
+    is that no command of that owner came back refused by the device, and no line of this word shows it; \
+    what ordered the two owners was a poll on the former host \
     and two clock waits on this host; the former owner's own stop of serving is no write of the store: a \
     run has of it the status line of its withdrawal and its end line in its supervisor's record, at \
     readings of that host's boot clock";
@@ -192,10 +195,15 @@ witness, once the supervisor's record shows a child that serves, as start reads 
 generation, the owner's host number and the attempt counter of the target the last witness named. S1 \
 and S2 are versions of the shard's record at the word's two reads of it: S1 right behind the end of the \
 former owner's attach entry, of the round whose mark stood, which holds the record to that owner, and \
-S2 once this host's child serves, kept where the record names this host owner and `none` otherwise, and \
-a nomination that found the mark standing wrote no end and prints `ended=none`. The end's two commits \
-stand at or below S1, the takeover's compare-and-swap is the one commit that changes the owner, and \
-the record at S2 names this host: so the end's write is the lower and the takeover's lies above S1 and \
+S2 once this host's child serves, kept where the record names this host owner over this host's volume \
+and `none` otherwise, and \
+a nomination that found the mark standing wrote no end and prints `ended=none`. Either reads `none` as \
+well where the store did not answer that read, which ends no nomination whose work is done; the \
+client's check of the store's order turns a `none` down. The end writes the volume's record and \
+then writes the shard's record back, and S1 is read behind both by the word's own order: a version \
+is one record's own counter, so S1 stands at or above the write-back's and says nothing of the \
+volume's record. The takeover's compare-and-swap is the one commit that changes the owner, and \
+the record at S2 names this host: so the end's write-back is the lower and the takeover's lies above S1 and \
 at or below S2, by the store's own counter and no clock. Both are versions of reads that stand at or \
 behind a write and no commit's own version, and the exact version of the takeover's write is held by \
 this host's owner process alone. It \
@@ -208,8 +216,8 @@ much as the end of the owner's attach entry. The line does not say which read pr
 volume's or the incarnation's line a cycle is untouched only where the volume's record holds no \
 attach entry of this host, and is discarded otherwise as behind a nominate that stops.
 A cycle counts only where the former owner's processes are ended and its unit is held stopped ahead of \
-nominate and through the cycle's release, or, under --former-runs, where the client's check of that \
-form passes. One nominate runs at a time over a state directory: a \
+nominate and through the cycle's release, or, under --former-runs, where the client's case of that \
+form ends at 0 with `ok` true on its RESULT line and its FORMER line standing. One nominate runs at a time over a state directory: a \
 second replaces the watermark log of the first, which then ends on that log behind whatever it had \
 written. A nominate that stops behind the end of the owner's attach \
 entry, or whose write ends unknown, ends the cycle. A mark that committed behind an unknown answer \
@@ -227,9 +235,11 @@ shard loads FILE as kill does, opens its table, makes one read of the shard's re
 and prints `shard version=S owner=H attempts=E host=H0 active=V`: the record's version at that read, the \
 owner it names, its attempt counter, the configuration's own host and the record's active volume. It \
 takes no owner lock, opens no file of \
-the store session's log, writes nothing and makes one request under the configuration's deadline of one \
-request, so it runs beside a unit's child. It ends at status 0 with that line and at status 1 by name, \
-with no such line, over a record that is absent or does not decode and over a store that does not \
+the store session's log, writes nothing and sends the table two requests, each a read: the open's, of \
+the table's description, and one read of the shard's record, each call under the configuration's \
+deadline of one request, so it runs beside a unit's child. It ends at status 0 with that line and at status 1 by name, \
+with no such line, over a record that is absent or does not decode, one that names another shard than \
+its key's or another store than the table read, and over a store that does not \
 answer. Run on the former owner's host right behind the line of that owner's withdrawal, it shows that \
 at a version below the takeover's write the record still named that host. It does not show the version \
 at which the former owner read the end of its entry, and the order of the withdrawal and this read \
@@ -250,7 +260,7 @@ const STATUSES: &str = ".
 The word writes the premise, the limit and what starts the takeover to standard error in one write and \
 flushes it, and ends at status 1 with no nomination started where that stream refuses either.
 statuses:
-  0  the nomination ran, and the supervisor's record shows a child that serves
+  0  nominate: the nomination ran, and the supervisor's record shows a child that serves; shard: the record's line was printed
   1  the word ended short behind a configuration it accepted
   2  the command line or the configuration is refused: no table was opened and nothing was written";
 
