@@ -1550,6 +1550,11 @@ fn a_climb_at_or_behind_a_change_of_the_queue_map_holds_no_ceiling() {
         "[ \"$count\" = 30 ] && mv \"{mq}/0/cpu0\" \"{mq}/1/cpu0\" && echo \"$*\" > \"$dir/moved\"\n"
     );
     let (cell, ended) = swept_with_one_rising_climb("measure-raw-moved", &moved);
+    let refusal = ended.expect_err("another map");
+    assert!(
+        refusal.contains("gave the processors other queues"),
+        "{refusal}"
+    );
     let size = given(&kept(&cell, "moved"), "--bs=")[0].parse();
     let size = Value::Integer(size.expect("the size of the rung at the change"));
     let record = cell.record();
@@ -1570,11 +1575,6 @@ fn a_climb_at_or_behind_a_change_of_the_queue_map_holds_no_ceiling() {
         assert_eq!(*of(climb, "bound"), text("cut"));
         assert_eq!(*of(climb, "ceiling"), Value::Null);
     }
-    let refusal = ended.expect_err("another map");
-    assert!(
-        refusal.contains("gave the processors other queues"),
-        "{refusal}"
-    );
     assert_eq!(*of(&record, "refusal"), text(&refusal));
     assert_eq!(*of(&record, "exit"), Value::Integer(1));
 }
