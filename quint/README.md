@@ -7042,7 +7042,7 @@ A step that names one model leaves the two others unchanged:
 |---|---|---|
 | `bind`, `publish`, `remove`, `release`, `start`, `scan` | those of `captureSuffix`, the two refusals among them | `idOf`; `startCut` at `start` |
 | `place` | `C::complete` | `slot` takes the lowest slot outside `P::possible` and `P::quar` |
-| `writeUnit(u)`, `readBack(u)` | none | `wrote`, `back`: unit 0 is written ahead of unit 1, and each is read back behind its own write, unit 0 also behind that of unit 1, as the code does where a pass sends a write beside a read-back |
+| `writeUnit(u)`, `readBack(u)` | none | `wrote`, `back`: unit 0 is written ahead of unit 1, and each is read back behind its own write, unit 0 also behind that of unit 1. The code sends a run's write beside the read-back of the run before it on `hdd` in every pass (JOINED-RUNS) and on `ebs` while the journal presses the pass (`CapturePolicy::pairs`). On `nvme` one unit command stands at a time |
 | `submit` | `P::capture` of the checkpoint's size, once both units are read back | `pub` takes the Publish's id |
 | `apply(i)` | `P::applyId(i)`. Where the store commits the pass's Publish: with `S::publishPass` while the tenure waits for its reply, and with `S::landAsked` once the tenure gave the reply up, behind the loss as well | `late` at a commit behind the loss |
 | `succeed(i)` | `P::succeedId(i)`; that of a Confirm with `S::settle` where the tenure gave its Publish up | |
