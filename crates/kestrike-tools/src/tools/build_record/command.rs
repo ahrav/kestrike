@@ -76,11 +76,12 @@ owner's output answers format-set otherwise than a default build, as a lab build
 Exit 2 with one line on standard error: other words than the two forms above, with this
 text; a refused DIRECTORY, an ignored SIGCHLD, an environment or a configuration that shapes
 the build; a Git or a Cargo that does not start or fails, where the line gives its status and
-no byte of its output; a DIRECTORY that is not made; or a record that is not written. Of the
-ends of step 3's first read, the one that Git gives for a branch with no commit, status 1 and
-no output, is the refusal of exit 1; every other end without a commit's name is Git's
-failure, over a .git that is no repository as by a signal. Where standard output or standard
-error refuses a line, the exit status is 120 in the place of the status above.
+no byte of its output; a DIRECTORY that is not made; or a record that is not written and
+synced. Of the ends of step 3's first read, the one that Git gives for a branch with no
+commit, status 1 and no output, is the refusal of exit 1; every other end without a commit's
+name is Git's failure, over a .git that is no repository as by a signal. Where standard
+output or standard error refuses a line, the exit status is 120 in the place of the status
+above.
 
 A record shows what this run did on this host. It does not show:
   - who wrote it. The record holds no signature: a file of this form can be written by hand,
@@ -200,8 +201,12 @@ fn write(
     };
     let path = directory.join("build-record");
     let text = record::text(&commit, &outputs, &prints);
-    let digest = record::write(&path, &text)
-        .map_err(|error| format!("the record {} is not written: {error}", path.display()))?;
+    let digest = record::write(&path, &text).map_err(|error| {
+        format!(
+            "the record {} is not written and synced: {error}",
+            path.display()
+        )
+    })?;
     Ok(Ok(format!(
         "build-record-sha256={digest} path={}",
         path.display()
