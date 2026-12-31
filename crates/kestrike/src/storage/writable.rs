@@ -1079,7 +1079,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     ///
     /// # Errors
     ///
-    /// In this order, with no byte copied: `ForeignVolume`, `Lost`, `Closed`, `Bootstrapping`, `Revoked`, `Closed` for a fill with no write set that its publication handed back bound or ended with an `Incomplete` refusal, `LengthExceeded` when `input` runs past the payload, `TableFull` while the first extent's locator waits for the pool gate, `PoolExhausted` for the first buffer or the first call's write set, any refusal of the staged submit this call retried first, `Budget` included, then, for a non-empty `input`, `Lost` for a loss the volume reads behind that retry, then `TableFull` or `PoolExhausted` for the next extent's locator or first buffer, or `PoolExhausted` for a later buffer, before any byte was taken.
+    /// In this order, with no byte copied: `ForeignVolume`, `Lost`, `Closed`, `Bootstrapping`, `Revoked` for a fill that its publication has not ended, `Closed` for a fill with no write set that its publication handed back bound or ended with an `Incomplete` refusal, `LengthExceeded` when `input` runs past the payload, `TableFull` while the first extent's locator waits for the pool gate, `PoolExhausted` for the first buffer or the first call's write set, any refusal of the staged submit this call retried first, `Budget` included, then, for a non-empty `input`, `Lost` for a loss the volume reads behind that retry, then `TableFull` or `PoolExhausted` for the next extent's locator or first buffer, or `PoolExhausted` for a later buffer, before any byte was taken.
     ///
     /// # Panics
     ///
@@ -1562,7 +1562,8 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if !self.authority_current(volume) {
             return Err(ReceiveError::Closed);
         }
-        if fill::revoked(self.record.state.load(Ordering::Relaxed)) {
+        // The record of a spent fill can already carry a later attempt's word.
+        if !self.spent && fill::revoked(self.record.state.load(Ordering::Relaxed)) {
             return Err(ReceiveError::Revoked);
         }
         if self.refuted {
