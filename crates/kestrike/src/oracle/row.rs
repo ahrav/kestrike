@@ -297,6 +297,9 @@ impl Row {
         if self.load_cause.is_some() && self.kind != ActionKind::Dropped {
             return Some(Field::LoadCause);
         }
+        if self.kind == ActionKind::Loaded && self.subject.is_some() {
+            return Some(Field::Subject);
+        }
         if self.client.is_some() && self.outcome.is_some_and(Outcome::is_answer) {
             if self.tenure.is_none() {
                 return Some(Field::Tenure);

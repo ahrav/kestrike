@@ -11,7 +11,7 @@ use super::checker::check;
 use super::evidence::{DurableFact, Evidence, Qualified};
 use super::golden::*;
 use super::history::History;
-use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Tenure};
+use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Subject, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome, VisibilityCause};
 use super::preservation::{NEVER_SERVED, Preserved, preserved};
@@ -500,6 +500,21 @@ fn a_history_of_a_load_that_committed_and_gave_its_cut_up_is_refused() {
         assert_eq!(check(&history), expected);
         assert_eq!(preserved(&history), Err(expected));
     }
+}
+
+/// A load ends for its whole cut, so a row of its end that names one key is refused at admission. Judged, it would
+/// account for the member of the other key as well.
+#[test]
+fn a_row_of_a_loads_end_that_names_a_key_is_refused() {
+    let mut s = Script::new();
+    activated_on_saturated_pages(&mut s);
+    s.load_ended(RECOVERED, (T1, CUT));
+    let history = edited(&s.finish(), |rows| {
+        let row = rows.iter_mut().find(|row| row.kind == ActionKind::Loaded);
+        row.expect("the row of the load's end").subject = Some(Subject::Key(K));
+    });
+    let expected = refused(&history, ActionKind::Loaded, Field::Subject);
+    assert_eq!(check(&history), expected);
 }
 
 /// A page row counts as a use of the cut under the hypothesis of the row that activated its tenure alone. `T1` drops
