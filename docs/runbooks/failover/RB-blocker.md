@@ -2020,7 +2020,7 @@ drops no checkpoint. The shard serves nothing until the act below. A standby jud
 `engine_bytes` at its takeover.
 
 **What ends it.** Every host that owns the volume or stands by for it states one `engine_bytes`: that of the start
-before, or one larger by N at the least. Then the unit starts, and each object is served. With N = 0 the plan has no
+before, or one larger by N at the least. Then the unit starts, and each object is served but a member whose unit no row or record names or lies outside the bound of the storage: `entries.retention.omitted` counts it. With N = 0 the plan has no
 figure, so take the file of the start before. The volume's contents are given up only where the volume itself is
 replaced, and no step of this runbook replaces it for this end.
 
@@ -3900,7 +3900,8 @@ the act is read on the host: step B1 records the digest ahead of the act and beh
      The entry of a report names no process, and an entry of phase `held` or `parked` can be an ended child's, which the
      agent still seals while the next child starts. Read a fresh report of the host beside it
      ([reading a host report](README.md#reading-a-host-report)), which proofs 4 and 5 take. What is read proves it for
-     the `g` and the `E` that the record names and for the moment of the act alone: where the record or the supervisor
+     the `g` and the `E` that the record names and for the moment of the read alone: a child can start behind it, so the
+     Action reads the supervisor once more right ahead of the rename. Where the record or the supervisor
      shows another by then, the owner is unproven again. The hold on the record's format that proof 3 asks blocks this
      step on this tree all the same.
      For the other case this
@@ -3937,8 +3938,8 @@ the act is read on the host: step B1 records the digest ahead of the act and beh
   other at every moment. On this tree the path is `/usr/local/bin/kestrike-owner`, the `ExecStart` of the unit. The
   shell that makes the rename is the one of Required access: on every build but a lab build it reads
   `TBD - BLOCKS EXECUTION`. Stop and start no unit of another owner, and give no unit an `ExecStart` of its own. An
-  owner whose every start ends takes the file at its supervisor's next start of a child, within the supervisor's
-  backoff of 8 s at the most ([RB-activation](RB-activation.md) step 1), and an owner of the other case at its next
+  owner whose every start ends takes the file at its supervisor's next start of a child, within a
+  backoff of 8 s at the most from the end of the child ahead of it, where the supervisor starts one again ([RB-activation](RB-activation.md) step 1), and an owner of the other case at its next
   end. Restart no unit for either.
 - **Expected invariant:** the rename ends no process. The shard's owner starts the earlier build at its next start
   and serves, which two proofs show of one child, in four reads. The child that runs is the earlier artifact's: on the host, `sha256sum /proc/PID/exe`

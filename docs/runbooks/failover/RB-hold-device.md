@@ -647,8 +647,8 @@ in `status.json` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
 - **Precondition:** `hold-recorded-holder` fired, or [step D1](#step-d1-read-the-hold) sent here an owner's entry
   that it reached through the blocker `DeviceFailureHold` and that reads check `recorded-holder` of kind `lineage`.
   On the way in from step D1, the alarm's host and volume below are the owner and the active volume of that
-  entry, and the row keeps firing while that entry still reads held with kind `lineage` and check
-  `recorded-holder`.
+  entry. The row fires once for an unbroken run of reports that hold the entry, so go by the reports behind the
+  first page and wait for no second one.
 - **Target proof:** the shard record names the alarm's host owner: at an `E` one above the previous attempt's
   when the arm refused after its bump, or at the same `E` when it refused before its bump at a full registrant
   table (`Lineage::Full`).
@@ -667,9 +667,10 @@ in `status.json` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
   within `{recovery_wait}`, open [RB-blocker at step 1](RB-blocker.md#step-1-find-the-blocked-shard) for the shard. `E`
   approaches `ATTEMPTS_MAX` (`budget-attempts` tickets at 90 %): escalate to
   `{escalation_owner}`; step 1 of the restart refuses `Exhausted` at the bound and asks for a retirement. `E` stays
-  where it was across reruns while the row keeps firing: the arm refused before its bump at a full table; go to
+  where it was while report after report holds that entry with a higher `entries.recovery.attempts`: the arm refused
+  before its bump at a full table; go to
   [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). `E` rises
-  by one on each of three reruns in a row while the row keeps firing: the arm refuses after its bump each time.
+  by one on each of three reruns in a row while the reports hold the entry: the arm refuses after its bump each time.
   The report does not say at which step: a refused Register, a refused preempt and a Report #2 that did not
   complete all read kind `lineage` and check `recorded-holder` with no store label
   (`failover/report/recovery.rs`). Treat it as a device hold and go to
