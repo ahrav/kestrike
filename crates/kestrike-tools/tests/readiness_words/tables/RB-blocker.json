@@ -2845,5 +2845,14 @@
    "region": [{"step": "P1", "field": "Action"}],
    "in": ["memory with no cause is of the volume's budget for the load, which refuses again at every start of one build, configuration and checkpoint, of the host's allocator, or of a plan with no room for the tables of shared pages, which refuses again at every start of that plan ([a plan with no room for the tables of shared pages](#a-plan-with-no-room-for-the-tables-of-shared-pages)).",
           "The entry does not tell the three apart; the start's line names the third."],
-   "out": ["the entry does not tell the two apart"]}
+   "out": ["the entry does not tell the two apart"]},
+  {"case": "the_committed_blocker_runbook_parks_a_warm_load_that_held_to_the_count_and_names_the_act_that_reruns_its_owner",
+   "document": "docs/runbooks/failover/RB-blocker.md",
+   "region": [{"section": "## A warm load that holds at every start"}, {"before": "### Step P1: "}, {"flat": true}],
+   "in": ["An unsupported root hands over a status of its own, whose entry reads `entries.metadata` `unsupported`, and so does a hold whose authority withdrew for a suspend that the owner's serving clock detected (`suspended_status` in `host/recover.rs`), whose entry reads `entries.withdrawal` `suspend` and `entries.ended` `held` with no `entries.tenure`, in the phase of the authority's state; no latch keeps either, and such an entry can be a parked owner's last."],
+   "out": ["`unsupported`, and no latch keeps it."]},
+  {"case": "the_committed_blocker_runbook_parks_a_warm_load_that_held_to_the_count_and_names_the_act_that_reruns_its_owner",
+   "document": "crates/kestrike/src/host/recover.rs",
+   "region": [{"after": "pub(super) fn suspended_status("}, {"before": "\n}\n"}],
+   "in": ["if withdrawal != Some(Withdrawal::Suspend) {", "let mut status = short_hold_status(key, exit, (state, None), recovery, now_us)?;", "(entry.serving, entry.withdrawal) = (Some(state), withdrawal);"]}
 ]}

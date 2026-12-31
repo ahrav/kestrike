@@ -111,10 +111,12 @@
 //!   role, behind the caller's stop, and that park publishes nothing, so the agent keeps the last status the
 //!   cell took of the incarnation. That is the held final status where the bring-up or [`settle`] handed one over,
 //!   which an agent that runs on keeps by HELD-RESTART-LATCH in [`agent`](super::agent), and an agent that starts
-//!   inside the park never reads; the EARLY-END status of an unsupported root, which takes no latch; and
+//!   inside the park never reads; the EARLY-END status of an unsupported root or of a hold whose authority
+//!   withdrew for a detected suspend, neither of which takes a latch; and
 //!   the incarnation's last status, `Starting`, a `Recovering` status of the load's progress or the `Standby`
 //!   status of a wait whose takeover acquired the tenure, for every end that handed none over: a load that ended
-//!   with no refusal ahead of its stage's account, a turn that unwound, a hold that is no refusal of the load,
+//!   with no refusal ahead of its stage's account, a turn that unwound, a hold that is no refusal of the load
+//!   and hands over no EARLY-END status,
 //!   and a hand-over the cell refused on every try, whose status waits unpublished for the park's end.
 //! - FOUR-BUILDERS: serving duties come from [`Duties::over`], which [`Duties::new`] wraps, and from the in-place
 //!   form of each of the builders `capturing`, `rolling`, `requesting` and `linked` whose inputs the caller gave

@@ -2381,7 +2381,10 @@ The count judges every hold of a warm bring-up at its tenure, so it also parks a
 load. A root slot the attach refused or left unread, an authority that withdrew ahead of `Live` and, on a shard of
 single reach, a root of a version this build refuses are examples; a stop request inside such a bring-up ends
 through the park at once. An unsupported root hands over a status of its own, whose entry reads
-`entries.metadata` `unsupported`, and no latch keeps it. Every entry of such a hold leaves the reports once the
+`entries.metadata` `unsupported`, and so does a hold whose authority withdrew for a suspend that the owner's
+serving clock detected (`suspended_status` in `host/recover.rs`), whose entry reads `entries.withdrawal` `suspend`
+and `entries.ended` `held` with no `entries.tenure`, in the phase of the authority's state; no latch keeps
+either, and such an entry can be a parked owner's last. Every entry of such a hold leaves the reports once the
 agent's last status of the start is older than `STALE_US` (3 s), or was never there. No next
 incarnation follows while the park stands. Step 3 sends an entry that still reads by its own label to its section,
 step 2's Deviation takes a report with none, and step P1 makes no rerun for any of them.
