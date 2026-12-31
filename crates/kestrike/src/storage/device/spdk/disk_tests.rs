@@ -395,6 +395,17 @@ pub(crate) fn scripted_medium() {
     SCRIPT.with_borrow_mut(|script| script.medium = true);
 }
 
+/// `scripted_finishes_by_address` sorts this thread's queue by `lba`; commands with the same `lba` retain their
+/// relative queue order. `counts` appends per-poll completion counts after any previously scripted counts.
+pub(crate) fn scripted_finishes_by_address(counts: &[usize]) {
+    SCRIPT.with_borrow_mut(|script| {
+        let mut queued: Vec<usize> = script.queued.drain(..).collect();
+        queued.sort_by_key(|&at| script.submits[at].lba);
+        script.queued.extend(queued);
+        script.finished.extend(counts);
+    });
+}
+
 type Sectors = BTreeMap<u64, Vec<u8>>;
 
 pub(crate) type Medium = Arc<Mutex<Sectors>>;

@@ -2543,6 +2543,134 @@ fn two_completions_of_no_command_spend_both_takes_of_the_close_and_the_read_behi
     );
 }
 
+/// Reaping part of a split read triggers another take even when the current take completes zero reads.
+#[test]
+fn eight_due_reads_that_the_hdd_driver_splits_in_four_parts_are_credited_behind_takes_that_end_no_read()
+ {
+    use crate::failover::evidence::Registrant;
+    use crate::storage::device::{
+        scripted_finishes_by_address, scripted_hdd_over, scripted_medium, scripted_registrants,
+    };
+    const ADDRESS: &str = "scripted:soak-hdd-parts";
+    const READS: usize = 8;
+    const PARTS: usize = 4;
+    let hdd = AttachShape::expected(DeviceKind::Hdd, 8192);
+    let part = AttachShape::part_bytes(DeviceKind::Hdd).expect("the kind hdd leaves in parts");
+    assert_eq!(
+        (hdd.buffer_bytes, part, hdd.read_commands as usize),
+        (262_144, 65_536, READS),
+        "premise: a command of the kind hdd moves 262,144 bytes in parts of 65,536, and its shape holds eight \
+         read commands"
+    );
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        body_cap: (hdd.buffer_bytes - 4096) as usize,
+        ..SMOKE
+    };
+    let validated = storage_config(&config, &QUICK_BOUND, crate::storage::test_recovery(), &hdd)
+        .expect("the soak's storage configuration");
+    let storage = storage_indexed(&validated, &QUICK_BOUND, TestPlatform::heap(4096))
+        .expect("the soak's storage");
+    set_clock(&storage, &[Some(1)]);
+    let arena = arena_with(
+        TestPlatform::heap(4096),
+        Some(gate_fixture::limits()),
+        hdd.maintenance_pool(DeviceKind::Hdd),
+        &hdd,
+        None,
+    )
+    .expect("the soak's arena");
+    let grant = (SPDK.queue_depth, QUEUE_ENTRIES, hdd.buffer_bytes);
+    let mut disk = scripted_hdd_over(ADDRESS, grant);
+    let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
+    disk.mark_verified(probe.range(4096).unwrap());
+    drop(probe);
+    disk.set_reservation_limits(gate_fixture::limits());
+    disk.set_facts_as(DeviceKind::Hdd, facts_for(1 << 30, hdd.buffer_bytes));
+    scripted_medium();
+    let holder = Registrant {
+        cntlid: 1,
+        holder: true,
+        pair: gate_fixture::own(),
+    };
+    scripted_registrants(None, gate_fixture::encode_report(2, &[holder]));
+    let volume = attach(
+        &storage,
+        &arena,
+        disk,
+        ScriptedClock::trusted(),
+        ServingAuthority::fixture(),
+        hdd.table_depth,
+    )
+    .map_err(|(error, _)| error)
+    .expect("the soak's attach");
+    let reader = storage.register().unwrap();
+    let mut soak = Soak::new(&storage, volume, reader, config, Vec::new());
+    soak.clock = Some(Stepped::by(0, SOAK_STEP));
+    for _ in 0..200 {
+        if soak.live {
+            break;
+        }
+        soak.poll();
+    }
+    assert!(
+        soak.live && soak.failure().is_none(),
+        "premise: the soak's volume is live: {:?}",
+        soak.failure()
+    );
+    assert_eq!(soak.fill(0), Ok(()));
+    for _ in 0..100 {
+        if soak.published[0].is_some() {
+            break;
+        }
+        soak.poll();
+    }
+    let body = soak.published[0].as_ref().map(|held| held.len);
+    assert!(
+        body.is_some_and(|len| len > (PARTS - 1) * part as usize),
+        "premise: key 0 is published with a body above three parts: {body:?}, {:?}",
+        soak.failure()
+    );
+    let submits = |calls: &[Call]| calls.iter().filter(|call| **call == Call::Submit).count();
+    let before = submits(&calls());
+    for _ in 0..READS {
+        assert_eq!(soak.read(0), Ok(()));
+    }
+    let table = soak.volume.table_report();
+    assert_eq!(
+        (
+            soak.reads.len(),
+            submits(&calls()) - before,
+            table.pending + table.abandoned,
+            soak.failure()
+        ),
+        (READS, READS * PARTS, READS as u32, None),
+        "premise: eight reads are out, each one command that the driver sent as four requests, and the table \
+         holds their eight commands"
+    );
+    let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("eight reads");
+    scripted_finishes_by_address(&[READS; PARTS]);
+    soak.clock = Some(Stepped::by(due, SOAK_STEP));
+    let ahead = calls().len();
+    soak.poll();
+    let polled = calls().split_off(ahead);
+    let made = |poll: Call| polled.iter().filter(|call| **call == poll).count();
+    assert_eq!(
+        (
+            made(Call::Poll),
+            made(Call::Reap),
+            soak.reads.len(),
+            soak.stalled,
+            soak.failure()
+        ),
+        (1, 3, 0, 0, None),
+        "(the ordinary completion polls of the deadline's poll, its reaping polls, one for each take, the \
+         reads the ledger holds, the reads marked Stalled, the failure): {polled:?}"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+}
+
 /// A take reaches a due read's completion that the full pick of the deadline's poll left at the device. A read
 /// stands on each of the shape's eight read commands, and the open fill holds one write at the device. As the
 /// clock reaches the reads' deadlines nine completions stand posted, one more than a pick takes: seven reads',

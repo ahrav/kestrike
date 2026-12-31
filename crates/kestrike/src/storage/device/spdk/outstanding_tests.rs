@@ -984,6 +984,22 @@ fn scripted_silent_from(
     disk
 }
 
+/// The scripted `hdd` driver uses one queue pair. The namespace advertises `entries` as its maximum I/O queue
+/// size and `max_transfer` as its largest transfer, and the driver asks for `requested` commands.
+pub(crate) fn scripted_hdd_over(
+    address: &str,
+    (requested, entries, max_transfer): (u32, u32, u32),
+) -> SpdkDisk<'static, Scripted> {
+    let facts = NamespaceFacts {
+        max_queue_size: entries,
+        max_transfer,
+        ..facts()
+    };
+    let limits = facts.limits(requested).expect("limits the driver accepts");
+    SCRIPT.take();
+    SpdkDisk::<Scripted>::scripted_hdd(address, limits, 1, 0)
+}
+
 /// Whether the scripted driver took a device command: a medium submit or a reservation command.
 pub(crate) fn scripted_device_commanded() -> bool {
     use super::disk_tests::Call;
