@@ -246,8 +246,9 @@ const OPTIONS: [Opt; 5] = [
 
 /// `args` holds the arguments after `judge`: `--profile` (required), `--manifest` (by default
 /// `<top>/scripts/hardware-profiles.json`), `--revision` and one or more receipt paths. `judge` reads
-/// the manifest once, calls `registry` once with its `profiles`, reads and decodes each receipt whole
-/// as UTF-8 JSON in order, looks the profile up, and calls `revision` where `--revision` is absent or
+/// the manifest once, calls `registry` once with its `profiles`, reads each receipt within the
+/// judge's budget of a receipt and decodes it as UTF-8 JSON, in the order of the paths, looks the
+/// profile up, and calls `revision` where `--revision` is absent or
 /// empty. It then judges the receipts with [`judge_profile`] under that revision. Where that judgment
 /// leaves no reason, `judge` reads the files of each role's run beside its receipt, in the order of
 /// the receipt paths, and the first defect of each receipt is a reason: a case's standard output or
@@ -345,7 +346,8 @@ const OPTIONS: [Opt; 5] = [
 /// refusal to `err`
 /// and returns 2; `-h` writes the help to `out` and returns 0. The caller gives `registry` and
 /// `revision` for the checkout at `top`. `judge` opens each receipt path of `args`, and the
-/// `--manifest` path or `manifest_path(top)`, through any links, and reads each file whole, so the
+/// `--manifest` path or `manifest_path(top)`, through any links. It reads the manifest whole, with
+/// no bound, and each receipt within the judge's budget of a receipt, so the
 /// caller passes paths whose files it trusts. It resolves each receipt's path once, ahead of the read
 /// of its bytes, to the receipt's file behind every link: the receipt's own directory is the
 /// directory that holds that file, whatever directory a link to it stands in. Where the path

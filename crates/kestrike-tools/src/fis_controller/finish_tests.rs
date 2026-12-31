@@ -219,12 +219,12 @@ fn the_log_s_scan_holds_one_line_at_a_time_whatever_ends_its_lines() {
     }
 }
 
-/// A receipt line names a receipt only where its path is at most 4,096 bytes, the longest path
-/// the kernel takes. A path of that length is the receipt. A line one byte longer names none,
-/// also behind an earlier receipt line, whose place it takes as the log's last receipt line; a
-/// line of chatter of any length leaves the earlier receipt standing. The scan keeps no more of
-/// a line than a receipt line can be long, whatever the line's length: a scan that keeps a line
-/// whole holds a megabyte at the last two rows.
+/// A receipt line names a receipt only where its path is at most 4,096 bytes, one byte more
+/// than the longest path the kernel takes. A path of that length is the receipt. A line one
+/// byte longer names none, also behind an earlier receipt line, whose place it takes as the
+/// log's last receipt line; a line of chatter of any length leaves the earlier receipt
+/// standing. The scan keeps no more of a line than a receipt line can be long, whatever the
+/// line's length: a scan that keeps a line whole holds a megabyte at the last two rows.
 #[test]
 fn a_receipt_line_past_a_path_s_length_names_no_receipt_and_the_scan_keeps_no_longer_line() {
     let path = |length: usize| format!("/{}", "p".repeat(length - 1));
