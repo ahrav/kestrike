@@ -2721,7 +2721,8 @@ when the step's test selection or the nightly pin changes.
   231 and 173 minutes with the ratios. The longest of those, 246 minutes,
   ends at 41 percent of the deadline. No run in eight shards stands behind
   these figures. The first run in eight shards on a host ended with one
-  shard red.
+  shard red on one case. Its cause is not known: that case passed when run
+  alone at the same commit on the same host.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
   128-core AMD EPYC 9R14 workstation. Cases added since are outside that

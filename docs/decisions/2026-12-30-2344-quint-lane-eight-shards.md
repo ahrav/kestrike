@@ -61,7 +61,9 @@ Rejected:
 Limits. The forecast is one run on one host, with 650 cases measured
 and the rest forecast, and the figure for 16 cores is reckoned. No run
 in eight shards stands behind the figures for eight shards. The first
-run in eight shards on a host ended with one shard red. The
+run in eight shards on a host ended with one shard red on one case. Its
+cause is not known: that case passed when run alone at the same commit
+on the same host. The
 figures for four shards are sums of the table and no measurement. A
 stored run in two shards earns credit at the commit it was made at
 alone, as every stored run does: the judge holds a run to the tools

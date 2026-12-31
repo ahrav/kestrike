@@ -437,7 +437,9 @@ cases still to run. By the same table the eight shards hold 490, 498, 477,
 457, 505, 546, 471 and 441 cases and take 166, 155, 123, 136, 195, 175, 162
 and 127 minutes, and 246, 200, 168, 189, 235, 225, 231 and 173 minutes with
 the ratios. No run in eight shards stands behind these figures. The first
-run in eight shards on a host ended with one shard red.
+run in eight shards on a host ended with one shard red on one case. Its
+cause is not known: that case passed when run alone at the same commit on
+the same host.
 [The CI guide](../docs/agents/ci.md) holds the earlier runs behind the
 deadline.
 
