@@ -829,3 +829,51 @@ fn a_new_marker_takes_mode_0666() {
     assert_eq!(mode("control"), 0o666);
     assert_eq!(mode("made.json"), 0o666);
 }
+
+/// The marker's open, which keeps `O_NOFOLLOW` and its own errors, holds the rule of an open
+/// that does not wait, for a read and for a write.
+#[test]
+fn the_marker_s_open_waits_for_no_end_and_gives_a_regular_file_alone() {
+    crate::hardware_host::within::waits_for_no_end("the marker's open for a read", |path| {
+        super::opened(path, fs::OpenOptions::new().read(true)).is_ok()
+    });
+    crate::hardware_host::within::waits_for_no_end("the marker's open for a write", |path| {
+        super::opened(path, fs::OpenOptions::new().write(true)).is_ok()
+    });
+}
+
+/// The sweep reads a dead supervisor's sentinel within the bound of a marker, 1 MiB, and a longer
+/// sentinel names no case, as one that cannot be read. Each sentinel of the case is a whole
+/// record with white space behind it, written as bytes, so a read to the file's end takes the
+/// longer one for its record: the case fails there for the missing bound and not for what the
+/// file holds. A sentinel of exactly the bound still gives its case.
+#[test]
+fn a_sentinel_is_read_within_the_bound_of_a_marker_and_one_byte_past_it_names_no_case() {
+    let bound = 1 << 20;
+    let scratch = Scratch::new("marker-sentinel-bound");
+    let (custody, boot) = (scratch.0.join("custody"), boot(&scratch));
+    fs::create_dir(&custody).expect("the custody directory is made");
+    let died = Text::from("unknown; its supervisor died by signal 9");
+    let (label, episode) = (Text::from("p/r"), Text::from("e"));
+    let case = |supervisor: u32, length: usize| {
+        let sentinel = custody.join(format!("starting-{supervisor}.json"));
+        let mut bytes = br#"{"case": "the::case"}"#.to_vec();
+        bytes.resize(length, b' ');
+        crate::hit_gate::test_support::fitting(&sentinel, length);
+        fs::write(&sentinel, bytes).expect("the sentinel is written");
+        let marked = mark_dead_supervisor(&custody, &label, supervisor, &episode, &died, &boot);
+        assert_eq!(marked, None, "{length}: the marker is written");
+        let marker = parsed(&custody.join(format!("supervisor-{supervisor}.json")));
+        marker.get("case").cloned()
+    };
+    assert_eq!(
+        case(1, bound),
+        Some(string("the::case")),
+        "a sentinel of the bound"
+    );
+    assert_eq!(
+        case(2, bound + 1),
+        None,
+        "a sentinel one byte past the bound"
+    );
+}
