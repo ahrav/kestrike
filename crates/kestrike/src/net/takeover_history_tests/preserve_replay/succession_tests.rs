@@ -287,6 +287,8 @@ impl Replay<'_> {
                     "recover: a standing hold",
                     serving.owner.fills_held().is_none(),
                 )?;
+                let awaits = serving.owner.awaits_publish();
+                holds("recover: still awaits a Publish", !awaits)?;
                 self.left.clear();
                 let returned = self.recovered_agree(world, serving, (&possible, known), after);
                 returned.map_err(|error| format!("behind the word of a Publish: {error}"))?;

@@ -1322,21 +1322,31 @@ impl Replay {
         let states = states_under(&states, prefix)?;
         let requests = Recorder::new(store);
         let mut tenure = Tenure::new(first, record, &requests);
-        let mut adoptions = BTreeSet::new();
+        let (mut issued, mut adoptions) = (0, BTreeSet::new());
         for page in 0..PAGES {
             match tenure.fencing.fence(&mut tenure.client, page) {
                 Ok(Progress::Done) => {}
                 refused => return Err(format!("fence of page {page} {refused:?}")),
             }
+            // One read of the page and one conditional write of it, which is the model's request.
+            let key = Key::Page(shard(), page);
+            match &requests.take()[..] {
+                [
+                    Request::Read(read),
+                    Request::Write(written, Write::Exact { .. }),
+                ] if (read, written) == (&key, &key) => {
+                    issued += 1;
+                }
+                _ => return Err(format!("state 0: initial fence requests of page {page}")),
+            }
             let p = i64::from(page);
             let basis = p + 1;
             adoptions.insert(Adoption { t: 1, p, basis });
         }
-        requests.take();
         let run = (name, states, steps);
         let tenures = [Some(tenure), None];
         let mut replay = Self::over(run, Driver::Faithful, names, (store, requests), tenures);
-        (replay.issued, replay.adoptions) = (PAGES.into(), adoptions);
+        (replay.issued, replay.adoptions) = (issued, adoptions);
         replay.agree()?;
         Ok(replay)
     }

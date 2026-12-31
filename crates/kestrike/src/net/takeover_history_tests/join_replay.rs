@@ -381,8 +381,9 @@ fn replay(run: &Run, json: &str, driver: Driver) -> Result<Vec<String>, String> 
                 ended.map_err(at(i))?;
                 let fenced = coverage.fenced(preserve.fencing().map_err(at(i))?);
                 let last = if driver == Driver::CoverUnread {
-                    // The coverage half refuses that fencing at the first reply and goes no further.
-                    if fenced != Err(at(coverage.reached())("known pages of tenure 2".into())) {
+                    // The coverage half refuses that fencing at its first reply, state 16 of the control's one trace, and
+                    // goes no further.
+                    if fenced != Err(at(16)("known pages of tenure 2".into())) {
                         return Err(format!("a fencing that knows no cover: {fenced:?}"));
                     }
                     let mut steps = steps.iter();
@@ -487,7 +488,7 @@ fn stepped(st: &Value, turn: usize, act: &str) -> Result<(), String> {
 }
 
 /// Whether the serving tenure refuses the bytes of a fill of object `n` as revoked, behind a reservation that it
-/// admits, and takes none of them. The fill ends here either way.
+/// admits, and takes none of them. A fill that it admits takes the whole payload. The fill ends here either way.
 fn revoked(serving: &mut Serving<'_>, n: u8) -> Result<bool, String> {
     let (metadata, body) = (METADATA as usize, BODY as usize);
     let fill = reserve_at(
@@ -499,12 +500,12 @@ fn revoked(serving: &mut Serving<'_>, n: u8) -> Result<bool, String> {
     );
     let mut fill = fill.map_err(|error| format!("reservation {error:?}"))?;
     let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
-    let received = (serving.owner).receive_fill(&mut fill, &content(n, first(n)), &mut budget);
+    let payload = content(n, first(n));
+    let received = (serving.owner).receive_fill(&mut fill, &payload, &mut budget);
     let bytes = fill.received();
     fill.abort();
     match received {
-        Ok(0) => Err("a fill that takes no byte".into()),
-        Ok(count) if count as u64 == bytes => Ok(false),
+        Ok(count) if count == payload.len() && count as u64 == bytes => Ok(false),
         Err(ReceiveError::Revoked) if bytes == 0 => Ok(true),
         ended => Err(format!("fill {ended:?} behind {bytes} bytes")),
     }
@@ -803,6 +804,12 @@ fn generated_join_traces_replay() {
         "join-coverage",
         "joins_fixtures",
         &["--coverage-preserve", "--timeout", "0"],
+    );
+    let declared = RUNS.iter().map(|run| run.witness.to_owned()).collect();
+    assert_eq!(
+        replay_trace::written(traces.path()),
+        declared,
+        "regenerated trace names differ from the declaration"
     );
     let mut steps = 0;
     for run in &RUNS {

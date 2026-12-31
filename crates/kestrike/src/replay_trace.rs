@@ -7,6 +7,9 @@
 //! type, or a JSON integer that type represents; [`plain`] refuses every other number as
 //! `fixture number`.
 
+use std::collections::BTreeSet;
+use std::path::Path;
+
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -36,6 +39,15 @@ macro_rules! fixtures {
     };
 }
 pub(crate) use fixtures;
+
+/// `written` returns the name of each ITF trace that a tool left in `directory`.
+pub(crate) fn written(directory: &Path) -> BTreeSet<String> {
+    let entries = std::fs::read_dir(directory).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    names
+        .filter_map(|name| Some(name.strip_suffix(".itf.json")?.to_owned()))
+        .collect()
+}
 
 /// `plain` converts ITF big integers in `v` to JSON integers representable by `N`.
 ///

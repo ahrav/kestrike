@@ -79,7 +79,10 @@ fn write(top: &Path, projection: &Projection, quint: &OsStr, output: &Path) -> O
     command.arg(top).arg("joins_fixtures").args(projection.mode);
     command.arg("--quint").arg(quint);
     command.arg("--output").arg(output);
-    command.args(["--jobs", "1"]).output().unwrap()
+    command
+        .args(["--jobs", "1", "--timeout", "0"])
+        .output()
+        .unwrap()
 }
 
 fn committed(projection: &Projection, witness: &str) -> String {
