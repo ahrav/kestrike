@@ -1,2 +1,3 @@
-# Workflow, action and repository-automation changes need the owner's review.
+# The workflow reviewer, an agent's role, reviews each change below .github/. The part "Runner roles"
+# of docs/agents/ci.md holds the rule. An entry has to name an account, and GitHub asks that account's approval.
 /.github/ @ahrav
