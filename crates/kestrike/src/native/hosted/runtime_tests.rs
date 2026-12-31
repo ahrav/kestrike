@@ -4864,7 +4864,13 @@ fn get_answered_in_a_recovering_turn(offers: bool) {
     gate.open();
     gate.passed(8);
     assert_eq!(handle.counters().late_results, 0);
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    // With `offers`, each invalidate whose ticket the case let go still holds its entry of the table, so that stop runs on a thread and its return is bounded. Without, nothing is in use and the stop keeps its plain call.
+    let report = if offers {
+        stop_returned(&gate, thread::spawn(move || runtime.stop()))
+    } else {
+        runtime.stop()
+    };
+    assert_eq!(report.outcome, Outcome::Stopped);
 }
 
 /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for a get: the get's caller is parked in its wait, the client takes the get's DATA in a turn whose reclaim then holds the polling thread, and that hold ends only once the caller has reported that it read `Complete` with the object's bytes and the runtime's clock has crossed the get's deadline. The publication of that turn woke the parked caller. No result is counted late.
@@ -5122,8 +5128,9 @@ fn a_stop_that_closes_admission_inside_a_turn_whose_post_is_uncertain_begins_no_
     let ticket = submitted.expect("the table takes the invalidate").ticket;
     drop(shut);
     (told.recv_timeout(PROMPT)).expect("the INVALIDATE met the uncertain post");
-    // The polling thread stands inside the turn that made the post, so this stop closes admission inside that turn.
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    // The polling thread stands inside the turn that made the post, so this stop closes admission inside that turn. The get in flight and the invalidate each hold an entry of the table, so the stop runs on a thread and its return is bounded.
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    assert_eq!(report.outcome, Outcome::Stopped);
     assert_eq!(
         gate.cancels.load(Ordering::SeqCst),
         0,
