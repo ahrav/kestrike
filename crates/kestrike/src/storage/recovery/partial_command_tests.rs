@@ -228,8 +228,9 @@ type Folded = (Vec<CaptureEntry>, Vec<u64>, Vec<u64>, bool);
 /// Each load of this control is the replay's fold under a planted fault that takes each verified block's own LSN for
 /// its command's start, and the rule is given each landed block's true start, the command's first LSN. The planted
 /// load reads damage, and is not installable, where a landed block stands above the lowest missing one; the rule
-/// reads the tail there. The case takes each set's hole from its trailing ones and its class from whether the set is
-/// a run of first blocks. By hand, 17 sets are, from none of the blocks to all 16, and 65,536 less 17 is 65,519.
+/// reads the tail there. On a run of first blocks the planted load reads the tail, as the rule does, and is
+/// installable. The case takes each set's hole from its trailing ones and its class from whether the set is a run of
+/// first blocks. By hand, 17 sets are, from none of the blocks to all 16, and 65,536 less 17 is 65,519.
 #[test]
 fn control_a_load_that_reads_each_block_as_its_own_command_parts_from_the_rule() {
     let base = base();
