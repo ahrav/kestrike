@@ -912,7 +912,8 @@ fn stored(dir: &Path, lock: &OwnerLock) -> Result<Stored, String> {
 /// held owner lock, the record and the line. `device` returns behind the device's hand-back.
 ///
 /// It exits 0 behind the line `DAMAGE`. It exits 2 with nothing written for a state directory the cell's rule
-/// refuses, a lifecycle or an owner lock that another holds, an active unit of the cycle, a cycle with no accepted
+/// refuses, a pattern that the cycle's fill did not send, a lifecycle or an owner lock that another holds, an active
+/// unit of the cycle, a cycle with no accepted
 /// open ahead of the step or with a step's attempt or record in place, a store it cannot read and a device with no
 /// target. It exits 1 where the units do not list, where the attempt or a device step failed, with no record, and
 /// where the record or the line cannot be written.
@@ -930,8 +931,14 @@ pub(super) fn stepped<U: Units>(
         commands::outside_state(&exercise.base.state, &inputs)?;
         let held = commands::state_held(&exercise.base.state, owner)?;
         exercise.base.state = commands::pinned(&held);
-        let (pattern, _) = exercise.loaded()?;
-        Ok((pattern, held))
+        let workload = exercise.snapshot()?;
+        let (pattern, _) = exercise.shaped(&workload, None)?;
+        match commands::patterned(&exercise, &workload)? {
+            (_, true) => Ok((pattern, held)),
+            _ => Err(
+                "no pattern record stands: no fill of the cycle ran ahead of the step".to_owned(),
+            ),
+        }
     };
     let (pattern, held) = match read() {
         Ok(read) => read,

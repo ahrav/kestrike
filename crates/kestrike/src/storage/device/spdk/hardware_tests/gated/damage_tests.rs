@@ -1124,7 +1124,8 @@ fn other_bytes_than_the_last_fill_s_fail_a_cycle_of_each_word() {
 /// The step's own refusals and failures. Each leaves no record of the step and no line, and the device part runs in
 /// the last ones alone. A step that failed behind its attempt leaves the cycle to no later step, whatever its word.
 ///
-/// Rejects a step that writes a second damage beside one that no record shows.
+/// Rejects a step that writes a second damage beside one that no record shows, and one that lists what its damage takes
+/// by another pattern than the cycle's fill sent.
 #[test]
 fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_record() {
     let arena = Left::Suffix.arena();
@@ -1182,6 +1183,22 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
     assert_eq!((exit, out.as_str()), (2, ""), "a record that stands");
     assert_eq!(std::fs::read_to_string(&record).unwrap(), "earlier");
     std::fs::remove_file(&record).unwrap();
+    let own = cell.cycle.exercise.clone();
+    std::fs::write(own.workload.with_extension("respaced"), workload() + " ").unwrap();
+    for (what, other) in [
+        ("fewer keys", (|own| own.keys -= 1) as fn(&mut Exercise)),
+        ("another seed", |own| own.seed += 1),
+        ("another workload's bytes", |own| {
+            own.workload.set_extension("respaced");
+        }),
+    ] {
+        other(&mut cell.cycle.exercise);
+        ended(stepped(&mut cell, idle()), 2, what);
+        cell.cycle.exercise = own.clone();
+    }
+    let (place, text) = edit("cell-pattern", &|_| None);
+    ended(stepped(&mut cell, idle()), 2, "no pattern record");
+    std::fs::write(place, text).unwrap();
     cell.cycle.exercise.event = Event::Replace;
     ended(stepped(&mut cell, idle()), 2, "a cycle with an event");
     cell.cycle.exercise.event = Event::Plain;
