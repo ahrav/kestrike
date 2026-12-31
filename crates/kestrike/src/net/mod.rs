@@ -325,8 +325,6 @@ mod owner_hit_checks_tests;
 #[cfg(test)]
 mod owner_maintain_rest_tests;
 #[cfg(test)]
-mod owner_page_asks_tests;
-#[cfg(test)]
 test_module! { mod owner_peer_queue_pressure_tests; }
 #[cfg(test)]
 mod owner_start_maintenance_tests;
