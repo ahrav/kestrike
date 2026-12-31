@@ -601,19 +601,29 @@ fn fenced_reads(workflow: &Workflow) {
     );
 }
 
-/// `after_run` returns the body of `step`: the lines of the [`workflow::scalar`] under the one line
-/// `run: |` among the step's keys, which stand two spaces deeper than the step's first line, less an
-/// empty line that ends `step`.
+/// `after_run` returns the body of `step`: the lines of [`run_block`], less an empty line that ends
+/// `step`.
+///
+/// # Panics
+///
+/// `after_run` panics where [`run_block`] does.
+fn after_run(step: &str) -> String {
+    let lines = workflow::lines(step);
+    lines[run_block(&lines)].join("\n")
+}
+
+/// `run_block` returns the indices of the lines of the [`workflow::scalar`] under the one line
+/// `run: |` among the keys of the step that `lines` hold, which stand two spaces deeper than the step's
+/// first line.
 ///
 /// # Panics
 ///
 /// The step has no line, its keys hold other than one line `run: |`, trailing white space ignored, or
 /// [`workflow::scalar`] panics on the block.
-fn after_run(step: &str) -> String {
-    let lines = workflow::lines(step);
+fn run_block(lines: &[String]) -> std::ops::Range<usize> {
     let keys = workflow::indent(&lines[0]) + 2;
-    let header = workflow::only(&lines, &format!("{}run: |", " ".repeat(keys)));
-    lines[workflow::scalar(&lines, header)].join("\n")
+    let header = workflow::only(lines, &format!("{}run: |", " ".repeat(keys)));
+    workflow::scalar(lines, header)
 }
 
 /// The step's `env:` passes event values to the shell as data, keeping them separate from the shell
@@ -841,38 +851,52 @@ fn generated_diff(workflow: &Workflow) {
 
 #[cfg(target_os = "linux")]
 fn diff_body(workflow: &Workflow) -> String {
-    shell_text(&workflow.step_named("Diff of the reviewed commits"))
+    shell_text(&workflow.step_source("Diff of the reviewed commits"))
 }
 
-/// `shell_text` returns the body of `step` with its indentation cut: the lines of [`after_run`], each
-/// less the block's own depth, the [`workflow::content_depth`] of those lines. A line of fewer
-/// spaces than that depth is an empty line of the block, as is each line of spaces where the block
-/// has no nonblank one. The end of the text is not YAML's (YAML 1.2.2, section 8.1.1.2): its last
-/// line has no line feed, and empty lines behind the last nonblank one can stay.
+/// `shell_text` returns the text that Bash gets for the body of `step`, a step's source with its line
+/// feeds: the lines of [`run_block`], each less the block's own depth, the [`workflow::content_depth`]
+/// of those lines. A line of fewer spaces than that depth is an empty line of the block. The header
+/// `run: |` clips the block's end (YAML 1.2.2, section 8.1.1.2): the line feed of the last content line
+/// stays, where the source holds one, and the empty lines behind it go, so a block of blank lines alone
+/// is an empty text. A line of more spaces than the depth holds content and stays. This is a cut of the
+/// block under `run: |` and no YAML parser.
 ///
 /// # Panics
 ///
-/// [`after_run`] panics, or a line that the cut would read as empty holds another character than a
-/// space.
+/// [`run_block`] panics; a line of a block with content holds another character than a space within the
+/// block's depth; or a line of a block with none holds another character than a space.
 #[cfg(target_os = "linux")]
 fn shell_text(step: &str) -> String {
-    let body = after_run(step);
-    let depth = workflow::content_depth(&workflow::lines(&body));
-    let margin = " ".repeat(depth);
-    let cut: Vec<&str> = body
-        .split('\n')
-        .map(|line| {
-            let text = line.strip_prefix(&margin).filter(|_| depth > 0);
-            text.unwrap_or_else(|| {
+    let lines = workflow::lines(step);
+    let block = run_block(&lines);
+    let depth = workflow::content_depth(&lines[block.clone()]);
+    let source: Vec<&str> = step.split_inclusive('\n').collect();
+    let mut text = String::new();
+    for line in &source[block] {
+        let blank = line.trim_end_matches('\n').bytes().all(|byte| byte == b' ');
+        let cut = match depth {
+            Some(depth) => line.strip_prefix(&" ".repeat(depth)).unwrap_or_else(|| {
                 assert!(
-                    line.bytes().all(|byte| byte == b' '),
+                    blank,
                     "the body's line {line:?} starts with the {depth} spaces of its block"
                 );
+                line.trim_start_matches(' ')
+            }),
+            None => {
+                assert!(
+                    blank,
+                    "the line {line:?} of a body with no nonblank line holds spaces alone"
+                );
                 ""
-            })
-        })
-        .collect();
-    cut.join("\n")
+            }
+        };
+        text.push_str(cut);
+    }
+    let content = text.trim_end_matches('\n').len();
+    let feed = usize::from(content > 0 && text.len() > content);
+    text.truncate(content + feed);
+    text
 }
 
 /// Under a header with no indentation indicator, as `run: |`, YAML cuts the indentation of a block's
@@ -894,32 +918,73 @@ fn a_body_that_stands_deeper_than_ten_spaces_is_cut_by_its_own_depth() {
 /// A blank line with fewer spaces than the block's depth is an empty line of the block, and one with
 /// more, behind the first nonblank line, keeps those beyond the depth (YAML 1.2.2, sections 6.4 and
 /// 8.1.2). The first nonblank line `one` sets the depth, and the blank lines ahead of it do not.
+/// The header `run: |` clips the block (section 8.1.1.2): behind the line `one` its text ends with that
+/// line's line feed alone, whether no empty line or two stand ahead of the key that ends the block, and
+/// a block of blank lines alone is an empty text. At the end of the source a last line keeps its line
+/// feed where it has one and gains none.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_blank_line_of_fewer_spaces_than_the_bodys_depth_is_an_empty_line() {
     let step = "      - name: Blank\n        run: |\n    \n          \n          one\n\n  \n            \n          two";
     assert_eq!(shell_text(step), "\n\none\n\n\n  \ntwo");
-    let blank = "      - name: Blank\n        run: |\n    \n            ";
-    assert_eq!(shell_text(blank), "\n", "a block of blank lines alone");
+    let one = "      - name: Clip\n        run: |\n          one";
+    for (behind, clipped) in [
+        ("\n        env:\n", "one\n"),
+        ("\n\n          \n        env:\n", "one\n"),
+        ("\n\n\n", "one\n"),
+        ("\n", "one\n"),
+        ("", "one"),
+    ] {
+        let step = format!("{one}{behind}");
+        assert_eq!(shell_text(&step), clipped, "{step:?}");
+    }
+    let blank = "      - name: Blank\n        run: |\n    \n            \n        env:\n";
+    assert_eq!(shell_text(blank), "", "a block of blank lines alone");
+}
+
+/// A block that holds no nonblank line has no depth, so its refusal of a tab names the line and what it
+/// holds and no count of spaces that the line lacks.
+#[cfg(target_os = "linux")]
+#[test]
+#[should_panic(
+    expected = r#"the line "         \t\n" of a body with no nonblank line holds spaces alone"#
+)]
+fn a_line_with_a_tab_in_a_body_of_blank_lines_alone_is_refused() {
+    shell_text("      - name: Tab\n        run: |\n    \n         \t\n        env:\n");
+}
+
+/// The counts are worked by hand. YAML indents by spaces alone, so a tab behind twelve of them ends the
+/// indentation. A first line with no indentation has the depth zero, and lines with no content have no
+/// depth, which is another answer.
+#[test]
+fn a_content_depth_counts_spaces_alone_and_is_none_without_content() {
+    let depth = |text: &str| workflow::content_depth(&workflow::lines(text));
+    let read = ["            \tword", "\n  \nword", "", "  \n\n    "].map(depth);
+    assert_eq!(read, [Some(12), Some(0), None, None]);
 }
 
 /// YAML counts spaces alone as indentation. A tab inside the block's depth is therefore another
-/// character than indentation, and the cut refuses its line and reads no empty line there.
+/// character than indentation, and the cut refuses its line and reads no empty line there. The block
+/// stands twelve spaces deep and the tab behind eleven: a cut of ten, the depth of the committed bodies,
+/// takes the line.
 #[cfg(target_os = "linux")]
 #[test]
-#[should_panic(expected = "starts with the 10 spaces of its block")]
+#[should_panic(expected = "starts with the 12 spaces of its block")]
 fn a_line_with_a_tab_inside_the_bodys_depth_is_refused() {
-    shell_text("      - name: Tab\n        run: |\n          one\n         \t\n          two");
+    shell_text(
+        "      - name: Tab\n        run: |\n            one\n           \t\n            two",
+    );
 }
 
 /// A block scalar holds no comment: YAML reads each line of it as content, one that starts with `#`
 /// as any other (YAML 1.2.2, sections 6.6 and 8.1.2). Such a line is the first nonblank one here, so
-/// it sets the block's depth, and the line behind it keeps the two spaces by which it stands deeper.
-/// A cut that takes its depth from the first line that is no comment reads no line of this block.
+/// it sets the block's depth of twelve spaces, and the line behind it keeps the two by which it stands
+/// deeper. A cut that takes its depth from the first line that is no comment reads no line of this
+/// block, and a cut of ten leaves two spaces ahead of the `#`.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_comment_as_the_first_line_of_a_body_sets_the_bodys_depth() {
-    let step = "      - name: Note\n        run: |\n          # one\n            two";
+    let step = "      - name: Note\n        run: |\n            # one\n              two";
     assert_eq!(shell_text(step), "# one\n  two");
 }
 
@@ -1172,7 +1237,13 @@ fn ended(first: &str, body: &str) -> End {
     left(children::fetch(&format!("{first}\n{body}"), "token"))
 }
 
-/// `left` returns what a run left. A run that started no `git` call has no record of one.
+/// `left` returns what a run left. A run that started no `git` call has no record of one: the arm of no
+/// start returns no call and reads no record.
+///
+/// # Panics
+///
+/// `left` panics on a run with a start where [`children::Transcript::complete`] does: the record cannot
+/// be read, is malformed, or holds another count of calls than the starts.
 #[cfg(target_os = "linux")]
 fn left((run, transcript): (Run, children::Transcript)) -> End {
     let git = match transcript.started {
@@ -1445,7 +1516,7 @@ fn compared(code: i32, stderr: &str) -> End {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_base_branch_whose_name_differs_from_the_default_branchs_in_case_ends_the_first_step() {
-    let body = shell_text(&Workflow::read().step_named(EXACT_BASE));
+    let body = shell_text(&Workflow::read().step_source(EXACT_BASE));
     let rule = "the base branch's name is not the default branch's name, compared byte for byte\n";
     let mut pairs: Vec<(String, &str)> = (1..16_u32)
         .map(|capitals| {
@@ -1472,7 +1543,7 @@ fn a_base_branch_whose_name_differs_from_the_default_branchs_in_case_ends_the_fi
 #[cfg(target_os = "linux")]
 #[test]
 fn a_base_branch_named_as_the_default_branch_passes_the_first_step() {
-    let body = shell_text(&Workflow::read().step_named(EXACT_BASE));
+    let body = shell_text(&Workflow::read().step_source(EXACT_BASE));
     for name in ["main", "Main"] {
         assert_eq!(
             left(children::first_step(&body, name, name)),
@@ -1483,73 +1554,90 @@ fn a_base_branch_named_as_the_default_branch_passes_the_first_step() {
 }
 
 /// The step's `env` stands in the environment of the body's process, so a child process reads both
-/// names. It reads no variable of the diff step's `env`: a step's `env` reaches that step alone.
-/// The body is one command: it starts `sh` with the process id of the Bash that runs the body as
+/// names. The body is one command: it starts `sh` with the process id of the Bash that runs the body as
 /// its operand. `sh` holds the id of the process that started it in `PPID`, prints its line where
 /// the two ids are equal, and becomes `printenv` by `exec`, so the process that reads the names is
 /// a child of that Bash. Where Bash becomes the command in its own process, as it does for the one
 /// command of a command string, the reader's parent is the test process and the line is missing.
-/// `printenv` prints the value of each variable it finds, in the order of its arguments, and exits 1
-/// where it misses one. Neither name is `main`, the diff step's `BASE_REF`, so each printed value
-/// tells its variable. The base branch's name holds a `$`, as a branch's name may, and the child
-/// reads it whole: the environment hands a name over as data, where a line of the body's text
-/// that set it would have the shell expand it.
+/// `printenv` prints the value of each of its two operands that it finds, in their order, and exits 1
+/// where it misses one, so the case holds the parent's line and the two values and prints no other
+/// variable. Neither name is `main`, the diff step's `BASE_REF`, so each printed value tells its
+/// variable. The base branch's name holds a `$`, as a branch's name may, and the child reads it whole:
+/// the environment hands a name over as data. In the text of a body the same name would keep its `$`
+/// in single quotes or behind a backslash alone; bare or in double quotes the shell would expand it.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_child_process_of_the_first_steps_body_reads_both_names_and_no_variable_of_the_diff_step() {
+fn a_child_process_of_the_first_steps_body_reads_both_names() {
     let body = concat!(
         r#"sh -c '[ "$PPID" = "$1" ] && echo "a child of the shell that runs the body"; "#,
-        r#"exec printenv BASE_BRANCH DEFAULT_BRANCH GH_TOKEN BASE_REF HEAD_SHA' sh "$$""#,
+        r#"exec printenv BASE_BRANCH DEFAULT_BRANCH' sh "$$""#,
     );
     let read = End {
         stdout: "a child of the shell that runs the body\nre$lease\ntrunk\n".to_owned(),
-        ..compared(1, "")
+        ..compared(0, "")
     };
     assert_eq!(left(children::first_step(body, "re$lease", "trunk")), read);
 }
 
 /// A step's `env` reaches that step alone, and the harness clears the environment ahead of the
-/// variables it sets. The first step's body therefore holds its two names and another step's body
-/// the diff step's three, each beside `PATH`, the runner's three variables and the stand-ins' three
-/// that the harness sets, and no variable of the test process. `compgen -e` prints the name of each
-/// exported variable and no value; Bash exports `PWD` and `SHLVL` by itself.
+/// variables it sets. Bash therefore starts the first step's body with that step's two names and the
+/// diff step's body with that step's three, each beside the job's `STABLE`, `PATH`, the runner's three
+/// variables and the stand-ins' three, and with no variable of the test process. The body reads the
+/// names it was started with from `/proc/self/environ`, which Bash opens itself, up to the first `=` of
+/// each entry, and prints no value of them. `compgen -e` then prints the name of each variable that the
+/// running Bash exports: Bash adds `PWD` and `SHLVL` by itself, so this list cannot tell a harness that
+/// set either. Last the body prints the pin, which is the one that the workflow's `env` gives the job.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_steps_body_holds_its_own_env_and_the_harnesss_variables_and_no_other_variable() {
-    let exported = |run: (Run, children::Transcript)| {
+fn the_first_and_diff_shells_receive_the_job_step_and_fixture_environment() {
+    let body = concat!(
+        "exec 3< /proc/self/environ\n",
+        "while IFS= read -r -d '' entry <&3; do printf 'started %s\\n' \"${entry%%=*}\"; done\n",
+        "compgen -e | sed 's/^/exports /'\n",
+        "printf 'pin \"%s\"\\n' \"$STABLE\"\n",
+    );
+    let pin = Workflow::read().job_env().remove("STABLE");
+    let pin = pin.expect("the job's `env` holds `STABLE`");
+    let read = |run: (Run, children::Transcript)| {
         let End {
             code,
             stdout,
             stderr,
             ..
         } = left(run);
-        let mut names: Vec<String> = stdout.lines().map(str::to_owned).collect();
-        names.sort_unstable();
-        (code, names, stderr)
+        let mut lines: Vec<String> = stdout.lines().map(str::to_owned).collect();
+        lines.sort_unstable();
+        (code, lines, stderr)
     };
     let held = |step: &[&str]| {
         let runner = ["GITHUB_REPOSITORY", "GITHUB_SERVER_URL", "RUNNER_TEMP"];
         let stand_ins = ["GH_CALLS", "GIT_CALLS", "GIT_INFO"];
-        let all = [step, &runner, &stand_ins, &["PATH", "SHLVL", "PWD"]].concat();
-        let mut names: Vec<String> = all.into_iter().map(str::to_owned).collect();
-        names.sort_unstable();
-        (Some(0), names, String::new())
+        let started = [step, &runner, &stand_ins, &["PATH", "STABLE"]].concat();
+        let exports = [&started[..], &["SHLVL", "PWD"]].concat();
+        let started = started.iter().map(|name| format!("started {name}"));
+        let exports = exports.iter().map(|name| format!("exports {name}"));
+        let mut lines: Vec<String> = started.chain(exports).collect();
+        lines.push(format!("pin {pin}"));
+        lines.sort_unstable();
+        (Some(0), lines, String::new())
     };
     assert_eq!(
-        exported(children::first_step("compgen -e", "release", "trunk")),
+        read(children::first_step(body, "release", "trunk")),
         held(&["BASE_BRANCH", "DEFAULT_BRANCH"]),
         "the first step's body"
     );
     assert_eq!(
-        exported(children::fetch("compgen -e", "token")),
+        read(children::fetch(body, "token")),
         held(&["GH_TOKEN", "BASE_REF", "HEAD_SHA"]),
-        "the body of another step"
+        "the diff step's body"
     );
 }
 
-/// The runner starts a step that names no `shell` as `bash -e`, without `pipefail`. A compare that
-/// fails left of a pipeline's last command does not end the body; the same compare as a command of
-/// its own does.
+/// The runner starts a step as `bash -e <file>`, without `pipefail`, where neither the step names a
+/// `shell` nor the workflow or the job sets `defaults.run.shell`. [`Workflow::job`] holds the lines that
+/// would set such a default, and the case on the job's first step holds that step's keys. A compare
+/// that fails left of a pipeline's last command does not end the body; the same compare as a command
+/// of its own does.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_failed_compare_left_of_a_pipeline_passes_and_one_on_its_own_ends_the_first_steps_body() {
@@ -1564,49 +1652,70 @@ fn a_failed_compare_left_of_a_pipeline_passes_and_one_on_its_own_ends_the_first_
 
 /// `SHELLOPTS` holds the name of each option that `set -o` reports as on. A noninteractive Bash
 /// turns `braceexpand`, `hashall` and `interactive-comments` on by itself and no other option. The
-/// runner's `bash -e` adds `errexit` alone, so the first step's body runs under those four: under
-/// `nounset` a name that the step's `env` lacks would end a body that the runner runs on. A body
-/// that [`children::fetch`] runs keeps `pipefail` beside the four.
+/// runner's `bash -e` adds `errexit` alone, so each body of these cases starts under those four, the
+/// first step's and the diff step's, and a body that needs `pipefail` or `nounset` sets it itself. Under
+/// a startup `nounset` a noninteractive Bash would end a body at an expansion of a variable that is not
+/// set, where the expansion gives no default; a name that the body never expands ends nothing.
 #[cfg(target_os = "linux")]
 #[test]
-fn the_first_steps_body_runs_under_errexit_alone_and_another_steps_body_under_pipefail_as_well() {
+fn the_first_step_and_fetch_shells_start_with_only_errexit_added() {
     let body = r#"echo "$SHELLOPTS""#;
-    let on = |options: &str| End {
-        code: Some(0),
-        requests: Vec::new(),
-        git: Vec::new(),
-        stdout: format!("{options}\n"),
-        stderr: String::new(),
+    let on = End {
+        stdout: "braceexpand:errexit:hashall:interactive-comments\n".to_owned(),
+        ..compared(0, "")
     };
-    let runner = "braceexpand:errexit:hashall:interactive-comments";
-    assert_eq!(left(children::first_step(body, "main", "main")), on(runner));
-    assert_eq!(
-        left(children::fetch(body, "token")),
-        on(&format!("{runner}:pipefail"))
-    );
+    assert_eq!(left(children::first_step(body, "main", "main")), on);
+    assert_eq!(left(children::fetch(body, "token")), on);
 }
 
-/// The runner writes the body of a step that names no `shell` to a file and starts `bash -e` with
-/// that file's path, so Bash runs the body as a script: `$0` and `BASH_SOURCE[0]` name the file, and
-/// `$-` holds `e` beside the `h` and `B` that a noninteractive Bash turns on by itself. Where the
-/// body is the operand of `-c`, `$0` is the name Bash was started under, `BASH_SOURCE[0]` is unset
-/// and `$-` holds a `c` as well, so a body that reads its own file ends at another status there.
-/// The body prints `$0` without the working directory, which is the scratch tree, whether
-/// `BASH_SOURCE[0]` is set, and `$-`; it then ends at exit 0 only where `$0` names a regular file
-/// and `BASH_SOURCE[0]` equals it. The first line is `step.sh`: the file stands in the scratch tree
-/// and outside its `bin/`.
+/// A body that both of the suite's launches of a later step run: [`children::fetch`] and the cases on
+/// real git. It prints the script's path below `RUNNER_TEMP` and the letters `c` and `e` of `$-`, and
+/// goes on only where `$0` names a regular file that is the body's source. It sets no option, so a
+/// failure left of a pipeline's last command passes, and the next one ends the body at 1 with
+/// [`LAUNCHED`] on standard output. A body that is the operand of `-c` ends ahead of `piped`, and so
+/// does one under a startup `pipefail`; one with no `-e` prints `late` as well.
+#[cfg(target_os = "linux")]
+const LAUNCH: &str = r#"printf '%s\n' "${0#"$RUNNER_TEMP"/}" "${-//[^ce]/}"
+[ -f "$0" ]
+[ "${BASH_SOURCE[0]}" = "$0" ]
+false | true
+echo piped
+false
+echo late
+"#;
+#[cfg(target_os = "linux")]
+const LAUNCHED: &str = "step.sh\ne\npiped\n";
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_diff_steps_body_starts_as_a_script_file_under_errexit_alone() {
+    let ended = End {
+        stdout: LAUNCHED.to_owned(),
+        ..compared(1, "")
+    };
+    assert_eq!(left(children::fetch(LAUNCH, "token")), ended);
+}
+
+/// The runner's `bash -e` gets the path of a file that holds the step's commands, so Bash runs the body
+/// as a script: `$0` and `BASH_SOURCE[0]` name the file, and `$-` holds `e` and no `c`. Where the body
+/// is the operand of `-c`, `$0` is the name Bash was started under, `BASH_SOURCE[0]` is unset and `$-`
+/// holds a `c`, so a body that reads its own file ends at another status there. The body prints `$0`
+/// without the working directory, which is the scratch tree, whether `BASH_SOURCE[0]` is set, and
+/// the letters `c` and `e` of `$-`, since the other options that Bash turns on by itself are no part of
+/// the runner's start. It then ends at exit 0 only where `$0` names a regular file and `BASH_SOURCE[0]`
+/// equals it. The first line is `step.sh`: the file stands in the scratch tree and outside its `bin/`.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_first_steps_body_runs_as_a_script_file_of_its_scratch_tree_and_as_no_command_string() {
     let body = concat!(
-        r#"printf '%s\n' "${0#"$PWD"/}" "${BASH_SOURCE[0]+set}" "$-""#,
+        r#"printf '%s\n' "${0#"$PWD"/}" "${BASH_SOURCE[0]+set}" "${-//[^ce]/}""#,
         "\n",
         r#"[ -f "$0" ]"#,
         "\n",
         r#"[ "${BASH_SOURCE[0]}" = "$0" ]"#,
     );
     let script = End {
-        stdout: "step.sh\nset\nehB\n".to_owned(),
+        stdout: "step.sh\nset\ne\n".to_owned(),
         ..compared(0, "")
     };
     assert_eq!(left(children::first_step(body, "main", "main")), script);
@@ -1661,9 +1770,11 @@ fn the_first_step_reads_both_names_from_its_environment_and_its_body_holds_no_ex
 /// under its working directory is a directory, the one the harness made, compares `printed` byte
 /// for byte with that path and one line feed, and prints a fixed mark behind the comparison: the
 /// path can hold a byte outside UTF-8, and the case reads the child's output as text. The last call
-/// has no argument, and the body prints the status it ends with. Two further runs put a program
-/// that prints `GIT_INFO` and one line feed in the stand-in's place: with the status 0 the mark is
-/// printed, and with the status 1 the body ends with that status ahead of the mark.
+/// has no argument, and the body prints the status it ends with. Three further runs put a program in
+/// the stand-in's place that prints `GIT_INFO` and one line feed: with the status 0 the mark is
+/// printed, with the status 1 the body ends with that status ahead of the mark, and with a NUL ahead of
+/// the line feed `cmp` finds two texts that differ and the body ends at 1. A comparison through a
+/// command substitution, which drops a NUL and the line feeds at the end, passes that program.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_git_stand_in_records_each_value_whole() {
@@ -1727,16 +1838,20 @@ fn whole_values_under(root: &Path) -> Vec<PathBuf> {
         ]
     );
     let mut trees = vec![transcript.tree];
-    for (status, code, stdout) in [(0, 0, format!("{mark}\n")), (1, 1, String::new())] {
+    for (end, status, code, stdout) in [
+        ("\\n", 0, 0, format!("{mark}\n")),
+        ("\\n", 1, 1, String::new()),
+        ("\\0\\n", 0, 1, String::new()),
+    ] {
         let planted = format!(
-            "printf '%s\\n' 'printf \"%s\\n\" \"$GIT_INFO\"' 'exit {status}' > planted\n{}",
+            "printf '%s\\n' 'printf \"%s{end}\" \"$GIT_INFO\"' 'exit {status}' > planted\n{}",
             probe("planted")
         );
         let (run, transcript) = fetch_under(root, &planted, "token");
         assert_eq!(
             (run.code, run.stdout.as_str()),
             (Some(code), stdout.as_str()),
-            "a program that prints the info directory and exits {status}: {run:?}"
+            "a program that prints the info directory and `{end}` and exits {status}: {run:?}"
         );
         trees.push(transcript.tree);
     }

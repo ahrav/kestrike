@@ -1242,7 +1242,7 @@ fn a_blank_line_deeper_than_the_first_line_of_the_body_behind_it_is_refused() {
     let header =
         "          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n        run: |\n";
     let behind = format!("{header}    \n           \n          :\n");
-    let refused = "the first nonblank line under \"        run: |\" holds more than 10 spaces";
+    let refused = "a blank line ahead of the first nonblank line under \"        run: |\" holds more than 10 spaces";
     refuses(isolated_runner, &[(&[(header, &behind)], refused)]);
 }
 

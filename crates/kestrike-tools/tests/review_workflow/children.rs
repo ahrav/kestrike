@@ -1,8 +1,8 @@
 //! The `bash` runs of the review workflow cases. Each call of [`fetch`], [`first_step`], [`classed`]
 //! and [`tree`] builds a new [`Tree`] and writes each stand-in of its `bin/` with [`executable`];
 //! before a child starts, each of those it needs must be the first program of its name on the
-//! child's `PATH` that this process may execute. [`first_step`] and [`classed`] write the body and
-//! [`tree`] the stand-in of `scripts/tool.sh` as a plain file, which `bash` reads by its path.
+//! child's `PATH` that this process may execute. The runs of a step's body and [`classed`] write the
+//! body and [`tree`] the stand-in of `scripts/tool.sh` as a plain file, which `bash` reads by its path.
 //! [`bounded`] starts the child with the null device as standard input, pipes for both output
 //! streams and a process group of its own.
 
@@ -19,7 +19,7 @@ use crate::pre_push_checks::push::Run;
 use crate::restart::{bounded, executable};
 use crate::scratch_support::{executable_on, scratch_root};
 
-use super::workflow::{BASE_REF, HEAD_SHA, REPO, read};
+use super::workflow::{BASE_REF, HEAD_SHA, REPO, STABLE, read};
 use super::{Tree, directory, write};
 
 /// The longest run of a child, on the monotonic clock.
@@ -286,55 +286,48 @@ pub fn first(binaries: &Path, path: &OsStr, name: &str) {
     assert_eq!(found, binaries.join(name), "{name} on the child's PATH");
 }
 
-/// `fetch` runs `body` as `bash --noprofile --norc -eo pipefail -c <body>` in a scratch tree with the
-/// `gh` and `git` stand-ins first on `PATH`. The child gets `PATH`, the variables of the workflow's
-/// step set to one pull request, `GH_TOKEN` as `token`, the stand-ins' `GH_CALLS`, `GIT_CALLS` and
-/// `GIT_INFO`, and no other variable of the test process: under these options noninteractive `bash`
-/// still runs the file a caller's `BASH_ENV` names, and a caller's `GIT_CONFIG_*` would stand in the
-/// record. A
-/// record of `git` that was never created reads as the error of its read, a missing file of starts as
-/// no start, and a missing record of `gh` as no request.
+/// `fetch` runs `body` as [`step_under`] does in a scratch tree, with the three entries of the diff
+/// step's `env`: `GH_TOKEN` as `token`, `BASE_REF` and `HEAD_SHA`, set to one pull request. A record of
+/// `git` that was never created reads as the error of its read, a missing file of starts as no start,
+/// and a missing record of `gh` as no request.
 pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
     fetch_under(scratch_root(), body, token)
 }
 
-/// `fetch_under` is [`fetch`] with its scratch tree under `root`. The tree's paths reach the child
-/// in its environment and its working directory, as the file system holds them.
+/// `fetch_under` is [`fetch`] with its scratch tree under `root`. The tree's paths reach the child in
+/// its environment, its working directory and the path of its script, as the file system holds them.
 pub fn fetch_under(root: &Path, body: &str, token: &str) -> (Run, Transcript) {
-    let args = ["--noprofile", "--norc", "-eo", "pipefail", "-c", body];
     let env = [
         ("GH_TOKEN", token),
         ("BASE_REF", BASE_REF),
         ("HEAD_SHA", HEAD_SHA),
     ];
-    step_under(root, |_| args.map(OsString::from).into(), &env)
+    step_under(root, body, &env)
 }
 
-/// `first_step` runs `body` as `bash -e <file>`, as the hosted runner starts a step that names no
-/// `shell`: it writes `body` as the plain file `step.sh` of the scratch tree, beside the tree's
-/// `bin/`, and hands `bash` the one option `-e` and that file's path, so `bash` runs the body as a
-/// script. The child gets the environment of [`fetch`] with the two entries of the first step's
-/// `env`, `BASE_BRANCH` as `base` and `DEFAULT_BRANCH` as `default`, in place of the diff step's
-/// `GH_TOKEN`, `BASE_REF` and `HEAD_SHA`, so each process that the body starts inherits both names.
+/// `first_step` runs `body` as [`step_under`] does in a scratch tree, with the two entries of the first
+/// step's `env`, `BASE_BRANCH` as `base` and `DEFAULT_BRANCH` as `default`, so each process that the
+/// body starts inherits both names.
 pub fn first_step(body: &str, base: &str, default: &str) -> (Run, Transcript) {
     let env = [("BASE_BRANCH", base), ("DEFAULT_BRANCH", default)];
-    let script = |tree: &Path| {
-        let file = tree.join("step.sh");
-        write(&file, body);
-        vec![OsString::from("-e"), file.into_os_string()]
-    };
-    step_under(scratch_root(), script, &env)
+    step_under(scratch_root(), body, &env)
 }
 
-/// `step_under` makes a scratch tree under `root` and runs `bash` in it, as [`fetch`] states, with
-/// the arguments that `args` returns for the tree's path. `args` runs once, before `bash` starts, so
-/// a file that it writes into the tree stands there for the child. `env` holds the entries of the
-/// step's own `env`, and a variable of the harness stands over an entry of its name.
-fn step_under(
-    root: &Path,
-    args: impl FnOnce(&Path) -> Vec<OsString>,
-    env: &[(&str, &str)],
-) -> (Run, Transcript) {
+/// `step_under` makes a scratch tree under `root` with the `gh` and `git` stand-ins and runs `body` in
+/// it as `bash -e <file>`. The hosted runner starts a step so where the step names no `shell` and
+/// neither the workflow nor the job sets `defaults.run.shell`: [`super::workflow::Workflow::job`] holds
+/// the lines that would set a default.
+///
+/// The child gets `PATH` with the stand-ins first, the entries of `env`, the job's `STABLE`, three
+/// variables of the runner (`GITHUB_REPOSITORY`, `GITHUB_SERVER_URL` and `RUNNER_TEMP`), the stand-ins'
+/// `GH_CALLS`, `GIT_CALLS` and `GIT_INFO`, and no other variable of the test process: noninteractive
+/// `bash` runs the file a caller's `BASH_ENV` names, and a caller's `GIT_CONFIG_*` would stand in the
+/// record. A variable of the harness stands over an entry of its name.
+///
+/// The script is the file `step.sh` of the scratch tree, which is also the body's working directory, so
+/// a relative lookup in the body can find the script itself. The runner's file is a temporary one that
+/// holds the step's commands; its name and its place are no part of what these cases show.
+fn step_under(root: &Path, body: &str, env: &[(&str, &str)]) -> (Run, Transcript) {
     let scratch = Tree::under(root);
     let root = scratch.path();
     let binaries = root.join("bin");
@@ -348,13 +341,17 @@ fn step_under(
     first(&binaries, &path, "git");
     let record = root.join("git-calls");
     let asked = root.join("gh-calls");
+    let script = root.join("step.sh");
+    write(&script, body);
     let mut command = Command::new("bash");
     command
-        .args(args(root))
+        .arg("-e")
+        .arg(&script)
         .current_dir(root)
         .env_clear()
         .envs(env.iter().copied())
         .env("PATH", path)
+        .env("STABLE", STABLE)
         .env("GITHUB_REPOSITORY", REPO)
         .env("GITHUB_SERVER_URL", "https://github.com")
         .env("RUNNER_TEMP", root)
@@ -382,6 +379,16 @@ fn step_under(
         tree: root.to_path_buf(),
     };
     (run, transcript)
+}
+
+/// The step's `PATH` names two directories in which the case still finds `bash`, so a harness that let a
+/// step's entry stand over its own would start the body and fail in it: the first directory on the
+/// child's `PATH` is then no longer `bin/` of the scratch tree, where the stand-ins are.
+#[test]
+fn a_variable_of_the_harness_stands_over_a_steps_entry_of_its_name() {
+    let body = r#"[ "${PATH%%:*}" = "$PWD/bin" ]"#;
+    let run = step_under(scratch_root(), body, &[("PATH", "/usr/bin:/bin")]);
+    assert_eq!(super::left(run), super::compared(0, ""));
 }
 
 /// The `jq` stand-in answers the call `-rs <program> <file>` on a regular file: it prints `$JQ_LINE`

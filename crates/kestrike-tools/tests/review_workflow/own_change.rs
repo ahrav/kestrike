@@ -22,7 +22,7 @@ use crate::scratch_support::scratch_root;
 
 use super::children::{LIMIT, first, on_path};
 use super::workflow::{BASE_REF, REPO, STABLE, Workflow, only};
-use super::{Tree, directory, shell_text, write};
+use super::{LAUNCH, LAUNCHED, Tree, directory, shell_text, write};
 
 /// The `gh` stand-in answers the two calls of the diff step by asking git in the repository that
 /// `$HISTORY` names: for `api repos/<repository>/git/ref/heads/<name> --jq .object.sha` the commit of
@@ -254,15 +254,14 @@ impl Review {
 /// keys; these cases judge what the body does, so they reach their own assertions on a body that
 /// reads other variables than the frame's keys pass.
 pub fn committed_body(first: &str) -> String {
-    let lines = Workflow::read().lines;
-    let first = only(&lines, first);
+    let workflow = Workflow::read();
+    let lines = &workflow.lines;
+    let first = only(lines, first);
     let behind = lines[first + 1..].iter();
-    let behind = behind.take_while(|line| !line.starts_with("      - "));
-    let step: Vec<&str> = std::iter::once(&lines[first])
-        .chain(behind)
-        .map(String::as_str)
-        .collect();
-    shell_text(&step.join("\n"))
+    let behind = behind
+        .take_while(|line| !line.starts_with("      - "))
+        .count();
+    shell_text(&workflow.source(&lines[first..=first + behind]))
 }
 
 /// `checked_out` makes a scratch directory under `root`, writes `stand_in` as the program `name`
@@ -305,20 +304,23 @@ fn checked_out(
     (scratch, path)
 }
 
-/// `shell` returns the command `bash --noprofile --norc -eo pipefail -c <body>` in the checkout of
-/// `scratch`. The child gets `path` as its `PATH`, the Git variables of the history's repository,
-/// `RUNNER_TEMP` as the scratch directory, and no other variable of the test process; a caller adds
-/// the variables of its step.
-fn shell(scratch: &Tree, repository: &Repository, path: OsString, body: String) -> Command {
+/// `shell` writes `body` to the file `step.sh` of `scratch`, outside the checkout, and returns the
+/// command `bash -e <file>` in the checkout. The hosted runner starts a step so where the step names no
+/// `shell` and neither the workflow nor the job sets `defaults.run.shell`. The child gets `path` as its
+/// `PATH`, the Git variables of the history's repository, `RUNNER_TEMP` as the scratch directory, and no
+/// other variable of the test process; a caller adds the variables of its step.
+fn shell(scratch: &Tree, repository: &Repository, path: OsString, body: &str) -> Command {
     let isolated = repository.command("git");
     let git = isolated.get_envs().filter_map(|(name, value)| {
         let kept = name.as_encoded_bytes().starts_with(b"GIT_");
         value.filter(|_| kept).map(|value| (name, value))
     });
+    let script = scratch.path().join("step.sh");
+    write(&script, body);
     let mut command = Command::new("bash");
     command
-        .args(["--noprofile", "--norc", "-eo", "pipefail", "-c"])
-        .arg(body)
+        .arg("-e")
+        .arg(script)
         .current_dir(scratch.path().join("checkout"))
         .env_clear()
         .envs(git)
@@ -345,7 +347,7 @@ fn stepped(root: &Path, history: &History, head: &str) -> (Review, Output) {
     let repository = &history.repository;
     let (scratch, path) = checked_out(root, repository, head, "gh", GH);
     write(&scratch.path().join("checkout").join(&history.landed), "");
-    let mut command = shell(&scratch, repository, path, committed_body(DIFF_STEP));
+    let mut command = shell(&scratch, repository, path, &committed_body(DIFF_STEP));
     command
         .env("GH_TOKEN", "token")
         .env("GITHUB_REPOSITORY", REPO)
@@ -378,7 +380,7 @@ fn formatted(root: &Path, history: &History) -> (Review, Output) {
         &review.join("merge-base"),
         &format!("{}\n", history.rust_base),
     );
-    let mut command = shell(&scratch, repository, path, committed_body(FORMAT_STEP));
+    let mut command = shell(&scratch, repository, path, &committed_body(FORMAT_STEP));
     command
         .env("GITHUB_SHA_HEAD", &history.rust_head)
         .env("STABLE", STABLE);
@@ -398,6 +400,23 @@ fn reviewed(root: &Path, history: &History, head: &str) -> Review {
     let failure = String::from_utf8_lossy(&run.stderr);
     assert_eq!(run.status.code(), Some(0), "{failure}");
     review
+}
+
+/// [`shell`] starts a body as the other launch of the suite does: as a script file, here outside the
+/// checkout that the body runs in, and under `errexit` alone. [`LAUNCH`] states what each wrong start
+/// prints in the place of [`LAUNCHED`].
+#[test]
+fn a_body_on_real_git_starts_as_a_script_file_under_errexit_alone() {
+    let repository = Repository::under(scratch_root(), "review-launch");
+    let scratch = Tree::new();
+    directory(&scratch.path().join("checkout"));
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    let run = bounded(shell(&scratch, &repository, path, LAUNCH), LIMIT);
+    let streams = [run.stdout, run.stderr].map(|stream| String::from_utf8_lossy(&stream).into());
+    assert_eq!(
+        (run.status.code(), streams),
+        (Some(1), [LAUNCHED.to_owned(), String::new()])
+    );
 }
 
 /// The base branch's tip holds the landed commit, so for the head that merged it the merge base is
