@@ -1375,10 +1375,18 @@ fn a_record_that_leaves_the_pair_in_the_wait_for_the_pair_ends_the_wait_by_name(
 /// nomination's session ends with the refusal's text ahead of the log's record: the state directory holds
 /// no entry. In the initial one it records its log. A session that read no namespace records its log in
 /// the first row, and a nomination behind it stamps a witness with an offset clock.
+///
+/// OWN-LOG over a log that stands. The first session's client reads the shard's record, and its log then
+/// holds what it read, as a `FileLog` over the same file loads it. A second session over that state
+/// directory records the log empty again: the file loads the empty watermark and the session's client
+/// opens at it. A session that recorded its log only where none stood opens the second client at the
+/// first's watermark.
 #[test]
 fn a_nomination_s_session_in_another_time_namespace_ends_ahead_of_its_log_s_record() {
     use crate::host::config::tests::Scratch;
     use crate::host::time_namespace::Source;
+    use crate::storage::store::{FileLog, Watermark, WatermarkLog};
+    use std::os::fd::AsFd;
     let state = Scratch::new("nominate-time");
     let entries = || std::fs::read_dir(state.path("")).unwrap().count();
     let offset = super::session(&state.path(""), served(), &Source::reading(1));
@@ -1389,6 +1397,26 @@ fn a_nomination_s_session_in_another_time_namespace_ends_ahead_of_its_log_s_reco
     let initial = super::session(&state.path(""), served(), &Source::INITIAL);
     assert!(initial.is_ok(), "{:?}", initial.err());
     assert!(state.path(super::NOMINATE_LOG).exists());
+
+    let loaded = || {
+        let directory = std::fs::File::open(state.path("")).expect("the state directory");
+        let log = FileLog::in_dir(directory.as_fd(), super::NOMINATE_LOG).expect("the log");
+        log.load().expect("the log's watermark")
+    };
+    let mut first = initial.expect("the first session");
+    let read = first.read::<ShardRecord>(Key::Shard(shard()));
+    assert!(read.is_ok(), "{:?}", read.err());
+    let stood = loaded();
+    assert_ne!(
+        stood,
+        Watermark::default(),
+        "the log holds the first's read"
+    );
+    drop(first);
+    let second = super::session(&state.path(""), served(), &Source::INITIAL);
+    let second = second.expect("a session over a log that stands");
+    assert_eq!(loaded(), Watermark::default());
+    assert_eq!(second.watermark(), &Watermark::default());
 }
 
 /// Records host C's attach over `store` through the reconciler, as a zone loop records a third host's.
