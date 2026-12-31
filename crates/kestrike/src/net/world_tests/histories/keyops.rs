@@ -109,13 +109,17 @@
 //! key and a lookup on a reader registered before the close are each refused
 //! `Closed`; close service then returns every slot and frees every fill
 //! record. `k5-open-admits` runs the same three operations with admission
-//! open, and each is admitted. `k5-closed-admits-nothing` judges its three
-//! answers in turn, so its control ends at the first of them, the
-//! publication's rule. `k5-open-fill-judged-closed` is a second control:
-//! the owner closes, the storage's admission stays open, and the check
-//! fails the admitted fill through the rule `a fill admitted after the
-//! cache closed`. `k5-lookup-after-close` judges the lookup alone: it
-//! closes admission with no fill begun, and a lookup of the resident key on
+//! open, and each is admitted. `k5-closed-admits-nothing` begins the fill
+//! behind either answer to the publication. Its control admits both on a
+//! storage whose history marks no close, and ends at the publication's
+//! rule, as does each other answer to the fill behind an admitted
+//! publication. Where the history marks the close, an admission of both
+//! ends at the fill's rule; no registered control reaches that end.
+//! `k5-open-fill-judged-closed` is a second control: the owner closes, the
+//! storage's admission stays open, and the check fails the admitted fill
+//! through the rule `a fill admitted after the cache closed`.
+//! `k5-lookup-after-close` judges the lookup alone: it closes admission
+//! with no fill begun, and a lookup of the resident key on
 //! a reader registered before the close is refused `Closed`; close service
 //! then returns every slot. `k5-lookup-open-leased` runs the same steps
 //! with the close skipped: the open storage leases the lookup.
@@ -1415,10 +1419,14 @@ pub(super) fn close_storage(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     mark(world, STORAGE_CLOSED)
 }
 
-/// Publishes the kept fill, begins a fill of key 2 and looks key 1 up, and
-/// judges each answer as one a closed storage gives: `Closed` three times
-/// marks the check, an admitted operation is the violation its rule names,
-/// and any other refusal leaves the premise unformed.
+/// Publishes the kept fill, begins a fill of key 2 behind either answer to
+/// the publication, and looks key 1 up. `Closed` three times marks the
+/// check. An admitted fill behind a refused publication, and one behind an
+/// admitted publication where the history marks the storage's close, is the
+/// violation of the fill's rule. Every other answer to the fill behind an
+/// admitted publication is the violation of the publication's rule, and an
+/// admitted lookup is the violation of its own. Any other refusal behind no
+/// admitted operation leaves the premise unformed.
 fn closed_admits_nothing(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let published = match publication(world, now, live_deadline(now), FillPublishError::Closed) {
         Answer::Refused => false,

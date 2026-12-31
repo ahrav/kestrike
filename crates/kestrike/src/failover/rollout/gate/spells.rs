@@ -20,6 +20,7 @@ struct Spell {
     generation: ShardGeneration,
     began_us: u64,
     ran_us: u64,
+    carried_us: u64,
     heard_us: Option<u64>,
 }
 
@@ -44,6 +45,7 @@ impl Spells {
         self.unheard();
         for spells in [&mut self.owners, &mut self.standbys] {
             spells.retain(|_, spell| {
+                spell.carried_us = spell.ran_us;
                 let began_us = moved(spell.began_us);
                 spell.began_us = began_us.unwrap_or(spell.began_us);
                 began_us.is_some()
@@ -64,6 +66,12 @@ impl Spells {
 
     pub(super) fn owner_ran_us(&self, record: &ShardRecord) -> Option<u64> {
         spell(&self.owners, record, record.owner).map(|spell| spell.ran_us)
+    }
+
+    /// The part of [`Self::owner_ran_us`] that this gate heard itself.
+    pub(super) fn owner_heard_us(&self, record: &ShardRecord) -> Option<u64> {
+        let held = spell(&self.owners, record, record.owner);
+        held.map(|spell| spell.ran_us.saturating_sub(spell.carried_us))
     }
 
     pub(super) fn owner_began_us(&self, record: &ShardRecord) -> Option<u64> {
@@ -114,6 +122,7 @@ fn heard(
                 generation: record.generation,
                 began_us: now_us,
                 ran_us: 0,
+                carried_us: 0,
                 heard_us: Some(now_us),
             },
         };
