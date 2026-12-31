@@ -16,7 +16,6 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -32,7 +31,7 @@ use rustix::process::{
 
 use super::support::{
     BINARY, Done, EXPECT, FAILED, Fixture, PASSED, append, at, chmod, code_of, executable, members,
-    private_dir, read, restored, text, write,
+    private_dir, read, restored, state_of, text, write,
 };
 use crate::fis_support::role_aws::{object, string};
 use crate::process_support::Pinned;
@@ -1187,9 +1186,9 @@ fn a_snapshot_reads_each_file_as_text_and_enters_no_linked_or_unlistable_directo
 
 const STUB_STARTS: &str = "RED_GREEN_STUB_STARTS";
 const STUB_ROLE: &str = "red_green::standins::stub";
-const FEEDER_STARTED: &str = "RED_GREEN_FEEDER_STARTED";
-const FEEDER_ROLE: &str = "red_green::standins::feeder";
-/// `WAIT` bounds each stub or feeder wait and each direct start of a stand-in.
+const LESSOR_STARTED: &str = "RED_GREEN_LESSOR_STARTED";
+const LESSOR_ROLE: &str = "red_green::standins::lessor";
+/// `WAIT` bounds each stub or lessor wait and each direct start of a stand-in.
 const WAIT: Duration = Duration::from_secs(60);
 
 /// `stub_runner` writes at `path` the POSIX `sh` stub runner: it starts this test executable in the
@@ -1205,8 +1204,9 @@ pub fn stub_runner(path: &Path, starts: &Path) {
 /// In the leg's `stub` mode `stop`, from `plan.json`, the stub prints a traceback line and exits 1
 /// before it starts the tool. In the other modes it forwards the arguments after `--` to the built
 /// tool, and its mode can drop the verdict or the announcement, remove the stderr file, announce the
-/// base leg's artifact, or, in `fifo` mode, move the artifact aside and leave a named pipe in its
-/// place that [`feeder`] fills once the stub has exited. In `holder` mode, the stub writes its process
+/// base leg's artifact, leave a named pipe with no writer in the artifact's place (`pipe`), or, in
+/// `leased` mode, leave a write lease on the leg's `attempt-1.stdout`
+/// that [`lessor`] holds until the case has sent its signal. In `holder` mode, the stub writes its process
 /// ID to `stub.pid`, leaves a `sleep` that holds its standard error open, records the `sleep` process
 /// ID in `holder.pid`, and exits with the tool's output.
 #[test]
@@ -1284,7 +1284,19 @@ fn stub() {
                 base.join("artifact.json").display()
             ));
         }
-        "fifo" => fed(&own, &state.join(format!("{leg}-fed"))),
+        "pipe" => {
+            fs::remove_file(&own).expect("the artifact goes");
+            let mut made = Command::new("/usr/bin/mkfifo");
+            made.arg(&own).stdin(Stdio::null());
+            assert!(
+                made.status().expect("mkfifo runs").success(),
+                "the pipe is made"
+            );
+        }
+        "leased" => leased(
+            &own.with_file_name("attempt-1.stdout"),
+            &state.join(format!("{leg}-leased")),
+        ),
         "holder" => held(&state, &err),
         _ => {}
     }
@@ -1305,33 +1317,42 @@ fn the_stub_acts_only_where_it_claims_its_token() {
     );
 }
 
-/// `fed` moves `artifact` aside to `artifact.held`, makes a named pipe at its name and starts
-/// [`feeder`] in its own process group so it can outlive the stub.
-fn fed(artifact: &Path, marker: &Path) {
-    let held = artifact.with_file_name("artifact.held");
-    fs::rename(artifact, &held).expect("the artifact moves aside");
-    let mut made = Command::new("/usr/bin/mkfifo");
-    made.arg(artifact).stdin(Stdio::null());
-    assert!(
-        made.status().expect("mkfifo runs").success(),
-        "the pipe is made"
-    );
+/// `leased` starts [`lessor`] in its own process group, so that it outlives the stub, and waits
+/// until the lessor holds its write lease on `output` or has left the mark of a lease it cannot
+/// take.
+fn leased(output: &Path, marker: &Path) {
     let exe = std::env::current_exe().expect("the test executable is known");
     let mut command = Command::new(exe);
     command
-        .args(["--exact", FEEDER_ROLE, "--test-threads", "1", "--"])
-        .args([artifact.as_os_str(), held.as_os_str(), marker.as_os_str()])
+        .args(["--exact", LESSOR_ROLE, "--test-threads", "1", "--"])
+        .args([output.as_os_str(), marker.as_os_str()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
-    let start = Start::of(&mut command, FEEDER_STARTED);
-    drop(command.spawn().expect("the feeder starts"));
+    let start = Start::of(&mut command, LESSOR_STARTED);
+    drop(command.spawn().expect("the lessor starts"));
+    let decided = || {
+        ["held", "unleasable"]
+            .iter()
+            .any(|kind| marked(marker, kind).exists())
+    };
     let begun = Instant::now();
-    while !start.taken() {
-        assert!(begun.elapsed() < WAIT, "the feeder claims its start");
+    while !(start.taken() && decided()) {
+        assert!(
+            begun.elapsed() < WAIT,
+            "the lessor claims its start and decides its lease"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// The mark `kind` of the marker prefix `marker`: the prefix, a dot and the kind.
+fn marked(marker: &Path, kind: &str) -> PathBuf {
+    let mut path = marker.as_os_str().to_os_string();
+    path.push(".");
+    path.push(kind);
+    PathBuf::from(path)
 }
 
 /// `held` writes this process's ID to `stub.pid` and starts a `sleep` that holds `err` as its standard
@@ -1350,16 +1371,23 @@ fn held(state: &Path, err: &File) {
     drop(holder);
 }
 
-/// The feeder takes three paths in order: the named pipe, the saved artifact and the marker prefix.
-/// It opens the pipe to write once the tool has opened it to read the artifact, writes the pipe's
-/// real path as `MARKER.pipe`, creates `MARKER.reached` and waits up to 60 s for `MARKER.signalled`,
-/// which the case creates after sending its signal. If `MARKER.signalled` exists, the feeder creates
-/// `MARKER.released`. It then writes the bytes, creates `MARKER.written` and closes the pipe; a write
-/// the tool no longer reads fails and leaves no `MARKER.written`. The tool's read lasts until the
-/// feeder writes or closes.
+/// The value of `F_SETSIG` in Linux's `fcntl.h`.
+const F_SETSIG: libc::c_int = 10;
+
+/// The lessor takes two paths in order: the leg's attempt output and the marker prefix. It takes a
+/// write lease on the output and creates `MARKER.held`, or `MARKER.unleasable` with the error where
+/// the filesystem grants none. The tool's first open of the leased output, which does not wait,
+/// begins the lease's break, and its second open waits for the lessor. Once the break has begun,
+/// the lessor creates `MARKER.reached` and waits up to 60 s for `MARKER.signalled`, which the case
+/// creates behind its signal and which holds the run's process ID. If `MARKER.signalled` exists,
+/// the lessor creates `MARKER.released`. It then creates `MARKER.freed` where the run still
+/// lives, and lets the lease go: a run that ended at the signal, ahead of its read, is a zombie of
+/// the case by then and leaves no `MARKER.freed`. The tool's open lasts until the lessor lets the
+/// lease go. The kernel sends the lease's break signal as SIGURG, which the lessor ignores by
+/// default.
 #[test]
-fn feeder() {
-    if started_again(FEEDER_STARTED).is_none() {
+fn lessor() {
+    if started_again(LESSOR_STARTED).is_none() {
         return;
     }
     let args: Vec<PathBuf> = std::env::args_os()
@@ -1367,45 +1395,62 @@ fn feeder() {
         .skip(1)
         .map(PathBuf::from)
         .collect();
-    let [fifo, held, marker] = args.as_slice() else {
-        panic!("the feeder takes a pipe, the bytes and a marker: {args:?}");
+    let [output, marker] = args.as_slice() else {
+        panic!("the lessor takes an attempt output and a marker: {args:?}");
     };
-    let mark = |suffix: &str| {
-        let mut path = marker.clone().into_os_string();
-        path.push(suffix);
-        PathBuf::from(path)
+    let mark = |kind: &str, text: &str| {
+        fs::write(marked(marker, kind), text).unwrap_or_else(|error| panic!("{kind}: {error}"));
     };
-    let data = fs::read(held).expect("the held artifact reads");
+    let file = File::open(output).expect("the attempt output opens");
+    let descriptor = file.as_raw_fd();
+    // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer signal number.
+    let signalled = || unsafe { libc::fcntl(descriptor, F_SETSIG, libc::SIGURG) };
+    // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer lease type.
+    let lease = |kind: libc::c_int| unsafe { libc::fcntl(descriptor, libc::F_SETLEASE, kind) };
+    // SAFETY: `file` keeps the descriptor open, and `F_GETLEASE` takes no argument.
+    let held = || unsafe { libc::fcntl(descriptor, libc::F_GETLEASE) } == libc::F_WRLCK;
     let begun = Instant::now();
-    let mut pipe = loop {
-        match OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(fifo)
-        {
-            Ok(pipe) => break pipe,
-            Err(error) if error.raw_os_error() == Some(libc::ENXIO) && begun.elapsed() < WAIT => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(error) => panic!("the pipe opens: {error}"),
+    loop {
+        assert_eq!(signalled(), 0, "F_SETSIG: {}", io::Error::last_os_error());
+        if lease(libc::F_WRLCK) == 0 {
+            break;
         }
-    };
-    let real = fs::canonicalize(fifo).expect("the pipe resolves");
-    fs::write(mark(".pipe"), real.as_os_str().as_encoded_bytes()).expect("the pipe's path");
-    fs::write(mark(".reached"), "").expect("the reached mark");
-    let waited = Instant::now();
-    while !mark(".signalled").exists() && waited.elapsed() < WAIT {
+        // The kernel answers `EAGAIN` while another open file description of the output stands,
+        // as a copy that a fork of another process holds until its exec.
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EAGAIN) || begun.elapsed() >= WAIT {
+            mark("unleasable", &error.to_string());
+            return;
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
-    if mark(".signalled").exists() {
-        fs::write(mark(".released"), "").expect("the released mark");
+    mark("held", "");
+    let waited = Instant::now();
+    while held() && waited.elapsed() < WAIT {
+        std::thread::sleep(Duration::from_millis(5));
     }
-    std::thread::sleep(Duration::from_millis(200));
-    // SAFETY: `pipe` owns the descriptor throughout the call, and `F_SETFL` takes an integer flags
-    // argument. Clearing `O_NONBLOCK` lets the write block when the pipe buffer lacks space.
-    let cleared = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, 0) };
-    assert_eq!(cleared, 0, "the pipe blocks");
-    if pipe.write_all(&data).is_ok() {
-        fs::write(mark(".written"), "").expect("the written mark");
+    if !held() {
+        mark("reached", "");
+        let signal = marked(marker, "signalled");
+        let waited = Instant::now();
+        while !signal.exists() && waited.elapsed() < WAIT {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if signal.exists() {
+            mark("released", "");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let run = fs::read_to_string(&signal)
+            .ok()
+            .and_then(|pid| pid.trim().parse::<i32>().ok());
+        if run.is_some_and(|pid| state_of(pid).is_some_and(|state| state != 'Z')) {
+            mark("freed", "");
+        }
     }
+    assert_eq!(
+        lease(libc::F_UNLCK),
+        0,
+        "the lease is let go: {}",
+        io::Error::last_os_error()
+    );
 }

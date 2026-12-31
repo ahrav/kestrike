@@ -480,23 +480,30 @@ fn a_temporary_directory_step_is_shielded_and_its_failure_is_refused() {
     assert_eq!(fx.build_legs(), Vec::<String>::new());
 }
 
-/// If SIGTERM arrives during the base artifact read after the runner exits, red-green finishes judging
-/// the base and stops before the head leg starts. SIGTERM during runner execution stops the leg.
+/// If SIGTERM arrives during the read of the base leg's evidence after the runner exits, red-green
+/// finishes judging the base and stops before the head leg starts. The read is held by a write lease
+/// on the leg's standard output, for whose holder the read waits: the run still lives when the
+/// lease is let go behind the signal. SIGTERM during runner execution stops the leg.
 #[test]
 fn a_signal_waits_once_the_runner_has_exited() {
     let fx = Fixture::new();
-    fx.plan(r#"{"base": {"stub": "fifo"}}"#);
-    let place = fx.place("base-fed");
+    fx.plan(r#"{"base": {"stub": "leased"}}"#);
+    let place = fx.place("base-leased");
     let running = fx.spawn(&Call {
         env: Some(stub_env(&fx, &[])),
         ..Call::default()
     });
-    running.signal_at(&place, libc::SIGTERM);
-    let done = running.finish();
-    stopped(&fx, &done, libc::SIGTERM);
-    assert!(place.released().exists());
-    assert!(fx.state.join("base-fed.written").exists());
-    assert_eq!(fx.build_legs(), ["base"]);
+    if place.leased() {
+        running.signal_at(&place, libc::SIGTERM);
+        let done = running.finish();
+        stopped(&fx, &done, libc::SIGTERM);
+        assert!(place.released().exists());
+        assert!(place.freed().exists());
+        assert_eq!(fx.build_legs(), ["base"]);
+    } else {
+        eprintln!("the filesystem refuses a write lease, so the base's read is not held");
+        running.finish();
+    }
     let fx = Fixture::new();
     interrupt(
         &fx,
@@ -509,40 +516,43 @@ fn a_signal_waits_once_the_runner_has_exited() {
     assert_gone(pid_in(&fx.state.join("grandchild.pid")));
 }
 
-/// If SIGTERM arrives during the last leg's artifact read after its runner exits, red-green finishes
-/// the run: the head leg of a proven run, and the base leg of a run refused for a passing base.
+/// If SIGTERM arrives during the read of the last leg's evidence after its runner exits, red-green
+/// finishes the run: the head leg of a proven run, and the base leg of a run refused for a passing
+/// base. The read is held by a write lease on the leg's standard output, as in the case above.
 #[test]
 fn a_signal_after_the_head_runner_exits_lets_the_run_finish() {
     for (last, plan, code, line) in [
         (
             "head",
-            r#"{"base": {"stub": "real"}, "head": {"stub": "fifo"}}"#,
+            r#"{"base": {"stub": "real"}, "head": {"stub": "leased"}}"#,
             0,
             "red-green: ",
         ),
         (
             "base",
-            r#"{"base": {"stub": "fifo", "attempt": "pass"}}"#,
+            r#"{"base": {"stub": "leased", "attempt": "pass"}}"#,
             1,
             "red-green refused: the test passes on the base",
         ),
     ] {
         let fx = Fixture::new();
         fx.plan(plan);
-        let place = fx.place(&format!("{last}-fed"));
+        let place = fx.place(&format!("{last}-leased"));
         let running = fx.spawn(&Call {
             env: Some(stub_env(&fx, &[])),
             ..Call::default()
         });
+        if !place.leased() {
+            eprintln!("the filesystem refuses a write lease, so the {last}'s read is not held");
+            running.finish();
+            continue;
+        }
         running.signal_at(&place, libc::SIGTERM);
         let done = running.finish();
         assert_eq!(done.code, code, "{last}: {}", done.shown());
         assert!(done.stdout.starts_with(line), "{last}: {}", done.shown());
         assert!(place.released().exists(), "{last}");
-        assert!(
-            fx.state.join(format!("{last}-fed.written")).exists(),
-            "{last}"
-        );
+        assert!(place.freed().exists(), "{last}");
         let (_, receipt) = fx.receipt(&done);
         assert_eq!(
             text(at(&receipt, "result")) == "proven",

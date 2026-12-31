@@ -1143,32 +1143,13 @@ impl Running {
     }
 
     /// `signal_at` sends `signal` to the run while a stand-in holds `place`. It waits up to 120 s for the
-    /// stand-in's `reached` mark. Where the stand-in left a `pipe` mark that names a file, it then
-    /// waits up to 10 s until the run has that file open. It sends the signal through [`Running::signal`] and creates the `signalled`
-    /// mark, which lets the stand-in go on. The one send is this case's: `self` holds the run unreaped
+    /// stand-in's `reached` mark, sends the signal through [`Running::signal`] and creates the `signalled`
+    /// mark, which holds the run's process ID and lets the stand-in go on. The one send is this case's: `self` holds the run unreaped
     /// from its start to [`Running::finish`], so the ID names the run at the send.
     pub fn signal_at(&self, place: &Place, signal: i32) {
         place.await_reached();
-        if let Ok(held) = fs::read_to_string(place.mark("pipe")) {
-            let descriptors = format!("/proc/{}/fd", self.pid());
-            let holds = || {
-                fs::read_dir(&descriptors).is_ok_and(|entries| {
-                    entries.flatten().any(|entry| {
-                        fs::read_link(entry.path()).is_ok_and(|open| open == Path::new(&held))
-                    })
-                })
-            };
-            let start = Instant::now();
-            while !holds() {
-                assert!(
-                    start.elapsed() < Duration::from_secs(10),
-                    "the run never opened {held}"
-                );
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
         self.signal(signal);
-        write(&place.signalled(), "");
+        write(&place.signalled(), self.pid().to_string());
     }
 
     /// `signal_ahead_of_exit` sends `signal` to the run so that the run finds it recorded when the step
@@ -1307,13 +1288,24 @@ pub fn wait_for(path: &Path) {
     }
 }
 
-/// The extensions of a [`Place`]'s marks.
-const PLACE_MARKS: [&str; 4] = ["pipe", "reached", "signalled", "released"];
+/// The extensions of a [`Place`]'s marks: the three of every stand-in, and the three more that a
+/// lessor leaves.
+const PLACE_MARKS: [&str; 6] = [
+    "reached",
+    "signalled",
+    "released",
+    "held",
+    "unleasable",
+    "freed",
+];
 
 /// A place in a run where a stand-in waits for the case's signal. The stand-in creates the mark
 /// `reached`, which holds a shell stand-in's process ID, and waits. The case sends the signal with [`Running::signal_at`] and creates the mark
 /// `signalled`. The stand-in creates the mark `released` once it sees `signalled` and goes on, so
-/// `released` shows that the signal was sent while the stand-in held the place.
+/// `released` shows that the signal was sent while the stand-in held the place. A lessor, the
+/// stand-in that holds a write lease on a leg's attempt output, leaves `held` once it has its
+/// lease, or `unleasable` on a filesystem that grants none, and `freed` where the run still lived
+/// when it let the lease go behind the signal.
 pub struct Place(PathBuf);
 
 impl Place {
@@ -1348,6 +1340,32 @@ impl Place {
 
     pub fn released(&self) -> PathBuf {
         self.mark("released")
+    }
+
+    /// `freed` is the lessor's mark of a run that still lived when the lease was let go.
+    pub fn freed(&self) -> PathBuf {
+        self.mark("freed")
+    }
+
+    /// `leased` waits up to 120 s until the lessor of this place has decided its lease, and tells
+    /// whether it holds one. On a filesystem that grants no write lease the lessor holds nothing
+    /// and the run goes on with no wait at this place.
+    pub fn leased(&self) -> bool {
+        let start = Instant::now();
+        loop {
+            if self.mark("unleasable").exists() {
+                return false;
+            }
+            if self.mark("held").exists() {
+                return true;
+            }
+            assert!(
+                start.elapsed() < FINISH,
+                "the lessor of {} never decided its lease",
+                self.0.display()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// `hold` is shell text for a stand-in. The first shell to run it creates `reached` exclusively
