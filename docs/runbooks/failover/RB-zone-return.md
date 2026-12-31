@@ -235,6 +235,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   before step 5's Action clears the hold or completes the return: wherever the run stops short of that point, on
   a repeat of this step or at any other point, leave the hold set and any claim
   standing; record a stop, not a rollback.
+  A start of a host that this run issued in step 3 counts as a started host, whatever its outcome is, and also while
+  its outcome is not known.
   Where a run that has started a host in step 3 stops on a failed read-back of its claim, the stop by itself
   keeps no other run from clearing the hold: the read ahead of a clear does not find a claim that the store did
   not keep.
