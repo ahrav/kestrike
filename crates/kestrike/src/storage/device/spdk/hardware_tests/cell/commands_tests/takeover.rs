@@ -979,6 +979,7 @@ fn a_preempt_s_record_judges_no_start_that_was_given_no_form() {
             pending: reading.clone(),
             listened: false,
             ledger: Some(reading),
+            launch: None,
             beside: Beside::default(),
         }),
         ..listed.clone()

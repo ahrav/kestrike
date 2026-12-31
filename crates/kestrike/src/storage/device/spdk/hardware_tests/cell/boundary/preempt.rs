@@ -12,6 +12,7 @@ use std::path::Path;
 use serde_json::{Map, Value};
 use sha2::Digest;
 
+use super::super::inputs::Launch;
 use super::super::ledger::MAX_LEDGER;
 use super::super::tools::hex;
 use super::super::units::digest_formed;
@@ -42,7 +43,8 @@ const PLAYED: &str = "zone-loop-played";
 pub(crate) type Reading = (u64, String);
 
 /// `form` is the word of the takeover that the former's start was given. `ordinal` and `started` name that start, by its
-/// number and by the digest of its start record, and `stream` is the digest of the start's pending record as `mark` read
+/// number and by the digest of its start record, `launch` is the identifier of its launch, `None` where its open record
+/// states none, and `stream` is the digest of the start's pending record as `mark` read
 /// it: two streams of one start can share their ledger's reading. `pending` is the ledger as the former's stream of writes
 /// stated it, and
 /// `ledger` as `probe` closed it, `None` until then. `listened` is whether an owner listened at the former's socket behind
@@ -52,6 +54,7 @@ pub(crate) struct Preempt {
     pub(crate) form: String,
     pub(crate) ordinal: u64,
     pub(crate) started: String,
+    pub(crate) launch: Option<String>,
     pub(crate) stream: String,
     pub(crate) pending: Reading,
     pub(crate) listened: bool,
@@ -59,15 +62,16 @@ pub(crate) struct Preempt {
     pub(crate) beside: Beside,
 }
 
-/// What [`read`](super::read) finds in the open record that the caller carried with this one: the ordinal and the
-/// session. The rules judge the former by that session. A boundary that names another start than the former's records is a
+/// What [`read`](super::read) finds in the open record that the caller carried with this one: the ordinal, the session
+/// and the launch. The rules judge the former by that session. A boundary that names another start than the former's records is a
 /// finding of the check that knows the preempt, and exit 2 here would hide it. `read` is false where the record did not
 /// read again: such a one names no start, and so no other one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Beside {
     pub(crate) read: bool,
     pub(crate) ordinal: Option<u64>,
     pub(crate) session: Option<u64>,
+    pub(crate) launch: Option<String>,
 }
 
 impl Beside {
@@ -76,17 +80,21 @@ impl Beside {
         let text = super::text_at(open);
         let opened = text.and_then(|text| serde_json::from_str::<Value>(&text).ok());
         let number = |member: &str| opened.as_ref()?.get(member)?.as_u64();
+        let launch = || opened.as_ref()?.get("launch")?.as_str();
         Self {
             read: opened.is_some(),
             ordinal: number("ordinal"),
             session: number("session"),
+            launch: launch().map(str::to_owned),
         }
     }
 
-    /// `another` is whether the open record reads and names another start than `ordinal` under `session`.
+    /// `another` is whether the open record reads and names another start than `ordinal` under `session`, or another launch
+    /// than `launch` where the boundary states one. Two launches can draw one ordinal and one session.
     #[cfg(test)]
-    pub(crate) fn another(&self, ordinal: u64, session: u64) -> bool {
-        self.read && (self.ordinal, self.session) != (Some(ordinal), Some(session))
+    pub(crate) fn another(&self, ordinal: u64, session: u64, launch: Option<&str>) -> bool {
+        let same = (self.ordinal, self.session) == (Some(ordinal), Some(session));
+        self.read && !(same && launch.is_none_or(|own| self.launch.as_deref() == Some(own)))
     }
 }
 
@@ -132,6 +140,13 @@ pub(super) fn parsed(object: &Map<String, Value>) -> Result<(Value, Preempt), St
     };
     let (started, stream) = digest("started").zip(digest("stream")).ok_or_else(of)?;
     let ordinal = ordinal.ok_or_else(of)?;
+    let launch = match former.remove("launch") {
+        None => None,
+        Some(launch) => {
+            let launch = launch.as_str().filter(|id| Launch::formed(id));
+            Some(launch.ok_or_else(of)?.to_owned())
+        }
+    };
     let form = object.get("form").and_then(Value::as_str);
     let form = form.filter(|form| FORMS.contains(form));
     let listened = object.get("listened").and_then(Value::as_bool);
@@ -144,6 +159,7 @@ pub(super) fn parsed(object: &Map<String, Value>) -> Result<(Value, Preempt), St
         form: form.ok_or_else(|| refused("form"))?.to_owned(),
         ordinal,
         started,
+        launch,
         stream,
         pending: reading(object.get("pending").unwrap_or(&Value::Null), "pending")?,
         listened: listened.ok_or_else(|| refused("listened"))?,
@@ -229,6 +245,9 @@ impl Preempt {
         record["form"] = self.form.as_str().into();
         record["former"]["ordinal"] = self.ordinal.into();
         record["former"]["started"] = self.started.as_str().into();
+        if let Some(launch) = &self.launch {
+            record["former"]["launch"] = launch.as_str().into();
+        }
         record["former"]["stream"] = self.stream.as_str().into();
         record["pending"] = reading(&self.pending);
         record["listened"] = self.listened.into();

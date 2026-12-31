@@ -1211,7 +1211,21 @@ impl Record {
         Ok(record)
     }
 
+    /// `held_to` holds an accepted open to a warm one behind the rules of [`held_beside`](Self::held_beside).
     pub(crate) fn held_to(&self, open: &Opening) -> Result<(), String> {
+        self.held_beside(open)?;
+        match open.open {
+            super::super::cell::owner::Opened::Cold => Err(format!(
+                "the open record says {}: a successor's start opens warm",
+                open.open.word()
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// `held_beside` holds the record to the open record of its start, whichever way that start opened: a takeover whose
+    /// start then opened cold took the volume over all the same.
+    pub(crate) fn held_beside(&self, open: &Opening) -> Result<(), String> {
         if (self.run.as_str(), self.cycle) != (open.run.as_str(), open.cycle) {
             return Err("the record is of another run or cycle than the open record".to_owned());
         }
@@ -1240,12 +1254,6 @@ impl Record {
         }
         if self.session.is_none() || self.session != open.session {
             return Err("the record names another tenure than the open record's".to_owned());
-        }
-        if open.open != super::super::cell::owner::Opened::Warm {
-            return Err(format!(
-                "the open record says {}: a successor's start opens warm",
-                open.open.word()
-            ));
         }
         if self.reports.is_empty() {
             return Err("the record of an accepted open holds no Report".to_owned());

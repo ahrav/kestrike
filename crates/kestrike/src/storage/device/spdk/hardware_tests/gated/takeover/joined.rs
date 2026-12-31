@@ -17,6 +17,7 @@ use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::rules::Event;
 use super::super::crash::ledger_named;
 use super::super::instants::{Armed, Instant, Record};
+use super::super::successor::Record as Overtaking;
 use super::commands::{Cut, former, overtaken, unmet};
 use super::fence::{Fence, Issuer};
 use super::form::{Form, matched};
@@ -78,21 +79,21 @@ pub(crate) fn witnessed(base: &Base, ordinal: u64) -> Result<u64, String> {
     }
 }
 
-/// `displaced` is the pair of the former that the start `ordinal` took over from, by the hold of that former
+/// `displaced` is the former that the start `ordinal` took over from, with the takeover's record, by the hold of that former
 /// ([`witnessed`]) and by the start's own record of a takeover by `own` on a played mark ([`overtaken`]).
 ///
 /// # Errors
 ///
 /// 2 with [`witnessed`]'s refusal, [`overtaken`]'s, and 1 for a record that names another session of the former than the
 /// hold.
-pub(super) fn displaced(base: &Base, ordinal: u64, own: Pair) -> Result<Issuer, Cut> {
+pub(super) fn displaced(base: &Base, ordinal: u64, own: Pair) -> Result<(Issuer, Overtaking), Cut> {
     let session = witnessed(base, ordinal).map_err(|why| (2, why))?;
     let name = record_name("open", ordinal);
     let open = opening(&base.state, ordinal, base).map_err(unmet)?;
     let (open, _) = open.ok_or_else(|| unmet(format!("{name} does not stand")))?;
     let (former, record) = overtaken((&base.state, ordinal, &open), Form::Joined, own)?;
     match record.former == Some(session) {
-        true => Ok(former),
+        true => Ok((former, record)),
         false => Err(unmet(format!(
             "start {ordinal} took over from another session than session {session} of the carried hold"
         ))),

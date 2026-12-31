@@ -375,7 +375,9 @@ fn unprinted(error: &std::io::Error) -> Cut {
 
 /// `overtaken` is the former that the start `ordinal` of `dir` took the volume over from, by its pair and with the whole
 /// record: the start's successor record states it behind an accepted takeover by `own`, this host's pair, on the mark that
-/// `form` takes ([`Form::made`]). `open` is that start's open.
+/// `form` takes ([`Form::made`]). `open` is that start's open. A second host of the forms `foreign` and `refused` that opened
+/// cold took the volume over all the same, so its fence is asked for and the check judges it. Every other form is held to a
+/// warm open here.
 ///
 /// # Errors
 ///
@@ -392,7 +394,12 @@ pub(super) fn overtaken(
     let text = state::read(dir, &name).map_err(|error| named(format!("{:?}", error.kind())))?;
     let text = text.ok_or_else(|| (2, elsewhere(form)))?;
     let record = overtaking::Record::parse(&text).map_err(named)?;
-    record.held_to(open).map_err(named)?;
+    let held = if matches!(form, Form::Foreign | Form::Refused) {
+        overtaking::Record::held_beside
+    } else {
+        overtaking::Record::held_to
+    };
+    held(&record, open).map_err(named)?;
     let issuer = |(host_id, key)| Issuer { host_id, key };
     let marked = record.made == form.made() && record.ordinal == ordinal;
     let (former, successor) = record.hosts.clone();
@@ -462,7 +469,8 @@ pub(super) fn former(base: &Base, ordinal: u64) -> Result<u64, String> {
 /// start is a restart that the cycle made behind an interrupted one ([`former`]), and it preempted its own host's
 /// registration ([`Fence::preempted`]). In the other forms it is the second host's, and it preempted the pair that the
 /// carried records state for the former ([`overtaken`], [`Fence::took`]), in the form `joined` beside the carried record of
-/// the former's hold ([`displaced`]).
+/// the former's hold ([`displaced`], [`took`]). A cold open of `foreign` and `refused` is refused behind the fence, which the
+/// disk has published by then for the check.
 pub(super) fn successor(
     exercise: &Exercise,
     by: (u32, Form),
@@ -475,7 +483,7 @@ pub(super) fn successor(
         let overtaken = match by.1 {
             Form::Foreign | Form::Refused => {
                 let of = (base.state.as_path(), asked.ordinal, &asked.open);
-                Some(overtaken(of, by.1, own)?.0)
+                Some(overtaken(of, by.1, own)?)
             }
             Form::Joined => Some(displaced(base, asked.ordinal, own)?),
             Form::Own => {
@@ -485,8 +493,11 @@ pub(super) fn successor(
         };
         let fence = asked.ask::<Fence>(Act::Fence, timing)?;
         let shown = match &overtaken {
-            Some(killed) if by.1 == Form::Joined => took(&fence, own, killed),
-            Some(issuer) => fence.took(own, issuer),
+            Some((killed, _)) if by.1 == Form::Joined => took(&fence, own, killed),
+            Some((issuer, record)) => (fence.took(own, issuer)).and_then(|()| {
+                let name = overtaking::record_name(asked.ordinal);
+                (record.held_to(&asked.open)).map_err(|why| format!("{name}: {why}"))
+            }),
             None => fence.preempted(own),
         };
         shown.map(|()| fence).map_err(unmet)
