@@ -1089,7 +1089,7 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
     }
 }
 
-fn first_served_by_the_loop(lock: &mut OwnerLock, device: &Media, ahead: impl FnOnce()) -> Run {
+fn stepped_once_by_the_loop(lock: &mut OwnerLock, device: &Media, ahead: impl FnOnce()) -> Run {
     let one_step = Some(std::time::Duration::ZERO);
     run_with(lock, device, (WINDOW, one_step), |scene, _| {
         let now = Rc::clone(&scene.now);
@@ -1111,7 +1111,7 @@ fn first_served_by_the_loop(lock: &mut OwnerLock, device: &Media, ahead: impl Fn
 fn the_shipped_loop_serves_behind_a_delay_ahead_of_its_first_serving_step() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-loop-delayed");
-    let run = first_served_by_the_loop(&mut lock, &media(MEDIA), || {
+    let run = stepped_once_by_the_loop(&mut lock, &media(MEDIA), || {
         AT_READING.set(Some(Box::new(|| {
             std::thread::sleep(std::time::Duration::from_millis(250));
         })));
@@ -1126,12 +1126,11 @@ fn the_shipped_loop_serves_behind_a_delay_ahead_of_its_first_serving_step() {
 #[test]
 fn the_shipped_loop_steps_with_its_store_handle_and_drains_over_a_single_reach_disk() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
-    let looped = Some(std::time::Duration::from_millis(200));
     for area in [BlockWrite::Atomic, BlockWrite::Sealed] {
         let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
         let (state, mut lock) = scratch("reach-loop");
         let device = media(MEDIA);
-        let run = first_served_by_the_loop(&mut lock, &device, || {});
+        let run = stepped_once_by_the_loop(&mut lock, &device, || {});
         assert_eq!(run.failure, None, "{area:?}: {run:?}");
         assert!(run.witnesses.served, "{area:?}: {run:?}");
         assert!(code(&run.line, "opened fresh"), "{area:?}: {run:?}");
@@ -1144,8 +1143,13 @@ fn the_shipped_loop_steps_with_its_store_handle_and_drains_over_a_single_reach_d
             [root_version(area); 2],
             "{area:?}: the roots of the formatted volume record the area's encoding"
         );
-        let planted = NoRead::planted();
-        let unread = run_with(&mut lock, &media(MEDIA), (WIDE, looped), |_, _| {}).unwrap();
+        drop(lock);
+        remove(&state);
+        let (state, mut lock) = scratch("reach-loop-unread");
+        let mut planted = None;
+        let unread = stepped_once_by_the_loop(&mut lock, &media(MEDIA), || {
+            planted = Some(NoRead::planted());
+        });
         drop(planted);
         assert_eq!(
             unread.failure,
