@@ -1,7 +1,7 @@
 {
   "id": "contract-change-join-pass-publication-named-cut-membership-model-a-write-beside-a-read-back",
   "kind": "contract-change",
-  "changed": "The pass of passPublication in quint/joins.qnt can write a unit of its slot while the one ahead of it is not read back yet, as a capture pass of the code does where it sends a run's write beside the read-back of the run before it. The projection wrote a unit only once each earlier one was read back, so no result of it spoke for that order. The Publish still waits for both read-backs. NamedCutGivesOneMembership holds in 2,208,898 distinct states, of 2,070,391 before.",
+  "changed": "The pass of passPublication in quint/joins.qnt can write a unit of its slot while the one ahead of it is not read back yet, as a capture pass of the code does where it sends a run's write beside the read-back of the run before it: on hdd in every pass, and on ebs while the journal presses the pass. On nvme one unit command stands at a time. The projection wrote a unit only once each earlier one was read back, so no result of it spoke for that order. The Publish still waits for both read-backs. NamedCutGivesOneMembership holds in 2,208,898 distinct states, of 2,070,391 before.",
   "property_action": {
     "action": "added",
     "place": "obligation",
