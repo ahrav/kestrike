@@ -10324,6 +10324,62 @@ fn the_store_s_open_refuses_over_a_log_at_the_displaced_name_whose_marks_its_wat
     );
 }
 
+/// The store's open over a store with no shard record and no watermark, beside an entry at the watermark's
+/// displaced name. A first run seeds the watermark only where that name links nothing or a log with no mark,
+/// which the reload over the seeded watermark removes. The committed format 3 file holds marks, so beside it
+/// the open refuses ahead of the seed: the store directory holds that one entry, whose name links the file
+/// laid there, by a descriptor the case holds across the open, with its one name and its bytes, and the line
+/// gives the store's restore and no move of the entry. A first run that seeded beside the entry would leave
+/// an empty watermark, over which the reload's refusal tells the operator to move the marked log aside once
+/// that watermark is shown to hold what its owner last wrote. Control: beside a log with no mark the open is
+/// a first run, and the entry is gone behind it.
+#[test]
+fn a_first_run_seeds_no_watermark_beside_a_log_at_the_displaced_name_that_holds_marks() {
+    const MARKED: &[u8] = include_bytes!("../storage/store/fixtures/watermark-v3.marks");
+    let unmarked = Watermark::default().encode().unwrap();
+    let opened_beside = |name: &str, entry: &[u8]| {
+        let state = state(name);
+        let mut lock = lock(&state);
+        store_dir(&lock).unwrap();
+        let store = state.join(STORE_DIR);
+        let displaced = store.join("watermark.displaced");
+        staged(&displaced, entry);
+        let held = fs::File::open(&displaced).unwrap();
+        let opened = volume_session(&mut lock, "vol-0a").map(|session| session.epoch().get());
+        let kept = fs::read(&displaced).ok().map(|read| read == entry);
+        let laid = crate::bind::fixture::laid(&displaced, &held);
+        let left = (names(&store), kept, laid);
+        drop(lock);
+        remove(&state);
+        (opened, left)
+    };
+    let refused = "soak store: the watermark is absent while its displaced name \"watermark.displaced\" \
+                   holds an entry that is not shown to be a log with no mark, so nothing was seeded: keep \
+                   that file as it stands and start no owner over the store; restore the soak store that \
+                   last attached this volume, or bind a replacement volume into a new state directory";
+    assert_eq!(
+        opened_beside("first-run-displaced-marked", MARKED),
+        (
+            Err(refused.to_owned()),
+            (
+                vec!["watermark.displaced".to_owned()],
+                Some(true),
+                Some((true, 1))
+            )
+        ),
+        "beside a log that holds marks: (the open's line; the store directory's entries, whether the entry \
+         holds its bytes, and whether its name links the file laid there with its one name)"
+    );
+    let (opened, (stands, ..)) = opened_beside("first-run-displaced-unmarked", &unmarked);
+    let named = |name: &str| stands.iter().any(|entry| entry == name);
+    assert_eq!(
+        (opened, named("watermark"), named("watermark.displaced")),
+        (Ok(2), true, false),
+        "control, beside a log with no mark: (a first run's session epoch; whether the watermark stands; \
+         whether the entry stands behind the open)"
+    );
+}
+
 /// The store's open over an entry at the watermark's displaced name that its reload keeps, a log of marks
 /// the watermark lacks: the reload refuses over the entry, and the open's line holds the record writer's
 /// refusal, which tells the move of the entry only once the record is shown to hold what its owner last

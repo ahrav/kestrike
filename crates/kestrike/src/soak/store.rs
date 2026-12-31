@@ -46,7 +46,9 @@
 //! shard record and no watermark creates shard 1 at `g = 1`, `E = 0`, and so does a run that finds an absent shard
 //! record beside a watermark holding no mark for it, the state a first run leaves when it stops before its shard
 //! create. A shard record without its watermark, or a watermark that holds a mark for the absent shard record,
-//! refuses. Every record and the watermark must be a file of this user with mode 0600 and no other bit: a bit
+//! refuses. So does a store with no shard record and no watermark whose watermark's displaced name holds an
+//! entry that is not a log with no mark: a first run seeds no watermark beside it (`seedable`).
+//! Every record and the watermark must be a file of this user with mode 0600 and no other bit: a bit
 //! of the group or of others refuses the file, and so does a set-user-ID, a set-group-ID or a sticky bit. A
 //! volume whose roots hold a session at or above the store's next one refuses its bootstrap `StaleSession`.
 //!
@@ -91,12 +93,11 @@ use sha2::{Digest, Sha256};
 
 use crate::bind::record_step::{RecordStep, step};
 #[cfg(any(test, kestrike_lab))]
+use crate::bind::{AUTHORITY_NAME, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, staged_record};
 use crate::bind::{
-    AUTHORITY_NAME, DISPLACED_SUFFIX, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, staged_record,
-};
-use crate::bind::{
-    DisplacedTaken, Family, KEPT_ACT, KeptStaging, Mappings, Misplaced, NvmeBinding, OwnerLock,
-    Place, STAGING_SUFFIX, Unconfirmed, Unlooked, Unsynced, canonical_number, sweep_at,
+    DISPLACED_SUFFIX, DisplacedTaken, Family, KEPT_ACT, KeptStaging, Mappings, Misplaced,
+    NvmeBinding, OwnerLock, Place, STAGING_SUFFIX, Unconfirmed, Unlooked, Unsynced,
+    canonical_number, sweep_at,
 };
 #[cfg(any(test, kestrike_lab))]
 use crate::failover::attachments::InstanceId;
@@ -1697,7 +1698,8 @@ pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Sessio
 /// # Errors
 ///
 /// A state directory outside the rule [`store_dir`] states, or a store directory that is not private to this user; a shard record absent while the watermark holds
-/// a mark for it, or present while the watermark is lost; a shard record below the watermark, as a rolled-back
+/// a mark for it, or present while the watermark is lost; no shard record and no watermark beside an entry at
+/// the watermark's displaced name that is not a log with no mark; a shard record below the watermark, as a rolled-back
 /// record is; a watermark or record that does not load; a mappings volume ID that does not parse, or a shard
 /// record naming another volume or another host as owner; a shard record the codec refuses, as one of another format
 /// version is; a refused or unknown store result; an exhausted session.
@@ -1870,7 +1872,7 @@ fn seeded(store: &LocalStore, shards: &[Shard]) -> Result<(HeldLog, bool), Unope
 }
 
 /// Returns whether every record of `shards` is absent, the one state in which `first_run` seeds an absent
-/// watermark.
+/// watermark, and seeds it only where [`seedable`] passes the watermark's displaced name.
 fn first_run<L: WatermarkLog>(
     store: &LocalStore,
     log: &mut L,
@@ -1900,6 +1902,7 @@ fn first_run<L: WatermarkLog>(
     }
     match log.load() {
         Err(error) if first && error.kind() == io::ErrorKind::NotFound => {
+            seedable(store)?;
             seed(log).map_err(|error| Unopened::other(format!("soak watermark: {error}")))?
         }
         Ok(mark) => {
@@ -1914,6 +1917,42 @@ fn first_run<L: WatermarkLog>(
         Err(error) => return Err(unopened(error, &store.dir.shown())),
     }
     Ok(first)
+}
+
+/// The look a first run makes ahead of its seed, at the absent watermark's displaced name: `Ok` where that
+/// name links nothing, or an entry that the reload over the seeded watermark removes, a log of this user
+/// alone with mode 0600 and one link that holds no mark ([`FileLog::clears`] against an empty watermark). A
+/// log that holds marks there is what stands of a store that ran, and a watermark seeded beside it would
+/// state that no client observed a record: the reload over it refuses for the entry with the record
+/// writer's text, which tells a move of the entry once the seeded watermark is shown to hold what its owner
+/// last wrote.
+///
+/// # Errors
+///
+/// With nothing written: the refusal over an entry that is not shown to be a log with no mark, as a refusal
+/// of the store's own records; and a look at the name, or a lookup of the log's user, that fails.
+fn seedable(store: &LocalStore) -> Result<(), Unopened> {
+    let displaced = format!("watermark{DISPLACED_SUFFIX}");
+    let unlooked = |error: io::Error| {
+        Unopened::other(format!(
+            "soak watermark: the displaced name {displaced:?} cannot be judged ahead of a first run's seed, and nothing was seeded: {error}"
+        ))
+    };
+    match store.held.link_metadata(OsStr::new(&displaced)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(unlooked(error)),
+        Ok(_) => {}
+    }
+    let format = crate::storage::store::WATERMARK_FORMAT;
+    let cleared = FileLog::in_dir(store.dir.0.as_fd(), "watermark")
+        .and_then(|log| Ok(log.clears(&Watermark::default(), format, FileLog::user()?)))
+        .map_err(unlooked)?;
+    match cleared {
+        Some(_) => Ok(()),
+        None => Err(Unopened::Records(format!(
+            "soak store: the watermark is absent while its displaced name {displaced:?} holds an entry that is not shown to be a log with no mark, so nothing was seeded: keep that file as it stands and start no owner over the store; {RESTORE}"
+        ))),
+    }
 }
 
 fn owned(record: &ShardRecord, volume: &VolumeId, reach: Reach) -> Result<(), Unopened> {
