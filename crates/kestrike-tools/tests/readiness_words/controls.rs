@@ -2212,8 +2212,9 @@ fn a_file_far_over_the_limit_is_refused_from_its_first_bytes() {
 /// file size limit of 16 MiB is below the file it makes, and fail by name with the limit and the file's
 /// length. [`Tree::write`] is the one holder of the check for the document control and the table
 /// control, and the sparse control holds its own ahead of `set_len`. A control whose file meets no
-/// check, or one that is a byte short, ends its child by `SIGXFSZ`; so does the table control where the
-/// check stands in the document control's body in place of [`Tree::write`].
+/// check ends its child by `SIGXFSZ`, as the table control does where the check stands in the document
+/// control's body in place of [`Tree::write`], and the document control and the table control do so too
+/// under a check that is a byte short.
 #[test]
 fn a_file_size_limit_below_a_size_control_s_file_fails_the_control_by_name() {
     for (name, needed) in [
@@ -2233,9 +2234,8 @@ fn a_file_size_limit_below_a_size_control_s_file_fails_the_control_by_name() {
         let case = crate::case_id(module_path!(), name);
         let (status, shown) = case_alone(&case, 16 << 20);
         assert_eq!(status.code(), Some(101), "{case}: {status}: {shown}");
-        for figure in ["limit of 16777216 bytes", needed] {
-            assert!(shown.contains(figure), "{case}: no {figure:?}: {shown}");
-        }
+        let named = format!("limit of 16777216 bytes is below the {needed}");
+        assert!(shown.contains(&named), "{case}: no {named:?}: {shown}");
     }
 }
 

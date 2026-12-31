@@ -69,7 +69,8 @@ pub(crate) fn started(command: &mut Command, disposition: libc::sighandler_t, so
 /// `case_alone` runs the case whose test id is `case`, and no other, in a child of the test executable
 /// that starts as [`started`] states: `SIGXFSZ` at its default action and the soft file size limit at
 /// `soft` bytes. It returns the child's status and its standard output followed by its standard error.
-/// The child has 60 seconds.
+/// The child has 60 seconds. The caller passes a case's whole id and asserts on the status: a name that
+/// is no case's id gives a child that runs no case and ends at status 0, which is returned.
 pub(crate) fn case_alone(case: &str, soft: u64) -> (ExitStatus, String) {
     let mut child = Command::new(std::env::current_exe().expect("the test executable"));
     child
@@ -88,8 +89,9 @@ fn full() -> Vec<u8> {
 
 /// `soft_file_size_at_least` panics unless the test process's soft file size limit is unlimited or at
 /// least `bytes`, the length that the case's file reaches, and names both figures. A case calls it
-/// ahead of the write or of the `set_len` that gives the file that length, and so fails by name where
-/// `SIGXFSZ` would end the process and every case in it.
+/// ahead of the write or of the `set_len` that gives the file that length, and so fails by name ahead
+/// of `SIGXFSZ`, whose default action ends the process that writes: where the case itself writes, that
+/// is the test process with every case in it.
 pub(crate) fn soft_file_size_at_least(bytes: u64) {
     let mut bounds = libc::rlimit64 {
         rlim_cur: 0,
