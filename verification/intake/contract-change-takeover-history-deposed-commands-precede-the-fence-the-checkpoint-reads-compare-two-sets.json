@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-takeover-history-deposed-commands-precede-the-fence-the-checkpoint-reads-compare-two-sets",
+  "kind": "contract-change",
+  "changed": "In the invariant of takeover-history-deposed-commands-precede-the-fence, the list FAILS BY states more than it did: a unit of the named checkpoint that the device left unread fails the history too, since the history compares two sets of units. The failing read read: \"a read by D's device of a unit of another checkpoint slot\". It now reads: \"a mismatch between the checkpoint-slot units touched by reads D's device accepted and the units of the named checkpoint: a read touching another checkpoint slot or a unit past the checkpoint in its own slot, or a named checkpoint unit left unread\". The rest of the invariant, the tests and the controls stand.",
+  "property_action": {
+    "action": "none",
+    "reason": "The edit brings the record's words to the comparison that its history makes behind the open and again behind the GETs, and adds no property."
+  }
+}

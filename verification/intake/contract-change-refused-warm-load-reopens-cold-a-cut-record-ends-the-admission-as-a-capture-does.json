@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-refused-warm-load-reopens-cold-a-cut-record-ends-the-admission-as-a-capture-does",
+  "kind": "contract-change",
+  "changed": "In the invariant of refused-warm-load-reopens-cold, the conclusion on a second cold start narrows: a cut record between the two cold starts ends the admission as a capture does. The conclusion read: \"so a second cold start with no capture between passes too\". It now reads: \"so a second cold start with neither between passes too\". The rest of the invariant, the tests and the controls stand.",
+  "property_action": {
+    "action": "none",
+    "reason": "The edit brings the conclusion to the condition that the same clause states ahead of it, no capture and no cut record between the drop and the cold activation, and adds no property."
+  }
+}

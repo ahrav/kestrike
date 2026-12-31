@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-takeover-history-holds-each-loads-report-to-its-rows-a-whole-volume-row-in-the-prefix-search",
+  "kind": "contract-change",
+  "changed": "In the invariant of takeover-history-holds-each-loads-report-to-its-rows, the clause on the search for the noted lies now says how a whole-volume damage row counts there. The clause on the rows behind the matched prefix read: \"extra damage rows may follow\". It now reads: \"further damage rows may follow the matched prefix; a whole-volume row counts as damage but names no unit, so it stops judgment as a mismatch in a noted lie's place and leaves the match unchanged after the prefix\". The rest of the invariant, the tests and the controls stand.",
+  "property_action": {
+    "action": "none",
+    "reason": "The edit brings the record's words to what its harness and its listed case net::takeover_history_tests::report_match::a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole hold, and adds no property."
+  }
+}
