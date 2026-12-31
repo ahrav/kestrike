@@ -9,7 +9,7 @@ use super::delta_replay_oracle::alike;
 use super::delta_replay_tests::limits;
 use super::delta_tests::{SESSION, remove, shard, short_body, wide};
 use super::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
-use super::suffix_tests::{layout, opened, opened_as, take};
+use super::suffix_tests::{layout, opened, take};
 use crate::failover::records::Suffix;
 use crate::storage::device::BlockWrite;
 use crate::storage::record::Crc32c;
@@ -75,14 +75,14 @@ fn a_change_in_the_short_form_is_the_body_laid_out_by_hand_and_shorter_than_its_
     assert_eq!(frame(Some(SESSION)), frame(None));
 }
 
-fn log(write: BlockWrite, short: bool) -> SuffixLog {
+fn log(write: BlockWrite, short: bool, end: u64) -> SuffixLog {
     let mut log = SuffixLog::under(short);
     log.seals(write);
     let suffix = Suffix {
         session: SESSION,
         start: 0,
         certified: 0,
-        end: BLOCKS,
+        end,
     };
     let reader = (Crc32c::detect(), shard());
     assert!(log.open(reader, (LIMITS, &layout(BLOCKS)), suffix, 0));
@@ -90,7 +90,7 @@ fn log(write: BlockWrite, short: bool) -> SuffixLog {
 }
 
 fn written(write: BlockWrite, short: bool, history: &[Record]) -> Vec<Unit> {
-    let (mut log, mut units) = (log(write, short), Vec::new());
+    let (mut log, mut units) = (log(write, short, BLOCKS), Vec::new());
     let drain = |log: &mut SuffixLog, units: &mut Vec<Unit>| {
         while let Some((lsn, unit)) = take(log) {
             assert_eq!(lsn, units.len() as u64);
@@ -207,23 +207,24 @@ fn a_log_that_writes_its_removals_short_leaves_the_table_of_its_changes_in_fewer
 
 #[test]
 fn a_log_made_to_write_its_removals_short_does_and_admits_each_fill_as_wide_as_the_long_form() {
-    let mut log = log(BlockWrite::Atomic, true);
+    for (write, extents) in [(BlockWrite::Atomic, 480), (BlockWrite::Sealed, 466)] {
+        let blocks = |len| Packer::plan(write, 0, len).map(|(last, _)| last + 1);
+        let short_len = SHORT_LEN + size_of::<u64>() + INSERT_FIXED + 8 * extents;
+        let spans = (blocks(short_len), blocks(replace_len(extents)));
+        assert_eq!(spans, (Some(1), Some(2)), "premise: the forms part here");
+        for short in [false, true] {
+            assert_eq!(
+                log(write, short, 1).admits_fill(extents),
+                Err(SuffixRefusal::Reserved),
+                "{write:?}, short {short}: a log that asks for its short body, or for the room of a block with no tag \
+                 in its sectors, admits this FILL to one block"
+            );
+        }
+    }
+    let mut log = log(BlockWrite::Atomic, true, BLOCKS);
     let long = opened((LIMITS, BLOCKS), (0, BLOCKS), 0);
     for extents in [1, 400, 2_115] {
         assert_eq!(log.admits_fill(extents), long.admits_fill(extents));
-    }
-    let extents = 480;
-    let blocks = |len| Packer::plan(BlockWrite::Atomic, 0, len).map(|(last, _)| last + 1);
-    let short_len = SHORT_LEN + size_of::<u64>() + INSERT_FIXED + 8 * extents;
-    let spans = (blocks(short_len), blocks(replace_len(extents)));
-    assert_eq!(spans, (Some(1), Some(2)), "premise: the forms part here");
-    for short in [false, true] {
-        let log = opened_as(short, (LIMITS, BLOCKS), (0, 1), 0);
-        assert_eq!(
-            log.admits_fill(extents),
-            Err(SuffixRefusal::Reserved),
-            "short {short}: a log that asks for its short body admits this FILL to one block"
-        );
     }
     let old = wide(0, 0, 1);
     log.append(0, &remove(&old, Cause::Evict)).unwrap();

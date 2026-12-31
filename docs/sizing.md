@@ -3595,12 +3595,12 @@ grant also leaves one block in 128 of the region for INVALIDATEs, 32 at the
 most, and an eviction or an expiry is refused where it would take one of
 those or a granted PUT's 5. While that room is short for one PUT, an open
 block that holds INVALIDATEs alone waits past the age at which a block is
-sealed, so 32 blocks take 1,728 INVALIDATEs, however far apart they arrive. On
-`nvme` they take 5,056, and 3,840 behind a restart or a roll, where each object
-is of an earlier session. A device whose atomic unit is below 4,096 bytes
-gets a tag in each sector of a block behind the first, so its 32 blocks take
-fewer: 1,664 in the long form, and on `nvme` 4,928, or 3,712 behind a restart or
-a roll
+sealed, so 32 blocks take at least 1,728 INVALIDATEs, also where each arrives
+behind the flush interval of the last. On `nvme` they take at least 5,056, and
+3,840 behind a restart or a roll, where each object is of an earlier session. On
+`nvme` and `hdd` a device whose atomic unit is below 4,096 bytes gets a tag in
+each sector of a block behind the first, so its 32 blocks take fewer: at least
+1,664 on `hdd`, and on `nvme` 4,928, or 3,712 behind a restart or a roll
 (`storage::recovery::suffix_invalidate_room_tests::the_kept_blocks_take_54_invalidates_each_and_158_or_120_in_the_short_form_and_a_replay_reads_each`).
 
 A journal that is closed while its tenure requires it has no room for a
