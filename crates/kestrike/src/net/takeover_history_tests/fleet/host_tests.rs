@@ -7068,48 +7068,60 @@ fn a_script_s_rerun_of_a_held_activation_whose_shard_left_its_host_runs_in_the_s
 
 /// A volume fault over a held activation ends the activation's pending retry with its hold, as the rerun arm's field
 /// states ([`Fleet::held_rerun_rounds`]). In the lost-alone run s3's fresh activation on H0 holds at a kept command, so
-/// its retry is due eight rounds on. A round later the replacement stalls, and the role read of the incarnation that
-/// the fault starts fails. That incarnation held nothing, so neither the hold nor the member's device hold stands behind
-/// it. The process starts once more ahead of its next backoff's end, for the failed read, and holds over the stalled
-/// device; behind the heal the shard serves cold. A marker of the retry that stood would start a second incarnation of
-/// the process in the round the retry was due in.
+/// its retry is due eight rounds on. The replacement stalls inside them, and the role read of the incarnation that the
+/// fault starts fails. That incarnation held nothing, so neither the hold nor the member's device hold stands behind it.
+/// The process starts once more by then, for the failed read. In the first run the stall comes a round behind the hold,
+/// and that start holds over the stalled device. In the second it comes six rounds behind and the device is back at
+/// once, so that start's tenure rises, and a marker of the retry that stood would start the process again over the rise
+/// once the retry is due. Behind each run the shard serves cold.
 #[test]
 fn a_volume_fault_over_a_held_activation_ends_its_pending_retry_and_its_device_hold() {
+    use super::volumes::Device;
     let config = Config::lost_alone(1);
     let at = hosts::FAULTED;
-    let ran = super::tests::at_the_due_fresh_activation(&config, |fleet, live, slots| {
-        // The host loop fires the round's episodes ahead of the due activation.
-        fleet.episodes(live, slots)?;
-        fleet.held_rerun_rounds = Some(HELD_RERUN_ROUNDS);
-        let member = fleet.member_of(fleet.record_now(at).owner).expect("H0");
-        let stands = |fleet: &Fleet<'_>| {
-            let cell = &fleet.cells[at];
-            let held = cell.held.iter().filter(|(of, _)| *of == member);
-            let activations = held.map(|(_, held)| held.activation).collect::<Vec<_>>();
-            (activations, cell.device_holds.contains(&member))
-        };
-        fleet.cells[at].keeps.set(true);
-        fleet.activate_fresh(live, slots, at)?;
-        assert_eq!(stands(fleet), (vec![true], true));
-        let held = fleet.round;
-        fleet.turn(live);
-        let arm = Arm::Unavailable;
-        fleet.faults.store.borrow_mut().arm(member as u32, arm);
-        fleet.fail_volume(live, slots, at, super::volumes::Device::Stalled)?;
-        assert_eq!(stands(fleet), (vec![], false));
-        fleet.horizon = held + HELD_RERUN_ROUNDS - fleet.host_start;
-        let stopped = fleet.run_hosts(live, slots);
-        assert!(matches!(stopped, Err(Stopped::Stalled(_))), "{stopped:?}");
-        let rounds = starts_of(fleet, (at, member)).into_iter();
-        let starts: Vec<_> = rounds.map(|start| start - held).collect();
-        assert_eq!(starts, [0, 1, 2]);
-        assert_eq!(stands(fleet), (vec![false], true));
-        fleet.horizon = hosts::HORIZON_ROUNDS;
-        fleet.unstall(at);
-        fleet.run_hosts(live, slots)
-    });
-    let report = ran.expect("a run inside the limits");
-    assert_eq!(report.volumes.cold, [at as u32 + 1]);
+    for (behind, back) in [(1, false), (6, true)] {
+        let ran = super::tests::at_the_due_fresh_activation(&config, |fleet, live, slots| {
+            // The host loop fires the round's episodes ahead of the due activation.
+            fleet.episodes(live, slots)?;
+            fleet.held_rerun_rounds = Some(HELD_RERUN_ROUNDS);
+            let member = fleet.member_of(fleet.record_now(at).owner).expect("H0");
+            let stands = |fleet: &Fleet<'_>| {
+                let cell = &fleet.cells[at];
+                let held = cell.held.iter().filter(|(of, _)| *of == member);
+                let activations = held.map(|(_, held)| held.activation).collect::<Vec<_>>();
+                (activations, cell.device_holds.contains(&member))
+            };
+            fleet.cells[at].keeps.set(true);
+            fleet.activate_fresh(live, slots, at)?;
+            assert_eq!(stands(fleet), (vec![true], true));
+            let held = fleet.round;
+            for _ in 0..behind {
+                fleet.turn(live);
+            }
+            let arm = Arm::Unavailable;
+            fleet.faults.store.borrow_mut().arm(member as u32, arm);
+            fleet.fail_volume(live, slots, at, Device::Stalled)?;
+            assert_eq!(stands(fleet), (vec![], false));
+            if back {
+                fleet.cells[at].device = Device::Up;
+            }
+            fleet.horizon = held + HELD_RERUN_ROUNDS - fleet.host_start;
+            let stopped = fleet.run_hosts(live, slots);
+            assert!(matches!(stopped, Err(Stopped::Stalled(_))), "{stopped:?}");
+            let rounds = starts_of(fleet, (at, member)).into_iter();
+            let starts: Vec<_> = rounds.map(|start| start - held).collect();
+            assert_eq!(starts, [0, behind, behind + 1]);
+            let left = if back { vec![] } else { vec![false] };
+            assert_eq!(stands(fleet), (left, !back));
+            fleet.horizon = hosts::HORIZON_ROUNDS;
+            if !back {
+                fleet.unstall(at);
+            }
+            fleet.run_hosts(live, slots)
+        });
+        let report = ran.expect("a run inside the limits");
+        assert_eq!(report.volumes.cold, [at as u32 + 1], "{behind}");
+    }
 }
 
 /// A volume fault over the held restart of a returned host keeps the return, as the rerun arm's field states
