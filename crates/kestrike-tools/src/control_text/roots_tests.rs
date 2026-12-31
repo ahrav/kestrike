@@ -1095,6 +1095,64 @@ fn a_sibling_include_is_read_where_four_descriptor_slots_are_free() {
     assert_eq!(read.as_deref(), Some("body"));
 }
 
+/// A walk reads a module file that it holds to its checkout where four descriptor slots
+/// are free, the count that the read of one source takes: it closes the descriptor of its own
+/// open ahead of the check's opens. Running the test in a child process preserves the parent's
+/// descriptor limit.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_module_file_held_to_the_checkout_is_read_where_four_descriptor_slots_are_free() {
+    use crate::restart::{case_id, rerun, started_alone};
+
+    use super::Start;
+    use super::walk::{Declared, constant_gate, scopes_from};
+
+    const NAME: &str =
+        "a_module_file_held_to_the_checkout_is_read_where_four_descriptor_slots_are_free";
+    const ROLE: &str = "KESTRIKE_MODULE_FOUR_SLOTS";
+    if started_alone(ROLE, &case_id(module_path!(), NAME)).is_none() {
+        let command = std::process::Command::new(std::env::current_exe().unwrap());
+        return rerun(command, module_path!(), NAME, ROLE);
+    }
+    let scratch = Scratch::new("module-slots");
+    let source = scratch.0.join("crates/k/src");
+    fs::create_dir_all(&source).unwrap();
+    let leaf = "#[test]\nfn t() {}\n";
+    fs::write(
+        source.join("lib.rs"),
+        "mod flat;\n#[path = \"named.rs\"]\nmod pathed;\n",
+    )
+    .unwrap();
+    fs::write(source.join("flat.rs"), leaf).unwrap();
+    fs::write(source.join("named.rs"), leaf).unwrap();
+    // SAFETY: `fcntl` with `F_GETFD` takes a descriptor's number and touches no memory of the
+    // caller.
+    let free =
+        |slot: &libc::c_int| unsafe { libc::fcntl(*slot, libc::F_GETFD, 0 as libc::c_ulong) } < 0;
+    let fourth = (0..libc::c_int::MAX).filter(free).nth(3).unwrap();
+    let replaced = soft_descriptor_limit(libc::rlim_t::try_from(fourth + 1).unwrap());
+    let opened: Vec<_> = (0..5).map(|_| File::open(source.join("flat.rs"))).collect();
+    let fits: Vec<bool> = opened.iter().map(Result::is_ok).collect();
+    let fifth = opened[4]
+        .as_ref()
+        .err()
+        .and_then(std::io::Error::raw_os_error);
+    drop(opened);
+    let read = ["flat::t", "pathed::t"].map(|id| {
+        let (declared, gate) = (&mut Declared::default(), &mut constant_gate);
+        let k = std::ffi::OsStr::new("k");
+        scopes_from(&scratch.0, id, k, Start::Library, declared, gate)
+            .map(|found| found.into_iter().map(|(text, _)| text).collect::<Vec<_>>())
+            .map_err(|refused| refused.to_string())
+    });
+    soft_descriptor_limit(replaced);
+    assert_eq!(fits, [true, true, true, true, false]);
+    assert_eq!(fifth, Some(libc::EMFILE));
+    for scopes in read {
+        assert_eq!(scopes, Ok(vec![Some(leaf.to_owned())]));
+    }
+}
+
 /// A strict walk reads the sibling of each include it takes or refuses the root: an include
 /// that names a file it cannot read, at a scope the build compiles, stands for items the
 /// reader does not hold, so no test of that root is certified beside it. Each kind is
