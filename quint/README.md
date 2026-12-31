@@ -3344,7 +3344,7 @@ fencer, in the order `host::recover` runs them.
 | `reply`, `timeout` | the write's outcome, or `Unknown`, returns to the sequence; behind the `Unknown` of a first bump that has not committed, each settling read is unavailable |
 | `settle` | `Unknown` returns to the first bump, the settling read takes the stored record, and the second bump waits as the next attempt's request |
 | `restartPreempt` | the self Preempt-and-Abort |
-| `restartRegister` | the arm's Register, or the resume's, where Report #1 listed no own record, else no call |
+| `restartRegister` | the arm's Register where Report #1 listed no own record, or the resume's where its admission's Report listed none, else no call |
 | `restartReread` | the arm's volume and shard rereads |
 | `restartLineagePreempt`, `takeoverPreempt` | the preempt of the captured key |
 | `restartReport2` | Report #2, its rereads and the coverage fence; the boundary value returns |
@@ -3417,18 +3417,21 @@ The code and the model differ in eight places the replay states:
   another check, or starts a takeover whose own key is registered.
 - `Fresh::run` returns its boundary value after the activation write, the
   Confirm and the coverage fence, the first `freshWrite`; the model's FB is
-  `freshReport`. Between the two the replay compares no admission for that
-  attempt, and no committed trace has a `command` there. `Fresh::resume`
-  returns its boundary value at the same place, the `freshWrite` of the
-  restart it runs behind, where the model's FB is `resumeReport`; the replay
-  compares no admission for that restart between the two either.
+  `freshReport`. Between the two the attempt holds no boundary value, so the
+  replay calls no `ServingAuthority::admit` for it and compares no admission
+  for that attempt, and no committed trace has a `command` there.
+  `Fresh::resume` returns its boundary value at the same place, the
+  `freshWrite` of the restart it runs behind, where the model's FB is
+  `resumeReport`; the replay compares no admission for that restart between
+  the two either, for the same reason.
 - The model's `restartReport1` is the restart's Report #1 and the resume's
   admission as one step. The code takes two Reports there, the restart's
   and, behind its `Unheld` refusal, the admission's own, and reads the two
   records and page 0 between them. The replay shows the model's table of the
-  step's start to both. The medium admission of a resume therefore follows
-  five reservation commands, the two Reports, the Register, the Acquire and
-  the fresh Report, where a first acquisition's follows three.
+  step's start to both. The medium admission of a resume that issues its
+  Register therefore follows five reservation commands, the two Reports, the
+  Register, the Acquire and the fresh Report, where a first acquisition's
+  follows three.
 - The model's `fenceMark` is the zone loop's detach of the host's instance,
   its completion, the two settled listings and the mark in one step; the
   replay answers it with the mark's record write alone, over two listings
