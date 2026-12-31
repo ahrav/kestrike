@@ -1011,11 +1011,6 @@ fn committed_join_traces_replay() {
     }
     let taken: Vec<(&str, usize)> = taken.iter().map(|(act, count)| (&**act, *count)).collect();
     assert_eq!(taken, TAKEN);
-    println!(
-        "core replay: traces={} actions={} agreement=all",
-        RUNS.len(),
-        taken.iter().map(|(_, count)| count).sum::<usize>()
-    );
 }
 
 /// A driver that departs from the table at one step disagrees at the state of that step, or at the later one that first
