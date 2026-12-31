@@ -4103,29 +4103,55 @@ const RESERVATION_ENDED: &str = "observe: exclusive use ended: ";
 /// The opening of the line of a reservation that stays to the host's boot ([`kept_lines`]).
 const RESERVATION_KEPT: &str = "observe: exclusive use kept to the host's boot: ";
 
-/// Each line of this module's hardware cases that a matcher of the hardware manifest names, a role's
-/// `ready` or a case's witness, as the code prints it, whole or by its opening. Every place that
-/// prints one takes it from here, or takes a line of a program's output that it held to one of these
-/// ([`witnessed`]), and the case that reads the manifest holds each such matcher to an
-/// opening of one of these: a line that moved here, or a matcher that moved there, fails that case,
-/// where it would start no role and credit no case on a host.
-const MATCHED: [&str; 15] = [
-    OWNER_SERVING,
-    STANDBY_WAITING,
-    OWNER_KILLED,
-    DEFAULT_REFUSED,
-    BOUND,
-    KILL_NOTED,
-    RESTARTED,
-    NOMINATED,
-    RELEASED,
-    RELEASE_REFUSED,
-    EXCLUSIVE,
-    UNRETAINED,
-    RESERVED,
-    RESERVATION_ENDED,
-    RESERVATION_KEPT,
+/// The openings of the three lines that the owner program's `nominate` writes on each run ahead of
+/// its first write, which reach the standard error of the standby's case with the command's own and
+/// which the hardware manifest names as witnesses of that case. The owner program's cases hold the
+/// lines themselves.
+const NOMINATE_STATED: [&str; 3] = [
+    "kestrike-owner: nominate: the premise of this run: ",
+    "kestrike-owner: nominate: the limit of this run: ",
+    "kestrike-owner: nominate: what starts the takeover of this run: ",
 ];
+
+/// The lines of one of this module's four hardware cases, named by its profile and its role, that a
+/// matcher of the hardware manifest names for it, the role's `ready` or a witness of the case, each as
+/// the code prints it, whole or by its opening. Every place that prints one takes it from its
+/// constant, or takes a line of a program's output that it held to one of these ([`witnessed`]), and
+/// the case that reads the manifest holds each matcher of a case to an opening of one of that case's
+/// own lines ([`unprinted`]): a line that moved here, or a matcher that moved there, fails that
+/// case, where it would start no role and credit no case on a host. No line for a case that the
+/// module does not hold.
+fn matched(profile: &str, role: &str) -> Vec<&'static str> {
+    let kill = [BOUND, OWNER_SERVING, EXCLUSIVE, UNRETAINED, RESERVED];
+    match (profile, role) {
+        ("owner-supervised", "owner") => {
+            vec![DEFAULT_REFUSED, BOUND, OWNER_SERVING, RELEASED]
+        }
+        ("owner-supervised-sigkill", "owner") => {
+            let behind = [KILL_NOTED, RESTARTED, RELEASED, RESERVATION_ENDED];
+            kill.into_iter().chain(behind).collect()
+        }
+        ("owner-standby-takeover", "owner") => {
+            let behind = [OWNER_KILLED, RELEASED, RELEASE_REFUSED, RESERVATION_KEPT];
+            kill.into_iter().chain(behind).collect()
+        }
+        ("owner-standby-takeover", "standby") => {
+            let own = [BOUND, STANDBY_WAITING, NOMINATED, RELEASED];
+            own.into_iter().chain(NOMINATE_STATED).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The first of `witnesses`, the matchers of one case behind the test harness's own line, that the
+/// case does not print: an empty matcher, which opens every line and so holds nothing, or one that
+/// opens none of `own`, the case's own lines ([`matched`]). `None` where each matcher opens a line of
+/// its case.
+fn unprinted<'w>(witnesses: &[&'w str], own: &[&str]) -> Option<&'w str> {
+    let printed = |witness: &str| own.iter().any(|line| line.starts_with(witness));
+    let mut witnesses = witnesses.iter().copied();
+    witnesses.find(|witness| witness.is_empty() || !printed(witness))
+}
 
 /// Whether `line`, a line of a program's standard output, opens as the witness `opening` names it
 /// behind `observe: `, where a case prints it. A line that a case takes from an output is held to its
@@ -7882,10 +7908,11 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
     );
     assert_eq!((FOLLOW_SECONDS, stop), (480, 310));
     // Each matcher of the manifest for this module's four hardware cases, a role's `ready` and each
-    // witness of its case, opens a line that the code prints ([`MATCHED`]). A case's first witness
-    // is the test harness's own line, and three of the standby's are the owner program's, which
-    // that program's cases hold. A readiness line that moved in one of the two places starts no
-    // role, and a witness that moved credits no case: neither shows before a run on a host.
+    // witness of its case, opens a line that this case prints ([`matched`]). A case's first witness
+    // is the test harness's own line, and three of the standby's are the owner program's, by their
+    // openings as that program's cases hold them. A readiness line that moved in one of the two
+    // places starts no role, and a witness that moved credits no case: neither shows before a run
+    // on a host.
     let profiles: Value = serde_json::from_str(&manifest).expect("the manifest is JSON");
     let roles = [
         ("owner-supervised", "owner", OWNER_SERVING),
@@ -7894,20 +7921,44 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
         ("owner-standby-takeover", "standby", STANDBY_WAITING),
     ];
     for (profile, role, ready) in roles {
-        let role = &profiles["profiles"][profile]["roles"][role];
-        assert_eq!(role["ready"].as_str(), Some(ready), "{profile}");
-        let witnesses = role["cases"][0]["witnesses"].as_array();
+        let stated = &profiles["profiles"][profile]["roles"][role];
+        assert_eq!(stated["ready"].as_str(), Some(ready), "{profile}");
+        let witnesses = stated["cases"][0]["witnesses"].as_array();
         let witnesses = witnesses.unwrap_or_else(|| panic!("the witnesses of {profile}"));
         assert!(witnesses.len() > 1, "{profile}");
-        for witness in witnesses.iter().skip(1) {
-            let witness = witness.as_str().expect("a witness is a text");
-            let printed = MATCHED.iter().any(|line| line.starts_with(witness));
-            assert!(
-                printed || witness.starts_with("kestrike-owner: nominate: "),
-                "{profile}: no line of the case opens as the witness {witness:?}"
-            );
-        }
+        let witnesses = witnesses.iter().skip(1);
+        let witnesses: Vec<&str> = (witnesses
+            .map(|witness| witness.as_str())
+            .collect::<Option<_>>())
+        .expect("each witness is a text");
+        let own = matched(profile, role);
+        assert!(
+            own.contains(&ready),
+            "{profile}: the role's `ready` is a line of its case"
+        );
+        assert_eq!(
+            unprinted(&witnesses, &own),
+            None,
+            "{profile} {role}: the case prints no line that opens as this witness"
+        );
     }
+    // A matcher is held to the lines of its own case, and an empty one to nothing: the owner's case
+    // of a takeover prints no line of a reservation that ended, which the supervised kill's case
+    // prints, and no line of `nominate`, which the standby's passes on. A check over the lines of
+    // all four cases passes a witness of another case, and one by openings alone passes the empty
+    // matcher, which every line opens.
+    let owner = matched("owner-standby-takeover", "owner");
+    assert_eq!(unprinted(&[BOUND, OWNER_KILLED], &owner), None);
+    assert_eq!(
+        unprinted(&[BOUND, RESERVATION_ENDED], &owner),
+        Some(RESERVATION_ENDED)
+    );
+    assert_eq!(
+        unprinted(&[NOMINATE_STATED[0]], &owner),
+        Some(NOMINATE_STATED[0])
+    );
+    assert_eq!(unprinted(&[BOUND, ""], &owner), Some(""));
+    assert!(matched("owner-supervised", "standby").is_empty());
 }
 
 /// A takeover case's release gives its witness line where the bind tool ended at 0 with the one verdict
