@@ -42,9 +42,10 @@ the guide's decision table, which names that procedure's index id.
 - **A blocked shared read blocks the step.** A step whose target proof or
   action needs a read that a section of [the shared observations](#shared-observations)
   marks `TBD - BLOCKS EXECUTION` stops at that read, as a step that carries the
-  mark itself does, and escalates the same way. On this tree one shared read
-  carries the mark: the file that holds a host's report
-  ([reading a host report](#reading-a-host-report)).
+  mark itself does, and escalates the same way. On this tree two shared reads
+  carry the mark: the file that holds a host's report
+  ([reading a host report](#reading-a-host-report)), and the age of a report in
+  [the serving check](#the-serving-check).
 - **An unknown ownership write is read, never retried.** After a shard-record
   write whose outcome is unknown, read the shard record before any other act,
   and act on what it names ([RB-unknown-write](RB-unknown-write.md)).
@@ -916,9 +917,10 @@ and the reconciler's report source answers `Unreachable` for every host
 state directory's lab store, under that directory's host number, shard and
 key: a reader merges no two directories' files and reads none as a whole
 host's. It holds the last report installed, which stays behind a stop, a
-`reset`, a start that built no agent and a failed install, so a reader judges
-whether it is current by the writer boot, the sequence and the stamp its bytes
-carry. One sign that another host report gives of a child on another link
+`reset`, a start that built no agent and a failed install, and the writer
+boot, the sequence and the stamp its bytes carry do not show that it is
+current ([the serving check](#the-serving-check), step 5). One
+sign that another host report gives of a child on another link
 version is not this file's: its `producer.missing` reads unavailable, since
 the supervisor gives its agent no sync, so no `producer-missing` ticket
 follows from it. In this file, as in any host report, a status that is refused
@@ -998,12 +1000,12 @@ A step that asks whether the owner of a shard serves asks it by this check:
 4. Read the shard record again. It names the same owner, active volume, `g` and `E`. Where it names others,
    begin again at 2 with the new record, inside the step's own time: a pair read ahead of the record that
    selects a tenure says nothing of that tenure.
-5. Both reports are fresh: a bound on the time from each seal to its read, the delivery in it, lies inside
-   the age that the deployment admits. A recent read and the rise of `sequence` give no such bound. The
-   stamp `sealed_at_us` is a best-effort reading of the writer's wall clock, and gives one only with a stated
-   bound on the error between that clock and the reader's. This tree specifies neither the age nor a read that
-   bounds the time, so a reader leaves the check unproven. On a lab build's own host the two clocks are one,
-   and there the reader records the age that he took.
+5. Both reports are fresh: a bound on the time from each seal to the act that rests on the check, the
+   delivery in it, lies inside the age that the deployment admits. Where one act rests on the check of
+   several shards, that holds for each pair. No age and no read of that time are specified:
+   `TBD - BLOCKS EXECUTION`, and the check is unproven without them. A recent read, the rise of `sequence`
+   and the stamp `sealed_at_us` bound no age, on a lab build's own host either: the stamp is the later of
+   the writer's wall clock and its previous stamp.
 
 The `sequence` orders the seals and dates none of them. Where a step needs a report issued behind an
 event, show that order apart, or leave the check unproven.

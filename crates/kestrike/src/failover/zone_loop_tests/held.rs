@@ -1,6 +1,6 @@
 //! A live owner whose report holds the diagnostic entry that `host::recover::held_status` builds gives its shard the
-//! blocker `restart-held` at the record's tenure and one attempt above it, reads blocked, plans no step and writes
-//! nothing.
+//! blocker `restart-held` at the record's tenure and one attempt above it, reads blocked, plans no step but that
+//! owner's fence and writes nothing.
 
 use crate::failover::records::ShardRecord;
 use crate::failover::report::status::{CLASSES, Class};

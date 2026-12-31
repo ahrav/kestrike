@@ -3856,18 +3856,15 @@ the act is read on the host: step B1 records the digest ahead of the act and beh
   [RB-rollback](RB-rollback.md) returns the zone to; no other host of the zone stands inside this step;
   `{approver}`, not the requester, agrees.
 - **Target proof:** five reads of one host, all made right before the act.
-  1. A fresh report of the host ([reading a host report](README.md#reading-a-host-report)) shows the shard's owner
-     out of service: in two reports of the host that advance, its entry for the shard, the record's active volume and
-     the tenure `(g, 2E)` reads `entries.phase` `held` or `parked`, or a serving state other than `serving`. Where no
-     report holds that entry, as beside an owner that ends at each start, one read of the host shows it: the owner's
-     supervisor has no child. The phase that the word `status` of the owner's program prints for a child that runs is
-     the last one recorded, of unknown age, and no proof by itself. A missing or mismatched entry is no proof either.
-     A report's entry names no process. Where the supervisor has a child, read the word `status` ahead of the two reports
-     and once more at the act: both reports issued behind the first read, and one `incarnation=` in both, tie the park to
-     that child, and without them the owner is unproven.
-     With none of these make no change. What is read proves it for the volume, the `g`, the `E` and the child that it
-     names, and for the moment of the act alone: where the record or the supervisor shows another by then, the owner is
-     unproven again. The hold on the record's format that proof 3 asks blocks this step on this tree all the same.
+  1. One read of the host shows the shard's owner out of service: the owner's supervisor has no child, as beside an
+     owner that ends at each start. Beside a child that runs, the owner is unproven on this tree: make no change. The
+     phase that the word `status` of the owner's program prints for that child is the last one recorded, of unknown age.
+     The entry of a report names no process, and an entry of phase `held` or `parked` can be an ended child's, which the
+     agent still seals while the next child starts. Read a fresh report of the host beside it
+     ([reading a host report](README.md#reading-a-host-report)), which proofs 4 and 5 take. What is read proves it for
+     the `g` and the `E` that the record names and for the moment of the act alone: where the record or the supervisor
+     shows another by then, the owner is unproven again. The hold on the record's format that proof 3 asks blocks this
+     step on this tree all the same.
      For the other case this
      proof reads otherwise: shard-record reads ([reading a store record](README.md#reading-a-store-record)) name the
      host as owner at one generation while `attempts:` rises twice or more with no planned roll, takeover or handoff
