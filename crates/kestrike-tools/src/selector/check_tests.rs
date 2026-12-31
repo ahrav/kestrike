@@ -9173,24 +9173,24 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
 }
 
 /// A documentation case is no test of a test executable: rustdoc builds it from the library's
-/// sources, and a Cargo command that holds `--doc` runs such cases alone. The lane script's reader
-/// so leaves a path unread as such a case's name, on a line of either of two forms alone. One is
-/// the lane's `step` line with its deadline and its command's word, `test`, options with no `--`,
-/// `--doc` and plain words to the line's end, the path among them. The other is a literal entry of
-/// a list: a quoted text that holds a Rust source file's path, a space, a hyphen, a space, the
-/// path, a colon and a count, on its line alone or glued to the list's name and its parentheses.
-/// The rule is one for both trees, so a path of `storage` on a line of either form is unread as
-/// well.
+/// sources, and a Cargo command with `--doc` as its own option runs such cases alone. The lane
+/// script's reader so leaves a path unread as such a case's name, on a line of either of two forms
+/// alone. One is the lane's `step` line with its deadline and its command's word, `test`, options
+/// with no `--`, `--doc` and plain words to the line's end, the path among them. The other is a
+/// literal entry of a list: a quoted text that holds a Rust source file's path, a space, a hyphen,
+/// a space, the path, a colon and a count, on its line alone, or with the list's name and `=(`
+/// glued ahead of it, `)` glued behind it, or both. The rule is one for both trees, so a path of
+/// `storage` on a line of either form is unread as well.
 ///
 /// Each row holds one line, or two where the second uses or continues the first. The rows but
 /// those of `consumed` stand in one script, where `PATH` is a test name of the row's own; the
 /// lane's `lab-doc` line alone keeps `host::lab`, the name it has in the lane. The first table
 /// says of each line whether its path is read. Each row of `read` but the first two stands for one
 /// part of a form, which it breaks. Bash hands the path of many of them to a test executable; the
-/// others, as the quoted path and the array as `[*]`, hold the form and show no path that passed
-/// wrongly. The two rows with a `;` glued behind a quoted text break two parts at once, the text
-/// around the entry and the word's marks. The first two rows hold a quote and a line's end that
-/// the reader follows otherwise than Bash.
+/// others, as the quoted path and the array as `[*]`, hold a part of the form and show no path
+/// that passed wrongly. The two rows with a `;` glued behind a quoted text break two parts at
+/// once, the text around the entry and the word's marks. The first two rows hold a quote and a
+/// line's end that the reader follows otherwise than Bash.
 ///
 /// `unread` holds the head of the lane's `doctests` step, an entry in single quotes, and a limit:
 /// where the array holds a `--` behind its `cargo test`, Bash hands the path to the test

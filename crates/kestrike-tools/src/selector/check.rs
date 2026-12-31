@@ -5442,8 +5442,9 @@ static DOC_COUNT: LazyLock<Regex> = LazyLock::new(|| compiled(r#"^:[0-9]+['"]\)?
 ///   the line is `--` or `--doc`; and words to the line's end, the path in one of them. Each word
 ///   but the array and the toolchain word is plain: every character of it is a letter, a digit or
 ///   one of `_:-.=/+,@`. The form does not ask which option takes the path, as `--target-dir`
-///   behind `--doc` takes a directory: Cargo hands no word of a command with `--doc` to a test
-///   executable, so no name that a lane runs there is left unread.
+///   behind `--doc` takes a directory: where `--doc` is Cargo's own option, Cargo hands no word of
+///   the command to a test executable, so no name that a lane runs there is left unread; the third
+///   limit below shows how an array can put `--doc` after `--` instead.
 /// - A literal entry of a list: one quoted text that [`DOC_NAME`] and [`DOC_COUNT`] match around
 ///   the path. It stands on its line alone, or with the list's name and `=(` glued ahead of it,
 ///   `)` glued behind it, or both. Any name of a list is taken. The word holds no character that
@@ -5679,8 +5680,8 @@ struct Word {
 }
 
 /// `shell_words` splits `code`, the code of one line of a shell script, at each blank that stands
-/// outside quotes and behind no backslash. It ends a word where [`shell_code`] reads the same
-/// quotes and backslashes, and judges the line alone.
+/// outside quotes and behind no backslash. It follows quotes and backslashes as [`shell_code`]
+/// does, and judges the line alone.
 fn shell_words(code: &str) -> Vec<Word> {
     let mut words = Vec::new();
     let mut open: Option<Word> = None;
@@ -6093,9 +6094,10 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// the lane script it returns no path that [`documented`] holds to a documentation case: a path
 /// behind `--doc` on a line of the lane's `step` form, and the path of a literal entry of a list.
 /// That function judges each line by its text alone, so three limits stand: what passes between two
-/// lines through a variable, an array or a function, a command continued over two physical lines,
-/// and a path behind an array that holds a `--` behind its `cargo test`. The reader reads the lane
-/// script through [`read`] and ends a line at a line feed. In a script
+/// lines through a variable, an array or a function, a command, a list, a quote or a here-document
+/// that goes on over two physical lines, and a path behind an array that holds a `--` behind its
+/// `cargo test`. The reader reads the lane script through [`read`] and ends a line at a line feed.
+/// In a script
 /// whose every line feed has a carriage return directly ahead of it, as a checkout that converts
 /// line endings writes it, that carriage return is part of the line's end, and the line's
 /// readers get the line without it. There the reader parts from Bash, which keeps that carriage

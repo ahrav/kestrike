@@ -2,22 +2,24 @@
 
 `bash scripts/tool.sh select-tests check` leaves a path of `host` or of
 `storage` in `scripts/rust-lane.sh` unread as a documentation case's name on
-a line of either of two forms alone. The text behind a line's comment mark
-and a word directly behind `--skip` stay unread on their own ground. Every
-other path is read and judged by its command, as the entry of 2026-12-21 says.
+a line of either of two forms alone. Text after the check's comment cutoff
+stays unread. Outside a recognized declaration, so does a path that fills the
+word directly after `--skip`, when that option follows `--` in a Cargo test
+command the check reads. Every other path is read and judged by its command,
+as the entry of 2026-12-21 says.
 
 - The lane's step: `step`, a name, `deadline` and a limit; `cargo`,
   `cargo "+$NAME"` or `"${NAME[@]}"`, where NAME is of ASCII letters, digits
   and `_`; `test`; options; `--doc`; and words to the line's end, the path in
   one of them. Every other word is plain: letters, digits and `_:-.=/+,@`. No
   word ahead of `--doc` is `--` or `--doc`. The form does not ask which option
-  takes the path: Cargo hands no word of a command with `--doc` to a test
-  executable.
+  takes the path: where `--doc` is Cargo's own option, Cargo hands no word of
+  the command to a test executable.
 - A literal entry of a list: one quoted text of a Rust file's path with a
-  letter, a digit or `_` ahead of its `.rs`, ` - `, the path, a colon and a
-  count in digits, on its line alone or glued to the list's name and
-  parentheses. It holds no character that the reader marks as an expansion, a
-  bare `$` in double quotes among them.
+  character of a Rust identifier ahead of its `.rs`, ` - `, the path, a colon
+  and a count in digits, on its line alone, or with the list's name and `=(`
+  glued ahead of it, `)` glued behind it, or both. It holds no character that
+  the reader marks as an expansion, a bare `$` in double quotes among them.
 
 `documented` of `crates/kestrike-tools/src/selector/check.rs` holds both forms
 and matches them against the words that the reader of a lane line already
@@ -38,7 +40,8 @@ command than a documentation run. One more condition would have closed one
 line; a form of the whole line leaves the three limits below. The form runs
 to the line's end since Bash hands a path on behind the step as well: in
 `step extra deadline 1m cargo test -p kestrike --doc host::exit_tests::; TSAN_FILTERS[3]=$_`
-the ThreadSanitizer run gets the path as a filter.
+the path becomes an entry of `TSAN_FILTERS`, the list of the ThreadSanitizer
+run's filters.
 
 A decision panel ruled in the owner's place that the selector knows the shape
 of the lane's step. The cost: a documentation step of the kernel package that
@@ -49,8 +52,8 @@ nobody sees a line that passes wrongly.
 
 Three limits stand:
 
-- The check sees nothing that passes between two lines through a variable, an
-  array or a function: neither what another line puts into one, nor what a
+- `documented` sees nothing that passes between two lines through a variable,
+  an array or a function: neither what another line puts into one, nor what a
   later line takes from this one, as by `$_` on the line behind a step.
 - It reads a command continued over two physical lines as two lines, and so a
   list, a quote or a here-document that an earlier line opens.
