@@ -9,10 +9,14 @@
 //! shard's free stack; a bucket that still holds a pending pair stays
 //! linked. A cancel that frees an overflow bucket's last held pair leaves
 //! the bucket linked and empty, and publications into the chain fill its
-//! free pairs as they fill any linked bucket's. Every other pair, bucket
-//! and chain keeps its contents and position. Removal restores the entry
-//! credit only: `V` falls by one and the object's payload, record and slot
-//! charges stay until the return path discharges them.
+//! free pairs as they fill any linked bucket's. A removal whose pair's
+//! bucket stays linked unlinks the bucket that one links, where it holds no
+//! pair, and pushes it to the free stack in the same commit, so an empty
+//! bucket leaves its chain with the next removal from the bucket ahead of
+//! it. Every other pair, bucket and chain keeps its contents and position.
+//! Removal restores the entry credit only: `V` falls by one and the
+//! object's payload, record and slot charges stay until the return path
+//! discharges them.
 //!
 //! In a terminal shard the stores happen without a sequence bracket, behind
 //! a release fence of their own, and a shard whose next commit would exhaust

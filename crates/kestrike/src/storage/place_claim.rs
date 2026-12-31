@@ -27,7 +27,8 @@
 //! record refunds whatever place word remains. A refunded pair in an
 //! overflow bucket can leave that bucket linked and empty; it stays one of
 //! the chain's at most `D` links and stays available as a free pair for the
-//! chain's later inserts.
+//! chain's later inserts, until a removal from the bucket that links it
+//! unlinks it and returns it to the free stack (`remove`).
 
 use std::sync::atomic::Ordering;
 
@@ -218,7 +219,10 @@ pub(crate) fn check(
 /// Refunds the place the place word `word` names, under the shard gate
 /// the caller holds, and clears the word: the pending pair and the
 /// additional-key claim, each once. A word that names no claims changes
-/// nothing.
+/// nothing. A refund that frees the last held pair of an overflow bucket
+/// leaves the bucket linked and empty: no walk of the chain runs here, so
+/// the bucket that links it is unknown. The next removal from that bucket
+/// returns it to the free stack (`remove`).
 ///
 /// # Panics
 ///
