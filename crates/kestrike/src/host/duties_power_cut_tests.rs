@@ -351,9 +351,10 @@ struct Shape {
     sealing: bool,
     blocks: bool,
     thrice: bool,
-    /// `Some(slots)` has a pass of the tenure visit `slots` slots a turn and fills [`Left::notes`]. A covered tenure
-    /// then removes under no coverage page until its second Publish.
+    /// `Some(slots)` has a pass of the tenure visit `slots` slots a turn and fills [`Left::notes`].
     walk: Option<u32>,
+    /// A covered tenure removes under no coverage page until its Publish of this number.
+    paged_from: u64,
 }
 
 impl Shape {
@@ -381,6 +382,7 @@ const PLAIN: Shape = Shape {
     blocks: false,
     thrice: false,
     walk: None,
+    paged_from: 0,
 };
 
 const GROWN: Shape = Shape {
@@ -462,12 +464,14 @@ fn stored_record(store: &Shared) -> ShardRecord {
     ShardRecord::decode(&item.value).expect("the shard record decodes")
 }
 
+fn object_under(key: &[u8; 32]) -> Option<u8> {
+    let mut keys = KEYS;
+    keys.find(|n| object_key(*n) == *key)
+}
+
 fn covered_by(acknowledged: &[crate::storage::page_coverage::Entry]) -> Vec<u8> {
-    let object = |(key, _): &crate::storage::page_coverage::Entry| {
-        let mut keys = KEYS;
-        keys.find(|n| object_key(*n) == *key)
-    };
-    acknowledged.iter().filter_map(object).collect()
+    let objects = acknowledged.iter().map(|(key, _)| object_under(key));
+    objects.flatten().collect()
 }
 
 /// `paged_in` returns the objects with an entry in `store`'s coverage pages and every object of a saturated page.
@@ -860,7 +864,7 @@ fn tenure_or_cut(
                             ended: None,
                             first_ack: first_ack.get(),
                             own: own.get(),
-                            notes: notes.borrow().clone(),
+                            notes: notes.take(),
                         });
                         dead.set(true);
                     }
@@ -927,6 +931,7 @@ fn tenure_or_cut(
                     if let (Ok((_, durable)), Some(recorded)) = (position, recorded) {
                         own.set(Some((recorded.start, durable)));
                     }
+                    // `Notes::turned` states why it stands ahead of the turn's mutation.
                     if shape.walk.is_some() && duties.open == Open::Opened {
                         notes.borrow_mut().turned(storage, (&record, session), &media);
                     }
@@ -958,8 +963,8 @@ fn tenure_or_cut(
                         match *fill {
                             false => {
                                 let mut budget = WorkBudget::new(1 << 20);
-                                let paged = shape.walk.is_none() || published(&duties) >= 2;
-                                let removed = match shape.cover && paged {
+                                let paged = shape.cover && published(&duties) >= shape.paged_from;
+                                let removed = match paged {
                                     false => owner.invalidate(&object_key(n), 4, &mut budget),
                                     true => {
                                         let interval = Interval::new(CacheVersion(0), CacheVersion(5))

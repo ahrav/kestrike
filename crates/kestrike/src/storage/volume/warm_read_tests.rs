@@ -9524,11 +9524,13 @@ fn control_a_report_read_without_its_first_damage_or_hole_fails_the_attach_table
 
 pub(crate) use super::super::super::recovery::checkpoint_tests::canonical;
 
-/// The checkpoint row of each member of `storage`, in [`canonical`] order, read outside any capture pass.
+/// The checkpoint row of each present member of `storage`, in [`canonical`] order, with a capture pass in flight or
+/// none. The read leaves the pool's count of gate holds as it was, by which the owner's maintenance wakes. It panics
+/// where the capture mutex is held.
 pub(crate) fn member_rows(storage: &Storage<TestPlatform>) -> Vec<CaptureEntry> {
     let pool = storage.pool();
     let capture = pool.capture_lock().expect("the capture mutex is free");
-    let mut access = pool.try_lock_quiet().expect("the pool gate is free");
+    let mut access = pool.lock().expect("the pool gate is sound");
     let mut tables = access.tables();
     let members = (0..pool.records().len()).filter(|slot| pool.capture_step(&capture, *slot) != 0);
     let rows = members.map(|slot| {
@@ -9548,6 +9550,13 @@ pub(crate) fn walk_at(storage: &Storage<TestPlatform>) -> Option<(u32, usize)> {
         .expect("the capture mutex is free");
     let cursor = capture.cursor().ok()?;
     Some((capture.counter(), cursor))
+}
+
+/// Whether the side list of the pass in flight holds `rows`, in the order of their removal, and no other row.
+pub(crate) fn side_list_holds(storage: &Storage<TestPlatform>, rows: &[CaptureEntry]) -> bool {
+    let capture = storage.pool().capture_lock();
+    let capture = capture.expect("the capture mutex is free");
+    *capture.side_kept() == rows.to_vec().into()
 }
 
 /// The delta block `lsn` of `session` that continues the session's log at record number `seq` with `record`.

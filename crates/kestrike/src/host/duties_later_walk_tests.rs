@@ -4,15 +4,14 @@
 
 use super::*;
 use crate::host::duties::capture::{Pass, Unpublished};
-use crate::host::duties::capture_tests::{capture_duties_under, policy_sized};
+use crate::host::duties::capture_tests::capture_duties_under;
 use crate::host::duties::tests::fill_step;
-use crate::storage::CaptureEntry;
-use crate::storage::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint};
-use crate::storage::warm_read::{canonical, member_rows, next_block, walk_at};
+use crate::storage::checkpoint::Checkpoint;
+use crate::storage::warm_read::{canonical, member_rows, next_block, side_list_holds, walk_at};
 use crate::storage::warm_sim::{
     SuffixRecord, block_unit, range_records, region, whole_block_records,
 };
-use crate::storage::{AllocationId, Crc32c};
+use crate::storage::{CaptureEntry, ExtentLocator};
 
 /// What a warm start left on its owner's storage and answered to a GET of each key.
 #[derive(Debug)]
@@ -25,10 +24,9 @@ struct Loaded {
 
 fn loaded_on(mut stage: Stage<'_>) -> Loaded {
     let owner = stage.owner.as_mut().expect("a Live stage holds its owner");
-    let warm = owner.warm_committed();
     let named = crate::host::serve::named_read(owner).and_then(|read| read.value().checkpoint);
     let rows = member_rows(stage.storage);
-    let Opened::Live { served, .. } = read_keys(stage) else {
+    let Opened::Live { warm, served, .. } = read_keys(stage) else {
         panic!("the loaded tenure ended ahead of its last GET");
     };
     Loaded {
@@ -39,19 +37,19 @@ fn loaded_on(mut stage: Stage<'_>) -> Loaded {
     }
 }
 
-/// The rows of a warm load against the rows that the history left, both in canonical order.
-fn rows_differ(loaded: &[CaptureEntry], expected: &[CaptureEntry]) -> Result<(), String> {
-    let beyond = |these: &[CaptureEntry], those: &[CaptureEntry]| -> Vec<CaptureEntry> {
+/// `Ok` where a warm load installed exactly the rows that the history left, both in canonical order, and otherwise the
+/// rows it installed beyond them and the rows it lacks.
+fn rows_match(
+    loaded: &[CaptureEntry],
+    expected: &[CaptureEntry],
+) -> Result<(), (Vec<CaptureEntry>, Vec<CaptureEntry>)> {
+    let beyond = |these: &[CaptureEntry], those: &[CaptureEntry]| {
         let apart = these.iter().filter(|row| !those.contains(row));
         apart.cloned().collect()
     };
     match loaded == expected {
         true => Ok(()),
-        false => Err(format!(
-            "the warm load installs {:?} beyond the expected rows and lacks {:?}",
-            beyond(loaded, expected),
-            beyond(expected, loaded)
-        )),
+        false => Err((beyond(loaded, expected), beyond(expected, loaded))),
     }
 }
 
@@ -63,22 +61,22 @@ fn served_of(held: &Held) -> BTreeMap<u8, Got> {
     KEYS.map(|n| (n, got(n))).collect()
 }
 
-fn slot_of(row: &CaptureEntry) -> usize {
-    AllocationId::of_record_tag(row.allocation).slot_index()
-}
-
 fn object_of(row: &CaptureEntry) -> u8 {
-    let mut objects = KEYS;
-    let of = objects.find(|n| object_key(*n) == row.key);
-    of.expect("a row of the case's keys")
+    object_under(&row.key).expect("a row of the case's keys")
 }
 
-/// Whether `row` takes no slot and no extent of a row of `others` under another key.
-fn stands_apart(row: &CaptureEntry, others: &[CaptureEntry]) -> bool {
-    let apart = |other: &CaptureEntry| {
-        slot_of(other) != slot_of(row) && other.extents.iter().all(|at| !row.extents.contains(at))
+/// Whether no row of `others` holds the key, the slot or a payload unit of `row`.
+fn stands_free(row: &CaptureEntry, others: &[CaptureEntry]) -> bool {
+    let units = |row: &CaptureEntry| -> Vec<u64> {
+        let extents = (row.extents.iter()).map(|bits| ExtentLocator::from_bits(*bits));
+        let spans = extents.map(|at| (at.start_unit()..).take(at.len_units() as usize));
+        spans.flatten().collect()
     };
-    (others.iter()).all(|other| other.key == row.key || apart(other))
+    let taken = units(row);
+    others.iter().all(|other| {
+        let shared = units(other).iter().any(|unit| taken.contains(unit));
+        other.key != row.key && other.slot() != row.slot() && !shared
+    })
 }
 
 struct Dropped {
@@ -96,8 +94,7 @@ fn behind_a_pass_dropped_in_its_walk() -> Dropped {
     use crate::host::duties::step_tests::{NEVER, settled_end};
     const FRESH: u8 = 9;
     staged_over(warm_volume_certified(0), |mut stage| {
-        let policy = policy_sized(NEVER, (1 << 12, 1 << 12), 1 << 12).walking(1);
-        let mut duties = capture_duties_under(&stage, policy.unwrap());
+        let mut duties = capture_duties_under(&stage, policy_every(NEVER).walking(1).unwrap());
         let (storage, store) = (stage.storage, stage.store.clone());
         let (mut held, mut expected) = (warm_objects(), Vec::new());
         let mut saved = None::<(u8, CaptureEntry)>;
@@ -131,7 +128,7 @@ fn behind_a_pass_dropped_in_its_walk() -> Dropped {
                     (Pass::Idle, 1) => capture.publish_due = true,
                     (Pass::Walking { counter, cut }, 1) if !cut.is_empty() && saved.is_none() => {
                         let (walking, cursor) = walk_at(storage).expect("a pass in its walk");
-                        let ahead = expected.iter().find(|row| slot_of(row) >= cursor);
+                        let ahead = expected.iter().find(|row| row.slot() >= cursor);
                         let row = ahead.expect("a member the walk has not visited").clone();
                         let n = object_of(&row);
                         assert_eq!(walking, *counter);
@@ -141,6 +138,10 @@ fn behind_a_pass_dropped_in_its_walk() -> Dropped {
                             storage.capture_side_len(*counter),
                             Ok(1),
                             "the pass saves the row of the member that left ahead of its visit"
+                        );
+                        assert!(
+                            side_list_holds(storage, std::slice::from_ref(&row)),
+                            "the side list holds the row that the member had: {row:?}"
                         );
                         saved = Some((n, row));
                         (capture.dropped, capture.publish_due) = (true, false);
@@ -175,6 +176,7 @@ fn behind_a_pass_dropped_in_its_walk() -> Dropped {
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
+        assert!(served.teardown.is_ok(), "premise: the stop was clean");
         let published: Vec<_> = ends.iter().map(|end| end.published).collect();
         assert_eq!(
             published,
@@ -191,8 +193,8 @@ fn behind_a_pass_dropped_in_its_walk() -> Dropped {
         assert_eq!(named.capture, ends[2].capture, "the record names the third");
         let saved = saved.expect("a saved row");
         assert!(
-            stands_apart(&saved.1, &expected),
-            "premise: the fresh fill took neither the slot nor an extent of the saved row: {saved:?}, {expected:?}"
+            stands_free(&saved.1, &expected),
+            "premise: the saved row's key, slot and payload units are free: {saved:?} beside {expected:?}"
         );
         Dropped {
             volume: (stage.store.clone(), stage.media.clone()),
@@ -217,7 +219,7 @@ fn a_warm_start_behind_a_pass_dropped_in_its_walk_installs_the_rows_that_stood_a
     let left = behind_a_pass_dropped_in_its_walk();
     let loaded = restarted_over(&left.volume);
     assert_eq!((loaded.warm, loaded.named), (true, Some(left.named)));
-    assert_eq!(rows_differ(&loaded.rows, &left.expected), Ok(()));
+    assert_eq!(rows_match(&loaded.rows, &left.expected), Ok(()));
     let of = |n: u8| loaded.served[&n].clone();
     assert_eq!(
         [of(left.saved.0), of(left.removed), of(left.fresh)],
@@ -233,7 +235,7 @@ fn a_warm_start_behind_a_pass_dropped_in_its_walk_installs_the_rows_that_stood_a
 
 /// A copy of `volume` whose named slot holds a stage of `rows` under the named checkpoint's own identity.
 fn restaged_as(volume: &(Shared, Media), rows: &[CaptureEntry]) -> (Shared, Media) {
-    use crate::failover::records::FIRST_SLOT_UNIT;
+    use crate::storage::test_platform::plant_checkpoint;
     let (store, media) = (copied_store(&volume.0), copied_media(&volume.1));
     let record = stored_record(&store);
     let named = record.checkpoint.expect("a named checkpoint");
@@ -242,22 +244,13 @@ fn restaged_as(volume: &(Shared, Media), rows: &[CaptureEntry]) -> (Shared, Medi
         session: named.session,
         capture: named.capture,
     };
-    let mut set = PossiblyNamed::new((record.shard, named.session), layout(), None);
-    let stage = StagedCheckpoint::new(
-        (
-            Crc32c::detect(),
-            crate::storage::volume_fixture::block_write(),
-        ),
-        &mut set,
-        (checkpoint, rows),
-        &EngineBudget::unlimited(),
-    )
-    .expect("the rows fit a slot");
-    assert_eq!(stage.units().len() as u32, named.units, "premise");
-    let slot = FIRST_SLOT_UNIT + u64::from(named.slot) * u64::from(layout().slot_units);
-    for (at, unit) in (slot as usize..).zip(stage.units()) {
-        media.borrow_mut()[at * IO_UNIT..(at + 1) * IO_UNIT].copy_from_slice(&unit[..]);
-    }
+    let write = crate::storage::volume_fixture::block_write();
+    let place = (checkpoint, named.slot);
+    let units = plant_checkpoint(&mut media.borrow_mut(), &layout(), write, place, rows);
+    assert_eq!(
+        units, named.units,
+        "premise: the stage takes the named units"
+    );
     (store, media)
 }
 
@@ -266,35 +259,26 @@ fn control_a_stage_that_keeps_the_dropped_walk_s_saved_row_installs_a_member_rem
  {
     let left = behind_a_pass_dropped_in_its_walk();
     let (_, saved) = &left.saved;
-    assert!(
-        left.expected.iter().all(|row| row.key != saved.key) && stands_apart(saved, &left.expected),
-        "premise: the saved row's key, slot and extents are free: {saved:?} beside {:?}",
-        left.expected
-    );
     let clean = restarted_over(&restaged_as(&left.volume, &left.expected));
     assert!(clean.warm, "premise: the test's own stage loads warm");
-    assert_eq!(rows_differ(&clean.rows, &left.expected), Ok(()));
+    assert_eq!(rows_match(&clean.rows, &left.expected), Ok(()));
     let kept = [&left.expected[..], std::slice::from_ref(saved)].concat();
     let planted = restarted_over(&restaged_as(&left.volume, &kept));
     assert!(planted.warm, "premise: the planted stage loads warm");
-    let failure = rows_differ(&planted.rows, &left.expected).expect_err(
+    let failure = rows_match(&planted.rows, &left.expected).expect_err(
         "control: a stage that keeps the dropped walk's saved row installs a member that was removed ahead of its cut",
     );
-    let wrong = format!(
-        "the warm load installs {:?} beyond the expected rows and lacks []",
-        [saved]
-    );
-    assert_eq!(failure, wrong);
+    assert_eq!(failure, (vec![saved.clone()], Vec::new()));
 }
 
-/// What a walk of the sweep's tenure reached, noted once a turn behind the duties' own turn.
-#[derive(Clone, Debug, Default)]
+/// What the sweep's tenure reached, noted once a turn behind the duties' own turn.
+#[derive(Debug, Default)]
 pub(super) struct Notes {
     /// The own suffix's start in the record at the tenure's opening.
     opened: Option<u64>,
     turns: Vec<Noted>,
-    /// Each acknowledged mutation's key with the row the key had behind it.
-    rows: Vec<(u8, Option<CaptureEntry>)>,
+    /// Each acknowledged mutation's key with the row that it left the key: `None` behind an INVALIDATE.
+    changes: Vec<(u8, Option<CaptureEntry>)>,
     /// Each checkpoint of the tenure as the record first named it, with the record's cut and the own suffix's start.
     published: Vec<(NamedCheckpoint, u64, u64)>,
     /// Each block of the own suffix as the media held it on the turn that found it durable, by its LSN.
@@ -303,14 +287,18 @@ pub(super) struct Notes {
     next: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Noted {
-    /// The counter of the pass in flight and the first slot its walk had not visited.
+    /// The counter of the pass in flight and the first slot that its walk had not visited.
     walk: Option<(u32, usize)>,
     rows: Vec<CaptureEntry>,
+    /// The changes made ahead of this note.
+    changes: usize,
 }
 
 impl Notes {
+    /// Notes a turn behind the duties' own turn and ahead of the mutation of the same turn. The mutation then falls
+    /// between this note, whose cursor stands behind the last visit, and the next one.
     pub(super) fn turned(
         &mut self,
         storage: &Storage<TestPlatform>,
@@ -323,22 +311,23 @@ impl Notes {
         self.turns.push(Noted {
             walk: walk_at(storage),
             rows: member_rows(storage),
+            changes: self.changes.len(),
         });
+        let last = self.published.last().map(|(named, ..)| *named);
         if let Some(named) = record.checkpoint.filter(|named| named.session == session)
-            && self
-                .published
-                .last()
-                .is_none_or(|(last, ..)| *last != named)
+            && last != Some(named)
         {
             self.published.push((named, record.cut, own.start));
         }
         let read = storage.with_suffix(|log| (log.durable(), log.next_seq()));
         let (durable, seq) = read.expect("the capture mutex is free");
         self.next = seq;
-        let next = self
-            .blocks
-            .last_key_value()
-            .map_or(opened, |(lsn, _)| lsn + 1);
+        let noted = self.blocks.last_key_value();
+        let next = noted.map_or(opened, |(lsn, _)| lsn + 1);
+        assert!(
+            durable.saturating_sub(next) <= region(),
+            "premise: the media still holds each block that turned durable since the last note"
+        );
         for lsn in next..durable {
             self.blocks.insert(lsn, unit_at(media, lsn));
         }
@@ -346,59 +335,73 @@ impl Notes {
 
     /// Adds the row that the last mutation of `acked` left its key, once for each mutation.
     pub(super) fn changed(&mut self, storage: &Storage<TestPlatform>, acked: &[Mutation]) {
-        if self.rows.len() == acked.len() {
+        if self.changes.len() == acked.len() {
             return;
         }
-        assert_eq!(self.rows.len() + 1, acked.len(), "a turn makes one change");
-        let (Mutation::Fill(n, _) | Mutation::Invalidate(n)) = acked[self.rows.len()];
-        let row = member_rows(storage)
-            .into_iter()
-            .find(|row| row.key == object_key(n));
-        self.rows.push((n, row));
+        let at = self.changes.len();
+        assert_eq!(at + 1, acked.len(), "a turn makes one change");
+        let (Mutation::Fill(n, _) | Mutation::Invalidate(n)) = acked[at];
+        let row = row_of(n, &member_rows(storage));
+        assert_eq!(
+            row.is_some(),
+            matches!(acked[at], Mutation::Fill(..)),
+            "premise: a FILL leaves its key a row and an INVALIDATE leaves none: {:?}",
+            acked[at]
+        );
+        self.changes.push((n, row));
     }
 
     /// The rows behind the whole ledger, from the rows at the opening and each change's row.
     fn expected(&self) -> Vec<CaptureEntry> {
         let base = self.turns.first().map_or(&[][..], |noted| &noted.rows);
-        let mut rows: BTreeMap<[u8; 32], CaptureEntry> =
-            base.iter().map(|row| (row.key, row.clone())).collect();
-        for (n, row) in &self.rows {
+        let mut rows: BTreeMap<u8, CaptureEntry> = base
+            .iter()
+            .map(|row| (object_of(row), row.clone()))
+            .collect();
+        for (n, row) in &self.changes {
             match row {
-                Some(row) => rows.insert(object_key(*n), row.clone()),
-                None => rows.remove(&object_key(*n)),
+                Some(row) => rows.insert(*n, row.clone()),
+                None => rows.remove(n),
             };
         }
         canonical(rows.into_values().collect())
     }
 
-    /// The rows that a FILL installed and the rows that an INVALIDATE removed between two visits of the walk of pass
-    /// `counter`: the walk had visited a slot ahead of each change and visited another behind it.
-    fn between_visits(&self, counter: u32) -> (Vec<CaptureEntry>, Vec<CaptureEntry>) {
+    /// The rows that a FILL installed and the keys that an INVALIDATE took between two visits of the walk of pass
+    /// `counter`: the walk had visited a slot ahead of the change and visited another behind it, and the key's row in
+    /// the storage turned into the ledger's between the two notes around the change.
+    fn between_visits(&self, counter: u32) -> (Vec<CaptureEntry>, Vec<u8>) {
         let (mut filled, mut removed) = (Vec::new(), Vec::new());
+        let cursor = |noted: &Noted| {
+            let walk = noted.walk.filter(|(pass, _)| *pass == counter);
+            walk.map(|(_, cursor)| cursor)
+        };
         for (at, turn) in self.turns.windows(2).enumerate() {
-            let cursor = |noted: &Noted| {
-                let walk = noted.walk.filter(|(pass, _)| *pass == counter);
-                walk.map(|(_, cursor)| cursor)
-            };
-            let (Some(from), Some(_)) = (cursor(&turn[0]), cursor(&turn[1])) else {
-                continue;
-            };
-            let goes_on = (self.turns[at + 1..].iter()).any(|noted| cursor(noted) > Some(from));
-            if from == 0 || !goes_on {
+            let (ahead, behind) = (&turn[0], &turn[1]);
+            let from = cursor(ahead).filter(|from| *from > 0 && cursor(behind).is_some());
+            let goes_on = (self.turns[at + 1..].iter()).any(|noted| cursor(noted) > from);
+            if from.is_none() || !goes_on || behind.changes == ahead.changes {
                 continue;
             }
-            let [ahead, behind] = [&turn[0].rows, &turn[1].rows];
-            let stands = |row: &CaptureEntry| behind.iter().any(|other| other.key == row.key);
-            filled.extend(behind.iter().filter(|row| !ahead.contains(row)).cloned());
-            removed.extend(ahead.iter().filter(|row| !stands(row)).cloned());
+            let (n, row) = &self.changes[ahead.changes];
+            if row_of(*n, &ahead.rows) == *row || row_of(*n, &behind.rows) != *row {
+                continue;
+            }
+            match row {
+                Some(row) => filled.push(row.clone()),
+                None => removed.push(*n),
+            }
         }
         (filled, removed)
     }
 }
 
+fn row_of(n: u8, rows: &[CaptureEntry]) -> Option<CaptureEntry> {
+    rows.iter().find(|row| row.key == object_key(n)).cloned()
+}
+
 fn unit_at(media: &Media, lsn: u64) -> Vec<u8> {
-    let at = block_unit(lsn) as usize * IO_UNIT;
-    media.borrow()[at..at + IO_UNIT].to_vec()
+    image_of(media, &[(u64::from(block_unit(lsn)), 1)])
 }
 
 const TURNED: Shape = Shape {
@@ -408,112 +411,121 @@ const TURNED: Shape = Shape {
     least: 42,
     sealing: true,
     walk: Some(4),
+    paged_from: 2,
     ..PLAIN
 };
 
+/// The counter of the tenure's third pass.
+const THIRD: u32 = 3;
+
 /// A volume that a power cut left behind the third Publish of the tenure that `seed` draws, of shared reach, where the
-/// tenure reached the history of [`Turned`] as `wanted`. At the cut the record names the third checkpoint, nothing
-/// waits and the whole ledger is durable.
+/// tenure reached the history of [`Turned`] as `wanted`. At the cut each of the first three passes has published, the
+/// record names the third's checkpoint, nothing waits and the whole ledger is durable.
 fn turned_from(seed: u64, wanted: impl Fn(&Turned) -> bool) -> Option<Turned> {
     let run = |cut: Option<(u64, u64)>| {
         let (mut choices, mut fills) = (Choices::of(seed), 0);
         let (held, start) = (warm_objects(), Start::Owner);
         let base = warm_volume_certified(0);
         tenure(base, &held, &mut choices, &mut fills, TURNED, &start, cut)
+            .unwrap_or_else(|failure| panic!("seed {seed} cut {cut:?}: {failure}"))
     };
-    let whole = run(None).unwrap_or_else(|failure| panic!("seed {seed}: {failure}"));
     let settled = |left: &Left| {
         let published = &left.notes.published;
-        published.len() == 3
+        left.cut
+            && left.ended.is_none()
+            && published
+                .iter()
+                .map(|(named, ..)| named.capture)
+                .eq(1..=THIRD)
             && left.record.checkpoint == published.last().map(|(named, ..)| *named)
             && left.waiting.is_empty()
             && left.pending.is_none()
             && left.durable == left.acked.len()
     };
+    let whole = run(None);
+    let (filled, removed) = whole.notes.between_visits(THIRD);
+    if filled.is_empty() || removed.is_empty() {
+        return None;
+    }
     (1..=whole.rounds - whole.first)
         .rev()
-        .filter_map(|round| run(Some((round, 0))).ok())
+        .map(|round| run(Some((round, 0))))
         .take_while(|left| left.notes.published.len() >= 3)
         .filter(settled)
-        .find_map(|left| turned_by(left).filter(&wanted))
+        .find_map(|left| turned_by(seed, left).filter(&wanted))
 }
 
 /// A cut volume whose tenure reached each event of the second history.
 struct Turned {
+    seed: u64,
     left: Left,
     session: u64,
-    /// The end of the own suffix that the cut left durable.
-    durable: u64,
-    /// The rows that a FILL installed between two visits of the third pass's walk and that stand at the cut, and the
-    /// keys that an acknowledged INVALIDATE took between two visits of it.
+    /// The own suffix that a load reads: from its start in the record to the end that the cut left durable.
+    suffix: std::ops::Range<u64>,
+    /// The rows that a FILL installed between two visits of the third walk and that stand at the cut, and the keys that
+    /// an acknowledged INVALIDATE took between two visits of it. A covered key takes no later FILL, so the
+    /// acknowledgment is of that INVALIDATE.
     filled: Vec<CaptureEntry>,
     removed: Vec<u8>,
-    /// Two LSNs a region apart whose blocks the tenure wrote to one unit, the later one in the loaded suffix.
+    /// Two LSNs a region apart whose blocks the tenure wrote to one unit, the later one in `suffix`.
     reused: (u64, u64),
-    /// A row whose INSERT stands below the third cut, with the LSN of that INSERT's block, and whose key left below that
-    /// cut under no coverage page, where the tenure left one.
+    /// The last row of the ledger whose INSERT stands below the third cut, whose key left below that cut under no
+    /// coverage page and whose slot and extents are free, with the LSN of that INSERT's block.
     gone: Option<(u64, CaptureEntry)>,
 }
 
-/// Two LSNs a region apart whose blocks the tenure wrote to one unit, the later one in the suffix that a load reads.
-fn reused_unit(left: &Left, (session, durable): (u64, u64)) -> Option<(u64, u64)> {
+fn turned_by(seed: u64, left: Left) -> Option<Turned> {
+    let session = left.record.checkpoint?.session;
+    let suffix = left.own.map(|(start, durable)| start..durable)?;
+    let (mut filled, mut removed) = left.notes.between_visits(THIRD);
+    let expected = left.notes.expected();
+    filled.retain(|row| expected.contains(row));
+    removed.retain(|n| left.covers_acked.contains(n));
+    if filled.is_empty() || removed.is_empty() {
+        return None;
+    }
     let whole = |bytes: &[u8], lsn: u64| whole_block_records(bytes, session, lsn);
-    (left.record.cut..durable).find_map(|later| {
+    let reused = suffix.clone().find_map(|later| {
         let earlier = later.checked_sub(region())?;
         whole(left.notes.blocks.get(&earlier)?, earlier)?;
         whole(&unit_at(&left.media, later), later)?;
         Some((earlier, later))
-    })
-}
-
-/// The last INSERT below the record's cut whose key left below that cut under no coverage page and whose slot and
-/// extents stand free among the ledger's rows, with its block's LSN.
-fn gone_below_the_cut(left: &Left, (session, durable): (u64, u64)) -> Option<(u64, CaptureEntry)> {
-    let expected = left.notes.expected();
-    let suffix = range_records(&left.media.borrow(), session, left.record.cut..durable);
-    let in_the_suffix = |key: [u8; 32]| {
-        suffix.iter().any(|record| match record {
+    })?;
+    let loaded = range_records(&left.media.borrow(), session, suffix.clone());
+    let named_in_the_suffix = |key: [u8; 32]| {
+        loaded.iter().any(|record| match record {
             SuffixRecord::Insert(new) => new.key == key,
             SuffixRecord::Remove { identity, .. } => identity.key == key,
             SuffixRecord::Replace { old, new, .. } => old.key == key || new.key == key,
             SuffixRecord::Move(_) => false,
         })
     };
-    let free = |row: &CaptureEntry| {
-        let n = object_of(row);
-        !(left.covers.contains(&n) || left.paged.contains(&n))
-            && !in_the_suffix(row.key)
-            && expected.iter().all(|other| other.key != row.key)
-            && stands_apart(row, &expected)
+    let free = |n: u8, row: &CaptureEntry| {
+        !left.covers.contains(&n)
+            && !left.paged.contains(&n)
+            && !named_in_the_suffix(row.key)
+            && stands_free(row, &expected)
     };
-    let below = left.notes.blocks.range(..left.record.cut).rev();
-    below.into_iter().find_map(|(&lsn, bytes)| {
-        let records = whole_block_records(bytes, session, lsn)?;
-        records.into_iter().find_map(|record| match record {
-            SuffixRecord::Insert(new) if free(&new) => Some((lsn, new)),
-            _ => None,
-        })
-    })
-}
-
-fn turned_by(left: Left) -> Option<Turned> {
-    let named = left.record.checkpoint?;
-    let (session, durable) = (named.session, left.own?.1);
-    let (mut filled, removed) = left.notes.between_visits(named.capture);
-    let expected = left.notes.expected();
-    filled.retain(|row| expected.contains(row));
-    let mut removed: Vec<u8> = removed.iter().map(object_of).collect();
-    removed.retain(|n| left.covers_acked.contains(n));
-    if filled.is_empty() || removed.is_empty() {
-        return None;
-    }
+    let inserted = |row: &CaptureEntry| {
+        let insert = SuffixRecord::Insert(row.clone());
+        let mut below = left.notes.blocks.range(..suffix.start);
+        let of = below.find(|(lsn, bytes)| {
+            whole(bytes, **lsn).is_some_and(|records| records.contains(&insert))
+        });
+        of.map(|(lsn, _)| *lsn)
+    };
+    let gone = left.notes.changes.iter().rev().find_map(|(n, row)| {
+        let row = row.as_ref().filter(|row| free(*n, row))?;
+        Some((inserted(row)?, row.clone()))
+    });
     Some(Turned {
+        seed,
         session,
-        durable,
+        suffix,
         filled,
         removed,
-        reused: reused_unit(&left, (session, durable))?,
-        gone: gone_below_the_cut(&left, (session, durable)),
+        reused,
+        gone,
         left,
     })
 }
@@ -548,49 +560,62 @@ fn taken_over_rows(store: &Shared, media: &Media) -> Loaded {
     })
 }
 
-/// Holds the history of `turned` to each event it reached and the load behind its takeover to the tenure's ledger.
+/// Holds the history of `turned` to each event it reached, and the load behind its takeover to the tenure's ledger. A
+/// second takeover and load run over a copy of the store whose coverage pages stand as they were first written. The
+/// code leaves no such store, since a page commits ahead of the acknowledgment: that load checks that the replay keeps
+/// the removed key out with no page to hide it.
 fn judged_by_the_ledger(turned: &Turned) {
-    let left = &turned.left;
+    let Turned { left, suffix, .. } = turned;
+    println!(
+        "seed {}, cut {} rounds behind the first",
+        turned.seed,
+        left.rounds - left.first
+    );
     let published = &left.notes.published[..];
     let &[(first, ..), (second, ..), (third, cut, start)] = published else {
         panic!("premise: three publications: {published:?}");
     };
-    assert_eq!(left.record.checkpoint, Some(third), "premise");
+    assert_eq!(
+        (left.record.checkpoint, third.capture),
+        (Some(third), THIRD)
+    );
     assert!(
-        first.slot == third.slot
-            && first.capture < second.capture
-            && second.capture < third.capture,
-        "the third checkpoint goes into the slot of the first: {published:?}"
+        first.slot == third.slot && second.slot != first.slot,
+        "the third checkpoint goes into the slot that the first left: {published:?}"
     );
     let opened = left.notes.opened.expect("the tenure's suffix opened");
     assert!(
-        start > opened && left.record.cut == cut,
+        start > opened && (cut, start) == (left.record.cut, suffix.start),
         "the own suffix starts at {start} in the record, behind its opening at {opened}"
     );
     let (earlier, later) = turned.reused;
-    assert_eq!(
-        (later - earlier, block_unit(later)),
-        (region(), block_unit(earlier)),
-        "one journal unit held two blocks of the tenure"
+    let whole = |bytes: &[u8], lsn| whole_block_records(bytes, turned.session, lsn).is_some();
+    assert!(
+        block_unit(earlier) == block_unit(later)
+            && whole(&left.notes.blocks[&earlier], earlier)
+            && whole(&unit_at(&left.media, later), later),
+        "one journal unit held block {earlier} of the tenure and holds its block {later}"
     );
-    assert!((cut..turned.durable).contains(&later));
-    assert!(!turned.filled.is_empty() && !turned.removed.is_empty());
     let expected = left.notes.expected();
     let state = state_after(&warm_objects(), &left.acked, left.acked.len());
-    let keys: Vec<[u8; 32]> = state.keys().map(|n| object_key(*n)).collect();
     assert!(
-        expected.len() == keys.len() && expected.iter().all(|row| keys.contains(&row.key)),
+        expected.len() == state.len()
+            && (expected.iter()).all(|row| state.contains_key(&object_of(row))),
         "premise: the ledger's rows are of the keys that stand"
     );
-    let loaded = taken_over_rows(&left.store, &left.media);
-    assert_eq!((loaded.warm, loaded.named), (true, Some(third)));
-    assert_eq!(rows_differ(&loaded.rows, &expected), Ok(()));
-    assert!(
-        turned.filled.iter().all(|row| loaded.rows.contains(row))
-            && (turned.removed.iter()).all(|n| loaded.served[n] == Got::Missing),
-        "the FILL between two visits stands and the INVALIDATE between two visits holds"
-    );
-    assert_eq!(loaded.served, served_of(&state));
+    let unpaged = copied_store(&left.store);
+    first_pages(&unpaged);
+    for store in [&left.store, &unpaged] {
+        let loaded = taken_over_rows(store, &left.media);
+        assert_eq!((loaded.warm, loaded.named), (true, Some(third)));
+        assert_eq!(rows_match(&loaded.rows, &expected), Ok(()));
+        assert!(
+            turned.filled.iter().all(|row| loaded.rows.contains(row))
+                && (turned.removed.iter()).all(|n| loaded.served[n] == Got::Missing),
+            "the FILL between two visits stands and the INVALIDATE between two visits holds"
+        );
+        assert_eq!(loaded.served, served_of(&state));
+    }
 }
 
 #[test]
@@ -604,32 +629,29 @@ fn a_takeover_behind_a_fill_and_an_invalidate_between_two_visits_of_a_third_walk
 #[test]
 fn control_a_replay_handed_an_insert_from_below_the_third_cut_installs_a_row_that_left_ahead_of_it()
 {
-    let turned = turned_tenures(1, |turned| turned.gone.is_some()).remove(0);
+    // The block goes behind the durable end, so the record has to reserve one there.
+    let reserved = |turned: &Turned| {
+        let own = turned.left.record.ancestry.as_slice().last();
+        own.is_some_and(|own| own.session == turned.session && turned.suffix.end < own.end)
+    };
+    let turned = turned_tenures(1, |turned| turned.gone.is_some() && reserved(turned)).remove(0);
     judged_by_the_ledger(&turned);
-    let (left, durable) = (&turned.left, turned.durable);
+    let (left, end) = (&turned.left, turned.suffix.end);
     let (lsn, gone) = turned.gone.as_ref().expect("a row that left");
-    let own = *left.record.ancestry.as_slice().last().expect("a suffix");
+    let expected = left.notes.expected();
     assert!(
-        *lsn < left.record.cut && own.session == turned.session && durable < own.end,
-        "premise: the INSERT of block {lsn} stands below the cut, and the record reserves block {durable}: {own:?}"
+        *lsn < left.record.cut && row_of(object_of(gone), &expected).is_none(),
+        "premise: the INSERT of block {lsn} stands below the cut and its key is free: {gone:?}"
     );
     let media = copied_media(&left.media);
-    let at = block_unit(durable) as usize * IO_UNIT;
-    let block = next_block(
-        turned.session,
-        (durable, left.notes.next),
-        &SuffixRecord::Insert(gone.clone()),
-    );
+    let at = block_unit(end) as usize * IO_UNIT;
+    let insert = SuffixRecord::Insert(gone.clone());
+    let block = next_block(turned.session, (end, left.notes.next), &insert);
     media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block);
     let planted = taken_over_rows(&left.store, &media);
     assert!(planted.warm, "premise: the planted input loads warm");
-    let expected = left.notes.expected();
-    let failure = rows_differ(&planted.rows, &expected).expect_err(
+    let failure = rows_match(&planted.rows, &expected).expect_err(
         "control: a replay handed an INSERT from below the third cut installs a row that left ahead of that cut",
     );
-    let wrong = format!(
-        "the warm load installs {:?} beyond the expected rows and lacks []",
-        [gone]
-    );
-    assert_eq!(failure, wrong);
+    assert_eq!(failure, (vec![gone.clone()], Vec::new()));
 }
