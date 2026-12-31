@@ -105,10 +105,10 @@ fn handed<T: Send + 'static>(
     thread::spawn(move || then(ManuallyDrop::into_inner(runtime)))
 }
 
-/// `stopping` moves `runtime.stop()` to a spawned thread, so a case bounds its wait for the report with `recv_timeout`.
+/// `stopping` moves `runtime.stop()` to a spawned thread, so a case bounds its wait for the report with `recv_timeout`. The runtime reaches that thread through [`handed`], for that function's reason.
 fn stopping(runtime: Runtime) -> mpsc::Receiver<StopReport> {
     let (tell, told) = mpsc::channel();
-    thread::spawn(move || {
+    handed(runtime, move |runtime| {
         let _ = tell.send(runtime.stop());
     });
     told
