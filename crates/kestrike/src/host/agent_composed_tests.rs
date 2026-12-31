@@ -20,7 +20,7 @@ use super::duties::tests::{periods, records};
 use super::duties::{Duties, Linked, Records, STATUS_US};
 use super::fencer_tests::fencer_of;
 use super::incarnation::tests::{Slow, Watched};
-use super::inputs_tests::{Windowed, inputs_of};
+use super::inputs_tests::inputs_of;
 use super::lane::Lane;
 use super::lane::tests::bounds as suffix_bounds;
 use super::link::tests::run;
@@ -62,7 +62,7 @@ use crate::storage::EngineBudget;
 use crate::storage::ServingClock;
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::{
-    Control, ReportPeriod, Ticking, ZeroClock, arena_with, registry,
+    Control, ReportPeriod, Ticking, Windowed, ZeroClock, arena_with, registry,
 };
 use crate::storage::page_coverage::FENCE_WAIT_US;
 use crate::storage::store::dynamo::classify;

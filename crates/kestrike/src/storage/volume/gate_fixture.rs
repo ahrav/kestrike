@@ -83,6 +83,8 @@ pub(crate) fn limits() -> ReservationLimits {
 thread_local! {
     /// The Report period, in microseconds, of the bounds [`bounds_with`] builds on this thread.
     static REPORT_PERIOD_US: std::cell::Cell<u64> = const { std::cell::Cell::new(100) };
+    /// The largest window, in microseconds, of the bounds [`bounds_with`] builds on this thread.
+    static WINDOW_US: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
 }
 
 /// Fixture authorities built on this thread while it lives take its Report period; its drop sets the period back.
@@ -104,14 +106,34 @@ impl Drop for ReportPeriod {
     }
 }
 
-/// Fixture authorities use these bounds: one retry, a window limit of `u64::MAX`, and the Report timeout from
-/// `limits`.
+/// Fixture bounds built on this thread while it lives have at most its window; its drop lifts the limit.
+#[cfg(test)]
+pub(crate) struct Windowed(());
+
+#[cfg(test)]
+impl Windowed {
+    pub(crate) fn of(window_us: u64) -> Self {
+        WINDOW_US.set(window_us);
+        Self(())
+    }
+}
+
+#[cfg(test)]
+impl Drop for Windowed {
+    fn drop(&mut self) {
+        WINDOW_US.set(u64::MAX);
+    }
+}
+
+/// Fixture authorities use these bounds: one retry, a window limit of `u64::MAX`, or a [`Windowed`]'s, and the Report
+/// timeout from `limits`.
 pub(crate) fn bounds_of(limits: ReservationLimits) -> crate::failover::bounds::Bounds {
     bounds_with(limits, u64::MAX, 0)
 }
 
-/// Fixture authorities use a Report period of 100 microseconds, or a [`ReportPeriod`]'s, and one retry. Panics when
-/// `Bounds::new` refuses `window` and `clock_error`, as a fixture input error.
+/// Fixture authorities use a Report period of 100 microseconds, or a [`ReportPeriod`]'s, the smaller of `window` and a
+/// [`Windowed`]'s window, and one retry. Panics when `Bounds::new` refuses that window and `clock_error`, as a fixture
+/// input error.
 #[track_caller]
 pub(crate) fn bounds_with(
     limits: ReservationLimits,
@@ -121,7 +143,7 @@ pub(crate) fn bounds_with(
     crate::failover::bounds::Bounds::new(
         limits.registrants(),
         1,
-        window,
+        window.min(WINDOW_US.get()),
         limits.report_timeout(),
         REPORT_PERIOD_US.get(),
         clock_error,

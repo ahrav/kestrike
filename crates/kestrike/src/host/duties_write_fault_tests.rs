@@ -22,7 +22,6 @@ use crate::failover::report::{
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
 use crate::host::fallback::{Fallback, fall_back};
-use crate::host::inputs_tests::Windowed;
 use crate::host::lane::Lane;
 use crate::host::link::{Incarnation, Link, Status};
 use crate::host::recover_tests::{Identity, own_holds};
@@ -43,7 +42,7 @@ use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
 use crate::storage::device::sim::{Captured, Fault, Media, SimControl};
 use crate::storage::device::{DeviceStatus, Operation};
-use crate::storage::gate_fixture::Control;
+use crate::storage::gate_fixture::{Control, Windowed};
 use crate::storage::page_coverage::Interval;
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
