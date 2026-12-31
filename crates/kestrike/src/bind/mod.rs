@@ -484,6 +484,7 @@ mod reading_order_tests;
 mod record_create;
 #[cfg(test)]
 mod record_exchange_tests;
+mod record_identity;
 mod record_reads;
 #[cfg(test)]
 mod record_reads_tests;
@@ -671,6 +672,7 @@ pub(crate) use owners_root::recorded_owners;
 pub(crate) use owners_root::recorded_volumes;
 pub use owners_root::{OwnerPlace, RootRule, drive_above};
 pub(crate) use record_create::Taken;
+pub use record_identity::RecordIdentity;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 #[cfg(test)]
 pub(crate) use replay_control::ahead_of;

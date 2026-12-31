@@ -90,7 +90,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
     let synopsis = [
         "kestrike-bind --wc-manifest <file> <devices>",
         "[--allow-no-iommu] [--earlier-boot] [--owner-file <file>]",
-        "kestrike-bind --release [--volume vol-0123456789abcdef0 [--detached]] [--state-dir /run/kestrike]",
+        "kestrike-bind --release [--volume vol-0123456789abcdef0 [--detached] | --record <identity>]",
         "kestrike-bind --move-kept --state-dir <dir>\n",
         "moved the staging entry \"<name>\" to \"<new name>\" in \"<directory>\": <type>, user <uid>, names <count>, bytes <size>, device <number>, inode <number>, sha256 <hex>\n",
         "kestrike-bind --help\n",
@@ -510,7 +510,7 @@ fn assert_usage_lines(stderr: &str) {
 fn choose_one_action_names_the_condition_the_request_meets() {
     let dir = scratch("choose-one");
     let state = dir.join("state");
-    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
+    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached] | --record <identity>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
     let cases: [(&[&str], &str); 5] = [
         (
             &["--release", "--peer", "10.0.0.1"],
@@ -978,7 +978,7 @@ mod format_set {
         assert_eq!(refused.stdout, b"");
         assert_eq!(
             String::from_utf8_lossy(&refused.stderr),
-            "kestrike-bind: format-set takes no argument; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements\n"
+            "kestrike-bind: format-set takes no argument; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached] | --record <identity>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements\n"
         );
         let behind = bind(&[named[0], named[1], "--release".as_ref(), word]);
         assert_eq!(behind.status.code(), Some(2));
@@ -1635,7 +1635,7 @@ fn move_kept_takes_the_state_directory_alone() {
     let state = dir.join("state");
     state_dir(&state);
     fs::write(state.join("mappings.tmp"), b"abc").unwrap();
-    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
+    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached] | --record <identity>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
     let with: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
     let cases: [(Vec<&OsStr>, &str); 4] = [
         (vec![], "--move-kept came with no --state-dir"),

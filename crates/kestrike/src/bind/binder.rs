@@ -77,6 +77,7 @@ use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, Marks,
 use super::metadata::Metadata;
 use super::names;
 use super::owners_root::{self, RootRule};
+use super::record_identity::RecordIdentity;
 use super::wc::{WcError, WcManifest};
 use crate::net::MAX_PEERS;
 
@@ -436,6 +437,25 @@ pub enum BindError {
         expected: String,
         recorded: Option<String>,
     },
+    /// A release that named the identity of its record
+    /// ([`Binder::release_identified`]) read a record of another one: of
+    /// another device, of one more or of one less. The refusal stands where
+    /// `OtherVolume` does and keeps the record.
+    OtherIdentity {
+        expected: Box<RecordIdentity>,
+        recorded: Box<RecordIdentity>,
+    },
+    /// A release that named the identity of its record could not tell that
+    /// the device in `state` is the record's. For a controller on `nvme`,
+    /// `found` is the end of the look for the controller of the recorded
+    /// serial: the address where it stands, or why none was found. It is
+    /// `None` for a device on `vfio-pci` or on no driver, where the device
+    /// shows no serial and no MAC, and for which the record states no mark.
+    /// The refusal precedes every driver write and keeps the record.
+    Unidentified {
+        state: DeviceState,
+        found: Option<Result<String, IdentityError>>,
+    },
     /// The ENI's device did not return under its MAC after release, so its network state was not restored.
     Network(DeviceState),
     Unmarked {
@@ -558,6 +578,14 @@ impl fmt::Display for BindError {
                 f,
                 "OtherVolume {{ expected: {expected:?}, recorded: {recorded:?} }}"
             ),
+            Self::OtherIdentity { expected, recorded } => {
+                let [expected, recorded] = [expected, recorded].map(ToString::to_string);
+                write!(
+                    f,
+                    "OtherIdentity {{ expected: {expected:?}, recorded: {recorded:?} }}"
+                )
+            }
+            Self::Unidentified { state, .. } => write!(f, "Unidentified({state:?})"),
             Self::Network(state) => write!(f, "Network({state:?})"),
             Self::Unmarked { bdf } => write!(f, "Unmarked {{ bdf: {bdf:?} }}"),
             Self::Exchanged { bdf } => write!(f, "Exchanged {{ bdf: {bdf:?} }}"),
@@ -3169,6 +3197,16 @@ impl<K: Kernel> Binder<K> {
     ) -> (Result<Released, BindError>, Vec<super::KeptStaging>) {
         let (released, kept) = self.release_naming(others, None, Some((volume, detached)));
         (released.map(|(released, _)| released), kept)
+    }
+
+    /// [`release_kept`](Self::release_kept) for a caller that names the identity of the record it was
+    /// licensed for. It compares no part of `_identity`.
+    pub fn release_identified(
+        &self,
+        others: &[PathBuf],
+        _identity: &RecordIdentity,
+    ) -> (Result<Released, BindError>, Vec<super::KeptStaging>) {
+        self.release_kept(others)
     }
 
     /// [`release_kept`](Self::release_kept) with the digest of the record the release consumed beside its

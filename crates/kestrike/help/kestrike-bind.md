@@ -5,8 +5,8 @@ kernel drivers.
 ```text
 kestrike-bind --wc-manifest <file> <devices> [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]
     [--state-dir /run/kestrike] [--other-state-dir <dir>]...
-kestrike-bind --release [--volume vol-0123456789abcdef0 [--detached]] [--state-dir /run/kestrike]
-    [--other-state-dir <dir>]...
+kestrike-bind --release [--volume vol-0123456789abcdef0 [--detached] | --record <identity>]
+    [--state-dir /run/kestrike] [--other-state-dir <dir>]...
 kestrike-bind --move-kept --state-dir <dir>
 kestrike-bind --help
 kestrike-bind --version
@@ -15,6 +15,10 @@ kestrike-bind format-set
 <devices> is <volume>, <eni>, or <volume> <eni>:
 <volume>  --volume vol-0123456789abcdef0 [--kind <ebs|nvme|hdd>] [--serial <text>]
 <eni>     --eni eni-0123456789abcdef0 --peer <ipv4> [--peer <ipv4>]...
+
+<identity> is nvme.volume=<id>,nvme.bdf=<address>,eni.id=<id>, each value as
+the record prints it: the first two for a record of a controller alone, and
+the last for a record of an ENI alone.
 ```
 
 `--state-dir` names the state directory, `/run/kestrike` where the option
@@ -200,7 +204,8 @@ under the same rule, with root and the state directory's owner: the tool
 writes that file with mode 0600, and a file that another user owns or
 can write could hold another user's lines. A
 release whose own state directory holds no mappings file ends ahead of
-every read of an `--other-state-dir`: with no `--volume` it prints
+every read of an `--other-state-dir`: with neither `--volume` nor
+`--record` it prints
 `nothing to release` and exits 0.
 The manifest names the approved write-combining kernel and VFIO modules;
 `--wc-manifest` names the manifest file itself, which the tool opens with
@@ -1332,7 +1337,7 @@ apart:
 
 | Status | Kind | Ends |
 | --- | --- | --- |
-| 0 | go | A bind or a release that completes, a release with no `--volume` that finds no `mappings`, at its read under the owner lock or, in a directory that holds no `bind.lock`, at its lookup of the record's name, where it takes no lock, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, `format-set` that prints its set, and `--version` that prints the answer of a build that recorded its revision. |
+| 0 | go | A bind or a release that completes, a release with neither `--volume` nor `--record` that finds no `mappings`, at its read under the owner lock or, in a directory that holds no `bind.lock`, at its lookup of the record's name, where it takes no lock, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, `format-set` that prints its set, and `--version` that prints the answer of a build that recorded its revision. |
 | 1 | stop | Every refusal and failure the other rows leave. No caller starts the command again on this status: the printed line names the check or the repair. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike, since the bind reports it before it reads the record, and so is a release that a held lock refuses. |
 | 2 | usage | A request the parser refuses, with the usage line. A valid `format-set` that did not print a complete set also exits 2. This is not a usage error; its diagnostic, if any, is its own, never the usage line. |
 | 75 | again | A bind that `Lock(Kind(WouldBlock))` or `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. At a bind with `--earlier-boot`, also `identity: not-found`, `identity: namespaces count=0`, `identity: unverifiable what=rings-listing` and `identity: unverifiable what=processes-listing`, which a bind without the word ends at status 1: the run made no driver write and no count of the namespace's open files, the state directory holds the record of the earlier boot behind it, and the same command may pass later, as for a volume whose controller or namespace appears behind the run. At that bind also `mappings failed: <error>` and `Lock(<error>)` where the error is of no room, of a quota or of a read-only file system: the run made no driver write, and behind `mappings failed` at this status a record of the earlier boot stands. Where the command names a volume that is never attached, each run ends so, and a unit that starts again on this status runs its bounded starts and ends failed. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
@@ -1434,7 +1439,10 @@ at every bind; a record of
 another instance or of another boot at a release and at a bind with
 `--earlier-boot` (`Mappings(Instance)`, `Mappings(Boot)`);
 `EarlierRecord(..)`; a record of another volume than a release's
-`--volume` names, or of none (`OtherVolume`); the identity codes
+`--volume` names, or of none (`OtherVolume`); at a release with
+`--record`, a record of another identity (`OtherIdentity`) and a device
+that is not shown to be the recorded one (`Unidentified`); the identity
+codes
 `not-found`, `duplicate`, `serial-stated`, `serial-missing` and
 `inotify-instance`, and
 `kind-model` and `kind-pci` with the model or pair they read; and
@@ -1972,6 +1980,16 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
 - `OtherVolume { expected: .., recorded: .. }`: at a release with
   `--volume`, the record names another volume than the one the command
   named, or none, as stated below.
+- `OtherIdentity { expected: .., recorded: .. }`: at a release with
+  `--record`, the record is one of another identity than the command
+  named, as stated below. Both stand in the form that `--record` takes.
+- `Unidentified(<device>)`: at a release with `--record`, a recorded
+  device is not shown to be the one that the record names, as stated
+  below: a controller on `nvme` that is not shown to carry the recorded
+  serial, or a device on `vfio-pci` or on no driver under a record of
+  format 4. The cause says which. For a controller on `nvme` it names the
+  address of the controller that carries the serial, or why none was
+  found.
 - `Unmarked { bdf: .. }`: at a bind, the tool read no inode number of
   the function's directory at `/sys/bus/pci/devices/<address>`, the mark
   that the record states for each device. The bind wrote no record and
@@ -2045,12 +2063,14 @@ record then names a bind of an earlier boot, and a bind without
 A release of a state directory that holds no mappings record restores
 nothing. Where the directory holds no `bind.lock` and no entry at
 `<state-dir>/mappings`, by two lookups of which the lock file's is the
-first, a release with no `--volume` takes no lock, sweeps no staging entry
+first, a release with neither `--volume` nor `--record` takes no lock,
+sweeps no staging entry
 and makes no file, a `bind.lock` among them. Every other release takes the state
 directory's lock and reads the
 record under it. Where that read finds no entry at `<state-dir>/mappings`,
 and the lookup of that name under the same lock finds none, or where the
-two lookups found neither entry, a release with no `--volume` prints
+two lookups found neither entry, a release with neither `--volume` nor
+`--record` prints
 `nothing to release: the state directory "<directory>" holds no mappings record`
 on standard output and exits 0, with the directory's bytes outside
 printable ASCII escaped between the quotes. The line shows that the
@@ -2217,6 +2237,16 @@ option changes nothing in the check of a
 recorded ENI. `--detached` stands beside `--release` and `--volume`
 alone: a release with no `--volume`, a bind and a `--move-kept` that name
 it exit 2 with `choose one action`.
+
+A release with `--record <identity>` names the identity of the record it
+was licensed for: the volume and the PCI address of the record's
+controller and the ID of its ENI, as
+`nvme.volume=<id>,nvme.bdf=<address>,eni.id=<id>`. Copy each value from the
+record's own line of that key. A record of a controller alone is named by
+the first two, which stand together or not at all, and a record of an ENI
+alone by the last. The parts stand in any order, each once. Another text
+exits 2 with the usage line. `--record` beside `--volume`, `--detached`, an
+option of a bind or `--move-kept` exits 2 with `choose one action`.
 
 A bind with `--earlier-boot` binds again, behind a reboot, the devices
 that the record of an earlier boot names. The record is the bind's one
