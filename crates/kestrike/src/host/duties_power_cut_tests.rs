@@ -523,8 +523,11 @@ fn asked_by(store: &Shared, key: &Key, write: &crate::storage::store::Write) -> 
     };
     let next = ShardRecord::decode(value).expect("a written shard record decodes");
     let (from, to) = (stored_record(store).checkpoint, next.checkpoint?);
-    let arm = None;
-    (from != Some(to)).then_some(Asked { from, to, arm })
+    (from != Some(to)).then_some(Asked {
+        from,
+        to,
+        arm: None,
+    })
 }
 
 struct Faulty {
@@ -580,8 +583,8 @@ impl crate::storage::store::Store for Faulty {
             }
             return self.inner.write(key, write);
         }
-        // Each side of this call is an instant of a turn: the inline lane runs the Publish inside the turn that submits
-        // it, so its deferral would move the cut to a turn's boundary.
+        // The two sides of this call are the two instants at a Publish. The inline lane runs the Publish inside the turn
+        // that submits it. `Inline::defer` is not used: a deferred Publish runs between two turns.
         reached(Instant::AheadOfPublish);
         let outcome = self.inner.write(key, write);
         reached(Instant::BehindPublish);
@@ -1012,8 +1015,9 @@ fn tenure_or_cut(
                         None => duties.turn(owner, now),
                         Some((at, (_, seed))) => {
                             // The duties' turn makes no change of the ledger, so the floor that is noted here holds
-                            // at the cut. It holds each change whose blocks are durable, also where the log is not
-                            // idle.
+                            // at the cut. The sweep's floor is the last reading with the log idle, and a tenure that
+                            // changes a key on most turns seldom leaves it so. A restart owes each change whose
+                            // blocks are durable, so the floor counts those as well.
                             noted(owner.tenure().get());
                             if let Some((_, durable)) = own.get() {
                                 let below = ends.borrow().iter().take_while(|end| **end <= durable).count();

@@ -285,7 +285,8 @@ const WALKED: Shape = Shape {
 };
 
 /// [`WALKED`] with six slots a turn and the open journal block sealed on each turn. The log then grows by a block with
-/// each change, so a suffix step falls due while the pass walks and while it writes its units.
+/// each change, so a suffix step also falls due at the pass's units. Under [`WALKED`] itself the write of a step meets
+/// the pass in `Walking` alone in each tenure of the seeds 1 to 16.
 const STEPPED: Shape = Shape {
     walk: Some(6),
     sealing: true,
@@ -575,13 +576,16 @@ pub(in super::super) fn stepping() {
     ahead_of_the_cut(|within| within.steps += 1);
 }
 
+/// What a cut inside a turn left, and what the turn had done ahead of it.
+type Struck = (Result<CutVolume, String>, Within);
+
 /// Runs the duties' `turn` with the cut `cuts` at `at` inside it: the writes that wait on the device and the draw are
 /// then those of that place. The second value is what the cut left, and `None` where the turn did not come to `at`.
 pub(in super::super) fn struck<R>(
     at: Instant,
     cuts: impl FnOnce() -> Result<CutVolume, String> + 'static,
     turn: impl FnOnce() -> R,
-) -> (R, Option<(Result<CutVolume, String>, Within)>) {
+) -> (R, Option<Struck>) {
     struct Cleared;
     impl Drop for Cleared {
         fn drop(&mut self) {
@@ -696,7 +700,7 @@ fn at_each_cut_inside(at: Instant, judge: impl Fn(&str, &Left)) {
         assert!(
             reached,
             "premise: a turn is cut at this place over a floor that holds both kinds of change, and behind its step's \
-             write of the shard record a cut falls ahead of the write of a later unit: {counts}"
+             write of the shard record a cut falls in Writing, ahead of the write of a later unit: {counts}"
         );
     });
 }
