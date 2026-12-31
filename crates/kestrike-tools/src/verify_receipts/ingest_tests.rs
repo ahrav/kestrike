@@ -5,9 +5,10 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::{Reading, ingest};
+use super::{Artifact, Reading, ingest};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
+use crate::verify_receipts::barrier::tests::Lane;
 use crate::verify_receipts::domains::BARRIERS;
 use crate::verify_receipts::shared::Crash;
 
@@ -382,4 +383,51 @@ fn a_report_whose_read_finds_no_room_is_the_fault_of_the_read_and_no_artifact_le
         document.starts_with(r#"{"receipt": {"job": "barriers""#),
         "{document}"
     );
+}
+
+/// The two reads of a selected barrier lane's passing scan. The first answers a scan and judges
+/// nothing. The judging one answers the receipt of the scan with an empty list of refusals, which
+/// the aggregate takes as the lane's finished judgment: null refusals, no `refusals` member or
+/// the scan's mark in its place would leave a passing lane incomplete.
+#[test]
+fn a_passing_scan_is_a_scan_to_the_first_read_and_a_receipt_with_an_empty_list_to_the_judging_one()
+{
+    let lane = Lane::new();
+    let top = &lane.scratch.0;
+    let evidence = top.join("evidence-barriers-77-2");
+    fs::rename(lane.evidence(), &evidence).unwrap();
+    assert_eq!(
+        read(top, &evidence, CLASSIFYING).unwrap(),
+        r#"{"scan": true}"#
+    );
+    let judged = json::parse(&read(top, &evidence, JUDGING).unwrap()).unwrap();
+    let Value::Object(members) = &judged else {
+        panic!("no document");
+    };
+    let names: Vec<_> = members.iter().map(|(name, _)| name.to_str()).collect();
+    assert_eq!(names, [Some("receipt"), Some("refusals")]);
+    assert_eq!(json::line(members.get("refusals").unwrap()), "[]");
+    let Artifact::Receipt { receipt, codes } = Artifact::of(&Text::from("the read"), judged) else {
+        panic!("no receipt");
+    };
+    assert_eq!(codes, Some(Vec::new()));
+    let Some(Value::Object(ci)) = receipt.get("ci") else {
+        panic!("no run");
+    };
+    let line = |value: Option<&Value>| json::line(value.unwrap());
+    assert_eq!(line(ci.get("GITHUB_RUN_ID")), r#""77""#);
+    assert_eq!(line(ci.get("GITHUB_RUN_ATTEMPT")), r#""2""#);
+    for (name, wanted) in [
+        ("job", r#""barriers""#),
+        ("module", "null"),
+        ("completion", r#""completed""#),
+        ("revision", r#""r1""#),
+        ("executions", "4"),
+        (
+            "executed",
+            r#"["fill-run", "segment-attempt", "sequence-begin", "sequence-terminate"]"#,
+        ),
+    ] {
+        assert_eq!(line(receipt.get(name)), wanted, "{name}");
+    }
 }

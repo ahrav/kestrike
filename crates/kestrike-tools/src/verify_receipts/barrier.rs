@@ -404,4 +404,4 @@ pub fn barrier_judgment(
 
 #[cfg(test)]
 #[path = "barrier_tests.rs"]
-mod tests;
+pub(crate) mod tests;

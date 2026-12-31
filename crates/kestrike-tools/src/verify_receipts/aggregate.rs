@@ -302,7 +302,8 @@ fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
 ///
 /// Where `domains` leaves the barrier lane out, a refused artifact is that lane's where the
 /// read marked it, where it answered a scan, or where its name opens with
-/// `evidence-barriers-`. With such an artifact and no receipt for the lane, the lane
+/// `evidence-barriers-`, and it is no other lane's, whatever lane's prefix its name opens with.
+/// With such an artifact and no receipt for the lane, the lane
 /// `barriers` is incomplete with the first such artifact and its refusal. With such an
 /// artifact the job `barriers` gets no pending entry, so an unread barrier artifact never
 /// reads as a lane that did not run.
@@ -480,7 +481,9 @@ pub fn aggregate(
             )),
             (Some(_), []) => {
                 let prefix = artifact_prefix(job, module.as_ref());
-                let unsafe_tree = refused.iter().find(|(name, _)| name.starts_with(&prefix));
+                let own =
+                    |name: &Text| name.starts_with(&prefix) && (selected || !marked.contains(name));
+                let unsafe_tree = refused.iter().find(|(name, _)| own(name));
                 let held = unread.iter().find(|name| name.starts_with(&prefix));
                 Some(match (unsafe_tree, held) {
                     (Some((name, reason)), _) => {

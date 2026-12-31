@@ -1183,6 +1183,34 @@ fn an_unselected_barrier_artifact_left_unread_is_the_lane_barriers_in_place_of_i
     assert_eq!(pending(&verdict).len(), 3);
 }
 
+/// Under an unselected barrier lane each lane's reason names a refusal of its own. The scan reply
+/// is the barrier lane's, though its artifact's name opens with the prefix of `campaigns` and
+/// stands ahead of that lane's own refused artifact: a match on the prefix alone gives `campaigns`
+/// the scan's refusal and names it under two lanes.
+#[test]
+fn a_scan_under_an_unselected_barrier_lane_is_no_selected_lane_s_artifact_whatever_its_name() {
+    let scratch = Scratch::new("aggregate");
+    let lanes = &scratch.0;
+    plant(lanes, "evidence-campaigns-a-77-2", &[("scan", "")]);
+    let own = r#"{"refused": "the receipt names no job"}"#;
+    plant(lanes, "evidence-campaigns-b-77-2", &[("document", own)]);
+    let unselected = domains(&[("campaigns", None, None, None)]);
+    let verdict = judged(lanes, &unselected, &mut Planted::new()).unwrap();
+    assert_eq!(
+        reason(&verdict, "barriers"),
+        "an artifact for barriers, which the schedule event does not select, is left unread: evidence-campaigns-a-77-2: reading evidence-campaigns-a-77-2 returned no artifact document"
+    );
+    assert_eq!(
+        reason(&verdict, "campaigns"),
+        "the lane's artifact evidence-campaigns-b-77-2 is left unread: the receipt names no job"
+    );
+    assert!(!verdict.complete);
+    assert_eq!(
+        pending(&verdict),
+        ["isa-aarch64", "tag-compare-x86-64", "tag-compare-aarch64"]
+    );
+}
+
 #[test]
 fn an_unselected_barrier_artifact_reached_with_no_time_left_is_the_lane_barriers() {
     let scratch = Scratch::new("aggregate");
