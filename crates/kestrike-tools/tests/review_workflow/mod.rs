@@ -418,8 +418,8 @@ fn token_reach(workflow: &Workflow) {
         .map(|line| line.matches("secrets.CLAUDE_CODE_OAUTH_TOKEN").count());
     assert_eq!(
         model_token.sum::<usize>(),
-        2,
-        "the model token's name stands twice outside the prompts"
+        3,
+        "the model token's name stands three times outside the prompts"
     );
     let named = compiled(&format!(r"secrets\.({WORD}+)"));
     let secrets: HashSet<&str> = outside
@@ -447,6 +447,7 @@ fn token_reach(workflow: &Workflow) {
     // the action.
     let job_token = "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}";
     let action_token = "          github_token: ${{ secrets.GITHUB_TOKEN }}";
+    let model_token_entry = "          MODEL_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}";
     let naming: Vec<&str> = outside
         .into_iter()
         .filter(|line| line.to_lowercase().contains("secrets"))
@@ -461,9 +462,10 @@ fn token_reach(workflow: &Workflow) {
             job_token,
             token,
             action_token,
-            job_token
+            job_token,
+            model_token_entry
         ],
-        "the lines outside the prompt that name a secret are the committed eight, each whole"
+        "the lines outside the prompt that name a secret are the committed nine, each whole"
     );
     // `github.token` and `toJSON(github)` both expose the job's token.
     for prompt in prompts {

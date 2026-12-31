@@ -340,6 +340,7 @@ jobs:
       - name: Post review summary
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODEL_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           STRUCTURED_OUTPUT: ${{ steps.review.outcome == 'success' && steps.review.outputs.structured_output || steps.fallback.outputs.structured_output }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |

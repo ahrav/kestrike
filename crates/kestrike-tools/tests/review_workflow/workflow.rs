@@ -52,7 +52,7 @@ const FALLBACK_MODEL: &str = "--model claude-opus-5-5";
 /// key lines, each step's first line and key lines, and the entries of each step's `env` and `with`.
 /// The six-space lines outside the frame are the text of the job's condition and the entries of its
 /// `permissions` and `env`, which [`Workflow::condition`] and [`Workflow::job_mapping`] read.
-pub const FRAME: [&str; 86] = [
+pub const FRAME: [&str; 87] = [
     "name: claude-code-review",
     "on:",
     "  pull_request_target:",
@@ -136,6 +136,7 @@ pub const FRAME: [&str; 86] = [
     "      - name: Post review summary",
     "        env:",
     "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+    "          MODEL_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}",
     "          STRUCTURED_OUTPUT: ${{ steps.review.outcome == 'success' && steps.review.outputs.structured_output || steps.fallback.outputs.structured_output }}",
     "          PR_NUMBER: ${{ github.event.pull_request.number }}",
     "        run: |",

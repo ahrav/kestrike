@@ -427,7 +427,7 @@ fn a_condition_or_a_secret_in_another_form_is_refused() {
                     ADD_DIR,
                     "            --add-dir ${{ secrets.GITHUB_TOKEN }}\n",
                 )],
-                "the lines outside the prompt that name a secret are the committed eight",
+                "the lines outside the prompt that name a secret are the committed nine",
             ),
             (
                 &[(ADD_DIR, "            --add-dir ${{ secrets.ADMIN }}\n")],
@@ -438,7 +438,7 @@ fn a_condition_or_a_secret_in_another_form_is_refused() {
                     ADD_DIR,
                     "            --add-dir ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}\n",
                 )],
-                "the model token's name stands twice outside the prompts",
+                "the model token's name stands three times outside the prompts",
             ),
             (
                 &[(
