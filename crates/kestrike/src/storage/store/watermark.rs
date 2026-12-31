@@ -983,7 +983,9 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
 
 /// The production watermark log: one file, mode 0600. [`WatermarkLog::record`] replaces it whole through the
 /// crate's atomic writer, which creates a fresh temporary sibling without following links, syncs it, renames it
-/// over the record and syncs the directory, so a crash leaves the previous or the new watermark; the log keeps the
+/// over the record and syncs the directory, so a crash leaves the previous or the new watermark; behind that
+/// sync the record refuses `NotFound` where the path names another file than the one it wrote, and otherwise the
+/// log keeps the
 /// writer's handle on the new file for in-place raises, so a file another writer renames over the path never
 /// receives them. [`WatermarkLog::reload`] reads the file through a handle open for writing. Over a file of the
 /// format it reads, behind the same refusals, it replaces the file whole with the marks in the format this build
@@ -1321,13 +1323,32 @@ impl FileLog {
     /// # Errors
     ///
     /// `seed` propagates errors from [`owner`] and [`written`], including `AlreadyExists` if publication finds an
-    /// entry at the log's name.
+    /// entry at the log's name, and then those of [`placed`](Self::placed): `NotFound` where the log's name links
+    /// another file than the seeded one, or none, behind the writer's directory sync.
     pub fn seed(&mut self) -> io::Result<()> {
         self.table = None;
         let (owner, mark) = (owner()?, Watermark::default());
         let (slots, create) = (mark.doubled(), Published::Create);
-        self.table = Some(written(&self.dir, &self.name, &mark, slots, create, owner)?);
+        let table = written(&self.dir, &self.name, &mark, slots, create, owner)?;
+        self.table = Some(self.placed(table)?);
         Ok(())
+    }
+
+    /// The last check of a record, a seed and a reload: `table`, kept only where the log's name links its file
+    /// on the directory's mount. The record writer looks at the name behind its rename and ahead of its
+    /// directory sync, so this look, behind the writer's return, is the one that follows the sync: a file
+    /// another writer put at the name while the sync ran is the one a later load reads, and the log keeps no
+    /// handle of a file the name does not lead to.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` where the name links another file or none. The lookup's own error otherwise, the cause of a
+    /// file on another mount than the directory among them.
+    fn placed(&self, table: Table) -> io::Result<Table> {
+        match self.dir.links_placed(&self.name, &table.file)? {
+            true => Ok(table),
+            false => Err(io::ErrorKind::NotFound.into()),
+        }
     }
 
     pub(crate) fn pinned(&self) -> io::Result<File> {
@@ -1448,18 +1469,21 @@ impl WatermarkLog for FileLog {
     /// refuse, before it replaces the file. It looks up the user the log runs as ahead of the write, since the
     /// look behind the whole replacement holds the new file's owner to that user: a lookup that fails returns
     /// its error with nothing staged and the log's file as it stood. Its other errors are those of the whole
-    /// replacement (`written`), and behind each the log holds no open file.
+    /// replacement (`written`), and then `NotFound` where the log's name links another file than the recorded
+    /// one, or none, behind the writer's directory sync ([`FileLog::placed`]): the file at the name is another
+    /// writer's and stands as that writer left it. Behind each the log holds no open file.
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
         self.table = None;
         let owner = owner()?;
-        self.table = Some(written(
+        let table = written(
             &self.dir,
             &self.name,
             mark,
             mark.doubled(),
             Published::Replace,
             owner,
-        )?);
+        )?;
+        self.table = Some(self.placed(table)?);
         Ok(())
     }
 
@@ -1605,10 +1629,7 @@ impl FileLog {
                 written(&self.dir, &self.name, &mark, capacity, over, owner).map_err(unconverted)?
             }
         };
-        if !self.dir.links_placed(&self.name, &table.file)? {
-            return Err(io::ErrorKind::NotFound.into());
-        }
-        self.table = Some(table);
+        self.table = Some(self.placed(table)?);
         Ok(mark)
     }
 }

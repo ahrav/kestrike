@@ -4,14 +4,21 @@ use super::watermark::Watermark;
 use super::{FileLog, Key, Version, WatermarkLog};
 use crate::bind::fixture::temp_base;
 use crate::net::ownership::Shard;
-/// A record keeps the handle of the file it wrote for in-place raises, so a raise writes that file whatever file
-/// the path names afterwards, and refuses `NotFound` once the path names another: a later load of the path reads
-/// none of the raise. Here another writer renames its file over the path during the record, at the record's
-/// directory open, after the record's own rename. The sibling renames after the record returns. Each raise refuses
-/// `NotFound` with the other file intact; the control renames nothing, and the raise is loaded.
+/// A record keeps the handle of the file it wrote for in-place raises only where the path still names that
+/// file behind the record's directory sync, and a seed does the same. Here another writer renames its file
+/// over the path during the record or the seed, at its directory open, after its own rename and after the
+/// writer's look at the path: the record and the seed refuse `NotFound`, the other file stands at the path
+/// with its inode and its marks, and the row issues no raise, which would fall to a whole record and replace
+/// that file. The sibling renames after the record returns: the record succeeds, and the raise refuses
+/// `NotFound` with the other file intact, since a raise writes the file it recorded whatever file the path
+/// names afterwards. The controls rename nothing: the record's raise is loaded, and the seed's log loads the
+/// empty watermark.
 #[test]
-fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_file() {
+fn a_rename_over_the_path_during_a_record_or_a_seed_refuses_it_and_one_behind_the_record_refuses_the_raise()
+ {
     use std::cell::Cell;
+    use std::io::ErrorKind::NotFound;
+    use std::os::unix::fs::MetadataExt;
     use std::rc::Rc;
 
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
@@ -36,16 +43,24 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
             .load()
             .map_err(|error| error.kind())
     };
+    let inode = |path: &std::path::Path| std::fs::metadata(path).ok().map(|meta| meta.ino());
     let mut seen = Vec::new();
-    for case in ["during record", "after record", "control"] {
+    for case in [
+        "during record",
+        "during seed",
+        "after record",
+        "control",
+        "seed control",
+    ] {
         std::fs::remove_file(&path).ok();
         FileLog::new(other.clone())
             .unwrap()
             .record(&theirs)
             .unwrap();
+        let stood = inode(&other);
         let renamed = Rc::new(Cell::new(false));
         let (flag, from, to) = (Rc::clone(&renamed), other.clone(), path.clone());
-        let during = case == "during record";
+        let during = case.starts_with("during");
         SCRIPT.set(Some(Script {
             outcomes: Vec::new(),
             reached: Vec::new(),
@@ -57,9 +72,12 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
             }),
         }));
         let mut log = FileLog::new(path.clone()).unwrap();
-        let recorded = log.record(&ours).map_err(|error| error.kind());
+        let recorded = match case.ends_with("record") || case == "control" {
+            true => log.record(&ours),
+            false => log.seed(),
+        };
+        let recorded = recorded.map_err(|error| error.kind());
         SCRIPT.set(None);
-        assert_eq!(recorded, Ok(()), "{case}: the record");
         assert_eq!(
             renamed.get(),
             during,
@@ -68,10 +86,13 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
         if case == "after record" {
             std::fs::rename(&other, &path).unwrap();
         }
-        let raise = log
-            .raise(&raised, &[ours_key])
-            .map_err(|error| error.kind());
-        seen.push((case, raise, load()));
+        // A raise behind a refused record would be a second whole record over the other writer's file.
+        let raise = recorded.is_ok().then(|| {
+            log.raise(&raised, &[ours_key])
+                .map_err(|error| error.kind())
+        });
+        let theirs_stands = inode(&path) == stood;
+        seen.push((case, recorded, raise, theirs_stands, load()));
         std::fs::remove_file(&other).ok();
     }
     std::fs::remove_dir_all(&directory).unwrap();
@@ -80,17 +101,24 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
         [
             (
                 "during record",
-                Err(std::io::ErrorKind::NotFound),
+                Err(NotFound),
+                None,
+                true,
                 Ok(theirs.clone())
             ),
+            ("during seed", Err(NotFound), None, true, Ok(theirs.clone())),
             (
                 "after record",
-                Err(std::io::ErrorKind::NotFound),
+                Ok(()),
+                Some(Err(NotFound)),
+                true,
                 Ok(theirs)
             ),
-            ("control", Ok(()), Ok(raised)),
+            ("control", Ok(()), Some(Ok(())), false, Ok(raised.clone())),
+            ("seed control", Ok(()), Some(Ok(())), false, Ok(raised)),
         ],
-        "each case: the raise and a later load of the path"
+        "each case: the record or the seed, the raise where one is issued, whether the other writer's file \
+         stands at the path, and a later load of the path"
     );
 }
 
