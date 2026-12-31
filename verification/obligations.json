@@ -7341,7 +7341,7 @@
         "block_volume::map::pages_tests::an_unrepresentable_entry_writes_neither_leaf_of_the_span"
       ],
       "controls": [],
-      "no_control": "The cases read fixed images and changed paths using the shipping codec. Wrong builds that accept another first block or drop a place mark are tested outside the library; neither fault is a committed control.",
+      "no_control": "No committed case fails by a planted fault: each fault named here is a source patch that no commit keeps, run with the cases of block_volume on Linux aarch64. A read that follows a page of another first block fails a_replaced_path_inherits_its_sibling_and_checks_each_middle_page at the read's assertion, `wrong byte 4 of page N`, with Ok(()) for Err(Corrupt): page 0 where the leaf's first block is not compared, page 1 where the directory's is not, page 7 where the root's is not. An entry encoded without bit 62 of its place fails that case at the assertion on the pair read through each root, and an_unrepresentable_entry_writes_neither_leaf_of_the_span at its last assertion, the edge entry read back. One encoded without bit 63 fails both cases there, and complete_leaf_images_keep_the_place_marks_and_all_view_bits at the comparison of the written page with the fixed image.",
       "reference": "Four fixed 4096-byte images, including a marked entry and the high bits of a view. Thirty-two blocks cross the boundary of two directories: the two leaves and directories precede their common parent. A store that cannot resolve the complete immutable page for an ID must refuse the read; a self-consistent page alone does not establish freshness."
     },
     {
@@ -7358,7 +7358,7 @@
         "block_volume::slots_tests::a_late_start_keeps_the_phase_and_makes_up_no_slot"
       ],
       "controls": [],
-      "no_control": "The wrong builds leave the body out of the seal, let a control carry a body and move the phase by the lateness. No other frame or schedule is compiled into the library.",
+      "no_control": "No other frame or schedule is compiled into the library: each fault named here is a source patch that no commit keeps, run with the cases of block_volume on Linux aarch64. A seal that leaves the body out fails each_family_has_the_bytes_of_the_layout at its assertion on the header's bytes, and a_frame_that_does_not_fit_is_refused_by_the_field at the assertion on the named refusal, with Err(Seal) for Err(Family). A check that lets an ask and an answer carry a body fails the second case at the same assertion, on the ask, with Ok for Err(Control). A deadline moved by the lateness fails a_late_start_keeps_the_phase_and_makes_up_no_slot at `lateness does not move the phase`.",
       "reference": "header bytes laid out by the test with a bitwise CRC-32C of its own; LIMITS: a seal authenticates nobody, and a run in a frame is no evidence of the sender's present life"
     },
     {
@@ -7375,7 +7375,7 @@
         "block_volume::link::queue_tests::a_control_that_is_half_written_ends_ahead_of_any_other_and_no_ask_is_answered_twice"
       ],
       "controls": [],
-      "no_control": "The wrong builds give a read one place more, hand out a read behind the cutoff, replace a half-written answer, start an ask inside one, read past the bank's limit and allocate for a send. None is compiled into the library.",
+      "no_control": "None of the faults named here is compiled into the library: each is a source patch that no commit keeps, run with the cases of block_volume on Linux aarch64. A read given one place more fails a_read_lets_no_more_frames_come_whole_than_have_a_place at the count of bytes in the bank, `0 places`, with 93 for 46; a read past the bank's limit fails that case at the lengths behind the limited read, with (55, 55) for (50, 55). A read handed out behind the cutoff fails a_read_observed_at_the_cutoff_waits_for_a_later_one_and_closes_the_stream_to_reads at the due and held lengths, with (48, 48) for (0, 48), and two_banks_trade_their_bytes_and_the_held_part_goes_with_them at the bytes held and due behind the first exchange. A half-written answer that a later one replaces fails a_control_that_is_half_written_ends_ahead_of_any_other_and_no_ask_is_answered_twice at its last assertion, the bytes on the stream; an ask that starts inside one fails that case at `the answer ends ahead of the ask`, with [true, false] for [false, true]. A push that allocates fails a_queue_keeps_its_order_and_its_bytes_around_its_end at the count of allocations around the push.",
       "reference": "byte counts worked by hand from the 47 bytes of a header, and the hand frames of the case above"
     },
     {
@@ -7391,7 +7391,7 @@
         "block_volume::format_tests::each_flipped_bit_of_a_step_breaks_its_seal"
       ],
       "controls": [],
-      "no_control": "Wrong builds that leave the writing index out of the word, cut the address to 32 bits, drop the last pairs of the accelerated sum or end the seal at the first 4 KiB are tested outside the library; no committed control selects these faults.",
+      "no_control": "No committed control selects a fault: each one named here is a source patch that no commit keeps, run with the cases of block_volume on Linux aarch64, on a processor with the carry-less multiply. A word without the writing index fails a_block_has_the_published_word at its assertion on 0x8f04c11c, and drawn_blocks_have_the_words_of_the_bitwise_reference at the comparison with the bitwise reference; an address cut to 32 bits fails the second case there. An accelerated sum without the pairs behind its last whole group of eight fails both cases at `the kernel and the plain sums differ`. A seal that ends at the first 4 KiB fails each_flipped_bit_of_a_step_breaks_its_seal at `the seal of 8192 bytes`.",
       "reference": "A fixed payload vector, a bitwise reference and single-bit changes to sealed step images. Limit: a word or a seal that fits is no evidence that the version is the newest one"
     },
     {
