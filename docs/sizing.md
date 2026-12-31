@@ -3724,8 +3724,8 @@ it fences a page inside each 30 s, to 600 s, and its host reads healthy
 for that time.
 
 A start beside owners whose purges ask the table's whole figure shares the
-table with them, write by write. A start asks a page whose write the table
-throttled again 1 ms behind the pass, and 100 ms behind a pass with a read
+table with them, write by write. A start begins its next pass 1 ms behind
+a pass with a write the table throttled, and 100 ms behind a pass with a read
 that returned no value, and an owner asks its own throttled page again a
 thirty-second of its view period later. Runs of another session on a model
 of the table, a store that holds one second of its write units, one run a

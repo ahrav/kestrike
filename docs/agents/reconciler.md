@@ -2490,8 +2490,7 @@ stays at
 sixteen. Behind a pass with a read that returned no value the fence waits
 100 ms. Behind a pass whose reads all returned and that held a throttled
 write, or a write that the store refused on its version condition, it
-waits 1 ms (`FENCE_PACE_US`), so it asks such a page again one read call,
-one write call and 1 ms later. Where at least half of that pass's pages
+waits 1 ms (`FENCE_PACE_US`) ahead of the next pass. Where at least half of that pass's pages
 were held in one of those ways, the next pass
 carries at most as many pages as that one had answered, and one where it
 had answered none; where fewer were, the limit stays as it
@@ -2519,16 +2518,35 @@ the fence carries by the page limit again.
 A pass chooses its pages from a place of an order on, and round it. The
 order is the pages still unfenced in page order, and under the reading
 of every unfenced page the pages the pass read, those of format 1 ahead
-of the others. The place is the first page until a pass that left pages
-out of its choice fences none of the pages it chose and leaves the limit
-as it was: the next pass would choose the same pages, so the place moves
-behind them and that pass chooses others. Behind a pass that narrowed or
-widened the limit, or that fenced a page, the place stands. So a table
-that keeps throttling the writes of some pages keeps no start from the
-pages it would take, and each page gained begins the 30 s below anew: of
-two pages whose writes the table throttles for 35 s and for 15 s, the
-fence offers both in its first pass and then the one and the other in
-turn, writes the second at 15 s and the first at 35 s, and ends fenced.
+of the others. The place is the first page until a pass stalls: it left
+pages out of its choice, fenced none of the pages it chose and left the
+limit as it was. The next pass would choose the same pages, so its choice
+begins behind the last page the stalled pass chose, whatever kept its
+pages unfenced and whichever pages that pass reads. The place returns to
+the first page where the reading of every unfenced page begins or ends,
+and behind a pass under that reading that fenced a page: a page of
+format 1 that a stalled pass left behind is then offered first again, one
+pass more for each gain while the table still throttles it. Behind every
+other pass the place stands, a pass that narrowed or widened the limit
+among them. So of two pages whose writes the table throttles for 35 s and
+for 15 s, the fence offers both in its first pass and then the one and
+the other in turn, writes the second at 15 s and the first at 35 s, and
+ends fenced. A page's turn comes once in a round, and only while the
+fence starts passes. At a limit of one page a round takes a pass for each
+unfenced page, so a page that lies more passes behind the place than the
+30 s below hold with no page gained is not offered again in that start,
+and a start can end refused that ended fenced while every pass offered
+the lowest pages: of 2,400 pages at 10 ms a store call whose first page
+the table takes from 20 s on and whose other pages from 35 s on, the
+fence offers 1,286 pages once each behind its first pass and ends refused
+at 30 s. A throttle that lifts for a shard's pages together costs no such
+start. While the limit changes in every pass no pass stalls, and each
+choice begins where the last did: under the reading of every unfenced
+page a write refused on its version condition sets the limit to every
+page, as the first pass under that reading does where no write of the
+start was held before it, and where the table then throttles the wider
+call whole, the limit goes between one page and every page, and a page
+the table would take alone is not offered alone while that lasts.
 Behind a pass that held a page in one of those ways the
 fence starts no further pass once 30 s have
 passed since the last pass that fenced a page, or since its first pass
@@ -2548,11 +2566,12 @@ condition spend it, four passes for one page of a shard of up to sixteen
 pages, and a throttled write ends the fence. So a fence that the table admits a page inside
 each 30 s keeps what it wrote and ends fenced, 600 s behind its first
 pass at the latest, and a fence that fences no page for 30 s ends
-refused. A start whose table throttles every page write asks one page a
-pass, each page in its turn, for those 30 s, one request in flight: for 430 pages that is 2,860
-store calls at 10 ms a call and 20,018 at 1 ms, half of them reads of one
-page. Over a shard whose pages stand in page format 1 each of those
-passes reads every page still unfenced instead, in read calls of up to 64
+refused. A start whose table throttles every page write asks every page
+once and then one page a pass, each page in its turn, until those 30 s
+have passed, with one request in flight in the later passes: for 430
+pages that is 2,860 store calls at 10 ms a call and 20,018 at 1 ms, half
+of them read calls. Over a shard whose pages stand in page format 1 each
+of the later passes reads every page still unfenced instead, in read calls of up to 64
 pages, and writes one. The
 next start fences under its own session and writes every page again, so a
 start that ended this way leaves the next one nothing.
@@ -2574,7 +2593,8 @@ refused.
 
 The fence reads every page it writes. Each pass reads the pages it
 carries, each with a strongly consistent read, and then writes them, so a
-page whose write was throttled is read again in the next pass. DynamoDB
+page whose write was throttled is read again in the next pass that
+carries it, ahead of its next write. DynamoDB
 counts a read unit for each 4 KB of such a read: a full page of 400 KB
 takes 100 read units a pass, one pass over 1,024 such pages 102,400 and
 one over 2,400 pages 240,000. A read the table throttles is a read that
