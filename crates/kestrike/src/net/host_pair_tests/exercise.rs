@@ -405,8 +405,22 @@
 //! - `KESTRIKE_SERVE_SECONDS` is the time from the readiness line to the stop, 600 where unset; a value
 //!   that is set and is no whole number, one that is no text among them, is refused by name. It is a
 //!   word of a run by hand: neither profile declares it, and the lane hands a case no `KESTRIKE_` word
-//!   that its profile does not declare, so a lane's run serves the 600 seconds. In the second case the
-//!   wait of `supervised-restart` can move the stop past that time.
+//!   that its profile does not declare, so a lane's run serves the 600 seconds. The second case serves
+//!   from its readiness line to the minute of its signal, whatever this word holds, and half this
+//!   time behind its restart.
+//! - `KESTRIKE_KILL_MINUTE`, for the two cases that kill an owner, is the minute of the signal, in UTC
+//!   and in one form, `2026-12-31T18:40Z`. Behind its readiness line the case serves and waits until
+//!   that minute begins. Inside the minute it runs every check that stands ahead of a kill, in their
+//!   order, and sends its one signal. With the word unset, or holding no character, no kill form sends
+//!   a signal: the case prints `kill skipped: no minute is given` and fails ahead of every act on the
+//!   host, so a run of a kill form with no minute is a failed case by design. Where the minute's last
+//!   second has passed ahead of every act, when the wait would start or at a later look of the wait,
+//!   or the checks end behind that second, the case sends none, prints `kill skipped: the minute has
+//!   passed` and fails; behind checks that ended so it first removes the marker they wrote. A value in
+//!   any other form, and one that names a date or a time of day that the calendar does not hold, is
+//!   refused by the word's name ahead of every act. The clock is the host's, read in whole seconds;
+//!   the signal's row holds the second read right behind the signal, which stands behind the minute's
+//!   last second where the checks ended in it. No case kills at half its serve time.
 //!
 //! The first case runs the default build's `start`, which ends at status 2 with nothing on standard
 //! output (`observe: default-build status 2 ...`). The build prints its refusal on standard error, which
@@ -420,8 +434,8 @@
 //! tool has ended at status 0 with `released` as its one verdict and the mappings file is gone it prints
 //! `observe: release status 0 ...`. A refused bind, a release that left its record and a release whose
 //! verdict is another or stands beside another, as where the tool found nothing to release, print no
-//! such line. The second case runs no default build; half its time behind its readiness line it runs
-//! `kill` and `supervised-restart` and prints the kill's note and the restart's line as `observe:`
+//! such line. The second case runs no default build; inside the minute of its signal it runs
+//! `kill`, and behind it `supervised-restart`, and prints the kill's note and the restart's line as `observe:`
 //! lines: of each command's output the one line that opens with the command's word, both behind its
 //! reading that each names the volume and the incarnation of the readiness line. Witnesses of another
 //! child's kill are printed by no run.
@@ -492,7 +506,7 @@
 //! an owner that ended behind its readiness line still gives a `stop` at status 0 and the case's last
 //! witness. The second reads a service once more, through `supervised-restart`, which ends at 0 only
 //! where a child behind the killed one reached `Serving`; it can end ahead of its `stop` at three
-//! readings behind its serve time's half: the status of `kill`, the status of `supervised-restart`, and
+//! readings from the minute of its signal on: the status of `kill`, the status of `supervised-restart`, and
 //! the child that the kill's note and the restart's line name. At a fourth, a start behind the kill
 //! that is turned down, it asks the unit's stop itself and ends behind it.
 //!
@@ -538,13 +552,14 @@
 //! binds inside itself, releases with `--volume` of its own start's line, and prints the bind's and the
 //! release's witness lines as they do: the release's behind the tool's one verdict `released`.
 //!
-//! - The owner's case runs `start`, prints `owner supervised and serving`, serves its time, masks its
+//! - The owner's case runs `start`, prints `owner supervised and serving`, serves until the minute of
+//!   its signal begins, masks its
 //!   unit for the running boot and has the service manager send `SIGKILL` to the unit's control group,
 //!   part 1 of the step. Ahead of the mask it reads the supervisor's record of its state directory: the
 //!   record's newest child is the readiness line's, by its volume and its incarnation, reached `Serving`
 //!   and has no end. Once the unit reads `failed` or `inactive` it reads the record again: that child is
 //!   still the newest, with no end or with an end by signal 9. Only then it prints its readiness line,
-//!   `owner killed and its unit held stopped: unit=U state=S`: a child that ended inside the serve time,
+//!   `owner killed and its unit held stopped: unit=U state=S`: a child that ended ahead of the kill,
 //!   with the supervisor in its backoff or with a later child started, gives the same state of the unit
 //!   and no such line. The record cannot show a child that ended unreaped: a child that had exited and
 //!   stood unreaped at the kill has no `end` line, as a killed child has none where its supervisor ended
@@ -557,8 +572,9 @@
 //!   case that started inside that margin, and one that starts later can outlast the hold by what it
 //!   started late. No case reads when the standby's case started: the lane's record holds the owner
 //!   case's readiness event and the standby case's start, and whether that start stood inside the
-//!   margin is read there. The serve time, the wait for the unit's state and that hold end inside the
-//!   owner's own deadline. It runs no `stop`,
+//!   margin is read there. The read of the volume, the wait to the minute, the wait for the unit's
+//!   state and that hold end inside the owner's own deadline where the minute begins no later than
+//!   2,100 s behind the case's start. It runs no `stop`,
 //!   since no process of the unit is left, and no unmask: the mask ends with the running boot.
 //!   The two ends follow from two readings of the host behind the hold: whether the host's IOMMU class
 //!   lists no unit, as the bind tool reads it, and whether the mark of the running boot stands in the
@@ -607,6 +623,9 @@
 //! exclusive use; the reads of retained state; the running boot's id; the marker's write, confirmed;
 //! then the signal. In the takeover's case the mask stands with the signal, behind all four. A refusal
 //! at one of the first three writes no marker, and no kill is sent with no boot id for its marker.
+//! All of it stands inside the minute of the signal: the case waits for the minute's first second,
+//! runs these acts, reads the clock once more behind the marker's write, and sends the signal only
+//! where the minute's last second has not passed.
 //! Ahead of them stands the configuration's count of owners: a process of several owners is killed in
 //! no case, and where `owners` is above 1 the case prints `kill skipped: the configuration states <n>
 //! owners: ...` and ends as behind every other skipped kill.
@@ -737,7 +756,14 @@
 //!   custody-directory`, `this-cycle` where it holds the marker of this case's group alone; `LOOK place
 //!   cell-directories unread`, since the case is given no directory of the cell; and `RUN boot owner
 //!   <id>`. No row is of the store's table.
-//! - Behind the signal's command at status 0: `RUN signal 9`.
+//! - Behind the signal's command at status 0: `RUN signal 9 <second>`, with the second of UTC that the
+//!   host's clock read right behind the signal, as `2026-12-31T18:40:07Z`. Ahead of it, inside the
+//!   minute and behind the rows of the look: `RUN check exclusive-use ok|failed|unread <second>` and
+//!   `RUN check retained-state ok|failed|unread <second>`, each with the second at which the check's
+//!   reads were made: `failed` where a read found what refuses the kill, `unread` where a read failed
+//!   or was not made. No signal follows a row that is not `ok`. The acts ahead of a kill beside those
+//!   two have no row of this form: the count of owners is the row `LOOK owners config`, the boot's id
+//!   the row `RUN boot owner`, and the marker's write the line `observe: exclusive use reserved`.
 //! - In the second owner-side case, as it reads the mark behind the end of the first child behind the
 //!   killed one: `RUN mark 2 absent`, `stands` or `unread`. `absent` stands only behind the case's own
 //!   read that found no mark; a mark that did not read counts as one that stands.
@@ -3768,7 +3794,7 @@ enum Beside {
     /// Ahead of the start, it runs the default build that this word of the environment names, which
     /// must refuse.
     Refusal(&'static str),
-    /// Half its serve time behind the readiness line, it kills the serving child and reads the restart.
+    /// Inside the minute of its signal, it kills the serving child and reads the restart.
     Kill,
 }
 
@@ -4171,6 +4197,174 @@ fn ahead_passed(ahead: Option<&str>, out: &str) {
     }
 }
 
+/// The word that names the minute of a kill's signal.
+const KILL_MINUTE: &str = "KESTRIKE_KILL_MINUTE";
+
+/// The days from 1 January 1970 to the day `day` of the month `month` of the year `year`, in the
+/// calendar's own count of eras of 400 years from 1 March.
+fn days_to(year: i64, month: i64, day: i64) -> i64 {
+    let year = year - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let of_era = year - era * 400;
+    let shifted = if month > 2 { month - 3 } else { month + 9 };
+    let of_year = (153 * shifted + 2) / 5 + day - 1;
+    era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468
+}
+
+/// The second `second` of UTC, counted from 1 January 1970, as a date and a time of day:
+/// `2026-12-31T18:40:07Z`.
+fn stamped(second: u64) -> String {
+    let (days, rest) = (second / 86_400, second % 86_400);
+    let shifted = days + 719_468;
+    let (era, of_era) = (shifted / 146_097, shifted % 146_097);
+    let year_of_era = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 {
+        shifted + 3
+    } else {
+        shifted - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    let (hour, minute) = (rest / 3_600, rest % 3_600 / 60);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{:02}Z",
+        rest % 60
+    )
+}
+
+/// The first second of the minute of UTC that `text` names in its one form, `2026-12-31T18:40Z`,
+/// counted from 1 January 1970; `None` for every other text and for a date or a time of day that the
+/// calendar does not hold.
+fn minute_of(text: &str) -> Option<u64> {
+    let formed = |(byte, form): (u8, &u8)| match form {
+        b'd' => byte.is_ascii_digit(),
+        other => byte == *other,
+    };
+    let form = b"dddd-dd-ddTdd:ddZ";
+    if text.len() != form.len() || !text.bytes().zip(form).all(formed) {
+        return None;
+    }
+    let number = |digits: std::ops::Range<usize>| text[digits].parse::<i64>().ok();
+    let days = days_to(number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute) = (number(11..13)?, number(14..16)?);
+    let second = u64::try_from(days * 86_400 + hour * 3_600 + minute * 60).ok()?;
+    // A date and a time of day that the calendar holds read back as themselves.
+    let read_back = format!("{}:00Z", &text[..16]);
+    (hour < 24 && minute < 60 && stamped(second) == read_back).then_some(second)
+}
+
+/// The minute of a kill form's signal, as its first second of UTC: the one that the word
+/// [`KILL_MINUTE`] names, as `word` gives it, held to a minute whose last second `now`, the second of
+/// UTC at the call, has not passed.
+///
+/// # Errors
+///
+/// The line of a kill that is skipped, `kill skipped: no minute is given`, where the word is unset or
+/// holds no character, and `kill skipped: the minute has passed`; the refusal's line, by the word's
+/// name, for a value in any other form than the word's one.
+fn minute_named(word: &dyn Fn(&str) -> Option<String>, now: u64) -> Result<u64, String> {
+    let text = word(KILL_MINUTE).filter(|text| !text.is_empty());
+    let text = text.ok_or("kill skipped: no minute is given")?;
+    let minute = minute_of(&text).ok_or_else(|| {
+        format!("{KILL_MINUTE}={text} is no minute of UTC in the form 2026-12-31T18:40Z")
+    })?;
+    match now > minute + 59 {
+        true => Err("kill skipped: the minute has passed".to_owned()),
+        false => Ok(minute),
+    }
+}
+
+/// Sends a kill's one signal inside the minute whose first second is `minute`, and gives the signal's
+/// row with the second of UTC read right behind it. `now` reads the second of UTC and `pause` waits
+/// the seconds it is given. The wait ends where a reading of the clock stands inside the minute.
+/// Inside the minute `checks` runs every check that stands ahead of a kill, in their order, and ends
+/// the case itself where one refuses. The clock is read once more behind them, and only inside the
+/// minute `signal` sends the signal.
+///
+/// # Errors
+///
+/// The line `kill skipped: the minute has passed`, with no signal sent: where the minute's last second
+/// has passed when the wait would start or at a later look of the wait, with no check run; and where
+/// the checks end behind that second, behind `unmark`, which ends the reservation that the checks made.
+fn signal_in(
+    minute: u64,
+    now: &mut dyn FnMut() -> u64,
+    pause: &mut dyn FnMut(u64),
+    checks: &mut dyn FnMut(),
+    unmark: &mut dyn FnMut(),
+    signal: &mut dyn FnMut(),
+) -> Result<String, String> {
+    let passed = || "kill skipped: the minute has passed".to_owned();
+    loop {
+        let at = now();
+        if at > minute + 59 {
+            return Err(passed());
+        }
+        if at >= minute {
+            break;
+        }
+        pause(minute - at);
+    }
+    checks();
+    if now() > minute + 59 {
+        unmark();
+        return Err(passed());
+    }
+    signal();
+    Ok(row("RUN", &["signal", "9", &stamped(now())]))
+}
+
+/// The second of UTC, counted from 1 January 1970, by the host's clock.
+fn utc_second() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |since| since.as_secs())
+}
+
+/// The minute of a kill form's signal by the process's environment and the host's clock
+/// ([`minute_named`]), read ahead of every act on the host.
+///
+/// # Panics
+///
+/// With the line of a kill that is skipped or of a refused value, printed first: no minute is given,
+/// the minute has passed, or the word holds another form. Nothing was run.
+fn minute_given() -> u64 {
+    minute_named(&word, utc_second()).unwrap_or_else(|line| {
+        eprintln!("{line}");
+        panic!("{line}; see the module docs");
+    })
+}
+
+/// Sends a kill form's signal inside its minute on this host ([`signal_in`]), by the host's clock, and
+/// prints the signal's row. `checks` are the checks ahead of the kill and `signal` the signal's own
+/// acts; the configuration `config` names the unit whose marker ends where the checks end behind the
+/// minute.
+///
+/// # Panics
+///
+/// With the line `kill skipped: the minute has passed`, printed first. No signal was sent, and the
+/// host stands as a case that ends ahead of its kill leaves it.
+fn signalled(minute: u64, config: &str, checks: &mut dyn FnMut(), signal: &mut dyn FnMut()) {
+    let mut pause = |seconds: u64| std::thread::sleep(Duration::from_secs(seconds));
+    let mut unmark = || exclusive_ended(config);
+    let sent = signal_in(
+        minute,
+        &mut utc_second,
+        &mut pause,
+        checks,
+        &mut unmark,
+        signal,
+    );
+    match sent {
+        Ok(row) => eprintln!("{row}"),
+        Err(line) => {
+            eprintln!("{line}");
+            panic!("{line}");
+        }
+    }
+}
+
 /// The owner side of an exercise on the owner host, as the module's text states it for the two cases:
 /// the lab build's `start`, the serve time, the unit's stop and the release of the binding, with the act
 /// that `beside` names.
@@ -4183,6 +4377,8 @@ fn supervised(beside: Beside) {
     // Ahead of every act: the word of a script ahead of the bind names a full path, or nothing.
     let ahead = ahead_named(&word);
     let ahead = ahead.unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
+    // A kill form is given the minute of its signal: with none, or behind it, it sends no signal.
+    let minute = kill.then(minute_given);
     let word = |name: &str| {
         std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see the module docs"))
     };
@@ -4229,22 +4425,29 @@ fn supervised(beside: Beside) {
     let serving = serving(&out).expect("start printed the child that serves");
     eprintln!("owner supervised and serving: {serving}");
     let since = Instant::now();
-    if kill {
-        std::thread::sleep(serve / 2);
-        // Exclusive use of the host, verified and reserved right ahead of the kill: a refusal sends
-        // no signal.
-        reserve_exclusive(
-            "owner-supervised-sigkill",
-            &binary,
-            &config,
-            serving,
-            cleared
-                .as_ref()
-                .expect("the kill form's read of its volume"),
-        );
-        let (status, note) = ran(&binary, &["kill", "--config", &config]);
-        assert_eq!(status, Some(0), "kill: {note}");
-        eprintln!("{}", row("RUN", &["signal", "9"]));
+    let rest = if let Some(minute) = minute {
+        let cleared = cleared
+            .as_ref()
+            .expect("the kill form's read of its volume");
+        // The case serves until its minute begins. Inside the minute: exclusive use of the host and
+        // the state the kill can alter, verified and reserved, and then the signal. A refusal sends
+        // none.
+        let mut checks = || {
+            reserve_exclusive(
+                "owner-supervised-sigkill",
+                &binary,
+                &config,
+                serving,
+                cleared,
+            )
+        };
+        let mut note = String::new();
+        let mut signal = || {
+            let (status, text) = ran(&binary, &["kill", "--config", &config]);
+            assert_eq!(status, Some(0), "kill: {text}");
+            note = text;
+        };
+        signalled(minute, &config, &mut checks, &mut signal);
         // The starts behind the kill, by the supervisor's record and the mark of the boot: a start
         // that is turned down stops the unit, and the case ends there with its marker kept.
         restarted(&binary, &config, std::path::Path::new(&state), serving);
@@ -4263,8 +4466,12 @@ fn supervised(beside: Beside) {
         };
         eprintln!("observe: {note}");
         eprintln!("observe: {restart}");
-    }
-    std::thread::sleep(serve.saturating_sub(since.elapsed()));
+        // Behind the restart the form serves half its serve time.
+        serve / 2
+    } else {
+        serve.saturating_sub(since.elapsed())
+    };
+    std::thread::sleep(rest);
     let (status, out) = ran(&binary, &["stop", "--config", &config]);
     assert_eq!(status, Some(0), "stop: {out}");
     // The release names the volume of the readiness line, so the bind tool holds its record to it.
@@ -5257,6 +5464,34 @@ fn look_rows(
     ]
 }
 
+/// The rows of the two checks ahead of a kill, each with the second of UTC at which its reads were
+/// made, `seconds`, in the form of the signal's row: `check exclusive-use` and `check retained-state`,
+/// each `ok` for a check that holds, `failed` for one whose read found what refuses the kill, and
+/// `unread` for one whose read failed or was not made, `None` among them. The check of exclusive use
+/// states a read that failed in the words `does not read`, and the check of retained state states
+/// what it found as state that the kill could alter. No signal follows a row that is not `ok`.
+fn check_rows(
+    exclusive: Option<&Result<String, String>>,
+    retained: Option<&Result<String, String>>,
+    seconds: [u64; 2],
+) -> [String; 2] {
+    let exclusive = match exclusive {
+        Some(Ok(_)) => "ok",
+        Some(Err(reason)) if !reason.contains("does not read") => "failed",
+        _ => "unread",
+    };
+    let retained = match retained {
+        Some(Ok(_)) => "ok",
+        Some(Err(clause)) if clause.starts_with("the kill could alter") => "failed",
+        _ => "unread",
+    };
+    let [first, second] = seconds.map(stamped);
+    [
+        row("RUN", &["check", "exclusive-use", exclusive, &first]),
+        row("RUN", &["check", "retained-state", retained, &second]),
+    ]
+}
+
 /// The rows of the supervisor's record at a case's end, one a child in the record's order: `start`, the
 /// child's place in the record from 1, and its end as the record holds it, `signal=9` or `exit=10`. A
 /// child with no end reads `serving` where it reached that phase and `started` where it did not, each
@@ -5748,10 +5983,14 @@ fn reserve_exclusive(profile: &str, binary: &str, config: &str, serving: &str, c
         ) {
             eprintln!("{row}");
         }
+        for row in check_rows(None, None, [utc_second(); 2]) {
+            eprintln!("{row}");
+        }
         let line = skipped(&reason);
         eprintln!("{line}");
         panic!("{line}");
     });
+    let exclusive_at = utc_second();
     let unit = unit_of(config).expect("the unit that the reads of exclusive use named");
     let unit = unit.as_str();
     let custody = std::path::Path::new(CUSTODY_DIR);
@@ -5797,6 +6036,7 @@ fn reserve_exclusive(profile: &str, binary: &str, config: &str, serving: &str, c
         )
     };
     let retained = kept.shown();
+    let retained_at = utc_second();
     let rows = look_rows(
         Some(loaded.owners),
         (Some(&sole.shown), sole.custody),
@@ -5806,6 +6046,11 @@ fn reserve_exclusive(profile: &str, binary: &str, config: &str, serving: &str, c
         iommu,
     );
     for row in rows {
+        eprintln!("{row}");
+    }
+    // The two checks' own rows, each with the second at which its reads were made.
+    let seconds = [exclusive_at, retained_at];
+    for row in check_rows(Some(&sole.shown), Some(&retained), seconds) {
         eprintln!("{row}");
     }
     let lines = reserved_ahead(loaded.owners, sole.shown, retained, boot.as_deref(), mark);
@@ -5874,6 +6119,8 @@ fn succeeded(side: Side) {
     // The word of a script ahead of the bind names a full path, or nothing.
     let ahead = ahead_named(&word);
     let ahead = ahead.unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
+    // The owner's side is given the minute of its signal: with none, or behind it, it sends none.
+    let minute = matches!(side, Side::Owner).then(minute_given);
     let word = |name: &str| {
         std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see the module docs"))
     };
@@ -5931,32 +6178,30 @@ fn succeeded(side: Side) {
         Side::Owner => {
             let serving = serving(&out).expect("start printed the child that serves");
             eprintln!("owner supervised and serving: {serving}");
-            std::thread::sleep(serve);
-            // The child that the kill ends, read ahead of the hold: the newest child of the supervisor's
-            // record is the readiness line's, serves and has no end.
             let recorded = || {
                 crate::bind::supervise::recorded(std::path::Path::new(&state))
                     .unwrap_or_else(|unread| panic!("the supervisor's record: {unread}"))
             };
-            killed_child(&recorded(), serving, false).unwrap_or_else(|other| panic!("{other}"));
-            // Exclusive use of the host, verified and reserved right ahead of the hold and the kill: a
-            // refusal masks nothing and sends no signal.
-            reserve_exclusive(
-                "owner-standby-takeover",
-                &binary,
-                &config,
-                serving,
-                cleared.as_ref().expect("the owner's read of its volume"),
-            );
+            let cleared = cleared.as_ref().expect("the owner's read of its volume");
+            // The owner serves until its minute begins. Inside the minute, ahead of the hold and the
+            // kill: the child that the kill ends is the newest child of the supervisor's record, the
+            // readiness line's, serves and has no end; then exclusive use of the host and the state
+            // the kill can alter, verified and reserved. A refusal masks nothing and sends no signal.
+            let mut checks = || {
+                killed_child(&recorded(), serving, false).unwrap_or_else(|other| panic!("{other}"));
+                reserve_exclusive("owner-standby-takeover", &binary, &config, serving, cleared);
+            };
             // The hold stands ahead of the kill, so the service manager starts no process of the unit
-            // behind it.
-            let (status, out) = ran("systemctl", &["mask", "--runtime", &unit]);
-            assert_eq!(status, Some(0), "the mask of {unit}: {out}");
-            let (status, out) = ran("systemctl", &["kill", "--signal=SIGKILL", &unit]);
-            // A signal was sent from here on: a failure releases nothing, and the host is restored as
-            // the profile's text says.
-            assert_eq!(status, Some(0), "the kill of {unit}: {out}");
-            eprintln!("{}", row("RUN", &["signal", "9"]));
+            // behind it. A signal was sent from the kill on: a failure releases nothing, and the host
+            // is restored as the profile's text says.
+            let mut signal = || {
+                let (status, out) = ran("systemctl", &["mask", "--runtime", &unit]);
+                assert_eq!(status, Some(0), "the mask of {unit}: {out}");
+                let (status, out) = ran("systemctl", &["kill", "--signal=SIGKILL", &unit]);
+                assert_eq!(status, Some(0), "the kill of {unit}: {out}");
+            };
+            let minute = minute.expect("the owner's minute, read ahead of the start");
+            signalled(minute, &config, &mut checks, &mut signal);
             let show = ["show", "--property=ActiveState", "--value", unit.as_str()];
             let since = Instant::now();
             let ended = loop {
@@ -7463,6 +7708,36 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
     ];
     assert_eq!(standby, two);
 
+    // The two checks' rows inside the minute, each with the second of its reads: `ok`, `failed` for
+    // a read that found what refuses the kill, and `unread` for one that failed or was not made.
+    let seconds = [1_798_742_405, 1_798_742_406];
+    let at = |words: [&str; 2]| {
+        [
+            format!(
+                "RUN\tcheck\texclusive-use\t{}\t2026-12-31T18:40:05Z",
+                words[0]
+            ),
+            format!(
+                "RUN\tcheck\tretained-state\t{}\t2026-12-31T18:40:06Z",
+                words[1]
+            ),
+        ]
+    };
+    let (held, altered, unshown) = (kept.shown(), loaded.shown(), unopened.shown());
+    assert_eq!(
+        check_rows(Some(&shown), Some(&held), seconds),
+        at(["ok", "ok"])
+    );
+    assert_eq!(
+        check_rows(Some(&found), Some(&altered), seconds),
+        at(["failed", "failed"])
+    );
+    assert_eq!(
+        check_rows(Some(&failed), Some(&unshown), seconds),
+        at(["unread", "unread"])
+    );
+    assert_eq!(check_rows(None, None, seconds), at(["unread", "unread"]));
+
     // The record's rows at a case's end, and the marker's.
     let killed = format!("{}{}{}", start(2), serves(2), end(2, "signal=9"));
     let proved = format!("{killed}{}{}", start(3), end(3, "exit=10"));
@@ -7801,6 +8076,143 @@ fn a_kill_form_reads_its_whole_volume_as_zeros_ahead_of_its_start() {
         "LOOK\tplace\tvolume\tthis-cycle\tcleared-whole\tvol-0a\t137438953472\t612"
     );
     assert_eq!(volume_row(None), "LOOK\tplace\tvolume\tunread");
+}
+
+/// The minute of a kill's signal, which `KESTRIKE_KILL_MINUTE` names in its one form,
+/// `2026-12-31T18:40Z`. The form reads as the minute's first second of UTC, held here to seconds that
+/// the calendar gives by hand: the first of 1970, the first of March 2000 behind a leap day of a
+/// century, the leap day of 2024, and 18:40 on the last day of 2026, which stands 20,818 days and
+/// 67,200 s behind the first of 1970. Every other form is no minute: one with seconds, with no `Z`,
+/// with a space or a small letter in a separator's place, with two digits of a year, a thirteenth
+/// month, a thirtieth of February, an hour 24 and a minute 60. A second of UTC prints as its date and
+/// its time of day ([`stamped`]).
+///
+/// With the word unset or empty a kill form sends no signal and says `kill skipped: no minute is
+/// given`; a minute whose last second has passed is skipped by name; a value in another form is
+/// refused by the word's name ([`minute_named`]).
+///
+/// The signal is sent inside the minute or not at all ([`signal_in`]), under a clock of the case's own,
+/// so that the case waits for nothing. The wait pauses to the minute's first second and looks at the
+/// clock again, so a clock that stepped back is waited out; the checks run inside the minute, the
+/// signal behind them, and the row holds the second read behind the signal. A minute that has passed
+/// when the wait would start sends nothing and runs no check. Checks that end behind the minute's last
+/// second send nothing, and the reservation they made is ended. A signal behind checks that ended in
+/// the minute's last second is sent, and its row says the second that the clock then read.
+///
+/// A wait that paused once and trusted it runs its checks ahead of the minute behind a clock that
+/// stepped back; a signal with no look at the clock behind the checks is sent behind the minute; and a
+/// word read with no refusal takes a date that the calendar does not hold for another day's.
+#[test]
+fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
+    use std::cell::{Cell, RefCell};
+    assert_eq!(minute_of("1970-01-01T00:00Z"), Some(0));
+    assert_eq!(minute_of("2000-03-01T00:00Z"), Some(951_868_800));
+    assert_eq!(minute_of("2024-02-29T00:00Z"), Some(1_709_164_800));
+    let minute = 20_818 * 86_400 + 67_200;
+    assert_eq!(minute_of("2026-12-31T18:40Z"), Some(minute));
+    for other in [
+        "2026-12-31T18:40:00Z",
+        "2026-12-31T18:40",
+        "2026-12-31 18:40Z",
+        "2026-12-31t18:40z",
+        "26-12-31T18:40Z",
+        " 2026-12-31T18:40Z",
+        "2026-13-01T00:00Z",
+        "2026-02-30T00:00Z",
+        "2026-00-10T00:00Z",
+        "2026-12-31T24:00Z",
+        "2026-12-31T18:60Z",
+        "",
+    ] {
+        assert_eq!(minute_of(other), None, "{other}");
+    }
+    assert_eq!(stamped(0), "1970-01-01T00:00:00Z");
+    assert_eq!(stamped(951_868_799), "2000-02-29T23:59:59Z");
+    assert_eq!(stamped(minute + 7), "2026-12-31T18:40:07Z");
+
+    let named = |value: Option<&str>, now: u64| {
+        minute_named(
+            &|name| {
+                value
+                    .filter(|_| name == "KESTRIKE_KILL_MINUTE")
+                    .map(str::to_owned)
+            },
+            now,
+        )
+    };
+    let none = Err("kill skipped: no minute is given".to_owned());
+    assert_eq!(named(None, 0), none);
+    assert_eq!(named(Some(""), 0), none);
+    assert_eq!(named(Some("2026-12-31T18:40Z"), minute - 3_000), Ok(minute));
+    assert_eq!(named(Some("2026-12-31T18:40Z"), minute + 59), Ok(minute));
+    let passed = "kill skipped: the minute has passed";
+    assert_eq!(
+        named(Some("2026-12-31T18:40Z"), minute + 60),
+        Err(passed.to_owned())
+    );
+    let refused = "KESTRIKE_KILL_MINUTE=18:40 is no minute of UTC in the form 2026-12-31T18:40Z";
+    assert_eq!(named(Some("18:40"), 0), Err(refused.to_owned()));
+
+    // One kill under a clock that gives `readings` in their order, the last of them at every later
+    // look: what the kill gave, and its acts in their order, a pause with its seconds.
+    let kill = |readings: &[u64]| {
+        let (looks, acts) = (Cell::new(0), RefCell::new(Vec::new()));
+        let read = || readings[(looks.get() - 1_usize).min(readings.len() - 1)];
+        let mut now = || {
+            looks.set(looks.get() + 1);
+            read()
+        };
+        let mut pause = |seconds: u64| acts.borrow_mut().push(format!("pause {seconds}"));
+        let mut checks = || {
+            assert!(read() >= minute, "the checks run inside the minute");
+            acts.borrow_mut().push("checks".to_owned());
+        };
+        let mut unmark = || acts.borrow_mut().push("unmark".to_owned());
+        let mut signal = || acts.borrow_mut().push("signal".to_owned());
+        let sent = signal_in(
+            minute,
+            &mut now,
+            &mut pause,
+            &mut checks,
+            &mut unmark,
+            &mut signal,
+        );
+        (sent, acts.into_inner().join(", "))
+    };
+    let row = |stamp: &str| Ok(format!("RUN\tsignal\t9\t{stamp}"));
+    // The signal inside the minute, with its row.
+    assert_eq!(
+        kill(&[minute - 100, minute, minute + 3, minute + 4]),
+        (
+            row("2026-12-31T18:40:04Z"),
+            "pause 100, checks, signal".to_owned()
+        )
+    );
+    // A clock that stepped back in the wait is waited out.
+    assert_eq!(
+        kill(&[minute - 10, minute - 20, minute + 1, minute + 2, minute + 2]),
+        (
+            row("2026-12-31T18:40:02Z"),
+            "pause 10, pause 20, checks, signal".to_owned()
+        )
+    );
+    // A minute that has passed when the wait would start, and one that passes inside the wait.
+    let passed = || Err(passed.to_owned());
+    assert_eq!(kill(&[minute + 60]), (passed(), String::new()));
+    assert_eq!(
+        kill(&[minute - 5, minute + 60]),
+        (passed(), "pause 5".to_owned())
+    );
+    // Checks that end behind the minute's last second.
+    assert_eq!(
+        kill(&[minute + 10, minute + 60]),
+        (passed(), "checks, unmark".to_owned())
+    );
+    // Checks that end in the minute's last second: the signal is sent, and its row says its second.
+    assert_eq!(
+        kill(&[minute + 59, minute + 59, minute + 60]),
+        (row("2026-12-31T18:41:00Z"), "checks, signal".to_owned())
+    );
 }
 
 /// The owner's case of a takeover ends with custody kept to its host's boot only under the mark of the
