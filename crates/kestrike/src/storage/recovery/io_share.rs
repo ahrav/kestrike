@@ -45,7 +45,7 @@
 //! that holds less than its largest bulk charge plus the reserve, so every charge fits an empty bucket.
 //!
 //! JOURNAL-PRICE: a pressed pass's unit commands are charged the part `fast / paced` of their bytes, so the drain carries
-//! them at the pressed share.
+//! them at the pressed share. While the pass stands pressed a journal block is charged the same part.
 //!
 //! SHARE-REPORT: beside the bucket the share counts its charges in windows, for the recovery report and the pressure
 //! gauge. The first window opens at the first charge offered, and each later one at the first charge offered at least

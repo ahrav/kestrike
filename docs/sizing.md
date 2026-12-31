@@ -1046,7 +1046,7 @@ each run of its units, one command at a time at the pass's pace, or two on
 bytes a second the owner asks the bodies of its hits and of its fills, one
 unit of 4 KiB for each journal block, and a pass's unit writes and
 read-backs, which the recovery share admits at 64 MiB a second together, and
-on an NVMe device at 200 MB a second, or 400 while the journal presses. A
+on an NVMe device at 200 MB a second, or 533 while the journal presses. A
 warm start asks its read commands sixteen at a time. The counts are those of
 the commands as the storage issues them, and no device ran them. No program
 of this tree checks a host's owners against its instance's limits:
