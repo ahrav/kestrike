@@ -2610,6 +2610,25 @@ fn an_act_word_refuses_every_other_command_line_and_a_configuration_with_status_
         assert!(err.starts_with(&opening), "{err}");
     }
     assert_eq!(snapshot([&files, &state]), before);
+    // A file of several owners, under a held owner lock: each word names the key ahead of the lock and of
+    // the table's open. A word that read no count of owners would end at the held lock with status 1, and
+    // with the lock free it would open the table of a drive whose owners keep the file store.
+    let text = std::fs::read_to_string(config).expect("the configuration");
+    let two = text.replace("port=4000\n", "port=4000\nowners=2\n");
+    assert_ne!(two, text, "the fixture's port line");
+    std::fs::write(config, two).expect("the configuration");
+    let held = OwnerLock::acquire(&state).expect("the owner lock");
+    for (word, count) in [("retire", &[][..]), ("abandon", &["--others", "0"])] {
+        let line = [word, "--config", config, "--shard", "1", "--volume", MADE];
+        let several = format!(
+            "kestrike-owner: {word}: the configuration is refused: owners=2: the word acts on the \
+             table's records of one owner, and several owners keep the file store\n"
+        );
+        let ended = invoked(&[&line, count].concat(), Some(INSTANCE));
+        assert_eq!(ended, (Some(REFUSED), String::new(), several), "{word}");
+    }
+    assert_eq!(tabled(&state).opens(), 0, "neither word opens the table");
+    drop(held);
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }

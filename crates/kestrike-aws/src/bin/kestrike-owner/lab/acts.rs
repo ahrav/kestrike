@@ -2,7 +2,9 @@
 //! under the state directory's watermark log (`lab_store`), runs one act of `kestrike::failover::acts` and
 //! reports each record's read and write outcomes, including known versions, on one line. The store is opened
 //! under the owner lock, behind the verified assignment and the mappings, so a state directory whose
-//! assignment does not verify opens none.
+//! assignment does not verify opens none. A configuration of several owners is refused by the key `owners`
+//! with [`REFUSED`], ahead of the lock and of the open: the owners of one drive keep the file store, and
+//! these words act on the table's records alone.
 //!
 //! Each command acquires the state directory's owner lock without waiting and holds it throughout the client's
 //! lifetime. If another command or owner holds that directory's lock, the command exits with [`FAILED`].
@@ -153,6 +155,14 @@ impl<S: Store + Send> Lab<'_, S> {
     fn acts(&mut self, words: &Words<'_>) -> Result<u8, u8> {
         let word = words.word;
         let (_, config) = self.admitted(word, lab_provision(words.config, self.host))?;
+        if config.owners != kestrike::host::config::OWNERS {
+            let line = format!(
+                "{word}: the configuration is refused: owners={}: the word acts on the table's records \
+                 of one owner, and several owners keep the file store",
+                config.owners
+            );
+            return Err(self.ended(REFUSED, line));
+        }
         let (mut lock, swept) = self.locked(word, &config)?;
         let built = || (self.built)(self.host);
         let act = acted(
