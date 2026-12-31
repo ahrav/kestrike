@@ -631,7 +631,8 @@ fn an_end_with_no_reading_behind_its_poll_is_an_error() {
 /// A get whose last bytes come in a poll that opens a microsecond ahead of its deadline hits, although the reading that
 /// ends its sample stands at the deadline. The product's client expires a get by the reading that opens the turn alone, and
 /// what it completed there was whole and in time. A client that held a get's end to the deadline, as it holds a fill's,
-/// would lose such a hit.
+/// would lose such a hit. The end that the caller is handed is that of the get, at the deadline and not at the reading that
+/// opened the turn, and the get's last frame stood in the link ahead of that turn and stands there no more behind it.
 #[test]
 fn a_get_whose_last_bytes_come_ahead_of_its_deadline_hits_though_its_sample_ends_at_it() {
     let sized = mixed(1);
@@ -640,7 +641,7 @@ fn a_get_whose_last_bytes_come_ahead_of_its_deadline_hits_though_its_sample_ends
         classes: &sized.0.classes,
     };
     let (mut op, mut begun_us, mut asked) = (Op::Fill, 0, None);
-    let (mut late, mut ends) = (false, Vec::new());
+    let mut ends = Vec::new();
     watched(&sized, &mut |turn| {
         let mut client = turn.client.borrow_mut();
         let mut readings = [now_us(); 2];
@@ -654,26 +655,30 @@ fn a_get_whose_last_bytes_come_ahead_of_its_deadline_hits_though_its_sample_ends
             let whole = frame.kind != Kind::Data || frame.index + 1 == frame.count;
             frame.kind == host_form::hit_end() && whole && Some(frame.request) == asked
         };
-        if op == Op::Get && frames(&client.net, 0).iter().any(last) {
+        let stood = op == Op::Get && frames(&client.net, 0).iter().any(last);
+        if stood {
             let deadline = begun_us + WAIT_US;
-            (late, readings) = (true, [deadline - 1, deadline]);
+            readings = [deadline - 1, deadline];
         }
-        let end = &mut |_: Flight, outcome, _| {
+        let mut ended = Vec::new();
+        let end = &mut |flight: Flight, outcome, end_us: u64| {
             match (op, outcome) {
                 (Op::Fill, Outcome::Acked) => op = Op::Get,
                 (Op::Fill, _) => {}
-                _ => ends.push((late, outcome)),
+                _ => ended.push((flight.request.op, outcome, end_us - begun_us)),
             }
             Ok(())
         };
         let mut readings = readings.into_iter();
         client.turn(&mut || readings.next(), end).unwrap();
+        let taken = stood && !frames(&client.net, 0).iter().any(last);
+        ends.extend(ended.into_iter().map(|end| (end, taken)));
         let sent = frames(&client.net, 1).into_iter();
         let gets = sent.filter(|frame| frame.kind == Kind::Get);
         asked = gets.map(|frame| frame.request).next_back().or(asked);
         !ends.is_empty()
     });
-    assert_eq!(ends, [(true, Outcome::Hit)]);
+    assert_eq!(ends, [((Op::Get, Outcome::Hit, WAIT_US), true)]);
 }
 
 /// Eight fills of the largest class, 30 fragments each, all send the fragments of their first grant, a window, while the client
