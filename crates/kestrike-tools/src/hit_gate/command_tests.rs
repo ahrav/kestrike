@@ -22,8 +22,8 @@ use crate::hit_gate::run_support::{
     counts, integer_value as integer, text,
 };
 use crate::hit_gate::test_support::{
-    CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, UNFIT_LIMIT, file, fitting, padded, placed_again,
-    repeated, top,
+    CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, UNFIT_BUFFER, UNFIT_LIMIT, file, fitting, padded,
+    placed_again, repeated, top,
 };
 use crate::hit_gate::{
     Form, Kind, MANIFEST, OBLIGATIONS, Refusal, admit, campaign_id, campaign_seed, obligation_ids,
@@ -2830,17 +2830,19 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_the_earlier_receipt_stays()
             "\u{e9}".repeat(length)
         )
     };
-    let campaign = named(UNFIT_LIMIT * 3 / 16);
-    let (args, output) = judged_to(&scratch.0, &named(UNFIT_LIMIT / 8));
+    let campaign = named(UNFIT_LIMIT / r"\u00e9".len() + 1);
+    let (args, output) = judged_to(&scratch.0, &named(UNFIT_BUFFER / 8));
+    let longest = UNFIT_LIMIT + (1 << 14);
+    fitting(&output, longest);
     let fitting = ran_within(UNFIT_LIMIT, &top(), &args, &dir);
     assert_eq!(
         (fitting.exit, fitting.out.as_str(), fitting.err.as_str()),
         (1, "", ""),
-        "a campaign of two thirds the length is read, judged and rendered under the limit"
+        "a shorter campaign is read, judged and rendered under the limit"
     );
     let rendered = fs::read(&output).expect("the receipt reads").len();
     assert!(
-        rendered > UNFIT_LIMIT / 2 && rendered < UNFIT_LIMIT,
+        rendered > UNFIT_BUFFER / 2 && rendered < UNFIT_BUFFER,
         "{rendered} bytes"
     );
     placed_again(&scratch.0.join("campaign.json"), campaign.as_bytes());
@@ -2869,8 +2871,11 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_the_earlier_receipt_stays()
         (passed.exit, passed.out.as_str(), passed.err.as_str()),
         (1, "", "")
     );
-    let written = fs::read(&output).expect("the receipt reads");
-    assert!(written.len() > UNFIT_LIMIT, "{} bytes", written.len());
+    let written = fs::read(&output).expect("the receipt reads").len();
+    assert!(
+        written > UNFIT_LIMIT && written <= longest,
+        "{written} bytes"
+    );
     assert!(
         campaign.len() < UNFIT_LIMIT / 2,
         "the campaign's bytes fit twice"

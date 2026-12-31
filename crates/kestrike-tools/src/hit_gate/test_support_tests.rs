@@ -4,6 +4,7 @@
 
 use std::fs::{self, File};
 use std::io;
+use std::panic::catch_unwind;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
@@ -113,10 +114,16 @@ fn padded_gives_json_for_an_object_with_no_member() {
     }
 }
 
+/// The keys hold a quote, a backslash and a control character, one each.
 #[test]
-#[should_panic(expected = r#"the key "a\"b" holds a character that JSON escapes"#)]
 fn padded_panics_for_a_key_that_json_escapes() {
-    let _ = padded(r#"{"a": 1}"#, "a\"b");
+    for key in ["a\"b", "a\\nb", "a\nb"] {
+        let Err(payload) = catch_unwind(|| padded(r#"{"a": 1}"#, key)) else {
+            panic!("{key:?} is taken");
+        };
+        let expected = format!("the key {key:?} holds a character that JSON escapes");
+        assert_eq!(payload.downcast_ref::<String>(), Some(&expected));
+    }
 }
 
 const SPARSE_CHILD: &str = "KESTRIKE_TOOLS_HIT_GATE_SPARSE_CHILD";

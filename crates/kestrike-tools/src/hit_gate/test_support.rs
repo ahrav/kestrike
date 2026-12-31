@@ -216,6 +216,11 @@ pub(crate) fn placed_again(path: &Path, bytes: &[u8]) {
 /// catalog, the largest file a command reads in place, is smaller.
 pub(crate) const UNFIT_LIMIT: usize = 16 << 20;
 
+/// The largest buffer that the writer of a text reserves under [`UNFIT_LIMIT`]: the buffer grows by
+/// doubling, so its size is a power of two. A text that is to be written under the limit stays
+/// under this size, and one that is not passes the limit.
+pub(crate) const UNFIT_BUFFER: usize = 1 << UNFIT_LIMIT.ilog2();
+
 /// The count of zeros whose parsed array requires a reservation of more than twice [`UNFIT_LIMIT`]:
 /// each takes the size of a [`Value`]. A zero and its comma are two bytes of text, so the array's
 /// text stays under half of the limit.
@@ -228,9 +233,10 @@ pub(crate) const UNFIT_ZEROS: usize = 2 * UNFIT_LIMIT / size_of::<Value>() + 1;
 ///
 /// # Panics
 ///
-/// `padded` panics where `key` holds a character that JSON escapes, since it writes `key` as given,
-/// and where the committed catalog no longer fits under the limit, since a command that reads it in
-/// place would then refuse the catalog and never reach the padding.
+/// `padded` panics where `object` opens with another byte than `{`, where `key` holds a character
+/// that JSON escapes, since it writes `key` as given, and where the committed catalog no longer fits
+/// under the limit, since a command that reads it in place would then refuse the catalog and never
+/// reach the padding.
 pub(crate) fn padded(object: &str, key: &str) -> String {
     assert!(
         !key.contains(|c| matches!(c, '"' | '\\' | '\0'..='\x1f')),
