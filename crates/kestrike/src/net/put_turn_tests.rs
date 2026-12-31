@@ -3265,10 +3265,15 @@ fn scene_of_sixteen_with_commands(
     commands: usize,
     body: impl FnOnce(Scene<'_, '_>),
 ) {
-    let shape = Shape {
-        units: 960,
-        slots: 16,
-    };
+    scene_of_sixteen_with_slots(16, (threads, commands), body);
+}
+
+fn scene_of_sixteen_with_slots(
+    slots: usize,
+    (threads, commands): (usize, usize),
+    body: impl FnOnce(Scene<'_, '_>),
+) {
+    let shape = Shape { units: 960, slots };
     let largest = 33 * super::geometry::FRAGMENT_LEN as usize;
     let puts = SIXTEEN.put.puts;
     let storage = sequence_storage_retiring(largest, shape, (6, puts, 6), (u64::from(2 * puts), 1));
@@ -3700,6 +3705,49 @@ fn a_put_that_waits_for_room_beside_a_stream_has_a_call_in_each_turn_and_is_gran
              ahead of the fourth turn, whose call returns their room. The wrong form leaves the call beside \
              the waiting PUT"
         );
+    });
+}
+
+#[test]
+fn a_put_that_finds_no_run_beside_a_stream_has_a_call_in_the_turn_of_its_prepare() {
+    scene_of_sixteen_with_slots(48, (1, SIXTEEN.put.commands), |mut scene| {
+        let object = payload(253_888, 4522);
+        let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let serial = scene.begin(PEER, request(1, 1), 6);
+        let mut work = WorkBudget::new(1 << 16);
+        let mut claim = |bytes| {
+            let claimed = scene.storage.reserve(Some(4), Some(bytes), &mut work);
+            claimed.expect("premise: 14 runs of 62 units and a pin of one behind each")
+        };
+        let runs: Vec<_> = (0..14).map(|_| (claim(252_288), claim(1_000))).collect();
+        let pins = runs.into_iter().map(|(run, pin)| {
+            run.cancel().expect("premise: the run is free again");
+            pin
+        });
+        let pins: Vec<_> = pins.collect();
+        let mut now = scene.turn * 100 + DUE_US;
+        assert_eq!(poll_with(&mut scene, None, now).2, 1, "premise: a call");
+        let domain = scene.storage.domain_report().expect("a live storage");
+        assert!(
+            domain.claimable_units > 2 * domain.charge_units && domain.longest_run < 63,
+            "premise: units for the PUT in runs shorter than its 63: {domain:?}"
+        );
+        let shape = prepare(serial, 253_888, 60_000);
+        let header = scene.frame(PEER, Kind::PutPrepare, request(1, 1), 6, shape);
+        scene.inject(PEER, &header);
+        let turns = [0, 1, 2].map(|index| {
+            now += DUE_US;
+            let calls = poll_with(&mut scene, Some((stream, &object[..], index)), now).2;
+            let report = scene.owner.put_report();
+            (calls, report.run_waiters, report.room_waiters)
+        });
+        assert_eq!(
+            turns,
+            [(1, 1, 0); 3],
+            "maintenance calls, PUTs that wait for a run and PUTs that wait for room. The wrong form reads the \
+             waiter's mark alone, which comes with its retry, and leaves the first turn's call"
+        );
+        drop(pins);
     });
 }
 
