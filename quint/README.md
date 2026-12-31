@@ -15457,6 +15457,9 @@ Abstractions:
 - A status is its incarnation and its phase. The `Starting` publication
   always succeeds; an incarnation whose `Starting` status the cell refuses
   ends with nothing published, which `kill` covers.
+- The model's cell corresponds to the first of the status cell's two slots.
+  The second slot takes only a status that carries an entry, and no status of
+  the model carries one.
 - The agent is its row of the volume. Its latch, its health bit and its
   reports are outside the model.
 - `replaced`, `early` and `late` are history the invariants read, `handed`
