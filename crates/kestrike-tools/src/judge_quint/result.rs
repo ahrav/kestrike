@@ -56,6 +56,11 @@ pub trait RunnerView {
         Ok(("constants", self.constants(case)?))
     }
 
+    /// Returns the SHA-256 that the TLC registry declares for the TLA+ tools jar.
+    fn tools_jar(&self) -> Result<Value, Error> {
+        Err(tool_failure("the view declares no TLA+ tools jar".into()))
+    }
+
     /// Returns whether the case replays committed traces.
     fn replays(&self, case: &Case) -> Result<bool, Error>;
 
@@ -140,7 +145,10 @@ fn mismatch(reason: String) -> Error {
 /// from 1 through 65,535, or for a non-null port of another case, where a missing port counts as
 /// null; a mismatch where `expected` differs from the case's `ok` or `violation`, then where
 /// `command` differs from the view's `argv[1..]`; a mismatch for an exit status that is no integer,
-/// or zero for a violation or nonzero for a pass; the tool failure `<name>: <text>` for the view's
+/// or zero for a violation or nonzero for a pass; an error of [`RunnerView::tools_jar`] for a case with a
+/// temporal property, and the tool failure `<name> ran under the TLA+ tools jar <digest>, declared
+/// <digest>` where the result's `tools_jar` differs from it, or from null for another case; the tool
+/// failure `<name>: <text>` for the view's
 /// [`Error::Value`] at `inputs`, and a tool failure for `inputs` other than the SHA-256 of each text
 /// by its name; for a shard, a tool failure for a link at the case's directory, an input or
 /// `quint.log`; the tool failure `<name> retains no <file>: <words>` for a failed read of an input,
@@ -215,6 +223,17 @@ pub fn common_checks(
         return Err(mismatch(format!(
             "{name} exited {returncode} for a declared {}",
             declared.repr()
+        )));
+    }
+    let jar = match fields.temporal {
+        Some(_) => view.tools_jar()?,
+        None => Value::Null,
+    };
+    if !equal(member("tools_jar"), &jar) {
+        return Err(tool_failure(format!(
+            "{name} ran under the TLA+ tools jar {}, declared {}",
+            repr(member("tools_jar")),
+            repr(&jar)
         )));
     }
     let texts = view.inputs(case).map_err(|error| match error {

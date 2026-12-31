@@ -15,7 +15,7 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::dispatch::named;
-use super::run::Runner;
+use super::run::{Runner, ToolsJar};
 use super::{Case, DISPATCH, Dispatch, LoadedCases, RUN_TABLE};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, integer_check};
 use crate::environ::{self, Environ};
@@ -325,6 +325,11 @@ fn run(
     unsignalled(setting.interrupt)?;
     found(values.get("--quint").unwrap_or_default(), &quint)?;
     let mut record = heading(setting, err, &quint, top)?;
+    let temporal = selected.iter().any(|case| case.fields().temporal.is_some());
+    let jar = (temporal && callback.is_none())
+        .then(|| ToolsJar::pinned(top, setting.environ))
+        .transpose()
+        .map_err(|refusal| Stop::Failed(Text::from(refusal)))?;
     let mut results = Vec::new();
     let mut ended = None;
     let mut progress_fault = None;
@@ -333,6 +338,7 @@ fn run(
         let outcome = match &mut callback {
             Some(callback) => Ok(callback(&loaded, case, &source, &output, &quint, &workers)),
             None => Runner::new(setting.environ, setting.interrupt, out)
+                .with_jar(jar.as_ref())
                 .cli_case(&loaded, case, &source, &output, &quint, &workers),
         };
         let end = match outcome {
