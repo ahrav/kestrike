@@ -857,6 +857,11 @@ impl SuffixLog {
         })
     }
 
+    /// The capture path calls `suffix_wake` when [`record`](Self::record) changes the tuple returned by `published_state`.
+    pub(crate) fn published_state(&self) -> (u64, Option<u64>, bool) {
+        (self.head, self.opened, self.invalidates)
+    }
+
     pub fn ends_stamp(&self) -> u64 {
         let ends = [
             self.durable,

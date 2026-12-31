@@ -4,10 +4,12 @@ use std::sync::Arc;
 
 use super::LoadLimits;
 use super::capture::{CaptureEntry, Captured};
-use super::checkpoint::{Checkpoint, Cut, Reread, SlotDecode, UNIT_LEN, Units, encode_counted};
+use super::checkpoint::{
+    Checkpoint, Cut, Done, Reread, SlotDecode, UNIT_LEN, Units, encode_counted, run,
+};
 use super::checkpoint_tests::{no_suffix, routing, settle};
-use super::delta::{Block, Cause, Packer, Record, identity_of, name, seal_under, span};
-use super::delta_tests::{move_body, placed_body, push, remove, shard};
+use super::delta::{Block, Cause, Packer, Record, identity_of, name, seal_under};
+use super::delta_tests::{Joins, move_body, placed_body, push, remove, shard, short_body};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
 use crate::storage::checkpoint::READ_LEN;
 use crate::storage::device::BlockWrite;
@@ -20,6 +22,7 @@ use crate::storage::tail_page::{ReadPlaces, TailPlace, member_tail, tail_len};
 
 type Key = [u8; 32];
 type Name = (Key, [u64; 3]);
+type Gone = ([u64; 2], Option<(Key, u64)>);
 type Image = Box<[u8; UNIT_LEN]>;
 
 const LOGS: u64 = 3_000;
@@ -56,8 +59,8 @@ impl Entry {
 
     fn takes_from(&self, earlier: &Self) -> bool {
         let meets = |&bits: &u64| {
-            let (start, end) = span(bits);
-            let mut held = earlier.row.extents.iter().map(|&bits| span(bits));
+            let (start, end) = units(bits);
+            let mut held = earlier.row.extents.iter().map(|&bits| units(bits));
             held.any(|held| held.0 < end && start < held.1)
         };
         self.row.slot() == earlier.row.slot() || self.row.extents.iter().any(meets)
@@ -82,9 +85,19 @@ struct Log {
 struct Said {
     level: usize,
     lsn: u64,
-    gone: Option<Name>,
+    gone: Option<Gone>,
     new: Option<Entry>,
     moved: Option<(Name, u64, u64)>,
+}
+
+fn takes(gone: &Gone, entry: &Name) -> bool {
+    let (key, [allocation, session, version]) = *entry;
+    gone.0 == [allocation, session] && gone.1.is_none_or(|rest| rest == (key, version))
+}
+
+fn units(word: u64) -> (u64, u64) {
+    let start = word & ((1 << 37) - 1);
+    (start, start + (word >> 40))
 }
 
 fn le(bytes: &[u8]) -> u64 {
@@ -119,10 +132,18 @@ fn entry_in(body: &[u8]) -> Entry {
 }
 
 impl Said {
-    fn of((level, lsn): (usize, u64), kind: u8, body: &[u8]) -> Self {
-        let gone = matches!(kind, 2 | 3 | 5).then(|| name_in(body));
-        let new = matches!(kind, 1 | 3 | 4 | 5);
-        let from = if gone.is_some() { 57 } else { 0 };
+    fn of((level, lsn, own): (usize, u64, u64), kind: u8, body: &[u8]) -> Self {
+        let (gone, from) = match kind {
+            2 | 3 | 5 => {
+                let (key, [allocation, session, version]) = name_in(body);
+                (Some(([allocation, session], Some((key, version)))), 57)
+            }
+            7 | 8 if body[8] >= 0x80 => (Some(([le(&body[..8]), le(&body[9..17])], None)), 17),
+            7 | 8 => (Some(([le(&body[..8]), own], None)), 9),
+            1 | 4 | 6 => (None, 0),
+            _ => panic!("a record of kind {kind}, which this reading does not know"),
+        };
+        let new = matches!(kind, 1 | 3 | 4 | 5 | 8);
         let moved = (kind == 6).then(|| (name_in(body), le(&body[56..64]), le(&body[64..72])));
         Self {
             level,
@@ -141,7 +162,7 @@ fn said(log: &Log) -> Vec<Said> {
         let closed = later.any(|later| later.session != suffix.session);
         let end = if closed { suffix.certified } else { suffix.end };
         let blocks = suffix.start.max(log.cut)..end;
-        let mut body = Vec::new();
+        let (mut body, mut next) = (Vec::new(), None);
         for (lsn, payload) in blocks.map_while(|lsn| Some((lsn, log.landed.get(&lsn)?))) {
             let mut at = 10;
             for _ in 0..payload[8] {
@@ -149,8 +170,14 @@ fn said(log: &Log) -> Vec<Said> {
                 let len = le(&part[2..4]) as usize;
                 body.extend_from_slice(&part[16..16 + len]);
                 at += 16 + len;
-                if le(&part[12..14]) + 1 == le(&part[14..16]) {
-                    records.push(Said::of((level, lsn), part[0], &body));
+                let (seq, index) = (le(&part[4..12]), le(&part[12..14]));
+                let due = next.is_none_or(|next| next == (seq, index));
+                assert!(due, "part {index} of record {seq} where {next:?} is due");
+                let ends = index + 1 == le(&part[14..16]);
+                next = Some(if ends { (seq + 1, 0) } else { (seq, index + 1) });
+                if ends {
+                    let block = (level, lsn, suffix.session);
+                    records.push(Said::of(block, part[0], &body));
                     body.clear();
                 }
             }
@@ -167,8 +194,9 @@ fn folded(rows: &[Entry], records: &[Said]) -> Vec<Vec<u8>> {
     }
     for said in records {
         if let Some(gone) = &said.gone {
-            let held = keys.entry(gone.0).or_default();
-            held.retain(|(_, entry)| entry.name() != *gone);
+            for held in keys.values_mut() {
+                held.retain(|(_, entry)| !takes(gone, &entry.name()));
+            }
         }
         if let Some(new) = &said.new {
             let held = keys.entry(new.row.key).or_default();
@@ -217,7 +245,14 @@ fn settings(log: &Log) -> LoadLimits {
     }
 }
 
-fn loaded(log: &Log, length: u64, ahead: usize, case: &str) -> Vec<Vec<u8>> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Late {
+    Neither,
+    Lists,
+    Rest,
+}
+
+fn loaded(log: &Log, length: u64, (ahead, late): (usize, Late), case: &str) -> Vec<Vec<u8>> {
     let layout = Layout {
         units: FIRST_SLOT_UNIT + REGION,
         ..no_suffix()
@@ -248,8 +283,17 @@ fn loaded(log: &Log, length: u64, ahead: usize, case: &str) -> Vec<Vec<u8>> {
         let bytes: Vec<u8> = units.flat_map(|(_, unit)| &unit[..]).copied().collect();
         assert_eq!(bytes.len(), count as usize * UNIT_LEN, "each block reads");
         decode.blocks(first, count, bytes);
-        settle(decode, None);
+        let mut held = None;
+        while let Some(work) = decode.work() {
+            let done = run(work);
+            match (&done, late) {
+                (Done::Lists(_), Late::Lists) | (Done::Replay(_), Late::Rest) => held = Some(done),
+                _ => decode.landed(done),
+            }
+        }
+        held
     };
+    let mut half = None;
     let windows = runs(0..log.units.len() as u64, length);
     let ahead = windows.len() * ahead / 2;
     windows[..ahead]
@@ -259,15 +303,19 @@ fn loaded(log: &Log, length: u64, ahead: usize, case: &str) -> Vec<Vec<u8>> {
         let last = level + 1 == log.chain.len();
         let end = if last { suffix.end } else { suffix.certified };
         for run in runs(suffix.start.max(log.cut)..end, length) {
-            blocks(&mut decode, run.start, run.end - run.start);
+            half = blocks(&mut decode, run.start, run.end - run.start).or(half);
         }
     }
-    windows[ahead..]
-        .iter()
-        .for_each(|run| land(&mut decode, run));
+    let mut behind = windows[ahead..].iter();
+    (behind.by_ref().take(1)).for_each(|run| land(&mut decode, run));
+    if let Some(half) = half {
+        decode.landed(half);
+        settle(&mut decode, None);
+    }
+    behind.for_each(|run| land(&mut decode, run));
     while let Some(reread) = decode.take_reread(|_, _| true) {
         match reread {
-            Reread::Blocks { lsn, count } => blocks(&mut decode, lsn, count),
+            Reread::Blocks { lsn, count } => assert!(blocks(&mut decode, lsn, count).is_none()),
             Reread::Units { .. } => panic!("each unit of the slot is whole"),
         }
     }
@@ -325,7 +373,7 @@ struct Pool {
 impl Pool {
     fn give_back(&mut self, entry: &Entry) {
         self.slots.push(entry.row.slot());
-        let starts = entry.row.extents.iter().map(|&bits| span(bits).0);
+        let starts = entry.row.extents.iter().map(|&bits| units(bits).0);
         self.cells
             .extend(starts.filter(|&start| start < WIDE).map(|start| start / 8));
     }
@@ -336,6 +384,7 @@ struct Writer {
     write: BlockWrite,
     drains: bool,
     tails: bool,
+    short: u64,
     session: u64,
     issued: u64,
     pool: Pool,
@@ -417,6 +466,21 @@ impl Writer {
         }
     }
 
+    fn removal(&mut self, old: &CaptureEntry, cause: Cause, new: Option<Joins>) -> (u8, Vec<u8>) {
+        if self.rng.below(4) < self.short {
+            return short_body(old, cause, self.session, new);
+        }
+        let (kind, mut body) = remove(old, cause).body().unwrap();
+        let Some((new, place)) = new else {
+            return (kind, body);
+        };
+        body.extend(match place {
+            Some(unit) => placed_body(new, unit),
+            None => Record::Insert(new.clone()).body().unwrap().1,
+        });
+        (if place.is_some() { 5 } else { 3 }, body)
+    }
+
     fn remove(&mut self, slot: usize) -> Entry {
         let gone = self.pool.members.remove(&slot).unwrap();
         self.left.push(gone.name());
@@ -427,22 +491,13 @@ impl Writer {
     fn publish(&mut self, key: Key, old: Option<usize>) -> Option<usize> {
         let new = self.fresh(key)?;
         let old = old.map(|slot| self.remove(slot).row);
-        let record = match &old {
-            Some(old) => Record::Replace {
-                old: identity_of(old),
-                cause: Cause::Evict,
-                new: new.row.clone(),
-            },
-            None => Record::Insert(new.row.clone()),
+        let joins = (&new.row, new.place);
+        let record = match (&old, new.place) {
+            (Some(old), _) => self.removal(old, Cause::Evict, Some(joins)),
+            (None, None) => Record::Insert(new.row.clone()).body().unwrap(),
+            (None, Some(unit)) => (4, placed_body(&new.row, unit)),
         };
-        self.append(match (new.place, &old) {
-            (None, _) => record.body().unwrap(),
-            (Some(unit), None) => (4, placed_body(&new.row, unit)),
-            (Some(unit), Some(old)) => {
-                let (_, gone) = remove(old, Cause::Evict).body().unwrap();
-                (5, [gone, placed_body(&new.row, unit)].concat())
-            }
-        });
+        self.append(record);
         let slot = new.row.slot();
         self.pool.members.insert(slot, new);
         Some(slot)
@@ -451,7 +506,8 @@ impl Writer {
     fn end(&mut self, slot: usize) {
         let cause = [Cause::Evict, Cause::Invalidate, Cause::Expire][self.rng.below(3) as usize];
         let gone = self.remove(slot);
-        self.append(remove(&gone.row, cause).body().unwrap());
+        let record = self.removal(&gone.row, cause, None);
+        self.append(record);
     }
 
     fn shift(&mut self, slot: usize) {
@@ -584,6 +640,7 @@ fn drawn(seed: u64) -> Log {
         write,
         drains: rng.below(6) == 0,
         tails: rng.below(4) > 0,
+        short: [0, 2, 2, 4][rng.below(4) as usize],
         session: checkpoint().session,
         issued: 0,
         pool: Pool {
@@ -759,12 +816,13 @@ fn window(said: &Said, length: u64) -> (usize, u64) {
     (said.level, said.lsn / length)
 }
 
-const FAULTS: [&str; 5] = [
+const FAULTS: [&str; 6] = [
     "a removal in the last window skipped",
     "an entry of an earlier window left standing over a later one",
     "a window's end one record short",
     "a move applied to the old unit",
     "the first record of a window counted to the one before",
+    "a short removal skipped",
 ];
 
 fn planted(fault: usize, records: &[Said], length: u64) -> Vec<Said> {
@@ -799,12 +857,17 @@ fn planted(fault: usize, records: &[Said], length: u64) -> Vec<Said> {
                 *to = *from;
             }
         }
-        _ => edges.iter().for_each(|&edge| records.swap(edge - 1, edge)),
+        4 => edges.iter().for_each(|&edge| records.swap(edge - 1, edge)),
+        _ => {
+            for said in &mut records {
+                said.gone = said.gone.filter(|gone| gone.1.is_some());
+            }
+        }
     }
     records
 }
 
-const KINDS: [&str; 8] = [
+const KINDS: [&str; 14] = [
     "a removal",
     "a key replaced twice in one window",
     "a key that two windows name",
@@ -813,17 +876,41 @@ const KINDS: [&str; 8] = [
     "a replace and a move of one key in one window",
     "a fill refused with its record in the log",
     "an entry whose record spans two blocks",
+    "a short removal of an entry of its own block's session",
+    "a short removal of an entry of an earlier session",
+    "a short removal of an entry of the checkpoint",
+    "a short removal of an entry that a move touched ahead of it",
+    "a short removal that brings an entry with a place",
+    "a removal of each form",
 ];
 
 fn kinds(log: &Log, records: &[Said], length: u64) -> Vec<&'static str> {
     let place = |said: &Said| window(said, length);
     let new = |said: &Said| said.new.as_ref().map(Entry::name);
+    let rows = log.rows.iter().map(Entry::name);
+    let names: Vec<Name> = rows.chain(records.iter().filter_map(new)).collect();
     let named = |said: &Said| {
         let moved = said.moved.as_ref().map(|moved| moved.0);
-        new(said).or(said.gone).or(moved).unwrap().0
+        let gone = || {
+            let gone = said.gone.as_ref();
+            gone.and_then(|gone| names.iter().find(|name| takes(gone, name)).copied())
+        };
+        new(said).or(moved).or_else(gone).map(|name| name.0)
     };
     let mut seen = [false; KINDS.len()];
+    let short = |said: &Said| said.gone.filter(|gone| gone.1.is_none());
+    let long = |said: &Said| said.gone.is_some_and(|gone| gone.1.is_some());
     for (at, said) in records.iter().enumerate() {
+        if let Some(gone) = short(said) {
+            let own = gone.0[1] == log.chain[said.level].session;
+            let moves = records[..at].iter().filter_map(|said| said.moved.as_ref());
+            seen[8] |= own;
+            seen[9] |= !own;
+            seen[10] |= log.rows.iter().any(|row| takes(&gone, &row.name()));
+            seen[11] |= moves.map(|moved| moved.0).any(|name| takes(&gone, &name));
+            seen[12] |= said.new.as_ref().is_some_and(|new| new.place.is_some());
+            seen[13] |= records.iter().any(long);
+        }
         seen[0] |= said.gone.is_some() && said.new.is_none();
         seen[7] |= said
             .new
@@ -831,11 +918,11 @@ fn kinds(log: &Log, records: &[Said], length: u64) -> Vec<&'static str> {
             .is_some_and(|new| new.row.extents.len() >= 400);
         for later in records[at + 1..]
             .iter()
-            .filter(|later| named(later) == named(said))
+            .filter(|later| named(later).is_some() && named(later) == named(said))
         {
             let (one, next) = (place(said) == place(later), said.level == later.level);
             let next = next && place(later).1 == place(said).1 + 1;
-            let ends = new(said).is_some() && later.gone == new(said);
+            let ends = (new(said).zip(later.gone)).is_some_and(|(new, gone)| takes(&gone, &new));
             let ends = ends && later.new.is_none();
             let replaces = |said: &Said| said.gone.is_some() && said.new.is_some();
             let moves = replaces(said) && later.moved.is_some();
@@ -878,8 +965,11 @@ fn drawn_logs_load_the_table_that_their_records_give_one_after_another() {
         }
         for (at, length) in LENGTHS.into_iter().enumerate() {
             let ahead = (seed as usize + at) % 3;
-            let case = format!("seed {seed}, reads of {length}, {ahead} halves of the slot first");
-            let read = loaded(&log, length, ahead, &case);
+            let late = [Late::Neither, Late::Lists, Late::Rest][(seed as usize / 3 + at) % 3];
+            let case = format!(
+                "seed {seed}, reads of {length}, {ahead} halves of the slot first, late {late:?}"
+            );
+            let read = loaded(&log, length, (ahead, late), &case);
             let first = read.iter().zip(&table).position(|(a, b)| a != b);
             let rows = (read.len(), table.len());
             assert!(

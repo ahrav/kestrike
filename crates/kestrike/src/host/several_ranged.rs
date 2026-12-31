@@ -819,10 +819,11 @@ pub fn stopped<N: Native>(
 ) -> Option<DeviceStopped> {
     let began = now_us();
     loop {
+        let passed = now_us().saturating_sub(began) >= STOP_BOUND_US;
         if disk.quiesce() == QuiesceStatus::Stopped {
             return disk.stop_proof();
         }
-        if now_us().saturating_sub(began) >= STOP_BOUND_US {
+        if passed {
             return None;
         }
         park();

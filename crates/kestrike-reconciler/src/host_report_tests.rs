@@ -81,6 +81,32 @@ const EXITS: [ExitStatus; 17] = [
     ExitStatus::Resumed(Resume::Target),
 ];
 
+#[test]
+fn a_volume_of_two_owners_prints_both_readings_with_their_refused_gets_as_the_contract_s_case_gives_them()
+ {
+    let contract: Value = serde_json::from_str(CONTRACT).unwrap();
+    let case = &contract["cases"]["volume-of-two-owners"]["report"];
+    let printed = view(&accepted(&contract, "volume-of-two-owners"));
+    let [second] = &printed["second_owners"].as_array().unwrap()[..] else {
+        panic!("one second owner: {}", printed["second_owners"]);
+    };
+    let stated = &case["second_owners"][0];
+    for name in ["entry", "ranges", "index"] {
+        assert_eq!(second[name], stated[name], "{name}");
+    }
+    for (reading, stated) in [
+        (&printed["entries"][0], &case["entries"][0]),
+        (&second["reading"], &stated["reading"]),
+    ] {
+        assert_eq!(reading["get_refusals"], stated["get_refusals"]);
+        for (name, value) in reading.as_object().unwrap() {
+            assert_eq!(value, &stated[name], "{name}");
+        }
+    }
+    let alone = view(&accepted(&contract, "owner-serving"));
+    assert_eq!(alone["second_owners"], json!([]));
+}
+
 /// Each label field, set to each variant its table holds, prints the label the contract's table lists at that
 /// variant's place, and the tables are the contract's 25. A row lists its variants in the order of their
 /// codes, so a label that names another variant, and a variant with no label of its own, fails its row.
