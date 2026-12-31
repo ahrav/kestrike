@@ -1660,7 +1660,7 @@ fn store_ordered(nominated: &[u8], shard: &[u8], [was, is]: [&(String, u64); 2])
             line.starts_with(tag).then_some(line)
         });
         let line = tagged.next().filter(|_| tagged.next().is_none())?;
-        Some(move |key: &str| line.split(' ').find_map(|word| word.strip_prefix(key)))
+        Some(move |key: &str| word_of(line, key))
     }
     let nominated = words(nominated, "nominate volume=")?;
     let shard = words(shard, "shard version=")?;
@@ -8591,7 +8591,7 @@ fn ahead_of_the_stop(
 /// Whether `line`, the line of the word `shard`, is of a record that names the word's own host owner: its
 /// `owner=` equals its `host=`, each present.
 fn names_its_host(line: &str) -> bool {
-    let named = |key: &str| line.split(' ').find_map(|word| word.strip_prefix(key));
+    let named = |key: &str| word_of(line, key);
     matches!(named("owner=").zip(named("host=")), Some((owner, host)) if owner == host)
 }
 
@@ -8614,7 +8614,7 @@ fn names_its_host(line: &str) -> bool {
 fn stood_down_beside([binary, config, unit, state]: [&str; 4], serving: &str, hold: Duration) {
     use crate::bind::supervise::{RECORD_NAME, runs};
     use crate::failover::report::Phase;
-    let named = |key: &str| serving.split(' ').find_map(|word| word.strip_prefix(key));
+    let named = |key: &str| word_of(serving, key);
     let child = named("volume=").zip(named("incarnation=").and_then(|n| n.parse().ok()));
     let child: (&str, u64) = child.expect("the start's line names its volume and its incarnation");
     eprintln!("owner serves and nothing was stopped: unit={unit} {serving}");
