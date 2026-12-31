@@ -3295,8 +3295,8 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
             256,
             40,
             30,
-            65_536,
-            "hdd: a queue of 40 holds 30, two under the 32 parts, so reads alone leave in parts",
+            262_144,
+            "hdd: a queue of 40 holds 30, under the 32 parts and too few to share, so each command stays one transfer",
         ),
         (
             3,
@@ -3347,8 +3347,11 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
         let stated = disk.attach_facts().unwrap().identify.queue();
         assert_eq!(stated, Some(granted), "{why}");
         let said = disk.attach_facts().unwrap().part_grant();
-        let write = if entries == 40 { 262_144 } else { part };
-        let owed = (row == 3).then_some(((part, write), commands));
+        let lengths = match entries {
+            24 | 40 => (part, part),
+            _ => (32_768, part),
+        };
+        let owed = (row == 3).then_some((lengths, commands));
         assert_eq!(said, owed, "{why}: the kind that sends parts says its part");
         assert_eq!(
             disk.geometry().queue_depth,

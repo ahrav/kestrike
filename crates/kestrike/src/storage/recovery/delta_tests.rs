@@ -86,17 +86,31 @@ pub(crate) fn packed_at<'a>(
     first: Block,
     records: impl IntoIterator<Item = (u64, &'a Record)>,
 ) -> Vec<Box<[u8; UNIT_LEN]>> {
-    let crc = Crc32c::detect();
-    let mut packer = Packer::default();
-    for (seq, record) in records {
-        let (kind, body) = record.body().unwrap();
+    let records = records.into_iter();
+    packed_bodies(
+        ATOMIC,
+        first,
+        records.map(|(seq, record)| (seq, record.body().unwrap())),
+    )
+}
+
+pub(crate) fn packed_bodies(
+    write: crate::storage::device::BlockWrite,
+    first: Block,
+    bodies: impl IntoIterator<Item = (u64, (u8, Vec<u8>))>,
+) -> Vec<Box<[u8; UNIT_LEN]>> {
+    let mut packer = Packer::under(write);
+    for (seq, (kind, body)) in bodies {
         push(&mut packer, seq, (kind, &body));
     }
     packer.seal();
     let mut units = Vec::new();
     while let Some(payload) = packer.sealed.pop_front() {
         let lsn = first.lsn + units.len() as u64;
-        units.push(seal(crc, Block { lsn, ..first }, &payload));
+        let mut unit = Box::new([0; UNIT_LEN]);
+        let block = Block { lsn, ..first };
+        seal_under(Crc32c::detect(), write, block, &payload, &mut unit);
+        units.push(unit);
     }
     units
 }
@@ -450,7 +464,7 @@ fn a_block_whose_parts_do_not_chain_or_hold_a_malformed_body_is_a_hole() {
     };
     for (unit, case) in [
         (patch(&one, 11, &[1]), "a nonzero pad byte"),
-        (patch(&one, 10, &[7]), "a kind past 6"),
+        (patch(&one, 10, &[9]), "a kind past 8"),
         (
             patch(&one, 22, &1u16.to_le_bytes()),
             "an index at its count",
@@ -959,7 +973,7 @@ fn a_body_with_a_place_that_names_no_row_of_a_tail_page_decodes_as_no_record() {
     assert_eq!(Record::decode(1, &body), None);
     assert_eq!(Record::decode(1, &body[..80]), None);
     assert_eq!(Record::decode(3, &body), None);
-    assert_eq!(Record::decode(7, &body), None);
+    assert_eq!(Record::decode(9, &body), None);
 }
 
 #[test]
@@ -1013,4 +1027,127 @@ fn a_move_decodes_from_a_body_laid_out_by_hand_and_from_no_other_length_or_unit(
     }
     assert_eq!(Record::decode(6, &body[..71]), None);
     assert_eq!(Record::decode(6, &[&body[..], &[0]].concat()), None);
+}
+
+pub(crate) type Joins<'a> = (&'a CaptureEntry, Option<u64>);
+
+pub(crate) fn short_body(
+    old: &CaptureEntry,
+    cause: Cause,
+    own: u64,
+    new: Option<Joins<'_>>,
+) -> (u8, Vec<u8>) {
+    let (earlier, placed) = (
+        old.session != own,
+        new.is_some_and(|(_, place)| place.is_some()),
+    );
+    let mut body = old.allocation.to_le_bytes().to_vec();
+    body.push(cause as u8 | u8::from(earlier) << 7 | u8::from(placed) << 6);
+    if earlier {
+        body.extend(old.session.to_le_bytes());
+    }
+    let Some((new, place)) = new else {
+        return (7, body);
+    };
+    body.extend(match place {
+        Some(unit) => placed_body(new, unit),
+        None => Record::Insert(new.clone()).body().unwrap().1,
+    });
+    (8, body)
+}
+
+#[test]
+fn a_short_removal_decodes_from_bodies_laid_out_by_hand_and_from_no_other_length_cause_or_bit() {
+    let short = |session, cause, new| {
+        let allocation = 5 << 32 | 9;
+        let old = Short {
+            allocation,
+            session,
+        };
+        Some(Record::Short { old, cause, new })
+    };
+    let own = [9, 0, 0, 0, 5, 0, 0, 0, 1];
+    let earlier = [9, 0, 0, 0, 5, 0, 0, 0, 0x82, 7, 0, 0, 0, 3, 0, 0, 0];
+    let session = Some(3 << 32 | 7);
+    assert_eq!(
+        Record::decode(7, &own),
+        short(None, Cause::Invalidate, None)
+    );
+    assert_eq!(
+        Record::decode(7, &earlier),
+        short(session, Cause::Expire, None)
+    );
+    let (joined, alone) = (placed(3, 24), wide(3, 24, 1));
+    let (_, plain) = Record::Insert(alone.clone()).body().unwrap();
+    let place = placed_body(&joined, TAIL_UNIT);
+    let marked = |body: &[u8], bit: u8| {
+        let mut body = body.to_vec();
+        body[8] |= bit;
+        body
+    };
+    let brings = |session, cause, new: &CaptureEntry| short(session, cause, Some(new.clone()));
+    let with = |head: &[u8], new: &[u8]| [head, new].concat();
+    for (body, expected, unit) in [
+        (
+            with(&own, &plain),
+            brings(None, Cause::Invalidate, &alone),
+            None,
+        ),
+        (
+            with(&earlier, &plain),
+            brings(session, Cause::Expire, &alone),
+            None,
+        ),
+        (
+            with(&marked(&own, 0x40), &place),
+            brings(None, Cause::Invalidate, &joined),
+            Some(TAIL_UNIT),
+        ),
+        (
+            with(&marked(&earlier, 0x40), &place),
+            brings(session, Cause::Expire, &joined),
+            Some(TAIL_UNIT),
+        ),
+    ] {
+        assert_eq!(Record::decode(8, &body), expected);
+        assert_eq!(place_of(8, &body), unit);
+        assert_eq!(
+            Record::decode(7, &body),
+            None,
+            "a removal that brings an entry"
+        );
+        assert_eq!(Record::decode(8, &marked(&body, 0x20)), None);
+        assert_eq!(Record::decode(8, &body[..body.len() - 1]), None);
+        assert_eq!(Record::decode(8, &[&body[..], &[0]].concat()), None);
+        let mut other = body.clone();
+        other[8] ^= 0x40;
+        assert_eq!(Record::decode(8, &other), None, "a place and its bit apart");
+    }
+    for bits in [0, 0x40, 0x80, 0xC0] {
+        for cause in 0..0x40 {
+            let head = with(&own[..8], &[bits | cause]);
+            let session = if bits & 0x80 == 0 { &[][..] } else { &[7; 8] };
+            let new = if bits & 0x40 == 0 { &plain } else { &place };
+            let body = [&head, session].concat();
+            let known = cause <= 2;
+            let removes = Record::decode(7, &body).is_some();
+            assert_eq!(removes, known && bits & 0x40 == 0, "{bits:#x} {cause}");
+            let brings = Record::decode(8, &with(&body, new)).is_some();
+            assert_eq!(brings, known, "{bits:#x} {cause}");
+        }
+    }
+    for (body, why) in [
+        (marked(&own, 0x40), "a place with no entry"),
+        (marked(&own, 0x02), "cause 3"),
+        (marked(&own, 0x04), "cause 5"),
+        (marked(&own, 0x80), "a session that is missing"),
+        (own[..8].to_vec(), "no cause"),
+        (earlier[..16].to_vec(), "a session cut short"),
+        ([&own[..], &[0]].concat(), "a byte behind the cause"),
+        ([&earlier[..], &[0]].concat(), "a byte behind the session"),
+        (Vec::new(), "nothing"),
+    ] {
+        assert_eq!(Record::decode(7, &body), None, "{why}");
+        assert_eq!(Record::decode(8, &body), None, "{why}");
+    }
 }
