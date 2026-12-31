@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "a-short-removal-takes-the-entry-of-its-allocation-and-session-alone",
-    "reason": "The journal names an object that leaves by its allocation and session alone where it writes the short form. A reader that took another session's entry or the slot's next incarnation for it would drop an acknowledged object or bring a removed one back, and it failed cases that no record named."
+    "reason": "The journal names an object that leaves by its allocation and session alone where it writes the short form. A reader that took another session's entry or the slot's next incarnation for it would drop an acknowledged object or bring a removed one back. The cases that would show it stood in no record."
   }
 }
