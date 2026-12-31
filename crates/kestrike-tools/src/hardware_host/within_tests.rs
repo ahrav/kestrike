@@ -35,7 +35,7 @@ pub(super) fn within<T: Send + 'static>(
 
 /// If the first [`BOUND`] expires, the test thread calls `release`. `released` then waits one more
 /// [`BOUND`] for the probe and fails the case with whether the probe ended.
-pub(super) fn released<T: Send + 'static>(
+pub(crate) fn released<T: Send + 'static>(
     what: &str,
     probe: impl FnOnce() -> T + Send + 'static,
     release: impl FnOnce(),
@@ -69,7 +69,7 @@ fn released_within<T: Send + 'static>(
     }
 }
 
-pub(super) fn fifo(path: &Path) {
+pub(crate) fn fifo(path: &Path) {
     let name = CString::new(path.as_os_str().as_bytes()).expect("a path without a NUL byte");
     // SAFETY: `name` is a NUL-terminated string that outlives the call, and `mkfifo` reads it alone.
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
@@ -79,7 +79,7 @@ pub(super) fn fifo(path: &Path) {
 /// The write-only open fails with `ENXIO` until a reader has the FIFO open or waits in its open, so
 /// a successful open unblocks a waiting reader. Once the last writer closes, the reader sees EOF
 /// after draining any buffered data.
-pub(super) fn partner(path: &Path) {
+pub(crate) fn partner(path: &Path) {
     let end = Instant::now() + BOUND;
     while Instant::now() < end {
         let writer = File::options()
@@ -148,4 +148,52 @@ fn a_release_reaches_a_probe_that_blocks_behind_the_bound() {
         read.load(Ordering::SeqCst),
         "the probe's read returned before the case failed"
     );
+}
+
+/// The rule of an open of a run's file that does not wait, held to `open`, which says whether it
+/// gave a file. Beside a FIFO with no other end the open returns within [`BOUND`] and gives no
+/// file: an open that waits for the FIFO's other end fails the case there, and is released by a
+/// reader and a writer of the FIFO. A directory gives no file, and a regular file gives the
+/// file. `what` names the open in a failure. Each open of a run's file that does not go through
+/// [`open_regular`](crate::ownership::open_regular) has a case that calls this, but for the
+/// fault controller's open of its case log, which stands behind a whole run and is held by a
+/// case of its own; the row of the opener in "Rules held twice" of `docs/agents/tools.md` names
+/// them.
+pub(crate) fn waits_for_no_end(what: &str, open: impl Fn(&Path) -> bool + Send + Sync + 'static) {
+    let scratch = crate::paths::tests::Scratch::new("no-wait-open");
+    let (pipe, directory, file) = (
+        scratch.0.join("fifo"),
+        scratch.0.join("directory"),
+        scratch.0.join("file"),
+    );
+    fifo(&pipe);
+    std::fs::create_dir(&directory).expect("the directory is made");
+    std::fs::write(&file, "bytes\n").expect("the file is written");
+    let open = std::sync::Arc::new(open);
+    let (probe, at, held) = (std::sync::Arc::clone(&open), pipe.clone(), pipe.clone());
+    let gave = released(
+        &format!("{what} beside a FIFO with no other end"),
+        move || probe(&at),
+        move || {
+            let reader = File::options()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&held);
+            partner(&held);
+            drop(reader);
+        },
+    );
+    assert!(!gave, "{what} gives a FIFO with no other end as a file");
+    assert!(!open(&directory), "{what} gives a directory as a file");
+    assert!(open(&file), "{what} gives no file of a regular file");
+}
+
+/// The opener of the tools crate, which the lane's reads of a run's files go through, holds the
+/// rule by itself.
+#[test]
+fn the_shared_opener_waits_for_no_end_and_gives_a_regular_file_alone() {
+    use crate::ownership::{Opened, open_regular};
+    waits_for_no_end("open_regular", |path| {
+        matches!(open_regular(path), Ok(Opened::File(_)))
+    });
 }
