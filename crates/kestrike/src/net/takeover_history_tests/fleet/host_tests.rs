@@ -6482,7 +6482,7 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
 /// and a fresh activation end in the round they start in, so the earlier round is the round the held run ended.
 /// A takeover's period that held ran under its standby's child, so the start ahead of it is that child's start,
 /// in the period's round or an earlier one.
-fn starts_behind_a_hold(shard: &ShardReport) -> Vec<(u64, u64, u64)> {
+pub(super) fn starts_behind_a_hold(shard: &ShardReport) -> Vec<(u64, u64, u64)> {
     use super::supervised::Supervised;
     use crate::failover::report::Ended;
     let mut started = std::collections::BTreeMap::new();
