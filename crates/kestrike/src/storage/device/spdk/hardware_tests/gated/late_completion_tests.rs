@@ -7820,7 +7820,13 @@ fn behind_a_refused_lookup() -> (Unruled, Judged, Unruled) {
         };
         let printed = format!("RESULT {result}\nCLOCK {}\n", json!({"source": "none"}));
         let (ledger, held) = Book::open(dir, &exercise.header()).unwrap().unwrap();
-        let covered = judged(exercise, 3, &Reads::default(), (&handed, &printed), &ledger);
+        let covered = judged(
+            exercise,
+            3,
+            &Reads::default(),
+            (&handed, &printed),
+            (&ledger, ledger.lines.len()),
+        );
         drop(held);
         let tapped = checked(Some(key));
         state::publish(dir, &reuse, named.as_bytes()).unwrap();
@@ -7908,7 +7914,14 @@ fn refused_reports(exercise: &Exercise) -> (Vec<Refused>, Result<bool, String>, 
         let text = format!("{shape}\n");
         state::publish(dir, &name, text.as_bytes()).unwrap();
         let stood = handed(&text);
-        let refused = judged(exercise, 2, &none, (&stood, &printed), &ledger).err();
+        let refused = judged(
+            exercise,
+            2,
+            &none,
+            (&stood, &printed),
+            (&ledger, ledger.lines.len()),
+        )
+        .err();
         if let Ok(report) = voided(exercise, 2, &stood, "the case voids the report") {
             state::publish(dir, &name, format!("{report}\n").as_bytes()).unwrap();
         }
@@ -7918,13 +7931,26 @@ fn refused_reports(exercise: &Exercise) -> (Vec<Refused>, Result<bool, String>, 
     let judges =
         |judged: Option<(Value, Verdict)>| judged.is_some_and(|(_, verdict)| verdict.is_ok());
     let stood = handed(&standing);
-    let reread = judged(exercise, 2, &none, (&stood, &printed), &ledger).map(judges);
+    let reread = judged(
+        exercise,
+        2,
+        &none,
+        (&stood, &printed),
+        (&ledger, ledger.lines.len()),
+    )
+    .map(judges);
     let mut altered = report.clone();
     altered["result"]["reason_code"] = "another".into();
     let text = format!("{altered}\n");
     state::publish(dir, &name, text.as_bytes()).unwrap();
     let stood = handed(&text);
-    let another = judged(exercise, 2, &none, (&stood, &printed), &ledger);
+    let another = judged(
+        exercise,
+        2,
+        &none,
+        (&stood, &printed),
+        (&ledger, ledger.lines.len()),
+    );
     // The judgment publishes nothing: the entry under the report's name holds the text that the case put
     // there, and the report that the judgment returns states the result that the standing check printed.
     assert_eq!(
@@ -8171,7 +8197,13 @@ fn a_hit_with_other_bytes_in_the_first_start_s_reuse_record_fails_a_cycle_that_n
     let printed = format!("RESULT {result}\nCLOCK {}\n", json!({"source": "none"}));
     let (ledger, _held) = Book::open(dir, &exercise.header()).unwrap().unwrap();
     let none = Reads::default();
-    let ruling = judged(exercise, 2, &none, (&handed, &printed), &ledger);
+    let ruling = judged(
+        exercise,
+        2,
+        &none,
+        (&handed, &printed),
+        (&ledger, ledger.lines.len()),
+    );
     let (report, verdict) = ruling
         .unwrap()
         .expect("a judgment behind an interrupted start");

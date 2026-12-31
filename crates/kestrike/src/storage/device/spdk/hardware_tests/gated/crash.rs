@@ -1955,8 +1955,7 @@ pub(super) fn reusing_with<C: Call>(
 }
 
 /// The keys the standing check read, those of them whose first answer was a miss, the session of its first
-/// reply, whether the open it connected behind was refused, so that the owner it reads is an adopted one, and
-/// each refill that its owner acknowledged: the key, the version and the reply's session;
+/// reply, and whether the open it connected behind was refused, so that the owner it reads is an adopted one;
 /// and, for a cycle behind `late` whose scan does not finish, or finishes behind a refused open, the keys whose
 /// hit the owner's integrity check
 /// refused or whose bytes are the pattern's at no version the pattern fills the key with, for each other hit
@@ -1975,7 +1974,6 @@ pub(super) struct Reads {
     hit: BTreeSet<u64>,
     pub(super) session: Option<u64>,
     pub(super) adopted: bool,
-    refilled: Vec<(u64, u64, u64)>,
     other: BTreeSet<u64>,
     versions: BTreeMap<u64, u64>,
     ended_at: Option<u64>,
@@ -2000,8 +1998,7 @@ impl Reads {
 }
 
 /// `Tap` is the `Call` the standing check reads through. It hands each request to its connection and returns
-/// the reply unchanged, and notes the key of each read whose first answer is a miss, each refill that the
-/// owner acknowledges, the key of each hit with other
+/// the reply unchanged, and notes the key of each read whose first answer is a miss, the key of each hit with other
 /// bytes that came under `pinned`, the version of each other hit that came under it,
 /// the key of the first read that ended with no answer, and what a scan that finished shows
 /// ([`Reads::scanned`]). `pinned` is the session the standing check holds each answer to a read to: the open
@@ -2095,10 +2092,6 @@ impl<C: Call> Call for Tap<'_, C> {
         }
         if first && matches!(reply.replied, Replied::Hit { .. }) {
             reads.hit.insert(request.key);
-        }
-        if request.op == Op::Fill && reply.replied == Replied::Acked {
-            let refill = (request.key, request.version, reply.session);
-            reads.refilled.push(refill);
         }
         // A hit is kept where the standing check takes its answer: under the session it pins, and behind a
         // refused open, which pins none, under whichever session the reply names.
@@ -3815,7 +3808,8 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// `judged` judges the cycle behind the standing check's verdict, which `printed` holds as that check printed
 /// it and `handed` as that check handed its report, for `read`, the start that check judged, with `reads`: the
 /// keys whose first read by that check missed and the session of its first reply; and with `ledger`, the ledger
-/// that check judged, which [`checking`] keeps with the lock that check read it under. `judged` opens the
+/// that check judged, which [`checking`] keeps with the lock that check read it under, and `rows`, the count
+/// of its rows that the standing check read ahead of its own refills. `judged` opens the
 /// ledger no second time: its one look at the ledger's file, [`ledger_named`], reads the presence of the
 /// ledger's name alone, and no byte of whatever stands under it. It publishes nothing:
 /// [`checking`] publishes the report it returns.
@@ -3921,7 +3915,7 @@ pub(super) fn judged(
     read: u64,
     reads: &Reads,
     (handed, printed): (&Handed, &str),
-    ledger: &Ledger,
+    (ledger, rows): (&Ledger, usize),
 ) -> Result<Option<(Value, Verdict)>, String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let missed = &reads.missed;
@@ -4066,19 +4060,13 @@ pub(super) fn judged(
         let lacking = flight
             .map(|(rows, key)| Lacking::Flight(rows, key))
             .or_else(|| owing(&pattern, ledger, &interrupted).map(Lacking::Owed));
-        // `checking` hands the ledger with one row behind each refill that the standing check's owner
+        // The standing check hands the ledger with one row behind each refill that its owner
         // acknowledged, as its last rows. `ruled` reads the ledger as it stood ahead of them, so that no row
-        // of that check backs a refill of a pass: behind an accepted open they stand under the judged
-        // start's session, whose rows no other rule of `ruled` reads. Behind a refused open no reuse record
-        // of the judged start is read, and the ledger stays whole.
-        let own = match accepted {
-            true => reads.refilled.len(),
-            false => 0,
-        };
+        // of that check backs a refill of a pass: they stand under the judged
+        // start's session, whose rows no other rule of `ruled` reads. Behind a refused open the standing
+        // check sends no refill, and the ledger stays whole.
         let mut passed = ledger.clone();
-        passed
-            .lines
-            .truncate(ledger.lines.len().saturating_sub(own));
+        passed.lines.truncate(rows);
         let read = (&passed, stream_of(&pattern, ledger), lacking);
         let opens = accepted_opens(dir, base, last)?;
         let (report, verdict) = ruled(
@@ -4747,10 +4735,12 @@ thread_local! {
 /// check does.
 ///
 /// Where the standing check exits 0 it takes the ledger's lock over from that check, through
-/// [`commands::Seam::keeping`], with the ledger as that check read it, and holds the lock with no release from
-/// that read to the command's one publication. The ledger that the crash's rules judge is that read with one
-/// row for each refill that the standing check's owner acknowledged, as the [`Tap`] noted them and in their
-/// order: the standing check appends such a row behind each of them or exits above 0. The rules open the
+/// [`commands::Seam::keeping`], with the ledger that check judged, and holds the lock with no release from
+/// that check's read of the ledger to the command's one publication. The ledger that the crash's rules judge
+/// is the one that the standing check hands: the rows it read under the lock and, behind them, the row that
+/// it appended for each refill that its owner acknowledged, in the book's order. The standing check appends
+/// such a row behind each of those refills or exits above 0, and hands the count of the rows it read, so the
+/// rules tell the two apart. The rules open the
 /// ledger no second time, so no row of another command stands between the two judgments. The publication runs
 /// under the lock on every way out that publishes, and [`concluded`] lets the lock go behind it, ahead of the
 /// lines; on a way out that publishes nothing the lock is let go as the judgment ends. The ledger's lock is
@@ -4899,26 +4889,15 @@ pub(crate) fn checking<C: Call>(
     }
     let printed = String::from_utf8_lossy(&printed);
     let exit = match (standing, handed, kept) {
-        (0, Some(handed), Some((mut ledger, book))) => {
+        (0, Some(handed), Some(kept)) => {
             let reads = reads.into_inner();
-            // The standing check appended one row behind each refill that its owner acknowledged.
-            for &(key, version, session) in &reads.refilled {
-                let (seq, op) = (ledger.lines.len() as u64, Op::Fill);
-                ledger.lines.push(Line {
-                    seq,
-                    op,
-                    key,
-                    version,
-                    session,
-                });
-            }
             #[cfg(test)]
             if let Some(judged) = JUDGED.take() {
-                judged(&ledger);
+                judged(&kept.ledger);
             }
             let sampled = (start, launch.as_deref());
-            let stood = (&handed, &*printed, &ledger);
-            concluded((&exercise, taking), sampled, &reads, stood, book, out)
+            let stood = (&handed, &*printed);
+            concluded((&exercise, taking), sampled, &reads, stood, kept, out)
         }
         // The standing check exits 0 only behind its publisher's answer and with the ledger's hold left to its
         // caller, so this arm judges no cycle.
@@ -4968,14 +4947,15 @@ fn exited(lines: std::io::Result<()>, exit: i32) -> i32 {
 }
 
 /// `concluded` ends a `check` whose standing check exited 0: it judges the cycle from what that check left,
-/// `reads`, the report it `handed`, the lines it `printed` and the `ledger` it judged, publishes the one report
+/// `reads`, the report it `handed`, the lines it `printed` and what it `kept`, the ledger it judged with the
+/// count of the rows it read ahead of its refills, publishes the one report
 /// of the command as [`checking`] states it, prints the lines and returns the exit status. `sampled` is the
 /// last start that stood
 /// ahead of the standing check with the digest of its record, as [`checking`] sampled them. Every publication
 /// goes under the name the report was handed under, which
 /// [`read_start`] holds to the judged start.
 ///
-/// `book` holds the ledger's lock, which the standing check took for its read of the ledger and never let go.
+/// The `Book` of `kept` holds the ledger's lock, which the standing check took for its read of the ledger and never let go.
 /// The judgment and the one publication run under it, and `concluded` drops it behind that publication's
 /// answer, ahead of the lines; on a way out that publishes nothing it drops it as it returns. A start that the check
 /// judged under another form than `taking` ends it with 2 on such a way out.
@@ -4983,10 +4963,11 @@ fn concluded(
     (exercise, taking): (&Exercise, Option<Taking>),
     sampled: (u64, Option<&str>),
     reads: &Reads,
-    (handed, printed, ledger): (&Handed, &str, &Ledger),
-    book: Book,
+    (handed, printed): (&Handed, &str),
+    kept: commands::Kept,
     out: &mut impl Write,
 ) -> i32 {
+    let commands::Kept { ledger, rows, book } = kept;
     let witnesses = (reads.session, reads.adopted);
     let read = read_start(exercise, sampled, witnesses, handed);
     if let Ok(read) = &read
@@ -4996,7 +4977,7 @@ fn concluded(
     }
     let judgment = read.map_err(|why| (None, why)).and_then(|read| {
         let stood = (handed, printed);
-        let judged = judged(exercise, read, reads, stood, ledger).and_then(|judged| {
+        let judged = judged(exercise, read, reads, stood, (&ledger, rows)).and_then(|judged| {
             let Some(taking) = taking else {
                 return Ok(judged);
             };

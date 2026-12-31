@@ -685,7 +685,7 @@ impl Filled {
             &mut || Some(1),
             arm,
         );
-        (judged.map(|(result, _, _)| result), b.held)
+        (judged.map(|(result, ..)| result), b.held)
     }
 
     fn key_of(&self, fate: Fate) -> u64 {

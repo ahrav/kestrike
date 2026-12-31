@@ -378,7 +378,7 @@ pub(super) fn judge_behind(
         start_us: None,
     };
     judged_under(&scene, None, (ledger, &mut book), call, &mut clock_us, arm)
-        .map(|(result, missed, _)| (result, missed))
+        .map(|(result, missed, ..)| (result, missed))
 }
 
 pub(super) fn ledger(dir: &std::path::Path) -> Ledger {

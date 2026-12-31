@@ -2133,10 +2133,13 @@ pub(crate) fn judged(
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> Result<(Value, u64), String> {
     judged_under(scene, None, held, call, clock, Arm::Event)
-        .map(|(result, missed, _)| (result, missed))
+        .map(|(result, missed, ..)| (result, missed))
 }
 
-pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>);
+/// What [`judged_under`] returns: the result, the count of missed fills, each inherited invalidation whose key
+/// the judged open answered, and the ledger it was handed with one row more behind each refill that its owner
+/// acknowledged, each as the book appended it and in that order.
+pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>, Ledger);
 
 /// `judged_under` is `judged` under `arm` and `boundary`. A scene of `Composition::Cache` holds the event
 /// `successor`, a peer and a boundary together or none of the three. Ahead of its other checks and of any request,
@@ -2347,5 +2350,6 @@ pub(crate) fn judged_under(
     if let Some((clock, load)) = open.clock.members() {
         (result["clock"], result["load"]) = (clock, load);
     }
-    Ok((result, unanswered, case.invalidated()))
+    let invalidated = case.invalidated();
+    Ok((result, unanswered, invalidated, ledger))
 }

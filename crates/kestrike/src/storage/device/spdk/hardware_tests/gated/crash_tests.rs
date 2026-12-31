@@ -1930,6 +1930,68 @@ fn behind_a_kill<T: Send>(cycle: &Cycle, commands: impl FnOnce() -> T + Send) ->
     done
 }
 
+/// `cold` writes the records of start `ordinal` again as those of a cold open that owes no warm one: the open
+/// record reads cold, and the gated start's record names no checkpoint. It changes those two records and no
+/// other file of the state directory. A case calls it in the tenure of that
+/// start, whose owner serves on as it opened, so each filled key hits unless the case's connection answers
+/// otherwise. Behind such an open the standing check refills each first miss of a filled key, as it does
+/// behind a recovery that opened cold. The rig itself gives no such open behind a kill: its second open is
+/// warm, and over a device that holds none of the first tenure's bytes it is refused. What a case over this
+/// helper does not show: the miss is its connection's and the open's word is planted, so it shows no recovery
+/// that lost a key.
+fn cold(exercise: &Exercise, ordinal: u64) {
+    use super::super::cell::rules::OPENED_COLD;
+    let (dir, base) = (exercise.base.state.as_path(), &exercise.base);
+    let changed = ["open", "gated"].map(|kind| record_name(kind, ordinal));
+    // Each other regular file of the directory with its bytes. The owner's socket is no file, and it can
+    // appear while the helper runs: a case's commands start once the open record stands.
+    let others = || {
+        let mut entries: Vec<(String, Vec<u8>)> = (std::fs::read_dir(dir).unwrap())
+            .map(|entry| entry.unwrap())
+            .filter(|entry| {
+                !changed
+                    .iter()
+                    .any(|name| entry.file_name() == name.as_str())
+            })
+            .filter(|entry| entry.file_type().unwrap().is_file())
+            .map(|entry| {
+                let name = entry.file_name().into_string().unwrap();
+                (name, std::fs::read(entry.path()).unwrap())
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+    let before = others();
+    let written = |name: &str, change: &dyn Fn(&mut Value)| {
+        let text = state::read(dir, name).unwrap().expect("the record");
+        let mut record: Value = serde_json::from_str(text.trim_end()).unwrap();
+        change(&mut record);
+        state::publish(dir, name, format!("{record}\n").as_bytes()).unwrap();
+    };
+    written(&changed[0], &|open| {
+        (open["open"], open["reason_code"]) = ("cold".into(), OPENED_COLD.into());
+        if open.get("warm_reads_peak").is_some() {
+            open["warm_reads_peak"] = Value::Null;
+        }
+    });
+    written(&changed[1], &|gated| {
+        gated["checkpoint_named"] = false.into();
+    });
+    assert_eq!(
+        others(),
+        before,
+        "the two records of start {ordinal} change, and every other file keeps its bytes"
+    );
+    let read = super::super::cell::exercise::opening(dir, ordinal, base);
+    let read = read.unwrap().map(|(opening, _)| opening.open);
+    assert_eq!(
+        read,
+        Some(Opened::Cold),
+        "premise: the cell's reader reads the open record of start {ordinal} as a cold open"
+    );
+}
+
 #[test]
 fn a_fill_a_reuse_and_a_check_act_in_the_directory_their_caller_hands_them_behind_another_at_the_state_path()
  {
@@ -3064,59 +3126,105 @@ fn each_way_out_of_a_check_publishes_under_the_ledger_s_lock_and_lets_it_go_behi
     }
 }
 
-/// The crash's rules judge the ledger that the standing check read under the ledger's lock, with the row of
-/// each refill that its owner acknowledged, and read the ledger's file no second time. In the first cycle the
-/// standing check stands behind a cold open, meets a miss of a filled key and refills it, which appends a row;
-/// in the second it stands behind a warm open and sends no refill. In each the ledger that the rules are
-/// handed is, row for row, the ledger that the file holds behind the command.
+/// What [`judging`] returns: the rows of the file ahead of the check, the keys that the check's connection
+/// missed, the ledger that the crash's rules were handed, what the check returned, and the rows of the file
+/// behind the check and the release of its lock.
+type Judging = (
+    Ledger,
+    Vec<u64>,
+    Option<Ledger>,
+    (i32, Value, Value),
+    Ledger,
+);
+
+/// `judging` runs `check` of start `ordinal` over a connection that misses the first `missed` filled keys of
+/// the ledger, two at most: one connection inside another, each with one key to miss.
+fn judging(exercise: &Exercise, ordinal: u64, missed: usize) -> Judging {
+    let rows = || {
+        let held = Book::open(&exercise.base.state, &exercise.header()).unwrap();
+        held.expect("the cycle's ledger").0
+    };
+    let before = rows();
+    let keys: Vec<u64> = (filled(&before).iter().take(missed))
+        .map(|(key, _)| *key)
+        .collect();
+    assert_eq!(keys.len(), missed, "premise: the ledger's filled keys");
+    let judged = Rc::new(RefCell::new(None));
+    let noted = Rc::clone(&judged);
+    JUDGED.set(Some(Box::new(move |ledger: &Ledger| {
+        *noted.borrow_mut() = Some(ledger.clone());
+    })));
+    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+        let call = commands::remote(exercise, acts, opening)?;
+        let (miss, other, sent) = (keys.first().copied(), None, None);
+        let call = Changing {
+            call,
+            miss,
+            other,
+            sent,
+        };
+        let miss = keys.get(1).copied();
+        Ok(Changing {
+            call,
+            miss,
+            other,
+            sent,
+        })
+    };
+    let checked = check_over(exercise, connect, ordinal);
+    (before, keys, judged.take(), checked, rows())
+}
+
+/// `appended` holds the rows that a check appended: a fill of each of `keys`, in their order, behind the rows
+/// that stood ahead of the check.
+fn appended(before: &Ledger, after: &Ledger, keys: &[u64]) {
+    let grown = after.lines.strip_prefix(before.lines.as_slice());
+    let grown = grown.expect("the rows that stood ahead of the check stand as its first rows");
+    let refills: Vec<_> = grown.iter().map(|line| (line.op, line.key)).collect();
+    let sent: Vec<_> = keys.iter().map(|key| (Op::Fill, *key)).collect();
+    assert_eq!(
+        refills, sent,
+        "the row of each refill, in the order of the refills"
+    );
+}
+
+/// The crash's rules judge the ledger that the standing check hands them: the rows it read under the ledger's
+/// lock and, behind them, the row of each refill that its owner acknowledged, and they read the ledger's file
+/// no second time. In the first cycle the standing check stands behind a cold open, meets the misses of two
+/// filled keys and refills both, which appends two rows. In the second it stands behind a warm open and sends
+/// no refill: the control of the handoff, which holds whatever the rows of a refill are. In each the ledger
+/// that the rules are handed is, header and row for row, the ledger that the file holds behind the command
+/// and the release of its lock. A handed ledger that lacks an appended row differs from the file in the
+/// first.
 #[test]
 fn the_crash_s_rules_judge_the_ledger_the_standing_check_read_with_the_row_of_each_refill_it_acknowledged()
  {
     let given = Given::default();
-    // The rows of the file ahead of a check that misses the first filled key, the ledger its rules are handed,
-    // its exit, and the rows of the file behind it.
-    let judging = |exercise: &Exercise, ordinal: u64| {
-        let rows = || {
-            let held = Book::open(&exercise.base.state, &exercise.header()).unwrap();
-            held.expect("the cycle's ledger").0
-        };
-        let before = rows();
-        let (key, _) = filled(&before)[0];
-        let judged = Rc::new(RefCell::new(None));
-        let noted = Rc::clone(&judged);
-        JUDGED.set(Some(Box::new(move |ledger: &Ledger| {
-            *noted.borrow_mut() = Some(ledger.clone());
-        })));
-        let (exit, ..) = check_with(exercise, Some(key), ordinal);
-        (before, judged.take(), exit, rows())
-    };
     let cycle = Cycle::new();
     let exercise = &cycle.exercise;
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
     let (first, (filled, cold), _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
-        (fill(exercise, &given), judging(exercise, 1))
+        (fill(exercise, &given), judging(exercise, 1, 2))
     });
     assert_eq!(
         (first.open, &first.stopped, filled),
         (Opened::Cold, &Stopped::Clean, (0, String::new())),
         "{first:?}"
     );
-    let (before, judged, exit, after) = cold;
+    let (before, keys, judged, (exit, ..), after) = cold;
     assert_eq!(exit, 0, "premise: the standing check behind the cold open");
-    assert!(
-        after.lines.len() > before.lines.len() && after.lines.starts_with(&before.lines),
-        "premise: the standing check appended the row of a refill: {after:?}"
-    );
+    assert_eq!(keys.len(), 2, "premise: two distinct keys missed");
+    appended(&before, &after, &keys);
     assert_eq!(
         judged,
         Some(after),
-        "the rules judge the standing check's read with the rows of its own refills"
+        "the rules judge the standing check's read with the rows of its two refills"
     );
     let killed = Cycle::new();
     let exercise = &killed.exercise;
-    let (before, judged, exit, after) = behind_a_kill(&killed, || judging(exercise, 2));
+    let (before, _, judged, (exit, ..), after) = behind_a_kill(&killed, || judging(exercise, 2, 1));
     assert_eq!(
         (exit, &after),
         (0, &before),
@@ -3126,6 +3234,33 @@ fn the_crash_s_rules_judge_the_ledger_the_standing_check_read_with_the_row_of_ea
         judged,
         Some(after),
         "the rules judge the standing check's read where it refilled no key"
+    );
+}
+
+/// The same rule where the crash's rules judge the cycle themselves. The standing check stands behind a kill
+/// and an open whose records read cold ([`cold`]), meets the miss of a key whose fill the recovery owed and
+/// refills it: a row is appended, and the rules return their own report, `check:missed-fill` with the crash's
+/// members, and no pass-through of the standing lines. The ledger that they are handed is the file's, header
+/// and row for row, with the row of that refill.
+#[test]
+fn the_crash_s_rules_judge_the_row_of_a_refill_behind_an_interruption_and_return_their_own_result()
+{
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let (before, keys, judged, (exit, result, report), after) = behind_a_kill(&cycle, || {
+        cold(exercise, 2);
+        judging(exercise, 2, 1)
+    });
+    appended(&before, &after, &keys);
+    assert_eq!(
+        (exit, &result["reason_code"], &report["interrupted"]),
+        (0, &json!("check:missed-fill"), &json!(1)),
+        "the crash's rules judge the cycle behind the interruption and return their own report: {report}"
+    );
+    assert_eq!(
+        judged,
+        Some(after),
+        "the rules judge the standing check's read with the row of the refill of the owed key"
     );
 }
 

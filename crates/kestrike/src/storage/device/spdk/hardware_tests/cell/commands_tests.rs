@@ -23916,7 +23916,7 @@ fn a_gated_open_whose_start_s_record_is_unread_is_refused_ahead_of_any_request()
     let stated = (cell.exercise.seed, cell.exercise.keys);
     let read = composed(cell.dir(), 1, parsed, &cell.exercise.base, stated).unwrap();
     assert_eq!(read.composition, Composition::Cache { named: Some(false) });
-    let (result, missed, _) = judged(&read, &mut mem).unwrap();
+    let (result, missed, ..) = judged(&read, &mut mem).unwrap();
     assert_eq!((&result["ok"], missed), (&Value::Bool(true), filled as u64));
     assert_eq!(
         (mem.held.len(), ledger_lines(&cell)),
@@ -24898,7 +24898,7 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
         }
     }
     let plain = (Event::Plain, None, Arm::Control);
-    let (result, missed, _) = judge(&own, &open, plain, &mut mem).unwrap();
+    let (result, missed, ..) = judge(&own, &open, plain, &mut mem).unwrap();
     assert_eq!(
         (&result["ok"], &result["reason_code"], missed),
         (&Value::Bool(true), &Value::from(OPENED_WARM), 0),

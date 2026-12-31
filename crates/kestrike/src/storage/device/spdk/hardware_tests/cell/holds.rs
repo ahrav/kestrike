@@ -1358,7 +1358,7 @@ pub(crate) fn held_check<C: Call>(
             early: &early,
         })
     };
-    let (mut report, mut kept, mut cell) = (None, None::<(Ledger, Book)>, Vec::new());
+    let (mut report, mut kept, mut cell) = (None, None, Vec::new());
     let mut publisher = |_: &Path, _: &str, bytes: &[u8], _: Put| {
         report = Some(bytes.to_vec());
         Ok(())
@@ -1391,6 +1391,7 @@ pub(crate) fn held_check<C: Call>(
     let (Some((ordinal, mut report)), Some(clock_line)) = (judged, clock_line) else {
         return failed("the cell's check left no report and CLOCK line to judge");
     };
+    let kept: Option<(Ledger, Book)> = kept.map(commands::Kept::read);
     let rows: &[Line] = kept.as_ref().map_or(&[], |(ledger, _)| &ledger.lines);
     let open = report["result"]["open"].as_str().map(str::to_owned);
     let read = Read {

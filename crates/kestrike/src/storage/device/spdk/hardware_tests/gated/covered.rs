@@ -9,9 +9,11 @@ use serde_json::Value;
 
 use super::super::cell::binding::Host;
 use super::super::cell::channel::{Call, Replied};
-use super::super::cell::commands::{Put, Seam, Var, check_as, check_with, last_open, pinned, told};
+use super::super::cell::commands::{
+    Kept, Put, Seam, Var, check_as, check_with, last_open, pinned, told,
+};
 use super::super::cell::exercise::Exercise;
-use super::super::cell::ledger::{Book, LEDGER, Ledger, Line};
+use super::super::cell::ledger::{LEDGER, Ledger, Line};
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Arm, Event, Opening};
@@ -140,11 +142,7 @@ pub(crate) fn failed(printed: &mut Vec<u8>, report: &[u8], rule: &str) -> Option
     Some(format!("{report}\n").into_bytes())
 }
 
-type Handed = (
-    Option<File>,
-    Option<(String, Vec<u8>)>,
-    Option<(Ledger, Book)>,
-);
+type Handed = (Option<File>, Option<(String, Vec<u8>)>, Option<Kept>);
 
 pub(crate) fn covered_as<C: Call>(
     mut exercise: Exercise,
@@ -157,7 +155,7 @@ pub(crate) fn covered_as<C: Call>(
         1
     };
     let (held, (name, report), (ledger, book)) = match handed {
-        (Some(held), Some(report), Some(kept)) => (held, report, kept),
+        (Some(held), Some(report), Some(kept)) => (held, report, kept.read()),
         (None, None, None) => {
             return usage(
                 "the cell's check handed over no report: a check of a replace takes no instant of a hold",

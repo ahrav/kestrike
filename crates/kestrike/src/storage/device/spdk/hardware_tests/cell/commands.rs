@@ -96,7 +96,32 @@ pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std:
 /// `Some(publisher)` the ledger's lock is let go as `checked` returns.
 pub(crate) struct Seam<'p> {
     publisher: Option<Publish<'p>>,
-    kept: Option<&'p mut Option<(Ledger, Book)>>,
+    kept: Option<&'p mut Option<Kept>>,
+}
+
+/// What [`checked`] leaves a caller that hands [`Seam::keeping`], where it exits 0: the ledger that its
+/// judgment left, the count of that ledger's rows that the check read under the lock ahead of its judgment,
+/// and the `Book` that holds that lock. The rows from `rows` on are the ones that the judgment appended, one
+/// behind each refill that its owner acknowledged, so `ledger` holds the header and the rows of the file as
+/// the lock keeps them.
+pub(crate) struct Kept {
+    pub(crate) ledger: Ledger,
+    pub(crate) rows: usize,
+    pub(crate) book: Book,
+}
+
+impl Kept {
+    /// The ledger as the check read it ahead of its judgment, with the `Book`: the rows that the judgment
+    /// appended are left out.
+    pub(crate) fn read(self) -> (Ledger, Book) {
+        let Self {
+            mut ledger,
+            rows,
+            book,
+        } = self;
+        ledger.lines.truncate(rows);
+        (ledger, book)
+    }
 }
 
 impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
@@ -108,12 +133,14 @@ impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
 
 impl<'p> Seam<'p> {
     /// The seam of a caller that publishes the report under the ledger's lock: `checked` hands `publisher` the
-    /// report and, where it exits 0, leaves in `kept` the ledger as it read it under the lock, ahead of its
-    /// judgment, with the `Book` that holds that lock. The rows that the judgment itself appended, one for
-    /// each refill that its owner acknowledged, stand in the file and not in that ledger. The lock is the
+    /// report and, where it exits 0, leaves in `kept` the ledger that it judged with the `Book` that holds
+    /// that lock ([`Kept`]): the rows it read under the lock ahead of its judgment and, behind them, the row
+    /// that the judgment appended for each refill that its owner acknowledged, with the count of the rows
+    /// read. It leaves them behind the publisher's answer and its last line, and on no way out with an
+    /// error. The lock is the
     /// caller's from there: no other command opens the ledger until the caller drops the `Book`. Where
     /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns.
-    pub(crate) fn keeping(publisher: Publish<'p>, kept: &'p mut Option<(Ledger, Book)>) -> Self {
+    pub(crate) fn keeping(publisher: Publish<'p>, kept: &'p mut Option<Kept>) -> Self {
         let (publisher, kept) = (Some(publisher), Some(kept));
         Self { publisher, kept }
     }
@@ -3905,10 +3932,10 @@ pub(crate) fn checked<'p, C: Call>(
         },
     };
     let call = call.as_mut().map(|call| call as &mut dyn Call);
-    let read = kept.is_some().then(|| ledger.clone());
+    let rows = ledger.lines.len();
     let held = (ledger, &mut book);
     match super::exercise::judged_under(&scene, boundary, held, call, clock, exercise.arm) {
-        Ok((result, unanswered, invalidated)) => {
+        Ok((result, unanswered, invalidated, ledger)) => {
             let result = super::returned::ruled(result, returned);
             let result = super::replace::ruled(result, changed);
             let report = check_report(exercise, last, &result, unanswered);
@@ -3932,8 +3959,8 @@ pub(crate) fn checked<'p, C: Call>(
                 .and_then(|()| super::boundary::answered(out, &invalidated));
             match written {
                 Ok(()) => {
-                    if let (Some(kept), Some(read)) = (kept, read) {
-                        *kept = Some((read, book));
+                    if let Some(kept) = kept {
+                        *kept = Some(Kept { ledger, rows, book });
                     }
                     0
                 }
