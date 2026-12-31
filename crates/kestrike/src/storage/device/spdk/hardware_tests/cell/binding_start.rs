@@ -391,6 +391,11 @@ macro_rules! dry_ring {
 }
 pub(crate) use dry_ring;
 
+macro_rules! forward_reaping_pick {
+    () => {};
+}
+pub(crate) use forward_reaping_pick;
+
 #[cfg(test)]
 macro_rules! refusal_cases {
     ($($case:item)*) => {};
@@ -2469,6 +2474,10 @@ pub(crate) fn share(_kind: &str) -> Option<crate::storage::HostShare> {
 }
 
 pub(crate) fn keeps(_kind: &str, _rated: Option<&Rated>) -> Result<bool, String> {
+    Ok(false)
+}
+
+pub(crate) fn shares(_kind: &str, _rated: Option<&Rated>) -> Result<bool, String> {
     Ok(false)
 }
 

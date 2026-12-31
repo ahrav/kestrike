@@ -5,6 +5,39 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };
 }
 
+/// Opens a tenure over a simulated drive for `$classes` and runs `$body` with a `Local` over it whose pool carries an arrival of `$turn` and `$us`. The cases of `arrival_tests.rs` call it, and each name of its body is read where it is called. It stands here because that file stands whole inside the head form's macro, and no macro is defined among the tokens of a call.
+#[cfg(test)]
+macro_rules! over {
+    ($classes:expr, $turn:expr, $us:expr, |$ops:ident, $pool:ident| $body:block) => {
+        over!(
+            $classes,
+            $turn,
+            $us,
+            (BUFFER_BYTES, false, None),
+            |$ops, $pool, _control| $body
+        )
+    };
+    ($classes:expr, $turn:expr, $us:expr, ($buffer:expr, $unlisted:expr, $recovery:expr), |$ops:ident, $pool:ident, $control:ident| $body:block) => {{
+        let scratch = Scratch::new();
+        let shape = shape($classes, $buffer);
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape.bytes);
+        rig.unlisted = $unlisted;
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let $control = rig.control().cloned().expect("an attached drive");
+        let $pool = pool($classes, $turn, $us);
+        let mut $ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+        $ops.pool = Some(&$pool);
+        $ops.lay(&arena, $recovery).unwrap();
+        let out = $body;
+        drop($ops);
+        stop(&mut rig, tenure).unwrap();
+        out
+    }};
+}
+
 pub(super) mod ahead;
 pub(super) mod arrival;
 #[cfg(test)]

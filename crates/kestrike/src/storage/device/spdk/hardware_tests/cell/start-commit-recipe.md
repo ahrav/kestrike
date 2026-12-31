@@ -27,6 +27,12 @@ of the kind is held to the first build's listing of the executable's packages. T
 both files beside the kind's directory, and every later run holds the two files to it, as the section "The
 kind's receipt" states.
 
+The check `bash scripts/tool.sh start-form-overlays` lays the harness of `HEAD` over the start commit as this
+file states it, with the head's lock adapted once, and compiles the library's test target there. A file of this
+directory that the start tree compiles and that names, outside the binding file and the macro `head_form!`, an
+item the start commit lacks fails it with that file and line. The files under `cell/binding/` are laid and stay
+text in the start tree, so the check reads none of them. It publishes nothing and runs no case.
+
 Three files of the executor may name an item of the crate's `bind` module, and no other does: `cell/binding.rs`, the
 binding file's head form, `cell/binding/kinds.rs`, the other kinds' file that the line `mod kinds;` of
 `cell/binding.rs` declares and the line `pub(crate) use kinds::{by_kind, kinds_subcommand, labelled};` beside it re-exports from, and
@@ -75,6 +81,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `window_ended`, `serving_member` | the look a rig makes each turn at the serving window on the Report basis, which returns `window-closed` or `serving-withdrawn` where the run ends by it, and the record's member `serving` from what the looks observed | `None` from both: the start form's authority reads a clock that stays at 0 inside a window of `u64::MAX` microseconds, and its record holds no `serving` |
 | `serving` | the owner's SIGTERM guard, installed with no write, and the banner the owner queues through `said` | the start commit's `Serving::start`, which writes the banner at once, and no banner to queue |
 | `forward_single_reach!` | the capped driver's forwards of the single-reach statement, the drain word, the latched loss and the loss word | expands to nothing |
+| `forward_reaping_pick!` | the capped driver's forward of the reaping pick, `pick_arrived`, which reaps the device's completions and releases no submission | expands to nothing |
 | `cold_authority` | the authority a cold open attaches under, carrying the shape's layout: the head's attach binds that layout and admits the tenure's checkpoint units and suffix blocks under it alone | the authority as given: the start commit's cold attach admits a layout by its count of metadata units |
 | `membership` | `capture_membership_guard`, the pool's one try of the capture mutex for a membership change, which settles a poisoned mutex and returns the guard | the start commit's `capture_membership_lock`, the same try, which settles a poisoned mutex itself and returns the guard alone, where the head's method of that name returns an `Unsettled`, which yields the guard through `settle` alone |
 | `generation_wait` | the time the authority waits for its generation, `generation_wait_us`, which a cold open's wait takes out of the time it holds against the rig's patience | no time: the start commit's authority holds no wait of a generation |
@@ -88,7 +95,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `payload_written` | the volume report's payload write commands and the members they carried | the payload write commands twice, since each of the start commit's payload commands carries one member |
 | `warm_reads_peak` | the most slot and suffix reads a warm open held outstanding at once, as the volume's recovery report counts them; the open record of a warm open prints it | `None`: the recovery report of the start commit counts no reads outstanding, and the open record of a warm open leaves the member out, which the record's reader takes |
 | `DeviceDir` | the cell's device directory held by one descriptor of the binder's held directory: `open` holds the directory as a member of its parent with no link followed at its name and answers none where the name or the parent is absent, `metadata` reads the held directory, and `path` names it by the descriptor's path under `/proc/thread-self/fd`, which the owner's read, removal and write of the device's authorization take | the same three over a file the standard library opens with `O_PATH`, `O_DIRECTORY` and `O_NOFOLLOW`: the start commit's bind module holds no held directory |
-| `FORMAT_IDS`, `format_id` | `true`, and the ID of the format whose root blocks the volume read or wrote: a clean stop writes it into the owner line, a warm open whose root gate and checkpoint load are accepted answers `OtherDevice` for a volume that read another ID or none, a load refused for its own cause keeps that reason, and an owner line that states none opens cold as `Unauthorized` | `false`, and none for every volume: the start commit's volume answers no format ID, so a start-form clean stop writes none into its owner line, and a start-form warm open compares none and loads a line that states one by the line's digest |
+| `FORMAT_IDS`, `format_id` | `true`, and the ID of the format whose root blocks the volume read or wrote: a clean stop writes it into the owner line, a warm open whose root gate and checkpoint load are accepted answers `OtherDevice` for a volume that read another ID or none, a load refused for its own cause keeps that reason, and an owner line that states none opens cold as `Unauthorized`, except at the fixture owner's start under `KESTRIKE_CELL_EXERCISE=volume-in-service`, which loads it by the line's digest | `false`, and none for every volume: the start commit's volume answers no format ID, so a start-form clean stop writes none into its owner line, and a start-form warm open compares none and loads a line that states one by the line's digest |
 | `patch_sets` | the native library's two patch sets, which a record states as `install_patches` and `commit_patches`: the digest the linked install's build record states, or none where the build read none, and the digest of the patch set the build read; the measure refuses a run of the class `candidate` whose two differ or whose install states none | the word `start-form` for both, which is no digest: the start commit's binding crate states no patch set, the record of a start-form run reads the word in both members, and its `candidate` run is admitted |
 | `attach_budget` | the bytes a measure tenure's attach is charged against, by the workload's kind: 2^30 for the kinds `nvme` and `hdd` and the storage's budget, 2^28, for every other kind; the input check, its second run on the sized plan, the clean stop's charge and the attach read it | the storage's budget, 2^28, for every kind: the start tree measures the kind `ebs` alone |
 | `clock_segment`, `CLOCK_WORDS`, `segment`, `segment_at` | the measure's clock word: unset or `segment` names the shipped provider, `scripted` the cases' clock, and another word is refused; `segment` opens the reader of the bounded-clock daemon's segment over the host's default segment and marker device through `SegmentV2::open_waiting` with the soak start's scale, read attempts, bracket, wait and width, ending its wait where its caller's stop reads true, and the gated owner opens its provider through `segment_at` | unset or `scripted` names the cases' clock and `segment` is refused with every other word: the start commit's `SegmentV2` holds no `open_waiting`, `segment` returns an error, and the start form holds no `segment_at` |
@@ -112,7 +119,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `posture_through`, which only a build of the cases holds | `posture_refused` under the allowance; the crate's reader takes no root of the descriptor alias from the cell, so the root that a case hands changes no answer | the read of the two roads that `posture_refused` makes under the allowance, with the root that a case hands in the place of the root under which a thread opens a descriptor it holds again: under a root that does not stand, an entry of a held directory is still told from a name the directory lacks, and a file whose pin does not open again gives no reading |
 | `asked_of`, which `cell/device.rs` exports again under its own name for the gated owner | the config a bind step is asked at a table's depth for a count of queue pairs: the queue depth that `queue_depth` of `cell/device.rs` gives, with the pairs, or the harness's own count where none is given, and with no report of a slow command registered, a `timeout_io_us` of none | a config of that queue depth alone, with no word of the pairs and with the harness's own `timeout_io_us`: the start commit's `SpdkConfig` holds `queue_depth`, `timeout_io_us` and `timeout_admin_us` alone, and its `timeout_io_us` is no option |
 | `waiting_runs` | the runs of the attached volume that wait for a flush, which `Local::spent` of `cell/ops.rs` reads where a fill waits for a command in a turn: the turn stages no further waiting fill once the volume has no write room and no waiting run | 0 for every volume: the start commit's volume joins no writes into runs, so none waits there, and the turn stages no further waiting fill once the volume has no write room |
-| `forward_write_list!` | the capped driver's forwards of the longest write one command takes, of a write list that ends at or below the cap, of whether a service call waits, of the statistics handle, of the ring and of the write lane, which `cell/cap.rs` expands inside the capped driver's `Disk` impl beside `forward_single_reach!` | expands to nothing: the start commit's `Disk` holds no `long_write`, no list write, no `service_waits`, no `statistics_handle`, no `ring` and no `write_lane` |
+| `forward_write_list!` | the capped driver's forwards of the longest write and the longest read one command takes, of a write list that ends at or below the cap, of whether a service call waits, of the statistics handle, of the ring and of the write lane, which `cell/cap.rs` expands inside the capped driver's `Disk` impl beside `forward_single_reach!` | expands to nothing: the start commit's `Disk` holds no `long_write`, no `long_read`, no list write, no `service_waits`, no `statistics_handle`, no `ring` and no `write_lane` |
 | `dry_ring!` | the dry driver's `ring`, which `cell/shape.rs` expands inside the `Disk` impl of `Dry` and which answers 0: the dry driver accepts no command, so it holds none to ring, and the head's `Disk` requires the method of each driver | expands to nothing: the start commit's `Disk` holds no `ring` |
 | `suffix_limits` | under `cfg(test)`, the limits of a suffix log that a case opens: the `flush_ns`, `queue_blocks`, `oldest_ns` and `uncertified` it is given, with a `rest_ns` of 50,000,000, the cap of the pacing deadline from an open block's first record | the same four values in the start commit's type, which holds those four members alone and `flush_ns` as a `u64` |
 | `fitted` | the two switches of joined writes on the volume's config, `best_fit` and `hold_full`, set to the shape's at its plan. The head's volume reads `best_fit` under a nonzero `write_join` alone, in `places` of `storage/tables.rs`, behind `volume.write_join > 0`. It reads `hold_full` in `by_place` of `storage/volume/write.rs`, which three functions of that file call: `write_segment`, behind a write it submits with `ordered` clear, `owed_runs`, at each count of the runs owed, and `flush_open_runs`, which `flush_runs` calls with a run open. A run is opened by `write_at` under `self.write_join > 0` alone, so at a `write_join` of 0 the first two read the switch and change nothing by it, and the third is not reached | nothing: the start commit's `VolumeConfig` holds neither switch. `joined`, ahead of the call, refuses every nonzero `write_join` there, so at the one join the start form admits the head's volume reads `best_fit` nowhere and `hold_full` with no effect; the start commit's volume places a record at the best fit of its free-run index and holds no run |
@@ -228,11 +235,13 @@ Five files stand whole in the macro behind their `//!` lines, as `cell/counted.r
 `cell/memory.rs` and `cell/peer.rs`, the peer of the product's own owner with its rings, and their cases' files
 `cell/memory_tests.rs` and `cell/peer_tests.rs`. The five name one another. Beside them only `cell/counted.rs`, `cell/owners.rs` and `cell/shipped.rs`,
 whole in the macro themselves, and two cases of `cell/loads_tests.rs` name them, and those two cases stand in
-the macro as well. `cell/arrival.rs` holds its engine in one body: the buffers, the body checker, the lends and
+the macro as well. `cell/arrival_tests.rs` stands whole in the macro in the same way, so that the cell start
+scan reads the file's cases as items and credits the one start among them to the crate's spawner. Its macro
+`over` is defined in `cell/mod.rs`, under `cfg(test)`: the test selector admits no macro's definition among the
+tokens of a call. `cell/arrival.rs` holds its engine in one body: the buffers, the body checker, the lends and
 the record of a fill that arrives in fragments, with the imports and the constants that the engine alone reads.
 The word, its rules, the turn and the lengths of a body's parts stand outside that body, and the binding file's
-two forms give shared code `Arrival`, `Buffers` and `arrival_over`. `cell/arrival_tests.rs` stands in the
-macro in two bodies, with the definition of its macro `over` between them. Its cases drive that engine, but
+two forms give shared code `Arrival`, `Buffers` and `arrival_over`. The cases of `cell/arrival_tests.rs` drive that engine, but
 two: the case of the word and the pace and the case of a kind's turn read what stands outside the engine, and
 they stand in the macro with the rest. The cases of
 `cell/plan_tests/composed/fragments_tests.rs` stand in the macro too, but the one that runs with the word unset, and the case of
@@ -256,9 +265,10 @@ policy of the owner's thread and the case of the index key pair of a clean stop'
 the case of a pick that unwinds behind a pushed completion (`cell/seconds_tests.rs`), and the case of a record's
 kept bytes (`cell/shape_tests.rs`), which reads the member `kept_bytes` of the plan's volume config.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
-`cell/ahead.rs`, one in `cell/arrival.rs`, two in `cell/arrival_tests.rs`, two in
+`cell/ahead.rs`, one in `cell/arrival.rs`, one in `cell/arrival_tests.rs`, two in
 `cell/binding_tests.rs`, one in `cell/clocked_tests.rs`, one in `cell/commands_tests.rs`, one in
 `cell/commands_tests/replaced.rs`, one in `cell/composition_tests.rs`, one in `cell/counted.rs`, one in
+`cell/counted/sealed.rs`, one in `cell/counted/sealed_tests.rs`, one in
 `cell/device.rs`, six in `cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in
 `cell/holds_tests/gone.rs`, one in `cell/journal_tests.rs`, one in `cell/lent.rs`, two in
 `cell/loads_tests.rs`, four in `cell/measure.rs`, two in `cell/measure_steps_tests.rs`, five in
@@ -278,9 +288,10 @@ other `.rs` file of this directory beside the two binding files, `cell/binding.r
 and the files under `cell/binding/`, which the case's walk reads and leaves out of its count.
 The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
-and the loss word, and `forward_write_list!` alone for its forwards of the longest write, a write list, the
+and the loss word, `forward_write_list!` alone for its forwards of the longest write, the longest read, a write list, the
 service's wait, the statistics handle, the ring
-and the write lane. Their bodies stand in the binding file, as the next paragraph states, and the cases of the
+and the write lane, and `forward_reaping_pick!` alone for its forward of the reaping pick. Their bodies stand
+in the binding file, as the next two paragraphs state, and the cases of the
 first four and of the write list stand in `cell/binding/forward_tests.rs`.
 
 The binding file also holds the macro `forward_single_reach!`, which `cell/cap.rs` expands inside the capped
@@ -292,16 +303,16 @@ stand in `cell/binding/forward_tests.rs`, which the one line `mod forward_tests;
 none of the four, and the form holds no `mod forward_tests;` line, so the start tree leaves the cases' file as
 text. The timing driver of `hardware_tests/warm_cycle/bootstrap_deadline.rs`, a file the start tree does not
 hold, expands the macro in its own `Disk` impl too. The macro `forward_write_list!` stands beside it, and the
-capped driver's impl expands it as well. In `cell/binding.rs` it gives six methods: `long_write`, which returns
-the inner driver's longest write of one command; `submit_write_list`, which
+capped driver's impl expands it as well. In `cell/binding.rs` it gives seven methods: `long_write` and `long_read`, which
+return the inner driver's longest write and longest read of one command; `submit_write_list`, which
 forwards a write list that ends at or below the cap, refuses one past it and, in a test build, each list of a
 driver whose `unlisted` a case set, and counts and notes an accepted list as the driver's `submit_write` does a
 write; `service_waits` and `statistics_handle`, each of which returns the inner driver's answer unchanged;
 `ring`, which returns the inner
 driver's count unchanged, and so shows nothing of what that driver sent; and `write_lane`, which hands the lane of a write to the inner
 driver. The cases of the write list stand in `cell/binding/forward_tests.rs`. In `cell/binding_start.rs` it
-gives nothing, since the start commit's trait holds none of the six. The timing driver of
-`bootstrap_deadline.rs` defines those six itself, so they stand in no macro that it expands.
+gives nothing, since the start commit's trait holds none of the seven. The timing driver of
+`bootstrap_deadline.rs` defines those seven itself, so they stand in no macro that it expands.
 The macro `dry_ring!` serves the dry
 driver of `cell/shape.rs`, whose `Disk` impl expands it: in `cell/binding.rs` it gives the one method `ring`,
 which answers 0, since the head's trait requires the method of each driver, and in `cell/binding_start.rs` it
@@ -357,6 +368,18 @@ line, so the run gives no stop time, and RECORD's `cut` keeps the stop's cut, wi
 line. A run on the head form therefore
 makes those reads of the inner driver, and the table of the start commit makes none of them.
 
+The binding file also holds the macro `forward_reaping_pick!`, which `cell/cap.rs` expands inside the same
+impl. In `cell/binding.rs` it expands to one method, `pick_arrived`, which returns the inner driver's answer
+unchanged: the pick that reaps the device's completions and releases no submission. In `cell/binding_start.rs`
+it expands to an empty item list, since the `Disk` trait of the start commit holds no such method, so the
+forward adds no method to the capped driver's impl that the start tree's trait lacks. The case
+`binding_tests::the_capped_driver_defines_each_method_of_the_tree_s_disk_trait` holds that the impl does not
+name `pick_arrived` itself, and that its own methods with the methods of the three macros' arms are the methods of
+the tree's trait, each once. The head's command table calls `pick_arrived` in its
+reaping poll alone, `CommandTable::poll_arrived`, which `Volume::take_arrived` makes for the soak's deadline
+collection. No line of this directory makes that poll or calls `take_arrived`, so no step of the cell reaches
+the forward, inside a timed span or outside one.
+
 The binding file also holds `HeldLog`, which `cell/commands.rs` opens around the owner's run, `cell/measure.rs`
 around the measure command, and whose `aside` the stop mark's hold calls. `cell/binding/held_log.rs` and its
 cases' file `cell/binding/held_log_tests.rs` are the two files of the executor that name a log function of the
@@ -385,7 +408,8 @@ block-write verdict the storage holds, and the area is built under the verdict o
 each with its case. In `cell/binding_start.rs` the seal is the CRC kernel and the area is built from the
 profile and the units, which are the arguments the checkpoint and the metadata area of the start commit take.
 In the binding file's calls for the seal, the area and the driver's teardown, apart from the capped driver's
-forwards that the paragraph on `forward_single_reach!` lists, a baseline on the start form and a run on the head
+forwards that the paragraphs on `forward_single_reach!` and on `forward_reaping_pick!` list, a baseline on the
+start form and a run on the head
 form differ by the verdict's read at those two places and by the detach's form at the driver's teardown, and
 neither read stands inside a
 timed span: a clean stop's checkpoint and a zeroing each end ahead of the next span's first clock reading. The

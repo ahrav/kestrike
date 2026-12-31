@@ -1,4 +1,4 @@
-//! Principal keys, frame tags and boot entropy. Session and request processing require whole-frame authentication for frame kinds other than PUT DATA. For PUT DATA, the owner verifies the header tag before processing the header and the frame tag before acknowledging, serving, or publishing the body.
+//! Principal keys, frame tags and boot entropy. Session and request processing require whole-frame authentication for frame kinds other than PUT DATA. For PUT DATA, the owner verifies the header tag before the header changes session or request state, and the frame tag before acknowledging, serving, or publishing the body.
 //!
 //! Invariants owned by this module:
 //!
@@ -219,7 +219,6 @@ impl PeerKey {
         self.derive(endpoint, nonces, body)
     }
 
-    /// The digest matches [`digest`](Self::digest) of `[body, &[]]`. When the kept key names `endpoint` and `nonces`, the second result is the crc32c that [`DataHash::digest_with_crc`] returns, if any. Deriving a data key returns `None` there.
     fn digest_with_crc(
         &self,
         endpoint: u32,
@@ -231,7 +230,10 @@ impl PeerKey {
             && (data.endpoint, data.nonces) == (endpoint, nonces)
         {
             let (bytes, crc) = match to {
-                Some(to) => data.hash.digest_with_crc_into(body, to),
+                Some(to) => {
+                    let (bytes, crc) = data.hash.digest_with_crc_into(body, to);
+                    (bytes, Some(crc))
+                }
                 None => data.hash.digest_with_crc(body),
             };
             let digest = BodyDigest {
@@ -240,7 +242,12 @@ impl PeerKey {
             };
             return (digest, crc);
         }
-        (self.derive(endpoint, nonces, [body, &[]]), None)
+        let Some(to) = to else {
+            return (self.derive(endpoint, nonces, [body, &[]]), None);
+        };
+        to.copy_from_slice(body);
+        let crc = crate::storage::Crc32c::detect().checksum(to);
+        (self.derive(endpoint, nonces, [to, &[]]), Some(crc))
     }
 
     /// [`digest`](Self::digest) under a data key derived for the session, taken when no key is kept or the kept key names another endpoint or session; out of line so the kept-key path stays small.
@@ -713,7 +720,7 @@ impl KeyRing {
             frame.raw_body(),
             to,
         );
-        (digest, crc, lent && crc.is_some())
+        (digest, crc, lent)
     }
 
     /// `result`, after `peer`'s key stores the data key `digest` derived when `result` is `Ok`; a frame that fails authentication leaves the kept key in place.

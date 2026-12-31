@@ -4,14 +4,15 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    DeviceKind, Fetched, LAB, LIMITS, PUTS, ROUND_US, Reach, Role, Round, SLOTS, SOURCES,
-    STORE_STOPPED, Status, Stepping, Upload, UploadOutcome, Volume, VolumeRecord, WINDOW, created,
-    first_generation, fresh_tests, get, lab, media, object_key, planned, planned_on, put,
-    shared_table, single, single_reach_tenure, six_keys, tenure_under, turning_key, volume_record,
+    DeviceKind, Fetched, LAB, LIMITS, OWNER, PUTS, Plan, ROUND_US, Reach, Role, Round, SLOTS,
+    SOURCES, STORE_STOPPED, Status, Stepping, Upload, UploadOutcome, Volume, VolumeRecord, WINDOW,
+    configured, created, first_generation, fresh_tests, get, hdd_facts, lab, media, nvme_facts,
+    object_key, planned, planned_on, put, rotating, shared_table, single, single_reach_tenure,
+    single_reach_tenure_on, six_keys, tenure, tenure_under, turning_key, volume_record,
 };
 use crate::host::Exit;
 use crate::host::config::Config;
-use crate::net::PutReport;
+use crate::net::{FragmentGeometry, PutReport};
 use crate::storage::CacheVersion;
 
 const CALM_US: u64 = 20_000;
@@ -255,10 +256,20 @@ fn uploads_whose_room_comes_at_once_are_granted_32_a_turn_and_each_is_published(
     );
 }
 
-/// The plan of each kind states 0 for larger bodies: fragment `i` of an upload leaves `i` source ports past its BEGIN,
-/// so it can arrive ahead of that BEGIN, where the owner drops it. Toward the plan's own words no fragment of a larger
-/// body leaves ahead of READY. Toward the same owner with a count of 16, which the case states itself, the first 16
-/// fragments do, the owner's data buffers hold them for every PUT that it admits, and none is dropped or given back.
+fn local(plan: &Plan, bytes: u64) -> Volume {
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+    Volume {
+        store: created(shard, |shared| fresh_tests::store(shared, record)),
+        media: media(bytes),
+        registry: shared_table(Vec::new()),
+    }
+}
+
+/// With `put.ahead_large = 1`, the client waits for READY before sending any fragments of a multi-fragment PUT.
 #[test]
 fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_its_ready() {
     let config = Config {
@@ -272,19 +283,15 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
     });
     assert_eq!(
         words,
-        [(1, 0, 32), (1, 0, 16), (0, 0, 16)],
+        [(1, 16, 32), (1, 1, 16), (0, 0, 16)],
         "nvme, ebs and hdd"
     );
     let mut plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
-    let port = plan.dataplane();
+    let (caps, port) = (plan.owner.put, plan.dataplane());
     assert_eq!(
-        (plan.owner.put.puts * 16, port.receive - port.reserve),
+        (caps.puts * caps.ahead_large, port.receive - port.reserve),
         (368, 992)
     );
-    let record = VolumeRecord {
-        layout: plan.layout(),
-        ..volume_record()
-    };
     WINDOW.set(Some(32));
     SLOTS.set(Some(4));
     SOURCES.set(Some(33));
@@ -294,20 +301,15 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
         (241_011, Some((7_960, 16)), 30),
         (253_888, Some((7_956, 16)), 32),
     ];
-    let planned = sixteen.map(|(len, _, fragments)| (len, None, fragments));
-    let rows = [(0, planned), (16, sixteen)];
+    let alone = sixteen.map(|(len, _, fragments)| (len, None, fragments));
+    let rows = [(1, alone), (caps.ahead_large, sixteen)];
     for (count, (len, ahead, fragments)) in
         (rows.into_iter()).flat_map(|(count, rows)| rows.map(|row| (count, row)))
     {
         plan.owner.put.ahead_large = count;
-        let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
-        let volume = Volume {
-            store: created(shard, |shared| fresh_tests::store(shared, record.clone())),
-            media: media(config.volume_bytes),
-            registry: shared_table(Vec::new()),
-        };
+        let volume = local(&plan, config.volume_bytes);
         let object = vec![0x5A_u8; len];
-        let (mut upload, mut early, mut ended) = (None, None, None);
+        let (mut upload, mut early, mut ended) = (None, (false, None), None);
         let (mut begun, mut granted) = (None, 0);
         let script = &mut |round: &mut Round<'_, '_>| {
             let client = &mut round.clients[0];
@@ -316,7 +318,7 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
                 upload = begun.map(|id| {
                     let taken = client.prepare(id, 0, len as u32, 60_000).is_ok();
                     let ahead = client.put_receipt(id).map(|(_, _, grant)| grant);
-                    early = client.put_first(id).zip(ahead).filter(|_| taken);
+                    early = (taken, client.put_first(id).zip(ahead));
                     (id, taken, 0)
                 });
                 return;
@@ -330,8 +332,8 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
         assert_eq!(exit, Exit::Stopped);
         assert_eq!(
             (early, ended),
-            (ahead, Some(UploadOutcome::Published)),
-            "{len} bytes toward {count}: the cut and the fragments that leave ahead of READY"
+            ((true, ahead), Some(UploadOutcome::Published)),
+            "{len} bytes toward {count}: the PREPARE with its BEGIN, the cut and the fragments ahead of READY"
         );
         assert_eq!(
             granted, fragments,
@@ -344,4 +346,85 @@ fn a_planned_owner_on_a_local_nvme_drive_grants_the_largest_body_whole_behind_it
     WINDOW.set(None);
     SLOTS.set(None);
     SOURCES.set(None);
+}
+
+fn round_trips(kind: DeviceKind, len: usize) -> u64 {
+    const LAG: u64 = 200;
+    let config = Config {
+        volume_bytes: 1 << 28,
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    let plan = planned_on(&config, kind).expect("the kind plans");
+    WINDOW.set(Some(32));
+    SLOTS.set(Some(4));
+    SOURCES.set(Some(33));
+    LIMITS.set(Some(config.limits));
+    let object = vec![0x5A_u8; len];
+    let (mut id, mut prepared, mut supplied) = (None, false, 0);
+    let (mut rounds, mut began, mut took) = (0, 0, None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if rounds < LAG || took.is_some() {
+            return;
+        }
+        let client = &mut round.clients[0];
+        let id = *id.get_or_insert_with(|| {
+            round.nets[0].borrow_mut().part_flows([LAG; 8], None);
+            began = rounds;
+            let begun = client.put(object_key(1), CacheVersion(0), round.now, 2_000_000);
+            begun.expect("an active session")
+        });
+        prepared = prepared || client.prepare(id, 0, len as u32, 60_000).is_ok();
+        if let Some(first) = client.put_first(id).filter(|_| prepared) {
+            while u64::from(supplied) < FragmentGeometry::cut_fragments(first, len as u64) {
+                let range = FragmentGeometry::cut_fragment(first, supplied, len as u64);
+                let piece = &object[range.start as usize..range.end as usize];
+                if client.supply(id, supplied, piece).is_err() {
+                    break;
+                }
+                supplied += 1;
+            }
+        }
+        if let Some(outcome) = client.put_outcome(id) {
+            assert_eq!(outcome, UploadOutcome::Published, "{kind:?} {len}");
+            took = Some(rounds - began);
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let bytes = config.volume_bytes;
+    let exit = match kind {
+        DeviceKind::Ebs => {
+            let volume = Volume::fresh(&plan, bytes);
+            tenure(&plan, bytes, (Role::Fresh, &volume), (1, false), script).0
+        }
+        DeviceKind::Hdd => {
+            let device = (kind, hdd_facts(bytes));
+            single_reach_tenure_on(device, &plan, bytes, &rotating(&plan, bytes), script)
+        }
+        DeviceKind::Nvme => {
+            let device = (kind, nvme_facts(bytes));
+            single_reach_tenure_on(device, &plan, bytes, &local(&plan, bytes), script)
+        }
+    };
+    for cell in [&WINDOW, &SLOTS, &SOURCES] {
+        cell.set(None);
+    }
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    let report = PUTS.take().expect("the owner reports its PUTs");
+    assert_eq!((report.ahead_dropped, report.ahead_returned), (0, 0));
+    took.expect("the upload ended") / LAG
+}
+
+#[test]
+fn an_upload_of_two_fragments_takes_one_round_trip_on_nvme_two_on_ebs_and_three_on_hdd() {
+    for (kind, one, two, thirty) in [
+        (DeviceKind::Ebs, 1, 2, 3),
+        (DeviceKind::Nvme, 1, 1, 2),
+        (DeviceKind::Hdd, 3, 3, 4),
+    ] {
+        let trips = [1_000, 15_743, 241_011].map(|len| round_trips(kind, len));
+        assert_eq!(trips, [one, two, thirty], "{kind:?}");
+    }
 }

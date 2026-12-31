@@ -5617,7 +5617,7 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     assert!(driven.ends_with("{self.start(self.pair)"), "{driven}");
     let starts = crate::oracle::guard_tests::tokens(device).concat();
     assert_eq!(starts.matches(".start(").count(), 1, "{starts}");
-    assert_eq!(starts.matches(".start_by(").count(), 3, "{starts}");
+    assert_eq!(starts.matches(".start_by(").count(), 4, "{starts}");
     assert_eq!(starts.matches(".start_under(").count(), 1, "{starts}");
     assert_eq!(starts.matches(".admitted(").count(), 1, "{starts}");
     for named in [&over, &tenure, &start] {
@@ -6515,11 +6515,12 @@ fn a_start_with_no_iommu_reaches_its_environment_only_where_no_road_moves_a_huge
             calls.set(calls.get() + 1);
             Ok(nvme.clone())
         };
-        let began = pooled(&host, true, start)(&held);
-        (
-            began.err().map(|refused| refused.code),
-            calls.get() - before,
-        )
+        let began = freed(|| {
+            pooled(&host, true, start)(&held)
+                .map(drop)
+                .map_err(|refused| refused.code)
+        });
+        (began.err(), calls.get() - before)
     };
     // A removal answers for success and for an absent entry alone, and the entry is then looked up once more.
     let removed = |path: &Path, removal: std::io::Result<()>| match removal {

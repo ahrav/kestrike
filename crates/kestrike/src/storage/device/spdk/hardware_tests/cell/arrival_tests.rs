@@ -199,41 +199,7 @@ fn flown(
     ran.map(drop).unwrap_or_else(|cut| panic!("{}", cut.what));
     samples
 }
-}
 
-/// Opens a tenure over a simulated drive for `$classes` and runs `$body` with a `Local` over it whose pool carries an arrival of `$turn` and `$us`.
-macro_rules! over {
-    ($classes:expr, $turn:expr, $us:expr, |$ops:ident, $pool:ident| $body:block) => {
-        over!(
-            $classes,
-            $turn,
-            $us,
-            (BUFFER_BYTES, false, None),
-            |$ops, $pool, _control| $body
-        )
-    };
-    ($classes:expr, $turn:expr, $us:expr, ($buffer:expr, $unlisted:expr, $recovery:expr), |$ops:ident, $pool:ident, $control:ident| $body:block) => {{
-        let scratch = Scratch::new();
-        let shape = shape($classes, $buffer);
-        let arena = shape.arena(TestPlatform::heap(4096));
-        let mut rig = Sim::new(&arena, shape.bytes);
-        rig.unlisted = $unlisted;
-        let storages = Storages::default();
-        let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
-        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
-        let $control = rig.control().cloned().expect("an attached drive");
-        let $pool = pool($classes, $turn, $us);
-        let mut $ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
-        $ops.pool = Some(&$pool);
-        $ops.lay(&arena, $recovery).unwrap();
-        let out = $body;
-        drop($ops);
-        stop(&mut rig, tenure).unwrap();
-        out
-    }};
-}
-
-super::binding::head_form! {
 #[test]
 fn a_body_of_241011_bytes_stands_ready_as_30_fragments_and_each_sealed_size_reads_back_byte_for_byte()
  {
@@ -921,9 +887,6 @@ fn a_planned_checker_takes_each_fragment_on_its_own_thread_and_processor() {
     if permitted().cpus().count() < 2 {
         return;
     }
-    let _alone = THREADED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     over!(
         &classes,
         threaded,
@@ -1066,8 +1029,6 @@ fn a_fill_that_ends_early_leaves_its_jobs_with_the_checker_and_their_late_verdic
     );
 }
 
-static THREADED: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 fn checkers() -> usize {
     let tasks = std::fs::read_dir("/proc/self/task").expect("the process lists its threads");
     let named = |task: std::io::Result<std::fs::DirEntry>| {
@@ -1079,17 +1040,22 @@ fn checkers() -> usize {
 
 #[test]
 fn a_phase_s_end_joins_the_checker_ahead_of_the_return_of_its_buffers() {
-    let classes = [SEALED[2]];
     if permitted().cpus().count() < 2 {
         return;
     }
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::arrival_tests::a_phase_s_end_joins_the_checker_ahead_of_the_return_of_its_buffers",
+        std::time::Duration::from_secs(600),
+        ended_with_its_checker_joined,
+    );
+}
+
+fn ended_with_its_checker_joined() {
+    let classes = [SEALED[2]];
     let threaded = Turn {
         threaded: true,
         ..WIDE
     };
-    let _alone = THREADED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let scratch = Scratch::new();
     let shape = shape(&classes, COMMAND);
     let arena = shape.arena(TestPlatform::heap(4096));
@@ -1103,7 +1069,17 @@ fn a_phase_s_end_joins_the_checker_ahead_of_the_return_of_its_buffers() {
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
     ops.pool = Some(&pool);
     ops.lay(&arena, Some(permitted())).unwrap();
-    assert_eq!((free(), checkers()), (0, idle + 1));
+    assert_eq!(free(), 0);
+    let within_a_second = |count: usize| {
+        (0..1_000).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            checkers() == count
+        })
+    };
+    assert!(
+        within_a_second(idle + 1),
+        "a listing of the phase's checker"
+    );
     ops.lent().withheld = true;
     let fill = Request {
         op: Op::Fill,
@@ -1116,11 +1092,10 @@ fn a_phase_s_end_joins_the_checker_ahead_of_the_return_of_its_buffers() {
     assert_eq!(turns(&mut ops, 1_000, 4), []);
     assert_eq!(ops.lent().out(), 30);
     drop(ops);
-    let ended = (0..1_000).any(|_| {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        checkers() == idle
-    });
-    assert!(ended, "the checker's thread ended with its phase");
+    assert!(
+        within_a_second(idle),
+        "the checker's thread ended with its phase"
+    );
     assert_eq!(
         free(),
         whole,

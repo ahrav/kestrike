@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 11 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | Every owner process that can serve the principal, a serving owner and a waiting standby alike, runs from a start behind the publication of a key file that holds the principal's new key; the principal's service runs from a start that holds the new key; and a request under the leaked key from the service's own address has failed at each owner that serves the principal, or, behind a takeover, a request under the new key was answered there, since a start admits one key for a principal. Or the procedure stops at a step marked `TBD - BLOCKS EXECUTION`, and each process that has not started again still admits the leaked key. |
 | Applies to / excludes | One principal of the clients' key file, the file an owner's configuration names on its `keys` line, whose key has left the custody of its service. Excludes the keys of a host in the directory file, and a change of every key in place: `Owner::rekey` replaces the keys of a serving owner at a new key epoch while no request is live, the key source loads every key at key epoch 1, and no program calls `rekey`. |
@@ -100,10 +100,10 @@ process has started again.
   hosts and every other host of the list. The service's processes are those on `{client_host}` that start with
   the principal. A process reaches each endpoint its one slot lists and no other
   ([the hosted client's guide](../../agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)): a
-  unit over `kestrike-client` lists its one peer, so the service runs one such unit for each owner endpoint it
+  unit over `kestrike-client` that names one `--peer` lists its one peer, so the service runs one such unit for each owner endpoint it
   reaches, and a service that links the hosted client or the C interface may list a shard's owner and its
   standbys in one process's slot. Keep, for each process, the endpoints its slot lists, which step 4's
-  Deviation reads: a unit's `--peer` word names its one, and the read of a linked service's slot is
+  Deviation reads: the `--peer` word of a unit that names one `--peer` names its one, and the read of a linked service's slot is
   `TBD - BLOCKS EXECUTION`, since no program of this tree prints a running service's configuration.
 - **Expected invariant:** each shard's record names an owner and a standby, and the list holds a configuration
   for each of the two hosts.
@@ -204,7 +204,7 @@ process has started again.
 - **Deviation:** the row does not read `Served` inside the timeout: take the row to the recovery guide
   `RB-route-recovery`, and restart no further owner until this shard serves. The record names the standby of
   step 3 as owner: that process holds the new keys. Where the slot of the service's process does not list
-  the new owner, as the slot of a unit over `kestrike-client` does not, go on to step 5 at that owner behind
+  the new owner, as the slot of a unit over `kestrike-client` that names one `--peer` does not, go on to step 5 at that owner behind
   [RB-handoff](RB-handoff.md) step C1: the process's start toward the new owner carries the new key, and the
   `miss` that then exits 0 is the proof, with no first request under the leaked key. Where the slot of the
   service's process lists the new owner, step C1 starts nothing for it: the process follows the shard to the
@@ -248,7 +248,13 @@ process has started again.
   leaked key. The owner's own count of the frames it dropped as `Unauthenticated` would show that refusal
   directly; its read is `TBD - BLOCKS EXECUTION`. The replies show nothing of a
   waiting standby, which no request reaches: its proof is the start of step 3.
-- **Timeout:** `{limit_ms}` and one minute for each request word.
+- **Timeout:** `{limit_ms}` and one minute for each request word, from its start: the word ends by itself inside that
+  bound. One that prints no reply line and exits 1 names its cause on the error stream and reads nothing of a key: run
+  it once more. One that has not returned by then: end its process, which writes nothing at the owner, leave the unit
+  as it stands and escalate to `{escalation_owner}`. The unit's stop takes its `TimeoutStopSec` at the most, 180 s in
+  the unit that `docs/client-host.md` states. Between that stop and the start with the new key no bound applies: the
+  client may stand stopped until the new file is written, since the owner of step 4 answers no request under the leaked
+  key. No start with the leaked key ends that wait.
 - **Deviation:** a `miss` under the leaked key exits 0: the owner admits that key, so its process did not start behind
   its host's publication, or the key file of that publication still holds the leaked key. Stop, leave the service as it runs, and escalate to `{escalation_owner}` with the
   reply and the evidence of steps 2 and 4. The `miss` under the new key exits 1: read the reply's `code=check:` fact and

@@ -403,7 +403,7 @@ fn rolled_tenure(
 const SUCCESSOR_LEAST_US: u64 = 400_000;
 const VIEW_US: u64 = crate::host::duties::tests::TEST_VIEW_US;
 
-fn mismatched() -> Box<dyn super::Composes> {
+pub(super) fn mismatched() -> Box<dyn super::Composes> {
     let pools = specs_with((16, BUFFER), (9, BUFFER), 4096, 2);
     let limits = Some(crate::storage::gate_fixture::limits());
     let next = Composition::over(pools, 1 << 26)
@@ -1407,7 +1407,7 @@ fn block_of_the_late_changes(rolled: &RolledLate, (store, media): &(Shared, Medi
     );
     let fill = |record: &SuffixRecord| match record {
         SuffixRecord::Insert(new) | SuffixRecord::Replace { new, .. } => new.key == filled,
-        SuffixRecord::Remove { .. } | SuffixRecord::Move(_) => false,
+        SuffixRecord::Remove { .. } | SuffixRecord::Move(_) | SuffixRecord::Short { .. } => false,
     };
     let both = |(_, records): &&(u64, Vec<SuffixRecord>)| {
         records.iter().any(fill) && records.contains(&removal)
@@ -1525,27 +1525,11 @@ fn a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_t
 /// Starts `volume` once and settles a bring-up that ends short of `Live`. Returns the settled cause and the
 /// fallback, or `None` for a start that reached `Live`.
 fn refused_load((store, media): &(Shared, Media)) -> Option<(String, Fell)> {
-    use crate::host::incarnation::{Held, settle};
     use crate::host::recover_tests::{Identity, own_holds};
     let link = crate::host::link::Link::default();
     let over = ((store.clone(), media.clone()), own_holds());
     staged_unsettled_as(Identity::owner(), over, &link, |staged| {
-        let shorted = staged.err()?;
-        let mut client = crate::storage::store_tests::client(store);
-        let mut recovery = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
-        let settled = settle(
-            &crate::host::HostGate::qualified(),
-            shorted.unbrought,
-            &mut client,
-            shorted.given,
-            &mut recovery,
-            (&link.status, std::num::NonZeroU32::MIN),
-            (|| shorted.rounds.round(), 1_000_000),
-        );
-        assert!(
-            matches!(settled.held, Held::Driver { .. }),
-            "the settled start releases its custody down to the driver"
-        );
+        let settled = staged.err()?.settled(&link, store);
         Some((settled.cause.to_string(), settled.fallback))
     })
 }
@@ -3353,6 +3337,65 @@ fn a_roll_started_behind_a_pause_counts_its_cap_from_its_start() {
         (1, 1),
         "the readings of the clock behind the sample in the starting turn and in the resuming turn"
     );
+}
+
+#[test]
+fn a_roll_with_no_capture_stops_mutations_only_behind_the_page_of_an_answered_fill() {
+    use crate::net::DrainStage;
+    use crate::storage::owner_fixture::try_reserve_at;
+    use crate::storage::warm_sim::{formed, object_key, storage_changed};
+    let _kind = crate::storage::volume_fixture::OfKind::hold(|facts| {
+        facts.kind = crate::bind::DeviceKind::Nvme;
+    });
+    let make = || {
+        formed(storage_changed(|config| {
+            config.body_cap = 2 * crate::storage::IO_UNIT;
+            config.volume.shared_tails = true;
+            config.volume.kept_tails = 64;
+        }))
+    };
+    let holds = crate::host::recover_tests::own_holds();
+    let volume = warm_volume_certified(0);
+    crate::host::serve::loop_tests::staged_over_on(volume, holds, make, |mut stage| {
+        let deadline = Deadline::new(1 << 50).unwrap();
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline, 0);
+        let (storage, body) = (stage.storage, vec![0x5A_u8; crate::storage::IO_UNIT]);
+        let (mut filling, mut answered, mut raised) = (None, false, false);
+        let (mut held, mut left) = (0_u32, None);
+        let frozen = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |rounds, _, _| rounds.frozen.set(frozen.get()),
+            |owner, now| {
+                set_clock(storage, &[Some(nanos(now))]);
+                if !answered && duties.open() == super::Open::Opened {
+                    if filling.is_none() {
+                        let fill = try_reserve_at(storage, &object_key(9), 0, body.len());
+                        filling = fill.map(|fill| (fill, 0));
+                    }
+                    let done = super::step_tests::fill(owner, storage, &mut filling, (9, &body));
+                    answered = done.is_some_and(|published| published.is_ok());
+                    if answered {
+                        assert!(owner.fills_unrecorded(), "premise: the page is open");
+                        frozen.set(true);
+                    }
+                }
+                if answered && !raised {
+                    raised = Trigger::Early.plant(&mut duties);
+                }
+                let exit = duties.turn(owner, now);
+                if owner.draining() == Some(DrainStage::Fills) && owner.fills_unrecorded() {
+                    held += 1;
+                    frozen.set(held < 20);
+                }
+                if owner.draining() == Some(DrainStage::Mutations) || exit.is_some() {
+                    left.get_or_insert(owner.fills_unrecorded());
+                }
+                exit
+            },
+        );
+        assert_eq!((held >= 20, left), (true, Some(false)), "held {held}");
+        assert_eq!(served.exit, Exit::Rerun(crate::host::Rerun::Planned));
+    });
 }
 
 #[path = "duties_roll_certified_end_tests.rs"]

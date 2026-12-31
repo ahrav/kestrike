@@ -165,6 +165,38 @@ fn a_capture_s_ipv6_read_of_iproute2_6_2_0_and_6_10_0_is_three_json_arrays_of_on
     assert_eq!(began, [first], "one process read the three listings");
 }
 
+/// A capture's IPv4 program holds no batch. `ip` asks the kernel for a
+/// strict route listing, which walks no route's cached exceptions, only
+/// for a command of its arguments, so the program is started as
+/// `ip -4 -o` alone, and its listings, the device's routes, every route
+/// of the host and the rules, are its three commands in that order, each
+/// a process's of the system kernel. A capture whose IPv4 program was a
+/// batch, in whole or for its rules alone, would start `ip` under
+/// `-batch`.
+#[test]
+fn a_capture_s_ipv4_read_is_three_commands_of_a_program_that_holds_no_batch() {
+    let (fixture, kernel) = host6();
+    let state = fixture.host.net_state(&kernel, "ens6");
+    assert!(state.is_ok(), "{state:?}");
+    let starts = kernel.starts.borrow();
+    let started: Vec<&String> = (starts.iter())
+        .filter(|start| start.starts_with("ip -4"))
+        .collect();
+    assert_eq!(started, ["ip -4 -o"]);
+    let runs = kernel.runs.borrow();
+    let ipv4: Vec<&String> = (runs.iter())
+        .filter(|run| run.starts_with("ip -4"))
+        .collect();
+    assert_eq!(
+        ipv4,
+        [
+            "ip -4 -o route show table all dev ens6",
+            "ip -4 -o route show table all",
+            "ip -4 -o rule show"
+        ]
+    );
+}
+
 /// A name holds its text whole. A device named `nexthop`, `dev`, `metric`
 /// or `table` and a program's annotation that spells a next hop on the
 /// ENI are each one string of one member: a route of such a device, and a
@@ -549,9 +581,14 @@ fn listed_beside(links: &[Link], rules: &[Rule]) -> (Captured, EniClass) {
 /// ENI the alternative name `late` and the address listing gives it none:
 /// a rule that selects by `late`, as `iif` and as `oif`, refuses the
 /// capture with `rules` and stands in the class of rules a bind prints.
-/// The same rule beside a link listing that gives the name to no device,
-/// or to another device, refuses nothing. A read that holds a rule
-/// against the names of the address listing alone admits the rule.
+/// The same rule beside a link listing that gives the name to another
+/// device refuses nothing. Beside a link listing that gives the name to no
+/// device the rule is attached to a name that left its device, which may
+/// be the ENI: it refuses with `rules` as well and stands in that class,
+/// unless the kernel marks it as detached. A read that holds a rule
+/// against the names of the address listing alone admits the rule in the
+/// first row, and one that holds it against the ENI's names alone admits
+/// it beside the listing that gives the name to no device.
 #[test]
 fn an_ipv6_rule_names_the_device_by_a_name_of_its_link_in_the_rules_own_process() {
     let (lo, ens5) = (
@@ -568,26 +605,28 @@ fn an_ipv6_rule_names_the_device_by_a_name_of_its_link_in_the_rules_own_process(
             "iif" => Rule::lookup(32765, 7).iif("late"),
             _ => Rule::lookup(32765, 7).oif("late"),
         };
-        let (state, class) = listed_beside(&named, std::slice::from_ref(&rule));
-        assert_eq!(
-            (state, class.listed, class.whole),
-            (
-                RULES,
-                vec![format!(
-                    "priority 32765 src all {selector} late table 7 protocol 3"
-                )],
-                true
-            ),
-            "the ENI's link holds the name: {rule:?}"
-        );
-        for links in [&plain, &other] {
+        let words = format!("priority 32765 src all {selector} late table 7 protocol 3");
+        for (links, held) in [(&named, "the ENI's link"), (&plain, "no link")] {
             let (state, class) = listed_beside(links, std::slice::from_ref(&rule));
             assert_eq!(
                 (state, class.listed, class.whole),
-                (alone.clone(), vec![], true),
-                "no link, or another device's, holds the name: {rule:?}"
+                (RULES, vec![words.clone()], true),
+                "{held} holds the name: {rule:?}"
             );
         }
+        let (state, class) = listed_beside(&other, std::slice::from_ref(&rule));
+        assert_eq!(
+            (state, class.listed, class.whole),
+            (alone.clone(), vec![], true),
+            "another device's link holds the name: {rule:?}"
+        );
+        let detached = rule.clone().detached();
+        let (state, class) = listed_beside(&plain, std::slice::from_ref(&detached));
+        assert_eq!(
+            (state, class.listed, class.whole),
+            (alone.clone(), vec![], true),
+            "no link holds the name, which the kernel marks as detached: {detached:?}"
+        );
     }
 }
 

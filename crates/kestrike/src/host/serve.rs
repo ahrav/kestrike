@@ -1319,8 +1319,8 @@ where
     }
 }
 
-/// A stopped tenure with pending journal records reports `{TAIL_LEFT} {left}`, where `left` is the pending
-/// record count at shutdown.
+/// A stopped tenure with pending journal records, or with answered fills that no record names, reports
+/// `{TAIL_LEFT} {left}`, where `left` is the count of both at shutdown.
 pub const TAIL_LEFT: &str = "journal: the next start can miss this stop's last changes, at most";
 
 /// A stopped tenure whose pending record count is unknown reports these words.
@@ -1579,7 +1579,7 @@ where
         drains = contain(|| {
             let pending = |log: &mut SuffixLog| log.pending_records();
             match owner.storage().with_suffix_counted(pending) {
-                Ok(records) => tail = Tail::Records(records),
+                Ok(records) => tail = Tail::Records(records + owner.unrecorded_fills()),
                 Err(CaptureError::Unavailable) => {
                     return now().saturating_sub(closed_at) <= left_us;
                 }
@@ -1615,6 +1615,7 @@ where
         match owed {
             Ok(Some(true)) => most = patience_us / 4 * 3,
             Ok(Some(false)) | Err(CaptureError::Unavailable) => {}
+            Ok(None) if owner.fills_unrecorded() => {}
             Ok(None) | Err(_) => break,
         }
         if at.saturating_sub(from) > most {
@@ -1689,8 +1690,8 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let _ = write!(
         line,
         " installed {} omitted {} expired {} failed-units {} unread-units {} suffix-damage {} suffix-tails {} \
-         suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {} omitted-places {} failed-reads {} \
-         failed-read-units {}",
+         suffix-ends {} suffix-dropped {} suffix-unread {} slot-superseded {} slot-withheld {} omitted-places {} \
+         failed-reads {} failed-read-units {}",
         warm.installed,
         warm.omitted,
         warm.expired,
@@ -1698,6 +1699,7 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         warm.unread_units,
         warm.suffix_damage,
         warm.suffix_tails,
+        warm.suffix_ends,
         warm.suffix_dropped,
         warm.suffix_unread,
         warm.slot_superseded,
@@ -1716,10 +1718,11 @@ fn line_of<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let calls = calls.flatten();
     let _ = write!(
         line,
-        " silent-asks {} slow-store-calls {} longest-store-call-us {}",
+        " silent-asks {} slow-store-calls {} longest-store-call-us {} volume {}",
         count(silent),
         count(calls.map(|calls| calls.slow)),
-        count(calls.map(|calls| calls.longest_us))
+        count(calls.map(|calls| calls.longest_us)),
+        owner.tenure().active().as_str()
     );
     line
 }
@@ -1797,11 +1800,12 @@ pub fn fills_wait<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 /// zero:
 ///
 /// ```text
-/// get-refusals g <g> a <a> busy <n> peer <n> table <n> reads <n> deadline <n> volume <volume>
+/// get-refusals g <g> a <a> busy <n> peer <n> table <n> reads <n> deadline <n> followers <n> volume <volume>
 /// ```
 ///
 /// `g` and `a` identify the tenure's generation and epoch. `busy`, `peer`, `table` and `reads` are the fields
-/// of [`PressureRefusals`], and `deadline` is [`ServeReport::refused_deadline`](crate::net::ServeReport).
+/// of [`PressureRefusals`], `deadline` is [`ServeReport::refused_deadline`](crate::net::ServeReport), and
+/// `followers` is [`ParkedReport::refused`](crate::net::ParkedReport::refused).
 pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
 ) -> Option<String> {
@@ -1813,7 +1817,8 @@ pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         reads,
     } = report.refused_pressure;
     let deadline = report.refused_deadline;
-    if [busy, peer, table, reads, deadline] == [0; 5] {
+    let followers = owner.report().parked.refused();
+    if [busy, peer, table, reads, deadline, followers] == [0; 6] {
         return None;
     }
     let (generation, epoch) = owner.authority_report().tenure;
@@ -1821,7 +1826,7 @@ pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let volume = owner.tenure().active();
     Some(format!(
         "get-refusals g {generation} a {epoch} busy {busy} peer {peer} table {table} reads {reads} deadline \
-         {deadline} volume {}",
+         {deadline} followers {followers} volume {}",
         volume.as_str()
     ))
 }

@@ -9,8 +9,10 @@ use super::super::super::lookup_tests::lookup;
 use super::super::super::publication_tests::{DEADLINE, drain as serve, payload};
 use super::super::super::publish_tests::{TRIES, budget};
 use super::super::super::record::Crc32c;
-use super::super::super::recovery::checkpoint::{Checkpoint, ROW_LEN};
-use super::super::super::recovery::delta::{Block, Cause, Record, UNIT_LEN, room};
+use super::super::super::recovery::capture_tests::finish;
+use super::super::super::recovery::checkpoint::{Checkpoint, Members};
+use super::super::super::recovery::checkpoint_tests::payload_of;
+use super::super::super::recovery::delta::{Block, Cause, Record, UNIT_LEN};
 use super::super::super::recovery::delta_tests::{
     move_body, placed_body, remove as removal, sealed_bodies,
 };
@@ -20,7 +22,7 @@ use super::super::super::tables::release_extent;
 use super::super::super::tail_page::{TailPlace, settle_tail_unit};
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
-    Device, MEDIA, TestVolume, fenced, maintenance_len, step,
+    Device, MEDIA, TestVolume, block_write, fenced, maintenance_len, step,
 };
 use super::super::super::writable_tests::try_reserve_at;
 use super::super::super::{MetadataOutcome, Storage};
@@ -129,7 +131,6 @@ fn walk(storage: &Storage<TestPlatform>, counter: u32) -> (Cut, Vec<CaptureEntry
     };
     while turn().unwrap() > 0 {}
     cut.save(storage.capture_saved(counter).unwrap());
-    cut.state_places(storage.tail_payload().expect("a pool that shares tails"));
     (cut, walked)
 }
 
@@ -172,11 +173,11 @@ fn written(dev: &mut Device<'_, '_>, cut: &Cut) -> NamedCheckpoint {
 
 type Row = ([u8; 32], u16, u64);
 
-fn rows(unit: &[u8]) -> (u8, Vec<Row>) {
-    let payload = &unit[UNIT_LEN - room()..];
+fn rows(unit: &[u8; UNIT_LEN]) -> (u8, Vec<Row>) {
+    let (payload, stride) = payload_of(block_write(), unit);
     let count = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
     let row = |at: usize| {
-        let row = &payload[8 + at * ROW_LEN..][..ROW_LEN];
+        let row = &payload[8 + at * stride..][..stride];
         let mut place = [0; 8];
         place[..5].copy_from_slice(&row[75..80]);
         let tail = u16::from_le_bytes(row[68..70].try_into().unwrap());
@@ -198,11 +199,11 @@ fn row_of(rows: &[Row], n: u16) -> (u16, u64) {
 fn data_rows(stage: &StagedCheckpoint) -> Vec<Row> {
     let mut found = Vec::new();
     for unit in &stage.units()[1..] {
-        let (form, rows) = rows(&unit[..]);
+        let (form, rows) = rows(unit);
         assert_eq!(form, 2, "each data unit states form 2");
         found.extend(rows);
     }
-    let first = &stage.units()[0][UNIT_LEN - room()..];
+    let (first, _) = payload_of(block_write(), &stage.units()[0]);
     assert_eq!(first[20..24], [2, 0, 0, 0], "unit 0 states form 2");
     found
 }
@@ -313,6 +314,110 @@ fn a_member_that_a_fill_installed_is_written_with_its_unit_and_hit_at_it_behind_
             let mut reader = storage.register().unwrap();
             let read = read_or_miss(&mut reader, volume, control, &wide_key(3));
             assert_eq!(read.as_deref(), Some(&payload(&wide_key(3), PLAIN)[..]));
+        },
+    );
+}
+
+#[test]
+fn a_warm_start_joins_fills_to_a_page_at_once_over_the_form_that_states_places_alone() {
+    let (store, buffers) = (media(MEDIA), arena_maintaining(2, maintenance_len()));
+    for placed in [true, false] {
+        let storage = wide_with(|volume| volume.shared_tails = placed);
+        storage.pool().tail_units().permit();
+        let mut dev = attached(&storage, &buffers, &store);
+        publish(&storage, &mut dev, (1, PLAIN), None);
+        let counter = storage.start_capture(1024, true, 1024).unwrap();
+        let (cut, _) = walk(&storage, counter);
+        let named = written(&mut dev, &cut);
+        let session = dev.volume.authority.session().get();
+        drop(dev);
+        let journal = (Vec::new(), &[][..]);
+        loaded((&store, named, session), journal, |storage, volume, _| {
+            let joins = || storage.pool().tail_units().joins();
+            assert!(!joins(), "with no leave to write");
+            storage.pool().tail_units().permit();
+            assert_eq!(joins(), placed, "ahead of a Publish of the tenure");
+            live(storage, volume);
+            assert!(joins(), "behind it");
+        });
+    }
+}
+
+#[test]
+fn a_checkpoint_row_of_a_record_with_no_row_on_a_page_names_no_unit_in_a_member_s_former_slot() {
+    let (store, buffers) = (media(MEDIA), arena_maintaining(2, maintenance_len()));
+    let storage = sharing();
+    storage.pool().tail_units().permit();
+    let mut dev = attached(&storage, &buffers, &store);
+    let slot = |n: u16| {
+        let mut reader = storage.register().unwrap();
+        let lease = lookup(&mut reader, &wide_key(n), 4).expect("the key is published");
+        lease.id().slot_index()
+    };
+    let page = open_page(&storage, 2);
+    publish(&storage, &mut dev, (1, MEMBER), Some(page));
+    publish(&storage, &mut dev, (2, MEMBER), Some(page));
+    let former = slot(1);
+    invalidate(&storage, 1);
+    crate::storage::publication_tests::drain(&storage);
+    let mut later = 3..=storage.pool().records().len() as u16 + 1;
+    let later = later.find(|&n| {
+        publish(&storage, &mut dev, (n, PLAIN), None);
+        slot(n) == former
+    });
+    let later = later.expect("premise: a later record takes the slot");
+    end_page(&storage, page, 0);
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    let (cut, _) = walk(&storage, counter);
+    let found = data_rows(&staged(&dev, &cut).1);
+    assert_eq!(row_of(&found, later), (160, 0), "no row, no unit");
+    assert_eq!(row_of(&found, 2), (TAIL, page.unit()), "a row and its unit");
+}
+
+#[test]
+fn a_load_with_no_leave_to_write_serves_its_members_and_states_places_for_them_alone() {
+    let (store, buffers) = (media(MEDIA), arena_maintaining(2, maintenance_len()));
+    let storage = sharing();
+    storage.pool().tail_units().permit();
+    let mut dev = attached(&storage, &buffers, &store);
+    let page = open_page(&storage, 1);
+    publish(&storage, &mut dev, (1, MEMBER), Some(page));
+    publish(&storage, &mut dev, (2, PLAIN), None);
+    end_page(&storage, page, 0);
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    let (cut, _) = walk(&storage, counter);
+    let named = written(&mut dev, &cut);
+    let session = dev.volume.authority.session().get();
+    drop(dev);
+    let journal = (Vec::new(), &[][..]);
+    loaded(
+        (&store, named, session),
+        journal,
+        |storage, volume, control| {
+            let warm = volume.recovery_report().warm;
+            assert_eq!((warm.installed, warm.omitted_places), (2, 0));
+            live(storage, volume);
+            assert_eq!(counted(storage, page).0, 1, "its page holds the member");
+            assert!(!storage.pool().tail_units().joins(), "no fill joins a page");
+            let mut reader = storage.register().unwrap();
+            let read = read_or_miss(&mut reader, volume, control, &wide_key(2));
+            assert_eq!(read.map(|bytes| bytes[4..].to_vec()), Some(PLAIN.to_vec()));
+            let states = || {
+                let counter = storage.start_capture(1024, true, 1024).unwrap();
+                let (cut, walked) = walk(storage, counter);
+                finish(storage, counter).unwrap();
+                (walked.len(), cut.places().is_some())
+            };
+            assert_eq!(states(), (2, true), "the member keeps its place");
+            super::tail_tests::open_log(storage, volume);
+            invalidate(storage, 1);
+            assert_eq!(
+                states(),
+                (1, false),
+                "no member: the form of an ordinary cut"
+            );
+            storage.pool().tail_units().permit();
+            assert_eq!(states(), (1, true), "with the leave each cut states them");
         },
     );
 }
@@ -688,4 +793,21 @@ fn a_load_holds_to_its_room_the_pages_of_installed_members_and_counts_apart_each
         ]
     });
     assert_eq!(outcomes, expected.collect::<Vec<_>>());
+}
+
+mod sealed {
+    crate::storage::volume_fixture::sealed_too! {
+        a_checkpoint_row_of_a_record_with_no_row_on_a_page_names_no_unit_in_a_member_s_former_slot,
+        a_load_with_no_leave_to_write_serves_its_members_and_states_places_for_them_alone,
+        a_member_that_a_fill_installed_is_written_with_its_unit_and_hit_at_it_behind_a_warm_load,
+        a_warm_start_joins_fills_to_a_page_at_once_over_the_form_that_states_places_alone,
+        a_walked_member_s_row_names_its_unit_though_another_page_opened_it_ahead_of_the_encode,
+        a_side_list_entry_of_a_removed_and_of_a_replaced_member_keeps_its_unit,
+        a_unit_with_a_row_the_decode_refuses_reads_back_equal_and_stays_unverified,
+        a_load_counts_a_moved_member_at_the_unit_it_ends_with_and_skips_a_move_that_fits_no_member,
+        a_load_that_leaves_a_moved_member_out_keeps_the_unit_it_moved_to_until_the_first_publish,
+        a_removal_behind_a_move_takes_the_move_out_and_leaves_both_of_its_units_free,
+        a_member_whose_later_move_was_lost_is_at_the_unit_of_the_move_that_landed_and_its_row_s_unit_stays_taken,
+        a_load_holds_to_its_room_the_pages_of_installed_members_and_counts_apart_each_page_it_leaves,
+    }
 }

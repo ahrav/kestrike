@@ -15,7 +15,7 @@ use crate::storage::device::sim::{Media, QuiesceMode, SimControl, SimDisk};
 use crate::storage::layout::ObjectGeometry;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::pools_with;
-use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
+use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume, install_run};
 use crate::storage::{
     BufferArena, CommandToken, DeviceStatus, Operation, PoolKind, ReadEvent, ReadOp, ReadStatus,
     ServingAuthority, Storage, VerifiedReadInfo,
@@ -2965,6 +2965,10 @@ super::binding::head_form! {
     /// back to a cold open and reports `Bootstrapping` as the reason.
     #[test]
     fn a_warm_open_over_the_cell_s_arena_prints_its_peak_of_reads_and_a_shorter_patience_opens_cold() {
+        // `DEEP_STEPS` holds at 16 entries a tick. A build for the measure cell takes the shipped owner's tick.
+        if install_run() != 16 {
+            return;
+        }
         let shape = deep_shape();
         let deep = shape.cell_arena(TestPlatform::heap(4096));
         let one = shape.arena(TestPlatform::heap(4096));
@@ -11559,6 +11563,207 @@ fn an_owner_line_that_states_no_format_id_opens_cold_once_and_warm_behind_the_ne
     let hits = drive(&mut rig, dir, &mut tenure, &all(Op::Get));
     assert_eq!(hits, [Outcome::Hit; KEYS as usize]);
     stop(&mut rig, tenure).unwrap();
+}
+
+/// `launched` opens `dir` under the hooks of a fixture owner's launch. `in_service` is what the launch's words answer: whether they name the exercise `volume-in-service`.
+fn launched<'s, 'a>(
+    rig: &mut Sim<'a>,
+    dir: &std::path::Path,
+    storages: &'s Storages,
+    in_service: bool,
+) -> (OpenRecord, Tenure<'s, 'a, Capped<SimDisk>>) {
+    let (mut clock, running) = (|| Some(0), || false);
+    let mut hooks = super::commands::Windowed::of(&mut clock, 1, &running);
+    hooks.in_service = in_service;
+    let (record, tenure) = open(rig, dir, &shape(), storages, &mut hooks);
+    let tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    (record, tenure)
+}
+
+/// Rejects an open that takes a line without an ID in no launch, a load that compares such a line's absent ID, an open record that leaves out what the line stated or the volume's ID, and a clean stop behind it that writes no ID.
+#[test]
+fn volume_in_service_opens_an_authorized_line_without_an_id_warm_and_records_the_volume_s_id() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, dir, &storages);
+    let versioned = |op: Op, key: u64| Request {
+        version: if key == 3 { 2 } else { 1 },
+        ..request(op, key)
+    };
+    let again = [versioned(Op::Fill, 3)];
+    for fills in [all(Op::Fill).as_slice(), &again] {
+        let acked = drive(&mut rig, dir, &mut tenure, fills);
+        assert!(acked.iter().all(|&outcome| outcome == Outcome::Acked));
+    }
+    let earlier = OwnerFile {
+        format: None,
+        ..clean_stop(&mut rig, tenure).unwrap()
+    };
+    authorized_owned(&rig, dir, earlier.line(), shape().bytes);
+    // The format's ID stands at bytes 24 to 39 of the root block in slot A.
+    let root: String = (rig.media.borrow()[24..40].iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+
+    let storages = Storages::default();
+    let (record, mut tenure) = launched(&mut rig, dir, &storages, true);
+    let read = (record.open, record.reason_code.as_str(), record.fallback);
+    assert_eq!(read, (Opened::Warm, "Open", false));
+    let row = owner::opened_row(&record, Some(&tenure));
+    let compared = super::binding::FORMAT_IDS;
+    let stated = serde_json::json!({"owner_line": "stated none", "volume": root});
+    assert_eq!(row.get("format_id"), compared.then_some(&stated));
+    let line = super::exercise::open_row(&super::exercise_tests::base(dir), 1, row);
+    let opening = super::rules::Opening::parse(&line).expect(&line);
+    assert_eq!((opening.open, opening.owner_file), (Opened::Warm, true));
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.holds_version = true;
+    for key in 0..KEYS {
+        assert_eq!(ops.start(key, versioned(Op::Get, key)), None);
+        assert_eq!(drained(&mut ops, || {}), [(key, Outcome::Hit)]);
+    }
+    drop(ops);
+
+    let later = clean_stop(&mut rig, tenure).unwrap();
+    let written = later.format.map(|id| format!("{id:032x}"));
+    assert_eq!(written, compared.then_some(root));
+    let storages = Storages::default();
+    let (record, tenure) = launched(&mut rig, dir, &storages, false);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
+    let row = owner::opened_row(&record, Some(&tenure));
+    assert_eq!(row.get("format_id"), None, "the line states its ID");
+    stop(&mut rig, tenure).unwrap();
+}
+
+/// Rejects, row by row, an open that takes a line without an ID in every launch, one that compares no ID under the exercise's word, one that takes such a line with no authorization of its digest, and one that takes it over a volume that read no ID.
+#[test]
+fn beside_the_line_of_volume_in_service_each_line_and_launch_opens_cold_as_before() {
+    struct Row {
+        what: &'static str,
+        other: bool,
+        authorized: bool,
+        in_service: bool,
+        rooted: bool,
+        code: &'static str,
+        loads: u32,
+    }
+    let taken = Row {
+        what: "",
+        other: false,
+        authorized: true,
+        in_service: true,
+        rooted: true,
+        code: "Unauthorized",
+        loads: 0,
+    };
+    let rows = [
+        Row {
+            what: "another launch",
+            in_service: false,
+            ..taken
+        },
+        Row {
+            what: "another ID",
+            other: true,
+            code: "OtherDevice",
+            loads: 1,
+            ..taken
+        },
+        Row {
+            what: "no authorization",
+            authorized: false,
+            ..taken
+        },
+        Row {
+            what: "no ID on the volume",
+            rooted: false,
+            code: "OtherDevice",
+            loads: 1,
+            ..taken
+        },
+    ];
+    let compared = super::binding::FORMAT_IDS;
+    for row in rows {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let file = stopped_clean_in(&mut rig, dir);
+        let format = file.format.filter(|_| row.other).map(|id| id ^ 1);
+        let line = OwnerFile { format, ..file }.line();
+        match row.authorized {
+            true => authorized_owned(&rig, dir, &line, shape().bytes),
+            false => owned(dir, &line, shape().bytes),
+        }
+        if !row.rooted {
+            rig.media.borrow_mut()[..2 * crate::storage::IO_UNIT].fill(0);
+        }
+        let stops = rig.stops;
+        let storages = Storages::default();
+        let (record, mut tenure) = launched(&mut rig, dir, &storages, row.in_service);
+        let read = (record.open, record.reason_code.as_str(), record.fallback);
+        let stated = owner::opened_row(&record, Some(&tenure));
+        assert_eq!(stated.get("format_id"), None, "{}", row.what);
+        let gets = drive(&mut rig, dir, &mut tenure, &[request(Op::Get, 3)]);
+        if compared || !row.authorized {
+            assert_eq!(read, (Opened::Cold, row.code, true), "{}", row.what);
+            assert_eq!(rig.stops - stops, row.loads, "{}: warm loads", row.what);
+            assert_eq!(gets, [Outcome::Miss], "{}", row.what);
+        }
+        stop(&mut rig, tenure).unwrap();
+    }
+}
+
+/// Rejects an answer to `Attach::unstated` by the hook of any other caller of `open`: the two measures' gates, the batch cell's limit, or one added later. A type without the method keeps the trait's `false`.
+#[test]
+fn the_fixture_owner_s_hook_alone_answers_for_a_line_without_an_id() {
+    let cells = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cells, &cells, &mut tree);
+    let holding = |text: &str| {
+        let held = tree.iter().filter(|(_, source)| source.contains(text));
+        let mut paths: Vec<_> = held.map(|(path, _)| path.as_str()).collect();
+        paths.sort_unstable();
+        paths
+    };
+    let answers = holding(concat!("fn unst", "ated(&self)"));
+    assert_eq!(answers, ["cell/commands.rs", "cell/owner.rs"]);
+    let commands = include_str!("commands.rs");
+    let (_, hook) = (commands.split_once("\nimpl Attach for Windowed<'_> {\n")).unwrap();
+    let (hook, _) = hook.split_once("\n}\n").unwrap();
+    let answer = concat!("fn unst", "ated(&self)");
+    assert_eq!(
+        (
+            hook.matches(answer).count(),
+            commands.matches(answer).count()
+        ),
+        (1, 1)
+    );
+    let default = format!("{answer} -> bool {{\n        false\n    }}");
+    let owner = include_str!("owner.rs");
+    assert_eq!(
+        (
+            owner.matches(&default).count(),
+            owner.matches(answer).count()
+        ),
+        (1, 1)
+    );
+    // The start tree holds no batch cell.
+    if super::binding::FORMAT_IDS {
+        let hooks = holding(concat!("> Attach ", "for "));
+        let read = [
+            "batch/run.rs",
+            "cell/owner.rs",
+            "cell/phases.rs",
+            "cell/plan_tests/composed/run.rs",
+        ];
+        assert_eq!(hooks, read, "premise: the walk reads each other hook");
+    }
 }
 
 #[test]
