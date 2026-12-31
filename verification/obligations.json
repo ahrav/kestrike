@@ -12100,6 +12100,27 @@
       "reference": "OpenReason and the coded! lists in storage/volume/open.rs; the Display of SpdkAttachError in storage/device/spdk/disk.rs"
     },
     {
+      "id": "each-alarm-row-fires-over-a-hold-as-its-shape-gives",
+      "property": "fp-mon-01-fp-mon-03-fp-mon-04; FiringCountsByRowShape",
+      "transition": "each row of failover/report/alarms.json read by the test-only reference evaluator over series composed from the last records of the row's own control and clean twin, sealed by Writer::seal or StatusWriter::seal, or by the fixtures' own writer in the form of an earlier schema and accepted by Reader::accept or StatusReader::accept, with evaluation instants for the gaps of an absent row and with the count of a delta or a flat row laid on the accepted views",
+      "invariant": "each row of the shipped catalog fires as the shape that its own fields give, over three series that the case composes for it. A STANDING HOLD, in which the row's condition holds at one unchanged value (for a flat row behind its baseline, for a delta row by rises that keep its window's sum at the threshold or above it, for an absent row by a silence behind a status), fires it once. A HOLD THAT RETURNS, behind a clear stretch as long as the larger of its window in reports and its again count, or longer than its window in microseconds, fires it twice. RECORDS THAT HOLD AND CLEAR IN TURN fire it at each return where its window is one report, at none where its window is more reports, on each burst that a sum below the threshold parts from the last one where a delta row's window is in microseconds, and at each gap longer than its window for an absent row. TWO EXCEPTIONS GO AHEAD OF THESE COUNTS: a delta row of again 0 fires on each rise of each series; and an above row of the report, a row over entries.retention and a row over entries.ended_exit fire once over each of the three series, the first two twice where the hold returns in a later tenure, and the last twice where it returns with another pair of tenure and operation in its ended exit; the case reads the shape from the row's operator, source, signal, window and again count and holds no row by its id, so a row that joins the catalog is held as it stands, and a row whose operator the case composes no series for fails it",
+      "job": "workspace",
+      "tests": [
+        "failover::report::alarm_tests::census::every_row_fires_over_a_standing_a_returning_and_a_flipping_hold_as_its_shape_gives"
+      ],
+      "controls": [
+        {
+          "test": "failover::report::alarm_tests::census::a_standing_hold_cut_by_one_clean_record_is_refused",
+          "violation": "fires 2 times over one standing hold"
+        },
+        {
+          "test": "failover::report::alarm_tests::census::a_tenure_row_judged_as_one_that_fires_at_each_start_is_refused",
+          "violation": "stands behind its condition's end"
+        }
+      ],
+      "reference": "the counts of each shape as the case states them, apart from the evaluator, over failover/report/alarms.json and the fixtures of failover/report/alarm_tests/controls.rs; a pass shows the answer of the reference evaluator, which is compiled for tests only, over composed series of one writer whose steps stand one apart on the receive clock, the steps of a silence with no record, and shows nothing of an external evaluator; the count laid on an accepted view passes no check of the writer or the reader; no series holds a late or repeated record, a second boot of the writer, an omitted entry or zone part, a record that a guard sets aside, or a count at the level a row reads as saturated; that a row fires at each return of its condition under a window of one report, or once a tenure, is what the catalog defines, and a pass shows neither the instant of each firing, nor the answer of a positive row of again 0 whose count rises while its condition holds, nor that the number of its firings suits an operator"
+    },
+    {
       "id": "each-claim-holding-exit-ends-in-the-rule",
       "property": "P-CO-N12",
       "transition": "each early exit of the storage interface that returns an error, or drops its owner, after the call claimed a slot, an extent, a sequence block or an index place: the slot and extent claim, the fill reservation's revalidation, the promise and the builder's placement, publication, the drop of a reservation, a fill or a completed owner with the pool gate free and busy, a reservation's refused cancel, written with the pool gate free and unwritten with it busy, a written fill's abort with the pool gate free and an unwritten fill's abort with it busy, a builder's unfunded retry, a builder's cancel with the pool gate free and busy, a builder's drop, which takes no gate, and a return to another storage; these exits have no listed test: the ones only a forged table reaches, which are the fill record check's Corrupt for an undecodable record word, the fill reservation's Corrupt from a malformed chain walk, place step or reserve_pair, and publication's Corrupt from its record check and from an empty place word; the fill reservation's IndexFull at a chain's depth bound or on an empty overflow stack, which leaves through the return the listed bracket refusal reaches; the Contended of PlacingFill::reserve_storage that only follows a caught unwind; and publication's refusal at the capture's pool gate try",
