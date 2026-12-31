@@ -672,8 +672,8 @@ exec "$@"
 /// ends the run at 77. The stand-ins [`KEEPS`] and a `mount` that ends at 1 are such a host on
 /// every host. There the probe of [`Lane::mount_kept`] passes, since it carries the words of
 /// [`Lane::over_mount`], and the case keeps the line of a refused mount: it does not say that
-/// the host makes no namespace. Under `KESTRIKE_REQUIRE_BODY` it fails with the run that ended
-/// at 77.
+/// the host makes no namespace. Under `KESTRIKE_REQUIRE_BODY` it fails with the premise of that
+/// line and the run that ended at 77.
 #[test]
 fn a_lane_over_a_mount_keeps_the_line_of_a_refused_mount_where_unshare_makes_the_namespace() {
     const NAME: &str =
@@ -682,11 +682,11 @@ fn a_lane_over_a_mount_keeps_the_line_of_a_refused_mount_where_unshare_makes_the
         let mount = "#!/bin/sh\nexit 1\n";
         return over_a_mount(NAME, &[("unshare", KEEPS), ("mount", mount)]);
     }
-    let refused = "Run { code: Some(77), ";
+    let refused = "no mount in a user namespace here: Run { code: Some(77), ";
     not_run(
         REFUSED,
         NAME,
-        &format!("not run: no mount in a user namespace here: {refused}"),
+        &format!("not run: {refused}"),
         &format!("not run where KESTRIKE_REQUIRE_BODY requires the case's body: {refused}"),
     );
 }

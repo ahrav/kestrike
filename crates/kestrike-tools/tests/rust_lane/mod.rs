@@ -507,11 +507,11 @@ impl Lane {
 
     /// `unshared` runs `true` under `unshare` with `spaces`, the words a case gives `unshare` for
     /// the namespaces of its run, and returns the run, which exits 0 where the host makes those
-    /// namespaces for this user. It is the probe of the lane cases, and it stands ahead of a run
-    /// with the same words: [`PRIVATE`] for [`Lane::under_mounts`], [`UNCHANGED`] for
-    /// [`Lane::over_mount`]. The probe runs in the lane's environment, so a stand-in `unshare` on
-    /// the lane's `PATH` answers it as it answers the run. The case words its own line for a host
-    /// that makes no such namespace.
+    /// namespaces for this user. It is the probe of the lane cases. A probe with [`PRIVATE`] stands
+    /// ahead of its run. [`Lane::mount_kept`] makes the probe with [`UNCHANGED`] behind the run
+    /// of [`Lane::over_mount`], to read that run's exit of 1. The probe runs in the lane's
+    /// environment, so a stand-in `unshare` on the lane's `PATH` answers it as it answers the
+    /// run. A caller reports a failed probe through [`namespaced`] or with a line of its own.
     pub(crate) fn unshared(&self, spaces: &[&str]) -> Run {
         let mut probe = self.command("unshare");
         probe.args(spaces).arg("true");
@@ -529,19 +529,14 @@ impl Lane {
     ///
     /// # Panics
     ///
-    /// `mount_kept` panics where [`namespaced`] does, where the mount failed and
-    /// `KESTRIKE_REQUIRE_BODY` is set, and where the lane's exit, its failure file or the entry
-    /// beyond the mount differs.
+    /// `mount_kept` panics where [`namespaced`] does, where [`unrun`] does for a refused mount,
+    /// and where the lane's exit, its failure file or the entry beyond the mount differs.
     pub(crate) fn mount_kept(&self, step: &Run, evidence: &str, held: &str, tree: &Path) -> bool {
         if !namespaced(&self.unshared(&UNCHANGED)) {
             return false;
         }
         if step.code == Some(77) {
-            assert!(
-                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
-                "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {step:?}"
-            );
-            eprintln!("not run: no mount in a user namespace here: {step:?}");
+            unrun(&format!("no mount in a user namespace here: {step:?}"));
             return false;
         }
         assert_eq!(step.code, Some(1), "{held}: {step:?}");
