@@ -904,7 +904,7 @@ more over the text whose two joins of the prefix model keep `reuses` and `loose`
 `join_recorded.json` the seven case rows of the join of prefix with saturation took the digest of their
 `case.qnt` over it.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
-`tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
+`tenure_fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in
 `added_cases.json` and take no row of these recordings;
 `crates/kestrike-tools/src/quint_check/tenure/resume_tests.rs` holds each of them to its argv and to
@@ -4894,7 +4894,7 @@ text of each `measure-` tool names the tool before it and the tool behind it on 
 | Step | Tool | Reads | Writes |
 | --- | --- | --- | --- |
 | 1 | `measure-tape` | a workload file and a seed | the run's tape; `fio-job` and `fio-shape-job` write the fio job file of the raw mode |
-| 2 | `measure-composed` | a composed workload file and a seed; `judge` reads the samples file and the composed file of one composed run | the composed tape; `judge` writes that run's `MEASURE` lines |
+| 2 | `measure-composed` | a composed workload file and a seed; `judge` reads the samples file and the composed file of one composed run; `record` reads those three files and the cell's `cell-record`, and `spells` that record alone | the composed tape; `judge` writes that run's `MEASURE` lines, `record` the run's record, and `spells` the record's `SPELLS`, `SPELL` and `SECOND` lines |
 | 3 | `measure-symbols` | the built binary `kestrike-measure` | one line with the binary's SHA-256 and `passed`, or one line for each symbol it refuses |
 | 4 | `kestrike-measure` | the cell's `KESTRIKE_CELL_` variables and the workload file; `measure` starts `measure-tape tape` and `measure-judge samples` from the tools binary | the run's samples file `cell-samples`, its `MEASURE` lines and its `RECORD` line |
 | 5 | `measure-host` | the state directories of the owners that ran in step on one host, and the workload file; `run` takes drives, their ceilings and the binary `kestrike-measure`, and `share` the series it writes with the records they name | the `HOST` lines of the host, and the `SHARE` lines of a series; `--record` writes the record of either |
