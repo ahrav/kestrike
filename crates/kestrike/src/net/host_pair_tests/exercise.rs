@@ -431,7 +431,12 @@
 //!   passed` and fails; behind checks that ended so it first removes the marker they wrote, as it does
 //!   where the clock behind the checks reads ahead of the minute, with a line of its own. The wait
 //!   for the minute pauses 2,100 s in all at the most, and a clock that reads 0 or that reads behind
-//!   its last reading ends it, each with a line of its own. A check that turns the kill down gives
+//!   its last reading ends it, each with a line of its own. The bound counts every pause, so a
+//!   pause that ends short by the host's clock is paused on only as far as the bound leaves: a
+//!   first pause of the whole 2,100 s that ends a second short is turned down. No host case
+//!   reaches that corner, since the word counts its 2,100 s from a reading ahead of every act, and
+//!   the bind and the start stand between that reading and the wait: the first pause is shorter
+//!   than the bound by their seconds. A check that turns the kill down gives
 //!   its line, and nothing follows it. Behind the acts that stand ahead of the signal's command the
 //!   clock is read once more, directly ahead of that command: outside the minute, or in its last
 //!   10 s, no signal is sent; the marker goes where those acts laid nothing, and stays, with the
