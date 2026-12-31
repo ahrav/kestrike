@@ -1294,9 +1294,12 @@ Before listing a path, check which deferred tests read or include
 the file, compile it or link the code it supplies. Check directory
 walks and follow Cargo dependencies, including build and test
 dependencies. Check again at the reserved tree. Name the dependent
-tests in the table. A dependency alone does not require the full gate
-first. For example, the campaign supervisor's hardware tests link the
-tools crate. Clippy checks that they compile. Only the reserved full
+tests in the table. Use the full gate first if any deferred test reads
+or includes the changed file, directly or through a helper. Check
+directory scans and paths assembled at run time too. Tests that only
+compile or link the changed code can run after publication. For example,
+the campaign supervisor's hardware tests link the tools crate.
+Clippy checks that they compile. Only the reserved full
 run checks their behavior, so a failure there can stop later pushes.
 
 For each class record its exact paths, both profile digests,
@@ -1318,17 +1321,43 @@ When splitting a test target, run a filter and its complement. Check
 the combined list of case names and counts against the whole target.
 Count ignored cases separately and run doc tests once.
 
-In a separate build directory run these three targets of `kestrike`
-on four test threads each, with the full gate's memory checks.
-Require a passing case for each filter. The library and sizing tests
-read the tools tests, the sizing and client guides and the activation
-and bind-volume runbooks.
+Run the following five targets of `kestrike` in a separate build
+directory. Pass all filters for a target in one invocation, with four
+test threads. Require a pass for every filter and the full gate's
+memory checks. A filter can match several cases.
 
-| Cargo target | Test filters |
+| Cargo target | Filter | What it checks |
+| --- | --- | --- |
+| `--lib` | `bind::binder_tests::` | Bind and client guides |
+| `--lib` | `bind::reading_label_tests::` | Bind runbook |
+| `--lib` | `gates_closed_tests::` | Gate sources and tools tests |
+| `--lib` | `sequences_closed_tests::` | Sequence sources and tools tests |
+| `--lib` | `bind::lock_file_tests::` | Held lock |
+| `--lib` | `bind::route_step_lock_tests::` | Route lock |
+| `--lib` | `clients_closed_tests::` | Crate manifests and binary sources |
+| `--lib` | `native::hosted_tests::a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes` | Client unit |
+| `--lib` | `bind::attachment_change_tests::the_boot_s_run_binds_the_owner_who_stays_behind_a_reboot_at_each_act_of_a_planned_leaving` | Retirement runbook |
+| `--lib` | `oracle::reach_guard_tests::the_guard_prints_the_sync_command_the_guide_gives` | Simulation guide |
+| `--test failover_unit` | `host::plan::sizing::tests::` | Sizing, client and activation guides |
+| `--test failover_unit` | `failover::rollout::tests::rule_rows::` | Activation rules |
+| `--test failover_unit` | `host::exit_tests::` | All failover runbooks |
+| `--test failover_unit` | `failover::report::alarm_tests::status_rows::` | Alarm index and reconciler guide |
+| `--test failover_unit` | `failover::rollout::tests::landed::the_mappings_break_s_road_names_the_wave_runbook_s_step_on_a_host_s_crossing` | Wave runbook |
+| `--test failover_unit` | `host::time_namespace::tests::the_assumptions_record_names_the_check_by_two_of_its_lines` | Storage assumptions |
+| `--test storage_unit` | `storage::device::spdk::rollback_tests::` | Controller rollback in the bind runbook |
+| `--bin kestrike-bind` | `tests::` | Bind command and runbook |
+| `--test cell_unit` | `storage::device::spdk::hardware_tests::cell::peer_tests::` | Cell peer protocol |
+
+Keep these inputs on the full gate. Their other readers fall outside
+the filters above.
+
+| Input | Other readers |
 | --- | --- |
-| `--lib` | `bind::binder_tests::`, `bind::reading_label_tests::`, `gates_closed_tests::`, `sequences_closed_tests::` |
-| `--test failover_unit` | `host::plan::sizing::tests::` |
-| `--test cell_unit` | `storage::device::spdk::hardware_tests::cell::peer_tests::` |
+| `docs/agents/reconciler.md` | `kestrike-reconciler` service tests |
+| `docs/agents/tools.md`, `docs/agents/sim-hosts.md` | `spdk-sys` selection tests |
+| `README.md` and `RB-unknown-write.md` under `docs/runbooks/failover/` | `kestrike` test target `record_cli` |
+| `crates/kestrike-tools/tests/measure/` | Cell, io2 and io2 ceiling tests |
+| `crates/kestrike-tools/tests/measure_compare/` | Network host pair tests |
 
 Keep the worker's other build settings and thread limits. Only the
 remaining tests of other crates may wait. Record each result under its
