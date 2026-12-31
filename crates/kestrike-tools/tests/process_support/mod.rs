@@ -1595,6 +1595,16 @@ pub(crate) fn answering(
     call: libc::c_long,
     mut answer: impl FnMut(usize) -> libc::seccomp_notif_resp + Send + 'static,
 ) -> std::sync::mpsc::Receiver<()> {
+    reporting(call, move |index, _| answer(index))
+}
+
+/// `reporting` is [`answering`] with an `answer` that also takes the six argument words of the
+/// reported call. The kernel holds the calling thread ahead of the call until the listener's
+/// thread has sent the response, so `answer` runs while that thread stands inside the call.
+pub(crate) fn reporting(
+    call: libc::c_long,
+    mut answer: impl FnMut(usize, [u64; 6]) -> libc::seccomp_notif_resp + Send + 'static,
+) -> std::sync::mpsc::Receiver<()> {
     let (hand, taken) = std::sync::mpsc::channel::<OwnedFd>();
     let (told, answers) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -1624,7 +1634,7 @@ pub(crate) fn answering(
             if unsafe { libc::ioctl(listener.as_raw_fd(), receive, &raw mut notice) } != 0 {
                 return;
             }
-            let mut response = answer(index);
+            let mut response = answer(index, notice.data.args);
             response.id = notice.id;
             // SAFETY: the `ioctl` reads `response`, which lives through the call.
             if unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) } != 0 {
