@@ -133,7 +133,9 @@ impl<C: Case> Episode<'_, C> {
     /// `finish` returns [`Failure::Refused`] before any wait once [`Episode::cleanup`] has
     /// started.
     /// [`Failure::Refused`] for a section that holds `case_exit`; the system error of a wait, a
-    /// signal or a mark; [`Failure::Interrupted`] from a wait, the judge or a read of `record`;
+    /// signal or a mark; the system error of a hardware manifest's path that does not resolve,
+    /// which a credited receipt meets ahead of the judgment; [`Failure::Interrupted`] from a
+    /// wait, the judge or a read of `record`;
     /// [`Failure::Unreadable`] for a credited receipt without `manifest_sha256` or for a
     /// `case_seconds` that is not a number; [`Failure::Overflow`] for a `case_seconds` or an effect
     /// timeout whose whole seconds pass the largest float, returned before the wait it bounds;
