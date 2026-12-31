@@ -119,12 +119,17 @@
 //! host, and for each one it finds it writes a line into
 //! `rte_build_config.h`, a header the digest below covers. Under the patch
 //! it finds none of the five on any host, so an install built from the
-//! patch set holds none of those lines, and the header check refuses an
-//! install that holds one. The configuration's other lookups stand: the
-//! hosts of the install records hold libnuma with `numaif.h`, `execinfo.h`,
-//! `linux/userfaultfd.h` and the pkg-config metadata of OpenSSL, the
-//! records' headers hold the lines those write, and `install.sh build` ends
-//! ahead of its clone on a host that lacks one, by its name.
+//! patch set holds none of those lines. The header check refuses an
+//! install that holds one against a record taken from an install with
+//! none of the five lines, as each shipped record is. It is no check of
+//! the patch itself: an install built without the patch on a host with
+//! none of the five digests alike, and a record regenerated from an
+//! install that holds such a line accepts that install. The configuration's
+//! other lookups stand: the hosts of the install records hold libnuma with
+//! `numaif.h`, `execinfo.h`, `linux/userfaultfd.h` and the pkg-config
+//! metadata of OpenSSL, the records' headers hold the lines those write, and
+//! `install.sh build` ends ahead of its clone on a host that lacks one, by
+//! its name.
 //!
 //! The build accepts a mismatch between `INSTALL_PATCHES` and
 //! `COMMIT_PATCHES`.
