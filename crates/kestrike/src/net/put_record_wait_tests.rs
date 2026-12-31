@@ -252,6 +252,11 @@ fn the_wait_ends_one_answer_ahead_of_the_put_s_own_deadline_with_object_pressure
                 "opened {opened}: the wait ends with the status of a refused record, ahead of the deadline at which \
                  the client gives up and reads the outcome as unknown: {report:?}"
             );
+            assert_eq!(
+                super::owner_entry_tests::uploads(scene).0.journal,
+                Some(1),
+                "opened {opened}: the host's report counts the PUT among those the journal had no room for"
+            );
             scene.turns(20);
             assert_eq!(
                 (scene.live(), held(scene), scene.visible(10)),
