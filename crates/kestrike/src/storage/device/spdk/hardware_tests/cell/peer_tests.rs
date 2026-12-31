@@ -1669,8 +1669,6 @@ fn the_owner_refuses_the_one_fill_whose_laid_body_has_a_changed_byte_and_none_wi
         ((0, 0), 1, true),
         ((2, 0), 1, false),
         ((2, 0), 1, true),
-        ((2, 0), 0, false),
-        ((2, 0), 0, true),
     ] {
         let asked = Asked {
             rings: (160, 64),

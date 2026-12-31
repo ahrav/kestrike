@@ -6141,7 +6141,7 @@ fn published_under_another(dir: &Path, name: &str, bytes: &[u8]) -> (Published, 
     let publish = || state::published(dir, name, bytes);
     let (published, reached) = super::owner_tests::scripted(unsynced, observe, publish);
     let failed = |(step, took): &(RecordStep, Option<super::binding::Scripted>)| {
-        *step == RecordStep::DirectorySync && took.is_some()
+        *step == RecordStep::DirectorySync && *took == Some(eio_on(dir))
     };
     assert!(reached.iter().any(failed), "the sync took the error");
     (
@@ -6394,23 +6394,24 @@ fn a_merge_removes_its_own_record_and_samples_file_behind_two_failed_writes_of_t
 }
 
 /// The volume gets the blocks of the unlinked samples file back at the file's last close, and on a full one the record of
-/// exit 1 behind that unlink needs them. So the merge holds that file open over no later write of its record. In the second
-/// row another writer's file takes the samples' name behind the unlink. It stays at the retraction that a failed write of the
-/// record brings, and the merge, which has no file to compare it with, names it as a removal that failed.
+/// exit 1 behind that unlink needs them. So the merge holds that file open over no later write of its record. The case holds
+/// a descriptor of its own, so no other file takes the inode number, and that one alone is left at each such write. In the
+/// second row another writer's file takes the samples' name behind the unlink. It stays at the retraction that a failed write
+/// of the record brings, and the merge, which has no file to compare it with, names it as a removal that failed. In the third
+/// row the directory's sync behind the unlink fails, which the merge names, and the file is let go all the same.
 #[test]
 fn a_merge_holds_its_unlinked_samples_file_open_over_no_later_write_of_its_record() {
     use super::binding::{RecordStep, eio_on};
     use std::os::unix::fs::MetadataExt;
     let identity = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
-    let open_here = |file: Option<(u64, u64)>| {
+    let open_here = |file: &std::fs::File| {
+        let file = identity(file.metadata().unwrap());
         let entries = std::fs::read_dir("/proc/self/fd").unwrap();
         let files = entries.filter_map(|entry| std::fs::metadata(entry.ok()?.path()).ok());
-        files
-            .filter(|meta| Some(identity(meta.clone())) == file)
-            .count()
+        files.filter(|meta| identity(meta.clone()) == file).count()
     };
-    let unsynced = std::io::Error::from_raw_os_error(libc::EIO).kind();
-    for taken in [false, true] {
+    let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    for row in ["removed", "taken", "unsynced"] {
         let pair = Pair::golden();
         let (mut records, mut wrote, mut planted) = (0, None, None);
         let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
@@ -6420,29 +6421,45 @@ fn a_merge_holds_its_unlinked_samples_file_open_over_no_later_write_of_its_recor
                 let (published, _) =
                     super::owner_tests::scripted(outcomes, Box::new(|_| {}), publish);
                 let file = published.0.as_ref().expect("the file handed back");
-                wrote = Some(identity(file.metadata().unwrap()));
-                assert_eq!(open_here(wrote), 1, "the look finds an open file");
+                let own = wrote.insert(file.try_clone().unwrap());
+                assert_eq!(open_here(own), 2, "the look finds an open file");
                 return Some(published);
             }
             records += 1;
-            assert_eq!(open_here(wrote), 0, "at write {records} of the record");
-            (taken && records == 1).then(|| {
+            let own = wrote.as_ref().expect("the samples go ahead of the record");
+            assert_eq!(open_here(own), 1, "{row}: at write {records} of the record");
+            (row == "taken" && records == 1).then(|| {
                 planted = Some(another_takes(&dir.join(CELL_SAMPLES)));
                 (None, Err(std::io::ErrorKind::StorageFull.into()))
             })
         };
-        let (exit, printed, notes) = retiring(&pair, &mut scripted);
-        let first = format!("{CELL_SAMPLES}: {unsynced:?}");
+        let mut retire = |dir: &Path, name: &str, held: &[std::fs::File]| {
+            let fails = row == "unsynced" && name == CELL_SAMPLES;
+            let outcomes = (fails.then(|| (RecordStep::DirectorySync, eio_on(dir)))).into_iter();
+            let retire = || super::merge::retired(dir, name, held);
+            super::owner_tests::scripted(outcomes.collect(), Box::new(|_| {}), retire).0
+        };
+        let mut out = Vec::new();
+        let (exit, notes) = retiring_to(&pair, &mut out, &mut scripted, &mut retire);
+        let printed = String::from_utf8(out).unwrap();
+        let printed = printed.trim().strip_prefix("RECORD ").unwrap();
+        let printed: Value = serde_json::from_str(printed).unwrap();
+        let first = format!("{CELL_SAMPLES}: {eio:?}");
         let staying = format!("{CELL_SAMPLES}: its removal failed: AlreadyExists");
-        let (writes, named, refusal) = match taken {
-            false => (1, vec![], first),
-            true => {
+        let unsynced = format!("{CELL_SAMPLES}: its removal failed: {eio:?}");
+        let (writes, named, refusal) = match row {
+            "removed" => (1, vec![], first),
+            "taken" => {
                 let refusal = format!("{first}; {RECORD}: StorageFull; {staying}");
                 (3, vec![staying], refusal)
             }
+            _ => {
+                let refusal = format!("{first}; {unsynced}");
+                (1, vec![unsynced], refusal)
+            }
         };
-        assert_eq!((exit, records), (1, writes), "{printed}");
-        assert_eq!(notes, named);
+        assert_eq!((exit, records), (1, writes), "{row}: {printed}");
+        assert_eq!(notes, named, "{row}");
         assert_eq!(printed["refusal"], refusal.as_str());
         assert_eq!(stored(&pair), Some(printed));
         let stands = pair.run.path().join(CELL_SAMPLES);

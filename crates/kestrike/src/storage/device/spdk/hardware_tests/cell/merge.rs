@@ -272,7 +272,9 @@ inode: an entry of another writer that it finds at either name stays there, what
 in the same two places, and a sync of the directory that fails beside it is named there as a failed removal.
 An entry that stands at a name whose writes handed the merge no file, as behind an unlock that failed after the
 rename, can be the merge's or another writer's: the merge leaves it and names it as a removal that failed with
-AlreadyExists. Where an earlier write of the record handed it a file and a later one none, an entry that is
+AlreadyExists. Once the last link of the samples file is gone behind the merge's removal, the merge lets that
+file go as well: an entry that it finds at the name then is another writer's, stays, and is named in the same way.
+Where an earlier write of the record handed it a file and a later one none, an entry that is
 none of its files is named as another writer's, and it can be the merge's own record of exit 1.
 Ahead of each write of the record behind the first the merge looks at the name in the same way, where an
 earlier write handed it a file; where none did, it has nothing to compare an entry with, takes no look and
@@ -2828,9 +2830,10 @@ fn cleared(state: &Path, remove: &mut Remove<'_>) -> Result<(), String> {
 /// entry. `held` are the files that this merge's publications under `name` handed back. Each removal goes
 /// through [`state::unlinked`], by device and inode and under the limit that its doc states. Where `retired`
 /// removed no file of `held`, it makes one further sync of `dir`, since the publication's rename may have no sync
-/// behind it. Where `held` is empty no publication handed a file back, and `retired` removes nothing: an entry
-/// that then stands at the name can be a record whose publication failed at the unlock behind its rename or a
-/// file of another writer, and `retired` returns an error of kind `AlreadyExists` for it.
+/// behind it. Where `held` is empty no publication handed a file back, or the samples file that one handed back has no
+/// link left, and `retired` removes nothing. An entry that then stands at the name can be a record whose publication
+/// failed at the unlock behind its rename or a file of another writer, and `retired` returns an error of kind
+/// `AlreadyExists` for it.
 ///
 /// Returns the errors it met. Where another writer's entry stands at the name, which stays there, the first is
 /// the error that [`state::replaced`] reads true for. The error of the further sync follows it, or that of the sync
@@ -2889,8 +2892,8 @@ struct Closing<'c, 'e> {
     state: &'c Path,
     publish: &'c mut Publish<'e>,
     retire: &'c mut Retire<'e>,
-    /// The files that the publications of the record and of the samples handed back, the oldest first. A removal that
-    /// leaves no file of the samples at their name lets the samples' go.
+    /// The files that the publications of the record and of the samples handed back, the oldest first. Behind a removal
+    /// of its own `samples` keeps the files that still have a link.
     records: Vec<File>,
     samples: Vec<File>,
     /// The record prepared for standard output. Behind the last publication it gains the notes of the removals
@@ -2915,6 +2918,13 @@ impl Closing<'_, '_> {
             false => &self.samples,
         };
         let errors = (self.retire)(self.state, name, held);
+        // The volume gets the blocks of an unlinked file back at its last close, and the next record can need them, so the
+        // samples' go once no link of theirs is left. A file that another writer's entry replaced stays for the next look at
+        // the name. The files of the record are small, and the look ahead of its next write compares with them.
+        if name == SAMPLES && !errors.first().is_some_and(state::replaced) {
+            let unlinked = |file: &File| file.metadata().is_ok_and(|meta| meta.nlink() == 0);
+            self.samples.retain(|file| !unlinked(file));
+        }
         for error in &errors {
             let note = match state::replaced(error) {
                 true => Note::Another(name),
@@ -2923,14 +2933,7 @@ impl Closing<'_, '_> {
             self.left.push(note.text(&error.kind()));
         }
         match errors.first() {
-            None => {
-                // The volume gets the file's blocks back at its last close, and the next record can need them. The files of
-                // the record are small, and the look ahead of its next write compares with them.
-                if name == SAMPLES {
-                    self.samples.clear();
-                }
-                Left::Gone
-            }
+            None => Left::Gone,
             Some(error) if state::replaced(error) => {
                 self.foreign |= name == RECORD;
                 Left::Another
