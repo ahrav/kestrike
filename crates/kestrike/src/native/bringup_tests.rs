@@ -2044,7 +2044,10 @@ fn scripted_rig(
 /// does. `prepare` is [`hosted_start`]'s, and gets the transport that rig
 /// names beside the script; it runs only for a start whose rig was built.
 /// The driver is then lent the silent transport in that transport's place,
-/// since the scripted stages' port has no device behind it. The rig's
+/// since the scripted stages' port has no device behind it, but for a start
+/// whose `prepare` wired a mock port behind the scripted port: that port
+/// has its device's stand-in, a service of it reaches the mock, and the
+/// driver is lent the transport the rig names. The rig's
 /// supervisor is the one `prepare` set in the script, where a case set one,
 /// as [`hosted_start`] takes it.
 pub(super) fn hosted_public_start(
@@ -2059,8 +2062,12 @@ pub(super) fn hosted_public_start(
         let rig = hosted::runtime::public(config, process.stages, platform, process.supervisor)?;
         let between = prepare(&process.script, rig.wire);
         let supervisor = (process.script.supervisor.take()).unwrap_or(rig.supervisor);
+        let wire = match process.script.wire.borrow().is_some() {
+            true => rig.wire,
+            false => hosted::runtime::Wire::Silent,
+        };
         Ok(hosted::runtime::Rig {
-            wire: hosted::runtime::Wire::Silent,
+            wire,
             between,
             supervisor,
             ..rig

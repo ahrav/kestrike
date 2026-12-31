@@ -2,10 +2,12 @@
 //!
 //! Every case bounds its waits: a deadline far above the case's own run time stands where a wake must come first, so a lost wake fails the case's time bound and does not hang it.
 
+use std::cell::RefCell;
 use std::convert::Infallible;
 use std::fs::Permissions;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::task::Poll;
@@ -57,12 +59,12 @@ use crate::net::ownership::Shard;
 use crate::net::rules::Message;
 use crate::net::{
     ClientError, ClientRequest, DatagramError, Datagrams, EndpointConfig, EndpointConfigError,
-    EntropyError, FRAGMENT_LEN, FetchCore, FetchCoreError, KeyRing, Kind, Outgoing, PacketLease,
-    PacketPool, Payload, PeerId, Received, Releases, SessionObserved, SessionState, Sessions,
-    ShardRoutes, SourceSlot, SourcesError, Status,
+    EntropyError, FRAGMENT_LEN, FRAME_OVERHEAD, FetchCore, FetchCoreError, KeyRing, Kind, Outgoing,
+    PacketLease, PacketPool, Payload, PeerId, Received, Releases, SessionObserved, SessionState,
+    Sessions, ShardRoutes, SourceSlot, SourcesError, Status,
 };
 use crate::storage::{
-    Bomb, CpuSet, Dropped, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec,
+    Bomb, CpuSet, Dropped, EngineBudget, EngineBudgetExceeded, PacketLayout, PoolKind, PoolSpec,
 };
 
 mod boot_mark;
@@ -5459,6 +5461,135 @@ fn the_public_start_holds_its_mappings_lock_while_it_serves_and_lends_the_port_s
         .expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
     assert!(!bound.held(), "a whole release gives the lock back");
+}
+
+/// A start on the public start's own path over the scripted stages with a mock port wired behind the scripted port, so that the polling frame lends its driver the transport the rig names, the port's own: no case's transport stands in its place. `wired` runs on the polling thread ahead of the stages with the mock port, where a case scripts the port's far side, and gives what the runtime's body runs between two turns.
+fn wired_public_start(
+    bound: &Bound,
+    wired: impl FnOnce(&Rc<RefCell<MockPort>>) -> Box<dyn FnMut(u64)> + Send + 'static,
+) -> Runtime {
+    let config = bound.config();
+    let dataplane = config.dataplane.config();
+    let sized = (dataplane.receive, dataplane.reserve);
+    let counts = (dataplane.descriptors, dataplane.batch);
+    let started = hosted_public_start(config, process_latch(), move |script, wire| {
+        assert_eq!(wire, Wire::Port, "the public start's rig names the port");
+        script.sized.set(Some(sized));
+        script.counts.set(Some(counts));
+        let port = Rc::new(RefCell::new(MockPort::open()));
+        let between = wired(&port);
+        script.wire.replace(Some(port));
+        between
+    });
+    started.expect("the start returned with no owner reachable")
+}
+
+/// The bytes of the datagram the case's mock port hands in behind the driver's HELLO.
+const REPLY: &[u8] = b"a reply behind the HELLO";
+
+/// THE TRANSPORT IS ON LOAN, at the polling frame's own arm for the port: a start on the public start's path lends its driver the port's burst, by the port's own loan. The scripted port has a mock port behind it, and the frame's arm is not replaced. The driver's HELLO stands on that port, addressed to the first peer's station; a datagram the port hands in behind it reaches the driver through the same loan; and the handle reads the port through the loan's word, which the frame's first look wrote: no recovery begun and none that left the link up. The stop then releases every stage, the port's among them. The case makes its one call of the counters with the polling thread held at its gate and stops the runtime from there, so no turn takes that call's note and the scripted port's counts are never read.
+///
+/// The case rejects a frame that lends the port by the plain loan, which has no word on a port: the handle then reads the two counts of recoveries absent. It rejects one that lends the silent transport in the port's place, whose HELLO never reaches the port.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_on_the_public_path_lends_its_driver_the_port_by_the_port_s_own_loan() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("lent-port");
+    let config = bound.config();
+    let dataplane = config.dataplane.config();
+    let stations = crate::native::stations(&mappings(false), dataplane.port, dataplane.peers);
+    let (local, peers) = stations.expect("the inventory's station and the configuration's peers");
+    let receive = config.dataplane.pools.iter();
+    let receive = receive.filter(|pool| pool.kind == PoolKind::PacketReceive);
+    let stride = receive.map(|pool| pool.buffer_len as usize).next();
+    let private = PacketLayout::private(PoolKind::PacketReceive);
+    let layout = PacketLayout::of(stride.expect("a receive pool"), private);
+    let layout = layout.expect("the receive buffers' layout");
+    let owner = peers[0];
+    let gate: Arc<Gate> = Arc::default();
+    let sent: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let runtime = wired_public_start(&bound, {
+        let (gate, sent) = (Arc::clone(&gate), Arc::clone(&sent));
+        move |port| {
+            let mut replied = false;
+            // The port's far side, inside each receive and each cleanup of the port: it keeps the bytes of each frame the device took, returns the frame's buffers, and answers the first frame once with a datagram from the first peer's station.
+            let far = move |port: &mut MockPort| {
+                let taken = port.take_accepted();
+                let mut sent = sent.lock().unwrap();
+                sent.extend(taken.into_iter().map(mock::chain_bytes));
+                port.complete();
+                if !replied && !sent.is_empty() {
+                    let (frame, meta) = mock::inbound(&local, &owner, REPLY);
+                    let receive = port
+                        .receive
+                        .expect("the view's stage armed the receive pool");
+                    let headroom = sys::RTE_PKTMBUF_HEADROOM as u16;
+                    let arrived = mock::arrive_on(receive, layout, &frame, meta, headroom);
+                    port.arriving.push(arrived);
+                    replied = true;
+                }
+            };
+            port.borrow_mut().far = Some(Box::new(far));
+            Box::new(move |_| gate.pass())
+        }
+    });
+    let handle = runtime.handle();
+    let began = Instant::now();
+    while sent.lock().unwrap().is_empty() {
+        assert!(
+            began.elapsed() < PROMPT,
+            "the driver's HELLO reaches the port"
+        );
+        gate.passed(1);
+    }
+    // The far side answers the HELLO inside the port's next call at the latest, and the receive of the turn behind that call hands the answer in: three passes hold both turns.
+    gate.passed(3);
+    let _shut = gate.stall();
+    let hello = sent.lock().unwrap()[0].clone();
+    assert_eq!(
+        (&hello[..6], &hello[6..12]),
+        (&owner.mac[..], &local.mac[..]),
+        "the frame leaves the port's own station for the first peer's next hop"
+    );
+    let header = Message::decode(0, 0, 0, &hello[FRAME_OVERHEAD..]).header;
+    assert_eq!(
+        header.map(|header| header.kind),
+        Some(Kind::Hello),
+        "the driver's first frame on the port"
+    );
+    let counters = handle.counters();
+    assert_eq!(
+        (counters.received, counters.strangers),
+        (1, 0),
+        "the port handed the driver the one datagram of its peer"
+    );
+    assert_eq!(
+        (
+            counters.port_resets,
+            counters.port_recoveries,
+            counters.link
+        ),
+        (Some(0), Some(0), Link::Up),
+        "the loan's word on its port, as the first look wrote it"
+    );
+    let stopper = thread::spawn(move || runtime.stop());
+    let began = Instant::now();
+    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+        assert!(began.elapsed() < PROMPT, "the stop closes admission");
+        thread::yield_now();
+    }
+    gate.open();
+    let report = stop_returned(&gate, stopper);
+    assert_eq!(report.outcome, Outcome::Stopped, "a proven stop");
+    let release = report
+        .release
+        .expect("the stop joined its polling thread")
+        .expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
 }
 
 /// The polling thread of a start blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself as the first act of its body and keeps them blocked while it serves. The start runs on the public start's own path over the scripted stages, from a thread of the case's own that first opens the three on itself: the polling thread is given a mask that holds none of them, so what it reads is its own call's and no inherited mask. That thread reads its mask twice: in the hook that runs where its rig is built, ahead of every stage, and in the hook between two turns, directly behind the reclaim in which a recovery of the port writes the driver's log. The starter reads its own mask behind the start and the stop: the three are as open on it as they were.
