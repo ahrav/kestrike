@@ -86,7 +86,7 @@ The repository ships seven records. Three serve AArch64: an install built on
 Neoverse V1 (Graviton3), one built on Neoverse V2 or V3 (Graviton4 and
 Graviton5), and a sanitized one (`--enable-asan`) of the latter. Four serve
 x86-64: the portable install, built with `--target-arch=x86-64-v2`, plain and
-sanitized, whose records every x86-64 host's portable install meets, and the
+sanitized, whose records every x86-64 host's portable install selects, and the
 `-march=native` install, plain and sanitized, whose records hold the headers
 of the one CPU they were taken on. A record's header digest also covers what
 DPDK's configuration found on the build host, which it writes into the
