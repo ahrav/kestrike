@@ -191,7 +191,7 @@ mod arena_pool_charge_tests;
 mod arrivals;
 mod bringup;
 #[cfg(test)]
-mod bringup_tests;
+pub(crate) mod bringup_tests;
 mod burst;
 #[cfg(test)]
 mod burst_poison_tests;
@@ -318,6 +318,7 @@ pub use handoff::{Drained, Handoff, Tally, ignore_write_signals};
 pub use hosted::run_client;
 #[cfg(test)]
 pub(crate) use hosted::runtime::in_reach;
+pub use log::leave;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};
