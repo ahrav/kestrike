@@ -27,7 +27,9 @@
 //! 7. The case's start through [`start`]: both streams to `fis-<episode>.case.log` under the resolved
 //!    artifacts directory, opened `O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK |
 //!    O_NOCTTY` with mode 0644, as a regular file alone, and closed once the start returns; the
-//!    reservation, where the invocation holds one.
+//!    reservation, where the invocation holds one. An entry at the log's name that is no regular
+//!    file ends the run there with the open's error, ahead of the case's start: a link, a FIFO
+//!    with no reader, and what the opened descriptor shows to be none, as a FIFO with a reader.
 //! 8. The run's deadline: one monotonic reading behind the start plus [`run_bound`].
 //! 9. The readiness window of the profile's `ready_seconds`: until a `ready` event of the lane's
 //!    role and profile stands past the frontier, each turn ends the run as `INCONCLUSIVE` where the
