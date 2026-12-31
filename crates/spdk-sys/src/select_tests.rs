@@ -7130,17 +7130,17 @@ fn a_system_library_that_stands_in_the_install_s_libdir_alone_links() {
     );
 }
 
-/// A library that the install's metadata names by its archive's path and bare as well gives no
-/// digest, and the build passes. Over a copy of the host's install whose record states one patch
-/// set and holds no row, with no measure stated: with a library of the case's own named bare, the
-/// build hands on the record's digest and the library's one link line names its copy. With the
-/// archive's path named beside the bare name, the build passes and hands on no digest, and the
-/// library has two link lines, the plan's by the plan's copy and the bare name's by the
-/// library's own name. A build script that staged the bare name's archive beside the plan's copy
-/// of the same archive hands the digest on.
+/// The build refuses an install whose metadata names a library by its archive's path and bare as
+/// well, by the library's name, with a measure of the lane stated and with none. Over a copy of
+/// the host's install whose record states one patch set and holds no row: with a library of the
+/// case's own named bare alone and no measure stated, the build hands on the record's digest and
+/// the library's one link line names its copy. With the archive's path named beside the bare
+/// name, the build fails under either state. A build that took the bare name beside the archive
+/// would link the library a second time, by its own name, from a file that the script's run did
+/// not check.
 #[cfg(not(spdk_sys_asan))]
 #[test]
-fn a_library_named_by_its_archive_s_path_and_bare_gives_no_digest_and_builds() {
+fn a_library_named_by_its_archive_s_path_and_bare_is_refused_and_the_bare_name_alone_builds() {
     const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let warm = Warm::new("path-and-bare");
     let archive = warm.lib.join("libkestrike_both_row.a");
@@ -7148,36 +7148,30 @@ fn a_library_named_by_its_archive_s_path_and_bare_gives_no_digest_and_builds() {
     let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
     std::fs::create_dir_all(record.parent().unwrap()).unwrap();
     std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
-    // The digest that the script's lines hold, and its link lines of the case's library.
-    let built = || {
-        let built = warm.cargo(&["build"], None::<&str>, None);
-        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
-        let script = built.script.expect("the script runs");
-        let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
-        let handed = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
-        let digest = lines.lines().find_map(|line| line.strip_prefix(handed));
-        let own = |lib: &String| lib.contains("kestrike_both_row");
-        let own: Vec<String> = script.libs.into_iter().filter(own).collect();
-        (digest.map(String::from), own)
-    };
     warm.links("-lkestrike_both_row");
-    let (digest, own) = built();
-    assert_eq!(digest.as_deref(), Some(APPLIED), "the bare name alone");
+    let built = warm.cargo(&["build"], None::<&str>, None);
+    assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+    let script = built.script.expect("the script runs");
+    let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
+    let handed = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
+    let digest = lines.lines().find_map(|line| line.strip_prefix(handed));
+    assert_eq!(digest, Some(APPLIED), "the bare name alone");
+    let own = |lib: &&String| lib.contains("kestrike_both_row");
+    let own: Vec<&String> = script.libs.iter().filter(own).collect();
     assert!(
         matches!(own.as_slice(), [line] if line.starts_with("static:-bundle=")),
         "{own:?}"
     );
     warm.links(archive.to_str().unwrap());
-    let (digest, own) = built();
-    assert_eq!(digest.as_deref(), Some(""), "the path and the bare name");
-    let [planned, bare] = own.as_slice() else {
-        std::panic!("{own:?}")
-    };
-    assert!(
-        planned.starts_with("static:-bundle=") && planned.ends_with("kestrike_both_row"),
-        "{planned}"
-    );
-    assert_eq!(bare, "dylib=kestrike_both_row");
+    let named = "kestrike_both_row is an archive of the link plan and a system library";
+    for measure in [None, Some("measured")] {
+        let refused = warm.cargo(&["build"], measure, None);
+        assert!(
+            !refused.passed && refused.stderr.contains(named),
+            "the path and the bare name under the measure {measure:?}:\n{}",
+            refused.stderr
+        );
+    }
 }
 
 /// Makes at `archive` an archive of one object that defines the integer `symbol`, by `ar` under

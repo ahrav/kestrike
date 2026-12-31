@@ -113,7 +113,8 @@ pub fn modules_link_from(
     Ok(())
 }
 
-/// The archives and system libraries of the final link, in reported order.
+/// The archives and system libraries of the final link, in reported order. No library of
+/// `system` stands in `archives` or `bundled` as well.
 #[derive(Debug, PartialEq, Eq)]
 pub struct LinkPlan {
     /// SPDK and DPDK archives, linked whole.
@@ -146,8 +147,9 @@ pub struct LinkPlan {
 /// `-l:lib<name>.a` archive of a library name, metadata that holds no
 /// archive in a whole-archive scope, whether the scope is absent or holds
 /// search paths alone, a token [`classify`] does not recognize, a DPDK
-/// library outside the scope, and an archive of the plan that is not a file
-/// in `libdir`.
+/// library outside the scope, an archive of the plan that is not a file
+/// in `libdir`, and a library that the plan holds both as an archive, whole or
+/// bundled, and as a system library.
 pub fn link_plan(
     spdk: &[String],
     dpdk: &[String],
@@ -212,6 +214,15 @@ pub fn link_plan(
     if sanitizer.is_some() {
         system.retain(|lib| lib != "asan");
     }
+    // The build links each archive from its checked copy, by the copy's link name. The library's
+    // own name on a second link line resolves by the link's search, to a file no check read.
+    let mut planned = archives.iter().chain(&bundled);
+    if let Some(lib) = planned.find(|lib| system.contains(lib)) {
+        return Err(std::format!(
+            "{lib} is an archive of the link plan and a system library by -l{lib}, which would link \
+             a file that the build does not check"
+        ));
+    }
     Ok(LinkPlan {
         archives,
         bundled,
@@ -244,7 +255,8 @@ enum Token<'a> {
 /// classifies by its name alone, so one named by path links whole or meets
 /// the second-copy refusal like the same library named by `-l`. Any other
 /// library is a bundled archive when named by path and a system library
-/// when named by `-l`. The plan checks a file in `libdir` for each archive
+/// when named by `-l`, and [`link_plan`] refuses one named both ways. The
+/// plan checks a file in `libdir` for each archive
 /// and for each bundled archive; a system library is a name alone, so an
 /// archive of the install that the metadata names by `-l` gets no file
 /// check here; the build script stages a copy of one that stands in the

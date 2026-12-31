@@ -1,0 +1,27 @@
+# 2026-12-31. The link plan refuses a library that the install's metadata names as an archive and by `-l`
+
+`link_plan` of `crates/spdk-sys/native/metadata.rs` fails, by the library's
+name, where a library stands in the plan's system list, behind the
+sanitizer's filter, and among its bundled or whole archives. It does so in
+every build that makes a plan, with a lane's measure stated and with none.
+
+Reason: the build script copies each archive of the plan, checks the copy
+and names it on a link line under a name of its own. A second line
+`dylib=<name>` for the same library resolves by the link's search, which
+can end at the installed archive or at another file, and no check of the
+run read that file.
+
+What a caller sees: metadata that names `/x/libfoo.a` and `-lfoo` built
+before this decision and handed on no digest of the install's patches.
+It now fails the build. A library named by `-l` alone still links, one
+that stands in the library directory among them, and so does an archive
+that the metadata names more than once by its path. A bindings-only build
+makes no plan and refuses nothing here.
+
+The entry of 2026-12-15 in [Decisions](../DECISIONS.md) that opens "The
+`spdk-sys` build script links copies of the install's archives" stands as
+it is. Its sentence that no link line names a plan's archive by its
+installed name now holds for such metadata too.
+
+Limit: the refusal compares names. A library taken by a bare name alone
+that stands outside the library directory is left to the link's search.
