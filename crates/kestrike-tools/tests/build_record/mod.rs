@@ -311,7 +311,7 @@ fn a_whole_run_writes_the_fixture_s_record_byte_for_byte_and_prints_its_digest_a
     assert_eq!(case.words(), Some(words.to_vec()));
 }
 
-/// A write of the record that fails leaves no entry of the record's name. The run stands under
+/// A failed write of the record's text leaves no entry of the record's name. The run stands under
 /// a file size limit of four blocks of the shell's `ulimit -f`, 2,048 bytes or 4,096, which
 /// each file the stand-in lays is shorter than and the record is longer than, so the write of
 /// the record's text is the one write that fails. The run ends 2 with the write's error, and
@@ -334,8 +334,9 @@ fn a_write_of_the_record_that_fails_leaves_no_entry_of_the_record_s_name() {
     shell.env_clear().envs(case.environment());
     let done = shell.stdin(Stdio::null()).output().expect("sh starts");
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-    let line =
-        format!("the record {built}/build-record is not written: File too large (os error 27)");
+    let line = format!(
+        "the record {built}/build-record is not written and synced: File too large (os error 27)"
+    );
     let said = (done.status.code(), text(&done.stdout), text(&done.stderr));
     assert_eq!(said, fault(&line));
     assert_eq!(

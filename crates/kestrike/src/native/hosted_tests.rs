@@ -395,7 +395,7 @@ struct Shown {
     said: Vec<String>,
     /// Whether the scripted process, and with it any mock its stages made over the start's arena, outlived the start.
     kept: bool,
-    /// How often the start asked its stages to show the scripted network function's bus mastering off.
+    /// How often the start asked its stages to show the scripted network function stopped, its bus mastering off and no request of its own pending.
     clears: usize,
     /// The release steps the scripted stages had recorded where the start first asked that; `None` where it asked nothing.
     asked: Option<usize>,
@@ -457,7 +457,7 @@ impl Scene {
             .map_or(0, |supervisor| supervisor.requests())
     }
 
-    /// How often the start asked its stages to show the scripted network function's bus mastering off.
+    /// How often the start asked its stages to show the scripted network function stopped, its bus mastering off and no request of its own pending.
     fn clears(&self) -> usize {
         self.steps.get().map_or(0, |steps| steps.clears())
     }
@@ -1474,7 +1474,7 @@ fn a_ready_record_names_its_run_only_whole_as_the_serve_published_it() {
 struct Parked {
     /// Whether its end record stood.
     stood: bool,
-    /// How often it had asked its stages to show the scripted network function's bus mastering off.
+    /// How often it had asked its stages to show the scripted network function stopped, its bus mastering off and no request of its own pending.
     clears: usize,
     /// The release steps the scripted stages had recorded.
     released: usize,
@@ -1983,7 +1983,7 @@ fn failed_and_held(state: &Path) -> [String; 3] {
     ["failed", "held", "ok"].map(|key| value(&end, key))
 }
 
-/// A start that fails at or behind its environment's native initialization with no stop of a port proven has its function's bus mastering off where it returns its refusal, and asks its stages to show that once. Where a port of the start's environment holds the function, the stages clear its bus mastering and the clear reads back: an attach refused behind the driver's configure, inside a constructed port that took no lease, and one refused at the port's qualification, each with a release that ran to its end, its undo among its steps; a start refused at registration whose environment's finish held; and an attach refused whose release ran the registration's undo, with no port to stop, and then held at the arena. An environment whose initialization failed, which leaves unknown whether its probe ran, holds no port: the start writes nothing and returns over a function that reads bus mastering off. A start refused at its registration or at its port's attach is asked inside its release, ahead of everything that release gives back: its script has recorded no release step where it asks. The start whose environment's initialization failed is asked behind its arena's release, the one release step its script records.
+/// A start that fails at or behind its environment's native initialization with no stop of a port proven has its function shown stopped, its bus mastering off and no request of its own pending, where it returns its refusal, and asks its stages to show that once. Where a port of the start's environment holds the function, the stages clear its bus mastering and the clear reads back: an attach refused behind the driver's configure, inside a constructed port that took no lease, and one refused at the port's qualification, each with a release that ran to its end, its undo among its steps; a start refused at registration whose environment's finish held; and an attach refused whose release ran the registration's undo, with no port to stop, and then held at the arena. An environment whose initialization failed, which leaves unknown whether its probe ran, holds no port: the start writes nothing and returns over a function that reads bus mastering off. A start refused at its registration or at its port's attach is asked inside its release, ahead of everything that release gives back: its script has recorded no release step where it asks. The start whose environment's initialization failed is asked behind its arena's release, the one release step its script records.
 ///
 /// The case rejects a start that returns with the function as the probe left it; a clear made in the attach's own refusal path, which the registration's and the environment's rows have none of; a rule that counts a probe only where the environment's stage completed; a rule that reads the undo of a release as a proven stop of a port; a port that takes its lease ahead of its configure, which leaves the release of a refused configure held, with a lease that no stop proof retired; a start that asks its stages for the function's stop twice, as one does whose release asks at its port's stop stage and whose reading behind the bring-up's return asks wherever no stop of a port is proven, on the row whose environment's finish holds; and a start refused at its registration or at its port's attach that asks behind a step of its release.
 #[cfg_attr(
@@ -2339,6 +2339,8 @@ fn a_served_start_that_stopped_behind_a_held_pool_and_an_unshown_clear_parks_beh
 /// A start that ended with its network function in reach holds its process also where its starter unwinds behind the start's return. The start is refused at its port's attach over a function that reads all zeroes, so its one clear is not shown; the starter then panics at its last count, the one it reads behind the start's return and ahead of its end record. The starter's thread parks with the runtime's notice and does not end; the unwind passes the end record's attempt by, so no record stands.
 ///
 /// The case rejects a hold that is paid only on the starter's straight line behind its end record: the unwind passes that line by, the thread ends, and the process goes on to hand back memory the function may still reach.
+///
+/// A second row unwinds the starter out of the start itself. The registration's stage panics on the polling thread over a register the start's claim cannot write, so the one clear that thread then owes fails at its write; the thread arms its starter's half of the hold and resumes the panic on the starter, which parks with the same notice where that half drops, with no attempt at an end record. The row rejects a polling thread that resumes its panic at once with nothing armed: the starter's thread then ends with the panic and nothing holds the process.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2369,6 +2371,33 @@ fn a_start_in_reach_whose_starter_unwinds_at_its_last_count_still_parks_with_the
         assert_eq!(parked.notice, HELD_IN_REACH);
         assert_eq!(parked.clears, 1, "one attempt at the clear");
         assert_eq!(parked.command, Some(0), "the register");
+        assert!(!parked.stood, "the unwind passes the end record by");
+        assert_eq!(parked.creates, 0, "the unwind passes the end record by");
+        let _ = std::fs::remove_dir_all(&state);
+
+        // The start's own unwind: its polling thread panics inside the bring-up, arms the hold behind a clear that fails at its write, and resumes the panic on the starter.
+        let state = scratch("unwound-start");
+        let [(_, _, counts, _, _, _, _), ..] = unstopped(true);
+        let unshown = Scene {
+            unwritable: true,
+            ..Scene::default()
+        };
+        let unwinds = (None, Some(Plant::Unwinds(Stage::Registration)));
+        let ended = started_over(
+            unshown,
+            false,
+            "start-fail",
+            &state,
+            UNROUTED,
+            unwinds,
+            &counts,
+        );
+        let Ended::Parked(parked) = ended else {
+            panic!("a polling thread that unwinds in reach: the start returned");
+        };
+        assert_eq!(parked.notice, HELD_IN_REACH);
+        assert_eq!(parked.clears, 1, "one attempt at the clear");
+        assert_eq!(parked.command, Some(LIVE), "the register as it stood");
         assert!(!parked.stood, "the unwind passes the end record by");
         assert_eq!(parked.creates, 0, "the unwind passes the end record by");
         let _ = std::fs::remove_dir_all(&state);
