@@ -716,8 +716,10 @@
 //!   killed one: `RUN mark 2 absent`, `stands` or `unread`. `absent` stands only behind the case's own
 //!   read that found no mark; a mark that did not read counts as one that stands.
 //! - At the case's end: `RUN start <n> <end>` for each child of the supervisor's record, `<n>` its
-//!   place in the record from 1 and `<end>` its end as the record holds it, `signal=9` or `exit=10`,
-//!   `serving` for a child with no end that reached that phase and `started` for one that did not.
+//!   place in the record from 1 and `<end>` its end as the record holds it, `signal=9` or `exit=10`.
+//!   A child with no end reads `serving` where it reached that phase and `started` where it did not,
+//!   each only where its process runs; where it runs no more it reads `no-end`, as the takeover's
+//!   killed owner does, whose supervisor was ended with it and wrote no `end` line.
 //!   Where the marker stays, `RUN marker kept <boot>` with the boot that the marker holds.
 //! - At an end where the cycle is not met, behind the case's stop, the rows show four things of a start
 //!   that began ahead of that stop. It is recorded: the `RUN start` rows. The unit is stopped: `RUN
@@ -4021,6 +4023,7 @@ fn unmet_rows(config: &str, state: &std::path::Path) -> Vec<String> {
     let entries = listed(state);
     let read = Unmet {
         runs: runs.as_deref(),
+        running: &crate::bind::supervise::running,
         unit: active,
         marker: marker.as_deref(),
         held,
@@ -4035,7 +4038,7 @@ fn unmet_rows(config: &str, state: &std::path::Path) -> Vec<String> {
 /// Prints the rows of the supervisor's record of `state` at a case's end ([`start_rows`]).
 fn starts_printed(state: &str) {
     let runs = crate::bind::supervise::recorded(std::path::Path::new(state)).ok();
-    for row in start_rows(runs.as_deref()) {
+    for row in start_rows(runs.as_deref(), &crate::bind::supervise::running) {
         eprintln!("{row}");
     }
 }
@@ -5185,16 +5188,22 @@ fn look_rows(
 }
 
 /// The rows of the supervisor's record at a case's end, one a child in the record's order: `start`, the
-/// child's place in the record from 1, and its end as the record holds it, `signal=9` or `exit=10`; for a
-/// child with no end, `serving` where it reached that phase and `started` where it did not. One row
-/// `start unread` for a record that did not read.
-fn start_rows(runs: Option<&[crate::bind::supervise::Run]>) -> Vec<String> {
+/// child's place in the record from 1, and its end as the record holds it, `signal=9` or `exit=10`. A
+/// child with no end reads `serving` where it reached that phase and `started` where it did not, each
+/// only where its process runs, as `running` reads it; where it runs no more it reads `no-end`, as a
+/// child whose supervisor was ended with it leaves the record. One row `start unread` for a record that
+/// did not read.
+fn start_rows(
+    runs: Option<&[crate::bind::supervise::Run]>,
+    running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
+) -> Vec<String> {
     let Some(runs) = runs else {
         return vec![row("RUN", &["start", "unread"])];
     };
     let ended = |(at, run): (usize, &crate::bind::supervise::Run)| {
         let end = match (&run.end, run.serving_us) {
             (Some(end), _) => end.waited.to_string(),
+            (None, _) if !running(run) => "no-end".to_owned(),
             (None, Some(_)) => "serving".to_owned(),
             (None, None) => "started".to_owned(),
         };
@@ -5219,6 +5228,8 @@ fn marker_row(marker: Option<&[u8]>) -> String {
 struct Unmet<'u> {
     /// The children of the supervisor's record, `None` for a record that did not read.
     runs: Option<&'u [crate::bind::supervise::Run]>,
+    /// Whether the process of a child of the record runs.
+    running: &'u dyn Fn(&crate::bind::supervise::Run) -> bool,
     /// The unit's `ActiveState` as the service manager states it, `None` where the read failed.
     unit: Option<&'u str>,
     /// The bytes of the kill's marker, `None` where it did not read.
@@ -5264,7 +5275,7 @@ impl Unmet<'_> {
             _ if self.held == Some(true) => Place::Other,
             _ => Place::ThisCycle,
         };
-        let mut rows = start_rows(self.runs);
+        let mut rows = start_rows(self.runs, self.running);
         rows.extend([
             row("RUN", &["unit", unit]),
             marker_row(self.marker),
@@ -6841,7 +6852,7 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
             lines.retain(|line| !line.starts_with("RUN\t"));
             lines
         };
-        (lines.map(&strip).map_err(&strip), reads.get(), stops.get())
+        (lines.map(strip).map_err(strip), reads.get(), stops.get())
     };
     let line = |words: &str| vec![format!("observe: restart: {words}")];
     let unmet =
@@ -7109,12 +7120,16 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
     let proved = format!("{killed}{}{}", start(3), end(3, "exit=10"));
     let serve = children(&format!("{proved}{}{}", start(4), serves(4)));
     assert_eq!(
-        start_rows(Some(&serve)),
+        start_rows(Some(&serve), &|_| true),
         rows("RUN\tstart\t1\tsignal=9\nRUN\tstart\t2\texit=10\nRUN\tstart\t3\tserving")
     );
     let begun = children(&format!("{proved}{}", start(4)));
-    assert_eq!(start_rows(Some(&begun))[2], "RUN\tstart\t3\tstarted");
-    assert_eq!(start_rows(None), rows("RUN\tstart\tunread"));
+    assert_eq!(start_rows(Some(&begun), &|_| true)[2], "RUN\tstart\t3\tstarted");
+    // A child whose supervisor was ended with it has no end line: it serves by the record alone,
+    // and its row says so only where its process runs.
+    assert_eq!(start_rows(Some(&one), &|_| false), rows("RUN\tstart\t1\tno-end"));
+    assert_eq!(start_rows(Some(&one), &|_| true), rows("RUN\tstart\t1\tserving"));
+    assert_eq!(start_rows(None, &|_| true), rows("RUN\tstart\tunread"));
     let marker = marker_line(boot, "owner-supervised-sigkill", "kestrike-owner@lab.service");
     assert_eq!(
         marker_row(Some(marker.as_bytes())),
@@ -7135,6 +7150,7 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
     let entries = ["bind.lock", "watermark", "authority", "cell-unstopped"].map(str::to_owned);
     let unmet = Unmet {
         runs: Some(&begun),
+        running: &|_| true,
         unit: Some("inactive"),
         marker: Some(marker.as_bytes()),
         held: Some(false),
