@@ -9,7 +9,10 @@
 //! - FENCE-BEFORE-USE: a tenure adopts a page's blocked set only from the acknowledged success of its own write that
 //!   set or confirmed its fence on that page. A read showing the tenure's own fence can only come from its own
 //!   write whose reply was lost, so the fence step writes the page again before adopting it. [`Fencing::coverage`]
-//!   answers only once every page is fenced.
+//!   answers only once every page is fenced. The fence keeps nothing of a page it read and did not fence: a tenure
+//!   holds the store to one value a version for a page from the acknowledged success of its fence write on
+//!   ([`Fencing::reread`]), and until then the store client's watermark alone holds each read of the page, to its
+//!   version and its fence.
 //! - CARRY-FORWARD: a coverage write an earlier tenure submitted either commits before a successor's fence
 //!   commits, and the fence's read carries its entry, or fails its version condition. So every INVALIDATE an
 //!   earlier tenure acknowledged is in a successor's coverage once the successor fenced every page.
