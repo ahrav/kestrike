@@ -2242,8 +2242,12 @@ On a host with no IOMMU a killed tenure stands under the stop mark of its boot, 
 the device bound: `kill` prints `CUSTODY` with both facts, exits 0 behind a signalled unit that ended, and
 the next bind waits for the host's next boot.
 `reuse` is started behind the next `start` to read each filled key and refill the ones that kept their
-bytes, until the ranges that the interrupted start's hold recorded are covered. `check` is started behind
-`reuse`. Two cases are named `check`.
+bytes, until the ranges that the interrupted start's hold recorded are covered. `check` counts a range of
+that record as covered only where the ledger holds, under the session of that `reuse`'s own start, a fill of
+a key that the record names as an exact hit, and for a record that states every range covered a fill of each
+such key: `reuse` appends a refill's row behind its acknowledgment and asks for the coverage only behind
+that row, so a coverage beside no such row is one that no pass obtained, and its cycle is no result.
+`check` is started behind `reuse`. Two cases are named `check`.
 `storage::device::spdk::hardware_tests::gated::commands::check`, the case of "The case check" above, judges a
 cycle of the exercise above: the reading of its second start under `event` with an instant, and the cell's
 verdict under `control` and with no instant.
