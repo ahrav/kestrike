@@ -2348,7 +2348,28 @@ one write call and 1 ms later. Where at least half of that pass's pages
 were held in one of those ways, the next pass
 carries at most as many pages as that one had answered, and one where it
 had answered none; where fewer were, the limit stays as it
-was. Behind such a pass the fence starts no further pass once 30 s have
+was. That limit bounds a pass's reads and its writes alike only while no
+page stored in page format 1 that a pass of the fence read stands
+unfenced. A pass that read such a page writes no page while a page of the
+shard is neither fenced nor read in it. While such a page stands
+unfenced, each pass reads every page still unfenced, and the limit bounds
+the pages it writes, cut to sixteen for each store call the fence has
+left behind the pass's reads: the pages of format 1 it read ahead of the
+others, each group in page order. The pass is charged one store call for
+each sixteen pages it reads and one for each sixteen of them that it
+writes, and a page that the limit left unwritten counts as no page left
+unfenced. The limit is then every page at the first such pass where no
+write of the fence was throttled or failed its condition before, doubles
+behind a pass with no held page, goes to one page behind a pass with a
+held write whose writes answered none, and to every page behind one where
+a write answered. A pass kept from writing by a page neither fenced nor
+read in it, whether or not it carried that page, and a read that returned
+no value change it in no case. Ahead of each pass that follows one with
+no held page the fence tests its 600 s. A pass that read every page still
+unfenced and left none stored in page format 1 unfenced ends this, and
+the fence carries by the page limit again.
+Behind a pass that held a page in one of those ways the
+fence starts no further pass once 30 s have
 passed since the last pass that fenced a page, or since its first pass
 where none has fenced one (`FENCE_SPAN_US`), and none once 600 s have
 passed since its first (`FENCE_LIMIT_US`). So beside a writer that commits
@@ -2367,7 +2388,9 @@ pass at the latest, and a fence that fences no page for 30 s ends
 refused. A start whose table throttles every page write asks one page a
 pass for those 30 s, one request in flight: for 430 pages that is 2,860
 store calls at 10 ms a call and 20,018 at 1 ms, half of them reads of one
-page. The
+page. Over a shard whose pages stand in page format 1 each of those
+passes reads every page still unfenced instead, in read calls of up to 64
+pages, and writes one. The
 next start fences under its own session and writes every page again, so a
 start that ended this way leaves the next one nothing.
 
