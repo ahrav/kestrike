@@ -1017,26 +1017,32 @@ fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
     );
 }
 
-/// A record's displaced name is its name with `.displaced` behind it. Each writer, and the watermark log's
-/// constructor, refuses a name whose ASCII bytes end in that suffix, by the match of the staging suffix: in
-/// any ASCII case, with bytes outside ASCII passed over and trailing periods dropped. The refusal is
-/// `InvalidInput` ahead of the first step, with a text that holds the name and the suffix, and the entries at
-/// the name and at its staging name stand as they stood. No such name is a staging name: the staging reader
-/// maps none, so a staging sweep lists no entry under one. A name that holds the suffix's letters short of
-/// its end is a record's name and is written.
+/// A record's displaced name is its name with `.displaced` behind it. Each writer, and each of the watermark
+/// log's two constructors, refuses a name whose ASCII bytes end in that suffix, by the match of the staging
+/// suffix: in any ASCII case, with bytes outside ASCII passed over and trailing periods dropped. Each refuses
+/// as well a name that ends in the suffix by that match once its long s (U+017F) is read as an `s`: a
+/// directory that folds case by Unicode's rule resolves `backup.di\u{17f}placed` to the entry at
+/// `backup.displaced`, so a record under that spelling would stand at another record's displaced name. The
+/// refusal is `InvalidInput` ahead of the first step, with a text that holds the name and the suffix, and the
+/// entries at the name and at its staging name stand as they stood. No such name is a staging name: the
+/// staging reader maps none, so a staging sweep lists no entry under one. A name that holds the suffix's
+/// letters short of its end, with an `s` or with a long s, is a record's name and is written, and a name that
+/// is no UTF-8 is read by its bytes alone.
 #[test]
 fn a_record_name_ending_in_the_displaced_suffix_is_refused_ahead_of_every_step_and_is_no_staging_name()
  {
     use super::held_directory::HeldDirectory;
-    use super::mappings::staged_record;
+    use super::mappings::{check_record_name, staged_record};
     use super::record_step::{SCRIPT, Script};
     use crate::storage::store::FileLog;
     use std::ffi::OsStr;
     use std::io::ErrorKind;
+    use std::os::fd::AsFd;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
     type Writer = fn(&Path, &str) -> std::io::Result<()>;
-    let writers: [(&str, Writer); 4] = [
+    let writers: [(&str, Writer); 5] = [
         ("write", |dir, name| sample(None).write(&dir.join(name))),
         ("write_kept", |dir, name| {
             Mappings::write_kept(&dir.join(name), b"written").map(drop)
@@ -1047,6 +1053,10 @@ fn a_record_name_ending_in_the_displaced_suffix_is_refused_ahead_of_every_step_a
         }),
         ("FileLog::new", |dir, name| {
             FileLog::new(dir.join(name)).map(drop)
+        }),
+        ("FileLog::in_dir", |dir, name| {
+            let held = fs::File::open(dir)?;
+            FileLog::in_dir(held.as_fd(), name).map(drop)
         }),
     ];
     let kept = |entry: &Path| {
@@ -1064,6 +1074,9 @@ fn a_record_name_ending_in_the_displaced_suffix_is_refused_ahead_of_every_step_a
         "backup\u{e9}.DISPLACED",
         "backup.displaced.",
         "backup.DISPLACED..",
+        "backup.di\u{17f}placed",
+        "backup.DI\u{17f}Placed",
+        "backup.di\u{17f}placed.",
     ];
     let mut seen = Vec::new();
     let mut expected = Vec::new();
@@ -1099,7 +1112,7 @@ fn a_record_name_ending_in_the_displaced_suffix_is_refused_ahead_of_every_step_a
          text, the inode) of the entries at the name and at its staging name)"
     );
     let staged = displaced.map(|name| staged_record(name.as_bytes()).is_some());
-    assert_eq!(staged, [false; 10], "no displaced name is a staging name");
+    assert_eq!(staged, [false; 13], "no displaced name is a staging name");
 
     let mut seen = Vec::new();
     let mut expected = Vec::new();
@@ -1112,6 +1125,8 @@ fn a_record_name_ending_in_the_displaced_suffix_is_refused_ahead_of_every_step_a
             "displaced",
             "backup\u{e9}.displace",
             "backup.displace.",
+            "backup.di\u{17f}place",
+            "backup.di\u{17f}placedx",
         ] {
             let dir = scratch("record-name");
             let written = write(&dir, name).map_err(|error| error.kind());
@@ -1127,6 +1142,16 @@ fn a_record_name_ending_in_the_displaced_suffix_is_refused_ahead_of_every_step_a
     assert_eq!(
         seen, expected,
         "(the writer, the name, the write, the directory's entries)"
+    );
+
+    // The fold reads characters. A name that is no UTF-8 holds none: its two bytes of a long s stand outside
+    // ASCII, and the match passes over them as over any other.
+    let reserved = [&b"backup\xff.di\xc5\xbfplaced"[..], b"backup\xff.displaced"]
+        .map(|name| check_record_name(OsStr::from_bytes(name)).map_err(|error| error.kind()));
+    assert_eq!(
+        reserved,
+        [Ok(()), Err(ErrorKind::InvalidInput)],
+        "a name that is no UTF-8: with a long s for the suffix's s, and with the suffix as it stands"
     );
 }
 

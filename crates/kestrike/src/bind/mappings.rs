@@ -72,7 +72,8 @@ pub(crate) const STAGING_SUFFIX: &str = ".tmp";
 /// A record's displaced name is the record's path plus this suffix. [`Mappings::write_kept_over`] moves its
 /// synced file there ahead of its exchange with the record's name, so the entry the exchange takes from the
 /// record's name stands there until the write has looked at it. [`check_record_name`] reserves each name
-/// that ends in the suffix, in any ASCII case, so a record's name differs from every record's displaced name,
+/// that ends in the suffix, in any ASCII case or with a long s for its `s`, so a record's name differs from
+/// every record's displaced name,
 /// and [`staged_record`] maps no such name, so no staging sweep lists or removes an entry under one.
 pub(crate) const DISPLACED_SUFFIX: &str = ".displaced";
 
@@ -102,14 +103,27 @@ fn suffixed<'n>(name: &'n [u8], suffix: &str) -> Option<&'n [u8]> {
     Some(&name[..at])
 }
 
-/// `check_record_name` reserves names recognized by [`staged_record`] for staging entries, and names that end
-/// in [`DISPLACED_SUFFIX`] by the same match for displaced entries.
+/// Whether `name` ends in [`DISPLACED_SUFFIX`] by the match of [`suffixed`] once each long s (U+017F) in it is
+/// read as an `s`. Unicode's case folding maps that one character outside ASCII to a letter of the suffix, so
+/// a directory that folds case by it resolves `record.di\u{17f}placed` to the entry at `record.displaced`.
+/// The fold reads characters: a name that is no UTF-8 holds none, and `suffixed` alone reads its bytes.
+fn long_s_displaced(name: &OsStr) -> bool {
+    const LONG_S: char = '\u{17f}';
+    name.to_str().is_some_and(|text| {
+        text.contains(LONG_S)
+            && suffixed(text.replace(LONG_S, "s").as_bytes(), DISPLACED_SUFFIX).is_some()
+    })
+}
+
+/// `check_record_name` reserves names recognized by [`staged_record`] for staging entries, and for displaced
+/// entries names that end in [`DISPLACED_SUFFIX`] by the same match, as they stand or with a long s (U+017F)
+/// read as an `s` (`long_s_displaced`).
 ///
 /// # Errors
 ///
 /// For a staging name, `check_record_name` returns `InvalidInput` with a message identifying `name` and
 /// [`STAGING_SUFFIX`]; for a displaced name, `InvalidInput` with a message identifying `name` and
-/// [`DISPLACED_SUFFIX`].
+/// [`DISPLACED_SUFFIX`], which says where the name matches by its long s alone.
 pub(crate) fn check_record_name(name: &OsStr) -> io::Result<()> {
     let (suffix, reserved) = if staged_record(name.as_bytes()).is_some() {
         (
@@ -120,6 +134,12 @@ pub(crate) fn check_record_name(name: &OsStr) -> io::Result<()> {
         (
             DISPLACED_SUFFIX,
             "the displaced suffix in any ASCII case, which is reserved for the entry a record write displaced",
+        )
+    } else if long_s_displaced(name) {
+        (
+            DISPLACED_SUFFIX,
+            "the displaced suffix once each long s (U+017F) is read as the s that a case-folding directory \
+             equates it with, which is reserved for the entry a record write displaced",
         )
     } else {
         return Ok(());

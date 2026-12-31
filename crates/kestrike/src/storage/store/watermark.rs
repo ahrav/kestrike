@@ -1275,7 +1275,8 @@ impl FileLog {
     /// `new` returns `InvalidInput` if `path` lacks a file name or continues past it, as `watermark/` and
     /// `watermark/.` do, or if that name ends in `.tmp` or in `.displaced` in any ASCII case once its bytes
     /// outside ASCII and then its
-    /// trailing periods are dropped, as `watermark.TMP` and `watermark.tmp.` do.
+    /// trailing periods are dropped, as `watermark.TMP` and `watermark.tmp.` do, or ends in `.displaced` by
+    /// that match once each long s (U+017F) is read as an `s`, as `watermark.di\u{17f}placed` does.
     /// The record writer appends `.tmp` to each record path for staging, and `.displaced` for the entry a
     /// converting record takes from the path.
     /// Reserving those suffixes keeps record paths distinct from staging paths and from displaced paths.
