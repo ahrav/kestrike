@@ -17,6 +17,11 @@
 //! modules do. The early check reads no count of entered tasks, so the
 //! first read of the process table's `stat` is the second capture's, and a
 //! step there sees what the bind has done by then.
+//!
+//! In two cases no task holds the namespace: the host enters unrelated
+//! tasks, so the count of entered tasks moves across the first windows of
+//! the second capture's first ring reading and then stands, and the bind
+//! goes through.
 
 use std::fs;
 use std::io;
@@ -157,6 +162,57 @@ fn extending_the_first_ring_reading_does_not_renew_the_device_snapshot() {
             (22, "bound", 1, false, true),
         ],
         "(steps the reads reached, answer, retries, no driver write, the record stands)"
+    );
+}
+
+/// The host enters an unrelated task inside each of the first sixteen
+/// windows of the bind's first closing reading, the first ring reading of
+/// the second capture, and none from then on. No task holds the namespace,
+/// so the seventeenth window is quiet and ends that reading, and the bind
+/// goes through at its first try. `proc/stat` gives the count by the order
+/// of the binder's own reads of it: the count ahead of the first window,
+/// one more behind each of sixteen windows, and that last count at every
+/// later read, of this bind and of a bind made again.
+///
+/// A binder whose closing reading gives up before a count that moved
+/// through sixteen windows has stood for one refuses this bind with the
+/// identity check's word for a count that moves, and binds when the same
+/// bind is made again, since the count stands by then: a refusal that
+/// shows nothing of the namespace and that a retry cures. Where the first
+/// bind is refused, the case makes the bind again, with the same binder
+/// over the same fixture, and fails with the line the tool prints for the
+/// refusal and with what the second bind did.
+/// `extending_the_first_ring_reading_does_not_renew_the_device_snapshot`
+/// holds the same bound for another reason, the device snapshot that a
+/// reading of seventeen windows does not renew, and makes no second bind.
+#[test]
+fn a_bind_over_a_count_that_moves_across_sixteen_windows_and_then_stands_binds_at_its_first_try() {
+    let fixture = Fixture::new(4096);
+    let stat = fixture.host.proc.join("stat");
+    // The early check reads no count of entered tasks, so the first read
+    // of `stat` is the count ahead of the second capture's first window,
+    // and each of the sixteen reads behind it closes a window on a count
+    // one above the count before it. The last step leaves its count at
+    // the path as a plain file, which every later read finds.
+    let steps: Vec<Step<'_>> = (1..=17)
+        .map(|entered| Step::at(&stat, &format!("processes {entered}\n"), || ()))
+        .collect();
+    let counts = steps.len();
+    let binder = new_binder(&fixture);
+    let printed = |bound: Result<Mappings, BindError>| match bound {
+        Ok(_) => "bound".to_owned(),
+        Err(refusal) => format!("kestrike-bind: {refusal}"),
+    };
+    let ((first, again), made) = played(steps, || {
+        let first = bind_volume(&binder, VOLUME, ALLOWLISTED);
+        let again = (first.is_err()).then(|| bind_volume(&binder, VOLUME, ALLOWLISTED));
+        (first, again)
+    });
+    assert_eq!(
+        (printed(first), again.map(printed), made),
+        ("bound".to_owned(), None, counts),
+        "(the first bind, the same bind made again behind a refusal, counts the binds read \
+         from the history)"
     );
 }
 
