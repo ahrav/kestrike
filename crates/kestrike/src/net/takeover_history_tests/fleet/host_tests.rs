@@ -6954,6 +6954,91 @@ fn a_marked_retry_of_an_activation_with_no_free_slot_is_counted_once_a_pass_and_
     }
 }
 
+/// The host-loss layout on root 1 under the rerun arm with no episode scripted, driven by `then` once every shard has
+/// served [`hosts::TAIL_ROUNDS`] rounds.
+fn driven_under_the_arm(
+    then: impl for<'w> FnOnce(&mut Fleet<'_>, &mut Live<'w>, &mut Slots<'w>) -> Result<(), Stopped>,
+) -> Report {
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    fleet.held_rerun_rounds = Some(HELD_RERUN_ROUNDS);
+    let _inline = Inline::set();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        then(fleet, live, slots)
+    });
+    ran.expect("a run inside the limits")
+}
+
+/// A held process runs no period of a wait ahead of its queued incarnation ([`Fleet::awaits_rerun`]), as the rerun
+/// arm's field states ([`Fleet::held_rerun_rounds`]). s0's volume stalls: H0's restart holds with its next incarnation
+/// queued, and H3, the standby, takes s0 over and holds over the same device as the cell's holder. A version that
+/// names H0 standby again is committed and H0's host reads it. Inside H0's backoff neither an idle view period of H0's
+/// wait nor a witness for that version runs a period: the record, the takeover rows, the cell's view periods and the
+/// starts of H0's process stand, with its hold and its entry. The one start behind H0's held end is its queued
+/// incarnation's, eight rounds or more behind that end. A period ahead of it would take that start, and with a
+/// witness would take the shard over from the holder.
+#[test]
+fn a_held_process_runs_no_period_of_a_wait_ahead_of_its_queued_incarnation() {
+    use super::supervised::Supervised;
+    use super::volumes::Device;
+    use crate::failover::detect::host::Revalidated;
+    let (at, former, successor) = (0, 0, 3);
+    let report = driven_under_the_arm(|fleet, live, slots| {
+        let witness = |fleet: &Fleet<'_>| {
+            let record = fleet.record_now(at);
+            let witness = Revalidated {
+                shard: record.shard,
+                target: crate::failover::retire::Target::of(&record),
+                until_us: u64::MAX,
+            };
+            (record.active, witness, 0)
+        };
+        fleet.fail_volume(live, slots, at, Device::Stalled)?;
+        fleet.take_over(live, slots, successor, witness(fleet))?;
+        let named = ShardRecord {
+            standby: Some(Host::new(H0).unwrap()),
+            ..fleet.record_now(at)
+        };
+        commit_shard(fleet, &named);
+        fleet.read_record(former, at);
+        let stands = |fleet: &Fleet<'_>| {
+            let cell = &fleet.cells[at];
+            let starts = (cell.supervised.borrow().iter())
+                .filter(|entry| matches!(entry, Supervised::Start { host, .. } if host.get() == H0))
+                .count();
+            let holds: Vec<usize> = cell.held.iter().map(|(of, _)| *of).collect();
+            let entry = fleet.refused.get(&(at, former)).copied();
+            let periods = (fleet.log.takeovers.len(), cell.waits.len(), starts);
+            (fleet.record_now(at), periods, holds, entry)
+        };
+        let before = stands(fleet);
+        assert_eq!(fleet.cells[at].holder, successor);
+        assert_eq!(
+            (&before.2, before.3.is_some()),
+            (&vec![former, successor], true)
+        );
+        fleet.standby_waits();
+        assert_eq!(stands(fleet), before, "an idle view period");
+        fleet.take_over(live, slots, former, witness(fleet))?;
+        assert_eq!(stands(fleet), before, "a period with a witness");
+        fleet.unstall(at);
+        fleet.run_hosts(live, slots)
+    });
+    let behind = starts_behind_a_hold(&report.shards[at]);
+    let own: Vec<_> = behind.iter().filter(|(host, ..)| *host == H0).collect();
+    assert!(
+        matches!(own[..], [&(_, held, next)] if next >= held + HELD_RERUN_ROUNDS),
+        "{behind:?}"
+    );
+}
+
 /// The lost-alone script in which H0's fresh activation of s3 holds at a kept command and H0 crashes once its report
 /// carries the hold, returning two rounds later with no rerun of the held activation.
 fn fresh_hold_then_crash() -> Vec<Episode> {
