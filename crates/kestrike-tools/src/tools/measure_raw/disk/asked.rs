@@ -560,8 +560,8 @@ does not fit ahead of the end of a queue's part, so a part too short to keep suc
                   rate that still falls by 2 percent a run passes.
                   The record holds the rate of each run. A drive that has not settled 5,400 s behind
                   the first start ends the command with exit 1. The overwrites run 1,800 s at the
-                  least for a condition, and for a point with its own 12 s or its --seconds behind
-                  them, and 2,550 s for a sweep, which overwrites again for five runs ahead of each
+                  least for a condition and a point of --bytes, for another point with its own 12 s or
+                  its --seconds behind them, and 2,550 s for a sweep, which overwrites again for five runs ahead of each
                   of its two loads that write. A --limit-s under that is refused ahead of the first write, and so is a command that has fewer seconds
                   left once it holds its drives' locks.
 Reads come first. Ahead of each load that writes, fresh is made again, and under sustained the
@@ -631,8 +631,8 @@ counted for under five seconds; length repeats what was asked, and the burst sta
 whose settled is null holds no burst. A point whose drives counted for
 unlike times, the shortest under nine tenths of the longest, is refused. A point whose --seconds cannot end
 inside --limit-s is refused ahead of its condition, counted from --start-at-us where it is given, and so is one
-whose --seconds less --burst-s leave under five seconds of count. A point with --start-at-us and no --seconds
-is held to the same end by its own 12 s.
+whose --seconds less --burst-s leave under five seconds of count. A point with --start-at-us and neither
+--seconds nor --bytes is held to the same end by its own 12 s; one of --bytes has to start ahead of it alone.
 --start-at-us is an instant of CLOCK_MONOTONIC in microseconds ahead of which fio's load does not start; a
 condition that the point makes begins at once. fio_start_us in the record is the clock's reading at fio's
 start as a process, ahead of its first request, and null where fio did not start and on the road through

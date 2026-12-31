@@ -1507,7 +1507,7 @@ fn units_differ_in_each_setting_of_their_fragments_but_the_number_of_the_checker
     case.write();
     let (code, _, err, record) = case.run();
     assert_eq!((code, err.as_str()), (Some(0), ""));
-    let checker = Value::Text("the owner's own".to_owned());
+    let checker = Value::Text("another than the owner's".to_owned());
     assert_eq!(*at(&record, "bodies.checker_cpu"), checker);
     for second in [&turn, &inline] {
         refused("unlike", SECOND, "in bodies", |case| laid(case, second));

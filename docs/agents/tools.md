@@ -5087,15 +5087,17 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   `conditioned_us` of the condition's record to `fio_start_us` of the point's, fio's start as a process. A point
   whose fio did not start states null there. A point whose `--seconds` cannot end inside `--limit-s` is refused
   ahead of its condition, counted from `--start-at-us` where it is given and else from the admission, and so is one
-  whose `--seconds` less `--burst-s` leave under five seconds of count. A point with `--start-at-us` and no
-  `--seconds` is held to the same end by its own 12 s.
+  whose `--seconds` less `--burst-s` leave under five seconds of count. A point with `--start-at-us` and
+  neither `--seconds` nor `--bytes` is held to the same end by its own 12 s; one of `--bytes` has to start ahead of
+  it alone, since its seconds are not known ahead.
 - The command makes the condition itself: `fresh`, `preconditioned` or `sustained`. Without one the
   record of a point reads `as-found`. `measure-host share` reads such a point under the condition of the
   condition record that its series names beside it; no ceiling and no share is read from the point alone.
   `fresh` rests on a discard that the kernel accepted, which is no proof that the device freed its
   blocks. Under `sustained` the starts of the last five runs of overwrites span five minutes or
   more, and `window_s` states how many seconds. Those overwrites run 1,800 s at the least for a
-  condition, and for a point with its own 12 s or its `--seconds` behind them, and 2,550 s for a sweep,
+  condition and a point of `--bytes`, for another point with its own 12 s or its `--seconds` behind them, and
+  2,550 s for a sweep,
   which overwrites again for five runs ahead of each of its two loads that write. A `--limit-s` under that is refused ahead of the first write, and
   so is a command that has fewer seconds left once it holds its drives' locks.
 - On the kernel's road the command refuses a drive that another program used while fio ran or
@@ -5386,7 +5388,7 @@ who owns the state directories. It starts no owner: [`start`](#owners-in-step) s
   `bodies` by its form. Here it is taken, since a build from before the member writes none. A null for one of the
   three, a `bounds` or `recovery_share` of other members than its counts above 0, and a `bodies` of another word than
   `whole`, alone, or `fragments` are refused as `missing`. The record states the three as it states `compare`, with
-  `the owner's own` for the number of a checker's processor.
+  `another than the owner's` for the number of a checker's processor.
 - Units of an open journal that differ in `journal_opening` are refused as `unlike` as well. The record does not state
   it.
 - `clock` is the cell's word for the clock that its volume attaches: `scripted`, `segment` or
@@ -5638,7 +5640,7 @@ without words prints the rows, the states, the words of a void pair and of a ref
   `met` and `missed` each hold at 95 percent, one side at a time, and `bound` is the figure behind `met` alone. The
   raw side rounds each object's own bytes up to 4 KiB and leaves its metadata out, so at the sealed sizes of `nvme`
   it asks the drive for 68,608 bytes an object where the cache's record takes 69,632: a drive that moves as many
-  bytes for both sides reads a `ratio` of 0.985.
+  bytes for both sides reads a `ratio` of 0.985 in a `rate` row of fills.
 - Choose the count of pairs ahead of the first run. Pairs added to a series that read `undecided` give no bound at 95
   percent: run a new and longer series. A verdict needs ten whole pairs, so with ten set ahead the first void pair
   ends it; a caller that expects one sets more than ten.

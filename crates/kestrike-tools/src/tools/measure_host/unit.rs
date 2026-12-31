@@ -31,7 +31,7 @@ const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"
 const PATTERN_BYTES: u128 = 1 << 26;
 /// The word that a record's `bodies` holds for the number of the processor that checks fragments:
 /// each owner of a host has another.
-const CHECKER: &str = "the owner's own";
+const CHECKER: &str = "another than the owner's";
 pub(super) const TEXT_MAX_BYTES: u64 = 1 << 20;
 const PRODUCT: &str = "/sys/devices/virtual/dmi/id/product_name";
 const HOST_TIME_INO: u64 = 0xEFFF_FFFA;
