@@ -865,7 +865,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "A tenure of 8,000,000 keys holds at most the {} blocks of its delta region above its last settled cut",
         grouped(room)
     ));
-    let rate = room / 2 * 1_000 / pass_ms;
+    let rate = (room / 2 * 1_000).div_ceil(pass_ms);
     page.states(&format!(
         "it spans half the room, {} blocks, from that count over the pass's time: {rate} blocks a second at \
          8,000,000 keys, whose pass takes 23.8 s, which is {rate} fills a second where each fill takes a block \
@@ -873,7 +873,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(room / 2),
         rate = grouped(rate)
     ));
-    let of_region = |room: u64| grouped(room / 2 * 1_000 / pass_ms);
+    let of_region = |room: u64| grouped((room / 2 * 1_000).div_ceil(pass_ms));
     page.states(&format!(
         "Over the {} blocks of a volume that an earlier build laid out it is {}, and over the {} of a new rotating \
          disk of 4,370 GiB or more {}.",
@@ -4125,7 +4125,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
          at the most. The runs' starts took 0.5 s over them.",
     );
     assert!(4_892 <= cut(20));
-    let [_, middle, largest] = AttachShape::REGIONS;
+    let [_, second, third] = AttachShape::REGIONS;
     let from = |region: u64| grouped(region / slots / ceiling + 1);
     page.states(&format!(
         "passes run back to back where each lets in more than a quarter of the region's blocks. A pass of just \
@@ -4133,10 +4133,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
          out, from {} on over a region of {} and from {} on over one of {}, and a longer pass at fewer",
         from(delta),
         grouped(delta),
-        from(middle),
-        grouped(middle),
-        from(largest),
-        grouped(largest)
+        from(second),
+        grouped(second),
+        from(third),
+        grouped(third)
     ));
     page.states(&format!(
         "Where the record names none it starts {} seconds or more behind the tenure's open",
