@@ -11985,6 +11985,22 @@ fn a_unit_test_that_another_macro_defines_is_a_problem() {
     assert_eq!(found, [problem.to_vec(), problem.to_vec()]);
 }
 
+/// A macro's body can write the name `unit_test` of the definition that it makes, with no `!` behind the name,
+/// and the made macro's rules can name neither `unit_test!` nor a root macro. That one name is then the file's
+/// only sign of the definition: it stands outside each call's arguments, so the missing `!` alone tells it from
+/// a call. The compiler takes the made macro at a call in a file that the same expansion includes, and each
+/// target that compiles the file with the test harness keeps the test, whatever the tree's `unit_test!` says.
+#[test]
+fn a_unit_test_that_a_macro_s_body_names_and_no_rule_does_is_a_problem() {
+    let made = "macro_rules! make { ($m:ident $b:tt) => { $m! unit_test $b include!(\"inc.rs\"); }; }\nmake! { macro_rules { ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* }; } }\n";
+    let written = [
+        ("net/ownership.rs", made),
+        ("net/inc.rs", "unit_test! { fn handed_on() {} }\n"),
+    ];
+    let problem = in_net(&format!("ownership.rs{}", super::DIRECT));
+    assert_eq!(second_mounts(&written), problem);
+}
+
 /// The rule on modules walks each scope of a file, and a conditional `path` on an inline module doubles the
 /// scopes below it. A file that a name can mount and a `#[path]` too is walked from two directories.
 #[test]
