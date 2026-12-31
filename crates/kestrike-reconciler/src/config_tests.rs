@@ -563,17 +563,21 @@ fn a_parse_error_of_the_configuration_prints_no_value_of_the_file() {
     let forged = format!("x\ntick=1 zone=1 {MARKER}");
     let long = "x".repeat(8192);
     for name in [forged.as_str(), "x\u{1b}[2K", long.as_str()] {
-        let top = |config: &mut serde_json::Value| config[name] = json!(1);
-        let nested = |config: &mut serde_json::Value| config["owner"][name] = json!(1);
-        for path in [scratch.config(top), scratch.config(nested)] {
+        for nested in [false, true] {
+            let path = scratch.config(|config| {
+                let holder = if nested { &mut config["owner"] } else { config };
+                holder[name] = json!(1);
+            });
             let loaded = load(&path).err().expect("the configuration is refused");
             let targeted = target(&path).expect_err("the configuration is refused");
             for text in [loaded.to_string(), targeted.to_string()] {
                 let place = "configuration file: an unknown field at line 1 column ";
-                assert!(text.starts_with(place), "{text:?}");
-                assert!(!text.chars().any(char::is_control), "{text:?}");
-                let forges = text.lines().any(|line| line.starts_with("tick="));
-                assert!(!forges, "{text:?}");
+                let column =
+                    (text.strip_prefix(place)).unwrap_or_else(|| panic!("{nested}: {text:?}"));
+                assert!(
+                    !column.is_empty() && column.bytes().all(|byte| byte.is_ascii_digit()),
+                    "{nested}: {text:?}"
+                );
             }
         }
     }
