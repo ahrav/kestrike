@@ -4800,7 +4800,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(short)
     ));
     let (journal, commands) = (delta * unit, (delta * unit).div_ceil(long));
-    let (longest, longest_commands) = (262_147 * unit, (262_147 * unit).div_ceil(long));
+    let (long_region, longest_commands) = (262_147 * unit, (262_147 * unit).div_ceil(long));
     page.states(&format!(
         "A restart behind a tenure that filled {} blocks reads them again, on an EBS volume in {commands} reads of \
          {} bytes, sixteen outstanding.",
@@ -4813,7 +4813,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(delta),
         grouped(journal),
         grouped(262_147),
-        grouped(longest),
+        grouped(long_region),
         grouped(longest_commands)
     ));
     let ((eight, eight_commands), (twenty, twenty_commands)) = (read(8_000_000), read(20_000_000));
@@ -5354,7 +5354,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(4_000 * 262_144),
         grouped(4_000)
     ));
-    let parted = |objects: u64| read(objects).0 + longest <= 60 * part.bytes;
+    let parted = |objects: u64| read(objects).0 + long_region <= 60 * part.bytes;
     assert_eq!(
         (eight * 1_000 / part.bytes, twenty * 1_000 / part.bytes),
         (3_996, 9_990)
