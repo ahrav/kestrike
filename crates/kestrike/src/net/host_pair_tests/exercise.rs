@@ -3437,27 +3437,44 @@ fn one_child<'o>(serving: &str, note: &'o str, restart: &'o str) -> Option<(&'o 
     one.then_some((note, restart))
 }
 
-/// The two witnesses of an orderly restart where they name the children that the readiness line allows:
-/// the proof's line and the restart's line, each without its line feed. The proof's line is the one line
-/// of `proof`, the standard output of `stop-proven`, that opens with that word, and it holds the volume
-/// and the incarnation of `serving`, the readiness line, each as a whole word: the child that the stop
-/// ended is the one that served. The restart's line is the one line of `restart`, the standard output of
-/// `start-kept`, that opens with that word: it holds the volume, an incarnation that is another, since
-/// the child that serves started behind that end, and the word `above=`, the ended child's tenure, which
-/// `start-kept` prints only beside a tenure of the serving child that stands above it.
-fn one_stop<'o>(serving: &str, proof: &'o str, restart: &'o str) -> Option<(&'o str, &'o str)> {
+/// The proof's line where it names the child that the readiness line allows, without its line feed: the
+/// one line of `out`, the standard output of `stop-proven`, that opens with that word, where it holds
+/// the volume and the incarnation of `serving`, the readiness line, each as a whole word. The child that
+/// the stop ended is then the one that served; a proof of a later child of that volume, as one started
+/// behind a served child that died in its serve time, is none of it.
+fn proven<'o>(serving: &str, out: &'o str) -> Option<&'o str> {
     let named = |key: &str| (serving.split_whitespace()).find_map(|word| word.strip_prefix(key));
     let volume = format!("volume={}", named("volume=")?);
     let child = format!("incarnation={}", named("incarnation=")?);
-    let (proof, restart) = (
-        opening_with(proof, "stop-proven")?,
-        opening_with(restart, "start-kept")?,
-    );
-    let holds = |line: &str, word: &str| line.split(' ').any(|held| held == word);
-    let risen = restart.split(' ').any(|word| word.starts_with("above="));
-    let one = holds(proof, &volume) && holds(proof, &child);
-    let next = holds(restart, &volume) && !holds(restart, &child) && risen;
-    (one && next).then_some((proof, restart))
+    let proof = opening_with(out, "stop-proven")?;
+    let holds = |word: &str| proof.split(' ').any(|held| held == word);
+    (holds(&volume) && holds(&child)).then_some(proof)
+}
+
+/// The word behind `key` in `line`, a line of words with one space between two.
+fn word_of<'l>(line: &'l str, key: &str) -> Option<&'l str> {
+    line.split(' ').find_map(|word| word.strip_prefix(key))
+}
+
+/// The restart's line where it is of a later child than the one of `proof`, a proof's line
+/// ([`proven`]), at a tenure above that child's, without its line feed. It is the one line of
+/// `restart`, the standard output of `start-kept`, that opens with that word. It holds the proof's
+/// volume as a whole word and names the proof's child as the one that had ended, `ended=N`: the tenure
+/// it stands above is then that child's and no other's. Its incarnation is greater than the proof's as
+/// a number, and its `tenure=G.A` stands above its `above=G.A`, each read as two numbers and compared
+/// by the first and then the second, as `start-kept` compares them.
+fn one_stop<'o>(proof: &str, restart: &'o str) -> Option<&'o str> {
+    let restart = opening_with(restart, "start-kept")?;
+    let volume = format!("volume={}", word_of(proof, "volume=")?);
+    let stopped = word_of(proof, "incarnation=")?;
+    let pair = |key: &str| {
+        let (g, a) = word_of(restart, key)?.split_once('.')?;
+        Some((g.parse::<u64>().ok()?, a.parse::<u32>().ok()?))
+    };
+    let later = word_of(restart, "incarnation=")?.parse::<u64>().ok()? > stopped.parse().ok()?;
+    let one = restart.split(' ').any(|word| word == volume)
+        && word_of(restart, "ended=") == Some(stopped);
+    (one && later && pair("tenure=")? > pair("above=")?).then_some(restart)
 }
 
 /// Whether `out`, the standard output of the bind tool's release, holds one verdict and that verdict is
@@ -3594,12 +3611,16 @@ fn supervised(beside: Beside) {
         // A stop with no proof is no event of the exercise: nothing is started behind it, and the host
         // is held until its next boot, as the profile's text says.
         assert_eq!(status, Some(0), "stop-proven gave no proof: {proof}");
+        // Ahead of the start: a proof of another child than the one that served starts nothing.
+        let Some(proof) = proven(serving, &proof) else {
+            panic!("the proof names the child of the readiness line: {proof}");
+        };
         let (status, restart) = ran(&binary, &["start-kept", "--config", &config]);
         assert_eq!(status, Some(0), "start-kept: {restart}; the proof: {proof}");
-        let Some((proof, restart)) = one_stop(serving, &proof, &restart) else {
+        let Some(restart) = one_stop(proof, &restart) else {
             panic!(
-                "the proof names the child of the readiness line, and the restart a later child at a \
-                 tenure above it: {proof}{restart}"
+                "the restart names a later child than the proof's, behind that child's end and at a \
+                 tenure above it: {proof}\n{restart}"
             );
         };
         eprintln!("observe: {proof}");
@@ -3832,7 +3853,7 @@ fn succeeded(side: Side) {
             let serving = serving(&out).expect("start printed the child that serves");
             eprintln!("owner supervised and serving: {serving}");
             std::thread::sleep(serve);
-            eprintln!("{}", stopped_in_order(&binary, &config, &unit));
+            eprintln!("{}", stopped_in_order(&binary, &config, &unit, serving));
             // The unit stays masked, as in the kill form: the mask is the running boot's.
             std::thread::sleep(held.expect("the orderly form's hold, read ahead of the start"));
             serving
@@ -3888,7 +3909,8 @@ fn held_down(state: &str, events: std::io::Result<String>) -> Result<(), String>
 }
 
 /// Part 1 of the step `successor` in its orderly form, on the owner's host: the stop of `unit` with the
-/// proof of an orderly end, the mask behind the proof, and one read more behind the mask. Returns the
+/// proof of an orderly end of the child that `serving`, the readiness line of the start, names
+/// ([`proven`]), the mask behind the proof, and one read more behind the mask. Returns the
 /// owner's readiness line, which names the proof.
 ///
 /// The proof stands ahead of the mask, since a masked unit does not read as loaded and the proof holds
@@ -3897,12 +3919,16 @@ fn held_down(state: &str, events: std::io::Result<String>) -> Result<(), String>
 /// kill the unit's `Restart=always` starts the next supervisor. A start that slipped in between all the
 /// same is read behind the mask ([`held_down`]), and ends the case with no readiness line, so the
 /// standby's role does not start.
-fn stopped_in_order(binary: &str, config: &str, unit: &str) -> String {
+fn stopped_in_order(binary: &str, config: &str, unit: &str, serving: &str) -> String {
     let (status, out) = ran(binary, &["stop-proven", "--config", config]);
     // A stop with no proof is no event of the exercise: the host is held until its next boot.
     assert_eq!(status, Some(0), "stop-proven gave no proof: {out}");
-    let proof = opening_with(&out, "stop-proven").expect("stop-proven printed its proof");
-    let named = |key: &str| proof.split(' ').find_map(|word| word.strip_prefix(key));
+    // Ahead of the mask and the readiness line: a proof of another child than the one that served, as
+    // one started behind a served child that died, lets no standby start.
+    let Some(proof) = proven(serving, &out) else {
+        panic!("the proof names the child of the readiness line: {out}");
+    };
+    let named = |key: &str| word_of(proof, key);
     let (invocation, child) = (named("invocation="), named("incarnation="));
     let (invocation, child) = invocation
         .zip(child)
@@ -4158,42 +4184,54 @@ fn the_kill_s_witnesses_are_held_to_the_child_that_the_readiness_line_named() {
 }
 
 /// An orderly restart's two lines are held as a kill's two are: the proof's line to the child of the
-/// readiness line, and the restart's line to a later child of that volume at a tenure above it. A proof
-/// of another child or of another volume, two proofs in one output, an output of `stop` alone, a
-/// restart's line that names the stopped child, one of another volume, one that reads `tenure=unread`
-/// and a readiness line that names no incarnation give no witness: a reading that took any line of
-/// `start-kept` would pass a restart whose tenure no open file held.
+/// readiness line, and the restart's line to a later child of that volume, behind the proof's child and
+/// at a tenure above it. A proof of another child, as one of a later child of that volume, or of another
+/// volume, two proofs in one output, an output of `stop` alone and a readiness line that names no
+/// incarnation give no proof's line: a reading that took any line of `stop-proven` would start the
+/// restart behind a child that did not serve. A restart's line gives no witness where it names the
+/// stopped child or an earlier one, another volume, another ended child than the proof's or none,
+/// `tenure=unread`, an empty `above=`, a tenure equal to the one it stands above, and one that fell
+/// under a higher second number: a reading that took the presence of `above=` and any other incarnation
+/// would pass each of the last six.
 #[test]
 fn the_orderly_restart_s_witnesses_are_the_served_child_s_proof_and_a_later_child_at_a_tenure_above()
  {
     let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
-    let line =
-        "stop-proven unit=u invocation=5f volume=vol-0a incarnation=2 end_us=5200 result=success";
-    let proof = format!("stop unit=u state=inactive\n{line} group=/g kept=multi-user.target\n");
-    let restart = "start-kept volume=vol-0a incarnation=4 serving_us=9150 tenure=3.6 above=3.4\n";
-    let lines = (
-        format!("{line} group=/g kept=multi-user.target"),
-        restart.trim_end(),
-    );
-    let held = one_stop(serving, &proof, restart);
-    assert_eq!(held, Some((lines.0.as_str(), lines.1)));
+    let line = "stop-proven unit=u invocation=5f volume=vol-0a incarnation=2 end_us=5200 \
+                result=success group=/g kept=multi-user.target";
+    let proof = format!("stop unit=u state=inactive\n{line}\n");
+    assert_eq!(proven(serving, &proof), Some(line));
     let another = proof.replace("incarnation=2", "incarnation=3");
     let elsewhere = proof.replace("volume=vol-0a", "volume=vol-0b");
     let twice = format!("{proof}{line}\n");
-    let same = restart.replace("incarnation=4", "incarnation=2");
-    let moved = restart.replace("volume=vol-0a", "volume=vol-0b");
-    let unread = "start-kept volume=vol-0a incarnation=4 serving_us=9150 tenure=unread\n";
-    for (serving, proof, restart) in [
-        (serving, another.as_str(), restart),
-        (serving, elsewhere.as_str(), restart),
-        (serving, twice.as_str(), restart),
-        (serving, "stop unit=u state=inactive\n", restart),
-        (serving, proof.as_str(), same.as_str()),
-        (serving, proof.as_str(), moved.as_str()),
-        (serving, proof.as_str(), unread),
-        ("start volume=vol-0a", proof.as_str(), restart),
+    for (serving, proof) in [
+        (serving, another.as_str()),
+        (serving, elsewhere.as_str()),
+        (serving, twice.as_str()),
+        (serving, "stop unit=u state=inactive\n"),
+        ("start volume=vol-0a", proof.as_str()),
     ] {
-        assert_eq!(one_stop(serving, proof, restart), None, "{proof}{restart}");
+        assert_eq!(proven(serving, proof), None, "{serving}: {proof}");
+    }
+    let restart =
+        "start-kept volume=vol-0a incarnation=4 serving_us=9150 tenure=3.6 above=3.4 ended=2\n";
+    assert_eq!(one_stop(line, restart), Some(restart.trim_end()));
+    let rose = restart.replace("tenure=3.6 above=3.4", "tenure=10.0 above=9.7");
+    assert_eq!(one_stop(line, &rose), Some(rose.trim_end()));
+    let unread = "start-kept volume=vol-0a incarnation=4 serving_us=9150 tenure=unread ended=2\n";
+    for (from, to) in [
+        ("incarnation=4", "incarnation=2"),
+        ("incarnation=4", "incarnation=1"),
+        ("volume=vol-0a", "volume=vol-0b"),
+        ("ended=2", "ended=3"),
+        (" ended=2", ""),
+        (restart, unread),
+        ("above=3.4", "above="),
+        ("tenure=3.6", "tenure=3.4"),
+        ("tenure=3.6", "tenure=2.8"),
+    ] {
+        let restart = restart.replace(from, to);
+        assert_eq!(one_stop(line, &restart), None, "{restart}");
     }
 }
 
