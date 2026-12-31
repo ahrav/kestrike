@@ -524,7 +524,7 @@ fn a_tip_with_a_parent_that_no_bound_reaches_is_refused_before_any_scan() {
     fx.git(&["rm", "-q", "--", "perf.data"]);
     let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
     let skipped = format!(
-        "pre-push: {}: no comparison base; weakened-test scan skipped, document-figure scan skipped\n",
+        "pre-push: {}: no comparison base; weakened-test scan skipped\n",
         &head[..12]
     );
     for (url, remedy) in [

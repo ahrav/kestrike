@@ -86,6 +86,35 @@ fn a_table_with_its_unit_in_the_cells_is_refused_by_the_sentence_that_introduces
 }
 
 #[test]
+fn a_cell_stands_below_its_own_head_whatever_signs_the_row_holds() {
+    let head = "| Case | Median (ms) | Rows |\n| --- | --- | --- |\n";
+    for row in [
+        r"| PUT \| GET | 11 | 4 |",
+        r"| `PUT \| GET` | 11 | 4 |",
+        "|| 11 | 4 |",
+        "|| 11 | 4",
+        "| | 11 |",
+        "| PUT | **11** | 4 |",
+        "PUT | 11 | 4",
+    ] {
+        assert_eq!(readings(&format!("{head}{row}\n")), [3], "{row}");
+    }
+    for row in [
+        r"| PUT \| GET | none | 4 |",
+        "|| none | 4 |",
+        "| 4 | none | 4 |",
+        r"| a \\| none | 4 |",
+        "| PUT `| none |` 4 |",
+    ] {
+        assert_eq!(
+            readings(&format!("{head}{row}\n")),
+            Vec::<usize>::new(),
+            "{row}"
+        );
+    }
+}
+
+#[test]
 fn a_cell_that_tells_of_a_run_is_a_reading_under_any_head() {
     let text = "| Kind | Limit |\n| --- | --- |\n| `nvme` | its thread, which took 11 us |\n\
                 | `ebs` | 22 commands |\n";
@@ -135,6 +164,37 @@ fn a_mark_holds_to_the_next_blank_line() {
 }
 
 #[test]
+fn a_mark_frees_no_fenced_block_and_no_heading() {
+    let fenced = "```\nit took 11 ms\n```\n";
+    for (text, untaken) in [
+        (format!("<!-- figures: bound -->\n{fenced}"), 1),
+        (format!("<!-- figures: bound -->\nIt was so.\n{fenced}"), 0),
+        ("<!-- figures: bound -->\n## It took 11 ms\n".to_owned(), 1),
+    ] {
+        let read = page(&text);
+        assert_eq!(read.untaken.len(), untaken, "{text}");
+        let reading = read.parts.iter().find(|part| part.reading);
+        assert_eq!(reading.map(|part| part.mark), Some(None), "{text}");
+    }
+}
+
+#[test]
+fn a_comment_that_speaks_of_figures_is_no_mark() {
+    for comment in [
+        "<!-- Update figures after review. -->",
+        "<!-- figures of the run stand elsewhere -->",
+        "<!-- The figures: none. -->",
+    ] {
+        let read = page(&format!("{comment}\nIt was 11.\n"));
+        assert!(read.untaken.is_empty(), "{comment}");
+        assert!(
+            read.parts.iter().all(|part| part.mark.is_none()),
+            "{comment}"
+        );
+    }
+}
+
+#[test]
 fn a_mark_stands_directly_ahead_of_a_block_in_a_list_a_quotation_or_under_a_heading() {
     for text in [
         "- One.\n\n  <!-- figures: simulated host::a_case -->\n  It was 11.\n",
@@ -154,6 +214,8 @@ fn a_mark_of_another_form_or_place_is_untaken_and_frees_nothing() {
         ("<!-- figures: measured -->\nIt was 11.\n", 1),
         ("<!-- figures: Bound -->\nIt was 11.\n", 1),
         ("<!--figures: bound-->\nIt was 11.\n", 1),
+        ("<!-- figure: bound -->\nIt was 11.\n", 1),
+        ("<!-- figures bound -->\nIt was 11.\n", 1),
         ("<!-- figures: bound, input -->\nIt was 11.\n", 1),
         ("<!-- figures: bound host::a_case -->\nIt was 11.\n", 1),
         ("<!-- figures: simulated -->\nIt was 11.\n", 1),

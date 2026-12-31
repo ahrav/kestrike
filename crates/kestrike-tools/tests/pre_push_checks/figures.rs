@@ -17,7 +17,7 @@ fn announced(head: &str, base: &str) -> String {
 
 fn starts(run: &Run) -> usize {
     run.stderr
-        .matches(": tool.sh scan-document-figures --base ")
+        .matches(": tool.sh scan-document-figures")
         .count()
 }
 
@@ -94,6 +94,34 @@ fn a_page_that_a_merge_of_main_brings_is_not_judged_and_an_earlier_push_s_page_i
 }
 
 #[test]
+fn a_reading_that_a_later_commit_of_the_push_takes_out_fails_it_at_its_commit_alone() {
+    let fx = Fixture::new();
+    let first = fx.commit(&[("docs/first.md", "One.\n")]);
+    let added = fx.commit(&[(PAGE, READING)]);
+    let code = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    fx.git(&["rm", "-q", "--", PAGE]);
+    let gone = fx.commit(&[("docs/first.md", "Two.\n")]);
+    fx.git(&["rm", "-q", "--", "docs/first.md"]);
+    let head = fx.commit(&[("crates/plain.rs", "edited again\n")]);
+    let run = fx.push(&[(&head, ZERO)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let line = "refused figure docs/page.md:1: The pass took 11 ms.\n";
+    assert_eq!(run.stderr.matches(line).count(), 1, "{}", run.stderr);
+    let failure = format!(
+        "pre-push: failed: scripts/tool.sh scan-document-figures --base {} --head {head} --at {added}\n",
+        fx.base
+    );
+    assert!(run.stderr.ends_with(&failure), "{}", run.stderr);
+    assert_eq!(starts(&run), 3, "{}", run.stderr);
+    for (commit, scanned) in [(&first, true), (&gone, true), (&code, false)] {
+        let start = format!("pre-push: {}: tool.sh scan-document-figures", &commit[..12]);
+        assert_eq!(run.stderr.contains(&start), scanned, "{}", run.stderr);
+    }
+    let run = fx.push(&[(&head, &code)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+}
+
+#[test]
 fn two_lines_of_one_tip_with_one_fork_scan_its_pages_once() {
     let fx = Fixture::new();
     let held = fx.commit(&[("crates/plain.rs", "edited\n")]);
@@ -103,7 +131,7 @@ fn two_lines_of_one_tip_with_one_fork_scan_its_pages_once() {
 }
 
 #[test]
-fn a_clone_without_the_main_ref_compares_with_the_remote_commit_or_says_that_it_skips() {
+fn a_clone_without_the_main_ref_compares_with_the_remote_commit_or_with_no_text() {
     let fx = Fixture::new();
     let held = fx.commit(&[("crates/plain.rs", "edited\n")]);
     let head = fx.commit(&[(PAGE, READING)]);
@@ -115,11 +143,38 @@ fn a_clone_without_the_main_ref_compares_with_the_remote_commit_or_says_that_it_
         "{}",
         run.stderr
     );
+    fx.git(&["branch", "refs/remotes/origin/main", &head]);
+    let run = fx.push(&[(&head, &held)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(
+        run.stderr.contains(&announced(&head, &held)),
+        "{}",
+        run.stderr
+    );
+    fx.git(&["branch", "-D", "refs/remotes/origin/main"]);
     tracks_an_unrelated_root(|args| fx.git(args));
     let run = fx.push(&[(&head, ZERO)]);
-    assert_eq!(starts(&run), 0, "{}", run.stderr);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let lines = format!(
+        "pre-push: {}: tool.sh scan-document-figures\nrefused figure docs/page.md:1: The pass took 11 ms.\n",
+        &head[..12]
+    );
+    assert!(run.stderr.contains(&lines), "{}", run.stderr);
+    let failure = format!("failed: scripts/tool.sh scan-document-figures --head {head}\n");
+    assert!(run.stderr.contains(&failure), "{}", run.stderr);
+}
+
+#[test]
+fn a_pushed_root_is_judged_whole() {
+    let fx = Fixture::new();
+    fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    fx.git(&["checkout", "-q", "--orphan", "other"]);
+    let root = fx.commit(&[(PAGE, READING)]);
+    let run = fx.push(&[(&root, ZERO)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(starts(&run), 1, "{}", run.stderr);
     assert!(
-        run.stderr.contains("document-figure scan skipped\n"),
+        run.stderr.contains("refused figure docs/page.md:1: "),
         "{}",
         run.stderr
     );

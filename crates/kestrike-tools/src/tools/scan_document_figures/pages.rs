@@ -74,6 +74,13 @@ pub struct Page {
 
 static CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"^[a-z]\w*(?:::[a-z]\w*)+$"));
 
+/// A comment that opens as a mark does. Of these comments [`Kind::read`] takes the marks, and [`page`]
+/// lists every other one as untaken.
+static DIRECTIVE: LazyLock<Regex> = LazyLock::new(|| {
+    let kinds = Kind::ALL.map(Kind::word).join("|");
+    compiled(&format!(r"(?i)^<!--\s*figures?(?:\s*:|\s+(?:{kinds})\b)"))
+});
+
 static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled(r"^(?:[-*+]|\d{1,9}[.)])\s+"));
 
 static DELIMITER: LazyLock<Regex> =
@@ -134,8 +141,7 @@ impl Reader {
             if at == 1 {
                 continue;
             }
-            let read = bare(row);
-            let cells: Vec<&str> = read.trim_matches('|').split('|').collect();
+            let cells: Vec<String> = cells(row).into_iter().map(bare).collect();
             let reading = cells.iter().enumerate().any(|(column, cell)| {
                 let headed = heads.get(column).copied().unwrap_or(false);
                 let mut from = 0;
@@ -170,6 +176,26 @@ fn ends(bare: &str) -> Vec<usize> {
         .collect()
 }
 
+/// `cells` splits a table row at each `|` that no backslash escapes, also inside a code span. One such
+/// `|` at each end of the row bounds the row and no cell.
+fn cells(row: &str) -> Vec<&str> {
+    let mut cells = Vec::new();
+    let (mut from, mut escaped) = (0, false);
+    for (at, sign) in row.char_indices() {
+        if sign == '|' && !escaped {
+            if at > 0 {
+                cells.push(&row[from..at]);
+            }
+            from = at + 1;
+        }
+        escaped = sign == '\\' && !escaped;
+    }
+    if from < row.len() {
+        cells.push(&row[from..]);
+    }
+    cells
+}
+
 fn words(line: &str) -> String {
     line.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -202,8 +228,9 @@ pub fn page(text: &str) -> Page {
             } else {
                 reader.push(number, words(line), reports(line));
             }
-        } else if line.starts_with("<!--") && line.contains("figures") {
-            let ahead = reader.prose.is_empty() && reader.mark.is_none() && !next.is_empty();
+        } else if DIRECTIVE.is_match(line) {
+            let block = !next.is_empty() && !next.starts_with('#') && fence(next).is_none();
+            let ahead = reader.prose.is_empty() && reader.mark.is_none() && block;
             reader.sentences();
             match Kind::read(line) {
                 Some(kind) if ahead => reader.mark = Some(kind),
@@ -212,6 +239,7 @@ pub fn page(text: &str) -> Page {
         } else if let Some(opened) = fence(line) {
             reader.sentences();
             reader.lead.clear();
+            reader.mark = None;
             open = Some(opened);
         } else if line.contains('|') && next.contains('|') && DELIMITER.is_match(next) {
             reader.sentences();

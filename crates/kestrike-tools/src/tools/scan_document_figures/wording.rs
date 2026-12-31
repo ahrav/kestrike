@@ -14,7 +14,7 @@ const PAST: &str = "took|was|were|had|gave|wrote|stood|ran|went|met|fell|rose|gr
 const EITHER: &str = "[a-z]{2,}ed|read|held|kept|left|sent|made|lost|found|cost|spent";
 
 const BETWEEN: &str =
-    "a|an|the|some|about|only|up|to|within|for|at|in|by|after|over|under|more|than";
+    "a|an|the|some|about|only|up|to|within|for|at|in|by|after|over|under|more|than|from";
 
 const PARTICIPLE: [&str; 23] = [
     "is", "are", "be", "been", "being", "has", "have", "a", "an", "the", "its", "each", "no",
@@ -40,9 +40,15 @@ static CODE: LazyLock<Regex> =
 
 static DATE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(
-        r"\b\d{4}-\d{2}-\d{2}\b|\b(?:\d{1,2} )?(?:January|February|March|April|May|June|July|August|September|October|November|December)(?: \d{4})?\b",
+        r"\b\d{4}-\d{2}-\d{2}\b|\b(?:\d{1,2} )?(?:January|February|March|April|May|June|July|August|September|October|November|December)(?: \d{1,2}(?:st|nd|rd|th)?(?:,? \d{4})?\b| \d{4})?\b",
     )
 });
+
+const UNIT: &str = r"(?:ns|us|µs|ms|s|(?:nano|micro|milli)?seconds?|min|minutes?|hours?|percent|IOPS|[KMGT]i?B(?:/s| (?:a|per) second))\b|%";
+
+/// A code span that holds a unit and nothing else.
+static UNIT_SPAN: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"(?i)^`(?P<unit>\s*(?:{UNIT}|\w+/s\b)\s*)`$")));
 
 static NUMBER: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?:^|[^\w.,-]|[^\w][.,-])(?P<number>\d[\w.,]*)"));
@@ -51,20 +57,42 @@ static NUMBER: LazyLock<Regex> =
 static APART: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^(?:\d+(?:st|nd|rd|th)|\d+(?:\.\d+){2,})[.,]*$"));
 
+/// A number beside the unit that makes it a time, a rate or a share.
 static QUANTITY: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(
-        r"(?i)\d[\d.,]*\s*(?:(?:ns|us|µs|ms|s|(?:nano|micro|milli)?seconds?|min|minutes?|hours?|percent|IOPS|[KMGT]i?B(?:/s| (?:a|per) second))\b|%)|\d[\d.,]*(?:\s+[^\s.;]+){0,4}?\s+(?:a|per) second\b|\d of (?:\d|a hundred\b|its\b|the\b|raw\b)|\d in (?:every )?(?:10{2,}\b|1(?:,0{3})+\b|a (?:hundred|thousand|million)\b)|\bpercentile\b|\bmedian\b",
-    )
+    compiled(&format!(
+        r"(?i)\d[\d.,]*\s*(?:{UNIT})|\d[\d.,]*(?:\s+[^\s.;]+){{0,4}}?(?:\s+(?:a|per) second|/(?:s|sec|second|min|minute|h|hour))\b|\d of (?:\d|a hundred\b|its\b|the\b|raw\b)|\d in (?:every )?(?:10{{2,}}\b|1(?:,0{{3}})+\b|a (?:hundred|thousand|million)\b)",
+    ))
 });
 
-static AHEAD: LazyLock<Regex> = LazyLock::new(|| compiled(r"^\s*[~<>]?\s*\d[\w.,]*"));
+/// A word that makes a time, a rate or a share of a number that stands with no unit. [`valued`] reads the
+/// numbers.
+static STATISTIC: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?i)\b(?:percentile|median|ratio|fraction|(?:hit|miss) rate)\b"));
+
+/// The end of a text whose next number counts a place in a document or names a version.
+static LABEL: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?i)\b(?:version|row|step|line|section|part|case|table|page)s? $"));
+
+/// The rest of a fraction, then the word behind the number.
+static BEHIND: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"^(?:/\d[\d.,]*)?(?: (?P<word>[A-Za-z]\w*))?"));
+
+/// The words behind a number that name no unit and no counted thing.
+const FOLLOWING: [&str; 26] = [
+    "in", "on", "at", "of", "for", "with", "and", "or", "to", "against", "where", "when", "while",
+    "under", "over", "by", "as", "from", "but", "than", "times", "there", "here", "per", "ahead",
+    "behind",
+];
+
+static AHEAD: LazyLock<Regex> = LazyLock::new(|| compiled(r"^\s*[*_]*\s*[~<>]?\s*[*_]*\d[\w.,]*"));
 
 pub(super) fn compiled(pattern: &str) -> Regex {
     Regex::new(pattern).expect("each pattern of this tool is a constant that its cases compile")
 }
 
 /// `bare` replaces each byte of a code span, link target, HTML comment, web address and date in `text`
-/// with `X`. Byte offsets in the result are byte offsets in `text`.
+/// with `X`. Of a code span that holds a unit alone it replaces the two backticks, with spaces, so the unit
+/// stays beside its number. Byte offsets in the result are byte offsets in `text`.
 pub fn bare(text: &str) -> String {
     let mut out = text.to_owned();
     for pattern in [&CODE, &DATE] {
@@ -72,7 +100,11 @@ pub fn bare(text: &str) -> String {
         let mut at = 0;
         for found in pattern.find_iter(&read) {
             out.push_str(&read[at..found.start()]);
-            out.extend(std::iter::repeat_n('X', found.len()));
+            if let Some(span) = UNIT_SPAN.captures(found.as_str()) {
+                out.push_str(&format!(" {} ", &span["unit"]));
+            } else {
+                out.extend(std::iter::repeat_n('X', found.len()));
+            }
             at = found.end();
         }
         out.push_str(&read[at..]);
@@ -86,10 +118,26 @@ pub fn figure(bare: &str) -> bool {
         .any(|found| !APART.is_match(&found["number"]))
 }
 
-/// When `figure(bare)` is true, a time, a rate, a share, or the whole word `percentile` or `median`
-/// anywhere in `bare` qualifies as a quantity.
+/// `valued` is true where a [`STATISTIC`] word stands in `bare` beside a number that has no unit, counts
+/// nothing and is no [`LABEL`]'s.
+fn valued(bare: &str) -> bool {
+    STATISTIC.is_match(bare)
+        && NUMBER.captures_iter(bare).any(|found| {
+            let number = found.name("number").expect("each match holds the group");
+            if APART.is_match(number.as_str()) || LABEL.is_match(&bare[..number.start()]) {
+                return false;
+            }
+            BEHIND
+                .captures(&bare[number.end()..])
+                .and_then(|behind| behind.name("word").map(|word| word.as_str().to_lowercase()))
+                .is_none_or(|word| FOLLOWING.contains(&word.as_str()))
+        })
+}
+
+/// `quantity` is true for a number in digits that is a time, a rate or a share: by the unit beside it, or
+/// by a word such as `percentile` or `ratio` in the text where the number has no unit.
 pub fn quantity(bare: &str) -> bool {
-    figure(bare) && QUANTITY.is_match(bare)
+    figure(bare) && (QUANTITY.is_match(bare) || valued(bare))
 }
 
 pub fn opens(bare: &str) -> bool {

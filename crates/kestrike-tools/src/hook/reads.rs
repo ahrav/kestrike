@@ -190,7 +190,7 @@ pub(super) fn comparison_base(
 /// `refs/tags/<name>`, `refs/heads/<name>`, `refs/remotes/<name>` and `refs/remotes/<name>/HEAD`: with
 /// none of them the merge base is Git's error, and each answer Git still gives, a commit or no shared
 /// history, `main_base` refuses as [`Failure::Form`].
-fn main_base(reads: Reads<'_>, local: &Text) -> Result<Option<Text>, Failure> {
+pub(super) fn main_base(reads: Reads<'_>, local: &Text) -> Result<Option<Text>, Failure> {
     let listed = git(
         reads,
         &[

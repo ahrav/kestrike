@@ -317,9 +317,7 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     for line in &lines {
         let mut noted = Ok(());
         let planned = plan.line(&argument(line), |skipped| {
-            noted = say(&format!(
-                "pre-push: {skipped}, document-figure scan skipped"
-            ));
+            noted = say(&format!("pre-push: {skipped}"));
         });
         cancel::check()?;
         noted?;

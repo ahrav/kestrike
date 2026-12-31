@@ -1,5 +1,5 @@
-//! `scan-document-figures` exits 1 if the diff from the merge base to `--head` contains a refused figure,
-//! placeholder, or mark.
+//! `scan-document-figures` exits 1 if the pages of a commit hold a refused figure, placeholder or mark that
+//! no earlier commit of the comparison holds, or if a changed page cannot be read as text.
 
 pub const NAME: &str = "scan-document-figures";
 
@@ -17,16 +17,19 @@ use crate::environ::Environ;
 use crate::git::{caller_environ, merge_base};
 use crate::stream::{catch_file_size_signal, emit};
 use crate::text::escaped;
-use crate::tools::no_python::{started, unlaunched};
+use crate::tools::no_python::{Start, output, started, unlaunched};
 use crate::tools::record_places::top::Launch;
 use crate::tools::tracker_references::{commit, shown};
 
 use pages::Kind;
 use scan::{Compared, PLACEHOLDERS, Verdict, compared};
 
-const USAGE: &str = "usage: scan-document-figures [-h] --base BASE [--head HEAD]";
+const USAGE: &str = "usage: scan-document-figures [-h] [--base BASE] [--head HEAD] [--at COMMIT]";
 
-const OPTIONS: [Opt; 3] = [
+/// The ends of the names of the pictures that a page shows. A picture has a NUL byte and no line to judge.
+const PICTURES: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
+
+const OPTIONS: [Opt; 4] = [
     Opt {
         names: &["-h", "--help"],
         kind: Takes::Help,
@@ -34,12 +37,19 @@ const OPTIONS: [Opt; 3] = [
     Opt {
         names: &["--base"],
         kind: Takes::Value {
-            required: true,
+            required: false,
             check: any,
         },
     },
     Opt {
         names: &["--head"],
+        kind: Takes::Value {
+            required: false,
+            check: any,
+        },
+    },
+    Opt {
+        names: &["--at"],
         kind: Takes::Value {
             required: false,
             check: any,
@@ -55,15 +65,19 @@ fn help() -> String {
          drive or of a host. The tool compares HEAD with its merge base with BASE. It judges each\n\
          sentence, heading, table row and line of a fenced block that HEAD adds under docs/. Text\n\
          that stands at the merge base, in any file under docs/ or in any .md file, is free, also\n\
-         where it moved or is wrapped anew.\n\n\
+         where it moved or is wrapped anew. With no BASE no text is free.\n\n\
+         A push publishes each of its commits. With --at the tool judges COMMIT, a commit on the way\n\
+         to HEAD, in the place of HEAD: the text that its parents, the merge base and HEAD do not\n\
+         hold, so a figure that a later commit took out again.\n\n\
          A sentence is refused where it holds a time, a rate or a share in digits and its wording\n\
          tells of a run: a verb of the past, or a word such as reading or percentile. A table row is\n\
          refused where a cell holds such a sentence, and where the head of a column or the sentence\n\
          ahead of the table tells of a run and the cell below it holds a time, a rate or a share or\n\
-         opens with a number. Code spans, link targets, dates, ordinals and versions hold no\n\
-         number.\n\n\
+         opens with a number. A number with no unit beside percentile, median, ratio, fraction, hit\n\
+         rate or miss rate is one too, where it counts nothing. Code spans, link targets, dates,\n\
+         ordinals and versions hold no number; a unit alone in a code span is read as a unit.\n\n\
          A mark frees a figure that no run read. It stands on a line of its own directly ahead of a\n\
-         paragraph or a table and holds to the next blank line. It is one of\n  \
+         paragraph or a table and holds to the next blank line or fenced block. It is one of\n  \
          {}\n\
          and says that the figure is\n  \
          bound          a number that the code or a stated configuration fixes\n  \
@@ -81,14 +95,17 @@ fn help() -> String {
          and each marked part, as the verdict, path, line number and text, and the cure on standard\n\
          error. Exit 2 with one line on standard error where the range has no verdict, as where Git\n\
          fails or the two commits share no history, and where the command line is refused. Exit 120\n\
-         where a write fails. A file with a NUL byte in its first 8000 bytes is listed as unread.\n\n\
+         where a write fails. A file with a NUL byte in its first 8000 bytes is no text: a picture\n\
+         ({}) is listed as unread, and any other such file is refused.\n\n\
          optional arguments:\n  \
          -h, --help   show this help message and exit\n  \
          --base BASE  the commit whose merge base with HEAD holds the text that is free\n  \
-         --head HEAD  the commit to judge, HEAD by default\n",
+         --head HEAD  the commit to judge, HEAD by default\n  \
+         --at COMMIT  judge this commit in the place of HEAD\n",
         kinds.join("\n  "),
         PLACEHOLDERS[0],
         PLACEHOLDERS[1],
+        PICTURES.join(", "),
     )
 }
 
@@ -96,22 +113,58 @@ fn fail(text: &str, code: u8) -> u8 {
     emit(io::stderr().as_fd(), text).map_or(120, |()| code)
 }
 
-pub fn scan_range(environ: &Environ, base: &OsStr, head: &OsStr, lines: BorrowedFd<'_>) -> u8 {
+/// What one scan compares. The scan judges `at`, or `head` where `at` is absent.
+pub struct Range<'a> {
+    pub base: Option<&'a OsStr>,
+    pub head: &'a OsStr,
+    pub at: Option<&'a OsStr>,
+}
+
+/// `parents` returns the full object ID of each parent of the commit `id`.
+fn parents(start: Start<'_>, id: &str) -> Result<Vec<String>, String> {
+    let listed = output(start, &["rev-list", "--max-count=1", "--parents", id])?;
+    let listed = String::from_utf8_lossy(&listed);
+    Ok(listed
+        .split_whitespace()
+        .skip(1)
+        .map(str::to_owned)
+        .collect())
+}
+
+fn compare(environ: &Environ, range: &Range<'_>) -> Result<Compared, String> {
     let start = |args: &[&str], piped: bool| started(environ, args, piped);
-    let read = commit(&start, "--base", base).and_then(|base| {
-        let head = commit(&start, "--head", head)?;
+    let base = range.base.map(|base| commit(&start, "--base", base));
+    let base = base.transpose()?;
+    let head = commit(&start, "--head", range.head)?;
+    let mut free = Vec::new();
+    if let Some(base) = base {
         let fork = merge_base(environ, &base, &head)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("{base} and {head} share no history"))?;
-        compared(&start, &fork, &head)
-    });
-    match read {
-        Ok(read) => report(&read, lines),
+        free.push(fork);
+    }
+    let Some(at) = range.at else {
+        return compared(&start, &free, &head);
+    };
+    let at = commit(&start, "--at", at)?;
+    free.extend(parents(&start, &at)?);
+    free.push(head);
+    compared(&start, &free, &at)
+}
+
+pub fn scan(environ: &Environ, range: &Range<'_>, lines: BorrowedFd<'_>) -> u8 {
+    match compare(environ, range) {
+        Ok(read) => report(&read, range.at.is_some(), lines),
         Err(sentence) => fail(&format!("{NAME}: {}\n", escaped(&sentence)), 2),
     }
 }
 
-fn cures(read: &Compared) -> Vec<String> {
+fn picture(path: &[u8]) -> bool {
+    let path = path.to_ascii_lowercase();
+    PICTURES.iter().any(|end| path.ends_with(end.as_bytes()))
+}
+
+fn cures(read: &Compared, passing: bool) -> Vec<String> {
     let refused = |verdict: Verdict| read.lines.iter().any(|line| line.verdict == verdict);
     let kinds: Vec<String> = Kind::ALL.into_iter().map(Kind::mark).collect();
     let mut cures = Vec::new();
@@ -136,10 +189,20 @@ fn cures(read: &Compared) -> Vec<String> {
             kinds.join(", ")
         ));
     }
+    if read.unread.iter().any(|path| !picture(path)) {
+        cures.push("store each page as UTF-8 text".to_owned());
+    }
+    if passing && !cures.is_empty() {
+        cures.push(
+            "a later commit holds none of these lines, and a push still publishes this one: rewrite the \
+             commit, or join it with the later one"
+                .to_owned(),
+        );
+    }
     cures
 }
 
-fn report(read: &Compared, lines: BorrowedFd<'_>) -> u8 {
+fn report(read: &Compared, passing: bool, lines: BorrowedFd<'_>) -> u8 {
     let mut text = String::new();
     for line in &read.lines {
         let said = match line.verdict {
@@ -156,12 +219,17 @@ fn report(read: &Compared, lines: BorrowedFd<'_>) -> u8 {
         ));
     }
     for path in &read.unread {
-        text.push_str(&format!("unread {}: it holds a NUL byte\n", shown(path)));
+        let said = if picture(path) {
+            "unread"
+        } else {
+            "refused page"
+        };
+        text.push_str(&format!("{said} {}: it holds a NUL byte\n", shown(path)));
     }
     if let Err(error) = emit(lines, &text) {
         return fail(&format!("{NAME}: standard output: {error}\n"), 120);
     }
-    let cures: String = cures(read)
+    let cures: String = cures(read, passing)
         .iter()
         .map(|cure| format!("{NAME}: {cure}\n"))
         .collect();
@@ -195,11 +263,10 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     if let Some(sentence) = unlaunched(&launch) {
         return refused(&sentence);
     }
-    let rev = |name: &str, absent: &str| values.get(name).unwrap_or(OsStr::new(absent)).to_owned();
-    scan_range(
-        launch.environ(),
-        &rev("--base", ""),
-        &rev("--head", "HEAD"),
-        io::stdout().as_fd(),
-    )
+    let range = Range {
+        base: values.get("--base"),
+        head: values.get("--head").unwrap_or(OsStr::new("HEAD")),
+        at: values.get("--at"),
+    };
+    scan(launch.environ(), &range, io::stdout().as_fd())
 }

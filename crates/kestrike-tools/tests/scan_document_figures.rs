@@ -20,7 +20,10 @@ fn scan(repo: &Repo, base: &str) -> Run {
 }
 
 fn passes(repo: &Repo, base: &str, lines: &str) {
-    let run = scan(repo, base);
+    passed(&scan(repo, base), lines);
+}
+
+fn passed(run: &Run, lines: &str) {
     assert_eq!(
         (run.code, run.stdout.as_str(), run.stderr.as_str()),
         (Some(0), lines, "")
@@ -28,7 +31,10 @@ fn passes(repo: &Repo, base: &str, lines: &str) {
 }
 
 fn refuses(repo: &Repo, base: &str, lines: &str) -> String {
-    let run = scan(repo, base);
+    refused(scan(repo, base), lines)
+}
+
+fn refused(run: Run, lines: &str) -> String {
     assert_eq!(
         (run.code, run.stdout.as_str()),
         (Some(1), lines),
@@ -157,13 +163,19 @@ fn a_placeholder_in_the_place_of_a_number_is_refused_under_a_mark_and_free_as_pl
 }
 
 #[test]
-fn text_that_only_the_base_adds_behind_the_fork_is_not_judged() {
+fn the_fork_and_not_the_base_s_own_tip_gives_the_free_text() {
     let repo = Repo::new("figures-fork");
     let fork = repo.commit(&[(PAGE, "One.\n")]);
     let ahead = repo.commit(&[("docs/ahead.md", "The pass took 11 ms.\n")]);
     repo.git(&["checkout", "-q", "--detach", &fork]);
     repo.commit(&[(PAGE, "Two.\n")]);
     passes(&repo, &ahead, "");
+    repo.commit(&[(PAGE, "The pass took 11 ms.\n")]);
+    refuses(
+        &repo,
+        &ahead,
+        "refused figure docs/page.md:1: The pass took 11 ms.\n",
+    );
     repo.git(&["checkout", "-q", "--detach", &ahead]);
     refuses(
         &repo,
@@ -173,14 +185,60 @@ fn text_that_only_the_base_adds_behind_the_fork_is_not_judged() {
 }
 
 #[test]
-fn a_file_with_a_nul_byte_is_listed_as_unread() {
+fn a_picture_is_listed_as_unread_and_a_page_with_a_nul_byte_is_refused() {
     let repo = Repo::new("figures-nul");
-    repo.commit(&[("docs/chart.png", b"\x89PNG\0It took 11 ms.\n")]);
+    let picture = b"\x89PNG\0It took 11 ms.\n";
+    let base = repo.commit(&[("docs/chart.png", picture)]);
     passes(
         &repo,
         &repo.base,
         "unread docs/chart.png: it holds a NUL byte\n",
     );
+    let page: Vec<u8> = "It took 11 ms.\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    repo.commit(&[(PAGE, page)]);
+    let cure = refuses(
+        &repo,
+        &base,
+        "refused page docs/page.md: it holds a NUL byte\n",
+    );
+    assert!(cure.contains("UTF-8"), "{cure}");
+}
+
+#[test]
+fn a_commit_on_the_way_is_judged_for_the_text_that_neither_its_parents_nor_the_ends_hold() {
+    let repo = Repo::new("figures-at");
+    let base = repo.commit(&[(PAGE, "The base took 11 ms.\n")]);
+    let side = repo.commit(&[("docs/side.md", "The side took 22 ms.\n")]);
+    repo.git(&["checkout", "-q", "--detach", &base]);
+    repo.commit(&[("docs/kept.md", "The tip took 33 ms.\n")]);
+    repo.git(&["merge", "-q", "--no-commit", &side]);
+    let at = repo.commit(&[(
+        "docs/other.md",
+        "The base took 11 ms.\n\nThe side took 22 ms.\n\nThe tip took 33 ms.\n\nIt took 44 ms.\n",
+    )]);
+    let parents = repo.git(&["rev-list", "--max-count=1", "--parents", &at]);
+    assert_eq!(parents.split_whitespace().count(), 3, "{parents}");
+    repo.git(&["rm", "-q", "--", "docs/other.md", "docs/side.md"]);
+    repo.commit(&[("notes.txt", "One.\n")]);
+    let args = ["--base", &base, "--at", &at];
+    let run = finished(spawn_with_input(&mut tool(&repo, &args), ""));
+    let cure = refused(run, "refused figure docs/other.md:7: It took 44 ms.\n");
+    assert!(cure.contains("rewrite the commit"), "{cure}");
+}
+
+#[test]
+fn with_no_base_no_text_is_free() {
+    let repo = Repo::new("figures-baseless");
+    repo.commit(&[(PAGE, "The pass took 11 ms.\n")]);
+    repo.commit(&[("docs/next.md", "One.\n")]);
+    let run = finished(spawn_with_input(&mut tool(&repo, &[]), ""));
+    refused(run, "refused figure docs/page.md:1: The pass took 11 ms.\n");
+    repo.git(&["rm", "-q", "--", PAGE]);
+    repo.commit(&[("docs/next.md", "Two.\n")]);
+    passed(&finished(spawn_with_input(&mut tool(&repo, &[]), "")), "");
 }
 
 #[test]
@@ -203,7 +261,7 @@ fn a_range_with_no_verdict_exits_2_with_one_line() {
         "{}",
         run.stderr
     );
-    let run = finished(spawn_with_input(&mut tool(&repo, &[]), ""));
+    let run = finished(spawn_with_input(&mut tool(&repo, &["--base"]), ""));
     assert_eq!((run.code, run.stdout.as_str()), (Some(2), ""));
     assert!(run.stderr.starts_with("usage: "), "{}", run.stderr);
 }

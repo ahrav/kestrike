@@ -722,9 +722,11 @@ Pull requests and pushes to `main` run, in dependency order:
    of the suite's hold and the 30 seconds of the six listings of
    `same_features` among them, sum to 435 minutes. With 13 Git reads of the
    lane's commit, each of up to 60 seconds, and 5 minutes of margin, they
-   fill the workflow's 453-minute step. The job holds 473. So a run whose
-   every step went to its deadline ends by the lane's own deadline, which
-   the step's log states, and the workflow's `timeout` stands behind it. The
+   fill the workflow's 453-minute step. The job holds 473. The sum counts the
+   steps' own deadlines alone. A step's clock starts behind the launcher's
+   build and its wait for a lock, and the lane's work between its steps has no
+   deadline, so where these take more than the margin, the workflow's
+   `timeout` ends a run ahead of a step's own deadline. The
    row judge states the same limit a second time, and it runs while the
    workflow is switched off: the recipe of
    `bash scripts/tool.sh verify-receipts row` for a row of the workspace
@@ -7932,14 +7934,20 @@ report stream. The scan compares the tip with its merge base with
 `refs/remotes/origin/main`, the base that a landing compares with, so it also
 judges pages of earlier pushes of the branch and no page that a merge of `main`
 brought. In a clone without that ref, and for a tip that shares no history with
-it, the base is FROM. The tool prints
-`pre-push: TIP: tool.sh scan-document-figures --base BASE` before the scan, each
-id cut to 12 characters, and scans each pair of base and tip once. The scan
+it, the base is FROM. A ref line with no comparison base has the tip's pages
+judged whole, with no text free. A push publishes each commit it sends, so the
+tool also judges each sent commit below the tip that changes a path under
+`docs/`, for the text that neither its parents nor the base nor the tip holds:
+a figure that one commit adds and a later one takes out fails the push, and the
+cure is to rewrite the commit. The tool prints
+`pre-push: TIP: tool.sh scan-document-figures --base BASE` before a tip's scan
+and `pre-push: COMMIT: tool.sh scan-document-figures --base BASE --head TIP --at COMMIT`
+before a sent commit's, each id cut to 12 characters and without `--base` where
+there is none, and makes each scan once. The scan
 prints each part it refuses and each part that passed by a mark, so a push that
 passes shows what its writer declared. Every nonzero exit is a failed check,
-named `scripts/tool.sh scan-document-figures --base BASE --head TIP` with both
-ids in full. A ref line with no comparison base prints that this scan was
-skipped as well. [Figures of a run](writing.md#figures-of-a-run) gives the rule
+named by the same command behind `scripts/`, with `--head TIP` in it and each id
+in full. [Figures of a run](writing.md#figures-of-a-run) gives the rule
 and the marks.
 
 Behind those scans and before the guard, the tool scans each

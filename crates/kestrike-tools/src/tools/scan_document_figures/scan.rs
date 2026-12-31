@@ -1,7 +1,7 @@
 //! [`compared`] reports verdicts for new text in changed `head` pages under `docs/`. Matching text anywhere
-//! under `docs/` or in any `.md` file at `base` counts as existing text, even across paths.
+//! under `docs/` or in any `.md` file of a `free` commit counts as existing text, even across paths.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
 use crate::tools::no_python::Start;
 use crate::tools::tracker_references::{Entry, Mode, entries, texts};
@@ -29,6 +29,8 @@ pub struct Line {
     pub text: String,
 }
 
+/// `unread` lists the changed files under `docs/` that have a NUL byte near their start. No line of such a
+/// file has a verdict.
 #[derive(Debug, Default)]
 pub struct Compared {
     pub lines: Vec<Line>,
@@ -41,11 +43,12 @@ fn placeholder(text: &str) -> bool {
 }
 
 fn standing(start: Start<'_>, listed: &[Entry]) -> Result<HashSet<String>, String> {
-    let pages: Vec<&str> = listed
+    let pages: BTreeSet<&str> = listed
         .iter()
         .filter(|entry| entry.path.starts_with(PAGES) || entry.path.ends_with(b".md"))
         .map(|entry| entry.id.as_str())
         .collect();
+    let pages: Vec<&str> = pages.into_iter().collect();
     let mut standing = HashSet::new();
     texts(start, &pages, &mut |_, bytes| {
         let read = page(&String::from_utf8_lossy(bytes));
@@ -55,23 +58,22 @@ fn standing(start: Start<'_>, listed: &[Entry]) -> Result<HashSet<String>, Strin
     Ok(standing)
 }
 
-pub fn compared(start: Start<'_>, base: &str, head: &str) -> Result<Compared, String> {
-    let before = entries(start, &Mode::Commit(base.to_owned()))?;
+pub fn compared(start: Start<'_>, free: &[String], head: &str) -> Result<Compared, String> {
+    let mut before = Vec::new();
+    for commit in free {
+        before.extend(entries(start, &Mode::Commit(commit.clone()))?);
+    }
     let after = entries(start, &Mode::Commit(head.to_owned()))?;
-    let held: HashMap<&[u8], &str> = before
+    let held: HashSet<(&[u8], &str)> = before
         .iter()
         .map(|entry| (entry.path.as_slice(), entry.id.as_str()))
         .collect();
     let changed: Vec<&Entry> = after
         .iter()
         .filter(|entry| entry.path.starts_with(PAGES))
-        .filter(|entry| held.get(entry.path.as_slice()) != Some(&entry.id.as_str()))
+        .filter(|entry| !held.contains(&(entry.path.as_slice(), entry.id.as_str())))
         .collect();
     let mut compared = Compared::default();
-    if changed.is_empty() {
-        return Ok(compared);
-    }
-    let standing = standing(start, &before)?;
     let ids: Vec<&str> = changed.iter().map(|entry| entry.id.as_str()).collect();
     let mut read = vec![false; ids.len()];
     texts(start, &ids, &mut |at, bytes| {
@@ -88,14 +90,9 @@ pub fn compared(start: Start<'_>, base: &str, head: &str) -> Result<Compared, St
             });
         };
         for (line, text) in page.untaken {
-            if !standing.contains(&text) {
-                push(line, Verdict::Untaken, text);
-            }
+            push(line, Verdict::Untaken, text);
         }
         for part in page.parts {
-            if standing.contains(&part.text) {
-                continue;
-            }
             let verdict = match (placeholder(&part.text), part.mark) {
                 (true, _) => Verdict::Placeholder,
                 (false, _) if !part.reading => continue,
@@ -113,5 +110,9 @@ pub fn compared(start: Start<'_>, base: &str, head: &str) -> Result<Compared, St
         .filter(|(_, read)| !read)
         .map(|(entry, _)| entry.path.clone())
         .collect();
+    if !compared.lines.is_empty() {
+        let standing = standing(start, &before)?;
+        compared.lines.retain(|line| !standing.contains(&line.text));
+    }
     Ok(compared)
 }

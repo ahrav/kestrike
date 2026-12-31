@@ -23,6 +23,15 @@ fn a_sentence_that_tells_of_a_run_beside_a_time_a_rate_or_a_share_is_a_reading()
         "On that drive the owner's uploads read 0.22 of raw.",
         "The owner missed 3 in 100 GETs.",
         "Of the reads 11 in 1,000,000 were late, and 2 in a thousand of the writes.",
+        "The owner sent 1,111 ops/s.",
+        "Latency dropped from 22 to 11 ms.",
+        "The pass took 11–22 `ms`.",
+        "The pass took 11 `ms`.",
+        "The client was held to 1,111 `gets/s`.",
+        "The cache hit ratio was 2/3.",
+        "The hit rate was 0.22 there.",
+        "The median was 11, and raw's was 22.",
+        "Of the two sides the median was 1.1 times raw's.",
     ] {
         assert!(refused(text), "{text}");
     }
@@ -43,6 +52,10 @@ fn a_sentence_with_no_word_of_a_run_or_no_time_rate_or_share_is_no_reading() {
         "Where a volume has stood full for 2 turns, a put leaves in one command.",
         "The plan's reads need 22 slots, and no pass may exceed 33.",
         "It leaves to read 1,111 bytes to the next turn.",
+        "The bound dropped from 22 to 11 blocks.",
+        "The median object size was 11 KiB.",
+        "The median was taken over 11 runs.",
+        "The hit ratio was read in 11 cases.",
     ] {
         assert!(!refused(text), "{text}");
     }
@@ -55,7 +68,13 @@ fn a_run_told_in_words_or_in_names_holds_no_figure() {
         "The run of 30 December 2026 was the last, and that of 2026-12-31 was none.",
         "The pass took `1,111` and [this](page.md#22-ms) long.",
         "The 99th percentile was not read.",
-        "The build of version 1.2.3 was read on an i9g.48xlarge.",
+        "The median was read on an i9g.48xlarge.",
+        "The median was read by 1.2.3, on the 11th.",
+        "The median was unavailable in version 1.2.",
+        "The median was unavailable on December 31, 2026.",
+        "The median was unavailable from 31 December to May 2027 and on May 11.",
+        "The median is that of row 4.",
+        "The ratio was written as `2/3`.",
         "The page at https://example.com/11 was read.",
     ] {
         assert!(!refused(text), "{text}");
@@ -69,6 +88,8 @@ fn a_cell_opens_with_its_number_or_holds_it_behind_words() {
         "1,111",
         "~2.2 us",
         "2.2 million, by a pass over half of the drive",
+        "**11**",
+        " _~11_ ",
     ] {
         assert!(opens(&bare(cell)), "{cell}");
     }
@@ -89,4 +110,7 @@ fn a_name_is_written_over_byte_for_byte() {
     let text = "é `a b` on 1 May 2026.";
     assert_eq!(bare(text), "é XXXXX on XXXXXXXXXX.");
     assert_eq!(bare(text).len(), text.len());
+    let unit = "é 11 `µs` and `µs x`";
+    assert_eq!(bare(unit), "é 11  µs  and XXXXXXX");
+    assert_eq!(bare(unit).len(), unit.len());
 }
