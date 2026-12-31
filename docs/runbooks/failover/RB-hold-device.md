@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 129 |
+| Revision | 130 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1180,10 +1180,11 @@ in the process keeps its entry for as long as the process lives: from about two 
 entry reads `entries.phase` `parked` and `entries.ended` `fault`, with no serving state unless the tenure had
 withdrawn or closed, and the counts and the recovery part of its last status. `owner-ended-fault` fires on it for that
 range alone, and a refusal that the recovery part names keeps its own alarm. An owner whose starts are refused ahead
-of its first status, one behind another, has the same entry until one of its starts publishes a status. Behind an
-asked stop, and where the process ends for want of room, `entries.ended` is the label of the owner's own end, or
-`fault` where that end was a served tenure's `rerun` with no plan. The word `status` of the supervisor states no phase
-and no withdrawal label for a child of several owners: each `status` line of the record ends in `shard=`.
+of its first status, one behind another, has the same entry until one of its starts publishes a status. An owner that
+never started, since owner 0 ended for good ahead of the format, has it as well. Behind an asked stop, and where the
+process ends for want of room, `entries.ended` is the label of the owner's own end, or `fault` where that end was a
+served tenure's `rerun` with no plan. The word `status` of the supervisor states no phase and no withdrawal label for a
+child of several owners: each `status` line of the record ends in `shard=`.
 
 - Each start of an owner says `owner <k>: serves range <name> as shard <k + 1> through the network function <address>`.
   The address is the one that the record in `owner.<k>` holds.

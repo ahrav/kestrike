@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::failover::records::VolumeId;
-use crate::failover::report::Phase;
+use crate::failover::report::{Phase, RecordedRole};
+use crate::host::gone::Named;
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Terms};
 use crate::native::{DeviceLease, Environment, RangeTenure, registration_tests};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -45,6 +46,7 @@ pub(crate) struct Stage {
     pub(crate) words: [AtomicBool; OWNERS],
     cells: [StatusCell; OWNERS],
     word: Mutex<Option<Ended>>,
+    bare: AtomicBool,
 }
 
 impl Stage {
@@ -154,6 +156,10 @@ impl<'t> Holding for Held<'t> {
 
     fn turn_beside(&mut self, now_us: u64) -> Turn {
         self.turn(now_us)
+    }
+
+    fn waits(&self, range: usize) -> bool {
+        range > 0 && self.stage.bare.load(Ordering::Acquire)
     }
 
     fn silent(&mut self, range: usize) {
@@ -311,6 +317,26 @@ fn frame(stage: &Stage, start: Start<'_, Seat<'_>, u64>, part: Part) -> Ending<u
         planned,
         unpublished: held,
         entry: entry.or(Some(100 + owner as u64)),
+        last: false,
+        held: false,
+        lost: false,
+        done: false,
+    }
+}
+
+fn refused(stage: &Stage, start: Start<'_, Seat<'_>, u64>, label: Option<Ended>) -> Ending<u64> {
+    stage.log(Line::Began {
+        owner: start.owner,
+        entry: start.entry,
+        ended: start.ended,
+    });
+    drop(start.seat);
+    stage.leave(start.owner);
+    Ending {
+        label,
+        planned: false,
+        unpublished: None,
+        entry: start.entry,
         last: false,
         held: false,
         lost: false,
@@ -988,23 +1014,11 @@ fn an_owner_whose_start_published_no_status_is_told_as_a_fault_until_a_later_sta
         }
     };
     let starts = AtomicU64::new(0);
-    let body = |start: Start<'_, Seat<'_>, u64>| {
-        let refused = start.owner == 1 && starts.fetch_add(1, Ordering::AcqRel) < 2;
-        if !refused {
-            return frame(&stage, start, PLANNED);
-        }
-        drop(start.seat);
-        stage.leave(1);
-        Ending {
-            label: None,
-            planned: false,
-            unpublished: None,
-            entry: None,
-            last: false,
-            held: false,
-            lost: false,
-            done: false,
-        }
+    let body = |start: Start<'_, Seat<'_>, u64>| match start.owner == 1
+        && starts.fetch_add(1, Ordering::AcqRel) < 2
+    {
+        true => refused(&stage, start, None),
+        false => frame(&stage, start, PLANNED),
     };
     assert_eq!(ran(&stage, 2, &mut script, &body), Over::Requested);
     let fault = Some(Some(Ended::Fault));
@@ -1036,36 +1050,19 @@ fn a_served_tenure_that_ended_with_no_plan_shows_fault_until_a_start_of_its_owne
             ..PLANNED
         };
         let shown = start.ended;
-        let label = match starts.fetch_add(1, Ordering::AcqRel) {
-            0 => return frame(&stage, start, unwound),
+        match starts.fetch_add(1, Ordering::AcqRel) {
+            0 => frame(&stage, start, unwound),
+            1 => refused(&stage, start, shown),
             2 => {
                 let ending = frame(&stage, start, PLANNED);
                 assert!(ending.planned, "premise: the third end is planned");
-                return Ending {
+                Ending {
                     label: Some(Ended::Rerun),
                     ..ending
-                };
+                }
             }
-            1 => shown,
-            3 => Some(Ended::Rerun),
-            _ => return frame(&stage, start, PLANNED),
-        };
-        stage.log(Line::Began {
-            owner: 0,
-            entry: start.entry,
-            ended: shown,
-        });
-        drop(start.seat);
-        stage.leave(0);
-        Ending {
-            label,
-            planned: false,
-            unpublished: None,
-            entry: start.entry,
-            last: false,
-            held: false,
-            lost: false,
-            done: false,
+            3 => refused(&stage, start, Some(Ended::Rerun)),
+            _ => frame(&stage, start, PLANNED),
         }
     };
     assert_eq!(ran(&stage, 2, &mut script, &body), Over::Requested);
@@ -1079,4 +1076,45 @@ fn a_served_tenure_that_ended_with_no_plan_shows_fault_until_a_start_of_its_owne
     let shown: Vec<_> = lines.iter().filter_map(shown).collect();
     let (fault, rerun) = (Some(Ended::Fault), Some(Ended::Rerun));
     assert_eq!(shown, [None, fault, fault, rerun, rerun], "{lines:?}");
+}
+
+#[test]
+fn an_owner_that_waits_for_the_drive_s_format_is_told_as_a_fault_once_the_first_owner_ended_for_good()
+ {
+    let stage = Stage::default();
+    stage.bare.store(true, Ordering::Release);
+    let mut waited = false;
+    let mut script = || {
+        if stage.count(began(0)) == 1 {
+            waited = true;
+            assert_eq!(gone(&stage)[1], None, "owner 0 starts again");
+        }
+    };
+    let body = |start: Start<'_, Seat<'_>, u64>| {
+        assert_eq!(start.owner, 0, "no other owner starts ahead of the format");
+        let done = stage.count(began(0)) == 1;
+        Ending {
+            done,
+            ..refused(&stage, start, None)
+        }
+    };
+    assert_eq!(ran(&stage, 2, &mut script, &body), Over::Done);
+    assert!(waited, "premise: owner 1 waited behind owner 0's first end");
+    assert_eq!(gone(&stage), [Some(Some(Ended::Fault)); 2]);
+    let named = Named {
+        shard: Shard::new(2).unwrap(),
+        volume: VolumeId::new("vol-2").unwrap(),
+        process: Incarnation::new(1).unwrap(),
+    };
+    let left = stage.cells[1].gone().unwrap();
+    let entry = left.status(None, named).unwrap().entry.unwrap();
+    assert_eq!(
+        (entry.volume, entry.role, entry.phase, entry.ended),
+        (
+            named.volume,
+            Some(RecordedRole::Owner),
+            Some(Phase::Parked),
+            Some(Ended::Fault)
+        )
+    );
 }
