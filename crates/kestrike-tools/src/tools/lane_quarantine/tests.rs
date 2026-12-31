@@ -1,14 +1,16 @@
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::host::{Host, Start, started};
 use super::{USAGE, answer};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
+use crate::hardware_host::within::{BESIDE, fifo, partner, released, returned_during};
+use crate::json::Value;
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 use crate::tools::json_field::document::Stop;
-use crate::tools::json_field::replay_support::{Row, replay};
+use crate::tools::json_field::replay_support::{Row, replay, with_row};
 
 /// The tool's ending on a row's words, with the row's directory as the lane's working
 /// directory, the row's `env` as its environment, the stand-ins of the row's `bin/` as the
@@ -192,4 +194,111 @@ fn a_node_named_unknown_gives_the_heading_an_empty_word() {
         });
     }
     crate::restart::rerun(role, module_path!(), NAME, START);
+}
+
+/// The recorded row whose run names an artifact record that its stand-in does not write, so a
+/// case puts a record of its own at that name.
+const UNWRITTEN: &str = "an artifact line that names an absent file";
+
+/// The summary's line for [`RECORD`], in the place the row's run names.
+const LINE: &str = "- `storage::churn_tests::churn_replay`: executable `kestrike-0a1b` sha256 \
+                    `0123456789abcdef`, 0 of 20 attempts, last `no attempt`\n";
+
+/// A record that names an executable and no attempt.
+const RECORD: &str = r#"{"executable": {"path": "/t/debug/deps/kestrike-0a1b", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}, "attempts_requested": 20, "attempts": []}"#;
+
+/// The summary that the row's program left, which names no executable.
+fn recorded_summary(row: &Row<'_>) -> String {
+    match row.row.get("written") {
+        Some(Value::Object(written)) => match written.get("summary.md") {
+            Some(Value::String(summary)) => summary.to_str().expect("a recorded file").to_owned(),
+            other => panic!("{}: the summary is {other:?}", row.name),
+        },
+        other => panic!("{}: the written files are {other:?}", row.name),
+    }
+}
+
+/// The path of the artifact record that the run of [`UNWRITTEN`] names, with its directory made.
+fn named_record(row: &Row<'_>) -> PathBuf {
+    let record = row.dir.join("evidence/reproduce/gone/artifact.json");
+    std::fs::create_dir_all(record.parent().expect("a record stands in a directory"))
+        .expect("the record's directory is made");
+    record
+}
+
+/// An artifact record that is a FIFO gives no line of the executable, and the lane waits for no
+/// writer of it: the lane ends as the row's program did over an absent record, with the same
+/// summary. A read whose open waits for a writer is released by a writer the case opens, and
+/// fails the case.
+#[test]
+fn an_artifact_record_that_is_a_fifo_gives_no_line_and_its_read_waits_for_no_writer() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (ended, summary, recorded) = released(
+        "the lane beside an artifact record that is a FIFO with no writer",
+        move || {
+            with_row(include_str!("recorded.json"), UNWRITTEN, |row| {
+                let record = named_record(row);
+                fifo(&record);
+                sender.send(record).expect("the case takes the FIFO's path");
+                let ended = ended(row).map_err(|stop| stop.stderr);
+                let summary = std::fs::read_to_string(row.dir.join("summary.md"));
+                (ended, summary.ok(), recorded_summary(row))
+            })
+        },
+        move || partner(&receiver.recv().expect("the lane's thread made the FIFO")),
+    );
+    assert_eq!(ended, Ok(String::new()));
+    assert_eq!(summary, Some(recorded));
+}
+
+/// The lane reads an artifact record within the bound that the plant runner holds for the same
+/// record, 16 MiB. Each record of the case is a whole record that names an executable, with
+/// white space behind it, written as bytes. A record of exactly the bound gives the executable's
+/// line, as before. A record of one byte more gives none, as one that cannot be read: a read to
+/// the file's end takes it for its record and writes the line.
+///
+/// A record of twice the bound holds the read to its length, which the summary does not show:
+/// the lane's reads return the bound and one byte of the record to the thread, with [`BESIDE`]
+/// for what the lane reads of the commands it starts. A read to the file's end that turns the
+/// record down by its length afterwards leaves the same summary and fails there.
+#[test]
+fn an_artifact_record_is_read_within_its_bound_and_one_byte_past_it_gives_no_line() {
+    let bound: u64 = 16 << 20;
+    let lane = |length: u64| {
+        with_row(include_str!("recorded.json"), UNWRITTEN, |row| {
+            let record = named_record(row);
+            let length = usize::try_from(length).expect("a length fits usize");
+            let mut bytes = RECORD.as_bytes().to_vec();
+            bytes.resize(length, b' ');
+            crate::hit_gate::test_support::fitting(&record, length);
+            std::fs::write(&record, bytes).expect("the record is written");
+            let (ended, returned) = returned_during(|| ended(row).map_err(|stop| stop.stderr));
+            assert_eq!(ended, Ok(String::new()), "{length}: the lane's ending");
+            let summary = std::fs::read_to_string(row.dir.join("summary.md"));
+            let recorded = recorded_summary(row);
+            let added = summary
+                .expect("the summary reads")
+                .strip_prefix(recorded.as_str())
+                .map(str::to_owned);
+            (added, returned)
+        })
+    };
+    assert_eq!(
+        lane(bound).0.as_deref(),
+        Some(LINE),
+        "a record of the bound"
+    );
+    assert_eq!(
+        lane(bound + 1).0.as_deref(),
+        Some(""),
+        "a record one byte past the bound"
+    );
+    let (added, returned) = lane(2 * bound);
+    assert_eq!(added.as_deref(), Some(""), "a record of twice the bound");
+    if let Some(returned) = returned {
+        assert!(
+            bound < returned && returned <= bound + 1 + BESIDE,
+            "the lane's reads returned {returned} bytes beside a record of twice the bound"
+        );
+    }
 }
