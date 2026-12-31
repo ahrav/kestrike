@@ -3885,7 +3885,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     fn passes_maintenance(&mut self, now_us: u64) -> bool {
         let unpublished = self.put.take_unpublished();
         self.maintain_full &= !unpublished && self.admission == Admission::Open;
-        let recent = now_us.saturating_sub(self.maintained_us) < MAINTAIN_PASS_US;
+        let since_us = now_us.saturating_sub(self.maintained_us);
+        let recent = since_us < MAINTAIN_PASS_US;
         let ends = (self.turn_ended || self.turn_begun)
             && !self.maintain_owed
             && self.maintain_room > u64::from(self.put.live())
@@ -3893,11 +3894,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         // A fragment passes a call that is owed as well: a full volume owes one in nearly every turn.
         let behind = self.units_short.saturating_add(self.put.taken_units());
         let fragment = self.leaves_for_fragments() && behind <= self.largest_units;
-        let few = (ends || fragment) && self.maintain_passed < MAINTAIN_PASS_TURNS;
+        let in_time = since_us < MAINTAIN_BODY_US;
+        // When `self.put.follows_body()` is true, a fragment defers the stage only while `in_time` holds.
+        let few = (ends || fragment)
+            && self.maintain_passed < MAINTAIN_PASS_TURNS
+            && (in_time || !self.put.follows_body());
         let body = self.checks.threads() > 0
             && behind <= self.largest_units
             && self.maintain_prepares < MAINTAIN_PASS_PREPARES
-            && now_us.saturating_sub(self.maintained_us) < MAINTAIN_BODY_US
+            && in_time
             && (self.body_unsent())
                 .is_some_and(|ready_us| now_us.saturating_sub(ready_us) < MAINTAIN_BODY_US);
         (few || body || (self.full_passes() && recent)) && !self.put.waits_for_run()

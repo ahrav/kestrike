@@ -3715,15 +3715,17 @@ fn a_turn_whose_one_command_is_spent_leaves_the_other_body_s_command_its_verdict
             inject(&mut scene, upload, &object, 0..2);
         }
         scene.turns(6);
+        let called = scene.turn * 100 + DUE_US;
+        let rested = called + MAINTAIN_REST_US;
+        let calls = [called, rested - 10].map(|now| poll_with(&mut scene, None, now).2);
+        assert_eq!(calls, [1, 0], "premise: a call, and a turn in its rest");
         drop(held);
         checked(&scene);
         for upload in uploads {
             inject(&mut scene, upload, &object, 2..3);
         }
-        let mut now = scene.turn * 100;
-        let turns = [0, 1, 2].map(|_| {
-            now += DUE_US;
-            let turn = poll_with(&mut scene, None, now);
+        let turns = [10, DUE_US, 2 * DUE_US].map(|us| {
+            let turn = poll_with(&mut scene, None, rested + us);
             checked(&scene);
             turn
         });
@@ -4389,6 +4391,31 @@ fn a_longer_body_that_stops_defers_the_maintenance_stage_for_32_us_from_its_read
                 reached, late,
                 "{threads} threads, a window of {window}, {sent} fragments came"
             );
+        });
+    }
+}
+
+/// The maintenance stage last ran 1 µs before PUT READY. Fragment turns pass the stage while fewer than 32 µs have elapsed since its last run; the first turn at or beyond 32 µs runs the stage and resets the interval.
+#[test]
+fn a_fragment_of_a_longer_body_passes_no_turn_32_us_behind_the_maintenance_stage_s_last() {
+    let rows: [(&[u64], &[u64]); 2] = [
+        (&[31, 32, 33, 34, 35, 36, 37], &[32, 37]),
+        (&[11, 21, 31, 41, 51, 61, 71, 81], &[41, 81]),
+    ];
+    for (turns, expected) in rows {
+        scene_of_whole_grants(1, |mut scene| {
+            let object = payload(253_888, 4608);
+            let (upload, from) = readied_at(&mut scene, (OTHER, request(1, 1), 5), &object);
+            let stage = from - 1;
+            let mut reached = Vec::new();
+            for (index, us) in (0..).zip(turns) {
+                inject(&mut scene, upload, &object, index..index + 1);
+                turn_at(&mut scene, stage + us);
+                if scene.owner.maintain_passed() == 0 {
+                    reached.push(*us);
+                }
+            }
+            assert_eq!(reached, expected, "a fragment in each turn of {turns:?}");
         });
     }
 }
