@@ -3692,7 +3692,8 @@ The owner in all five joined small writes up to 65,536 bytes. An `ebs` owner of 
 On a host with no IOMMU an executable of this tree starts an owner only where it is linked against a native
 install that carries the patch `0011-eal-hold-each-page-ahead-of-its-frame-read.patch` of
 `crates/spdk-sys/native/patches`; linked against an older install it refuses the start ahead of every device
-command, and the open record reads `"open":"refused"` with the `reason_code` `environment`.
+command, and the open record reads `"open":"refused"` with the `reason_code` `environment`. The line
+`measure: environment:` of the owner's error stream names the cause.
 
 Each run takes a run name of its own that holds the first eight digits of the head it runs: the service
 manager names the owner's unit by the run and keeps an earlier run's lines under the same name. Its load
