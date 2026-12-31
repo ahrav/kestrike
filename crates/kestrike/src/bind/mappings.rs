@@ -18,7 +18,9 @@
 //! 0600 through its unnamed descriptor, ahead of the first byte and of the link, so a record of any form is
 //! published at mode 0600 whatever the process's umask took from the mode its create asked for. The forms that
 //! write a record whose reader requires that mode ([`Mappings::write_private`], `Mappings::write_private_in`,
-//! the create-only and the exchanging form) read the mode back as well and refuse where it is not 0600.
+//! the create-only and the exchanging form) read the mode back as well and refuse where it is not 0600. A
+//! caller that holds its record's file to a user names that user, and the same look refuses a staging file of
+//! another owner, ahead of the first byte ([`Private`]).
 //!
 //! - REPLACES-READ: a write of the exchanging form returns with the record's name linking the file it wrote
 //!   only where the entry it took from that name is the file its caller read, and it removes that file alone,
@@ -990,6 +992,30 @@ impl std::fmt::Display for Unlooked {
 
 impl std::error::Error for Unlooked {}
 
+/// What a record write reads back on its unnamed staging file, through the descriptor that created it, behind
+/// the change of the file's mode to 0600 and ahead of its first byte and of its link (`Mappings::staged_in`).
+/// A refusal of the look leaves nothing staged and the record's name as it stood. The look is the writer's
+/// one judgment of its staging file, and each form of the write names what it holds the file to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Private {
+    /// Nothing: the mode is set and not read back.
+    No,
+    /// The mode, which refuses the write where it does not read 0600.
+    Mode,
+    /// The mode, and on the same read of the file's metadata its owner, which refuses the write where it is
+    /// not this user. A caller that holds the file it publishes to a user, as the watermark log holds its
+    /// file to the user it runs as, names that user: a file the process made as another user is refused
+    /// while the record it would replace still stands.
+    Owner(u32),
+}
+
+impl Private {
+    /// The look of a form that always reads the mode back, for a caller that names `owner` or names none.
+    pub(super) fn held_to(owner: Option<u32>) -> Self {
+        owner.map_or(Self::Mode, Self::Owner)
+    }
+}
+
 /// The rename that publishes a record write's staging file `from` onto the record's name `to` in the held
 /// directory: [`HeldDirectory::rename`] for the replacing form, and for the create-only form a rename that
 /// leaves a standing entry. The exchanging form is published by no `Publication`: its exchange stands in the
@@ -1669,7 +1695,7 @@ impl Mappings {
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
         Self::cleared(&directory, name, parent)?;
-        Self::kept_in(directory, name, bytes, false, None)
+        Self::kept_in(directory, name, bytes, Private::No, None)
     }
 
     fn cleared(
@@ -1757,14 +1783,21 @@ impl Mappings {
     pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<File> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
-        Self::kept_in(HeldDirectory::open(parent)?, name, bytes, true, None)
+        Self::kept_in(
+            HeldDirectory::open(parent)?,
+            name,
+            bytes,
+            Private::Mode,
+            None,
+        )
     }
 
     /// Replaces the entry `name` of the held directory `directory` with `bytes` as
     /// [`write_private`](Self::write_private) does, for a caller that replaces the file it read under that
     /// name, `read`, as one whose bytes are a conversion of what it read. The write replaces that file and no
     /// other (REPLACES-READ): a file that another writer put under the name behind the read stands there when
-    /// the write returns, with its inode and its bytes, and the write refuses.
+    /// the write returns, with its inode and its bytes, and the write refuses. With `owner`, the look that
+    /// reads the staging file's mode back holds its owner to that user as well ([`Private::Owner`]).
     ///
     /// The write takes the steps of `write_private` through the staging file's link and the look at the
     /// staging name. Then, in the directory it holds:
@@ -1867,15 +1900,16 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
         read: &File,
+        owner: Option<u32>,
     ) -> io::Result<File> {
-        Self::kept_in(directory, name, bytes, true, Some(read))
+        Self::kept_in(directory, name, bytes, Private::held_to(owner), Some(read))
     }
 
     pub(crate) fn kept_in(
         directory: impl std::borrow::Borrow<HeldDirectory>,
         name: &OsStr,
         bytes: &[u8],
-        private: bool,
+        private: Private,
         read: Option<&File>,
     ) -> io::Result<File> {
         let file = Self::installed_in(
@@ -1945,7 +1979,7 @@ impl Mappings {
             &directory,
             name,
             bytes,
-            false,
+            Private::No,
             None,
             &mut RecordStep::Create,
         )
@@ -1967,7 +2001,7 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        Self::written_in(directory, name, bytes, false, &mut RecordStep::Create)
+        Self::written_in(directory, name, bytes, Private::No, &mut RecordStep::Create)
     }
 
     pub(crate) fn write_private_in(
@@ -1975,7 +2009,13 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        Self::written_in(directory, name, bytes, true, &mut RecordStep::Create)
+        Self::written_in(
+            directory,
+            name,
+            bytes,
+            Private::Mode,
+            &mut RecordStep::Create,
+        )
     }
 
     pub(crate) fn write_private_reached(
@@ -1984,14 +2024,14 @@ impl Mappings {
         bytes: &[u8],
         reached: &mut RecordStep,
     ) -> io::Result<()> {
-        Self::written_in(directory, name, bytes, true, reached)
+        Self::written_in(directory, name, bytes, Private::Mode, reached)
     }
 
     fn written_in(
         directory: &HeldDirectory,
         name: &OsStr,
         bytes: &[u8],
-        private: bool,
+        private: Private,
         reached: &mut RecordStep,
     ) -> io::Result<()> {
         let file = Self::installed_in(directory, name, bytes, private, None, reached)?;
@@ -2008,8 +2048,10 @@ impl Mappings {
     ///
     /// The staging file's mode is set to `0o600` on its unnamed descriptor, ahead of the write and the link,
     /// whatever the process's umask took from the mode its create asked for, so the installed record's mode is
-    /// `0o600` under any umask. With `private`, the mode is read back on that descriptor as well: the installed
-    /// record read mode `0o600` at that look. The write holds the mode against no change behind it.
+    /// `0o600` under any umask. With a `private` other than [`Private::No`], the mode is read back on that
+    /// descriptor as well: the installed
+    /// record read mode `0o600` at that look. The write holds the mode against no change behind it. With
+    /// [`Private::Owner`], the same look holds the file's owner to the user it names.
     ///
     /// With `read`, the file the caller read at `name`, the write is published by the exchange of
     /// [`write_kept_over`](Self::write_kept_over) and by no rename over the record's name: the look at `name`,
@@ -2019,8 +2061,10 @@ impl Mappings {
     /// # Errors
     ///
     /// `installed_in` returns `InvalidInput` ahead of its first step for a `name` that [`HeldDirectory::admits`] or
-    /// [`check_record_name`] refuses. It returns the error of the change of mode, and with `private` that of the
-    /// read behind it and `PermissionDenied` where the mode does not read back as `0o600`, each with nothing staged
+    /// [`check_record_name`] refuses. It returns the error of the change of mode, and with a `private` other
+    /// than [`Private::No`] that of the
+    /// read behind it and `PermissionDenied` where the mode does not read back as `0o600`, or where the owner
+    /// is not the user [`Private::Owner`] names, each with nothing staged
     /// and no rename made. With `read`, it returns the errors of [`write_kept_over`](Self::write_kept_over)'s
     /// publication: one that carries [`Unconfirmed::Displaced`] where `name` links another file than `read` or
     /// none, with `name` linking what it linked and nothing of the write left, and one that carries
@@ -2030,7 +2074,7 @@ impl Mappings {
         directory: &HeldDirectory,
         name: &OsStr,
         bytes: &[u8],
-        private: bool,
+        private: Private,
         read: Option<&File>,
         reached: &mut RecordStep,
     ) -> io::Result<File> {
@@ -2061,7 +2105,7 @@ impl Mappings {
         directory: &HeldDirectory,
         name: &OsStr,
         bytes: &[u8],
-        private: bool,
+        private: Private,
         read: Option<&File>,
         publication: Publication,
         reached: &mut RecordStep,
@@ -2117,6 +2161,8 @@ impl Mappings {
     /// `renewed_in` syncs the directory after exchanging the entry at `name`. A file system can report a failed
     /// directory writeback once and leave the entry clean, and the exchange makes the entry dirty for the sync.
     /// `bytes` and `read`, the file at `name`, must hold the same record: a crash leaves either file at `name`.
+    /// The copy's mode is read back ahead of its first byte, and with `owner` its owner is held to that user
+    /// on the same look ([`Private::Owner`]).
     ///
     /// # Errors
     ///
@@ -2127,13 +2173,14 @@ impl Mappings {
         (name, suffix): (&OsStr, &str),
         bytes: &[u8],
         read: &File,
+        owner: Option<u32>,
     ) -> io::Result<File> {
         Self::replaceable(read)?;
         let (staging, file) = Self::staged_in(
             directory,
             (name, suffix),
             bytes,
-            true,
+            Private::held_to(owner),
             &mut RecordStep::Create,
         )?;
         let file = Self::exchanged(directory, (&staging, name), read, file)?;
@@ -2174,7 +2221,7 @@ impl Mappings {
         directory: &HeldDirectory,
         (name, suffix): (&OsStr, &str),
         bytes: &[u8],
-        private: bool,
+        private: Private,
         reached: &mut RecordStep,
     ) -> io::Result<(OsString, File)> {
         *reached = RecordStep::Create;
@@ -2185,21 +2232,32 @@ impl Mappings {
         let file = step(RecordStep::Create, || directory.unnamed()).map_err(unnamed_refused)?;
         file.try_lock()?;
         // The create's mode passes through the process's umask, so `fchmod` sets 0600 under any umask, for every
-        // form, ahead of the write and with nothing linked. With `private`, the mode is read back from the same
-        // descriptor as well: a change that did not take refuses here.
+        // form, ahead of the write and with nothing linked. With a look (`Private::Mode`, `Private::Owner`), the
+        // mode is read back from the same descriptor as well: a change that did not take refuses here, and so
+        // does a file of another owner than the user the look names, both ahead of the first byte.
+        let looked = private != Private::No;
         #[cfg(not(test))]
         let kept = false;
         #[cfg(test)]
-        let kept = private && MODE_KEPT.take();
+        let kept = looked && MODE_KEPT.take();
         if !kept {
             file.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
-        if private {
+        if looked {
             use std::os::unix::fs::MetadataExt;
-            if file.metadata()?.mode() & 0o7777 != 0o600 {
+            let meta = file.metadata()?;
+            if meta.mode() & 0o7777 != 0o600 {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "the staging file's mode does not read back as its owner's alone",
+                ));
+            }
+            if let Private::Owner(owner) = private
+                && meta.uid() != owner
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the staging file's owner does not read back as the user its record is held to",
                 ));
             }
         }

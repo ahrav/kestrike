@@ -7964,7 +7964,7 @@
    "document": "crates/kestrike/src/storage/store/watermark.rs",
    "region": [{"after": "\nfn written("}, {"before": "\n}\n"}],
    "order": ["let bytes = mark.encoded(slots);",
-             "Published::Replace => Mappings::kept_in(dir, name, &bytes, true, None)?,"]},
+             "Published::Replace => Mappings::kept_in(dir, name, &bytes, Private::Owner(owner), None)?,"]},
   {"case": "a_committed_guide_says_that_a_running_reconciler_does_not_notice_a_copy_written_over_its_watermark_and_step_w1_takes_in_a_unit_that_runs",
    "document": "crates/kestrike/src/storage/store/client.rs",
    "region": [{"after": "fn record(&mut self, keys: &[Key]) -> bool {"}, {"before": "\n    }\n"}],

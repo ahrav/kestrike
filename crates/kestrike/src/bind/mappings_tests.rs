@@ -2340,7 +2340,7 @@ fn a_renewal_returns_a_file_that_holds_no_lock() {
     let held = HeldDirectory::open(&dir).unwrap();
     let read = fs::File::open(&path).unwrap();
     let name = (std::ffi::OsStr::new("record"), super::STAGING_SUFFIX);
-    let renewed = Mappings::renewed_in(&held, name, b"a record", &read);
+    let renewed = Mappings::renewed_in(&held, name, b"a record", &read, None);
     let free = fs::File::open(&path).unwrap().try_lock().is_ok();
     let renewed = renewed.map(drop).map_err(|error| error.to_string());
     fs::remove_dir_all(&dir).unwrap();
@@ -3018,7 +3018,7 @@ fn a_private_write_whose_change_of_mode_does_not_take_is_refused_with_nothing_st
                 }),
                 ("write_kept_over", |path, read| {
                     let (directory, name) = super::HeldDirectory::containing(path)?;
-                    Mappings::write_kept_over(&directory, name, WRITTEN, read)
+                    Mappings::write_kept_over(&directory, name, WRITTEN, read, None)
                 }),
             ];
             for (form, write) in forms {
@@ -3239,7 +3239,7 @@ fn a_displaced_write_whose_cleanup_fails_says_that_its_staging_file_may_stand() 
         let read = fs::File::open(&other).unwrap();
         set(seam);
         let written = super::HeldDirectory::containing(&path).and_then(|(directory, name)| {
-            Mappings::write_kept_over(&directory, name, WRITTEN, &read)
+            Mappings::write_kept_over(&directory, name, WRITTEN, &read, None)
         });
         let unreached = taken();
         let left = (

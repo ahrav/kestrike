@@ -1157,63 +1157,106 @@ fn a_recorded_file_with_a_second_name_or_another_mode_at_written_s_look_is_refus
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// Each of the log's four writes names the log's user to the record writer, which holds
+/// its unnamed staging file to that user ahead of the file's first byte and of its link. The cases hand each
+/// write a user other than the one that makes the file: the whole record, the converting reload's record and
+/// the seed through `written`, and the renewal of a file of the written format through the reload's second
+/// half. Each refuses `PermissionDenied` with the staging file made and nothing written, synced, linked or
+/// renamed. The log that stood keeps its inode and its bytes, the seed's name stays absent, and neither the
+/// staging nor the displaced name holds an entry. A write that published first and judged the new file's
+/// owner behind it returns the same refusal with the standing log replaced by a file its own load refuses,
+/// so the cases hold the path, and not the refusal's kind alone. The control hands each write the user that
+/// makes the file: each publishes a file of that user with mode 0600 and one name.
 #[test]
-fn a_recorded_file_of_another_owner_than_the_one_handed_to_written_is_refused_with_the_new_file_in_place()
- {
+fn a_write_of_the_log_for_another_user_than_its_staging_file_s_is_refused_ahead_of_its_first_byte()
+{
     use std::io::ErrorKind::PermissionDenied;
 
     use crate::bind::Unconfirmed;
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
 
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-owned", 0o700);
     let [path, staged, displaced] =
         ["mark", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
     let (marks, _, slots, _) = Watermark::decode_slots(V2).unwrap();
-    for call in ["record", "reload"] {
+    let user = std::fs::metadata(&directory).unwrap().uid();
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    // Each write, the bytes of the log that stands at the path ahead of it, and the format of those bytes.
+    for (call, stood, format) in [
+        ("record", Some(V2), "format 2"),
+        ("conversion", Some(V2), "format 2"),
+        ("seed", None, "nothing"),
+        ("renewal", Some(converted()), "format 3"),
+    ] {
         for own in [false, true] {
-            put(&path, V2);
-            let read = std::fs::File::options()
-                .read(true)
-                .write(true)
-                .open(&path)
-                .unwrap();
-            let user = read.metadata().unwrap().uid();
+            if let Some(bytes) = stood {
+                put(&path, bytes);
+            }
+            let before = stood.map(|_| inode(&path));
             let owner = if own { user } else { user.wrapping_add(1) };
-            let file = (call == "reload").then_some(&read);
-            let recorded = crate::bind::HeldDirectory::containing(&path)
-                .and_then(|(dir, name)| {
-                    super::written(
-                        &dir,
-                        name,
-                        &marks,
-                        slots,
-                        file.map_or(super::Published::Replace, super::Published::Over),
-                        owner,
-                    )
-                })
-                .map(drop)
-                .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
-            let refusal = (!own).then_some((PermissionDenied, None));
-            assert_eq!(
-                recorded.err(),
-                refusal,
-                "{call}, the file's own owner {own}: the refusal"
-            );
+            SCRIPT.set(Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(|_| ()),
+            }));
+            let recorded = match call {
+                "renewal" => {
+                    let mut log = FileLog::new(path.clone()).unwrap();
+                    log.admitted().and_then(|mut read| {
+                        read.owner = owner;
+                        log.finished(read).map(drop)
+                    })
+                }
+                _ => {
+                    let read = (call == "conversion").then(|| {
+                        let mut options = std::fs::File::options();
+                        options.read(true).write(true).open(&path).unwrap()
+                    });
+                    let published = match (call, &read) {
+                        ("seed", _) => super::Published::Create,
+                        (_, Some(read)) => super::Published::Over(read),
+                        (_, None) => super::Published::Replace,
+                    };
+                    crate::bind::HeldDirectory::containing(&path)
+                        .and_then(|(dir, name)| {
+                            super::written(&dir, name, &marks, slots, published, owner)
+                        })
+                        .map(drop)
+                }
+            };
+            let reached = SCRIPT.take().unwrap().reached;
+            let steps: Vec<_> = reached.iter().map(|(step, _)| *step).collect();
+            let recorded = recorded.map_err(|error| (error.kind(), Unconfirmed::of(&error)));
             let meta = std::fs::metadata(&path).ok();
             let left = (
-                std::fs::read(&path).ok().map(|held| held == converted()),
+                held(&path, b""),
+                meta.as_ref().map(|meta| Some(meta.ino()) == before),
                 meta.map(|meta| (meta.nlink(), meta.mode() & 0o7777, meta.uid() == user)),
                 stands(&staged),
                 stands(&displaced),
             );
-            assert_eq!(
-                left,
-                (Some(true), Some((1, 0o600, true)), false, false),
-                "{call}, the file's own owner {own}: the new file at the path"
-            );
-            std::fs::remove_file(&path).unwrap();
+            seen.push((call, own, recorded.err(), left, (!own).then_some(steps)));
+            let private = Some((1, 0o600, true));
+            let kept = match (own, stood) {
+                (false, None) => (format, None, None, false, false),
+                (false, Some(_)) => (format, Some(true), private, false, false),
+                (true, _) => ("format 3", Some(false), private, false, false),
+            };
+            let refusal = (!own).then_some((PermissionDenied, None));
+            let made = (!own).then(|| vec![RecordStep::Create]);
+            expected.push((call, own, refusal, kept, made));
+            std::fs::remove_file(&path).ok();
         }
     }
     std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(
+        seen, expected,
+        "each write, with whether it is handed the user that makes the file: the refusal; the format of \
+         the file at the path, whether the path names the file that stood, that file's link count, mode \
+         and owner, whether the staging name and the displaced name hold an entry; and the steps a \
+         refused write reached"
+    );
 }
 
 /// A converting reload whose record is displaced tells a confirmed cleanup from one that failed. A path that

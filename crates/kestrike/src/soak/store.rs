@@ -606,7 +606,7 @@ impl LocalStore {
             return Err(io::ErrorKind::InvalidData.into());
         }
         self.cleared(&name, item);
-        let renewed = Mappings::renewed_in(&self.held, (&name, STAGING_SUFFIX), &bytes, file);
+        let renewed = Mappings::renewed_in(&self.held, (&name, STAGING_SUFFIX), &bytes, file, None);
         if renewed.as_ref().is_err_and(unconfirmed) {
             self.unsynced.insert(*key);
             self.unsynced.append(&mut self.unnamed);
@@ -695,7 +695,7 @@ impl LocalStore {
         };
         let (name, bytes) = (record_name(key), slot(0, &item));
         let vacant = |looked: io::Error| looked.kind() == io::ErrorKind::NotFound;
-        let file = match Mappings::create_kept_in(&self.held, &name, &bytes) {
+        let file = match Mappings::create_kept_in(&self.held, &name, &bytes, None) {
             Ok(file) => file,
             Err((error, _)) if crate::bind::Taken::of(&error) => return Err(error),
             Err((error, None)) if self.held.link_metadata(&name).is_err_and(vacant) => {

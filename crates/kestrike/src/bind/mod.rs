@@ -664,7 +664,7 @@ pub use mappings::{
     CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, Marks, NOT_THE_WRITER,
     NvmeBinding, left_in_place,
 };
-pub(crate) use mappings::{DisplacedTaken, Unconfirmed, Unlooked, Unsynced};
+pub(crate) use mappings::{DisplacedTaken, Private, Unconfirmed, Unlooked, Unsynced};
 pub use mappings::{FORMAT_VERSION as MAPPINGS_VERSION, READS as MAPPINGS_READS};
 pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record, sweep, sweep_at,

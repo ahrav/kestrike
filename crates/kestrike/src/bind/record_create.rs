@@ -30,7 +30,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use super::held_directory::HeldDirectory;
-use super::mappings::Mappings;
+use super::mappings::{Mappings, Private};
 use super::record_step::RecordStep;
 
 /// The cause a create-only record write ([`Mappings::create_bytes_in`]) carries
@@ -108,18 +108,33 @@ impl Mappings {
     ) -> io::Result<()> {
         let held = directory.borrow();
         let reached = &mut RecordStep::Create;
-        let file = Self::published_in(held, name, bytes, true, None, left_standing, reached)?;
+        let file = Self::published_in(
+            held,
+            name,
+            bytes,
+            Private::Mode,
+            None,
+            left_standing,
+            reached,
+        )?;
         let installed = held.links(name, &file);
         Self::settled(directory, installed)
     }
 
+    /// The create-only write for a caller that keeps the written file: the steps of
+    /// [`create_bytes_in`](Self::create_bytes_in) with the rename of `unreplaced`, and the file returned.
+    /// With `owner`, the look that reads the staging file's mode back holds its owner to that user as well
+    /// ([`Private::Owner`]), ahead of the first byte.
     pub(crate) fn create_kept_in(
         directory: &HeldDirectory,
         name: &OsStr,
         bytes: &[u8],
+        owner: Option<u32>,
     ) -> Result<File, (io::Error, Option<File>)> {
         let reached = &mut RecordStep::Create;
-        let published = Self::published_in(directory, name, bytes, true, None, unreplaced, reached);
+        let private = Private::held_to(owner);
+        let published =
+            Self::published_in(directory, name, bytes, private, None, unreplaced, reached);
         let file = published.map_err(|error| (error, None))?;
         match Self::settled(directory, directory.links(name, &file)) {
             Ok(()) => Ok(file),

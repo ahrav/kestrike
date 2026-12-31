@@ -195,7 +195,7 @@ fn ran(row: &Row<'_>) -> Seen {
     };
     let (written, reached) = scripted_run(row.outcomes, observe, || {
         let (directory, name) = HeldDirectory::containing(&record)?;
-        Mappings::write_kept_over(&directory, name, WRITTEN, &read)
+        Mappings::write_kept_over(&directory, name, WRITTEN, &read, None)
     });
     let untaken = (
         EXCHANGE_ERRNO.take(),
@@ -715,7 +715,7 @@ fn a_directory_sync_that_fails_behind_a_refusal_returns_both_causes_and_no_cause
             }),
         }));
         let written = HeldDirectory::containing(&record).and_then(|(directory, name)| {
-            Mappings::write_kept_over(&directory, name, WRITTEN, &read)
+            Mappings::write_kept_over(&directory, name, WRITTEN, &read, None)
         });
         let script = SCRIPT.take().unwrap();
         let error = written.map(drop).unwrap_err();
@@ -843,8 +843,9 @@ fn a_write_with_no_file_read_reaches_no_exchange_and_takes_the_steps_it_took() {
     fs::write(&record, READ).unwrap();
     let read = fs::File::open(&record).unwrap();
     EXCHANGE_ERRNO.set(Some(libc::EINVAL));
-    let refused = HeldDirectory::containing(&record)
-        .and_then(|(directory, name)| Mappings::write_kept_over(&directory, name, WRITTEN, &read));
+    let refused = HeldDirectory::containing(&record).and_then(|(directory, name)| {
+        Mappings::write_kept_over(&directory, name, WRITTEN, &read, None)
+    });
     let untaken = EXCHANGE_ERRNO.take();
     fs::remove_dir_all(dir).unwrap();
     assert_eq!(
@@ -866,8 +867,9 @@ fn the_refusal_at_a_taken_displaced_name_puts_the_record_s_check_ahead_of_the_en
     fs::write(&record, READ).unwrap();
     fs::write(dir.join("record.displaced"), TAKEN).unwrap();
     let read = fs::File::open(&record).unwrap();
-    let refused = HeldDirectory::containing(&record)
-        .and_then(|(directory, name)| Mappings::write_kept_over(&directory, name, WRITTEN, &read));
+    let refused = HeldDirectory::containing(&record).and_then(|(directory, name)| {
+        Mappings::write_kept_over(&directory, name, WRITTEN, &read, None)
+    });
     fs::remove_dir_all(dir).unwrap();
     let text = refused.map(drop).unwrap_err().to_string();
     let order = [
@@ -921,15 +923,15 @@ fn a_file_read_that_is_no_regular_file_is_refused_ahead_of_the_staging_file_and_
     type Form = fn(&HeldDirectory, &OsStr, &fs::File) -> std::io::Result<fs::File>;
     let forms: [(&str, Form); 3] = [
         ("write_kept_over", |directory, name, read| {
-            Mappings::write_kept_over(directory, name, WRITTEN, read)
+            Mappings::write_kept_over(directory, name, WRITTEN, read, None)
         }),
         ("renewed_in at the staging name", |directory, name, read| {
-            Mappings::renewed_in(directory, (name, STAGING_SUFFIX), WRITTEN, read)
+            Mappings::renewed_in(directory, (name, STAGING_SUFFIX), WRITTEN, read, None)
         }),
         (
             "renewed_in at the displaced name",
             |directory, name, read| {
-                Mappings::renewed_in(directory, (name, DISPLACED_SUFFIX), WRITTEN, read)
+                Mappings::renewed_in(directory, (name, DISPLACED_SUFFIX), WRITTEN, read, None)
             },
         ),
     ];

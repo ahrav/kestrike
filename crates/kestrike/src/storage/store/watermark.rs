@@ -54,8 +54,8 @@ use std::path::PathBuf;
 use sha2::{Digest, Sha256};
 
 use super::{Key, Version};
-use crate::bind::Mappings;
 use crate::bind::record_step::{RecordStep, step};
+use crate::bind::{Mappings, Private};
 use crate::failover::flip::cleared;
 use crate::failover::records::{
     ATTEMPTS_MAX, CHECKPOINT, CodecError, NamedCheckpoint, Reader, ShardRecord, VolumeId, head,
@@ -1612,7 +1612,8 @@ impl FileLog {
         let table = match version == FORMAT {
             true => {
                 let at = crate::bind::DISPLACED_SUFFIX;
-                let copied = Mappings::renewed_in(&self.dir, (&self.name, at), &bytes, &file);
+                let renewal = (self.name.as_os_str(), at);
+                let copied = Mappings::renewed_in(&self.dir, renewal, &bytes, &file, Some(owner));
                 let file = copied.map_err(unconverted)?;
                 owned(&file, owner)?;
                 Table {
@@ -1642,7 +1643,9 @@ impl FileLog {
 /// [`Published::Replace`] and replaces whatever file the name links, since the marks it writes are the
 /// client's own.
 ///
-/// The writer set the new file's mode to 0600 and read it back ahead of the file's link. Behind the writer's
+/// The writer set the new file's mode to 0600 and read it back ahead of the file's first byte and of its link,
+/// and on that look held the file's owner to `owner`, which each arm names to it: a file the process made as
+/// another user is refused there, with nothing written and the entry `name` as it stood. Behind the writer's
 /// return `written` reads the file once through the returned descriptor and keeps it only where it passes the
 /// log's one rule of owner and mode ([`private`]), with `owner` the user the log runs as, and its link count
 /// is not above one. The count is read apart from that rule, and is the new file's own: the file it replaced
@@ -1664,7 +1667,8 @@ impl FileLog {
 /// the exchange's own error on a file system that refuses it, each with the file read at the name and nothing
 /// of the record left;
 /// `PermissionDenied`, with no rename made and nothing staged, where the new file's mode did not
-/// read back as 0600 ahead of its link; `PermissionDenied`, with the new file in place at the name, where it
+/// read back as 0600, or its owner as `owner`, ahead of its first byte; `PermissionDenied`, with the new file
+/// in place at the name, where it
 /// is not `owner`'s with mode 0600 or it has a second name at `written`'s look; that look's own error; the
 /// writer's error
 /// otherwise.
@@ -1681,10 +1685,10 @@ fn written(
     }
     let bytes = mark.encoded(slots);
     let file = match published {
-        Published::Over(read) => Mappings::write_kept_over(dir, name, &bytes, read)?,
-        Published::Replace => Mappings::kept_in(dir, name, &bytes, true, None)?,
+        Published::Over(read) => Mappings::write_kept_over(dir, name, &bytes, read, Some(owner))?,
+        Published::Replace => Mappings::kept_in(dir, name, &bytes, Private::Owner(owner), None)?,
         Published::Create => {
-            Mappings::create_kept_in(dir, name, &bytes).map_err(|(error, _)| error)?
+            Mappings::create_kept_in(dir, name, &bytes, Some(owner)).map_err(|(error, _)| error)?
         }
     };
     owned(&file, owner)?;
@@ -1794,7 +1798,7 @@ fn unstated(error: io::Error) -> io::Error {
 /// other bit. A bit of the group or of others refuses the file, and so does a set-user-ID, a set-group-ID
 /// or a sticky bit. The admission of a file the log loads, reloads or reads for its sweep holds the file to
 /// this rule, and so does the look behind a whole record (`written`); the record writer holds its own file
-/// to the same mode ahead of the file's link.
+/// to the same mode, and for each write of the log to the same owner, ahead of the file's first byte.
 ///
 /// Three readers outside the log hold a file to the same rule. The soak store calls this function on each
 /// record file it opens (`LocalStore::admits`). The measurement cell's listing of a store ahead of the
