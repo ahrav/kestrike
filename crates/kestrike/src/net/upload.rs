@@ -1662,8 +1662,7 @@ impl<'a> UploadCore<'a> {
                     self.marked.set(slot as u16);
                     // A retry in `Ready` resends every held fragment the receipt has not passed, with the PREPARE it queued.
                     upload.lead = upload.phase == Phase::Ahead;
-                    let unanswered = upload.phase == Phase::Ahead && upload.ahead > 1;
-                    if (upload.phase == Phase::Ready || unanswered) && upload.takes_data() {
+                    if (upload.phase == Phase::Ready || upload.lead) && upload.takes_data() {
                         let mut at = upload.first;
                         while let Some(here) = at {
                             let held = &mut self.slots[here as usize];

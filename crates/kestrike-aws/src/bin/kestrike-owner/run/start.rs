@@ -744,9 +744,6 @@ impl Start<'_> {
                 return self.ended(End::Failed, line);
             }
         };
-        if let Some(earlier) = ready.earlier() {
-            let _ = writeln!(self.err, "kestrike-owner: run: {earlier}");
-        }
         if stop.flag().load(Ordering::Acquire) {
             let why = "a stop was asked ahead of the first device".to_owned();
             let (end, line) = undone(End::Stopped, why, &ready.undone());
@@ -783,6 +780,7 @@ impl Start<'_> {
             standing,
             stop: stop.flag(),
             status,
+            words,
             lines: &lines,
         };
         let (end, line) = composed.run(ready);
@@ -895,6 +893,9 @@ impl Start<'_> {
         }
         if let Some(line) = plan.region_line() {
             let _ = writeln!(self.err, "kestrike-owner: run: {line}");
+        }
+        if let Some(places) = plan.write_places() {
+            let _ = writeln!(self.err, "kestrike-owner: run: {places}");
         }
         let checks = (seated.checks.as_slice(), seated.shares.as_deref());
         let plan = match plan.seated(seated.recovery, checks, seated.node) {
@@ -1150,6 +1151,9 @@ impl Start<'_> {
                         |dataplane, stage| {
                             ran.set(true);
                             lines.say(ahead.fall(&NodePages::read(host)));
+                            if let Some(line) = dataplane.startup.short_ring() {
+                                lines.say(line);
+                            }
                             incarnation(parts, dataplane, stage)
                         },
                     );

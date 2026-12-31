@@ -447,6 +447,7 @@ pub struct DomainReport {
     pub free_slots: usize,
     /// Slots in the `Filling` state: claimed and unpublished.
     pub filling_slots: usize,
+    /// The fill rate can raise `min_free_slots` above the configured mark.
     pub min_free_slots: usize,
     /// An eviction mark is pending.
     pub pending_mark: bool,
@@ -535,10 +536,10 @@ impl DomainReport {
 
     /// True where the volume lacks more than one part in [`OWED_PART`] of its slots' or its units' mark, with the
     /// slots being filled and those of the evictions in flight counted as [`lacks`](Self::lacks) counts them.
-    fn owes(&self) -> bool {
+    fn owes(&self, slots_mark: usize) -> bool {
         let slots = self.free_slots + self.filling_slots + self.in_flight;
         let over = |mark: u64, counted| mark.saturating_sub(counted) > mark.div_ceil(OWED_PART);
-        over(self.min_free_slots as u64, slots as u64) || over(self.low_units, self.counted_units())
+        over(slots_mark as u64, slots as u64) || over(self.low_units, self.counted_units())
     }
 
     /// True when `members * charge_units > 8 * used_units`: the mean member holds under an eighth of
@@ -568,6 +569,7 @@ struct Runs {
     out: u64,
     wanted: u64,
     credit: u64,
+    slots: usize,
 }
 
 impl Runs {
@@ -583,6 +585,7 @@ impl Runs {
             out,
             wanted,
             credit: window.ahead.credit(&at),
+            slots: window.ahead.slots(&at) as usize,
         }
     }
 }
@@ -1045,6 +1048,11 @@ impl<P: Platform> Storage<P> {
         (self.maintain.runs.large_places).store(places, Ordering::Relaxed);
     }
 
+    /// The fill rate can raise the free-slot mark above its configured value, up to `most` slots.
+    pub(crate) fn follow_fills(&self, most: usize) {
+        (self.maintain.runs.slots_most).store(most as u64, Ordering::Relaxed);
+    }
+
     pub fn await_runs(&self, waiting: u32, refused: u64, now_us: u64) {
         self.maintain
             .runs
@@ -1200,7 +1208,9 @@ impl<P: Platform> Storage<P> {
     /// only while the allowance above `reserve` pays for that shard:
     /// [`ABSENT_TABLE`] for a shard whose `F` is zero, or the table's
     /// [`pass_bound`]. A sighting runs only when that allowance also pays for
-    /// the following pass, so each later shard preserves the reserve.
+    /// the following pass, so each later shard preserves the reserve. A table
+    /// whose header names an occupied record goes straight to its pass, which
+    /// a sighting would find it owes.
     #[inline(never)]
     fn fill_stage(&self, reserve: usize, budget: &mut WorkBudget, report: &mut MaintainReport) {
         report.fills.ran = true;
@@ -1218,7 +1228,7 @@ impl<P: Platform> Storage<P> {
         }
         let mut words = self.fill_words(ShardIndex(at));
         while report.fill_tables < shards {
-            let decision = words.map_or(ABSENT_TABLE, |words| pass_bound(words.len()));
+            let decision = words.map_or(ABSENT_TABLE, |(words, _)| pass_bound(words.len()));
             if report.fill_tables > 0 && budget.remaining() < reserve.saturating_add(decision) {
                 break;
             }
@@ -1226,18 +1236,18 @@ impl<P: Platform> Storage<P> {
             at = if at + 1 == shards { 0 } else { at + 1 };
             let table = words;
             words = self.fill_words(ShardIndex(at));
-            if let Some(next) = words {
+            if let Some((next, _)) = words {
                 hint_read(next.as_ptr().cast());
             }
             report.fill_tables += 1;
-            let Some(table) = table else {
+            let Some((table, occupied)) = table else {
                 probe::note(Primitive::Load);
                 budget
                     .debit_n(WorkKind::Visit, ABSENT_TABLE)
                     .expect("the stage minimum or the entry check funded the absent table");
                 continue;
             };
-            if let Some(records) = sight_free(table, reserve, budget) {
+            if !occupied && let Some(records) = sight_free(table, reserve, budget) {
                 report.fills.visited += records;
                 continue;
             }
@@ -1263,13 +1273,14 @@ impl<P: Platform> Storage<P> {
         report.fills.done = done;
     }
 
-    /// The state words of `shard`'s fill table, or `None` for a shard with
-    /// `F = 0`.
-    fn fill_words(&self, shard: ShardIndex) -> Option<&[AtomicU64]> {
+    /// The state words of `shard`'s fill table and whether its header names an
+    /// occupied record, or `None` for a shard with `F = 0`.
+    fn fill_words(&self, shard: ShardIndex) -> Option<(&[AtomicU64], bool)> {
         let table = self.fill_table(shard)?;
         // SAFETY: the storage is live under the root gate, `table` is one of
         // its root image's tables, and the run reads only the shared words.
-        Some(unsafe { self.fill_view(table) }.states)
+        let view = unsafe { self.fill_view(table) };
+        Some((view.states, view.control.top.load(Ordering::Relaxed) != 0))
     }
 
     /// The result indicates whether slot service completed the work possible with unchanged inputs.
@@ -1570,7 +1581,7 @@ impl<P: Platform> Storage<P> {
                     admit => admit,
                 };
                 let admit = match admit {
-                    Admit::Policy if read.owes() => Admit::Owed,
+                    Admit::Policy if read.owes(marks.min_free_slots) => Admit::Owed,
                     admit => admit,
                 };
                 report.domain = Some(read);
@@ -1897,6 +1908,8 @@ impl<P: Platform> Storage<P> {
             },
             large_places: u64::from(self.maintain.runs.large_places.load(Ordering::Relaxed)),
             now_us: self.maintain.runs.awaited_us.load(Ordering::Relaxed),
+            filled: self.inserted(),
+            slots_most: self.maintain.runs.slots_most.load(Ordering::Relaxed),
         }
     }
 
@@ -1951,7 +1964,7 @@ impl<P: Platform> Storage<P> {
             low_units: marks.low_units,
             free_slots: tables.state.ledger.free,
             filling_slots: tables.state.ledger.filling,
-            min_free_slots: marks.min_free_slots,
+            min_free_slots: marks.min_free_slots.max(runs.slots),
             pending_mark: self.pool.pending_mark().is_pending(),
             retired_units: domain.retired_units,
             retired_limit: marks.retired_units,
