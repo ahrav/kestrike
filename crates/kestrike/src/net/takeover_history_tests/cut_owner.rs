@@ -47,8 +47,8 @@
 //!
 //! - The journal's reading ([`fills_inside_the_cut`]): a cut-off owner that takes fills sends one suffix step on
 //!   the read its duties held at the cut, that step's write ends unknown, and no step follows while the views are
-//!   refused. The reading a PUT's PREPARE takes of the journal then refuses, so a load of PUTs reaches the device
-//!   only for as long as the journal's room behind the last committed end lasts.
+//!   refused. The journal's room for one more PUT, read as a PUT's first PREPARE reads it, then refuses, so a load
+//!   of PUTs reaches the device only for as long as that room lasts.
 //!
 //! What the history does not show. In the witness C makes no store write inside the cut: its held fill is never
 //! published. It runs no PUT through a client: the fills of the journal's reading are local ones, which the
@@ -69,6 +69,7 @@ use crate::failover::serving::{Cause, Deposing};
 use crate::host::cycle::CycleEnd;
 use crate::host::duties::capture_tests::policy_bounded;
 use crate::host::duties::{Open, Periods};
+use crate::storage::SuffixShort;
 use crate::storage::WritableFill;
 use crate::storage::store::sim::{ActorFaults, Faulted, MemLog, Sent};
 
@@ -423,7 +424,7 @@ fn the_tally_of_a_cut_off_owner_names_the_end_of_its_store_cycle_ahead_of_the_pr
 /// What the journal of a cut-off owner read while the owner took fills.
 #[derive(Debug)]
 struct Room {
-    /// The fills C published inside the cut while the PUT admission's reading of the journal admitted one more.
+    /// The fills C published inside the cut while the journal's room admitted one more PUT.
     admitted: u8,
     /// The fills C published inside the cut.
     published: u8,
@@ -432,8 +433,9 @@ struct Room {
 }
 
 /// C under its duties, cut off from the store as in [`run`], takes local fills of keys outside the seeded cut,
-/// one a round, until one is refused or [`FILLS`] are published. Ahead of each fill it reads the journal as a
-/// PUT's PREPARE reads it (`Storage::suffix_admits`), and behind each it turns once. It asserts that the reading
+/// one a round, until one is refused or [`FILLS`] are published. Ahead of each fill it reads the journal's room for
+/// one more PUT as a PUT's first PREPARE reads it (`Storage::admits_prepare`): an admission admits, the room's
+/// refusal refuses, and any other reading fails the case. Behind each fill it turns once. It asserts that the room
 /// admits a PUT ahead of the cut, that it never admits one again behind its first refusal, and that no turn names
 /// an exit or records a withdrawal.
 fn fills_inside_the_cut() -> Room {
@@ -443,7 +445,11 @@ fn fills_inside_the_cut() -> Room {
         let _inline = Inline::set();
         let mut cut = Cut::over(world, c);
         cut.open();
-        let admits = |cut: &Cut<'_, '_>| cut.c.storage.suffix_admits(1) == Some(Ok(()));
+        let admits = |cut: &Cut<'_, '_>| match cut.c.storage.admits_prepare(1, 1) {
+            Ok(Ok(())) => true,
+            Ok(Err(SuffixShort::Room)) => false,
+            other => panic!("the room reads neither an admission nor its refusal: {other:?}"),
+        };
         assert!(admits(&cut), "ahead of the cut the journal admits a PUT");
         cut.faults.borrow_mut().outage(Some(C_ACTOR), 0, u64::MAX);
         let (mut admitted, mut published, mut refused) = (0, 0, false);
@@ -479,12 +485,13 @@ fn fills_inside_the_cut() -> Room {
 /// A cut-off owner's journal stops admitting PUTs. The suffix step that the first fills make due is sent on the
 /// read the duties held at the cut, and its one write ends unknown, so the tally then names an unknown write, the
 /// end that outranks an unavailable read. No step follows while the views are refused, the log's reserved end
-/// stands where the store last moved it, and the reading a PUT's PREPARE takes of the journal refuses from then
+/// stands where the store last moved it, and the journal's room for one more PUT, read as a PUT's first PREPARE
+/// reads it, refuses from then
 /// on, here ahead of the last fill the storage itself still published. The serving duties name no exit behind the
 /// unknown write and the authority records no withdrawal; a composition whose turn reads the tally, as
 /// `host::range_serves` does, ends the tenure on it. So a load of PUTs reaches the device of a cut-off owner only for as
-/// long as the journal's room behind the last committed end lasts: behind it a PUT ends refused ahead of any
-/// claim, and no write of it is in flight at a preempt. A journal whose room the store's refusals did not bound
+/// long as the journal's room behind the last committed end lasts. A journal whose room the store's refusals did
+/// not bound
 /// gets its room back: over a store that is whole the reading refuses a PUT while the log awaits room and admits
 /// one again once the room is back, and the case would fail at its assertion that no reading admits a PUT behind
 /// the first refusal.
