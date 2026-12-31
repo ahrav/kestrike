@@ -13,8 +13,8 @@ outlasted the stop wait, the deadline passed ahead of the stand-in's readiness o
 signal, and SIGKILL cut lines that were still owed.
 
 Each case now holds its limit to the failure it detects. The list at the end names each
-place we know where a verdict still rests on the host's pace or on the shell. The cases read
-each SIGTERM and the command's SIGKILL where the
+place we know in the file where a verdict still rests on the host's pace or on the shell. The
+cases read each SIGTERM and the command's SIGKILL where the
 stopper sends them. A seccomp listener reports each `pidfd_send_signal` of the thread that
 runs the stopper. `reporting` of `crates/kestrike-tools/tests/process_support/mod.rs` is
 `answering` with an answer that also takes the reported call's six argument words, and
@@ -81,13 +81,14 @@ What replaced the fixed pauses:
 - **A run with a deadline of one second is held to its stop wherever it starts a command,
   and to nothing else.** The stopper arms the deadline, creates the capture files and reads
   the deadline again ahead of the start. A host that takes that second in between gets no
-  command from a correct stopper. Four cases give their run such a deadline. Each keeps the
-  run and its verdict wherever the run starts the command. Where it starts none, the case
-  first requires that the expiry is one: the deadline was armed inside the run, has passed
-  and fired, no signal and no instant of SIGKILL stand, the capture files stand, and the
-  stand-in wrote nothing and got no signal. The case then starts the command itself, arms a
-  stopper of the same deadline and stop wait behind that start, and holds its assertions on
-  that stop. A run that starts no command passes none of them, and no run is tried again.
+  command from a correct stopper. Four of the nine cases give their run such a deadline.
+  Each keeps the run and its verdict wherever the run starts the command. Where it starts
+  none, the case first requires that the expiry is one: the deadline was armed inside the
+  run, has passed and fired, no signal and no instant of SIGKILL stand, the capture files
+  stand, and the stand-in wrote nothing and got no signal. The case then starts the command
+  itself, arms a stopper of the same deadline and stop wait behind that start, and holds its
+  assertions on that stop. A run that starts no command passes none of them, and no run is
+  tried again.
 
 The stand-ins stay shells. A pause or a copy of a stand-in's own loop that fails now ends the
 script with exit 3, so a stand-in that cannot pause fails its case where it spun before.
@@ -113,13 +114,22 @@ host that is slow enough:
   both share, and that deadline lies at most five seconds ahead while the command pauses a
   minute: a host that holds the case for the rest of that minute lets the command end by
   itself, and the case fails.
+- A fifth case of the file, outside the nine and unchanged, gives its run a deadline of one
+  second as well: `a_command_that_ends_by_itself_past_the_deadline_ends_the_run_late`, whose
+  command pauses 1.3 seconds and ends by itself. A host that takes that second between the
+  arming and the start gets no command from a correct stopper, and the case fails at its
+  exit. It stays as it is: what the case holds is the run's own read of the deadline behind
+  the command's end, and a command that the case starts itself is followed by no such read,
+  so the way of the four cannot stand in for it.
 - Bounds on a hang. Each wait of the listener's thread, and each wait for a delivery to be
   counted, ends after 20 seconds; the send then goes on, and the case reads what the record
   and the stand-in's files then hold. The listener answers for 30 seconds from its
   installation; the kernel refuses a send behind that and the case fails at its exit. A
   stand-in's `ready` is awaited for 30 seconds, and so is the end of the group's member. A
   case's own process ends inside 300 seconds. The stand-in of the case of the stamp pauses a
-  counted two minutes and then ends by itself.
+  counted two minutes and then ends by itself. The file's cases outside the nine, which this
+  change leaves as they are, hold bounds of this kind as well: commands that pause 30
+  seconds, waits of 30 seconds and a deadline of 60 seconds.
 - A host that refuses the filter fails the case where the listener is installed.
 
 Where a verdict still rests on the shell:
